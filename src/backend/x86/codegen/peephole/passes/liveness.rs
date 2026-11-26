@@ -1050,6 +1050,18 @@ fn mnemonic_is_known(t: &str) -> bool {
         || implicit_reg_refs(t.trim_ascii().as_bytes()) != 0
 }
 
+/// What one slot of a code-generator jump table holds
+/// (`FileLiveness::parse_jump_table_entries`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TableSlot {
+    /// `.long target - .LjtN`: the distance from the table, which a
+    /// position-independent dispatch adds to the table's address.
+    Offset,
+    /// `.quad target`: the address, which a position-fixed dispatch jumps
+    /// through.
+    Address,
+}
+
 impl FileLiveness {
     /// Content key for the per-function liveness memo.
     ///
@@ -1986,6 +1998,12 @@ impl FileLiveness {
         //     jmpq *%rdx
         // with the table emitted INLINE as an interleaved .rodata island:
         //     .LjtN: .long .LBBa - .LjtN   (× k entries)
+        // and, where the code will not move (-fno-pic, the kernel code
+        // model, an executable linked by the same invocation), to
+        //     jmpq *.LjtN(,%rax,8)
+        // over
+        //     .LjtN: .quad .LBBa           (× k entries)
+        // (`absolute_table_targets`).
         // A `jmpq *` is generically unresolvable, and ONE such line marks
         // the whole function unanalysable — silently disabling every
         // liveness-gated transform in it. The sqlite_varint / glibc_memcmp
@@ -2379,66 +2397,17 @@ impl FileLiveness {
 
     /// Resolve the codegen's jump-table dispatch sites to their static
     /// successor sets. Returns a slot per line (`None` = not a resolved
-    /// table dispatch). Matches both:
-    /// * PIC/retpoline dispatches: `leaq .LjtN(%rip), %rB;
+    /// table dispatch). Two shapes, each matched exactly:
+    /// * position-independent (and retpoline): `leaq .LjtN(%rip), %rB;
     ///   movslq (%rB,%rA,4), %rT; addq %rB, %rT; jmpq *%rT` (or
-    ///   `jmp __x86_indirect_thunk_rT`) with `.LjtN: .long target - .LjtN`;
-    /// * non-PIC absolute table dispatches: `jmpq *.Ljt_N(,%rA,8)` (or
-    ///   4-byte scale) with `.Ljt_N: .quad target` (or `.long target`)
-    ///   emitted inline as an interleaved `.rodata` island.
+    ///   `jmp __x86_indirect_thunk_rT`) over `.LjtN: .long target - .LjtN`;
+    /// * position-fixed: the one instruction `jmpq *.Ljt_N(,%rA,8)` over
+    ///   `.Ljt_N: .quad target` ([`Self::absolute_table_targets`]).
     ///
-    /// The match is deliberately exact: a computed goto, a user-defined
-    /// function-pointer table, or a tail call sharing a register with a
-    /// nearby `leaq` must NOT be mistaken for a switch table (that would
-    /// invent CFG edges).
-    fn parse_jump_table_entries(
-        store: &LineStore,
-        infos: &[LineInfo],
-        resolve: &dyn Fn(&str) -> Option<usize>,
-        tbl_line: usize,
-        end: usize,
-        allow_quad: bool,
-    ) -> Option<Vec<usize>> {
-        let mut targets: Vec<usize> = Vec::new();
-        let mut k = tbl_line + 1;
-        let mut ok = true;
-        while k < end {
-            if infos[k].is_nop() {
-                k += 1;
-                continue;
-            }
-            let kt = infos[k].trimmed(store.get(k));
-            let entry = kt
-                .strip_prefix(".long ")
-                .or_else(|| allow_quad.then(|| kt.strip_prefix(".quad ")).flatten());
-            if let Some(entry) = entry {
-                // `.long .LBBa - .LjtN` or plain `.quad .LBBa` / `.long .LBBa`.
-                let sym = entry.split('-').next().unwrap_or(entry).trim_ascii();
-                if sym.contains('+') || sym.contains(char::is_whitespace) {
-                    ok = false;
-                    break;
-                }
-                match resolve(sym) {
-                    Some(idx) => targets.push(idx),
-                    None => {
-                        ok = false;
-                    }
-                }
-                if !ok {
-                    break;
-                }
-                k += 1;
-                continue;
-            }
-            if kt.starts_with('.') {
-                // `.section .text`, `.align` — table island boundaries.
-                break;
-            }
-            break;
-        }
-        (ok && !targets.is_empty()).then_some(targets)
-    }
-
+    /// Either table is emitted inline, as an interleaved `.rodata` island.
+    /// A computed goto, a table a program wrote itself and a tail call
+    /// sharing a register with a nearby `leaq` must NOT be mistaken for a
+    /// switch table: that would invent CFG edges.
     fn resolve_jump_tables(
         store: &LineStore,
         infos: &[LineInfo],
@@ -2468,28 +2437,8 @@ impl FileLiveness {
                 continue;
             }
             let t = infos[n].trimmed(store.get(n));
-            // Non-PIC switch table: `jmpq *.Ljt_N(,%rA,8)` (or `jmp *` / scale 4).
-            if let Some(rest) = t.strip_prefix("jmpq *").or_else(|| t.strip_prefix("jmp *"))
-                && let Some((tbl_raw, mem_rest)) = rest.split_once('(')
-                && let Some(mem_inner) = mem_rest.trim_ascii().strip_suffix(')')
-            {
-                let table_name = tbl_raw.trim_ascii();
-                let mut parts = mem_inner.split(',').map(str::trim_ascii);
-                let base_empty = parts.next().is_some_and(str::is_empty);
-                let idx_is_reg = parts.next().is_some_and(|r| r.starts_with('%'));
-                let scale_ok = parts.next().is_some_and(|s| matches!(s, "4" | "8"));
-                let no_extra = parts.next().is_none();
-                if table_name.starts_with(".Ljt")
-                    && base_empty
-                    && idx_is_reg
-                    && scale_ok
-                    && no_extra
-                    && let Some(tbl_line) = resolve(table_name)
-                    && let Some(targets) =
-                        Self::parse_jump_table_entries(store, infos, &resolve, tbl_line, end, true)
-                {
-                    out[n - start] = Some(targets);
-                }
+            if let Some(targets) = Self::absolute_table_targets(store, infos, t, &resolve, end) {
+                out[n - start] = Some(targets);
                 continue;
             }
             // `jmpq *%rT` — take the target register. The thunk-extern
@@ -2570,14 +2519,105 @@ impl FileLiveness {
             let Some(tbl_line) = resolve(table_name) else {
                 continue;
             };
-            let Some(targets) =
-                Self::parse_jump_table_entries(store, infos, &resolve, tbl_line, end, false)
-            else {
+            let Some(targets) = Self::parse_jump_table_entries(
+                store,
+                infos,
+                &resolve,
+                tbl_line,
+                end,
+                TableSlot::Offset,
+            ) else {
                 continue;
             };
             out[n - start] = Some(targets);
         }
         out
+    }
+
+    /// The targets a code-generator jump table names, slot by slot from the
+    /// line under its label `tbl_line` to the first line that is no slot
+    /// (`.section .text`, `.align`, a label, an instruction), or `None` when
+    /// a slot does not name a label of this function or the table is empty.
+    ///
+    /// A slot is what its dispatch reads and nothing else: an offset from
+    /// the table for the position-independent form, an address for the
+    /// position-fixed one.  A `.quad` under a `movslq`, or a `.long` under a
+    /// `jmpq *table(,%r,8)`, is not a table that dispatch can be using.
+    fn parse_jump_table_entries(
+        store: &LineStore,
+        infos: &[LineInfo],
+        resolve: &dyn Fn(&str) -> Option<usize>,
+        tbl_line: usize,
+        end: usize,
+        slot: TableSlot,
+    ) -> Option<Vec<usize>> {
+        let mut targets: Vec<usize> = Vec::new();
+        for k in tbl_line + 1..end {
+            if infos[k].is_nop() {
+                continue;
+            }
+            let line = infos[k].trimmed(store.get(k));
+            let symbol = match slot {
+                // `.long .LBBa - .LjtN`: the target is what stands in front
+                // of the subtraction.
+                TableSlot::Offset => line
+                    .strip_prefix(".long ")
+                    .map(|entry| entry.split('-').next().unwrap_or(entry)),
+                TableSlot::Address => line.strip_prefix(".quad "),
+            };
+            let Some(symbol) = symbol.map(str::trim_ascii) else {
+                break;
+            };
+            if symbol.contains('+') || symbol.contains(char::is_whitespace) {
+                return None;
+            }
+            targets.push(resolve(symbol)?);
+        }
+        (!targets.is_empty()).then_some(targets)
+    }
+
+    /// The targets of `jmpq *.Ljt_N(,%rA,8)`, the dispatch through an
+    /// absolute table.
+    ///
+    /// `emit_switch_jump_table` writes this form wherever the code will not
+    /// move: under `-fno-pic`, under the kernel code model, and when the
+    /// driver knows the link to be a position-fixed executable -- which is
+    /// what `lccc file.c -o prog` is, and so what a benchmark is built as.
+    /// One instruction dispatches, and the table is a run of `.quad label`
+    /// directly under its `.Ljt_` label, inside the function.  Unresolved,
+    /// it made every such function unanalysable, exactly as the
+    /// position-independent form once did: `main` of `sqlite_varint.c` kept
+    /// five dead register moves in the two loops round its `switch`.
+    ///
+    /// Exact, like the form above: the name is the code generator's (a table
+    /// a program writes for a computed goto has another, lives in a data
+    /// section and is read into a register first), the operand has no base
+    /// and one index scaled by a pointer, the label is one of this function,
+    /// and every entry down to the first line that is no `.quad` names a
+    /// label of this function.
+    fn absolute_table_targets(
+        store: &LineStore,
+        infos: &[LineInfo],
+        dispatch: &str,
+        resolve: &dyn Fn(&str) -> Option<usize>,
+        end: usize,
+    ) -> Option<Vec<usize>> {
+        let (table, operand) = dispatch.strip_prefix("jmpq *")?.split_once('(')?;
+        if !table.starts_with(".Ljt_") {
+            return None;
+        }
+        let index = operand.strip_prefix(",%")?.strip_suffix(",8)")?;
+        if index.is_empty() || !index.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return None;
+        }
+        Self::parse_jump_table_entries(
+            store,
+            infos,
+            resolve,
+            resolve(table)?,
+            end,
+            TableSlot::Address,
+        )
     }
 
     /// The effect of line `n`, with its successor lines appended to `edges`
@@ -4050,6 +4090,247 @@ mod tests {
             Some(true),
             "the thunk reads %rdx: the staging write stays live"
         );
+    }
+
+    /// A `switch` of a position-fixed build: one instruction dispatches
+    /// through a table of `.quad` labels.  `table` is the lines of the table
+    /// under its label; `dispatch` the dispatching instruction.
+    fn absolute_switch(dispatch: &str, table: &str) -> String {
+        format!(
+            concat!(
+                "foo:\n",
+                ".cfi_startproc\n",
+                "    movl %edi, %eax\n",
+                "    movl %esi, %r8d\n",
+                "    movl %edx, %r9d\n",
+                "    movl %ecx, %r11d\n",
+                "    cmpl $2, %eax\n",
+                "    jae .LBB2\n",
+                "    {dispatch}\n",
+                ".section .rodata\n",
+                ".align 8\n",
+                ".Ljt_0:\n",
+                "{table}",
+                ".section .text,\"ax\",@progbits\n",
+                ".LBB0:\n",
+                "    movl %r8d, %eax\n",
+                "    ret\n",
+                ".LBB1:\n",
+                "    movl %r9d, %eax\n",
+                "    ret\n",
+                ".LBB2:\n",
+                "    xorl %eax, %eax\n",
+                "    ret\n",
+                ".cfi_endproc\n",
+            ),
+            dispatch = dispatch,
+            table = table,
+        )
+    }
+
+    const TWO_ARMS: &str = "    .quad .LBB0\n    .quad .LBB1\n";
+
+    /// The dispatch of a position-fixed build resolves to its table's
+    /// labels: the function is analysable, what an arm reads is live at the
+    /// dispatch, what no arm reads is dead there, and the index is read by
+    /// the dispatch itself.
+    #[test]
+    fn absolute_switch_dispatch_is_analysable() {
+        let asm = absolute_switch("jmpq *.Ljt_0(,%rax,8)", TWO_ARMS);
+        let (store, _infos, lv) = build(&asm);
+        let dispatch = line_of(&store, "jmpq *.Ljt_0");
+        let range_test = line_of(&store, "cmpl $2, %eax");
+        // %r8 is read by the first arm and %r9 by the second: both live.
+        assert_eq!(lv.live_after(dispatch, 8), Some(true));
+        assert_eq!(lv.live_after(dispatch, 9), Some(true));
+        // %r11 is read by no arm and not by the default: a dead write.
+        assert_eq!(
+            lv.live_after(line_of(&store, "movl %ecx, %r11d"), 11),
+            Some(false)
+        );
+        assert_eq!(lv.live_after(dispatch, 11), Some(false));
+        // The index is read by the dispatch, and by nothing behind it: every
+        // arm overwrites %rax.
+        assert_eq!(lv.live_after(range_test, 0), Some(true));
+        assert_eq!(lv.live_after(dispatch, 0), Some(false));
+        // The default is reached by the range test, not by the table: what
+        // only the first arm reads is dead on that edge's far side.
+        assert_eq!(
+            lv.live_after(line_of(&store, "xorl %eax, %eax"), 8),
+            Some(false)
+        );
+    }
+
+    /// One arm reads a register the others do not: the table decides whether
+    /// it is live at the dispatch, entry by entry.
+    #[test]
+    fn absolute_switch_liveness_follows_the_table_entries() {
+        let only_first = absolute_switch(
+            "jmpq *.Ljt_0(,%rax,8)",
+            "    .quad .LBB0\n    .quad .LBB0\n",
+        );
+        let (store, _infos, lv) = build(&only_first);
+        let dispatch = line_of(&store, "jmpq *.Ljt_0");
+        assert_eq!(lv.live_after(dispatch, 8), Some(true));
+        assert_eq!(
+            lv.live_after(dispatch, 9),
+            Some(false),
+            "no entry names .LBB1"
+        );
+        assert_eq!(
+            lv.live_after(line_of(&store, "movl %edx, %r9d"), 9),
+            Some(false)
+        );
+
+        let through_default = absolute_switch(
+            "jmpq *.Ljt_0(,%rax,8)",
+            "    .quad .LBB1\n    .quad .LBB2\n",
+        );
+        let (store, _infos, lv) = build(&through_default);
+        let dispatch = line_of(&store, "jmpq *.Ljt_0");
+        assert_eq!(
+            lv.live_after(dispatch, 8),
+            Some(false),
+            "no entry names .LBB0"
+        );
+        assert_eq!(lv.live_after(dispatch, 9), Some(true));
+    }
+
+    /// Any index register, and the extended ones, are read through the
+    /// operand.
+    #[test]
+    fn absolute_switch_reads_its_index_register() {
+        for (reg, fam) in [("rcx", 1u8), ("rdx", 2), ("r10", 10), ("r15", 15)] {
+            let asm = absolute_switch(&format!("jmpq *.Ljt_0(,%{reg},8)"), TWO_ARMS);
+            let (store, _infos, lv) = build(&asm);
+            let range_test = line_of(&store, "cmpl $2, %eax");
+            assert_eq!(lv.live_after(range_test, fam), Some(true), "{reg}");
+            assert_eq!(
+                lv.live_after(line_of(&store, "jmpq *.Ljt_0"), 8),
+                Some(true),
+                "{reg}"
+            );
+        }
+    }
+
+    /// Anything but the code generator's own table leaves the jump what it
+    /// was, an unknown transfer, and the function unanalysable: a table of
+    /// another name, another operand, an entry that names no label of the
+    /// function, no entry at all, a table that is not in the function.
+    #[test]
+    fn only_the_code_generators_absolute_table_is_resolved() {
+        let unresolved = |dispatch: &str, table: &str, what: &str| {
+            let asm = absolute_switch(dispatch, table);
+            let (store, _infos, lv) = build(&asm);
+            let probe = line_of(&store, "movl %ecx, %r11d");
+            assert_eq!(lv.live_after(probe, 11), None, "{what}");
+        };
+        let ours = "jmpq *.Ljt_0(,%rax,8)";
+        // The dispatch.
+        unresolved("jmpq *.Ljt_0(%rbx,%rax,8)", TWO_ARMS, "a base register");
+        unresolved("jmpq *.Ljt_0(,%rax,4)", TWO_ARMS, "four bytes a slot");
+        unresolved("jmpq *.Ljt_0(,%rax,1)", TWO_ARMS, "one byte a slot");
+        unresolved("jmpq *.Ljt_0(,%rax)", TWO_ARMS, "no scale");
+        unresolved("jmpq *.Ljt_0(%rip)", TWO_ARMS, "no index");
+        unresolved("jmpq *.Ljt_0", TWO_ARMS, "no operand");
+        unresolved(
+            "jmpq *.Ljt_0(,%rax,8)+8",
+            TWO_ARMS,
+            "something behind the operand",
+        );
+        unresolved(
+            "jmpq *8+.Ljt_0(,%rax,8)",
+            TWO_ARMS,
+            "an offset into the table",
+        );
+        unresolved("jmpq *.Ljt_0(,%ra x,8)", TWO_ARMS, "no register name");
+        unresolved("jmpq *.Ljt_0(,%,8)", TWO_ARMS, "an empty register name");
+        unresolved(
+            "jmpq *.Ljt_9(,%rax,8)",
+            TWO_ARMS,
+            "a table that is not here",
+        );
+        unresolved("jmpq *table(,%rax,8)", TWO_ARMS, "a table of another name");
+        unresolved("jmpq *%rax", TWO_ARMS, "a register");
+        // The table.
+        unresolved(ours, "", "no entry");
+        unresolved(
+            ours,
+            "    .long .LBB0\n    .long .LBB1\n",
+            "entries of four bytes",
+        );
+        unresolved(
+            ours,
+            "    .quad .LBB0\n    .quad elsewhere\n",
+            "a label of another function",
+        );
+        unresolved(ours, "    .quad .LBB0\n    .quad 0\n", "a number");
+        unresolved(ours, "    .quad .LBB0 + 4\n", "a label and an offset");
+        unresolved(ours, "    .quad .LBB0 - .Ljt_0\n", "a difference");
+        // A table of the function under a name that is not the code
+        // generator's: the same lines, the label spelled otherwise.
+        for name in [".Ltable", ".LBB9", "table", ".Ljt"] {
+            let asm = absolute_switch(ours, TWO_ARMS).replace(".Ljt_0", name);
+            let (store, _infos, lv) = build(&asm);
+            let probe = line_of(&store, "movl %ecx, %r11d");
+            assert_eq!(lv.live_after(probe, 11), None, "{name}");
+        }
+    }
+
+    /// The table is the run of `.quad` under its label and ends with it: a
+    /// label named by data behind the run is no successor.
+    #[test]
+    fn an_absolute_table_ends_at_the_first_line_that_is_no_entry() {
+        let asm = absolute_switch(
+            "jmpq *.Ljt_0(,%rax,8)",
+            "    .quad .LBB0\n    .quad .LBB0\n.align 8\n    .quad .LBB1\n",
+        );
+        let (store, _infos, lv) = build(&asm);
+        let dispatch = line_of(&store, "jmpq *.Ljt_0");
+        assert_eq!(lv.live_after(dispatch, 8), Some(true));
+        assert_eq!(lv.live_after(dispatch, 9), Some(false), "behind the run");
+    }
+
+    /// The two forms of one `switch` agree line for line on what is live
+    /// where the arms and the instructions ahead of the dispatch are.
+    #[test]
+    fn the_absolute_and_the_relative_dispatch_agree() {
+        let absolute = absolute_switch("jmpq *.Ljt_0(,%rax,8)", TWO_ARMS);
+        let relative = absolute
+            .replace(
+                "    jmpq *.Ljt_0(,%rax,8)\n",
+                concat!(
+                    "    leaq .Ljt_0(%rip), %rcx\n",
+                    "    movslq (%rcx,%rax,4), %rdx\n",
+                    "    addq %rcx, %rdx\n",
+                    "    jmpq *%rdx\n",
+                ),
+            )
+            .replace("    .quad .LBB0\n", "    .long .LBB0 - .Ljt_0\n")
+            .replace("    .quad .LBB1\n", "    .long .LBB1 - .Ljt_0\n");
+        assert_ne!(absolute, relative);
+        let (abs_store, _a, abs_lv) = build(&absolute);
+        let (rel_store, _r, rel_lv) = build(&relative);
+        for probe in [
+            "movl %esi, %r8d",
+            "movl %ecx, %r11d",
+            "cmpl $2, %eax",
+            "movl %r8d, %eax",
+            "movl %r9d, %eax",
+            "xorl %eax, %eax",
+        ] {
+            let (a, r) = (line_of(&abs_store, probe), line_of(&rel_store, probe));
+            // %rcx and %rdx stage the relative dispatch and are dead in both
+            // ahead of it; compare what the function computes with.
+            for fam in [0u8, 8, 9, 11] {
+                assert_eq!(
+                    abs_lv.live_after(a, fam),
+                    rel_lv.live_after(r, fam),
+                    "`{probe}`, register {fam}"
+                );
+                assert!(abs_lv.live_after(a, fam).is_some(), "`{probe}`");
+            }
+        }
     }
 
     #[test]
