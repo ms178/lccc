@@ -120,6 +120,27 @@ csv_field_sum 1.0014 / 1.0075. Over the 87 programs there that compile
 alone: 15,972 → 15,943 instructions, 424 → 420 pushes, 1,017 → 1,006 stack
 operands, 1,552 → 1,541 register moves.
 
+Baseline notes (2026-11-26): `--update-baseline` for a change to the metric
+and a change to the compiler.
+The metric: a function body is read to its `.size`, across a data island
+(`function_body_metrics`). It used to end at the first `.section`, which cut
+`main` of sqlite_varint -- the one workload with an island, the table of its
+dispatch -- off at 263 of its 369 instructions, and made the number depend on
+which blocks the layout puts in front of the table: the change below moves
+the shared epilogue there, and the old count read 273 for a unit that had
+become one instruction shorter. Read whole, sqlite_varint was 369 insns / 10
+stack operands / 48 moves; no other workload has an island and none of their
+numbers moves with the metric.
+The compiler: the branch on a merge that one way in brings a constant to is
+left by if-conversion and threaded behind the optimizer's rounds
+(`jump_thread::thread_decided_and_fold`). Three workloads re-pin:
+expat_xml_scan 206→203 insns, sqlite_varint 369→368, safe_count_guards
+226→229 insns / 55→56 moves (`main` of clz_safe_guards.c: the guard of a
+shift count was two conditional moves over the shift and is a branch round
+it). Cachegrind, as the benchmark harness builds them: expat_xml_scan
+1,529,625 → 1,428,038 instructions (−6.64 %; GCC 16.2: 1,460,771),
+sqlite_varint 785,589 → 785,588.
+
 Baseline notes (2026-11-30): `--update-baseline` for 16-byte stack/global/static-
 param alignment propagation and FPO slot congruence packing. Only `chacha20_block`
 changes (all other 10 workloads are identical): `insns` 235→230 (−5), `stackmem`
