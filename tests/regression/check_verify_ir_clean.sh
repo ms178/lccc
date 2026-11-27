@@ -53,6 +53,7 @@ WANT_LITERAL=$(sort -k2 <<'EOF'
 1 interval
 1 jump_thread
 1 jump_thread_cleanup
+1 jump_thread_early
 1 load_forward
 2 loop_carried_forward
 1 loop_carried_forward_late
