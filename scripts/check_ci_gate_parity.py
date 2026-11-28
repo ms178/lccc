@@ -1065,6 +1065,32 @@ INVOCATION_CONTRACTS: tuple[InvocationContract, ...] = (
                      "--gcc": (HOSTED_GCC162,)},
         rest_spec=("--check",),
     ),
+    # `--check` alone is the gate: the script's PLAN, both targets, optimized
+    # and not. `--target`, `--opt=`, `--no-chains` or `--limit` select one
+    # configuration of it and are unregistered tokens here.
+    InvocationContract(
+        program="scripts/arithmetic_conversion_matrix.py",
+        name="arithmetic-conversion-matrix-self-test",
+        sides=_BOTH,
+        rest_spec=("--self-test",),
+        local_gate=("arithmetic-conversion-matrix-self-test", "fast"),
+    ),
+    InvocationContract(
+        program="scripts/arithmetic_conversion_matrix.py",
+        name="arithmetic-conversion-matrix-local",
+        sides=frozenset({"local"}),
+        option_spec={"--lccc": ("$LCCC",), "--gcc": ("${GCC16:-gcc-16}",)},
+        rest_spec=("--check",),
+        local_gate=("arithmetic-conversion-matrix", "slow"),
+    ),
+    InvocationContract(
+        program="scripts/arithmetic_conversion_matrix.py",
+        name="arithmetic-conversion-matrix-hosted",
+        sides=frozenset({"hosted"}),
+        option_spec={"--lccc": ("target/fastbuild/lccc",),
+                     "--gcc": (HOSTED_GCC162,)},
+        rest_spec=("--check",),
+    ),
     InvocationContract(
         program="scripts/x86_intrinsic_values.py",
         name="x86-intrinsic-values-local",
@@ -1138,6 +1164,7 @@ PROGRAM_ENV_CHANNELS: dict[str, frozenset[str]] = {
     "scripts/x86_intrinsic_census.py": frozenset({"GCC"}),
     "scripts/x86_intrinsic_types.py": frozenset({"GCC"}),
     "scripts/operand_constraint_matrix.py": frozenset({"GCC"}),
+    "scripts/arithmetic_conversion_matrix.py": frozenset({"GCC"}),
     "scripts/x86_intrinsic_values.py": frozenset({"GCC"}),
 }
 

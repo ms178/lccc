@@ -11614,8 +11614,8 @@ pub(super) fn fold_to_type(
     ty: &CType,
 ) -> Option<FoldedValue> {
     use crate::common::long_double::{
-        f64_to_f128_bytes_lossless, f128_bytes_to_f32, f128_bytes_to_f64, i128_to_f128_bytes,
-        long_double_value_bytes,
+        f64_to_f128_bytes_lossless, f128_bytes_to_f32, f128_bytes_to_f64,
+        i128_to_long_double_bytes, long_double_value_bytes, u128_to_long_double_bytes,
     };
     // A long double constant as the target holds it: on x87 its bytes may
     // carry a wider intermediate than the 64-bit significand.
@@ -11628,29 +11628,43 @@ pub(super) fn fold_to_type(
             Some(source.map_or(v, |s| integer_value_in_type(v, s)))
         }
     };
+    // An `unsigned __int128` fills its carrier: a set top bit is a value
+    // bit there, and a sign everywhere else.
+    let unsigned128 = source.is_some_and(|s| matches!(s, CType::UInt128));
+    // A floating value truncated toward zero, where the integer type `ty`
+    // holds the result (C11 6.3.1.4p1; outside its range the conversion is
+    // undefined, and saturating in a narrower carrier first is wrong for a
+    // value an `unsigned long` does hold: `const unsigned long u = 1e19;`).
+    let truncated = |d: f64| -> Option<i128> {
+        let whole = d.trunc();
+        let bits = (ty.size() * 8).min(64) as i32;
+        let (low, high) = if ty.is_signed() {
+            (-(2f64.powi(bits - 1)), 2f64.powi(bits - 1))
+        } else {
+            (0.0, 2f64.powi(bits))
+        };
+        // A NaN fails both comparisons.
+        (whole >= low && whole < high).then_some(whole as i128)
+    };
     match ty {
         CType::Float => Some(FoldedValue::Float(f64::from(match (integer, value) {
+            (Some(v), _) if unsigned128 => v as u128 as f32,
             (Some(v), _) => v as f32,
             // One rounding, not two through f64.
             (None, IrConst::LongDouble(_, bytes)) => f128_bytes_to_f32(&long_double(&bytes)),
             (None, other) => other.to_f64()? as f32,
         }))),
         CType::Double => Some(FoldedValue::Float(match (integer, value) {
+            (Some(v), _) if unsigned128 => v as u128 as f64,
             (Some(v), _) => v as f64,
             (None, IrConst::LongDouble(_, bytes)) => f128_bytes_to_f64(&long_double(&bytes)),
             (None, other) => other.to_f64()?,
         })),
         CType::LongDouble => {
             let bytes = match (integer, value) {
-                // Past 113 significant bits binary128 rounds, and x87 would
-                // round that again.
-                (Some(v), _) => {
-                    let m = v.unsigned_abs();
-                    if m != 0 && 128 - m.leading_zeros() - m.trailing_zeros() > 113 {
-                        return None;
-                    }
-                    long_double(&i128_to_f128_bytes(v))
-                }
+                // One rounding, at the precision the long double has.
+                (Some(v), _) if unsigned128 => u128_to_long_double_bytes(v as u128),
+                (Some(v), _) => i128_to_long_double_bytes(v),
                 (None, IrConst::LongDouble(_, bytes)) => long_double(&bytes),
                 (None, other) => f64_to_f128_bytes_lossless(other.to_f64()?),
             };
@@ -11676,9 +11690,9 @@ pub(super) fn fold_to_type(
                     if f64_to_f128_bytes_lossless(d) != bytes {
                         return None;
                     }
-                    i128::from(d as i64)
+                    truncated(d)?
                 }
-                (None, other) => i128::from(other.to_f64()? as i64),
+                (None, other) => truncated(other.to_f64()?)?,
             };
             if ty.size() > 8 {
                 // A 128-bit object is carried in the i64 `FoldedValue`, so it

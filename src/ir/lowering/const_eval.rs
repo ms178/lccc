@@ -670,7 +670,22 @@ impl Lowerer {
         }
         if let Some(fv) = src_val.to_f64() {
             if matches!(&src_val, IrConst::F32(_) | IrConst::F64(_)) {
-                return IrConst::cast_float_to_target(fv, target_ir_ty);
+                // An integer result in the carrier this evaluator keeps
+                // its values in: an unsigned type narrower than the carrier
+                // zero-extended, so that the constant is its value to
+                // whatever reads it next. The IR-typed image
+                // (`(unsigned char)255.5` as `I8(-1)`) made
+                // `(_Float128)(unsigned char)255.5` 2^64 - 1.
+                return match IrConst::cast_float_to_target(fv, target_ir_ty)? {
+                    c @ (IrConst::F32(_)
+                    | IrConst::F64(_)
+                    | IrConst::LongDouble(..)
+                    | IrConst::I128(_)) => Some(c),
+                    c => {
+                        let bits = c.to_i64()? as u64;
+                        self.cast_bits_to_ir_const(bits, !target_ct.is_unsigned(), target_ir_ty)
+                    }
+                };
             }
         }
 
@@ -692,21 +707,18 @@ impl Lowerer {
             return Some(Self::cast_i128_to_ir_type(v128, target_ir_ty, src_unsigned));
         }
 
-        // Integer source: use bit-based value extraction, but take signedness
-        // from the C expression type. IrConst::I64 stores both signed and
-        // unsigned 64-bit bit patterns; `~0ULL` is represented as I64(-1) and
-        // must still convert to float as UINT64_MAX, not -1.
+        // An integer source: the constant's own bits (every floating,
+        // decimal and 128-bit source has returned above), with the
+        // signedness of the C expression type. IrConst::I64 stores both
+        // signed and unsigned 64-bit bit patterns; `~0ULL` is represented
+        // as I64(-1) and must still convert to float as UINT64_MAX, not -1.
         //
-        // Prefer the evaluated value's own bits: walking the expression
-        // descends into a float leaf for float->int cast chains and calls
-        // irconst_to_bits on a float constant there, which falls back to 0
-        // (`(uint32_t)(int)3.999L` folded to 0 instead of 3). For pure
-        // integer chains both sources agree; the value form also survives
-        // sign-extending narrow casts (`(i8)255` -> 0xffffffff).
-        let (bits, _) = match src_val.to_i64() {
-            Some(v) => (v as u64, true),
-            None => self.eval_const_expr_as_bits(inner)?,
-        };
+        // The value form also survives sign-extending narrow casts
+        // (`(i8)255` -> 0xffffffff). The operand's casts are not walked
+        // again for the bits: that walk took a floating cast on the way for
+        // an integer of its size and a long double leaf for 0
+        // (`(uint32_t)(int)3.999L` folded to 0 instead of 3).
+        let bits = src_val.to_i64()? as u64;
         let src_signed = !self.is_expr_unsigned_for_const(inner);
 
         // For 128-bit targets, sign/zero-extend based on source signedness
@@ -1269,38 +1281,6 @@ impl Lowerer {
     /// Check if an expression evaluates to 0 (integer literal 0 or cast of 0).
     fn is_zero_expr(&self, expr: &Expr) -> bool {
         const_arith::is_zero_expr(expr)
-    }
-
-    /// Evaluate a constant expression, returning raw u64 bits and signedness.
-    /// This preserves signedness information through cast chains.
-    /// Signedness determines how the value is widened in the next cast.
-    fn eval_const_expr_as_bits(&self, expr: &Expr) -> Option<(u64, bool)> {
-        match expr {
-            Expr::Cast(target_type, inner, _, _) => {
-                let (bits, _src_signed) = self.eval_const_expr_as_bits(inner)?;
-                // _Bool: value semantics (nonzero -> 1) over the FULL
-                // source bits, never bit-truncation to width 8
-                // (C11 6.3.1.2; mirror of the sema eval_const_expr fix).
-                if self.type_spec_to_ctype(target_type) == CType::Bool {
-                    return Some((u64::from(shared_const_eval::c_bool_truth(bits)), false));
-                }
-                let target_ir_ty = self.type_spec_to_ir(target_type);
-                let target_width = target_ir_ty.size() * 8;
-                let target_signed = matches!(
-                    target_ir_ty,
-                    IrType::I8 | IrType::I16 | IrType::I32 | IrType::I64
-                );
-                Some(const_arith::truncate_and_extend_bits(
-                    bits,
-                    target_width,
-                    target_signed,
-                ))
-            }
-            _ => {
-                let val = self.eval_const_expr(expr)?;
-                Some(shared_const_eval::irconst_to_bits(&val))
-            }
-        }
     }
 
     /// Cast a full 128-bit integer value to an IrType without going through u64 truncation.

@@ -2472,6 +2472,23 @@ jobs:
         python3 scripts/operand_constraint_matrix.py --check
         --lccc target/fastbuild/lccc
         --gcc "${{ steps.gcc162.outputs.bin }}"
+    # Every conversion between the arithmetic types, in every place the
+    # compiler performs one: the constants of the language, an expression, an
+    # initializer, a const object, the optimizer after propagation, and the
+    # emitted code. Each place is another implementation of the same
+    # operation, and the first run of this comparison found thirteen ways they
+    # disagreed with GCC and with each other (`(float)-1 > 0` was 1,
+    # `unsigned __int128 x = -1;` was 2^64 - 1 in a static object,
+    # `(long double)x` of an `__int128 x` was 0 at run time). 49,752 rows of
+    # seven cells on x86-64 and i686, optimized and not; a row is a failure
+    # if any cell is not the value GCC folds it to.
+    - name: Self-test the arithmetic-conversion matrix
+      run: python3 scripts/arithmetic_conversion_matrix.py --self-test
+    - name: Every arithmetic conversion, folded and emitted, against GCC 16.2
+      run: >-
+        python3 scripts/arithmetic_conversion_matrix.py --check
+        --lccc target/fastbuild/lccc
+        --gcc "${{ steps.gcc162.outputs.bin }}"
     # Which extension each SIMD helper of include/lcccsimd.h needs is held to
     # a table generated from GCC 16.2's headers. Nothing ran the comparison
     # (only its self-test), and it had come apart: 29 helpers, the FMA 132

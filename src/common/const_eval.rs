@@ -1341,9 +1341,9 @@ pub fn promote_sub_int(val: IrConst, is_unsigned: bool) -> IrConst {
 /// must hand over the full source bits **before** any truncation to the
 /// target width. Truncating first is what folded `(_Bool)256`,
 /// `(_Bool)65536u` and `(_Bool)67106816ULL` to 0. Defined once because
-/// four folding sites (sema `Cast` evaluation, sema `cast_i128_to_ctype`,
-/// and both `eval_const_expr_as_bits`) must agree; the site that is not
-/// taught the rule is the next miscompile.
+/// the folding sites (the analyzer's and the lowering's `Cast` evaluation)
+/// must agree; the site that is not taught the rule is the next
+/// miscompile.
 #[inline]
 pub fn c_bool_truth(bits: u64) -> bool {
     bits != 0
@@ -1435,20 +1435,6 @@ pub fn bitnot_const_promoted(
     let promoted = promote_sub_int(val, is_unsigned);
     let inverted = const_arith::bitnot_const(promoted)?;
     Some(reduce_to_operand_width(inverted, is_unsigned, operand_size))
-}
-
-/// Evaluate a constant expression as raw u64 bits, with fallback to value conversion.
-///
-/// Used by `eval_const_expr_as_bits` for non-cast expressions. Converts the
-/// IrConst result to its raw bit representation.
-#[inline]
-pub fn irconst_to_bits(val: &IrConst) -> (u64, bool) {
-    let bits = match val {
-        IrConst::F32(v) => *v as i64 as u64,
-        IrConst::F64(v) => *v as i64 as u64,
-        _ => val.to_i64().unwrap_or(0) as u64,
-    };
-    (bits, true) // default to signed
 }
 
 /// C11 6.3.1.1p2 integer promotion on a (byte size, is_unsigned) pair.
@@ -1689,7 +1675,8 @@ pub fn fold_f128_binop(op: &BinOp, l: &[u8; 16], r: &[u8; 16]) -> Option<IrConst
 /// toward zero to integers. An out-of-range integer conversion is undefined;
 /// it folds like GCC's constant folder (NaN -> 0, saturation at the type's
 /// bounds) so an initializer stays constant. Integer results follow the
-/// sema convention: unsigned sub-int values are zero-extended `I32`.
+/// sema convention: unsigned sub-int values are zero-extended `I32`, and an
+/// `unsigned int` is zero-extended `I64`.
 /// Decimal and non-arithmetic targets return `None`.
 pub fn f128_to_ctype(bytes: &[u8; 16], target: &CType) -> Option<IrConst> {
     use super::long_double as ld;
@@ -1752,10 +1739,17 @@ pub fn f128_to_ctype(bytes: &[u8; 16], target: &CType) -> Option<IrConst> {
                 let v = ld::f128_bytes_to_i128(bytes).unwrap_or(if negative { min } else { max });
                 v.clamp(min, max) as u128
             };
+            // The carrier is the value: an unsigned type narrower than its
+            // carrier is zero-extended in it. An `unsigned int` rides the
+            // 64-bit carrier for that reason; in the 32-bit one
+            // `(unsigned)2147483648.0` was -2147483648 to whatever read it
+            // next (`(long long)(unsigned)2147483648.0` was
+            // 0xffffffff80000000).
             match (size, unsigned) {
                 (1, false) => IrConst::I8(v as i8),
                 (2, false) => IrConst::I16(v as i16),
-                (1 | 2 | 4, _) => IrConst::I32(v as u32 as i32),
+                (1 | 2, true) | (4, false) => IrConst::I32(v as u32 as i32),
+                (4, true) => IrConst::I64(i64::from(v as u32)),
                 (8, _) => IrConst::I64(v as u64 as i64),
                 (16, _) => IrConst::I128(v as i128),
                 _ => return None,
@@ -2340,6 +2334,48 @@ mod promoted_fold_tests {
         assert_eq!(
             bitnot_const_promoted(IrConst::I128(0), true, Some(16)),
             Some(IrConst::I128(-1))
+        );
+    }
+}
+
+#[cfg(test)]
+mod floating_to_integer_carrier_tests {
+    use super::f128_to_ctype;
+    use crate::common::long_double::f64_to_f128_bytes_lossless;
+    use crate::common::types::CType;
+    use crate::ir::reexports::IrConst;
+
+    fn convert(value: f64, target: &CType) -> IrConst {
+        f128_to_ctype(&f64_to_f128_bytes_lossless(value), target).expect("converts")
+    }
+
+    /// The carrier of an integer constant is its value: an unsigned type
+    /// narrower than the carrier is zero-extended in it. An `unsigned int`
+    /// above `INT_MAX` in the 32-bit carrier was negative to whatever read
+    /// it next: `(long long)(unsigned)2147483648.0` was 0xffffffff80000000.
+    #[test]
+    fn an_unsigned_result_is_zero_extended_in_its_carrier() {
+        for (value, expect) in [
+            (2147483648.0, 2147483648i64),
+            (3000000000.0, 3000000000),
+            (4294967295.0, 4294967295),
+            (4294967295.9, 4294967295),
+            (2147483647.0, 2147483647),
+            (0.99, 0),
+        ] {
+            let folded = convert(value, &CType::UInt);
+            assert_eq!(folded, IrConst::I64(expect), "(unsigned){value}");
+            assert_eq!(folded.to_i64(), Some(expect));
+        }
+        assert_eq!(convert(255.5, &CType::UChar), IrConst::I32(255));
+        assert_eq!(convert(65535.9, &CType::UShort), IrConst::I32(65535));
+        assert_eq!(convert(-128.9, &CType::SChar), IrConst::I8(-128));
+        assert_eq!(convert(-32768.9, &CType::Short), IrConst::I16(-32768));
+        assert_eq!(convert(-2147483648.0, &CType::Int), IrConst::I32(i32::MIN));
+        assert_eq!(convert(2147483647.9, &CType::Int), IrConst::I32(i32::MAX));
+        assert_eq!(
+            convert(18446744073709549568.0, &CType::ULongLong),
+            IrConst::I64(0xffff_ffff_ffff_f800u64 as i64)
         );
     }
 }

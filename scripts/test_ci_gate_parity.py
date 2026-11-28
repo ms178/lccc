@@ -397,7 +397,20 @@ class UniversalContractTest(unittest.TestCase):
             values = f"python3 scripts/x86_intrinsic_values.py --check --lccc {lccc}"
             types = f"python3 scripts/x86_intrinsic_types.py --check --lccc {lccc}"
             matrix = f"python3 scripts/operand_constraint_matrix.py --check --lccc {lccc}"
+            conversions = (
+                f"python3 scripts/arithmetic_conversion_matrix.py --check --lccc {lccc}")
             for name, old, new in (
+                ("the conversions without --check", conversions,
+                 conversions.replace(" --check", "")),
+                ("the conversions of another binary", conversions,
+                 conversions.replace(lccc, "/usr/bin/gcc")),
+                ("the conversions of one target", conversions,
+                 conversions + " --target i686"),
+                ("the conversions at one level", conversions, conversions + " --opt=-O0"),
+                ("the single conversions only", conversions, conversions + " --no-chains"),
+                ("the first conversions only", conversions, conversions + " --limit 400"),
+                ("the conversions written and not run", conversions,
+                 conversions + " --emit /tmp/rows"),
                 ("the matrix without --check", matrix, matrix.replace(" --check", "")),
                 ("the matrix of another binary", matrix, matrix.replace(lccc, "/usr/bin/gcc")),
                 ("one table of the matrix", matrix, matrix + " --table unary"),
@@ -428,7 +441,8 @@ class UniversalContractTest(unittest.TestCase):
             # line: the first `--gcc` after the program's name is its own.
             for program in ("check_x86_prefetch.py", "x86_intrinsic_census.py",
                             "x86_intrinsic_types.py", "x86_intrinsic_values.py",
-                            "operand_constraint_matrix.py --check"):
+                            "operand_constraint_matrix.py --check",
+                            "arithmetic_conversion_matrix.py --check"):
                 start = text.index(f"python3 scripts/{program}")
                 at = text.index(gcc, start)
                 self.assertLess(at - start, 200, program)
@@ -468,7 +482,8 @@ class UniversalContractTest(unittest.TestCase):
         # Deleting a gate from one mirror leaves a contract nothing matches.
         for program in ("check_x86_prefetch.py", "x86_intrinsic_census.py",
                         "x86_intrinsic_types.py", "x86_intrinsic_values.py",
-                        "operand_constraint_matrix.py"):
+                        "operand_constraint_matrix.py",
+                        "arithmetic_conversion_matrix.py"):
             with self.subTest(program=program, edit="gone from the workflow"):
                 kept = "\n".join(line for line in self.hosted.splitlines()
                                  if program not in line)

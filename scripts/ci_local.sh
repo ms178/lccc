@@ -1467,6 +1467,15 @@ gate "operand-constraint-matrix-self-test" fast \
 gate "operand-constraint-matrix" slow \
     python3 scripts/operand_constraint_matrix.py --check --lccc "$LCCC" --gcc "${GCC16:-gcc-16}"
 
+# Every conversion between the arithmetic types against GCC 16.2, in every
+# place the compiler performs one (the constants of the language, an
+# expression, an initializer, a const object, the optimizer, the emitted
+# code): 49,752 rows of seven cells on x86-64 and i686, optimized and not.
+gate "arithmetic-conversion-matrix-self-test" fast \
+    python3 scripts/arithmetic_conversion_matrix.py --self-test
+gate "arithmetic-conversion-matrix" slow \
+    python3 scripts/arithmetic_conversion_matrix.py --check --lccc "$LCCC" --gcc "${GCC16:-gcc-16}"
+
 # Clang ext_vector_type component access against the Clang 23.1.5 oracle:
 # LCCC's diagnostics for ext_vector_select/errors.c equal Clang's (line,
 # column, message), LCCC accepts exactly the forms Clang accepts and puts the

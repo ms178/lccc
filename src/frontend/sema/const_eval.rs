@@ -395,84 +395,51 @@ impl<'a> SemaConstEval<'a> {
                     return shared_const_eval::f128_to_ctype(&value, &target_ctype);
                 }
 
-                // Handle I128 source: use full 128-bit value to avoid truncation
-                // through the u64-based eval_const_expr_as_bits path
-                if let IrConst::I128(v128) = src_val {
-                    let target_size = self.ctype_size(&target_ctype);
-                    // Determine source signedness for int-to-float conversions
-                    let src_unsigned = self
-                        .lookup_expr_type(inner)
-                        .is_some_and(|ct| ct.is_unsigned());
-                    return self.cast_i128_to_ctype(v128, &target_ctype, target_size, src_unsigned);
-                }
-
-                // Integer source: use bit-based cast chain evaluation
-                let (bits, _src_signed) = self.eval_const_expr_as_bits(inner)?;
-                let target_size = self.ctype_size(&target_ctype);
-                let target_width = target_size * 8;
-                let target_signed = !target_ctype.is_unsigned() && !target_ctype.is_pointer_like();
-
-                // For 128-bit targets, we need to sign-extend or zero-extend from 64 bits
-                // based on the *source* expression's signedness, not the target's.
-                // E.g., (unsigned __int128)(-1) should be all-ones (sign-extend from signed source),
-                // but (unsigned __int128)(0xFFFFFFFFFFFFFFFFULL) should be 0x0000...FFFF (zero-extend).
-                if target_size == 16 && !matches!(&target_ctype, CType::LongDouble) {
-                    // Determine source signedness: try type map first, then infer, default signed
-                    let src_signed = self
-                        .lookup_expr_type(inner)
-                        .or_else(|| self.infer_expr_ctype(inner))
-                        .is_none_or(|ct| !ct.is_unsigned());
-                    let v128 = if src_signed {
-                        // Sign-extend: u64 -> i64 (reinterpret) -> i128 (sign-extend)
-                        (bits as i64) as i128
-                    } else {
-                        // Zero-extend: u64 -> i128
-                        bits as i128
-                    };
-                    return Some(IrConst::I128(v128));
-                }
-
-                // _Bool conversion is by VALUE (C11 6.3.1.2: nonzero -> 1),
-                // never by bit truncation: it must see the FULL source
-                // bits.  Truncating to 8 bits first folds (_Bool)256,
-                // (_Bool)65536 and (_Bool)67106816ULL to 0 -- the dual of
-                // the (_Bool)61-stays-61 bug fixed in bits_to_irconst,
-                // whose normalization never sees the bits this truncation
-                // already dropped.  Found by the resurrected YARPGen
-                // engine (seed 20261023; regress_const_bool_cast_zero_lowbyte).
-                if matches!(target_ctype, CType::Bool) {
-                    return Some(shared_const_eval::c_bool_const(bits));
-                }
-
-                // Truncate to target width
-                let truncated = if target_width >= 64 {
-                    bits
-                } else if target_width == 0 {
-                    return None; // void cast
-                } else {
-                    bits & ((1u64 << target_width) - 1)
+                // An integer source. The constant is the operand's value,
+                // sign- or zero-extended by the type the operand has, so
+                // its own bits are the integer to convert. Sema makes no
+                // decimal constant; one that ever arrived here has no
+                // integer value and stays unfolded.
+                //
+                // The operand used to be walked a second time, re-deriving
+                // the bits by truncating at each cast on the way as if every
+                // one were an integer of the cast's size: a floating cast in
+                // a chain was a truncation to 32 or 64 bits and a long
+                // double leaf was 0 (`(long)(int)(long double)5.9L` folded
+                // to 0, `(long long)(float)3000000000u` to -1294967296).
+                let value = match src_val {
+                    IrConst::I128(v) => v,
+                    ref other => i128::from(other.to_i64()?),
                 };
-
-                // For int-to-float conversions, we need the *source* signedness
-                // (not target) to correctly interpret the bit pattern. E.g.,
-                // (double)(unsigned long)0xFFFFFFFFFFFFFFFF should produce
-                // 18446744073709551615.0, not -1.0.
-                // Convert the whole source integer value (never truncated to
-                // `float`'s 32 bits: `(float)9223372036854775808ul` is 2^63,
-                // not 0).
-                if matches!(
+                // Whether a set top bit is a value bit. The carrier answers
+                // for a type narrower than itself; an `unsigned long` or an
+                // `unsigned __int128` with that bit set needs its type, and
+                // only where the conversion reads the bit as more than a
+                // bit: into a wider integer or a floating type.
+                let reads_magnitude = matches!(
                     target_ctype,
-                    CType::Float | CType::Double | CType::LongDouble
-                ) {
-                    let src_signed = self
-                        .lookup_expr_type(inner)
+                    CType::Float
+                        | CType::Double
+                        | CType::LongDouble
+                        | CType::Int128
+                        | CType::UInt128
+                );
+                let unsigned_source = if value < 0 && reads_magnitude {
+                    self.lookup_expr_type(inner)
                         .or_else(|| self.infer_expr_ctype(inner))
-                        .is_none_or(|ct| !ct.is_unsigned());
-                    return self.bits_to_irconst(bits, &target_ctype, src_signed);
-                }
-
-                // Convert to IrConst based on target CType
-                self.bits_to_irconst(truncated, &target_ctype, target_signed)
+                        .filter(CType::is_unsigned)
+                } else {
+                    None
+                };
+                let (value, unsigned) = match unsigned_source {
+                    // The bits of the operand's type are its value.
+                    Some(ct) => match self.ctype_size(&ct) * 8 {
+                        bits @ 1..=127 => (value & ((1i128 << bits) - 1), false),
+                        _ => (value, true),
+                    },
+                    None => (value, false),
+                };
+                self.integer_const_to_ctype(value, unsigned, &target_ctype)
             }
 
             // A member of a C23 `constexpr` structure or union object (or a
@@ -641,16 +608,10 @@ impl<'a> SemaConstEval<'a> {
                         let live_ct = self
                             .lookup_expr_type(live)
                             .or_else(|| self.infer_expr_ctype(live));
-                        if common_ct.is_floating()
-                            && live_ct.as_ref().is_some_and(CType::is_integer)
-                        {
-                            let signed = live_ct.as_ref().is_none_or(|t| !t.is_unsigned());
-                            if let IrConst::I128(v128) = value {
-                                let size = self.ctype_size(&common_ct);
-                                return self.cast_i128_to_ctype(v128, &common_ct, size, !signed);
+                        if common_ct.is_floating() {
+                            if let Some(arm) = live_ct.as_ref().filter(|ct| ct.is_integer()) {
+                                return self.integer_arm_to_floating(&value, arm, &common_ct);
                             }
-                            let (bits, _) = shared_const_eval::irconst_to_bits(&value);
-                            return self.bits_to_irconst(bits, &common_ct, signed);
                         }
                         match common_ct {
                             CType::Double => match value {
@@ -698,16 +659,10 @@ impl<'a> SemaConstEval<'a> {
                         let live_ct = self
                             .lookup_expr_type(live)
                             .or_else(|| self.infer_expr_ctype(live));
-                        if common_ct.is_floating()
-                            && live_ct.as_ref().is_some_and(CType::is_integer)
-                        {
-                            let signed = live_ct.as_ref().is_none_or(|t| !t.is_unsigned());
-                            if let IrConst::I128(v128) = value {
-                                let size = self.ctype_size(&common_ct);
-                                return self.cast_i128_to_ctype(v128, &common_ct, size, !signed);
+                        if common_ct.is_floating() {
+                            if let Some(arm) = live_ct.as_ref().filter(|ct| ct.is_integer()) {
+                                return self.integer_arm_to_floating(&value, arm, &common_ct);
                             }
-                            let (bits, _) = shared_const_eval::irconst_to_bits(&value);
-                            return self.bits_to_irconst(bits, &common_ct, signed);
                         }
                         match common_ct {
                             CType::Double => match value {
@@ -1200,34 +1155,6 @@ impl<'a> SemaConstEval<'a> {
         None
     }
 
-    /// Evaluate a constant expression, returning raw u64 bits and signedness.
-    /// Preserves signedness through cast chains for proper widening.
-    fn eval_const_expr_as_bits(&self, expr: &Expr) -> Option<(u64, bool)> {
-        match expr {
-            Expr::Cast(target_type, inner, _, _) => {
-                let (bits, _src_signed) = self.eval_const_expr_as_bits(inner)?;
-                let target_ctype = self.type_spec_to_ctype(target_type);
-                // _Bool: the value is 0/1 by truthiness of the FULL
-                // source bits, not by truncation to 8 bits (C11 6.3.1.2;
-                // see the Cast arm in eval_const_expr).
-                if matches!(target_ctype, CType::Bool) {
-                    return Some((u64::from(shared_const_eval::c_bool_truth(bits)), false));
-                }
-                let target_width = self.ctype_size(&target_ctype) * 8;
-                let target_signed = !target_ctype.is_unsigned() && !target_ctype.is_pointer_like();
-                Some(const_arith::truncate_and_extend_bits(
-                    bits,
-                    target_width,
-                    target_signed,
-                ))
-            }
-            _ => {
-                let val = self.eval_const_expr(expr)?;
-                Some(shared_const_eval::irconst_to_bits(&val))
-            }
-        }
-    }
-
     /// Evaluate the offsetof pattern: &((type*)0)->member
     /// Also handles nested member access like &((type*)0)->data.x
     fn eval_offsetof_pattern(&self, expr: &Expr) -> Option<IrConst> {
@@ -1460,179 +1387,94 @@ impl<'a> SemaConstEval<'a> {
         shared_const_eval::const_truth(val, self.const_ctype(expr).as_ref())
     }
 
-    /// Convert raw bits to an IrConst based on target CType.
-    ///
-    /// For unsigned sub-int types (UChar, UShort, Bool), we store the value
-    /// as IrConst::I32 with zero-extension rather than I8/I16, because IrConst
-    /// only has signed I8/I16 variants. Without this, `(unsigned short)(-1)` would
-    /// be stored as `I16(-1)`, and `to_i64()` would sign-extend to -1 instead of
-    /// 65535 -- causing `(unsigned short)(-1) << 1` to evaluate as -2 instead of
-    /// 131070. This matches C's integer promotion (sub-int → int).
-    fn bits_to_irconst(&self, bits: u64, target: &CType, target_signed: bool) -> Option<IrConst> {
-        let size = self.ctype_size(target);
-        Some(match size {
-            1 => {
-                if matches!(target, CType::Bool) {
-                    // C11 6.3.1.2: any nonzero value converted to _Bool becomes 1.
-                    // Without this, (_Bool)61 would stay 61 (stored as I32(61)) and
-                    // change loop trip counts / boolean arithmetic. Bug found via
-                    // Regehr yarpgen differential test regress_const_bool_cast_normalization.
-                    IrConst::I32(if bits != 0 { 1 } else { 0 })
-                } else if !target_signed {
-                    // Unsigned char/bool: store as I32 to preserve unsigned value
-                    // through integer promotion (e.g., (unsigned char)255 → I32(255), not I8(-1))
-                    IrConst::I32(bits as u8 as i32)
-                } else {
-                    IrConst::I8(bits as i8)
-                }
+    /// The integer arm of a conditional whose common type is floating, in
+    /// that type (C11 6.5.15p5): the whole integer, read by the signedness
+    /// of the arm's own type, rounded once.  `1 ? -1 : 1.0` is -1.0 and
+    /// `1 ? 0xffffffffffffffffUL : 1.0f` is 2^64, the carrier's -1 or not.
+    fn integer_arm_to_floating(
+        &self,
+        value: &IrConst,
+        arm: &CType,
+        common: &CType,
+    ) -> Option<IrConst> {
+        let integer = match value {
+            IrConst::I128(v) => *v,
+            other => i128::from(other.to_i64()?),
+        };
+        let (integer, unsigned) = if arm.is_unsigned() {
+            // The bits of the arm's type are its value.
+            match self.ctype_size(arm) * 8 {
+                bits @ 1..=127 => (integer & ((1i128 << bits) - 1), false),
+                _ => (integer, true),
             }
-            2 => {
-                if !target_signed {
-                    // Unsigned short: store as I32 to preserve unsigned value
-                    // through integer promotion (e.g., (unsigned short)65535 → I32(65535), not I16(-1))
-                    IrConst::I32(bits as u16 as i32)
-                } else {
-                    IrConst::I16(bits as i16)
-                }
-            }
-            4 => {
-                if matches!(target, CType::Float) {
-                    let int_val = if target_signed {
-                        bits as i64 as f32
-                    } else {
-                        bits as f32
-                    };
-                    IrConst::F32(int_val)
-                } else if !target_signed {
-                    // Unsigned 32-bit: use I64 to preserve unsigned semantics.
-                    // IrConst::I32 is signed, so values >= 0x80000000 would sign-extend
-                    // incorrectly when converted to i64 for 64-bit comparisons.
-                    IrConst::I64(bits as u32 as i64)
-                } else {
-                    IrConst::I32(bits as i32)
-                }
-            }
-            8 => {
-                if matches!(target, CType::Double) {
-                    let int_val = if target_signed {
-                        bits as i64 as f64
-                    } else {
-                        bits as f64
-                    };
-                    IrConst::F64(int_val)
-                } else {
-                    IrConst::I64(bits as i64)
-                }
-            }
-            16 => {
-                if matches!(target, CType::LongDouble) {
-                    // Use direct integer-to-x87 conversion to preserve full 64-bit
-                    // precision (x87 has 64-bit mantissa, unlike f64's 52-bit).
-                    if target_signed {
-                        IrConst::long_double_from_i64(bits as i64)
-                    } else {
-                        IrConst::long_double_from_u64(bits)
-                    }
-                } else {
-                    IrConst::I128(bits as i128) // __int128 / unsigned __int128
-                }
-            }
-            _ => {
-                // Pointer types and other 8-byte types
-                if target.is_pointer_like() {
-                    IrConst::I64(bits as i64)
-                } else {
-                    return None;
-                }
-            }
-        })
+        } else {
+            (integer, false)
+        };
+        self.integer_const_to_ctype(integer, unsigned, common)
     }
 
-    /// Cast a full 128-bit integer value to a target CType.
+    /// The constant an integer converts to in the type `target`: `_Bool` by
+    /// value (C11 6.3.1.2), an integer or pointer type by its low bits
+    /// (6.3.1.3), a floating type by one rounding to nearest (6.3.1.4p2).
     ///
-    /// This handles casts from __int128/unsigned __int128 without going through the
-    /// u64-based eval_const_expr_as_bits path, which would truncate the upper 64 bits.
-    /// For targets <= 64 bits, extract the lower bits. For 128-bit targets, preserve
-    /// the full value.
-    fn cast_i128_to_ctype(
+    /// `value` is the integer. `unsigned` says that its top bit, when set,
+    /// is a value bit of an `unsigned __int128` and not a sign.
+    ///
+    /// A floating target takes the whole integer: nothing is cut to the
+    /// target's width first. The width of a `float` says nothing about the
+    /// integers it holds, and cutting made `(float)-1` the conversion of
+    /// 0xffffffff (4294967296.0f, so `(float)-1 > 0` was 1) and
+    /// `(float)0x100000001LL` 1.0f. Floating targets are matched by type,
+    /// not by size: a `long double` has 12 bytes on i686, where a cast to
+    /// it was not a constant at all.
+    ///
+    /// `None` for every other target: a complex, decimal, vector or
+    /// aggregate type has no integer carrier, and one with the size of an
+    /// integer type is not that integer (`(float _Complex)1` is not the
+    /// eight bytes of 1).
+    ///
+    /// For unsigned sub-int types (UChar, UShort) the value is stored
+    /// zero-extended in IrConst::I32 rather than I8/I16, because IrConst
+    /// only has signed I8/I16 variants: `(unsigned short)(-1)` as `I16(-1)`
+    /// would read back as -1 instead of 65535 through `to_i64()`, and
+    /// `(unsigned short)(-1) << 1` would be -2 instead of 131070. An
+    /// unsigned 32-bit value is stored zero-extended in I64 for the same
+    /// reason.
+    fn integer_const_to_ctype(
         &self,
-        v128: i128,
+        value: i128,
+        unsigned: bool,
         target: &CType,
-        target_size: usize,
-        src_unsigned: bool,
     ) -> Option<IrConst> {
-        let bits_lo = v128 as u64; // lower 64 bits
-        let target_signed = !target.is_unsigned() && !target.is_pointer_like();
-        Some(match target_size {
-            0 => return None, // void cast
-            1 => {
-                if matches!(target, CType::Bool) {
-                    // C11 6.3.1.2 _Bool normalization for the I128-source
-                    // cast path: truth is a property of the FULL value --
-                    // (unsigned __int128)1 << 100 has zero low 64 bits but
-                    // converts to _Bool 1.
-                    shared_const_eval::c_bool_const_i128(v128)
-                } else if !target_signed {
-                    IrConst::I32(bits_lo as u8 as i32)
-                } else {
-                    IrConst::I8(bits_lo as i8)
+        let low = value as u64;
+        Some(match target {
+            // Truth is a property of the whole value: `(_Bool)256` and
+            // `(_Bool)((unsigned __int128)1 << 100)` are 1.
+            CType::Bool => shared_const_eval::c_bool_const_i128(value),
+            CType::Float if unsigned => IrConst::F32(value as u128 as f32),
+            CType::Float => IrConst::F32(value as f32),
+            CType::Double if unsigned => IrConst::F64(value as u128 as f64),
+            CType::Double => IrConst::F64(value as f64),
+            CType::LongDouble if unsigned => IrConst::long_double_from_u128(value as u128),
+            CType::LongDouble => IrConst::long_double_from_i128(value),
+            CType::Int128 | CType::UInt128 => IrConst::I128(value),
+            _ if target.is_integer()
+                || target.is_pointer_like()
+                || matches!(target, CType::NullPtr) =>
+            {
+                let signed = !target.is_unsigned() && !target.is_pointer_like();
+                match (self.ctype_size(target), signed) {
+                    (1, true) => IrConst::I8(low as i8),
+                    (1, false) => IrConst::I32(i32::from(low as u8)),
+                    (2, true) => IrConst::I16(low as i16),
+                    (2, false) => IrConst::I32(i32::from(low as u16)),
+                    (4, true) => IrConst::I32(low as i32),
+                    (4, false) => IrConst::I64(i64::from(low as u32)),
+                    (8, _) => IrConst::I64(low as i64),
+                    _ => return None,
                 }
             }
-            2 => {
-                if !target_signed {
-                    IrConst::I32(bits_lo as u16 as i32)
-                } else {
-                    IrConst::I16(bits_lo as i16)
-                }
-            }
-            4 => {
-                if matches!(target, CType::Float) {
-                    // int-to-float: signedness comes from the source type
-                    let fv = if src_unsigned {
-                        (v128 as u128) as f32
-                    } else {
-                        v128 as f32
-                    };
-                    IrConst::F32(fv)
-                } else if !target_signed {
-                    IrConst::I64(bits_lo as u32 as i64)
-                } else {
-                    IrConst::I32(bits_lo as i32)
-                }
-            }
-            8 => {
-                if matches!(target, CType::Double) {
-                    let fv = if src_unsigned {
-                        (v128 as u128) as f64
-                    } else {
-                        v128 as f64
-                    };
-                    IrConst::F64(fv)
-                } else {
-                    IrConst::I64(bits_lo as i64)
-                }
-            }
-            16 => {
-                if matches!(target, CType::LongDouble) {
-                    // Use direct integer-to-x87 conversion to preserve full 64-bit
-                    // mantissa precision (x87 has 64-bit mantissa, unlike f64's 52-bit).
-                    if src_unsigned {
-                        IrConst::long_double_from_u128(v128 as u128)
-                    } else {
-                        IrConst::long_double_from_i128(v128)
-                    }
-                } else {
-                    // __int128 / unsigned __int128: preserve full 128-bit value
-                    IrConst::I128(v128)
-                }
-            }
-            _ => {
-                if target.is_pointer_like() {
-                    IrConst::I64(bits_lo as i64)
-                } else {
-                    return None;
-                }
-            }
+            _ => return None,
         })
     }
 
