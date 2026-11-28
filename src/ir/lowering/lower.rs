@@ -3172,6 +3172,19 @@ impl Lowerer {
             CType::Float128 => return val,
             _ => return val,
         };
+        // An integer helper takes an `int`, a `long long` or an `__int128`:
+        // widen the operand to that by its own type. A `signed char` or an
+        // `unsigned short` handed over as if it were already an `int` is
+        // whatever its register holds above its own bits
+        // (`(_Float128)(unsigned short)c` of a `signed char c = -128` was
+        // 4294967168), and a 32-bit `long` handed to `__floatditf` on i686
+        // is half of the argument.
+        let own_ty = IrType::from_ctype(from_ct);
+        let val = if from_ct.is_integer() && own_ty.size() != arg_ty.size() {
+            self.emit_implicit_cast(val, own_ty, arg_ty)
+        } else {
+            val
+        };
         let dest = self.emit_softfloat_call(
             helper,
             vec![val],
