@@ -143,6 +143,9 @@ pub struct FunctionInfo {
     pub is_defined: bool,
     /// No written declaration has replaced this legacy implicit declaration.
     is_implicit: bool,
+    /// The definition is an `inline` one: what a header's function is, and a
+    /// program's own external function is not.
+    is_inline_definition: bool,
     /// Whether the function is declared with __attribute__((noreturn)) or _Noreturn
     pub is_noreturn: bool,
     /// Whether the function's return type has a `const` base specifier (`const T *f()`).
@@ -167,6 +170,17 @@ pub struct FunctionInfo {
 }
 
 impl FunctionInfo {
+    /// The function was never declared: this is the `int f()` an undeclared
+    /// call brought with it.
+    pub fn is_implicit(&self) -> bool {
+        self.is_implicit
+    }
+
+    /// The function is defined, and `inline`.
+    pub fn is_inline_definition(&self) -> bool {
+        self.is_inline_definition
+    }
+
     /// Callable type, without leaking K&R body parameter declarations into
     /// function-pointer inference. Lowering still reads `params` for the ABI.
     pub(super) fn call_type(&self) -> FunctionType {
@@ -787,6 +801,7 @@ impl SemanticAnalyzer {
             prototype,
             is_defined: true,
             is_implicit: false,
+            is_inline_definition: func.attrs.is_inline(),
             is_noreturn: func.attrs.is_noreturn(),
             return_base_const: self
                 .resolve_return_base_const(&func.return_type, func.return_base_const),
@@ -1073,6 +1088,7 @@ impl SemanticAnalyzer {
             prototype,
             is_defined: true,
             is_implicit: false,
+            is_inline_definition: func.attrs.is_inline(),
             is_noreturn: func.attrs.is_noreturn() || prior_noreturn,
             return_base_const: self
                 .resolve_return_base_const(&func.return_type, func.return_base_const)
@@ -2017,6 +2033,7 @@ impl SemanticAnalyzer {
                                         prototype,
                                         is_defined: false,
                                         is_implicit: false,
+                                        is_inline_definition: false,
                                         is_noreturn,
                                         return_base_const: self.resolve_return_base_const(
                                             &decl.type_spec,
@@ -2103,6 +2120,7 @@ impl SemanticAnalyzer {
                             prototype,
                             is_defined: false,
                             is_implicit: false,
+                            is_inline_definition: false,
                             is_noreturn,
                             return_base_const,
                             return_pointer_const_levels: return_levels,
@@ -8621,6 +8639,7 @@ dereference it before applying '->' to it?"
                         prototype: None,
                         is_defined: false,
                         is_implicit: true,
+                        is_inline_definition: false,
                         is_noreturn: false,
                         return_base_const: false,
                         return_pointer_const_levels: 0,

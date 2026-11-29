@@ -290,6 +290,12 @@ impl Lowerer {
         if !compiler_builtin && !self.builtin_policy.may_assume(name) {
             return None;
         }
+        // A public intrinsic name is the intrinsic because a header defines
+        // it. One the program declares for itself is the program's function,
+        // and its call is an ordinary call.
+        if name.starts_with("_mm") && self.program_declares_intrinsic_name(name) {
+            return None;
+        }
 
         // GCC -fbuiltin (the default) expands abs/labs/llabs as the corresponding
         // integer absolute-value even when the user later provides a definition
@@ -821,6 +827,41 @@ impl Lowerer {
     /// second. The header-private spellings (`__lccc_*`) are not asked: they
     /// are declared by the generated header, each with the type its one
     /// caller there expects.
+    /// Whether `name`, the public name of an x86 intrinsic, is a function
+    /// the program declares for itself.
+    ///
+    /// gcc.c-torture/compile/pr39928-2.c:
+    ///
+    /// ```c
+    /// typedef _Complex float __m128;
+    /// extern __m128 _mm_sub_ps (__m128 __A, __m128 __B);
+    /// extern __m128 _mm_mul_ps (__m128 __A, __m128 __B);
+    /// __m128 vq_nbest (const __m128 *codebook, __m128 d, __m128 in)
+    /// { return _mm_sub_ps (d, _mm_mul_ps (in, *codebook++)); }
+    /// ```
+    ///
+    /// GCC has no builtin of these names. They are functions that
+    /// `<xmmintrin.h>` defines, and without the header they are whatever the
+    /// program declares: here two external functions of complex operands,
+    /// which GCC calls. lccc lowers the names themselves, so it must tell
+    /// whose declaration is in scope, and the difference is in the
+    /// definition. A header DEFINES its intrinsics, inline (`static inline`
+    /// in lccc's, `extern inline` in GCC's and Clang's; no header here holds
+    /// a bare prototype of one). A name that is declared and never defined,
+    /// or defined as an ordinary function, is the program's. A name never
+    /// declared stays the intrinsic, and is refused where its implicit `int`
+    /// cannot hold the result.
+    ///
+    /// The test above was compiled as the intrinsic over operands that were
+    /// no vectors, and then, once the type of an intrinsic call was checked,
+    /// refused with "no declaration of '_mm_sub_ps' is in scope".
+    fn program_declares_intrinsic_name(&self, name: &str) -> bool {
+        let key = self.callee_signature_key(name);
+        self.sema_functions
+            .get(key.as_str())
+            .is_some_and(|declared| !declared.is_implicit() && !declared.is_inline_definition())
+    }
+
     fn mistyped_x86_vector_call(&self, name: &str, bytes: usize) -> Option<String> {
         if !(name.starts_with("_mm") || name.starts_with("__builtin_ia32_")) {
             return None;
