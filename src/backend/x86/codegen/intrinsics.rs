@@ -3349,6 +3349,21 @@ impl X86Codegen {
                 }
                 return;
             }
+            // A vector parameter that lives in memory, in the one slot that
+            // is both its parameter object and its home
+            // (`vec_param_slot_shared`): the prologue stored the incoming
+            // argument there, which is this load's source and its
+            // destination.  A 256-bit value is about to be read at that
+            // width, so the `vzeroupper` obligation is armed as the load
+            // this replaces armed it (a register argument armed it at entry
+            // already; one that arrived in memory did not).
+            if self.state.vec_param_slot_shared.contains(&d.0) {
+                self.state.vector_values.insert(d.0);
+                if op.vector_home_width() == Some(32) {
+                    self.state.dirty_upper_ymm = true;
+                }
+                return;
+            }
         }
         // VLFOLD: an eligible single-use 256-bit or 128-bit load emits
         // nothing; its adjacent consumer folds the source memory operand.
