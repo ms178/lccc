@@ -2855,27 +2855,8 @@ impl X86Codegen {
             func,
             callee_save_reserve,
             |space, alloc_size, align| {
-                // 4-byte granularity for 4-byte spill slots (small values):
-                // rounding them to 8 would defeat the frame-size halving that
-                // fixes pcre2-style stack overflow in deep recursion. Slots
-                // wider than 4 bytes keep the 8-byte rounding; alignment
-                // requests of 16+ (over-aligned allocas, vectors) are honoured
-                // exactly as before.
-                let is_small_alloc = alloc_size <= 4;
-                let effective_align = if align > 0 {
-                    align.max(8)
-                } else if is_small_alloc {
-                    4
-                } else {
-                    8
-                };
-                let alloc = if is_small_alloc {
-                    4
-                } else {
-                    (alloc_size + 7) & !7
-                };
-                let new_space = fpo_align_new_space(space, alloc, effective_align, fpo);
-                (-new_space, new_space)
+                let end = frame_slot_end(space, alloc_size, align, fpo);
+                (-end, end)
             },
             &reg_assigned,
             // Dead-param-alloca stability must see the SAME callee-saved
@@ -5380,6 +5361,228 @@ pub(super) fn ret_xmm_bits(
         IrType::F32 | IrType::D32 => 32,
         IrType::F64 | IrType::D64 => 64,
         _ => RET_XMM_BITS_UNKNOWN,
+    }
+}
+
+/// Where the next x86-64 frame slot ends: the depth, below the frame base,
+/// of the lowest byte of an object of `alloc_size` bytes placed under the
+/// `space` bytes already taken, at alignment `align` (0 = natural).  The
+/// slot is the bytes `[-end, -end + size)`, where `size` is `alloc_size`
+/// rounded to the slot granularity; `end` is the new `space`.
+///
+/// Granularity: a slot of at most four bytes takes four (rounding those to
+/// eight would undo the frame halving that keeps deeply recursive code such
+/// as PCRE2 within its stack); anything wider takes a multiple of eight.
+///
+/// Alignment: the frame base is `%rbp` (16-aligned) with a frame pointer.
+/// Without one it is the entry `%rsp`, which is 8 modulo 16 because the
+/// caller's `call` pushed the return address, so a 16-aligned object ends at
+/// a depth that is 8 modulo 16 (`bias`).  The slot is the SHALLOWEST depth
+/// with the right residue that holds the object: `space + size - bias`
+/// rounded up, plus `bias`.  (Rounding `space + size` up and then adding 8
+/// is aligned too, and was the rule until one aligned slot left the space 8
+/// modulo 16 for the next: every aligned slot after the first skipped sixteen
+/// free bytes, and three 16-byte vectors took 88 bytes of frame where 56
+/// hold them.)
+///
+/// A request above 16 cannot be met statically -- the entry `%rsp` is known
+/// modulo 16 only -- so such an object is padded by `align - 1` and its
+/// address is computed (`alloca_alignments`); the residue chosen here is
+/// then immaterial.
+///
+/// The block-local pool places its entries by `end(base + offset, ..)` with a
+/// 16-aligned `base` (`finalize_deferred_slots`), which is consistent only if
+/// the function commutes with adding a multiple of the alignment to `space`.
+/// It does: `space` enters through one rounded sum.
+fn frame_slot_end(space: i64, alloc_size: i64, align: i64, fpo: bool) -> i64 {
+    let small = alloc_size <= 4;
+    let effective_align = if align > 0 {
+        align.max(8)
+    } else if small {
+        4
+    } else {
+        8
+    };
+    let size = if small { 4 } else { (alloc_size + 7) & !7 };
+    let bias = if fpo && effective_align >= 16 { 8 } else { 0 };
+    // `space + size - bias` is negative only for a four-byte object with a
+    // 16-byte alignment request at the very top of the frame; it then ends
+    // at depth 8, which the clamp states outright.
+    let unbiased = (space + size - bias).max(0);
+    (unbiased + effective_align - 1) / effective_align * effective_align + bias
+}
+
+#[cfg(test)]
+mod frame_slot_end_tests {
+    use super::frame_slot_end;
+
+    const SIZES: [i64; 12] = [1, 4, 5, 8, 12, 16, 24, 32, 40, 48, 64, 100];
+
+    fn granule(size: i64) -> i64 {
+        if size <= 4 { 4 } else { (size + 7) & !7 }
+    }
+
+    /// The depth residue a 16-aligned address has under each frame base.
+    fn residue(fpo: bool) -> i64 {
+        if fpo { 8 } else { 0 }
+    }
+
+    #[test]
+    fn a_slot_holds_its_object_below_the_space_already_taken() {
+        for fpo in [false, true] {
+            for align in [0, 4, 8, 16, 32, 64] {
+                for size in SIZES {
+                    for space in (0..=512).step_by(4) {
+                        let end = frame_slot_end(space, size, align, fpo);
+                        assert!(
+                            end >= space + granule(size),
+                            "space {space} size {size} align {align} fpo {fpo}: ends at {end}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_16_aligned_slot_has_the_residue_of_its_frame_base() {
+        for fpo in [false, true] {
+            for size in SIZES {
+                for space in (0..=512).step_by(4) {
+                    let end = frame_slot_end(space, size, 16, fpo);
+                    assert_eq!(
+                        end.rem_euclid(16),
+                        residue(fpo),
+                        "space {space} size {size} fpo {fpo}: ends at {end}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_slot_wider_than_four_bytes_is_8_aligned() {
+        for fpo in [false, true] {
+            for align in [0, 8] {
+                for size in SIZES.into_iter().filter(|&size| size > 4) {
+                    for space in (0..=512).step_by(4) {
+                        assert_eq!(frame_slot_end(space, size, align, fpo) % 8, 0);
+                    }
+                }
+            }
+        }
+    }
+
+    /// No shallower depth is both aligned and deep enough: the frame carries
+    /// no padding a different placement of the same object would save.
+    #[test]
+    fn a_slot_is_the_shallowest_that_fits() {
+        for fpo in [false, true] {
+            for align in [0, 8, 16] {
+                for size in SIZES {
+                    let step = if align > 0 {
+                        align.max(8)
+                    } else if size <= 4 {
+                        4
+                    } else {
+                        8
+                    };
+                    for space in (0..=512).step_by(4) {
+                        let end = frame_slot_end(space, size, align, fpo);
+                        assert!(
+                            end - step < space + granule(size),
+                            "space {space} size {size} align {align} fpo {fpo}: {end} leaves \
+                             a whole alignment step unused"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The rule the block-local pool relies on (`finalize_deferred_slots`
+    /// maps an entry by `end(base + offset, ..)` with a 16-aligned base).
+    #[test]
+    fn placement_commutes_with_a_16_aligned_base() {
+        for fpo in [false, true] {
+            for align in [0, 8, 16] {
+                for size in SIZES {
+                    for base in [16, 32, 48, 160, 4096] {
+                        for offset in (0..=256).step_by(4) {
+                            assert_eq!(
+                                frame_slot_end(base + offset, size, align, fpo),
+                                base + frame_slot_end(offset, size, align, fpo),
+                                "base {base} offset {offset} size {size} align {align} fpo {fpo}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The pool probes the alignment shift once, with `end(0, 16, 16)`, and
+    /// places 16-aligned entries at 16-aligned offsets: at those offsets the
+    /// slot ends `16 + shift` below the offset, as the pool accounts for it.
+    #[test]
+    fn the_block_local_pool_probe_describes_every_16_aligned_offset() {
+        for fpo in [false, true] {
+            let shift = frame_slot_end(0, 16, 16, fpo) - 16;
+            assert_eq!(shift, residue(fpo));
+            for size in [16, 32] {
+                for offset in (0..=512).step_by(16) {
+                    assert_eq!(frame_slot_end(offset, size, 16, fpo), offset + size + shift);
+                }
+            }
+        }
+    }
+
+    /// Three 16-byte vectors in a frame without a frame pointer: 24, 40, 56.
+    /// The rule this replaces placed them at 24, 56 and 88.
+    #[test]
+    fn consecutive_vector_slots_are_adjacent() {
+        let mut space = 0;
+        let mut ends = Vec::new();
+        for _ in 0..3 {
+            space = frame_slot_end(space, 16, 16, true);
+            ends.push(space);
+        }
+        assert_eq!(ends, [24, 40, 56]);
+
+        let mut space = 0;
+        let mut ends = Vec::new();
+        for _ in 0..3 {
+            space = frame_slot_end(space, 16, 16, false);
+            ends.push(space);
+        }
+        assert_eq!(ends, [16, 32, 48]);
+    }
+
+    /// Slots of mixed kinds never overlap: each starts where the previous
+    /// space ended or below.
+    #[test]
+    fn a_mixed_sequence_never_overlaps() {
+        let requests = [
+            (4, 0),
+            (16, 16),
+            (8, 0),
+            (32, 16),
+            (4, 0),
+            (4, 0),
+            (24, 16),
+            (8, 8),
+        ];
+        for fpo in [false, true] {
+            for start in [0, 8, 16, 24, 40] {
+                let mut space = start;
+                for (size, align) in requests {
+                    let end = frame_slot_end(space, size, align, fpo);
+                    // The object occupies [end - granule, end) in depth.
+                    assert!(end - granule(size) >= space);
+                    space = end;
+                }
+            }
+        }
     }
 }
 
