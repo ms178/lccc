@@ -789,7 +789,13 @@ impl ScratchRenames {
 /// 2. the saved family is pushed exactly once, in the prologue, popped only
 ///    in epilogues, and its incoming value is dead after the push
 ///    ([`FileLiveness`]) — every other mention belongs to the function's
-///    own value;
+///    own value.  `%rbp` is such a family where no frame pointer is set up
+///    (`pushq %rbp` without `movq %rsp, %rbp`) and no line names it beside
+///    `%rsp`: the allocator hands it out as the sixth callee-saved register
+///    when the frame pointer is omitted, and which value gets it is the
+///    allocator's order, not a property of the value -- the trip counter of
+///    `hdr_addn` kept `pushq %rbp`/`popq %rbp` round a leaf that left
+///    `%r11` unused;
 /// 3. the scratch family is mentioned nowhere in the function, and no
 ///    instruction uses it or the saved family implicitly (`cpuid`,
 ///    `cmpxchg16b`, `syscall`, …);
@@ -863,10 +869,15 @@ fn rename_in_function(
     }
 
     // The prologue's callee-saved pushes, after an optional frame setup.
+    // Without the setup `%rbp` is a callee-saved register like the other
+    // five (the allocator hands it out when the frame pointer is omitted),
+    // and its save is one of them.
     let mut j = next_insn(store, infos, start + 1, end);
+    let mut frame_pointer = false;
     if j < end && matches!(infos[j].kind, LineKind::Push { reg: REG_RBP }) {
         let n = next_insn(store, infos, j + 1, end);
         if n < end && infos[n].trimmed(store.get(n)) == "movq %rsp, %rbp" {
+            frame_pointer = true;
             j = next_insn(store, infos, n + 1, end);
         }
     }
@@ -874,9 +885,7 @@ fn rename_in_function(
     while j < end {
         match infos[j].kind {
             LineKind::Push { reg } if is_callee_saved_reg(reg) => saves.push((reg, j)),
-            // A frame-pointer-omitted `%rbp` save: never renamed, but the
-            // pushes after it are still prologue saves.
-            LineKind::Push { reg: REG_RBP } => {}
+            LineKind::Push { reg: REG_RBP } if !frame_pointer => saves.push((REG_RBP, j)),
             _ => break,
         }
         j = next_insn(store, infos, j + 1, end);
@@ -907,6 +916,10 @@ fn rename_in_function(
                 LineKind::Directive if infos[k].cfi != CfiMark::None => {}
                 LineKind::Directive | LineKind::Label => legal = false,
                 _ if HIGH_BYTES.iter().any(|h| t.contains(h)) => legal = false,
+                // `%rbp` beside `%rsp` is a frame pointer being made or
+                // used (`movq %rsp, %rbp`, `leaq -16(%rbp), %rsp`): the
+                // unwind rows that follow name the register, not the value.
+                _ if fam == REG_RBP && infos[k].reg_refs & (1u16 << REG_RSP) != 0 => legal = false,
                 _ => body.push(k),
             }
             if !legal {
@@ -1229,5 +1242,128 @@ mod scratch_rename_tests {
         assert!(proposes(&wrap(
             "    movl %edi, %ebx\n    movl %ebx, %eax\n"
         )));
+    }
+
+    /// The frame pointer is omitted and the allocator gave `%rbp` to the trip
+    /// counter (`hdr_addn` of carry_chain_adders.c after the limb loop was
+    /// split): the sixth callee-saved register is renamed like the other five.
+    const RBP_COUNTER: &str = concat!(
+        "hdr_addn:\n",
+        ".cfi_startproc\n",
+        "    pushq %rbp\n",
+        "    movq %rcx, %r8\n",
+        "    xorl %r10d, %r10d\n",
+        "    xorl %r9d, %r9d\n",
+        "    movq %r8, %rbp\n",
+        "    shrq $2, %rbp\n",
+        "    btl $0, %r10d\n",
+        ".LBB38:\n",
+        "    movq (%rsi, %r9, 8), %rax\n",
+        "    adcq (%rdx, %r9, 8), %rax\n",
+        "    movq %rax, (%rdi, %r9, 8)\n",
+        "    leaq 1(%r9), %r9\n",
+        "    decq %rbp\n",
+        "    jne .LBB38\n",
+        "    setc %r10b\n",
+        "    movl %r10d, %eax\n",
+        "    popq %rbp\n",
+        "    ret\n",
+        ".cfi_endproc\n",
+        ".size hdr_addn, .-hdr_addn\n",
+    );
+
+    #[test]
+    fn an_omitted_frame_pointer_makes_rbp_a_saved_temporary_like_any_other() {
+        let (kept, out) = phase6(RBP_COUNTER);
+        assert_eq!(kept, 1, "{out}");
+        for want in ["movq %r8, %r11", "shrq $2, %r11", "decq %r11"] {
+            assert!(out.contains(want), "{want}:\n{out}");
+        }
+        for gone in ["%rbp", "pushq", "popq"] {
+            assert!(!out.contains(gone), "{gone}:\n{out}");
+        }
+        // Every width of the family is renamed, and a memory operand based
+        // on it (the register holds a pointer, not a frame).
+        let (kept, out) = phase6(concat!(
+            "f:\n",
+            ".cfi_startproc\n",
+            "    pushq %rbp\n",
+            "    movq %rdi, %rbp\n",
+            "    movl 8(%rbp), %eax\n",
+            "    addl %ebp, %eax\n",
+            "    movw %bp, 2(%rsi)\n",
+            "    movb %bpl, (%rsi)\n",
+            "    popq %rbp\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+            ".size f, .-f\n",
+        ));
+        assert_eq!(kept, 1, "{out}");
+        for want in [
+            "movq %rdi, %r11",
+            "movl 8(%r11), %eax",
+            "addl %r11d, %eax",
+            "movw %r11w, 2(%rsi)",
+            "movb %r11b, (%rsi)",
+        ] {
+            assert!(out.contains(want), "{want}:\n{out}");
+        }
+        assert!(!out.contains("bp"), "{out}");
+    }
+
+    /// The whole pipeline: the leaf ends without a save.
+    #[test]
+    fn the_pipeline_drops_the_save_of_a_renamed_rbp() {
+        let out = super::super::super::peephole_optimize(RBP_COUNTER.to_string());
+        assert!(!out.contains("pushq") && !out.contains("popq"), "{out}");
+        assert!(!out.contains("%rbp"), "{out}");
+        assert!(out.contains("decq %r11"), "{out}");
+    }
+
+    /// `%rbp` as a frame pointer is not a value: with the standard setup,
+    /// with one made later, and where the stack pointer is restored from it.
+    #[test]
+    fn rbp_that_is_or_becomes_a_frame_pointer_is_left_alone() {
+        for body in [
+            // The standard setup.
+            "    pushq %rbp\n    movq %rsp, %rbp\n    movl %edi, -4(%rbp)\n    movl -4(%rbp), %eax\n    popq %rbp\n    ret\n",
+            // Made after another save.
+            "    pushq %rbp\n    pushq %rbx\n    movq %rsp, %rbp\n    movl %edi, -4(%rbp)\n    movl -4(%rbp), %eax\n    popq %rbx\n    popq %rbp\n    ret\n",
+            // The stack pointer comes back from it.
+            "    pushq %rbp\n    leaq 8(%rsp), %rbp\n    subq $64, %rsp\n    movl %edi, %eax\n    leaq -8(%rbp), %rsp\n    popq %rbp\n    ret\n",
+            // `leave` reads and writes it without naming it.
+            "    pushq %rbp\n    movq %rdi, %rbp\n    movl (%rbp), %eax\n    leave\n    ret\n",
+        ] {
+            let asm = format!("f:\n.cfi_startproc\n{body}.cfi_endproc\n.size f, .-f\n");
+            let (mut store, mut infos) = lines(&asm);
+            let renames = rename_saved_values_into_free_scratch(&mut store, &mut infos);
+            assert!(renames.renames.iter().all(|r| r.saved != REG_RBP), "{asm}");
+            assert!(
+                !store.build_result(|i| infos[i].is_nop()).contains("%r11"),
+                "{asm}"
+            );
+        }
+    }
+
+    /// The incoming `%rbp` is the caller's: a function that reads it before
+    /// writing it (it has no value of its own there) keeps the register.
+    #[test]
+    fn rbp_read_before_it_is_written_is_the_callers_value() {
+        let asm = concat!(
+            "f:\n",
+            ".cfi_startproc\n",
+            "    pushq %rbp\n",
+            "    movq %rbp, %rax\n",
+            "    movq %rdi, %rbp\n",
+            "    addq %rbp, %rax\n",
+            "    popq %rbp\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+            ".size f, .-f\n",
+        );
+        assert!(!proposes(asm));
+        let (kept, out) = phase6(asm);
+        assert_eq!(kept, 0, "{out}");
+        assert_eq!(out, asm);
     }
 }
