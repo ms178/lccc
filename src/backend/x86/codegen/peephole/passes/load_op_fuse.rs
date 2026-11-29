@@ -2363,7 +2363,11 @@ pub(super) fn fold_copy_into_dying_operand(store: &mut LineStore, infos: &mut [L
         mark_nop(&mut infos[i]);
         replace_line(store, &mut infos[j], j, op_new);
         replace_line(store, &mut infos[k], k, format!("    {reader_new}"));
-        lv.refresh_at(store, infos, j);
+        // The three lines are the whole edit (`j` and `k` are the next
+        // instructions after `i` and `j`): the local splice, exact, instead of
+        // a re-analysis of the function per fold (1.8 s of a 7.3 s compile on
+        // a 36,000-line function).
+        lv.refresh_span(store, infos, i, k);
         changed = true;
         i = k + 1;
     }

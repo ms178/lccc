@@ -95,7 +95,12 @@ pub(super) fn tail_call_marked(store: &LineStore, infos: &[LineInfo], n: usize) 
 /// call's read set. The codegen publishes at most five markers per call
 /// (`VA_CALL`, `CALL_ARGS`, `CHAIN_CALL`, `CALL_FP`, `IPA_KEEP`) directly
 /// after the call text; one line of slack.
-const CALL_MARKER_WINDOW: usize = 6;
+pub(super) const CALL_MARKER_WINDOW: usize = 6;
+
+/// Instructions a spliced refresh may grow its span upwards by
+/// (`FileLiveness::refresh_span`): the reach of a store-to-load forward in
+/// straight-line code, short of re-deriving a whole function line by line.
+const SPAN_GROWTH: usize = 64;
 
 /// Entries per generation of the function-liveness memo (`analyse_function`).
 const FN_CACHE_CAP: usize = 4096;
@@ -481,14 +486,18 @@ thread_local! {
 #[cfg(test)]
 thread_local! {
     pub(super) static LIVENESS_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Whole-function re-analyses asked for by `refresh_at`, directly or as
+    /// the fallback of a refused splice (`liveness_scaling_tests`).
+    pub(super) static FULL_REFRESHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MEMO_HITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static EFFECT_MEMO_HITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Sweeps the last `solve_upper32_zero` needed (convergence-rate test).
     static UPPER_SWEEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// `CCC_VERIFY_LIVENESS_SPAN` (see `FileLiveness::assert_matches_full_analysis`).
-fn verify_span_refresh() -> bool {
+/// `CCC_VERIFY_LIVENESS_SPAN` (see `FileLiveness::assert_matches_full_analysis`
+/// and its `FpLiveness` counterpart).
+pub(super) fn verify_span_refresh() -> bool {
     static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FLAG.get_or_init(|| std::env::var_os("CCC_VERIFY_LIVENESS_SPAN").is_some())
 }
@@ -1331,6 +1340,8 @@ impl FileLiveness {
     /// not see stale data.
     #[expect(clippy::needless_range_loop)]
     pub(super) fn refresh_at(&mut self, store: &LineStore, infos: &[LineInfo], idx: usize) {
+        #[cfg(test)]
+        FULL_REFRESHES.with(|count| count.set(count.get() + 1));
         // The bounds recorded by `new` stay valid as long as the delimiting
         // CFI lines are intact (no pass edits them); re-derive otherwise.
         if let Some((start, end)) = self.recorded_function(store, infos, idx) {
@@ -1422,7 +1433,9 @@ impl FileLiveness {
     ///   (no line of it is structural, now or at the last analysis),
     ///   the CFG and every other line's effect are unchanged;
     /// * the span is then re-derived backwards from the live-in of the first
-    ///   real line after it, which the edit did not touch;
+    ///   real line after it, which the edit did not touch, and grown upwards
+    ///   over unchanged straight-line instructions (at most `SPAN_GROWTH`)
+    ///   while its entry live-in differs from the recorded one;
     /// * the splice is then a fixpoint of the edited function whenever the
     ///   span's new entry live-in equals the old one (no predecessor's
     ///   live-out changes; nothing can branch into the span, it has no
@@ -1590,6 +1603,39 @@ impl FileLiveness {
                 old_entry = self.live_in[p];
             }
         }
+        // The entry live-in differs: a register became live into the span
+        // (a store-to-load forward reads the register the store wrote), or
+        // stopped being.  Its definition, or an earlier read, is usually a
+        // few instructions up, so take the unchanged straight-line
+        // instructions above the span into it, one at a time, until the
+        // entry matches.  The lines of a span need not all be edited, so
+        // everything said of the span holds for the grown one; its composite
+        // read sets include the added lines, with the same effect on both
+        // sides.  A grown line is straight-line when it was no structural
+        // line at the last analysis, or is a call out of the function (one
+        // successor, and a read set the marker check above has confirmed; a
+        // call to a local label has a second successor and writes nothing).
+        let mut top = lo;
+        let mut grown = 0;
+        while out != old_entry {
+            let Some(p) = (start + 1..top).rev().find(|&n| self.known[n]) else {
+                return false;
+            };
+            let straight = !self.structural[p]
+                || (infos[p].kind == LineKind::Call && self.effect[p].1 == CALLER_SAVED);
+            if !straight || grown == SPAN_GROWTH {
+                return false;
+            }
+            grown += 1;
+            let (reads, writes) = self.effect[p];
+            let inn = reads | (out & !writes);
+            fresh.push((p, out, inn, reads, writes));
+            out = inn;
+            gen_new = reads | (gen_new & !writes);
+            gen_old = reads | (gen_old & !writes);
+            old_entry = self.live_in[p];
+            top = p;
+        }
         // A register the straight run after the span reads before writing
         // is live at the anchor in EVERY solution, whatever the span does,
         // so losing a read of it in the span cannot matter.  (Bounded: this
@@ -1604,7 +1650,7 @@ impl FileLiveness {
             gen_after |= eff.reads & !killed_after;
             killed_after |= eff.writes;
         }
-        if out != old_entry || (gen_old & !gen_new & anchor & !gen_after) != 0 {
+        if (gen_old & !gen_new & anchor & !gen_after) != 0 {
             return false;
         }
         for p in lo..=hi {
@@ -3945,9 +3991,67 @@ mod tests {
         assert_eq!(lv.live_after(n, 8), Some(false));
     }
 
+    /// A store-to-load forward reads the stored register at the load, so it
+    /// is live from there back to the store: the span grows to the store,
+    /// which read it already, across a call out of the function.
+    #[test]
+    fn refresh_span_grows_to_the_store_a_forward_came_from() {
+        let asm = concat!(
+            "f:\n",
+            ".cfi_startproc\n",
+            "# LCCC_RET_RDX 0\n",
+            "    pushq %rbx\n",
+            "    movq %rdi, %rbx\n",
+            "    movq %rbx, 8(%rsp)\n",
+            "    movq $5, %rdi\n",
+            "    call g\n",
+            "    movq 8(%rsp), %rcx\n",
+            "    addq %rcx, %rax\n",
+            "    popq %rbx\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        );
+        let (mut store, mut infos, mut lv) = build(asm);
+        let spill = line_of(&store, "movq %rbx, 8(%rsp)");
+        let load = line_of(&store, "movq 8(%rsp), %rcx");
+        assert_eq!(lv.live_after(spill, 3), Some(false));
+        edit(&mut store, &mut infos, load, "movq %rbx, %rcx");
+        assert!(
+            lv.try_refresh_span(&store, &infos, load, load),
+            "the span must grow to the spill"
+        );
+        assert_same_as_fresh(&store, &infos, &lv);
+        assert_eq!(lv.live_after(spill, 3), Some(true));
+    }
+
+    /// Growth stops where another path joins.
+    #[test]
+    fn refresh_span_does_not_grow_past_a_label() {
+        let asm = concat!(
+            "f:\n",
+            ".cfi_startproc\n",
+            "# LCCC_RET_RDX 0\n",
+            "    movq %rdi, %rcx\n",
+            "    movq %rcx, 8(%rsp)\n",
+            ".Ljoin:\n",
+            "    movq 8(%rsp), %rax\n",
+            "    subq $1, %rsi\n",
+            "    jne .Ljoin\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        );
+        let (mut store, mut infos, mut lv) = build(asm);
+        let load = line_of(&store, "movq 8(%rsp), %rax");
+        edit(&mut store, &mut infos, load, "movq %rcx, %rax");
+        assert!(!lv.try_refresh_span(&store, &infos, load, load));
+        lv.refresh_span(&store, &infos, load, load);
+        assert_same_as_fresh(&store, &infos, &lv);
+    }
+
     /// An edit that changes the span's live-in (a new upward-exposed read)
-    /// changes predecessors' solutions: refused, then recomputed exactly.
-    /// So is any span touching a structural line.
+    /// and that no unchanged instruction above absorbs changes the solution
+    /// up to the function's entry: refused, then recomputed exactly.  So is
+    /// any span touching a structural line.
     #[test]
     fn refresh_span_refuses_entry_changes_and_structural_lines() {
         let asm = concat!(

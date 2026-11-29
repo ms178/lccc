@@ -996,7 +996,15 @@ fn peephole_optimize_inner(
         ($name:literal, $call:expr) => {
             if ticks.should_run($name) {
                 let pre = verify_dirty.then(|| dirty_state_digest(&store, &infos));
+                let t0 = time_peephole.then(std::time::Instant::now);
                 let c = $call;
+                if let Some(t0) = t0 {
+                    lccc::cli::stderr_line(format_args!(
+                        "[PEEPHOLE-TIME]   p1 {}: {:.1} ms",
+                        $name,
+                        t0.elapsed().as_secs_f64() * 1e3
+                    ));
+                }
                 if let Some(pre) = pre {
                     assert!(
                         c || pre == dirty_state_digest(&store, &infos),
@@ -7585,6 +7593,9 @@ mod dirty_ticks_tests;
 
 #[cfg(test)]
 mod scalar_transfer_tests;
+
+#[cfg(test)]
+mod liveness_scaling_tests;
 
 /// Thread-local test overrides for the dirty-tick knobs, the `test_skips`
 /// pattern: `std::env::set_var` is unsafe under the multithreaded harness

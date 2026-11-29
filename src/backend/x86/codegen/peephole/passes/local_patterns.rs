@@ -5504,7 +5504,8 @@ pub(super) fn eliminate_fp_spill_around_load(
                                 // Change L: "addsd O(%rbp), %xmm0" → "addsd %xmm1, %xmm0"
                                 let new_l = "    addsd %xmm1, %xmm0".to_string();
                                 replace_line(store, &mut infos[l_pos], l_pos, new_l);
-                                oracle.refresh_at(store, infos, i);
+                                // I, K and L are the whole edit (I < K < L).
+                                oracle.refresh_span(store, infos, i, l_pos);
                                 changed = true;
                                 i = l_pos + 1;
                                 continue;
@@ -10663,7 +10664,7 @@ pub(super) fn fuse_staged_add_and_relay(store: &mut LineStore, infos: &mut [Line
                     mark_nop(&mut infos[i]);
                     mark_nop(&mut infos[j]);
                     replace_line(store, &mut infos[k], k, new_text);
-                    dead.invalidate(store, infos, k);
+                    dead.invalidate_span(store, infos, i, k);
                     changed = true;
                     i = k + 1;
                     continue;
@@ -10680,7 +10681,7 @@ pub(super) fn fuse_staged_add_and_relay(store: &mut LineStore, infos: &mut [Line
         let new_text = format!("    {lea_op} {mem_operand}, {x_text}");
         mark_nop(&mut infos[i]);
         replace_line(store, &mut infos[j], j, new_text);
-        dead.invalidate(store, infos, j);
+        dead.invalidate_span(store, infos, i, j);
         changed = true;
         i = j + 1;
     }

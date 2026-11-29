@@ -3318,6 +3318,14 @@ pub(super) fn fold_copy_into_lea_base(store: &mut LineStore, infos: &mut [LineIn
     // invites someone to restore it.  The general rule it violates: a codegen
     // delta attributed to a provably dead store is a measurement error, not a
     // compiler quirk, and the fix is to re-measure, not to pin the dead code.
+    //
+    // ONE solution for the whole pass, built at the first candidate that needs
+    // it and kept current with the exact local splice after every fold.  The
+    // pass used to build a whole-FILE `FileLiveness` per candidate, after
+    // applying the candidate's rewrites, only to ask it one question: 984
+    // candidates in a 36,000-line function cost 2.5 s of a 7.3 s compile
+    // (`CCC_TIME_PEEPHOLE`), growing with the square of the function.
+    let mut lv: Option<FileLiveness> = None;
     let mut changed = false;
     let mut i = 0;
     while i < len {
@@ -3490,7 +3498,30 @@ pub(super) fn fold_copy_into_lea_base(store: &mut LineStore, infos: &mut [LineIn
             continue;
         }
 
-        // --- apply, prove, or roll back -----------------------------------
+        // --- prove, apply, or roll back -----------------------------------
+        //
+        // The proof is "%rB is dead after the LEA in the REWRITTEN text": the
+        // dataflow answer there, or one of the two syntactic proofs
+        // (`provably_dead_lv`).  The dataflow answer does not need the
+        // rewritten text.  `last` is the final line the rewrite touches; the
+        // rewritten `li+1..=last` no longer names %rB (the copy is deleted,
+        // every read is renamed, and a line with an implicit register use
+        // aborted the candidate above), so in the rewritten text %rB is live
+        // after the LEA exactly when it is live after `last`.  And it is live
+        // after `last` in the rewritten text exactly when it is in the
+        // original one: a path from there to a read of %rB that crosses no
+        // write of it either avoids the window, and is then the same path in
+        // both texts, or re-enters it at the LEA (nothing branches into a
+        // window: it holds no label), where the two texts agree again -- both
+        // read %rB there if the address names it, and otherwise the original
+        // overwrites it while the rewritten one passes it on to `last`, the
+        // start of a shorter path of the first kind.  So the pre-edit
+        // solution answers the question at `last`, a real instruction in the
+        // original text (a renamed reader, or the copy itself), and a failed
+        // candidate leaves that solution untouched.
+        let last = rewrites.last().map_or(j, |r| r.0);
+        let lv_ref = lv.get_or_insert_with(|| FileLiveness::new(store, infos));
+        let dead_by_dataflow = lv_ref.live_after(last, b_fam) == Some(false);
         let orig_lea = store.get(li).to_string();
         let orig_copy = store.get(j).to_string();
         replace_line(store, &mut infos[li], li, new_lea);
@@ -3498,14 +3529,14 @@ pub(super) fn fold_copy_into_lea_base(store: &mut LineStore, infos: &mut [LineIn
         for &(idx, _, ref new_t) in &rewrites {
             replace_line(store, &mut infos[idx], idx, new_t.clone());
         }
-        let lv2 = FileLiveness::new(store, infos);
-        // The deadness query is anchored at the LEA line, NOT at the copy:
-        // the copy is NOP-marked at this point and `FileLiveness` only marks
-        // real instructions as known, so a query at its index would answer
-        // `None` and silently degrade the proof to its syntactic fallbacks.
-        // Every line between `li` and `j` is a NOP, so "dead after the LEA"
-        // is exactly "dead after the (deleted) copy" on the rewritten text.
-        if provably_dead_lv(&lv2, store, infos, li, b_fam, &[li, j]) {
+        // The syntactic proofs read the rewritten text; of the solution they
+        // use the recorded function bounds only (`family_private_lv`), which
+        // no rewrite moves.
+        if dead_by_dataflow
+            || dead_in_block_after(store, infos, li + 1, b_fam)
+            || family_private_lv(lv_ref, store, infos, li, b_fam, &[li, j])
+        {
+            lv_ref.refresh_span(store, infos, li, last);
             changed = true;
             i = j + 1;
         } else {

@@ -369,7 +369,9 @@ pub(super) fn fold_fp_register_loads(store: &mut LineStore, infos: &mut [LineInf
         };
         mark_nop(&mut infos[i]);
         replace_line(store, &mut infos[j], j, replacement);
-        lv_ref.refresh_at(store, infos, i);
+        // The load and its consumer are the whole edit: the exact local
+        // splice instead of a re-analysis of the function per fold.
+        lv_ref.refresh_span(store, infos, i, j);
         changed = true;
         i = j + 1;
     }
@@ -511,7 +513,10 @@ pub(super) fn retarget_fp_load_into_copy(store: &mut LineStore, infos: &mut [Lin
         let replacement = format!("    {load_op} {mem}, {b_reg}");
         mark_nop(&mut infos[i]);
         replace_line(store, &mut infos[j], j, replacement);
-        lv_ref.refresh_at(store, infos, i);
+        // The load and the copy are the whole edit (the lines between them
+        // stand): the exact local splice.  A re-analysis of the function
+        // per fold was 9.6 s of an 11 s compile (2,000 `double` statements).
+        lv_ref.refresh_span(store, infos, i, j);
         changed = true;
     }
     changed

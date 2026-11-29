@@ -652,11 +652,13 @@ fn gsf_handle_load(
     load_size: MoveSize,
     slot_entries: &mut [SlotEntry],
     reg_offsets: &mut RegHomes,
-    lv: &mut FileLiveness,
+    lv: &FileLiveness,
     imm_materialize_env: bool,
     zext_nop_env: bool,
-) -> bool {
+) -> Option<usize> {
     let mut changed = false;
+    // A pair fusion also rewrote the store after the load.
+    let mut fused = false;
     // Whether the load instruction still writes its destination register
     // after this handler. A DELETED load (nop'd by the same-register
     // elision or a pair fusion) writes nothing: running the dest-register
@@ -669,7 +671,7 @@ fn gsf_handle_load(
         if is_valid_gp_reg(load_reg) {
             invalidate_reg_flat(slot_entries, reg_offsets, load_reg);
         }
-        return false;
+        return None;
     }
     let mapping = slot_entries
         .iter()
@@ -741,6 +743,7 @@ fn gsf_handle_load(
                     )
                 {
                     mark_nop(&mut infos[i]);
+                    fused = true;
                     changed = true;
                     load_still_writes_reg = false;
                 } else {
@@ -777,6 +780,7 @@ fn gsf_handle_load(
             if imm_fits_store(mapping.imm, load_size) {
                 if try_pair_fuse_imm_store(store, infos, i, mapping.imm, load_reg, load_size, lv) {
                     mark_nop(&mut infos[i]);
+                    fused = true;
                     changed = true;
                     load_still_writes_reg = false;
                 } else if imm_materialize_env {
@@ -819,6 +823,7 @@ fn gsf_handle_load(
                     )
                 {
                     mark_nop(&mut infos[i]);
+                    fused = true;
                     changed = true;
                     load_still_writes_reg = false;
                 } else if !is_epilogue_restore {
@@ -843,7 +848,13 @@ fn gsf_handle_load(
     if load_still_writes_reg && is_valid_gp_reg(load_reg) {
         invalidate_reg_flat(slot_entries, reg_offsets, load_reg);
     }
-    changed
+    changed.then(|| {
+        if fused {
+            next_non_nop(infos, i + 1, infos.len())
+        } else {
+            i
+        }
+    })
 }
 
 /// PAIR FUSION register side: the next non-NOP line after `i` must be a
@@ -858,7 +869,7 @@ fn try_pair_fuse_reg_store(
     src_reg: RegId,
     load_reg: RegId,
     size: MoveSize,
-    lv: &mut FileLiveness,
+    lv: &FileLiveness,
 ) -> bool {
     if !is_valid_gp_reg(src_reg) || src_reg == load_reg {
         return false;
@@ -904,7 +915,6 @@ fn try_pair_fuse_reg_store(
                 base
             );
             replace_line(store, &mut infos[j], j, new_text);
-            lv.refresh_at(store, infos, j);
             return true;
         }
     }
@@ -921,7 +931,7 @@ fn try_pair_fuse_imm_store(
     imm: i64,
     load_reg: RegId,
     size: MoveSize,
-    lv: &mut FileLiveness,
+    lv: &FileLiveness,
 ) -> bool {
     let j = next_non_nop(infos, i + 1, infos.len());
     if j >= infos.len() {
@@ -960,7 +970,6 @@ fn try_pair_fuse_imm_store(
                 base
             );
             replace_line(store, &mut infos[j], j, new_text);
-            lv.refresh_at(store, infos, j);
             return true;
         }
     }
@@ -981,7 +990,7 @@ fn try_pair_fuse_xmm_store(
     src_xmm: RegId,
     load_reg: RegId,
     size: MoveSize,
-    lv: &mut FileLiveness,
+    lv: &FileLiveness,
 ) -> bool {
     if !is_valid_gp_reg(load_reg) {
         return false;
@@ -1021,7 +1030,6 @@ fn try_pair_fuse_xmm_store(
                 base
             );
             replace_line(store, &mut infos[j], j, new_text);
-            lv.refresh_at(store, infos, j);
             return true;
         }
     }
@@ -1035,6 +1043,10 @@ fn try_pair_fuse_xmm_store(
 /// * the store's source operand must textually be exactly `%xmmD`;
 /// * the load's XMM destination must be dead after the fused store
 ///   (`FpLiveness`, fail-closed) — the deleted load was its only write.
+///
+/// Returns the rewritten store's line.  The caller deletes the load and
+/// refreshes both oracles over the two lines; nothing is asked of them in
+/// between.
 fn try_pair_fuse_xmm_relay(
     store: &mut LineStore,
     infos: &mut [LineInfo],
@@ -1042,27 +1054,25 @@ fn try_pair_fuse_xmm_relay(
     src_xmm: RegId,
     load_xmm: RegId,
     size: MoveSize,
-    fp: &mut FpLiveness,
-) -> bool {
-    let Some(mnemonic) = xmm_mnemonic(size) else {
-        return false;
-    };
+    fp: &FpLiveness,
+) -> Option<usize> {
+    let mnemonic = xmm_mnemonic(size)?;
     let j = next_non_nop(infos, i + 1, infos.len());
     if j >= infos.len() || !all_editable(infos, &[i, j]) {
-        return false;
+        return None;
     }
     let LineKind::StoreXmmRbp {
         offset: st_off,
         size: st_size,
     } = infos[j].kind
     else {
-        return false;
+        return None;
     };
     if st_size != size {
-        return false;
+        return None;
     }
     if !fp.deleted_write_regions_dead_after(store, infos, j, (load_xmm - 24) as u32, &[i, j]) {
-        return false;
+        return None;
     }
     // The rewrite keeps the STORE's own mnemonic: `movdqa`/`movapd` stay
     // aligned (their encoding is a promise about the address, not about the
@@ -1076,7 +1086,7 @@ fn try_pair_fuse_xmm_relay(
     // classification already proves it is one of the six legal slot moves, so
     // every spelling is accepted and preserved.
     if size != MoveSize::DQ && store_mn != mnemonic {
-        return false;
+        return None;
     }
     let load_name = format!("%xmm{}", load_xmm - 24);
     for base in ["%rbp", "%rsp"] {
@@ -1090,11 +1100,10 @@ fn try_pair_fuse_xmm_relay(
                 base
             );
             replace_line(store, &mut infos[j], j, new_text);
-            fp.refresh_at(store, infos, j);
-            return true;
+            return Some(j);
         }
     }
-    false
+    None
 }
 
 /// PAIR FUSION GP→XMM relay: `movsd slot, %xmmD` (slot backed by GP register
@@ -1106,6 +1115,8 @@ fn try_pair_fuse_xmm_relay(
 ///   (`FpLiveness`, fail-closed);
 /// * the GP source's mappings stay valid by construction (the mapping
 ///   validity itself proves `%rS` still holds the stored value).
+///
+/// Returns the rewritten store's line, like [`try_pair_fuse_xmm_relay`].
 fn try_pair_fuse_gp_to_xmm_relay(
     store: &mut LineStore,
     infos: &mut [LineInfo],
@@ -1113,31 +1124,28 @@ fn try_pair_fuse_gp_to_xmm_relay(
     src_gp: RegId,
     load_xmm: RegId,
     size: MoveSize,
-    lv: &mut FileLiveness,
-    fp: &mut FpLiveness,
-) -> bool {
+    fp: &FpLiveness,
+) -> Option<usize> {
     if !is_valid_gp_reg(src_gp) {
-        return false;
+        return None;
     }
-    let Some(xmm_mn) = xmm_mnemonic(size) else {
-        return false;
-    };
+    let xmm_mn = xmm_mnemonic(size)?;
     let j = next_non_nop(infos, i + 1, infos.len());
     if j >= infos.len() || !all_editable(infos, &[i, j]) {
-        return false;
+        return None;
     }
     let LineKind::StoreXmmRbp {
         offset: st_off,
         size: st_size,
     } = infos[j].kind
     else {
-        return false;
+        return None;
     };
     if st_size != size {
-        return false;
+        return None;
     }
     if !fp.deleted_write_regions_dead_after(store, infos, j, (load_xmm - 24) as u32, &[i, j]) {
-        return false;
+        return None;
     }
     let load_name = format!("%xmm{}", load_xmm - 24);
     // The fused store is the GP form at the same width: 8 bytes → movq,
@@ -1146,12 +1154,12 @@ fn try_pair_fuse_gp_to_xmm_relay(
     let gp_store_mnemonic = match size {
         MoveSize::Q | MoveSize::SD => "movq",
         MoveSize::L | MoveSize::SS => "movl",
-        _ => return false,
+        _ => return None,
     };
     let gp_src_name = match size {
         MoveSize::Q | MoveSize::SD => reg_id_to_name(src_gp, MoveSize::Q),
         MoveSize::L | MoveSize::SS => reg_id_to_name(src_gp, MoveSize::L),
-        _ => return false,
+        _ => return None,
     };
     for base in ["%rbp", "%rsp"] {
         let want = format!("{} {}, {}({})", xmm_mn, load_name, st_off, base);
@@ -1161,12 +1169,10 @@ fn try_pair_fuse_gp_to_xmm_relay(
                 gp_store_mnemonic, gp_src_name, st_off, base
             );
             replace_line(store, &mut infos[j], j, new_text);
-            lv.refresh_at(store, infos, j);
-            fp.refresh_at(store, infos, j);
-            return true;
+            return Some(j);
         }
     }
-    false
+    None
 }
 
 /// XMM-load-side handler: forward a scalar-FP store to a subsequent
@@ -1242,8 +1248,8 @@ fn gsf_forward_ymm_reload(
     }
     // Forwarding adds a read of the backing register (or removes a write);
     // later proofs must see it.
-    lv.refresh_at(store, infos, i);
-    fp.refresh_at(store, infos, i);
+    lv.refresh_span(store, infos, i, i);
+    fp.refresh_span(store, infos, i, i);
     true
 }
 
@@ -1260,6 +1266,9 @@ fn gsf_handle_load_xmm(
 ) -> bool {
     let mut changed = false;
     let mut load_still_writes_xmm = true;
+    // Last line this call rewrote: the load itself, or the store a relay
+    // fused it into.
+    let mut last_edit = i;
     let Some(dst) = parse_xmm_family(infos[i].trimmed(store.get(i))) else {
         return false;
     };
@@ -1323,8 +1332,11 @@ fn gsf_handle_load_xmm(
                 // the cleared upper lanes. Deleting it here would leave stale
                 // upper bits after a register-to-slot-to-same-register round
                 // trip.
-            } else if try_pair_fuse_xmm_relay(store, infos, i, src, dst, load_size, fp) {
+            } else if let Some(j) =
+                try_pair_fuse_xmm_relay(store, infos, i, src, dst, load_size, fp)
+            {
                 mark_nop(&mut infos[i]);
+                last_edit = j;
                 changed = true;
                 load_still_writes_xmm = false;
             } else {
@@ -1375,17 +1387,11 @@ fn gsf_handle_load_xmm(
             && is_valid_gp_reg(mapping.reg_id)
             && crate::backend::x86::isa::current().simd
         {
-            if try_pair_fuse_gp_to_xmm_relay(
-                store,
-                infos,
-                i,
-                mapping.reg_id,
-                dst,
-                load_size,
-                lv,
-                fp,
-            ) {
+            if let Some(j) =
+                try_pair_fuse_gp_to_xmm_relay(store, infos, i, mapping.reg_id, dst, load_size, fp)
+            {
                 mark_nop(&mut infos[i]);
+                last_edit = j;
                 changed = true;
                 load_still_writes_xmm = false;
             } else {
@@ -1413,8 +1419,11 @@ fn gsf_handle_load_xmm(
     if changed {
         // Forwarding adds a backing-register read. Later relay proofs must
         // see it; stale liveness could delete that register's producer.
-        lv.refresh_at(store, infos, i);
-        fp.refresh_at(store, infos, i);
+        // The load and, when a relay fused it, the store after it are the
+        // whole edit; each splice grows up to the store the forward came
+        // from.
+        lv.refresh_span(store, infos, i, last_edit);
+        fp.refresh_span(store, infos, i, last_edit);
     }
     changed
 }
@@ -1770,20 +1779,30 @@ pub(super) fn global_store_forwarding(store: &mut LineStore, infos: &mut [LineIn
                     if is_valid_gp_reg(load_reg) {
                         invalidate_reg_flat(&mut slot_entries, &mut reg_offsets, load_reg);
                     }
-                } else {
-                    changed |= gsf_handle_load(
-                        store,
-                        infos,
-                        i,
-                        load_reg,
-                        load_offset,
-                        load_size,
-                        &mut slot_entries,
-                        &mut reg_offsets,
-                        &mut lv,
-                        imm_materialize_env,
-                        zext_nop_env,
-                    );
+                } else if let Some(last) = gsf_handle_load(
+                    store,
+                    infos,
+                    i,
+                    load_reg,
+                    load_offset,
+                    load_size,
+                    &mut slot_entries,
+                    &mut reg_offsets,
+                    &lv,
+                    imm_materialize_env,
+                    zext_nop_env,
+                ) {
+                    changed = true;
+                    // Every rewrite is declared to both oracles, so each
+                    // describes the text at every query: a forwarded load
+                    // reads the backing register instead of its slot, a
+                    // deleted one writes nothing.  (The GP solution used to
+                    // be refreshed on pair fusions only, and whole; the
+                    // vector one never here.)
+                    lv.refresh_span(store, infos, i, last);
+                    if let Some(fp) = fp.as_mut() {
+                        fp.refresh_span(store, infos, i, last);
+                    }
                 }
             }
 
