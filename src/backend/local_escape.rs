@@ -22,6 +22,9 @@
 //!   `VecLoad*`/`VecStore*` access, or a vector operand that the emitters
 //!   read through its address (`pointer_vector_arg_width`).
 //!
+//! * in a call, the buffer of a result that comes back in registers
+//!   (`result_buffer_is_no_argument`): the caller writes it after the call.
+//!
 //! Every other mention is an escape, by default and without a list: an
 //! argument of a call, the value a store writes, a `Copy`/`Cast`/`Select`/
 //! `BinOp`/`Cmp` operand, a scalar operand of an intrinsic, an inline-asm
@@ -89,6 +92,14 @@ pub(crate) fn local_address_escapes(func: &IrFunction, caller_owned: impl Fn(u32
                         is_tracked(arg) && !intrinsic_arg_is_memory_operand(*op, index)
                     })
                 }
+                Instruction::Call { info, .. } => {
+                    let buffer = usize::from(result_buffer_is_no_argument(info));
+                    info.args.iter().skip(buffer).any(is_tracked)
+                }
+                Instruction::CallIndirect { func_ptr, info } => {
+                    let buffer = usize::from(result_buffer_is_no_argument(info));
+                    is_tracked(func_ptr) || info.args.iter().skip(buffer).any(is_tracked)
+                }
                 _ => {
                     let mut found = false;
                     inst.for_each_used_value(|id| found |= tracked.contains(&id));
@@ -108,6 +119,27 @@ pub(crate) fn local_address_escapes(func: &IrFunction, caller_owned: impl Fn(u32
         }
     }
     false
+}
+
+/// Whether argument 0 of the call is the buffer of a result that comes back
+/// in registers: a `%ymm0`/`%zmm0` vector (`hidden_vector_return_bytes`), an
+/// AAPCS64 HFA or a RISC-V float struct (`hidden_fp_agg_return`).  The IR
+/// keeps the hidden-pointer shape for such a result and no ABI passes the
+/// pointer: the CALLER stores the result registers through it when the call
+/// has returned.  That is an access by this function, not an address in the
+/// callee's hands.
+fn result_buffer_is_no_argument(info: &crate::ir::reexports::CallInfo) -> bool {
+    !info.args.is_empty()
+        && (crate::backend::call_abi::hidden_vector_return_bytes(
+            info.is_sret,
+            &info.ret_eightbyte_classes,
+        )
+        .is_some()
+            || crate::backend::call_abi::hidden_fp_agg_return(
+                info.is_sret,
+                info.struct_arg_fp_agg_classes.first().copied().flatten(),
+            )
+            .is_some())
 }
 
 /// Whether argument `index` of intrinsic `op` is an address the emitters only
@@ -340,6 +372,52 @@ mod tests {
                 dest_ptr: None,
                 args: vec![val(5), val(0)],
             },
+        ]));
+    }
+
+    /// The buffer of a result that comes back in registers is argument 0 in
+    /// the IR and no argument in any ABI: the caller stores the registers
+    /// through it after the call.  A memory-class result buffer IS passed.
+    #[test]
+    fn the_buffer_of_a_register_result_is_no_argument() {
+        use crate::common::types::EightbyteClass;
+        let result_call = |ret_classes: Vec<EightbyteClass>, args: Vec<Operand>| {
+            let n = args.len();
+            Instruction::Call {
+                func: "h".to_string(),
+                info: CallInfo {
+                    args,
+                    arg_types: vec![IrType::Ptr; n],
+                    return_type: IrType::Ptr,
+                    num_fixed_args: n,
+                    struct_arg_sizes: vec![None; n],
+                    is_sret: true,
+                    ret_eightbyte_classes: ret_classes,
+                    ..CallInfo::default()
+                },
+            }
+        };
+        let ymm = vec![
+            EightbyteClass::Sse,
+            EightbyteClass::SseUp,
+            EightbyteClass::SseUp,
+            EightbyteClass::SseUp,
+        ];
+        // `%ymm0` result: the buffer is written by this function.
+        assert!(!escapes(vec![
+            alloca(0, 32),
+            result_call(ymm.clone(), vec![val(0), val(9)])
+        ]));
+        // The same local as a REAL argument of that call escapes.
+        assert!(escapes(vec![
+            alloca(0, 32),
+            alloca(1, 32),
+            result_call(ymm, vec![val(1), val(0)]),
+        ]));
+        // A memory-class result: the callee receives the pointer.
+        assert!(escapes(vec![
+            alloca(0, 32),
+            result_call(Vec::new(), vec![val(0), val(9)])
         ]));
     }
 

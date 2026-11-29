@@ -3389,19 +3389,27 @@ impl X86Codegen {
         for block in &func.blocks {
             let hint = crate::backend::generation::sibcall_block_hint(block, &use_counts);
             for (idx, inst) in block.instructions.iter().enumerate() {
-                let tail = hint.as_ref().is_some_and(|h| h.instruction_index == idx);
+                // The site the driver arms, in the shape it matched.
+                let converts = |info: &crate::ir::reexports::CallInfo| {
+                    hint.as_ref().is_some_and(|h| {
+                        h.instruction_index == idx
+                            && self
+                                .sibcall_abi_admits(info, h.skips_result_reload)
+                                .is_some()
+                    })
+                };
                 match inst {
                     Instruction::Call { func: name, info } => {
                         let inline_expanded =
                             crate::backend::generation::inline_memcpy_len(name, info).is_some()
                                 || crate::backend::generation::x86_inline_memset_len(name, info)
                                     .is_some();
-                        if !inline_expanded && !(tail && self.sibcall_abi_admits(info).is_some()) {
+                        if !inline_expanded && !converts(info) {
                             return false;
                         }
                     }
                     Instruction::CallIndirect { info, .. } => {
-                        if !(tail && self.sibcall_abi_admits(info).is_some()) {
+                        if !converts(info) {
                             return false;
                         }
                     }

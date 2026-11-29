@@ -2111,6 +2111,12 @@ impl X86Codegen {
         bytes: usize,
         dest: Option<&Value>,
     ) {
+        // Sibling call: the callee's `%ymm0`/`%zmm0` is this function's own
+        // result register, and the `call` that would have returned here was
+        // never emitted (`emit_call_store_result_impl` has the same rule).
+        if self.state.pending_sibcall.is_some() {
+            return;
+        }
         self.state.reg_cache.invalidate_all();
         // The buffer operand may live in a caller-saved home that the call
         // clobbered and the Phase 2b restore would only reload afterwards:
@@ -2218,7 +2224,13 @@ impl X86Codegen {
         if self.state.pending_sibcall.is_some() {
             return;
         }
-        if let Some(preserve_upper_vector_lanes) = self.sibcall_abi_admits(info) {
+        let skips_result_reload = self
+            .state
+            .sibcall_hint
+            .is_some_and(|hint| hint.skips_result_reload);
+        if let Some(preserve_upper_vector_lanes) =
+            self.sibcall_abi_admits(info, skips_result_reload)
+        {
             self.state.pending_sibcall = Some(SibcallPending::Armed {
                 preserve_upper_vector_lanes,
             });
@@ -2231,7 +2243,19 @@ impl X86Codegen {
     /// prediction (`calculate_stack_space_impl`, which drops the 8-byte
     /// call-alignment pad of a function whose every call converts) share it,
     /// so the two can never disagree.
-    pub(super) fn sibcall_abi_admits(&self, info: &CallInfo) -> Option<bool> {
+    ///
+    /// `skips_result_reload` is the block shape the driver matched
+    /// (`SibcallHint::skips_result_reload`): the call returns a vector in
+    /// `%ymm0`/`%zmm0` and the block returns the reload of its hidden result
+    /// buffer.  That is the one shape in which a call with the hidden-pointer
+    /// flag converts; in the plain shape the IR result of such a call is the
+    /// buffer's ADDRESS, and a memory-class result is written by the callee
+    /// through a pointer into this frame.
+    pub(super) fn sibcall_abi_admits(
+        &self,
+        info: &CallInfo,
+        skips_result_reload: bool,
+    ) -> Option<bool> {
         if info.calling_convention != crate::common::types::CallingConvention::Default
             || self.state.func_calling_convention
                 != crate::common::types::CallingConvention::Default
@@ -2258,27 +2282,34 @@ impl X86Codegen {
         // options.  GCC 16.2 and Clang 23.1 both emit `jmp callee` there
         // (`check_return_thunk_parity.py` holds the two builds to the same
         // code); refusing cost a kernel build every tail call it has.
-        if info.is_variadic || info.is_sret || info.is_fastcall || info.regparm.is_some() {
+        if info.is_variadic || info.is_fastcall || info.regparm.is_some() {
+            return None;
+        }
+        let register_vector_result = crate::backend::call_abi::hidden_vector_return_bytes(
+            info.is_sret,
+            &info.ret_eightbyte_classes,
+        )
+        .is_some();
+        // The hidden-pointer flag, a register vector result and the reload
+        // shape go together or not at all: a memory-class result
+        // (`is_sret` alone), a register vector result in the plain shape,
+        // and the reload shape claimed for a call without such a result
+        // are all refused.
+        if info.is_sret != register_vector_result || skips_result_reload != register_vector_result {
             return None;
         }
         // Zero-stack-argument guard: classify exactly as the emission will
-        // (same `CallAbiConfig`, same arrays) and refuse unless every
-        // argument lands in a register. This is the soundness core: with
-        // no stack-passed arguments, the callee reads nothing below `%rsp`,
-        // so the 16-byte window shift between `call` and `jmp` cannot
-        // change any byte the callee observes (pr23324 stays impossible).
-        let config = self.call_abi_config_impl();
-        let classes = crate::backend::call_abi::classify_call_args(
-            &info.args,
-            &info.arg_types,
-            &info.struct_arg_sizes,
-            &info.struct_arg_aligns,
-            &info.struct_arg_classes,
-            &info.struct_arg_fp_agg_classes,
-            &info.struct_arg_is_f128_sse,
-            info.is_variadic.then_some(info.num_fixed_args),
-            &config,
-        );
+        // (`x86_64_call_arg_classes` is the function `emit_call` stages by;
+        // the hidden result buffer is no argument there) and refuse unless
+        // every argument lands in a register. This is the soundness core:
+        // with no stack-passed arguments, the callee reads nothing below
+        // `%rsp`, so the 16-byte window shift between `call` and `jmp`
+        // cannot change any byte the callee observes (pr23324 stays
+        // impossible).
+        let classes = crate::backend::call_abi::x86_64_call_arg_classes(info);
+        if classes.len() != info.args.len() {
+            return None;
+        }
         if classes
             .iter()
             .any(crate::backend::call_abi::CallArgClass::is_stack)

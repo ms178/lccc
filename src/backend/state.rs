@@ -70,6 +70,13 @@ pub struct PendingAsmGotoTrampoline {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SibcallHint {
     pub instruction_index: usize,
+    /// The call returns a vector in `%ymm0`/`%zmm0` through the hidden
+    /// result buffer of the IR, and the instruction behind it is the reload
+    /// of that buffer which the block returns
+    /// (`generation::sibcall_block_hint`).  When the backend arms the site,
+    /// the driver emits neither the store into the buffer nor that reload:
+    /// the callee's `%ymm0` is this function's.
+    pub skips_result_reload: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

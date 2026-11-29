@@ -397,9 +397,14 @@ pub(crate) fn sibcall_block_hint(
     }
     let dest = match last {
         Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. } => info.dest,
-        _ => return None,
+        _ => return vector_result_tail_hint(block, use_counts),
     };
-    let hint = || Some(SibcallHint { instruction_index });
+    let hint = || {
+        Some(SibcallHint {
+            instruction_index,
+            skips_result_reload: false,
+        })
+    };
     match (dest, &block.terminator) {
         (Some(v), Terminator::Return(Some(Operand::Value(w)))) if *w == v => {
             // Single-use: the value's one use anywhere is this Return.
@@ -421,6 +426,90 @@ pub(crate) fn sibcall_block_hint(
         (None, Terminator::Return(None)) => hint(),
         _ => None,
     }
+}
+
+/// The sibling-call shape of `return h(a, b);` when `h` returns a vector in
+/// `%ymm0`/`%zmm0`.
+///
+/// The IR has no value wide enough to be such a result, so the call hands
+/// over a buffer and the caller reads it back:
+///
+/// ```text
+///   call h(%buf, a, b)        ; argument 0 in the IR, no argument in the ABI:
+///                             ; the CALLER stores `%ymm0` through it
+///   %v = VecLoad(%buf, 0)     ; ... and loads what it stored
+///   Return(%v)                ; ... into `%ymm0`
+/// ```
+///
+/// which is the callee's `%ymm0` handed to this function's caller by way of
+/// 32 bytes of stack.  The block matches when the call is its last
+/// instruction but one, the last is a whole-register load of exactly the
+/// result from the buffer, the block returns that load, and nothing else
+/// reads any of the three: the buffer is named by the call and the load
+/// only, the load by the `Return` only, and the call's own IR result (the
+/// buffer's address) by nothing.  A returns-twice callee is refused as in
+/// the plain shape.
+///
+/// Only the 256-bit result has whole-register `VecLoad` families; a 512-bit
+/// result is read back through another shape and is not matched.
+fn vector_result_tail_hint(
+    block: &BasicBlock,
+    use_counts: &FxHashMap<u32, u8>,
+) -> Option<crate::backend::state::SibcallHint> {
+    use crate::ir::intrinsics::IntrinsicOp as O;
+    let instruction_index = block.instructions.len().checked_sub(2)?;
+    let call = &block.instructions[instruction_index];
+    if crate::backend::liveness::is_returns_twice_call(call) {
+        return None;
+    }
+    let (Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }) = call else {
+        return None;
+    };
+    let bytes = crate::backend::call_abi::hidden_vector_return_bytes(
+        info.is_sret,
+        &info.ret_eightbyte_classes,
+    )?;
+    let Some(Operand::Value(buffer)) = info.args.first() else {
+        return None;
+    };
+    let Instruction::Intrinsic {
+        dest: Some(reload),
+        op,
+        dest_ptr: None,
+        args,
+    } = &block.instructions[instruction_index + 1]
+    else {
+        return None;
+    };
+    let whole_result = bytes == 32
+        && matches!(
+            op,
+            O::VecLoadF32x8
+                | O::VecLoadF64x4
+                | O::VecLoadI32x8
+                | O::VecLoadI64x4
+                | O::VecLoadI16x16
+                | O::VecLoadI8x32
+        );
+    let from_buffer = matches!(
+        args.as_slice(),
+        [Operand::Value(p), Operand::Const(offset)] if p == buffer && offset.to_i64() == Some(0)
+    );
+    let returned = matches!(
+        &block.terminator,
+        Terminator::Return(Some(Operand::Value(v))) if v == reload
+    );
+    let uses = |id: u32| use_counts.get(&id).copied().unwrap_or(0);
+    (whole_result
+        && from_buffer
+        && returned
+        && uses(reload.0) == 1
+        && uses(buffer.0) == 2
+        && info.dest.is_none_or(|d| uses(d.0) == 0))
+    .then_some(crate::backend::state::SibcallHint {
+        instruction_index,
+        skips_result_reload: true,
+    })
 }
 
 /// Sibling-call site analysis, part 1 (see the call site in
@@ -7611,6 +7700,18 @@ fn generate_function_body(
             // Decided here, ahead of every fused, deferred and MachInst
             // path below, so no emission route can skip the question.
             cg.state().expire_call_ret_vector_residency(inst);
+            // The reload of the hidden result buffer behind a sibling call
+            // the backend armed (`vector_result_tail_hint`): the `Return`
+            // jumps to the callee, whose `%ymm0` is ours.  Nothing was
+            // stored to the buffer (`emit_call_store_vector_return` skips
+            // an armed site), so there is nothing to load either.
+            if sibcall_hint
+                .is_some_and(|hint| hint.skips_result_reload && idx == hint.instruction_index + 1)
+                && cg.state_ref().pending_sibcall.is_some()
+            {
+                cg.state().current_program_point += 1;
+                continue;
+            }
             if Some(idx) == fuse_idx.map(|f| f.0) {
                 cg.state().current_program_point += 1;
                 continue;
@@ -10037,6 +10138,193 @@ pub use super::stack_layout::{
     leaves_through_nonlocal_goto, run_regalloc_and_merge_clobbers,
     run_regalloc_and_merge_clobbers_ex,
 };
+
+#[cfg(test)]
+mod sibcall_block_hint_tests {
+    //! The two block shapes the driver offers the backends as sibling calls.
+    use super::*;
+    use crate::common::types::EightbyteClass;
+    use crate::ir::intrinsics::IntrinsicOp;
+    use crate::ir::reexports::{BasicBlock, BlockId, CallInfo, IrConst, Value};
+
+    fn val(id: u32) -> Operand {
+        Operand::Value(Value(id))
+    }
+
+    fn block(instructions: Vec<Instruction>, terminator: Terminator) -> BasicBlock {
+        BasicBlock {
+            label: BlockId(0),
+            instructions,
+            terminator,
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }
+    }
+
+    /// Whole-function use counts of a one-block function, as
+    /// `sibcall_function_use_counts` computes them.
+    fn counts(block: &BasicBlock) -> FxHashMap<u32, u8> {
+        let mut counts: FxHashMap<u32, u8> = FxHashMap::default();
+        for inst in &block.instructions {
+            for id in inst.used_values() {
+                *counts.entry(id).or_insert(0) += 1;
+            }
+        }
+        for id in block.terminator.used_values() {
+            *counts.entry(id).or_insert(0) += 1;
+        }
+        counts
+    }
+
+    /// `%3 = call h(%4 /* result buffer */, %8)` returning 32 bytes in `%ymm0`.
+    fn ymm_call(callee: &str) -> Instruction {
+        let ymm = vec![
+            EightbyteClass::Sse,
+            EightbyteClass::SseUp,
+            EightbyteClass::SseUp,
+            EightbyteClass::SseUp,
+        ];
+        Instruction::Call {
+            func: callee.to_string(),
+            info: CallInfo {
+                dest: Some(Value(3)),
+                args: vec![val(4), val(8)],
+                arg_types: vec![IrType::Ptr, IrType::Ptr],
+                return_type: IrType::Ptr,
+                num_fixed_args: 2,
+                struct_arg_sizes: vec![None, Some(32)],
+                struct_arg_classes: vec![Vec::new(), ymm.clone()],
+                is_sret: true,
+                ret_eightbyte_classes: ymm,
+                ..CallInfo::default()
+            },
+        }
+    }
+
+    fn reload(op: IntrinsicOp, ptr: u32, offset: i64) -> Instruction {
+        Instruction::Intrinsic {
+            dest: Some(Value(5)),
+            op,
+            dest_ptr: None,
+            args: vec![val(ptr), Operand::Const(IrConst::I64(offset))],
+        }
+    }
+
+    fn hint_of(b: &BasicBlock) -> Option<crate::backend::state::SibcallHint> {
+        sibcall_block_hint(b, &counts(b))
+    }
+
+    #[test]
+    fn a_call_returned_verbatim_is_the_plain_shape() {
+        let call = Instruction::Call {
+            func: "g".to_string(),
+            info: CallInfo {
+                dest: Some(Value(3)),
+                return_type: IrType::I32,
+                ..CallInfo::default()
+            },
+        };
+        let b = block(vec![call], Terminator::Return(Some(val(3))));
+        let hint = hint_of(&b).expect("the plain tail shape");
+        assert_eq!(hint.instruction_index, 0);
+        assert!(!hint.skips_result_reload);
+    }
+
+    /// `return h(a);` for a `%ymm0`-returning callee: the call, the reload
+    /// of its hidden result buffer, the return of the reload.
+    #[test]
+    fn a_ymm_result_returned_through_its_buffer_is_a_tail_shape() {
+        for op in [
+            IntrinsicOp::VecLoadF32x8,
+            IntrinsicOp::VecLoadF64x4,
+            IntrinsicOp::VecLoadI32x8,
+            IntrinsicOp::VecLoadI64x4,
+            IntrinsicOp::VecLoadI16x16,
+            IntrinsicOp::VecLoadI8x32,
+        ] {
+            let b = block(
+                vec![ymm_call("h"), reload(op, 4, 0)],
+                Terminator::Return(Some(val(5))),
+            );
+            let hint = hint_of(&b).unwrap_or_else(|| panic!("{op:?}"));
+            assert_eq!(hint.instruction_index, 0, "the CALL is the site");
+            assert!(hint.skips_result_reload);
+        }
+    }
+
+    /// Everything else that looks alike is no tail: the load reads half the
+    /// result, another object or another offset; the block returns something
+    /// else; the buffer, the reload or the call's IR result has another
+    /// reader; the callee may return twice; an instruction sits in between.
+    #[test]
+    fn near_misses_of_the_buffer_shape_are_refused() {
+        let good = || vec![ymm_call("h"), reload(IntrinsicOp::VecLoadF32x8, 4, 0)];
+        let returns = Terminator::Return(Some(val(5)));
+
+        let narrow = block(
+            vec![ymm_call("h"), reload(IntrinsicOp::VecLoadF32x4, 4, 0)],
+            returns.clone(),
+        );
+        assert!(
+            hint_of(&narrow).is_none(),
+            "a 16-byte load of a 32-byte result"
+        );
+
+        let elsewhere = block(
+            vec![ymm_call("h"), reload(IntrinsicOp::VecLoadF32x8, 9, 0)],
+            returns.clone(),
+        );
+        assert!(hint_of(&elsewhere).is_none(), "a load of another object");
+
+        let offset = block(
+            vec![ymm_call("h"), reload(IntrinsicOp::VecLoadF32x8, 4, 32)],
+            returns.clone(),
+        );
+        assert!(hint_of(&offset).is_none(), "a load behind the result");
+
+        let other_return = block(good(), Terminator::Return(Some(val(8))));
+        assert!(hint_of(&other_return).is_none(), "the argument is returned");
+        let void_return = block(good(), Terminator::Return(None));
+        assert!(hint_of(&void_return).is_none());
+
+        // A second reader of the buffer: the stored result is observed.
+        let mut read_twice = good();
+        read_twice.insert(
+            1,
+            Instruction::Intrinsic {
+                dest: Some(Value(6)),
+                op: IntrinsicOp::VecLoadF32x8,
+                dest_ptr: None,
+                args: vec![val(4), Operand::Const(IrConst::I64(0))],
+            },
+        );
+        assert!(hint_of(&block(read_twice, returns.clone())).is_none());
+
+        // The call's IR result (the buffer's address) is read.
+        let mut address_read = good();
+        address_read.insert(
+            1,
+            Instruction::Copy {
+                dest: Value(6),
+                src: val(3),
+            },
+        );
+        assert!(hint_of(&block(address_read, returns.clone())).is_none());
+
+        let twice = block(
+            vec![ymm_call("setjmp"), reload(IntrinsicOp::VecLoadF32x8, 4, 0)],
+            returns.clone(),
+        );
+        assert!(hint_of(&twice).is_none(), "a returns-twice callee");
+
+        // A memory-class result: the callee writes the buffer itself.
+        let mut memory = good();
+        if let Instruction::Call { info, .. } = &mut memory[0] {
+            info.ret_eightbyte_classes.clear();
+        }
+        assert!(hint_of(&block(memory, returns)).is_none());
+    }
+}
 
 #[cfg(test)]
 mod conditional_increment_tests {
