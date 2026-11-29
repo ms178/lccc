@@ -316,14 +316,17 @@ pub(crate) fn run(func: &mut IrFunction) -> usize {
     run_with_symbol_facts(func, &ModuleSymbolFacts::default(), true)
 }
 
-/// `value_lane_extracts`: may this pass introduce VALUE-form
-/// `VecExtractLane*` intrinsics?  True on x86-64 (the emitters produce
-/// `movss`/`movsd`/`movd`/`movq`/`pextr*` from a register image); false on
-/// targets whose backends implement only the pointer form (i686's
+/// `value_lane_extracts`: may this pass introduce VALUE forms -- a
+/// `VecExtractLane*` intrinsic or a by-value call argument whose operand is
+/// the vector itself rather than its address?  True on x86-64 (the emitters
+/// produce `movss`/`movsd`/`movd`/`movq`/`pextr*` from a register image, and
+/// the call sequence stages a vector register from one); false on targets
+/// whose backends implement only the pointer form (i686's
 /// `reject_value_form` ICEs on a value-form extract) or that never route
 /// x86 SIMD shapes here at all.  Only the scalar-lane store-to-load
-/// forwarding is gated: every other rewrite in this pass removes or
-/// substitutes existing instructions without minting new op kinds.
+/// forwarding and the carrier-to-argument forwarding are gated: every other
+/// rewrite in this pass removes or substitutes existing instructions
+/// without minting new operand kinds.
 pub(crate) fn run_with_symbol_facts(
     func: &mut IrFunction,
     facts: &ModuleSymbolFacts,
@@ -362,7 +365,9 @@ pub(crate) fn run_with_symbol_facts(
             + collapse_carrier_reloads(func)
             + kill_overwritten_vec16_stores(func)
             + if value_lane_extracts {
-                forward_scalar_lane_loads(func) + forward_param_lane_loads(func)
+                forward_scalar_lane_loads(func)
+                    + forward_param_lane_loads(func)
+                    + forward_carriers_to_call_arguments(func)
             } else {
                 0
             };
@@ -1712,77 +1717,13 @@ fn find_carrier_reload(func: &IrFunction) -> Option<(Value, Value)> {
                 _ => continue,
             };
 
-            // The two carrier-half stores feeding the loaded bytes.
-            let mut lo: Option<(usize, Value)> = None; // (store idx, carrier)
-            let mut hi: Option<(usize, Value)> = None;
-            for (si, st) in block.instructions.iter().enumerate().take(li) {
-                let Instruction::Store {
-                    val: Operand::Value(sv),
-                    ptr,
-                    ty: IrType::I64,
-                    seg_override: AddressSpace::Default,
-                    volatile: false,
-                } = st
-                else {
-                    continue;
-                };
-                let Some(Instruction::Cast {
-                    src: Operand::Value(cast_src),
-                    from_ty: IrType::I128,
-                    to_ty: IrType::I64,
-                    ..
-                }) = unique_def(func, *sv)
-                else {
-                    continue;
-                };
-                let Some(delta) = offset_from(func, *ptr, *p) else {
-                    continue;
-                };
-                if delta == load_off {
-                    // Low half: the cast reads the carrier directly.
-                    if !multi_def.contains(&cast_src.0) {
-                        lo = Some((si, *cast_src));
-                    }
-                } else if delta == load_off + 8 {
-                    // High half: the cast reads `lshr %x, 64`.
-                    if let Some(Instruction::BinOp {
-                        op: IrBinOp::LShr,
-                        lhs: Operand::Value(shift_src),
-                        rhs,
-                        ty: IrType::I128,
-                        ..
-                    }) = unique_def(func, *cast_src)
-                    {
-                        if is_cst(rhs, 64) && !multi_def.contains(&shift_src.0) {
-                            hi = Some((si, *shift_src));
-                        }
-                    }
-                }
-            }
-            let (Some((lo_i, lo_x)), Some((hi_i, hi_x))) = (lo, hi) else {
+            // The two carrier-half stores feeding the loaded bytes, of a
+            // carrier that is a call's `%xmm0` result.
+            let Some((lo_i, hi_i, lo_x)) =
+                carrier_half_stores(func, block, li, *p, load_off, &multi_def)
+            else {
                 continue;
             };
-            if lo_x != hi_x {
-                continue;
-            }
-            // The carrier must be a call return that ALREADY lives in an
-            // XMM register (`ret_is_vector128`: SysV classes [Sse, SseUp]).
-            // That is the whole safety argument for the substitution — the
-            // reload's users receive the bit-identical value in the same
-            // register file.  An [Integer, Integer] I128 (e.g. `__int128`
-            // punned to a vector through a union) reaches this pass as a
-            // single un-split `Store I128` today and so never matches, but
-            // that is an accident of lowering, not a guarantee; encode the
-            // requirement instead of inheriting it.
-            let carrier_in_xmm = matches!(
-                unique_def(func, lo_x),
-                Some(
-                    Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }
-                ) if info.ret_is_vector128
-            );
-            if !carrier_in_xmm {
-                continue;
-            }
             // Every use of the reload must be a proven carrier-consumer
             // path (return operand, allowlisted vector-compute argument,
             // whole-vector store payload); the full safety argument lives
@@ -1799,16 +1740,198 @@ fn find_carrier_reload(func: &IrFunction) -> Option<(Value, Value)> {
 
             // Nothing between the first matched store and the load may move
             // memory, the matched stores themselves excepted.
-            let first = lo_i.min(hi_i);
-            for (mi, mid) in block.instructions.iter().enumerate().take(li).skip(first) {
-                if mi == lo_i || mi == hi_i {
-                    continue;
-                }
-                if memory_motion_barrier(mid) {
-                    continue 'load;
-                }
+            if memory_moves_between(block, lo_i, hi_i, li) {
+                continue 'load;
             }
             return Some((*v, lo_x));
+        }
+    }
+    None
+}
+
+/// The two stores, before instruction `before` of `block`, that write the
+/// halves of ONE call's `%xmm0` result (the I128 carrier of a 16-byte
+/// vector) to `p + off` and `p + off + 8`: `(low store, high store,
+/// carrier)`.
+///
+/// This is how the lowering puts a vector call result into memory when the
+/// IR has no vector type to store it with:
+///
+/// ```text
+///   %lo = cast %x -> I64            ; store %lo -> q          (q == p + off)
+///   %sh = lshr %x, 64
+///   %hi = cast %sh -> I64           ; store %hi -> q + 8
+/// ```
+///
+/// The LAST store to each half is the one reported; whether anything
+/// between the pair and the reader moves memory is the caller's question
+/// (`memory_moves_between`).
+///
+/// The carrier must be a call return that ALREADY lives in an XMM register
+/// (`ret_is_vector128`: SysV classes [Sse, SseUp]).  That is the whole
+/// safety argument for handing it to a reader of the 16 bytes -- the reader
+/// receives the bit-identical value in the same register file.  An
+/// [Integer, Integer] I128 (e.g. `__int128` punned to a vector through a
+/// union) reaches this pass as a single un-split `Store I128` today and so
+/// never matches, but that is an accident of lowering, not a guarantee;
+/// the requirement is encoded instead of inherited.
+fn carrier_half_stores(
+    func: &IrFunction,
+    block: &crate::ir::reexports::BasicBlock,
+    before: usize,
+    p: Value,
+    off: i64,
+    multi_def: &FxHashSet<u32>,
+) -> Option<(usize, usize, Value)> {
+    let mut lo: Option<(usize, Value)> = None; // (store idx, carrier)
+    let mut hi: Option<(usize, Value)> = None;
+    for (si, st) in block.instructions.iter().enumerate().take(before) {
+        let Instruction::Store {
+            val: Operand::Value(sv),
+            ptr,
+            ty: IrType::I64,
+            seg_override: AddressSpace::Default,
+            volatile: false,
+        } = st
+        else {
+            continue;
+        };
+        let Some(Instruction::Cast {
+            src: Operand::Value(cast_src),
+            from_ty: IrType::I128,
+            to_ty: IrType::I64,
+            ..
+        }) = unique_def(func, *sv)
+        else {
+            continue;
+        };
+        let Some(delta) = offset_from(func, *ptr, p) else {
+            continue;
+        };
+        if delta == off {
+            // Low half: the cast reads the carrier directly.
+            if !multi_def.contains(&cast_src.0) {
+                lo = Some((si, *cast_src));
+            }
+        } else if delta == off + 8 {
+            // High half: the cast reads `lshr %x, 64`.
+            if let Some(Instruction::BinOp {
+                op: IrBinOp::LShr,
+                lhs: Operand::Value(shift_src),
+                rhs,
+                ty: IrType::I128,
+                ..
+            }) = unique_def(func, *cast_src)
+            {
+                if is_cst(rhs, 64) && !multi_def.contains(&shift_src.0) {
+                    hi = Some((si, *shift_src));
+                }
+            }
+        }
+    }
+    let ((lo_i, lo_x), (hi_i, hi_x)) = (lo?, hi?);
+    if lo_x != hi_x {
+        return None;
+    }
+    let carrier_in_xmm = matches!(
+        unique_def(func, lo_x),
+        Some(
+            Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }
+        ) if info.ret_is_vector128
+    );
+    carrier_in_xmm.then_some((lo_i, hi_i, lo_x))
+}
+
+/// Whether an instruction of `block` between the first of the two matched
+/// stores `lo_i`/`hi_i` and the reader at `reader` moves memory, the two
+/// stores themselves excepted: any other store, call, fence, atomic or
+/// volatile access.
+fn memory_moves_between(
+    block: &crate::ir::reexports::BasicBlock,
+    lo_i: usize,
+    hi_i: usize,
+    reader: usize,
+) -> bool {
+    let first = lo_i.min(hi_i);
+    block
+        .instructions
+        .iter()
+        .enumerate()
+        .take(reader)
+        .skip(first)
+        .any(|(mi, mid)| mi != lo_i && mi != hi_i && memory_motion_barrier(mid))
+}
+
+/// Hand a call the vector that an earlier call returned, instead of the
+/// address of the stack copy the lowering made of it.
+///
+/// `g(f(a), b)` reaches this pass as
+///
+/// ```text
+///   %x = call f(...)                 ; [Sse, SseUp]: the result is %xmm0
+///   store lo(%x) -> %t ; store hi(%x) -> %t + 8
+///   call g(%t, ...)                  ; argument 0: 16 bytes by value
+/// ```
+///
+/// and nothing downstream could improve it: the temporary is written by two
+/// scalar stores, so it is no whole-vector object for `vecssa`, and its one
+/// reader is a call, which no forwarding pass looks at.  The value went
+/// `%xmm0` -> slot -> two general registers -> slot -> `%xmm0`.  On x86-64 a
+/// by-value vector argument that travels in one register may be the vector
+/// VALUE (see `vec_ssa::classify_call_argument`), so the call takes `%x`
+/// itself; the stores are then dead and `purge_unread_local_stores` retires
+/// them with the temporary.
+///
+/// The proof is the one `find_carrier_reload` uses for a `VecLoad` reader:
+/// the two half stores of one `ret_is_vector128` carrier cover exactly the
+/// 16 bytes the argument names, in the reader's block, with no instruction
+/// in between that moves memory.  Which arguments are register arguments
+/// is the call emission's own answer (`x86_64_vector_register_args`): one
+/// that overflows to the stack is copied from its address and stays as it
+/// is.
+fn forward_carriers_to_call_arguments(func: &mut IrFunction) -> usize {
+    let mut total = 0;
+    while let Some((block, inst, arg, carrier)) = find_carrier_call_argument(func) {
+        if let Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. } =
+            &mut func.blocks[block].instructions[inst]
+        {
+            info.args[arg] = Operand::Value(carrier);
+            total += 1;
+        }
+    }
+    total
+}
+
+/// Locate one call argument `forward_carriers_to_call_arguments` rewrites:
+/// `(block, instruction, argument, carrier)`.
+fn find_carrier_call_argument(func: &IrFunction) -> Option<(usize, usize, usize, Value)> {
+    let multi_def = super::gvn::find_multi_def_values(func);
+    for (bi, block) in func.blocks.iter().enumerate() {
+        for (ci, inst) in block.instructions.iter().enumerate() {
+            let (Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }) = inst
+            else {
+                continue;
+            };
+            if info.args.is_empty() {
+                continue;
+            }
+            for (arg, bytes) in crate::backend::call_abi::x86_64_vector_register_args(info) {
+                if bytes != COPY_BYTES {
+                    continue;
+                }
+                let Operand::Value(p) = info.args[arg] else {
+                    continue;
+                };
+                let Some((lo_i, hi_i, carrier)) =
+                    carrier_half_stores(func, block, ci, p, 0, &multi_def)
+                else {
+                    continue;
+                };
+                if memory_moves_between(block, lo_i, hi_i, ci) {
+                    continue;
+                }
+                return Some((bi, ci, arg, carrier));
+            }
         }
     }
     None
