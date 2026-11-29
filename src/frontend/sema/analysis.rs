@@ -405,6 +405,9 @@ pub struct SemanticAnalyzer {
     /// Temporary parameter/enumerator overlay active while converting a
     /// parameter list so earlier parameters shadow outer names in later ones.
     param_overlay: RefCell<Vec<ParamOverlay>>,
+    /// Binary operators found not constant during the bottom-up walk, so
+    /// parents do not re-evaluate their subtrees in O(n^2) steps.
+    not_const_binops: FxHashSet<ExprId>,
 }
 
 /// Maximum nested record-definition resolution depth; see
@@ -511,6 +514,7 @@ impl SemanticAnalyzer {
             record_resolve_depth: Cell::new(0),
             record_depth_diagnosed: Cell::new(false),
             param_overlay: RefCell::new(Vec::new()),
+            not_const_binops: FxHashSet::default(),
         };
         analyzer
     }
@@ -2805,6 +2809,7 @@ impl SemanticAnalyzer {
             functions: &self.result.functions,
             const_values: Some(&self.result.const_values),
             expr_types: Some(&self.result.expr_types),
+            not_const: Some(&self.not_const_binops),
             builtin_policy: self.builtin_policy.clone(),
             folding_initializer: false,
             pre_c99: self.pre_c99,
@@ -5063,6 +5068,7 @@ impl SemanticAnalyzer {
             functions: &self.result.functions,
             const_values: Some(&self.result.const_values),
             expr_types: Some(&self.result.expr_types),
+            not_const: Some(&self.not_const_binops),
             builtin_policy: self.builtin_policy.clone(),
             folding_initializer: false,
             pre_c99: self.pre_c99,
@@ -5071,6 +5077,8 @@ impl SemanticAnalyzer {
         };
         if let Some(val) = evaluator.eval_const_expr(expr) {
             self.result.const_values.insert(expr.id(), val);
+        } else if matches!(expr, Expr::BinaryOp(..)) {
+            self.not_const_binops.insert(expr.id());
         }
     }
 
@@ -11208,6 +11216,7 @@ dereference it before applying '->' to it?"
             functions: &self.result.functions,
             const_values: Some(&self.result.const_values),
             expr_types: Some(&self.result.expr_types),
+            not_const: Some(&self.not_const_binops),
             builtin_policy: self.builtin_policy.clone(),
             folding_initializer: false,
             pre_c99: self.pre_c99,

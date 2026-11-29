@@ -106,6 +106,7 @@ impl Lowerer {
         // Clear get_expr_ctype memoization cache: results depend on
         // per-function state (local variables), so cannot span functions.
         self.expr_ctype_cache.borrow_mut().clear();
+        self.forget_statement_memos();
         // Mark whether this function is an inline candidate. __builtin_constant_p
         // in non-inline functions always resolves to 0 for non-constant expressions
         // at lowering time. In inline candidates, it emits an IsConstant IR instruction

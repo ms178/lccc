@@ -748,6 +748,12 @@ fn family_private_in(
             LineKind::Ret if implicit_at_return(fam) => return false,
             _ => {}
         }
+        // `LineKind::SelfMove` intentionally zeroes `reg_refs`, so a non-owned
+        // `movq %rX, %rX` is invisible to the bitmask check below even though
+        // it names (reads and preserves) `%rX`.
+        if infos[n].kind == LineKind::SelfMove && !owned.contains(&n) && line_refs_family(t, fam) {
+            return false;
+        }
         if infos[n].reg_refs & mask == 0 {
             n += 1;
             continue;
@@ -795,6 +801,27 @@ pub(super) fn provably_dead_lv(
     }
     dead_in_block_after(store, infos, use_idx + 1, fam)
         || family_private_lv(lv, store, infos, use_idx, fam, owned)
+}
+
+/// Deadness oracle for single-instruction write deletion (`dead_writes`):
+/// matches [`provably_dead_lv`], except whole-function textual uniqueness
+/// never retires a standalone write to a callee-saved register unless
+/// `FileLiveness` or `dead_in_block_after` already proved it dead (`ret` /
+/// tail `jmp` owes un-saved callee-saved registers to the caller).
+pub(super) fn dead_single_write_lv(
+    lv: &FileLiveness,
+    store: &LineStore,
+    infos: &[LineInfo],
+    use_idx: usize,
+    fam: RegId,
+) -> bool {
+    if matches!(lv.live_after(use_idx, fam), Some(false)) {
+        return true;
+    }
+    if dead_in_block_after(store, infos, use_idx + 1, fam) {
+        return true;
+    }
+    is_caller_saved_family(fam) && family_private_lv(lv, store, infos, use_idx, fam, &[use_idx])
 }
 
 /// Deadness oracle for passes that delete a definition and rewrite its

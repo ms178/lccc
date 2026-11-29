@@ -76,6 +76,7 @@ impl Lowerer {
     }
 
     pub(super) fn lower_local_decl(&mut self, decl: &Declaration) {
+        self.forget_statement_memos();
         self.pending_anon_vla.clear();
         self.lower_local_decl_inner(decl);
         // The pending entries hold raw addresses of TypeSpecifier nodes
@@ -1704,6 +1705,7 @@ impl Lowerer {
     /// is opened -- such a block declares no objects, so no cleanup, VLA or
     /// label-depth bookkeeping is involved. Mirrors sema's `analyze_stmt`.
     pub(super) fn lower_stmt(&mut self, stmt: &Stmt) {
+        self.forget_statement_memos();
         if Self::is_block_statement(stmt) {
             self.types.push_scope();
             self.lower_stmt_in_scope(stmt);

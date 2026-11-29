@@ -560,8 +560,12 @@ impl X86Codegen {
         // args[0] into %xmm0 would clobber it (the pending store is then
         // discarded as "consumed", leaving the never-written slot to be read
         // back). Same order as `emit_sse_binary_128` takes.
-        self.sse_load_arg(&args[1], "xmm1");
-        self.sse_load_arg(&args[0], "xmm0");
+        // Vector binary intrinsics may carry a scalar integer lane constant
+        // (e.g. `v * 3`); load it via a tiled `.rodata` constant rather than
+        // passing the raw immediate to `sse_load_arg` (which treats non-values
+        // as zero-displacement or invalid scalars).
+        self.sse_load_vec_or_lane_const(&args[1], 4, "xmm1");
+        self.sse_load_vec_or_lane_const(&args[0], 4, "xmm0");
         // xmm0 = lo, xmm2 = scratch; xmm1 is dead after its last use below.
         // A non-destructive shuffle selects the odd lanes while making the
         // scratch copy: one instruction instead of movdqa + psrlq. Only the
@@ -6484,8 +6488,8 @@ impl X86Codegen {
             IntrinsicOp::VecMulI64x2 => {
                 self.flush_pending_vec_store_impl();
                 self.state.invalidate_vec_peephole();
-                self.sse_load_arg(&args[0], "xmm0");
-                self.sse_load_arg(&args[1], "xmm1");
+                self.sse_load_vec_or_lane_const(&args[1], 8, "xmm1");
+                self.sse_load_vec_or_lane_const(&args[0], 8, "xmm0");
                 self.state.emit("    movq %xmm0, %rax");
                 self.state.emit("    movq %xmm1, %rcx");
                 self.state.emit("    imulq %rcx, %rax");
@@ -11707,14 +11711,61 @@ impl X86Codegen {
     /// (a pending VLFOLD on args[0] is materialised first: this emitter
     /// cannot fold a second memory operand into the same instruction).
     /// Byte width of an integer lane constant operand (`None` for values
-    /// and non-integer constants).
+    /// and non-integer constants). `IrConst::Zero` tiles to all zero bytes.
     fn int_lane_const_bytes(arg: Option<&Operand>) -> Option<usize> {
         match arg {
             Some(Operand::Const(IrConst::I8(_))) => Some(1),
             Some(Operand::Const(IrConst::I16(_))) => Some(2),
             Some(Operand::Const(IrConst::I32(_))) => Some(4),
             Some(Operand::Const(IrConst::I64(_))) => Some(8),
+            Some(Operand::Const(IrConst::Zero)) => Some(8),
             _ => None,
+        }
+    }
+
+    /// Load a 128-bit vector operand or a tiled scalar integer lane constant
+    /// into `xmm` (bare name like `"xmm1"`). Used by 128-bit vector ops that
+    /// bypass `emit_sse_binary_128` (e.g. SSE2 `VecMulI32x4` and `VecMulI64x2`).
+    fn sse_load_vec_or_lane_const(
+        &mut self,
+        arg: &Operand,
+        default_lane_bytes: usize,
+        xmm: &'static str,
+    ) {
+        match arg {
+            Operand::Const(IrConst::Zero) => {
+                let clear = if self.isa.avx {
+                    format!("    vpxor %{}, %{}, %{}", xmm, xmm, xmm)
+                } else if self.isa.simd {
+                    format!("    pxor %{}, %{}", xmm, xmm)
+                } else {
+                    format!("    xorps %{}, %{}", xmm, xmm)
+                };
+                self.state.emit(&clear);
+            }
+            Operand::Const(c) => {
+                let (lane_bytes, lane_value) = match c {
+                    IrConst::I8(v) => (1, *v as u8 as u64),
+                    IrConst::I16(v) => (2, *v as u16 as u64),
+                    IrConst::I32(v) => (4, *v as u32 as u64),
+                    IrConst::I64(v) => (8, *v as u64),
+                    _ => {
+                        let _ = default_lane_bytes;
+                        self.sse_load_arg(arg, xmm);
+                        return;
+                    }
+                };
+                let mut mask = [0u8; 16];
+                for l in 0..16 / lane_bytes {
+                    mask[l * lane_bytes..(l + 1) * lane_bytes]
+                        .copy_from_slice(&lane_value.to_le_bytes()[..lane_bytes]);
+                }
+                let label = self.state.get_vec_const_label(&mask);
+                let mov = if self.isa.avx { "vmovdqa" } else { "movdqa" };
+                self.state
+                    .emit_fmt(format_args!("    {} {}(%rip), %{}", mov, label, xmm));
+            }
+            Operand::Value(_) => self.sse_load_arg(arg, xmm),
         }
     }
 
@@ -11779,6 +11830,7 @@ impl X86Codegen {
             Some(Operand::Const(IrConst::I16(v))) if lane_bytes == 2 => *v as u16 as u64,
             Some(Operand::Const(IrConst::I32(v))) if lane_bytes == 4 => *v as u32 as u64,
             Some(Operand::Const(IrConst::I64(v))) if lane_bytes == 8 => *v as u64,
+            Some(Operand::Const(IrConst::Zero)) => 0,
             _ => return false,
         };
         // A pending VLFOLD names args[0] (the analysis admits Xor consumers

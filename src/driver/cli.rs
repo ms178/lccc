@@ -2978,6 +2978,9 @@ impl Driver {
                         return Err("-iquote requires an argument".to_string());
                     }
                 }
+                arg if arg.starts_with("-iquote") => {
+                    self.quote_include_paths.push(arg[7..].to_string());
+                }
 
                 // System include paths (-isystem)
                 "-isystem" => {
@@ -2988,6 +2991,9 @@ impl Driver {
                         return Err("-isystem requires an argument".to_string());
                     }
                 }
+                arg if arg.starts_with("-isystem") => {
+                    self.isystem_include_paths.push(arg[8..].to_string());
+                }
 
                 // After include paths (-idirafter)
                 "-idirafter" => {
@@ -2997,6 +3003,9 @@ impl Driver {
                     } else {
                         return Err("-idirafter requires an argument".to_string());
                     }
+                }
+                arg if arg.starts_with("-idirafter") => {
+                    self.after_include_paths.push(arg[10..].to_string());
                 }
 
                 // Library search paths

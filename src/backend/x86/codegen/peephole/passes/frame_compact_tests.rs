@@ -414,6 +414,10 @@ fn a_calling_frame_under_two_pushes_shrinks_to_the_alignment_slot() {
 
 #[test]
 fn pushed_frame_refusals() {
+    // Keep Phase 6 scratch_rename from moving `%rbx` into `%r11` on this
+    // call-free loop so the refusals test Phase 5 `frame_compact` with the
+    // push/pop pair alive (same guard as `a_dead_frame_under_live_pushes_folds_with_exact_cfi`).
+    let _skip = super::super::test_skips::skip_passes(&["scratch_rename"]);
     let framed = |prologue: &str, epilogue: &str| f(&format!("{prologue}{RBX_LOOP}{epilogue}"));
     let push_sub = concat!(
         "    pushq %rbx\n",

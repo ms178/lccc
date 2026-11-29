@@ -1400,6 +1400,7 @@ impl<'a> ExprTypeChecker<'a> {
             functions: self.functions,
             const_values: None,
             expr_types: self.expr_types,
+            not_const: None,
             builtin_policy: self.builtin_policy.clone(),
             folding_initializer: false,
             pre_c99: self.pre_c99,
