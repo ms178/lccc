@@ -15442,6 +15442,35 @@ fn phi_src_bound_to_other_reg(
     blocked
 }
 
+/// The same-home class of a phi pair: the values proven to share one home
+/// by the pairs applied so far, plus this candidate's own link. In a Part-2
+/// chain the phi dest rides with its upstream dest (v48 co-resides with v46
+/// once `{v46, v48}` is applied), and treating it as a conflicting holder
+/// would silently break the chain link (`{v48, v42}` rejected for
+/// "conflict" with v46).
+fn phi_same_home_class(
+    applied: &[PhiCoalesceCandidate],
+    backedge_src: u32,
+    phi_dest: u32,
+) -> FxHashSet<u32> {
+    let mut same_home: FxHashSet<u32> = FxHashSet::default();
+    same_home.insert(backedge_src);
+    same_home.insert(phi_dest);
+    let mut stack = vec![backedge_src, phi_dest];
+    while let Some(v) = stack.pop() {
+        for p in applied {
+            if p.phi_dest == v || p.backedge_src == v {
+                for &w in [p.phi_dest, p.backedge_src].iter() {
+                    if same_home.insert(w) {
+                        stack.push(w);
+                    }
+                }
+            }
+        }
+    }
+    same_home
+}
+
 fn apply_phi_coalesce_assignments_with_config(
     func: &IrFunction,
     liveness: &LivenessResult,
@@ -15665,27 +15694,7 @@ fn apply_phi_coalesce_assignments_with_config(
             continue;
         }
         if let Some(&src_iv) = iv_map.get(&backedge_src) {
-            // Same-home class: the values proven to share this home by the
-            // pairs applied so far, plus this candidate's own link. In a
-            // Part-2 chain the phi dest rides with its upstream dest (v48
-            // co-resides with v46 once `{v46, v48}` is applied), and
-            // treating it as a conflicting holder would silently break the
-            // chain link (`{v48, v42}` rejected for "conflict" with v46).
-            let mut same_home: FxHashSet<u32> = FxHashSet::default();
-            same_home.insert(backedge_src);
-            same_home.insert(phi_dest);
-            let mut stack = vec![backedge_src, phi_dest];
-            while let Some(v) = stack.pop() {
-                for p in &applied {
-                    if p.phi_dest == v || p.backedge_src == v {
-                        for &w in [p.phi_dest, p.backedge_src].iter() {
-                            if same_home.insert(w) {
-                                stack.push(w);
-                            }
-                        }
-                    }
-                }
-            }
+            let same_home = phi_same_home_class(&applied, backedge_src, phi_dest);
             let blockers = phi_home_blockers(
                 liveness,
                 iv_map,
