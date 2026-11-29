@@ -1751,29 +1751,8 @@ fn call_arg_reads_with_upper(
     start: usize,
     n: usize,
 ) -> (u128, u128) {
-    // Phase 0: the authority marker. `# LCCC_CALL_FP <n>` is published by
-    // `emit_call_instruction_impl` within a few lines after the call text
-    // (same discharge contract as `# LCCC_CALL_ARGS`); it survives every
-    // peephole pass because it is a comment. n = the exact number of
-    // leading SSE/AVX/EVEX argument registers the callee reads (0..=8).
-    for k in n + 1..(n + 5).min(infos.len()) {
-        if infos[k].is_nop() {
-            continue;
-        }
-        let mk = infos[k].trimmed(store.get(k));
-        if let Some(rest) = mk.strip_prefix("# LCCC_CALL_FP ") {
-            if let Ok(v) = rest.trim_ascii().parse::<u32>() {
-                if v <= 8 {
-                    let mask = (1u128 << v) - 1;
-                    return (mask, upper_regions(mask));
-                }
-            }
-            break; // illegible marker: fall through to the heuristics
-        }
-        if mk.starts_with('#') {
-            continue; // a sibling marker (LCCC_CALL_ARGS / VA / CHAIN)
-        }
-        break; // real code: no marker published for this call
+    if let Some(read) = marked_call_xmm_reads(store, infos, n) {
+        return (read, upper_regions(read));
     }
     // Calls whose census (if any) is NOT in the adjacent window: the inline
     // retpoline (`call .Lrpl_inner_N` behind a `jmp`/label pair, census
@@ -2194,13 +2173,69 @@ type EdgeList = crate::common::inline_vec::InlineVec<usize, 2>;
 /// one memory operand per instruction in this corpus, 4 slots fail safe.
 type SlotOps = crate::common::inline_vec::InlineVec<(usize, bool), 4>;
 
+/// Phase 0 of [`call_arg_reads_with_upper`]: the authority marker. `# LCCC_CALL_FP <n>`
+/// is published by `emit_call_instruction_impl` within a few lines after the
+/// call text (same discharge contract as `# LCCC_CALL_ARGS`); it survives
+/// every peephole pass because it is a comment. n = the exact number of
+/// leading SSE argument registers the callee reads (0..=8).  `None` when the
+/// call carries no legible marker.
+fn marked_call_xmm_reads(store: &LineStore, infos: &[LineInfo], n: usize) -> Option<u128> {
+    for k in n + 1..(n + 5).min(infos.len()) {
+        if infos[k].is_nop() {
+            continue;
+        }
+        let mk = infos[k].trimmed(store.get(k));
+        if let Some(rest) = mk.strip_prefix("# LCCC_CALL_FP ") {
+            return rest
+                .trim_ascii()
+                .parse::<u32>()
+                .ok()
+                .filter(|&v| v <= 8)
+                .map(|v| (1u128 << v) - 1);
+        }
+        if mk.starts_with('#') {
+            continue; // a sibling marker (LCCC_CALL_ARGS / VA / CHAIN)
+        }
+        break; // real code: no marker published for this call
+    }
+    None
+}
+
+/// The argument registers a `call` on line `n` reads, low and upper regions
+/// (a sibling call's `jmp` reads the same).
+///
+/// A callee reads the upper half of a vector register only when the register
+/// is one of its arguments: a `__m256` travels in `%ymm0..7` like a `double`
+/// does in `%xmm0..7`, and a register that carries no argument is the
+/// callee's to overwrite, all of it.  The marker counts exactly the argument
+/// registers the call sequence staged, so the upper regions read are those
+/// of the same registers.  They used to be the upper regions of ALL EIGHT
+/// argument registers whatever the marker said, which kept every 256-bit
+/// copy into `%ymm2..7` alive ahead of a call that passes one argument:
+///
+/// ```text
+///     vmovaps %ymm0, %ymm2          # dead: a's home, already forwarded
+///     vmovaps %ymm1, %ymm3          # dead
+///     vmulps  %ymm1, %ymm0, %ymm4
+///     vmovdqa %ymm4, %ymm0          # could not be retargeted: %ymm4 "live"
+///     jmp     sink8@PLT             # LCCC_CALL_FP 1
+/// ```
+///
+/// A call without a marker whose `%al` census is in sight reads the upper
+/// regions of the registers the census counts.  One with neither (a
+/// hand-emitted libcall, an indirect thunk) keeps the conservative answer:
+/// any argument register may carry a vector.
+fn call_argument_reads(store: &LineStore, infos: &[LineInfo], start: usize, n: usize) -> u128 {
+    let (low, upper) = call_arg_reads_with_upper(store, infos, start, n);
+    low | upper
+}
+
 /// Vector state a `call` on line `n` reads (a sibling call's `jmp` reads the
-/// same): the argument registers it may consume, their upper regions, and
-/// any register its operand text names.
+/// same): the argument registers it consumes with their upper regions
+/// ([`call_argument_reads`]), and any register its operand text names.
 fn call_vector_reads(store: &LineStore, infos: &[LineInfo], start: usize, n: usize) -> u128 {
     let t = infos[n].trimmed(store.get(n));
-    let (low, upper) = call_arg_reads_with_upper(store, infos, start, n);
-    low | upper | xmm_mentions(t) | upper_mentions(t)
+    call_argument_reads(store, infos, start, n) | xmm_mentions(t) | upper_mentions(t)
 }
 
 fn transfer_effect(
@@ -2287,16 +2322,13 @@ fn transfer_effect(
                 // A conditional sibling call (see the `Jmp` arm above):
                 // the taken edge reads the suppressed call's vector
                 // arguments, the fall-through continues.
-                None if super::liveness::tail_call_marked(store, infos, n) => {
-                    let (low, upper) = call_arg_reads_with_upper(store, infos, start, n);
-                    (
-                        Effect {
-                            reads: low | upper,
-                            writes: 0,
-                        },
-                        fall,
-                    )
-                }
+                None if super::liveness::tail_call_marked(store, infos, n) => (
+                    Effect {
+                        reads: call_argument_reads(store, infos, start, n),
+                        writes: 0,
+                    },
+                    fall,
+                ),
                 None => return None,
             }
         }
@@ -3748,6 +3780,62 @@ mod tests {
                 "{probe}: staged argument read (marker says 8)"
             );
         }
+    }
+
+    /// The marker also bounds the UPPER regions a call reads: a callee
+    /// reads the upper half of `%ymmN` only when `%ymmN` carries one of its
+    /// arguments.  With one argument register, the 256-bit copies into
+    /// `%ymm2` and `%ymm3` ahead of the call are dead in every region (they
+    /// were kept alive by the upper halves of all eight argument registers,
+    /// whatever the count said), while the argument's own upper half is
+    /// read.  The same holds for a marked sibling call's `jmp`.
+    #[test]
+    fn call_fp_marker_bounds_the_upper_regions_a_call_reads() {
+        for transfer in ["call sink8@PLT", "jmp sink8@PLT\n    # LCCC_TAIL_CALL"] {
+            let (store, _i, lv) = build(&format!(
+                "    vmovaps %ymm0, %ymm2\n\
+                 \x20   vmovaps %ymm1, %ymm3\n\
+                 \x20   vmulps %ymm1, %ymm0, %ymm0\n\
+                 \x20   {transfer}\n\
+                 \x20   # LCCC_CALL_ARGS 0\n\
+                 \x20   # LCCC_CALL_FP 1\n"
+            ));
+            let n = line_of(&store, "vmulps %ymm1");
+            for reg in [1, 2, 3, 7] {
+                assert_eq!(
+                    lv.xmm_live_after(n, reg),
+                    Some(false),
+                    "{transfer} %xmm{reg}"
+                );
+                assert!(
+                    lv.upper_regions_dead_after(n, reg),
+                    "{transfer}: the upper half of %ymm{reg} is no argument"
+                );
+            }
+            assert_eq!(lv.xmm_live_after(n, 0), Some(true), "{transfer}");
+            assert!(
+                !lv.upper_regions_dead_after(n, 0),
+                "{transfer}: the argument travels in all of %ymm0"
+            );
+        }
+    }
+
+    /// Without a marker nothing says which argument registers carry a
+    /// vector: every upper half of `%ymm0..7` stays read.
+    #[test]
+    fn an_unmarked_call_reads_every_argument_upper_region() {
+        let (store, _i, lv) = build(
+            "    vmovaps %ymm0, %ymm2\n\
+             \x20   call *%r11\n",
+        );
+        let n = line_of(&store, "vmovaps %ymm0, %ymm2");
+        for reg in [0, 2, 7] {
+            assert!(!lv.upper_regions_dead_after(n, reg), "%ymm{reg}");
+        }
+        assert!(
+            lv.upper_regions_dead_after(n, 9),
+            "%ymm9 is no argument register"
+        );
     }
 
     /// The marker sits among sibling markers (`VA`, `CALL_ARGS`, `CHAIN`)
