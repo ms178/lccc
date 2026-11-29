@@ -15,6 +15,12 @@ pub(super) const REG_NONE: RegId = 255;
 /// but are not tracked by the global store forwarding pass (which only handles GP
 /// register-to-register moves via reg_id_to_name).
 pub(super) const REG_GP_MAX: RegId = 15;
+/// Family id of `%rax` (GPR integer return register #1).
+pub(super) const REG_RAX: RegId = 0;
+/// Family id of `%rcx`.
+pub(super) const REG_RCX: RegId = 1;
+/// Family id of `%rdx` (GPR integer return register #2).
+pub(super) const REG_RDX: RegId = 2;
 /// Family id of `%rsp`.  Peephole rewrites must never rename, fuse into, or
 /// otherwise repurpose the stack pointer, so every such refusal names this
 /// constant instead of spelling the literal `4`.

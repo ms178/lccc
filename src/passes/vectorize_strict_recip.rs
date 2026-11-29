@@ -12,6 +12,7 @@ struct StrictPackedDag<'a> {
     body: usize,
     iv: Value,
     packed_iv: Value,
+    wide: bool,
     values: FxHashMap<Value, Value>,
     constants: FxHashMap<i32, Value>,
     expressions: FxHashMap<(IntrinsicOp, Value, u64), Value>,
@@ -55,6 +56,14 @@ impl StrictPackedDag<'_> {
         dest
     }
 
+    fn broadcast_op(&self) -> IntrinsicOp {
+        if self.wide {
+            IntrinsicOp::VecBroadcastI32x8
+        } else {
+            IntrinsicOp::VecBroadcastI32x4
+        }
+    }
+
     fn operand(&mut self, operand: Operand, depth: usize) -> Option<Value> {
         if depth > 64 {
             return None;
@@ -66,7 +75,7 @@ impl StrictPackedDag<'_> {
                     return Some(value);
                 }
                 let value = self.emit(
-                    IntrinsicOp::VecBroadcastI32x4,
+                    self.broadcast_op(),
                     vec![Operand::Const(IrConst::I32(c))],
                     true,
                 );
@@ -83,7 +92,7 @@ impl StrictPackedDag<'_> {
         }
         let inst = find_inst_by_dest(&self.func.blocks[self.body], value).cloned();
         let result = match inst {
-            None => self.emit(IntrinsicOp::VecBroadcastI32x4, vec![operand], true),
+            None => self.emit(self.broadcast_op(), vec![operand], true),
             Some(
                 Instruction::Copy { src, .. }
                 | Instruction::Cast {
@@ -100,17 +109,32 @@ impl StrictPackedDag<'_> {
                 ty: IrType::I32,
                 ..
             }) => {
-                let packed_op = match op {
-                    IrBinOp::Add => IntrinsicOp::VecAddI32x4,
-                    IrBinOp::Sub => IntrinsicOp::VecSubI32x4,
-                    IrBinOp::Mul => IntrinsicOp::VecMulI32x4,
-                    IrBinOp::And => IntrinsicOp::VecAndI32x4,
-                    IrBinOp::Or => IntrinsicOp::VecOrI32x4,
-                    IrBinOp::Xor => IntrinsicOp::VecXorI32x4,
-                    IrBinOp::Shl => IntrinsicOp::VecShlI32x4,
-                    IrBinOp::LShr => IntrinsicOp::VecLShrI32x4,
-                    IrBinOp::AShr => IntrinsicOp::VecAShrI32x4,
-                    _ => return None,
+                let packed_op = if self.wide {
+                    match op {
+                        IrBinOp::Add => IntrinsicOp::VecAddI32x8,
+                        IrBinOp::Sub => IntrinsicOp::VecSubI32x8,
+                        IrBinOp::Mul => IntrinsicOp::VecMulI32x8,
+                        IrBinOp::And => IntrinsicOp::VecAndI32x8,
+                        IrBinOp::Or => IntrinsicOp::VecOrI32x8,
+                        IrBinOp::Xor => IntrinsicOp::VecXorI32x8,
+                        IrBinOp::Shl => IntrinsicOp::VecShlI32x8,
+                        IrBinOp::LShr => IntrinsicOp::VecLShrI32x8,
+                        IrBinOp::AShr => IntrinsicOp::VecAShrI32x8,
+                        _ => return None,
+                    }
+                } else {
+                    match op {
+                        IrBinOp::Add => IntrinsicOp::VecAddI32x4,
+                        IrBinOp::Sub => IntrinsicOp::VecSubI32x4,
+                        IrBinOp::Mul => IntrinsicOp::VecMulI32x4,
+                        IrBinOp::And => IntrinsicOp::VecAndI32x4,
+                        IrBinOp::Or => IntrinsicOp::VecOrI32x4,
+                        IrBinOp::Xor => IntrinsicOp::VecXorI32x4,
+                        IrBinOp::Shl => IntrinsicOp::VecShlI32x4,
+                        IrBinOp::LShr => IntrinsicOp::VecLShrI32x4,
+                        IrBinOp::AShr => IntrinsicOp::VecAShrI32x4,
+                        _ => return None,
+                    }
                 };
                 let lhs = self.operand(lhs, depth + 1)?;
                 let rhs = if matches!(op, IrBinOp::Shl | IrBinOp::LShr | IrBinOp::AShr) {
@@ -163,6 +187,7 @@ impl StrictPackedDag<'_> {
 /// (`vpaddd [4, 4, 4, 4]`) on the backedge, eliminating the per-iteration GPR
 /// `vmovd` + `vpshufd` splat.
 pub(super) struct StrictCarriedPackedPlan {
+    pub(super) lanes: usize,
     pub(super) denominator: Value,
     pub(super) packed_iv_init: Value,
     pub(super) packed_iv_next: Value,
@@ -184,6 +209,7 @@ pub(super) fn build_plan(
         body: pattern.body_idx,
         iv: pattern.iv,
         packed_iv,
+        wide: false,
         values: FxHashMap::default(),
         constants: FxHashMap::default(),
         expressions: FxHashMap::default(),
@@ -218,11 +244,13 @@ pub(super) fn build_carried_plan(
     packed_iv: Value,
     next_value_id: u32,
 ) -> Option<StrictCarriedPackedPlan> {
+    let wide = x86_avx2_width_wanted() && x86_64_vector_intrinsics_available();
     let mut packed = StrictPackedDag {
         func,
         body: pattern.body_idx,
         iv: pattern.iv,
         packed_iv,
+        wide,
         values: FxHashMap::default(),
         constants: FxHashMap::default(),
         expressions: FxHashMap::default(),
@@ -230,21 +258,46 @@ pub(super) fn build_carried_plan(
         instructions: Vec::new(),
         next: next_value_id,
     };
-    let packed_iv_init = packed.emit(
-        IntrinsicOp::VecPackI32x4,
-        (0..4)
-            .map(|lane| Operand::Const(IrConst::I32(lane)))
-            .collect(),
-        true,
-    );
-    let step4 = packed.operand(Operand::Const(IrConst::I32(4)), 0)?;
+    let (lanes, packed_iv_init, step, add_op) = if wide {
+        let mut bytes = [0u8; 32];
+        for lane in 0..8i32 {
+            bytes[lane as usize * 4..(lane as usize + 1) * 4].copy_from_slice(&lane.to_le_bytes());
+        }
+        let ramp = packed.emit(
+            IntrinsicOp::VecConstI8x32,
+            bytes
+                .iter()
+                .map(|&b| Operand::Const(IrConst::I8(b as i8)))
+                .collect(),
+            true,
+        );
+        let zero = packed.emit(IntrinsicOp::VecZeroI32x8, vec![], true);
+        let init = packed.emit(
+            IntrinsicOp::VecAddI32x8,
+            vec![Operand::Value(zero), Operand::Value(ramp)],
+            true,
+        );
+        let step8 = packed.operand(Operand::Const(IrConst::I32(8)), 0)?;
+        (8usize, init, step8, IntrinsicOp::VecAddI32x8)
+    } else {
+        let init = packed.emit(
+            IntrinsicOp::VecPackI32x4,
+            (0..4)
+                .map(|lane| Operand::Const(IrConst::I32(lane)))
+                .collect(),
+            true,
+        );
+        let step4 = packed.operand(Operand::Const(IrConst::I32(4)), 0)?;
+        (4usize, init, step4, IntrinsicOp::VecAddI32x4)
+    };
     let denominator = packed.operand(Operand::Value(pattern.denominator), 0)?;
     let packed_iv_next = packed.emit(
-        IntrinsicOp::VecAddI32x4,
-        vec![Operand::Value(packed_iv), Operand::Value(step4)],
+        add_op,
+        vec![Operand::Value(packed_iv), Operand::Value(step)],
         false,
     );
     Some(StrictCarriedPackedPlan {
+        lanes,
         denominator,
         packed_iv_init,
         packed_iv_next,
@@ -276,6 +329,7 @@ mod strict_packed_dag_tests {
             body: 0,
             iv: Value(0),
             packed_iv: Value(100),
+            wide: false,
             next: 101,
             values: FxHashMap::default(),
             constants: FxHashMap::default(),
@@ -630,5 +684,44 @@ mod strict_packed_dag_tests {
                 .is_none()
         );
         assert!(b.operand(Operand::Value(Value(0)), 65).is_none());
+    }
+
+    #[test]
+    fn off_x86_64_strict_recip_uses_narrow_4lane_plan() {
+        let prev_simd = x86_simd_available_pub();
+        let prev_avx = x86_avx_available_pub();
+        let prev_avx2 = x86_avx2_available_pub();
+        let prev_sse41 = x86_sse41_available_pub();
+        let prev_vl = x86_avx512vl_available_pub();
+        let prev_x86_vec = x86_64_vector_intrinsics_available();
+        let prev_bits = x86_prefer_vector_bits_pub();
+
+        set_x86_simd_isa(true, true, true, true, false);
+        set_x86_prefer_vector_bits(0);
+        set_x86_64_vector_intrinsics_available(false);
+
+        let f = function(vec![bin(
+            2,
+            IrBinOp::Add,
+            Operand::Value(Value(0)),
+            Operand::Const(IrConst::I32(1)),
+        )]);
+        let pat = StrictComputedRecipReductionPattern {
+            header_idx: 0,
+            body_idx: 0,
+            preheader_idx: 0,
+            iv: Value(0),
+            sum_phi: Value(3),
+            sum_init: Operand::Const(IrConst::F64(0.0)),
+            limit: Operand::Const(IrConst::I32(16)),
+            denominator: Value(2),
+            source_base: Value(4),
+        };
+        let plan = build_carried_plan(&f, &pat, Value(100), 101).unwrap();
+        assert_eq!(plan.lanes, 4);
+
+        set_x86_64_vector_intrinsics_available(prev_x86_vec);
+        set_x86_prefer_vector_bits(prev_bits);
+        set_x86_simd_isa(prev_simd, prev_avx, prev_avx2, prev_sse41, prev_vl);
     }
 }

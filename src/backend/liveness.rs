@@ -342,6 +342,12 @@ struct BlockTouch {
     last: u32,
     /// `first` is a definition (the value is born there, not live-in).
     first_is_def: bool,
+    /// Latest read in `block` strictly preceding `first_redef`.
+    pre_redef_last_use: u32,
+    /// First full-overwrite `Copy` redefinition in `block` after a read.
+    first_redef: u32,
+    /// False if any non-`Copy` def or conflicting event invalidates the split.
+    redef_valid: bool,
 }
 
 /// Per-value, per-block def/use footprints — the local evidence
@@ -390,9 +396,32 @@ impl BlockTouches {
         };
         match slot {
             Some(t) => {
+                if is_def {
+                    // Any non-Copy definition (including same-block multi-def)
+                    // conservatively invalidates same-block redef splitting.
+                    t.redef_valid = false;
+                    t.first_redef = u32::MAX;
+                } else if t.first_redef != u32::MAX {
+                    if point < t.first_redef {
+                        if t.pre_redef_last_use == u32::MAX || point > t.pre_redef_last_use {
+                            t.pre_redef_last_use = point;
+                        }
+                    } else if point == t.first_redef {
+                        t.redef_valid = false;
+                        t.first_redef = u32::MAX;
+                    }
+                } else if !t.first_is_def {
+                    if t.pre_redef_last_use == u32::MAX || point > t.pre_redef_last_use {
+                        t.pre_redef_last_use = point;
+                    }
+                }
                 if point < t.first || (point == t.first && is_def) {
                     t.first = point;
                     t.first_is_def = is_def;
+                    if is_def {
+                        t.redef_valid = false;
+                        t.first_redef = u32::MAX;
+                    }
                 }
                 if point > t.last {
                     t.last = point;
@@ -403,7 +432,37 @@ impl BlockTouches {
                 first: point,
                 last: point,
                 first_is_def: is_def,
+                pre_redef_last_use: if is_def { u32::MAX } else { point },
+                first_redef: u32::MAX,
+                redef_valid: !is_def,
             }),
+        }
+    }
+
+    fn add_copy_redef(&mut self, dense: usize, block: usize, point: u32) {
+        let block_u32 = block as u32;
+        let list = &mut self.per_value[dense];
+        let slot = match list.last_mut() {
+            Some(t) if t.block == block_u32 => Some(t),
+            _ => list.iter_mut().rev().find(|t| t.block == block_u32),
+        };
+        match slot {
+            Some(t) => {
+                if t.redef_valid
+                    && !t.first_is_def
+                    && t.first_redef == u32::MAX
+                    && t.pre_redef_last_use != u32::MAX
+                    && point > t.pre_redef_last_use
+                {
+                    t.first_redef = point;
+                } else if t.first_redef == u32::MAX {
+                    t.redef_valid = false;
+                }
+                if point > t.last {
+                    t.last = point;
+                }
+            }
+            None => self.add(dense, block, point, true),
         }
     }
 
@@ -756,6 +815,92 @@ fn collect_values_and_allocas(
     (alloca_set, value_ids, id_to_dense)
 }
 
+/// Vector / 128-bit+ values whose intra-block `Copy` redefinitions
+/// (`chacha20_core` XMM/YMM phi accumulators) benefit from splitting
+/// `[pre_redef_last_use, first_redef)`. Scalar GPR accumulators must not split
+/// intra-block across backedge `Copy` redefs: x86-64 2-address/LEA peephole
+/// folds (`walk` loop) modify the accumulator's GPR home in place across that
+/// window, so punching a GPR segment hole lets a temporary clobber the home.
+fn collect_copy_redef_eligible_values(func: &IrFunction) -> FxHashSet<u32> {
+    let mut eligible: FxHashSet<u32> = FxHashSet::default();
+    let mut copy_adj: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            match inst {
+                Instruction::Intrinsic {
+                    dest: Some(d), op, ..
+                } if op.produces_vector_value() || op.vector_result_width().is_some() => {
+                    eligible.insert(d.0);
+                }
+                Instruction::Load { dest, ty, .. }
+                | Instruction::Phi { dest, ty, .. }
+                | Instruction::ParamRef { dest, ty, .. }
+                | Instruction::Select { dest, ty, .. }
+                | Instruction::BinOp { dest, ty, .. }
+                | Instruction::UnaryOp { dest, ty, .. }
+                | Instruction::AtomicRmw { dest, ty, .. }
+                | Instruction::AtomicLoad { dest, ty, .. }
+                | Instruction::VaArg {
+                    dest,
+                    result_ty: ty,
+                    ..
+                }
+                | Instruction::AtomicCmpxchg {
+                    dest,
+                    ty,
+                    returns_bool: false,
+                    ..
+                } if matches!(ty, IrType::I128 | IrType::U128) => {
+                    eligible.insert(dest.0);
+                }
+                Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }
+                    if matches!(info.return_type, IrType::I128 | IrType::U128) =>
+                {
+                    if let Some(dest) = info.dest {
+                        eligible.insert(dest.0);
+                    }
+                }
+                Instruction::Cast { dest, to_ty, .. }
+                    if matches!(to_ty, IrType::I128 | IrType::U128) =>
+                {
+                    eligible.insert(dest.0);
+                }
+                Instruction::Copy {
+                    dest,
+                    src: Operand::Const(IrConst::I128(_)),
+                } => {
+                    eligible.insert(dest.0);
+                }
+                Instruction::Copy {
+                    dest,
+                    src: Operand::Value(src),
+                } if dest.0 != src.0 => {
+                    copy_adj.entry(dest.0).or_default().push(src.0);
+                    copy_adj.entry(src.0).or_default().push(dest.0);
+                }
+                _ => {}
+            }
+        }
+    }
+    if eligible.is_empty() || copy_adj.is_empty() {
+        return eligible;
+    }
+    let mut queue: Vec<u32> = eligible.iter().copied().collect();
+    let mut head = 0usize;
+    while head < queue.len() {
+        let cur = queue[head];
+        head += 1;
+        if let Some(neighbors) = copy_adj.get(&cur) {
+            for &next in neighbors {
+                if eligible.insert(next) {
+                    queue.push(next);
+                }
+            }
+        }
+    }
+    eligible
+}
+
 /// Phase 1: program points, gen/kill, def/use, call points, setjmp, copies, F128 loads.
 fn assign_program_points(
     func: &IrFunction,
@@ -764,6 +909,7 @@ fn assign_program_points(
     alloca_set: &FxHashSet<u32>,
     id_to_dense: &FxHashMap<u32, usize>,
 ) -> ProgramPointState {
+    let copy_redef_eligible = collect_copy_redef_eligible_values(func);
     let mut point: u32 = 0;
     let mut block_start_points: Vec<u32> = Vec::with_capacity(num_blocks);
     let mut block_end_points: Vec<u32> = Vec::with_capacity(num_blocks);
@@ -891,11 +1037,19 @@ fn assign_program_points(
             if let Some(dest) = inst.dest() {
                 if !alloca_set.contains(&dest.0) {
                     if let Some(&dense) = id_to_dense.get(&dest.0) {
-                        if def_points[dense] == u32::MAX {
+                        let was_defined = def_points[dense] != u32::MAX;
+                        if !was_defined {
                             def_points[dense] = point;
                         }
                         kill.insert(dense);
-                        touches.add(dense, block_idx, point, true);
+                        if was_defined
+                            && matches!(inst, Instruction::Copy { .. })
+                            && copy_redef_eligible.contains(&dest.0)
+                        {
+                            touches.add_copy_redef(dense, block_idx, point);
+                        } else {
+                            touches.add(dense, block_idx, point, true);
+                        }
                     }
                 }
             }
@@ -2497,6 +2651,32 @@ fn build_segments(
                 let e = if lo { be } else { t.last };
                 (s, e)
             });
+
+            // When a block is both live-in and live-out, yet the incoming
+            // value finishes all pre-redef reads and is then unconditionally
+            // overwritten by a full `Copy` redefinition in the same block,
+            // `[pre_redef_last_use, first_redef)` is a genuine hole inside
+            // the block (`chacha20_core` phi accumulators).
+            if li
+                && lo
+                && let Some(t) = touch
+                && t.redef_valid
+                && t.first_redef != u32::MAX
+                && t.pre_redef_last_use != u32::MAX
+                && t.pre_redef_last_use < t.first_redef
+            {
+                let hole_hit =
+                    |p: u32| p != u32::MAX && p > t.pre_redef_last_use && p < t.first_redef;
+                if !hole_hit(def) && !hole_hit(last) {
+                    if t.pre_redef_last_use >= bs {
+                        cover[dense].push((bs, t.pre_redef_last_use));
+                    }
+                    if be >= t.first_redef {
+                        cover[dense].push((t.first_redef, be));
+                    }
+                    return;
+                }
+            }
 
             let piece = match (envelope, local) {
                 (Some((es, ee)), Some((ls, le))) => Some((es.min(ls), ee.max(le))),
@@ -4873,5 +5053,159 @@ mod trampoline_clobber_tests {
         assert!(!instruction_is_call_point(&Instruction::GetStaticChain {
             dest: Value(3),
         }));
+    }
+}
+
+#[cfg(test)]
+mod copy_redef_segment_split_tests {
+    use super::{collect_copy_redef_eligible_values, compute_live_intervals};
+    use crate::common::types::IrType;
+    use crate::ir::intrinsics::IntrinsicOp;
+    use crate::ir::reexports::{
+        AtomicOrdering, BasicBlock, BlockId, Instruction, IrBinOp, IrConst, IrFunction, Operand,
+        Terminator, Value,
+    };
+
+    #[test]
+    fn scalar_copy_redef_stays_contiguous_while_vector_splits() {
+        let mk_loop = |is_vec: bool| {
+            let mut f = IrFunction::new("copy_redef_split".into(), IrType::Void, vec![], false);
+            let pre_inst = if is_vec {
+                Instruction::Intrinsic {
+                    dest: Some(Value(1)),
+                    op: IntrinsicOp::VecZeroI32x4,
+                    dest_ptr: None,
+                    args: vec![],
+                }
+            } else {
+                Instruction::Copy {
+                    dest: Value(1),
+                    src: Operand::Const(IrConst::I64(0)),
+                }
+            };
+            let step_inst = if is_vec {
+                Instruction::Intrinsic {
+                    dest: Some(Value(2)),
+                    op: IntrinsicOp::VecAddI32x4,
+                    dest_ptr: None,
+                    args: vec![Operand::Value(Value(1)), Operand::Value(Value(1))],
+                }
+            } else {
+                Instruction::BinOp {
+                    dest: Value(2),
+                    op: IrBinOp::Add,
+                    lhs: Operand::Value(Value(1)),
+                    rhs: Operand::Const(IrConst::I64(1)),
+                    ty: IrType::U64,
+                }
+            };
+            let extra_inst = if is_vec {
+                Instruction::Intrinsic {
+                    dest: Some(Value(3)),
+                    op: IntrinsicOp::VecXorI32x4,
+                    dest_ptr: None,
+                    args: vec![Operand::Value(Value(2)), Operand::Value(Value(2))],
+                }
+            } else {
+                Instruction::BinOp {
+                    dest: Value(3),
+                    op: IrBinOp::Xor,
+                    lhs: Operand::Value(Value(2)),
+                    rhs: Operand::Const(IrConst::I64(7)),
+                    ty: IrType::U64,
+                }
+            };
+            f.blocks.push(BasicBlock {
+                label: BlockId(0),
+                instructions: vec![pre_inst],
+                terminator: Terminator::Branch(BlockId(1)),
+                source_spans: vec![],
+                source_inline_ids: vec![],
+            });
+            f.blocks.push(BasicBlock {
+                label: BlockId(1),
+                instructions: vec![
+                    step_inst,
+                    extra_inst,
+                    Instruction::Copy {
+                        dest: Value(1),
+                        src: Operand::Value(Value(3)),
+                    },
+                ],
+                terminator: Terminator::CondBranch {
+                    cond: Operand::Const(IrConst::I8(1)),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+                source_spans: vec![],
+                source_inline_ids: vec![],
+            });
+            f.blocks.push(BasicBlock {
+                label: BlockId(2),
+                instructions: vec![],
+                terminator: Terminator::Return(None),
+                source_spans: vec![],
+                source_inline_ids: vec![],
+            });
+            f.next_value_id = 4;
+            compute_live_intervals(&f)
+                .segments
+                .into_iter()
+                .filter(|s| s.value_id == 1)
+                .map(|s| (s.start, s.end))
+                .collect::<Vec<_>>()
+        };
+
+        // Block 0: pt 0 (def v1), pt 1 (Branch).
+        // Block 1: pt 2 (reads v1), pt 3 (extra), pt 4 (Copy redef v1), pt 5 (CondBranch).
+        // Scalar U64 stays contiguous across [0, 5]; vector VecAddI32x4 splits [0, 2] and [4, 5].
+        assert_eq!(mk_loop(false), vec![(0, 5)]);
+        assert_eq!(mk_loop(true), vec![(0, 2), (4, 5)]);
+
+        let mut f_i128 = IrFunction::new("i128_copy_redef".into(), IrType::Void, vec![], false);
+        f_i128.next_value_id = 15;
+        f_i128.blocks = vec![BasicBlock {
+            label: BlockId(0),
+            instructions: vec![
+                Instruction::AtomicLoad {
+                    dest: Value(10),
+                    ptr: Operand::Value(Value(0)),
+                    ty: IrType::I128,
+                    ordering: AtomicOrdering::SeqCst,
+                },
+                Instruction::VaArg {
+                    dest: Value(11),
+                    va_list_ptr: Value(1),
+                    result_ty: IrType::U128,
+                },
+                Instruction::AtomicCmpxchg {
+                    dest: Value(12),
+                    ptr: Operand::Value(Value(0)),
+                    expected: Operand::Value(Value(10)),
+                    desired: Operand::Value(Value(11)),
+                    ty: IrType::I128,
+                    success_ordering: AtomicOrdering::SeqCst,
+                    failure_ordering: AtomicOrdering::SeqCst,
+                    returns_bool: true,
+                },
+                Instruction::Copy {
+                    dest: Value(13),
+                    src: Operand::Value(Value(10)),
+                },
+                Instruction::Copy {
+                    dest: Value(14),
+                    src: Operand::Value(Value(12)),
+                },
+            ],
+            terminator: Terminator::Return(None),
+            source_spans: vec![],
+            source_inline_ids: vec![],
+        }];
+        let elig = collect_copy_redef_eligible_values(&f_i128);
+        assert!(elig.contains(&10));
+        assert!(elig.contains(&11));
+        assert!(!elig.contains(&12));
+        assert!(elig.contains(&13));
+        assert!(!elig.contains(&14));
     }
 }

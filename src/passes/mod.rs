@@ -69,6 +69,7 @@ pub(crate) mod jump_thread;
 pub(crate) mod licm;
 pub(crate) mod live_range_shrinkage;
 pub(crate) mod load_forward;
+mod lockstep_phi;
 pub(crate) mod loop_align;
 pub(crate) mod loop_analysis;
 pub(crate) mod loop_bound;
@@ -3634,6 +3635,21 @@ pub(crate) fn run_passes(
                 "reassoc_accum",
                 run_on_visited(module, &dirty, &mut changed, reassoc_accum::run_function)
             );
+            total_changes += n;
+            total_changes_excl_dce += n;
+        }
+
+        // Phase 3c: Inductive lockstep-PHI equivalence.
+        // Equate integer header Phis that start equal on loop entry and
+        // preserve equality along every reachable loop body path, BEFORE
+        // SCCP and constant folding so the resulting constant guards and
+        // identical array accesses fold immediately.
+        if opt_level >= 2 && !pass_disabled(&disabled, "lockstep_phi") {
+            let n = timed_pass!(
+                "lockstep_phi",
+                run_on_visited(module, &dirty, &mut changed, lockstep_phi::run_function)
+            );
+            cur_pass_changes[3] += n;
             total_changes += n;
             total_changes_excl_dce += n;
         }

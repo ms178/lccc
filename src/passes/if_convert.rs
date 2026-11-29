@@ -3240,6 +3240,9 @@ struct IfConvCtx<'a> {
     func: &'a IrFunction,
     label_to_idx: FxHashMap<BlockId, usize>,
     preds: analysis::FlatAdj,
+    dom: analysis::DominanceChecker,
+    /// Dest -> defining block index.
+    def_block: FxHashMap<u32, usize>,
     /// Loop nesting depth of every block (0 = outside every loop), from
     /// `loop_analysis::LoopNest`.  The if-conversion budget is a function of
     /// this: a diamond reached once per call and a diamond reached once per
@@ -3256,6 +3259,7 @@ impl<'a> IfConvCtx<'a> {
     fn build(func: &'a IrFunction) -> Self {
         let label_to_idx = analysis::build_label_map(func);
         let cfg = analysis::CfgAnalysis::build(func);
+        let dom = analysis::DominanceChecker::new(cfg.num_blocks, &cfg.idom);
         let nested = crate::passes::loop_analysis::find_natural_loops(
             cfg.num_blocks,
             &cfg.preds,
@@ -3264,12 +3268,19 @@ impl<'a> IfConvCtx<'a> {
         );
         let loop_depth =
             crate::passes::loop_analysis::LoopNest::analyze(cfg.num_blocks, &nested).block_depth;
-        let defs = func
-            .blocks
-            .iter()
-            .flat_map(|b| b.instructions.iter())
-            .filter_map(|i| i.dest().map(|d| (d.0, i.clone())))
-            .collect();
+        let multi_def = crate::passes::gvn::find_multi_def_values(func);
+        let mut def_block = FxHashMap::default();
+        let mut defs = FxHashMap::default();
+        for (bi, b) in func.blocks.iter().enumerate() {
+            for i in &b.instructions {
+                if let Some(d) = i.dest()
+                    && !multi_def.contains(&d.0)
+                {
+                    def_block.insert(d.0, bi);
+                    defs.insert(d.0, i.clone());
+                }
+            }
+        }
         let mut copy_of = FxHashMap::default();
         for b in &func.blocks {
             for i in &b.instructions {
@@ -3277,6 +3288,8 @@ impl<'a> IfConvCtx<'a> {
                     dest,
                     src: Operand::Value(src),
                 } = i
+                    && !multi_def.contains(&dest.0)
+                    && !multi_def.contains(&src.0)
                 {
                     copy_of.insert(*dest, *src);
                 }
@@ -3286,6 +3299,8 @@ impl<'a> IfConvCtx<'a> {
             func,
             label_to_idx,
             preds: cfg.preds,
+            dom,
+            def_block,
             loop_depth,
             defs,
             copy_of,
@@ -3464,6 +3479,7 @@ fn arm_load_speculation_ok(
     ctx: &IfConvCtx<'_>,
     pred_idx: usize,
     sibling_idx: Option<usize>,
+    arm_has_xor: bool,
     ptr: &Value,
     load_width: usize,
 ) -> bool {
@@ -3504,12 +3520,499 @@ fn arm_load_speculation_ok(
     }
     // derefs(sibling): the OTHER arm covers the other path (diamonds only;
     // triangles pass None and fail closed here).
-    match sibling_idx {
-        Some(s) => block_deref_keys(ctx, s)
+    if sibling_idx.is_some_and(|s| {
+        block_deref_keys(ctx, s)
             .get(&key)
-            .is_some_and(|&w| w >= need),
-        None => false,
+            .is_some_and(|&w| w >= need)
+    }) {
+        return true;
     }
+    // Entry-block stack allocation with provably in-bounds offset: an entry
+    // alloca is always mapped for the entire activation record, so a non-volatile
+    // read whose offset range + width stays strictly within `size` cannot fault.
+    // Behind a BitTest branch, only speculate when AVX2 can vectorize the
+    // resulting BitTest+Xor loop reduction; otherwise the predictable branchy
+    // scalar loop beats unconditional load + xor + cmov.
+    if sibling_idx.is_none() && pred_branch_is_bittest(ctx, pred_idx) {
+        if !(arm_has_xor
+            && ctx.loop_depth[pred_idx] > 0
+            && crate::passes::vectorize::x86_avx2_width_wanted())
+        {
+            return false;
+        }
+    }
+    alloca_load_in_bounds(ctx, pred_idx, ptr, need)
+}
+
+fn pred_branch_is_bittest(ctx: &IfConvCtx<'_>, pred_idx: usize) -> bool {
+    let Terminator::CondBranch {
+        cond: Operand::Value(c),
+        ..
+    } = &ctx.func.blocks[pred_idx].terminator
+    else {
+        return false;
+    };
+    matches!(
+        ctx.defs.get(&c.0),
+        Some(Instruction::BinOp {
+            op: IrBinOp::BitTest,
+            ..
+        })
+    )
+}
+
+fn intersect_u64_bounds(a: Option<(u64, u64)>, b: Option<(u64, u64)>) -> Option<(u64, u64)> {
+    match (a, b) {
+        (Some((al, ah)), Some((bl, bh))) => {
+            let lo = al.max(bl);
+            let hi = ah.min(bh);
+            (lo <= hi).then_some((lo, hi))
+        }
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
+}
+
+fn int_type_u64_max(ty: IrType) -> Option<u64> {
+    if !ty.is_integer() {
+        return None;
+    }
+    match ty.size() {
+        1 => Some(u8::MAX as u64),
+        2 => Some(u16::MAX as u64),
+        4 => Some(u32::MAX as u64),
+        8 => Some(u64::MAX),
+        _ => None,
+    }
+}
+
+fn int_type_signed_max(ty: IrType) -> Option<u64> {
+    if !ty.is_integer() {
+        return None;
+    }
+    match ty.size() {
+        1 => Some(i8::MAX as u64),
+        2 => Some(i16::MAX as u64),
+        4 => Some(i32::MAX as u64),
+        8 => Some(i64::MAX as u64),
+        _ => None,
+    }
+}
+
+fn edge_guard_u64_range(
+    ctx: &IfConvCtx<'_>,
+    pred_idx: usize,
+    target_val: Value,
+) -> Option<(u64, u64)> {
+    let target_root = ctx.resolve(&target_val);
+    let mut best: Option<(u64, u64)> = None;
+    let mut cur = pred_idx;
+    for _ in 0..MAX_DOM_DEREF_CHAIN {
+        if ctx.preds.len(cur) != 1 {
+            break;
+        }
+        let parent = ctx.preds.row(cur)[0] as usize;
+        if parent == cur {
+            break;
+        }
+        if let Terminator::CondBranch {
+            cond: Operand::Value(cv),
+            true_label,
+            false_label,
+        } = &ctx.func.blocks[parent].terminator
+        {
+            let took_true = ctx.label_to_idx.get(true_label) == Some(&cur);
+            let took_false = ctx.label_to_idx.get(false_label) == Some(&cur);
+            if took_true != took_false
+                && let Some(Instruction::Cmp {
+                    op, lhs, rhs, ty, ..
+                }) = ctx.defs.get(&ctx.resolve(cv).0)
+                && ty.is_integer()
+                && ty.size() <= 8
+                && ctx
+                    .defs
+                    .get(&target_root.0)
+                    .and_then(|d| d.result_type())
+                    .is_some_and(|vty| vty.is_integer() && vty.size() <= ty.size())
+            {
+                let effective_op = if took_true { *op } else { op.inverse() };
+                let bound = match (lhs, rhs) {
+                    (Operand::Value(v), Operand::Const(c)) if ctx.resolve(v) == target_root => c
+                        .to_i64()
+                        .and_then(|k| u64::try_from(k).ok())
+                        .and_then(|k| match effective_op {
+                            IrCmpOp::Ult => k.checked_sub(1).map(|hi| (0, hi)),
+                            IrCmpOp::Ule => Some((0, k)),
+                            _ => None,
+                        }),
+                    (Operand::Const(c), Operand::Value(v)) if ctx.resolve(v) == target_root => c
+                        .to_i64()
+                        .and_then(|k| u64::try_from(k).ok())
+                        .and_then(|k| match effective_op {
+                            IrCmpOp::Ugt => k.checked_sub(1).map(|hi| (0, hi)),
+                            IrCmpOp::Uge => Some((0, k)),
+                            _ => None,
+                        }),
+                    _ => None,
+                };
+                best = intersect_u64_bounds(best, bound);
+            }
+        }
+        cur = parent;
+    }
+    best
+}
+
+fn phi_u64_range(
+    ctx: &IfConvCtx<'_>,
+    phi_val: Value,
+    incoming: &[(Operand, BlockId)],
+    ty: IrType,
+) -> Option<(u64, u64)> {
+    let type_max = int_type_u64_max(ty)?;
+    if incoming.is_empty() {
+        return None;
+    }
+    let phi_blk_idx = ctx
+        .func
+        .blocks
+        .iter()
+        .position(|b| b.instructions.iter().any(|i| i.dest() == Some(phi_val)))?;
+    let phi_lbl = ctx.func.blocks[phi_blk_idx].label;
+    let mut lo = u64::MAX;
+    let mut hi = 0u64;
+    let mut init_hi = 0u64;
+    let mut has_init = false;
+    let mut back_bounds: Vec<(u64, u64)> = Vec::new();
+    for (val, pred_lbl) in incoming {
+        match val {
+            Operand::Const(c) => {
+                let k = c.to_i64().and_then(|n| u64::try_from(n).ok())?;
+                if k > type_max {
+                    return None;
+                }
+                lo = lo.min(k);
+                hi = hi.max(k);
+                init_hi = init_hi.max(k);
+                has_init = true;
+            }
+            Operand::Value(sv) => {
+                let sroot = ctx.resolve(sv);
+                let Some(Instruction::BinOp {
+                    op: IrBinOp::Add,
+                    lhs,
+                    rhs,
+                    ty: add_ty,
+                    ..
+                }) = ctx.defs.get(&sroot.0)
+                else {
+                    return None;
+                };
+                if *add_ty != ty {
+                    return None;
+                }
+                let step = match (lhs, rhs) {
+                    (Operand::Value(pv), Operand::Const(c))
+                    | (Operand::Const(c), Operand::Value(pv))
+                        if ctx.resolve(pv) == phi_val =>
+                    {
+                        c.to_i64()
+                            .and_then(|n| u64::try_from(n).ok())
+                            .filter(|&s| s > 0)?
+                    }
+                    _ => return None,
+                };
+                let &pred_idx = ctx.label_to_idx.get(pred_lbl)?;
+                let Terminator::CondBranch {
+                    cond: Operand::Value(cv),
+                    true_label,
+                    false_label,
+                } = &ctx.func.blocks[pred_idx].terminator
+                else {
+                    return None;
+                };
+                let took_true = *true_label == phi_lbl && *false_label != phi_lbl;
+                let took_false = *false_label == phi_lbl && *true_label != phi_lbl;
+                if took_true == took_false {
+                    return None;
+                }
+                let Some(Instruction::Cmp {
+                    op,
+                    lhs: clhs,
+                    rhs: crhs,
+                    ty: cmp_ty,
+                    ..
+                }) = ctx.defs.get(&ctx.resolve(cv).0)
+                else {
+                    return None;
+                };
+                if *cmp_ty != ty {
+                    return None;
+                }
+                let effective_op = if took_true { *op } else { op.inverse() };
+                let limit_hi = match (clhs, crhs) {
+                    (Operand::Value(cv_v), Operand::Const(c)) if ctx.resolve(cv_v) == sroot => {
+                        let k = c.to_i64().and_then(|n| u64::try_from(n).ok())?;
+                        match effective_op {
+                            IrCmpOp::Ult => k.checked_sub(1)?,
+                            IrCmpOp::Ule => k,
+                            IrCmpOp::Slt
+                                if step == 1 && k <= int_type_signed_max(ty)? as i64 as u64 =>
+                            {
+                                k.checked_sub(1)?
+                            }
+                            IrCmpOp::Sle
+                                if step == 1 && k < int_type_signed_max(ty)? as i64 as u64 =>
+                            {
+                                k
+                            }
+                            _ => return None,
+                        }
+                    }
+                    (Operand::Const(c), Operand::Value(cv_v)) if ctx.resolve(cv_v) == sroot => {
+                        let k = c.to_i64().and_then(|n| u64::try_from(n).ok())?;
+                        match effective_op {
+                            IrCmpOp::Ugt => k.checked_sub(1)?,
+                            IrCmpOp::Uge => k,
+                            IrCmpOp::Sgt
+                                if step == 1 && k <= int_type_signed_max(ty)? as i64 as u64 =>
+                            {
+                                k.checked_sub(1)?
+                            }
+                            IrCmpOp::Sge
+                                if step == 1 && k < int_type_signed_max(ty)? as i64 as u64 =>
+                            {
+                                k
+                            }
+                            _ => return None,
+                        }
+                    }
+                    _ => return None,
+                };
+                if limit_hi > type_max {
+                    return None;
+                }
+                // `step > 0` entered `phi_blk` only when `sroot <= limit_hi`.
+                // Note: for signed `< K`, require non-negative init and
+                // `init_hi <= limit_hi` (checked below) so `sroot` cannot wrap
+                // across `signed_max`.
+                let _ = step;
+                back_bounds.push((0, limit_hi));
+            }
+        }
+    }
+    if !has_init || lo > hi {
+        return None;
+    }
+    for (b_lo, b_hi) in &back_bounds {
+        if init_hi > *b_hi {
+            return None;
+        }
+        lo = lo.min(*b_lo);
+        hi = hi.max(*b_hi);
+    }
+    Some((lo, hi))
+}
+
+fn operand_u64_range(
+    ctx: &IfConvCtx<'_>,
+    pred_idx: usize,
+    op: &Operand,
+    depth: usize,
+) -> Option<(u64, u64)> {
+    if depth == 0 {
+        return None;
+    }
+    match op {
+        Operand::Const(c) => c
+            .to_i64()
+            .and_then(|v| u64::try_from(v).ok())
+            .map(|v| (v, v)),
+        Operand::Value(v) => {
+            let guard = edge_guard_u64_range(ctx, pred_idx, *v);
+            let root = ctx.resolve(v);
+            let from_def = match ctx.defs.get(&root.0) {
+                Some(Instruction::Cast {
+                    src,
+                    from_ty,
+                    to_ty,
+                    ..
+                }) if from_ty.is_integer()
+                    && to_ty.is_integer()
+                    && from_ty.size() <= to_ty.size()
+                    && from_ty.size() <= 8
+                    && to_ty.size() <= 8 =>
+                {
+                    operand_u64_range(ctx, pred_idx, src, depth - 1).and_then(|(lo, hi)| {
+                        if from_ty.is_signed() {
+                            let smax = int_type_signed_max(*from_ty)?;
+                            if hi > smax {
+                                return None;
+                            }
+                        }
+                        if to_ty.is_signed() {
+                            let smax = int_type_signed_max(*to_ty)?;
+                            if hi > smax {
+                                return None;
+                            }
+                        }
+                        Some((lo, hi))
+                    })
+                }
+                Some(Instruction::BinOp {
+                    op: IrBinOp::And,
+                    lhs,
+                    rhs,
+                    ty,
+                    ..
+                }) if ty.is_integer() && ty.size() <= 8 => {
+                    let mask = match (lhs, rhs) {
+                        (Operand::Const(c), _) | (_, Operand::Const(c)) => {
+                            c.to_i64().and_then(|k| u64::try_from(k).ok())
+                        }
+                        _ => None,
+                    };
+                    mask.map(|m| {
+                        let type_max = int_type_u64_max(*ty).unwrap_or(u64::MAX);
+                        (0, m.min(type_max))
+                    })
+                }
+                Some(Instruction::BinOp {
+                    op: IrBinOp::Shl,
+                    lhs,
+                    rhs: Operand::Const(c),
+                    ty,
+                    ..
+                }) if ty.is_integer() && ty.size() <= 8 => {
+                    let shift = u32::try_from(c.to_i64()?).ok()?;
+                    let type_max = int_type_u64_max(*ty)?;
+                    if shift >= (ty.size() as u32) * 8 {
+                        None
+                    } else {
+                        operand_u64_range(ctx, pred_idx, lhs, depth - 1).and_then(|(lo, hi)| {
+                            let nhi = hi.checked_shl(shift)?;
+                            (nhi <= type_max).then_some((lo << shift, nhi))
+                        })
+                    }
+                }
+                Some(Instruction::BinOp {
+                    op: IrBinOp::Mul,
+                    lhs,
+                    rhs,
+                    ty,
+                    ..
+                }) if ty.is_integer() && ty.size() <= 8 => {
+                    let type_max = int_type_u64_max(*ty)?;
+                    let (other, k) = match (lhs, rhs) {
+                        (Operand::Const(c), other) | (other, Operand::Const(c)) => {
+                            (other, c.to_i64().and_then(|n| u64::try_from(n).ok())?)
+                        }
+                        _ => return guard,
+                    };
+                    operand_u64_range(ctx, pred_idx, other, depth - 1).and_then(|(lo, hi)| {
+                        let nlo = lo.checked_mul(k)?;
+                        let nhi = hi.checked_mul(k)?;
+                        (nhi <= type_max).then_some((nlo, nhi))
+                    })
+                }
+                Some(Instruction::BinOp {
+                    op: IrBinOp::Add,
+                    lhs,
+                    rhs,
+                    ty,
+                    ..
+                }) if ty.is_integer() && ty.size() <= 8 => {
+                    let type_max = int_type_u64_max(*ty)?;
+                    let (other, k) = match (lhs, rhs) {
+                        (Operand::Const(c), other) | (other, Operand::Const(c)) => {
+                            (other, c.to_i64().and_then(|n| u64::try_from(n).ok())?)
+                        }
+                        _ => return guard,
+                    };
+                    operand_u64_range(ctx, pred_idx, other, depth - 1).and_then(|(lo, hi)| {
+                        let nlo = lo.checked_add(k)?;
+                        let nhi = hi.checked_add(k)?;
+                        (nhi <= type_max).then_some((nlo, nhi))
+                    })
+                }
+                Some(Instruction::Phi { dest, incoming, ty })
+                    if ty.is_integer() && ty.size() <= 8 =>
+                {
+                    phi_u64_range(ctx, *dest, incoming, *ty)
+                }
+                _ => None,
+            };
+            intersect_u64_bounds(guard, from_def)
+        }
+    }
+}
+
+fn alloca_load_in_bounds(
+    ctx: &IfConvCtx<'_>,
+    pred_idx: usize,
+    ptr: &Value,
+    load_width: usize,
+) -> bool {
+    if load_width == 0 || ctx.func.blocks.is_empty() {
+        return false;
+    }
+    let mut cur_ptr = *ptr;
+    let mut hi_off: u64 = 0;
+    for _ in 0..16 {
+        let root = ctx.resolve(&cur_ptr);
+        match ctx.defs.get(&root.0) {
+            Some(Instruction::Alloca {
+                size,
+                volatile: false,
+                semantic_volatile: false,
+                ..
+            }) if *size > 0
+                && ctx
+                    .def_block
+                    .get(&root.0)
+                    .is_some_and(|&ab| ctx.dom.dominates(ab, pred_idx)) =>
+            {
+                return hi_off
+                    .checked_add(load_width as u64)
+                    .is_some_and(|end| end <= *size as u64);
+            }
+            Some(Instruction::GetElementPtr { base, offset, .. }) => {
+                let Some((_olo, ohi)) = operand_u64_range(ctx, pred_idx, offset, 8) else {
+                    return false;
+                };
+                if let Operand::Value(ov) = offset {
+                    let root = ctx.resolve(ov);
+                    let off_ty = ctx.defs.get(&root.0).and_then(|inst| inst.result_type());
+                    match off_ty {
+                        Some(ty)
+                            if ty.is_signed()
+                                && ty.size() < crate::common::types::target_ptr_size() =>
+                        {
+                            let Some(smax) = int_type_signed_max(ty) else {
+                                return false;
+                            };
+                            if ohi > smax {
+                                return false;
+                            }
+                        }
+                        Some(_) => {}
+                        None => {
+                            if ohi > i32::MAX as u64 {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                let Some(nhi) = hi_off.checked_add(ohi) else {
+                    return false;
+                };
+                hi_off = nhi;
+                cur_ptr = *base;
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// True of an instruction that may deallocate or unmap memory — a direct
@@ -3639,6 +4142,15 @@ fn arm_is_speculatable(
     pred_idx: usize,
     sibling_idx: Option<usize>,
 ) -> bool {
+    let arm_has_xor = block.instructions.iter().any(|i| {
+        matches!(
+            i,
+            Instruction::BinOp {
+                op: IrBinOp::Xor,
+                ..
+            }
+        )
+    });
     for inst in &block.instructions {
         match inst {
             Instruction::Load {
@@ -3651,7 +4163,8 @@ fn arm_is_speculatable(
                 if *volatile || *seg_override != AddressSpace::Default {
                     return false;
                 }
-                if !arm_load_speculation_ok(ctx, pred_idx, sibling_idx, ptr, ty.size()) {
+                if !arm_load_speculation_ok(ctx, pred_idx, sibling_idx, arm_has_xor, ptr, ty.size())
+                {
                     return false;
                 }
             }
@@ -4366,7 +4879,7 @@ fn detect_triangle_inner(
             .filter(|i| matches!(i, Instruction::Cmp { .. }))
             .count()
     } else {
-        arm_block.instructions.len()
+        effective_arm_len(arm_block)
     };
     if arm_insts > max_arm_insts {
         return None;
@@ -5669,7 +6182,7 @@ mod tests {
         ));
         f.next_value_id = 5;
         let ctx = IfConvCtx::build(&f);
-        assert!(!arm_load_speculation_ok(&ctx, 1, None, &Value(0), 4));
+        assert!(!arm_load_speculation_ok(&ctx, 1, None, false, &Value(0), 4));
         assert!(detect_triangle(&ctx, 1).is_none());
 
         // A genuine prior read covers the same bytes and retains the useful
@@ -5682,7 +6195,7 @@ mod tests {
             seg_override: AddressSpace::Default,
         });
         let ctx = IfConvCtx::build(&f);
-        assert!(arm_load_speculation_ok(&ctx, 1, None, &Value(0), 4));
+        assert!(arm_load_speculation_ok(&ctx, 1, None, false, &Value(0), 4));
         assert!(detect_triangle(&ctx, 1).is_some());
     }
 
@@ -7315,5 +7828,225 @@ mod decided_on_entry_tests {
                 false_label: BlockId(4),
             }
         )));
+    }
+
+    #[test]
+    fn phi_range_rejects_signed_sle_i32_max_and_cast_wrap() {
+        // Loop header `b1`: `i = phi [0, b0], [i_next, b1]` guarded by `i_next <= i32::MAX`,
+        // feeding `gep(alloca(32), i)`. At `i == i32::MAX`, `i + 1` wraps to `i32::MIN`,
+        // which still satisfies `<= i32::MAX` — must NOT prove in-bounds.
+        let mut f = IrFunction::new("sle_wrap".to_string(), IrType::I32, vec![], false);
+        f.next_value_id = 20;
+        f.blocks = vec![
+            block(
+                0,
+                vec![Instruction::Alloca {
+                    dest: Value(1),
+                    ty: IrType::I32,
+                    size: 32,
+                    align: 4,
+                    volatile: false,
+                    semantic_volatile: false,
+                }],
+                jump(1),
+            ),
+            block(
+                1,
+                vec![
+                    phi(2, vec![(int(0), 0), (Operand::Value(Value(3)), 1)]),
+                    Instruction::BinOp {
+                        dest: Value(3),
+                        op: IrBinOp::Add,
+                        lhs: Operand::Value(Value(2)),
+                        rhs: int(1),
+                        ty: IrType::I32,
+                    },
+                    Instruction::Cmp {
+                        dest: Value(4),
+                        op: IrCmpOp::Sle,
+                        lhs: Operand::Value(Value(3)),
+                        rhs: int(i32::MAX),
+                        ty: IrType::I32,
+                    },
+                ],
+                branch_on(4, 1, 2),
+            ),
+            block(
+                2,
+                vec![Instruction::GetElementPtr {
+                    base: Value(1),
+                    offset: Operand::Value(Value(2)),
+                    ty: IrType::I32,
+                    dest: Value(5),
+                }],
+                Terminator::Return(Some(int(0))),
+            ),
+        ];
+        let ctx = IfConvCtx::build(&f);
+        assert!(!alloca_load_in_bounds(&ctx, 2, &Value(5), 4));
+
+        // Unsigned-to-signed bitcast `u32 -> i32` with `u32::MAX` masked to `0x8000_0000`
+        // produces a negative `i32` (`-2^31`) that must NOT pass signed offset checks.
+        let mut g = IrFunction::new("u32_to_i32_gep".to_string(), IrType::I32, vec![], false);
+        g.next_value_id = 20;
+        g.blocks = vec![block(
+            0,
+            vec![
+                Instruction::ParamRef {
+                    dest: Value(1),
+                    param_idx: 0,
+                    ty: IrType::U32,
+                },
+                Instruction::Alloca {
+                    dest: Value(2),
+                    ty: IrType::I8,
+                    size: 4,
+                    align: 1,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::BinOp {
+                    dest: Value(3),
+                    op: IrBinOp::And,
+                    lhs: Operand::Value(Value(1)),
+                    rhs: Operand::Const(IrConst::I64(0x8000_0000u64 as i64)),
+                    ty: IrType::U32,
+                },
+                Instruction::Cast {
+                    dest: Value(4),
+                    src: Operand::Value(Value(3)),
+                    from_ty: IrType::U32,
+                    to_ty: IrType::I32,
+                },
+                Instruction::GetElementPtr {
+                    base: Value(2),
+                    offset: Operand::Value(Value(4)),
+                    ty: IrType::I8,
+                    dest: Value(5),
+                },
+            ],
+            Terminator::Return(Some(int(0))),
+        )];
+        let ctx_g = IfConvCtx::build(&g);
+        assert!(!alloca_load_in_bounds(&ctx_g, 0, &Value(5), 1));
+
+        // Signed `i <= I32::MAX` wraps into `I32::MIN` when `i + 1` runs and must be rejected,
+        // while `i < I32::MAX` (`Slt` with `k == I32::MAX`) is bounded cleanly `[0, I32::MAX - 1]`.
+        let mut h = IrFunction::new("sle_smax".to_string(), IrType::I32, vec![], false);
+        h.next_value_id = 4;
+        h.blocks = vec![
+            block(0, vec![], Terminator::Branch(BlockId(1))),
+            block(
+                1,
+                vec![Instruction::Phi {
+                    dest: Value(0),
+                    ty: IrType::I32,
+                    incoming: vec![
+                        (Operand::Const(IrConst::I32(2)), BlockId(0)),
+                        (Operand::Value(Value(1)), BlockId(2)),
+                    ],
+                }],
+                Terminator::Branch(BlockId(2)),
+            ),
+            block(
+                2,
+                vec![
+                    Instruction::BinOp {
+                        dest: Value(1),
+                        op: IrBinOp::Add,
+                        lhs: Operand::Value(Value(0)),
+                        rhs: Operand::Const(IrConst::I32(1)),
+                        ty: IrType::I32,
+                    },
+                    Instruction::Cmp {
+                        dest: Value(2),
+                        op: IrCmpOp::Sle,
+                        lhs: Operand::Value(Value(1)),
+                        rhs: Operand::Const(IrConst::I32(i32::MAX)),
+                        ty: IrType::I32,
+                    },
+                ],
+                Terminator::CondBranch {
+                    cond: Operand::Value(Value(2)),
+                    true_label: BlockId(1),
+                    false_label: BlockId(3),
+                },
+            ),
+            block(3, vec![], Terminator::Return(Some(int(0)))),
+        ];
+        let ctx_h = IfConvCtx::build(&h);
+        let phi_sle = match &h.blocks[1].instructions[0] {
+            Instruction::Phi { dest, incoming, ty } => phi_u64_range(&ctx_h, *dest, incoming, *ty),
+            _ => unreachable!(),
+        };
+        assert_eq!(phi_sle, None);
+
+        h.blocks[2].instructions[1] = Instruction::Cmp {
+            dest: Value(2),
+            op: IrCmpOp::Slt,
+            lhs: Operand::Value(Value(1)),
+            rhs: Operand::Const(IrConst::I32(i32::MAX)),
+            ty: IrType::I32,
+        };
+        let ctx_h2 = IfConvCtx::build(&h);
+        let phi_slt = match &h.blocks[1].instructions[0] {
+            Instruction::Phi { dest, incoming, ty } => phi_u64_range(&ctx_h2, *dest, incoming, *ty),
+            _ => unreachable!(),
+        };
+        assert_eq!(phi_slt, Some((0, (i32::MAX - 1) as u64)));
+
+        // An initializer exceeding the backedge upper bound (`init_hi > *b_hi`)
+        // must fail closed rather than collapsing the range to `back_bounds`.
+        let mut h_bad_init = h.clone();
+        if let Instruction::Phi { incoming, .. } = &mut h_bad_init.blocks[1].instructions[0] {
+            incoming[0].0 = Operand::Const(IrConst::I32(10));
+        }
+        h_bad_init.blocks[2].instructions[1] = Instruction::Cmp {
+            dest: Value(2),
+            op: IrCmpOp::Ult,
+            lhs: Operand::Value(Value(1)),
+            rhs: Operand::Const(IrConst::I32(5)),
+            ty: IrType::I32,
+        };
+        let ctx_bad = IfConvCtx::build(&h_bad_init);
+        let phi_bad = match &h_bad_init.blocks[1].instructions[0] {
+            Instruction::Phi { dest, incoming, ty } => {
+                phi_u64_range(&ctx_bad, *dest, incoming, *ty)
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(phi_bad, None);
+
+        // A narrower unsigned compare (U8 < 8) must NOT constrain a wider (U32) value.
+        let mut g_narrow = IrFunction::new("narrow_guard".into(), IrType::I32, vec![], false);
+        g_narrow.next_value_id = 4;
+        g_narrow.blocks = vec![
+            block(
+                0,
+                vec![
+                    Instruction::ParamRef {
+                        dest: Value(0),
+                        param_idx: 0,
+                        ty: IrType::U32,
+                    },
+                    Instruction::Cmp {
+                        dest: Value(1),
+                        op: IrCmpOp::Ult,
+                        lhs: Operand::Value(Value(0)),
+                        rhs: Operand::Const(IrConst::I8(8)),
+                        ty: IrType::U8,
+                    },
+                ],
+                Terminator::CondBranch {
+                    cond: Operand::Value(Value(1)),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            block(1, vec![], Terminator::Return(Some(int(0)))),
+            block(2, vec![], Terminator::Return(Some(int(1)))),
+        ];
+        let ctx_gn = IfConvCtx::build(&g_narrow);
+        assert_eq!(edge_guard_u64_range(&ctx_gn, 1, Value(0)), None);
     }
 }

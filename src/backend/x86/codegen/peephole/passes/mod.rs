@@ -2899,7 +2899,14 @@ fn peephole_optimize_inner(
 
     // Phase 5b: Global dead store elimination for never-read stack slots, then
     // the per-path form for vector spills whose slot is read for another value.
+    // Run `vector_lane_reload` first so narrow lane reloads of a just-homed
+    // vector spill (`vmovups %ymm2, 48(%rsp); movl 48(%rsp), %r9d`) become
+    // register extractions while Phase 5b can still retire the dead spill.
     if !skip_phase5 {
+        if !sk("vector_lane_reload") {
+            let isa = crate::backend::x86::isa::current();
+            vector_lane_reload::run(&mut store, &mut infos, isa.sse41, isa.avx);
+        }
         dead_code::eliminate_never_read_stores(&store, &mut infos);
         dead_code::eliminate_flow_dead_vector_stores(&store, &mut infos);
     }
@@ -2939,7 +2946,15 @@ fn peephole_optimize_inner(
         // Never-referenced leaf frames (`subq $N, %rsp` with no body
         // reference to %rsp): slots the allocator reserved and later
         // passes retired. GCC's leaf functions carry no such frame.
-        frame_compact::remove_dead_leaf_frame(&mut store, &mut infos);
+        if !ra_config.no_empty_local_frame_elision {
+            frame_compact::remove_dead_leaf_frame(&mut store, &mut infos);
+        }
+    }
+
+    // CSE duplicated over-aligned frame address materializations after
+    // register retargeting, dead-store cleanup, and frame compaction settle.
+    if !sk("aligned_vec_reload") {
+        aligned_vector_reload::cse_overaligned_frame_addrs(&mut store, &mut infos);
     }
 
     // Phase 7a: `load` + `bswap` on one register -> one MOVBE.

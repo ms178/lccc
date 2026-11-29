@@ -5434,7 +5434,8 @@ fn function_pins_strict_recip_spelling(func: &IrFunction) -> bool {
                 inst,
                 Instruction::Intrinsic {
                     op: IntrinsicOp::StrictRecipMulAddF64x4
-                        | IntrinsicOp::StrictRecipMulAddPackedF64x4,
+                        | IntrinsicOp::StrictRecipMulAddPackedF64x4
+                        | IntrinsicOp::StrictRecipMulAddPackedF64x8,
                     ..
                 }
             )
@@ -5471,6 +5472,7 @@ mod vex_legal_marker_tests {
         for op in [
             IntrinsicOp::StrictRecipMulAddF64x4,
             IntrinsicOp::StrictRecipMulAddPackedF64x4,
+            IntrinsicOp::StrictRecipMulAddPackedF64x8,
         ] {
             let mut f = IrFunction::new("t".to_string(), IrType::Void, Vec::new(), false);
             f.blocks = vec![block(0, vec![intrinsic(op)])];

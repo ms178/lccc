@@ -239,6 +239,9 @@ fn rewrite_reload(p: &PendingStore<'_>, line: &str, avx: bool) -> Option<(String
         // may be dirty, and the extract must be VEX to avoid the legacy-SSE
         // transition stall; a legacy store answers with legacy SSE4.1.
         "movl" if is_gp_operand(dst) => {
+            if p.vex && !avx {
+                return None;
+            }
             if delta < 0 || delta % 4 != 0 || delta > p.width.min(16) - 4 {
                 return None; // GP forms have no scratch for the upper half
             }
@@ -247,6 +250,9 @@ fn rewrite_reload(p: &PendingStore<'_>, line: &str, avx: bool) -> Option<(String
             Some(format!("    {gv}extractps ${lane}, {xmm_src}, {dst}"))
         }
         "movq" if is_gp_operand(dst) => {
+            if p.vex && !avx {
+                return None;
+            }
             if delta < 0 || delta % 8 != 0 || delta > p.width.min(16) - 8 {
                 return None;
             }
@@ -477,5 +483,29 @@ mod tests {
         )));
         assert!(out.contains("vinsertps $78, %xmm1, %xmm1, %xmm0"), "{out}");
         assert!(out.contains("vinsertps $142, %xmm1, %xmm1, %xmm2"), "{out}");
+    }
+
+    #[test]
+    fn a_vex_store_does_not_rewrite_gp_reload_when_avx_disabled() {
+        let asm = frame(concat!(
+            "    vmovdqu %xmm2, (%rsp)\n",
+            "    movl 12(%rsp), %eax\n",
+            "    movq 8(%rsp), %rdx\n",
+            "    ret\n",
+        ));
+        let mut store = LineStore::new(asm);
+        let mut infos: Vec<LineInfo> = (0..store.len())
+            .map(|i| classify_line(store.get(i)))
+            .collect();
+        run(&mut store, &mut infos, false, true);
+        let out = (0..store.len())
+            .filter(|&i| !infos[i].is_nop())
+            .map(|i| store.get(i).trim_ascii().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(out.contains("movl 12(%rsp), %eax"), "{out}");
+        assert!(out.contains("movq 8(%rsp), %rdx"), "{out}");
+        assert!(!out.contains("extractps"), "{out}");
+        assert!(!out.contains("pextrq"), "{out}");
     }
 }

@@ -1677,6 +1677,7 @@ pub(crate) fn is_raw_reader_intrinsic(op: &crate::ir::intrinsics::IntrinsicOp) -
             | O::VecHorizontalAddF64x4
             | O::VecHorizontalAddI32x4
             | O::VecHorizontalAddI32x8
+            | O::VecHorizontalXorI32x8
             | O::VecHorizontalAddF32x4
             | O::VecHorizontalAddF32x8
             | O::VecZeroF64x2

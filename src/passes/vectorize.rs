@@ -89,6 +89,8 @@
 //!   (resolved once per translation unit by the pipeline, like the other
 //!   `CCC_NO_*` switches)
 
+#[path = "vectorize_bittest_xor.rs"]
+mod bittest_xor;
 #[path = "vectorize_byte_count_normalize.rs"]
 mod byte_count_normalize;
 #[cfg(test)]
@@ -414,7 +416,7 @@ pub(crate) fn x86_prefer_wide_pub() -> bool {
 /// `vector_size` lowering: a user-written 32-byte vector type is a promise
 /// about the type, not a cost-model hint (GCC keeps one `vpaddd %ymm` for it
 /// under `-mprefer-vector-width=128`, measured).
-fn x86_avx2_width_wanted() -> bool {
+pub(crate) fn x86_avx2_width_wanted() -> bool {
     x86_avx2_available() && x86_prefer_wide()
 }
 
@@ -1049,6 +1051,25 @@ fn vectorize_with_analysis_mode(
                 total_changes += n;
                 continue;
             }
+        } else if !neon
+            && !force_two_wide
+            && !late_minmax_only()
+            && !force_sse2
+            && x86_avx2_width_wanted()
+            && x86_64_vector_intrinsics_available()
+            && {
+                let n = bittest_xor::try_transform(func, loop_info, cfg, symbol_facts);
+                total_changes += n;
+                n > 0
+            }
+        {
+            if debug {
+                lccc::cli::stderr_line(format_args!(
+                    "[VEC] BitTest+Xor table reduction vectorized (loop {})",
+                    idx
+                ));
+            }
+            continue;
         } else if !neon && !force_two_wide && !late_minmax_only() && x86_simd_available() && {
             // FIRST REFUSAL: `analyze_reduction_pattern` matches this loop
             // too (a strided `Sum`), and the reduction arm either rewrites
@@ -21911,7 +21932,16 @@ fn transform_strict_computed_recip_reduction(
             Operand::Value(byte_offset_phi),
             Operand::Value(scratch),
         ]);
-        if x86_avx2_width_wanted() {
+        let lanes = plan.lanes as i64;
+        let step_bytes = lanes * 8;
+        let shift_iters = if plan.lanes == 8 { 3i64 } else { 2i64 };
+        let shift_bytes = if plan.lanes == 8 { 6i64 } else { 5i64 };
+        let packed_op = if plan.lanes == 8 {
+            IntrinsicOp::StrictRecipMulAddPackedF64x8
+        } else {
+            IntrinsicOp::StrictRecipMulAddPackedF64x4
+        };
+        if x86_avx2_width_wanted() && x86_64_vector_intrinsics_available() {
             let one_splat = fresh_strict_value(&mut next_value_id);
             prefix.push(Instruction::Intrinsic {
                 dest: Some(one_splat),
@@ -21923,7 +21953,7 @@ fn transform_strict_computed_recip_reduction(
         }
         vector_body_instructions.push(Instruction::Intrinsic {
             dest: Some(vector_sum_next),
-            op: IntrinsicOp::StrictRecipMulAddPackedF64x4,
+            op: packed_op,
             dest_ptr: None,
             args,
         });
@@ -21931,7 +21961,7 @@ fn transform_strict_computed_recip_reduction(
             dest: byte_offset_next,
             op: IrBinOp::Add,
             lhs: Operand::Value(byte_offset_phi),
-            rhs: Operand::Const(IrConst::I64(32)),
+            rhs: Operand::Const(IrConst::I64(step_bytes)),
             ty: IrType::I64,
         });
 
@@ -21956,6 +21986,7 @@ fn transform_strict_computed_recip_reduction(
         });
 
         let const_limit = {
+            let multi_def = crate::passes::gvn::find_multi_def_values(func);
             let mut cur = pattern.limit.clone();
             let mut found = None;
             for _ in 0..4 {
@@ -21967,6 +21998,9 @@ fn transform_strict_computed_recip_reduction(
                         break;
                     }
                     Operand::Value(v) => {
+                        if multi_def.contains(&v.0) {
+                            break;
+                        }
                         let mut next_op = None;
                         'outer: for blk in &func.blocks {
                             for inst in &blk.instructions {
@@ -21989,8 +22023,8 @@ fn transform_strict_computed_recip_reduction(
             found
         };
         if let Some(n) = const_limit {
-            let vec_iters = n / 4;
-            let byte_limit = vec_iters * 32;
+            let vec_iters = n / lanes;
+            let byte_limit = vec_iters * step_bytes;
             header_instructions.push(Instruction::Cmp {
                 dest: enough_lanes,
                 op: IrCmpOp::Ult,
@@ -21998,9 +22032,9 @@ fn transform_strict_computed_recip_reduction(
                 rhs: Operand::Const(IrConst::I64(byte_limit)),
                 ty: IrType::U64,
             });
-            remainder_iv_operand = Operand::Const(IrConst::I32((vec_iters * 4) as i32));
-        } else if x86_avx2_width_wanted() {
-            let is_ge4 = fresh_strict_value(&mut next_value_id);
+            remainder_iv_operand = Operand::Const(IrConst::I32((vec_iters * lanes) as i32));
+        } else if x86_avx2_width_wanted() && x86_64_vector_intrinsics_available() {
+            let is_ge = fresh_strict_value(&mut next_value_id);
             let n_clamped = fresh_strict_value(&mut next_value_id);
             let n_u64 = fresh_strict_value(&mut next_value_id);
             let vec_iters = fresh_strict_value(&mut next_value_id);
@@ -22008,15 +22042,15 @@ fn transform_strict_computed_recip_reduction(
             let rem_iv_u64 = fresh_strict_value(&mut next_value_id);
             let rem_iv = fresh_strict_value(&mut next_value_id);
             prefix.push(Instruction::Cmp {
-                dest: is_ge4,
+                dest: is_ge,
                 op: IrCmpOp::Sgt,
                 lhs: pattern.limit.clone(),
-                rhs: Operand::Const(IrConst::I32(3)),
+                rhs: Operand::Const(IrConst::I32((lanes - 1) as i32)),
                 ty: IrType::I32,
             });
             prefix.push(Instruction::Select {
                 dest: n_clamped,
-                cond: Operand::Value(is_ge4),
+                cond: Operand::Value(is_ge),
                 true_val: pattern.limit.clone(),
                 false_val: Operand::Const(IrConst::I32(0)),
                 ty: IrType::I32,
@@ -22031,21 +22065,21 @@ fn transform_strict_computed_recip_reduction(
                 dest: vec_iters,
                 op: IrBinOp::LShr,
                 lhs: Operand::Value(n_u64),
-                rhs: Operand::Const(IrConst::I64(2)),
+                rhs: Operand::Const(IrConst::I64(shift_iters)),
                 ty: IrType::U64,
             });
             prefix.push(Instruction::BinOp {
                 dest: byte_limit,
                 op: IrBinOp::Shl,
                 lhs: Operand::Value(vec_iters),
-                rhs: Operand::Const(IrConst::I64(5)),
+                rhs: Operand::Const(IrConst::I64(shift_bytes)),
                 ty: IrType::U64,
             });
             prefix.push(Instruction::BinOp {
                 dest: rem_iv_u64,
                 op: IrBinOp::Shl,
                 lhs: Operand::Value(vec_iters),
-                rhs: Operand::Const(IrConst::I64(2)),
+                rhs: Operand::Const(IrConst::I64(shift_iters)),
                 ty: IrType::U64,
             });
             prefix.push(Instruction::Cast {
@@ -22068,7 +22102,7 @@ fn transform_strict_computed_recip_reduction(
                 dest: vector_iv_next,
                 op: IrBinOp::Add,
                 lhs: Operand::Value(vector_iv),
-                rhs: Operand::Const(IrConst::I32(4)),
+                rhs: Operand::Const(IrConst::I32(lanes as i32)),
                 ty: IrType::I32,
             });
             header_instructions.push(Instruction::Phi {
@@ -22094,12 +22128,12 @@ fn transform_strict_computed_recip_reduction(
                 dest: enough_lanes,
                 op: IrCmpOp::Sgt,
                 lhs: Operand::Value(remaining),
-                rhs: Operand::Const(IrConst::I32(3)),
+                rhs: Operand::Const(IrConst::I32((lanes - 1) as i32)),
                 ty: IrType::I32,
             });
             remainder_iv_operand = Operand::Value(vector_iv);
         }
-        IntrinsicOp::StrictRecipMulAddPackedF64x4
+        packed_op
     } else {
         // The private allocator MAY have advanced before a later DAG operand
         // failed. Discard its instructions AND IDs together; equality with
@@ -23666,15 +23700,14 @@ fn hoist_fma_a_broadcast(
 /// ZERO-REM-2: the FMA scalar remainder is provably dead, so
 /// `insert_remainder_loop` omits it (and the four blocks that carry it).
 ///
-/// The quad (16 doubles per iteration) packed loop covers
-/// `floor(N / 16) * 16` elements; when the trip count is a compile-time
-/// constant that the width divides exactly, the remainder would run zero
-/// iterations.  What the omission SAVES is not just the loop: the remainder
-/// costs the resume math, re-materialised stream bases, three live pointers,
-/// a scalar body that keeps the FMA unit's operands live across the packed
-/// loop, and the callee-saved pushes and stack spills that holding them
-/// costs.  Measured on the k-unrolled chain shapes, it is most of the
-/// function's frame.
+/// The packed FMA loop covers `floor(N / W) * W` elements (`W = 4` for the
+/// two-vector SSE/NEON forms, `W = 16` for the quad AVX2/FMA form); when
+/// the trip count is a compile-time constant that `W` divides exactly, the
+/// remainder would run zero iterations.  What the omission SAVES is not just
+/// the loop: the remainder costs the resume math, re-materialised stream
+/// bases, three live pointers, a scalar body that keeps the FMA unit's
+/// operands live across the packed loop, and the callee-saved pushes and
+/// stack spills that holding them costs.
 ///
 /// The three conjuncts after the width/unit checks are the proof's other
 /// halves: `const_trip_covers_exactly` gives the element-count arithmetic
@@ -23688,9 +23721,9 @@ fn fma_remainder_is_dead(
     pattern: &VectorizablePattern,
     vec_width: usize,
 ) -> bool {
-    vec_width == 16
+    matches!(vec_width, 4 | 8 | 16)
         && !no_map_zero_rem()
-        && const_trip_covers_exactly(&pattern.limit, 0, 16, 8)
+        && const_trip_covers_exactly(&pattern.limit, 0, vec_width as u64, 8)
         && fma_iv_starts_at_zero(func, pattern)
         && fma_loop_is_closed(func, pattern)
 }
@@ -32810,6 +32843,191 @@ mod map_unroll_policy_tests {
     }
 }
 
+fn distinct_copy_bases(func: &IrFunction, src_base: Value, dst_base: Value) -> bool {
+    if src_base == dst_base {
+        return false;
+    }
+    enum BaseKind<'a> {
+        Global(&'a str),
+        Alloca(Value),
+    }
+    let resolve = |mut v: Value| -> Option<BaseKind<'_>> {
+        for _ in 0..8 {
+            let mut next = None;
+            for b in &func.blocks {
+                for inst in &b.instructions {
+                    match inst {
+                        Instruction::GlobalAddr { dest, name } if *dest == v => {
+                            return Some(BaseKind::Global(name.as_str()));
+                        }
+                        Instruction::Alloca { dest, .. } if *dest == v => {
+                            return Some(BaseKind::Alloca(*dest));
+                        }
+                        Instruction::Copy {
+                            dest,
+                            src: Operand::Value(s),
+                        } if *dest == v => {
+                            next = Some(*s);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            v = next?;
+        }
+        None
+    };
+    match (resolve(src_base), resolve(dst_base)) {
+        (Some(BaseKind::Global(a)), Some(BaseKind::Global(b))) => a != b,
+        (Some(BaseKind::Alloca(a)), Some(BaseKind::Alloca(b))) => a != b,
+        (Some(BaseKind::Global(_)), Some(BaseKind::Alloca(_)))
+        | (Some(BaseKind::Alloca(_)), Some(BaseKind::Global(_))) => true,
+        _ => false,
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn try_straight_line_small_copy(
+    func: &mut IrFunction,
+    pattern: &MapPattern,
+    preheader_idx: usize,
+    src_base: Value,
+    dst_base: Value,
+    load_op: IntrinsicOp,
+    store_op: IntrinsicOp,
+    vec_width: u64,
+    elem_size: u32,
+    trip: i64,
+    next_val_id: &mut u32,
+) -> usize {
+    if trip < vec_width as i64 || trip >= (4 * vec_width) as i64 {
+        return 0;
+    }
+    if !matches!(pattern.exit_cmp_op, IrCmpOp::Slt | IrCmpOp::Ult)
+        || !pattern.guarded_streams.is_empty()
+        || pattern.src_geps.len() != 1
+        || !matches!(pattern.expr, MapExpr::Load(0))
+        || !distinct_copy_bases(func, src_base, dst_base)
+    {
+        return 0;
+    }
+    let header_label = func.blocks[pattern.header_idx].label;
+    let outside_preds = func
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(bi, b)| {
+            !pattern.loop_blocks.contains(bi)
+                && matches!(
+                    &b.terminator,
+                    Terminator::Branch(l) if *l == header_label
+                )
+        })
+        .count();
+    let other_preds = func.blocks.iter().enumerate().any(|(bi, b)| {
+        !pattern.loop_blocks.contains(&bi)
+            && bi != preheader_idx
+            && match &b.terminator {
+                Terminator::Branch(l) => *l == header_label,
+                Terminator::CondBranch {
+                    true_label,
+                    false_label,
+                    ..
+                } => *true_label == header_label || *false_label == header_label,
+                Terminator::Switch { cases, default, .. } => {
+                    *default == header_label || cases.iter().any(|(_, l)| *l == header_label)
+                }
+                _ => false,
+            }
+    });
+    if outside_preds != 1 || other_preds {
+        return 0;
+    }
+    let loop_labels: FxHashSet<BlockId> = pattern
+        .loop_blocks
+        .iter()
+        .map(|&bi| func.blocks[bi].label)
+        .collect();
+    let outside_labels: Vec<BlockId> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(bi, _)| !pattern.loop_blocks.contains(bi))
+        .map(|(_, b)| b.label)
+        .collect();
+    if escaping_iv_uses(func, pattern.iv, &outside_labels) > 0 {
+        return 0;
+    }
+    let exit_has_loop_phi = func.blocks[pattern.exit_idx]
+        .instructions
+        .iter()
+        .any(|inst| {
+            matches!(
+                inst,
+                Instruction::Phi { incoming, .. }
+                    if incoming.iter().any(|(_, l)| loop_labels.contains(l))
+            )
+        });
+    if exit_has_loop_phi {
+        return 0;
+    }
+    let Some(src_plan) = plan_remainder_reference(func, src_base, &pattern.loop_blocks) else {
+        return 0;
+    };
+    let Some(dst_plan) = plan_remainder_reference(func, dst_base, &pattern.loop_blocks) else {
+        return 0;
+    };
+
+    let mut extra = Vec::new();
+    let src_ptr = materialize_remainder_reference(src_plan, &mut extra, next_val_id);
+    let dst_ptr = materialize_remainder_reference(dst_plan, &mut extra, next_val_id);
+    let n = trip as u64;
+    let full_vecs = n / vec_width;
+    let tail = n % vec_width;
+    let mut emit_pair = |disp: i64| {
+        let loaded = Value(*next_val_id);
+        *next_val_id += 1;
+        let mut load_args = vec![Operand::Value(src_ptr), Operand::Const(IrConst::I64(0))];
+        if disp != 0 {
+            load_args.push(Operand::Const(IrConst::I64(disp)));
+        }
+        extra.push(Instruction::Intrinsic {
+            dest: Some(loaded),
+            op: load_op,
+            dest_ptr: None,
+            args: load_args,
+        });
+        let mut store_args = vec![
+            Operand::Value(loaded),
+            Operand::Value(dst_ptr),
+            Operand::Const(IrConst::I64(0)),
+        ];
+        if disp != 0 {
+            store_args.push(Operand::Const(IrConst::I64(disp)));
+        }
+        extra.push(Instruction::Intrinsic {
+            dest: None,
+            op: store_op,
+            dest_ptr: Some(dst_ptr),
+            args: store_args,
+        });
+    };
+    for k in 0..full_vecs {
+        let disp = (k * vec_width * u64::from(elem_size)) as i64;
+        emit_pair(disp);
+    }
+    if tail > 0 {
+        let disp = ((n - vec_width) * u64::from(elem_size)) as i64;
+        emit_pair(disp);
+    }
+    let added = extra.len();
+    let exit_label = func.blocks[pattern.exit_idx].label;
+    func.blocks[preheader_idx].extend_insts(extra, crate::common::source::Span::dummy());
+    func.blocks[preheader_idx].terminator = Terminator::Branch(exit_label);
+    func.next_value_id = *next_val_id;
+    added + 1
+}
+
 fn transform_map_vector(
     func: &mut IrFunction,
     pattern: &MapPattern,
@@ -33198,6 +33416,30 @@ fn transform_map_vector(
         (IrType::I16 | IrType::U16, false) => IntrinsicOp::VecStoreI32x4,
         _ => return 0,
     };
+
+    if !neon && !no_map_zero_rem() {
+        if let Some(trip) = constant_trip {
+            if pattern.src_geps.len() == 1 {
+                let straight_changes = try_straight_line_small_copy(
+                    func,
+                    pattern,
+                    preheader_idx,
+                    src_bases[0],
+                    dst_base,
+                    load_op,
+                    store_op,
+                    vec_width,
+                    elem_size,
+                    trip,
+                    &mut next_val_id,
+                );
+                if straight_changes > 0 {
+                    return straight_changes;
+                }
+            }
+        }
+    }
+
     let bin_op = |op: &IrBinOp| -> Option<IntrinsicOp> {
         match (pattern.elem_ty, avx2, op) {
             (IrType::F64, true, IrBinOp::Add) => Some(IntrinsicOp::VecAddF64x4),
