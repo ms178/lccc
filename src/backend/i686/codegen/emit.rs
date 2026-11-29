@@ -874,6 +874,19 @@ impl I686Codegen {
         self.slot_ref_offset(slot, 0)
     }
 
+    /// The private buffer of a `%ymm0`/`%zmm0`-returned aggregate, as a
+    /// frame operand.  Its offset is negative; zero is "not reserved"
+    /// (`CodegenState::hidden_return_pointer_is_read` saw no reader), and
+    /// handing out the frame base instead would let the function write over
+    /// its own saved registers, so this is checked in every build.
+    pub(super) fn vector_ret_buffer_ref(&self) -> String {
+        assert!(
+            self.vector_ret_buffer_bytes > 0 && self.vector_ret_buffer_offset < 0,
+            "the hidden return buffer is addressed but was not reserved"
+        );
+        self.slot_ref(StackSlot(self.vector_ret_buffer_offset))
+    }
+
     /// Format a stack slot reference with an additional byte offset.
     /// Used for accessing sub-fields of multi-byte slots (e.g., upper 4 bytes of i64).
     pub(super) fn slot_ref_offset(&self, slot: StackSlot, extra: i64) -> String {

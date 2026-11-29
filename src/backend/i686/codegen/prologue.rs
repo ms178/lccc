@@ -753,7 +753,10 @@ impl I686Codegen {
             &func.ret_eightbyte_classes,
         )
         .unwrap_or(0);
-        if self.vector_ret_buffer_bytes > 0 {
+        // Reserved only for a function that reads the hidden pointer (see
+        // `CodegenState::hidden_return_pointer_is_read`).
+        self.vector_ret_buffer_offset = 0;
+        if self.vector_ret_buffer_bytes > 0 && self.state.hidden_return_pointer_is_read(func) {
             space += self.vector_ret_buffer_bytes as i64;
             self.vector_ret_buffer_offset = -space;
         }
@@ -1581,7 +1584,7 @@ impl I686Codegen {
                     .get(i)
                     .and_then(|(dest, _)| self.state.get_slot(dest.0))
                 {
-                    let source = self.slot_ref(StackSlot(self.vector_ret_buffer_offset));
+                    let source = self.vector_ret_buffer_ref();
                     let destination = self.slot_ref(slot);
                     emit!(self.state, "    leal {}, %eax", source);
                     emit!(self.state, "    movl %eax, {}", destination);
@@ -2132,7 +2135,7 @@ impl I686Codegen {
                     return;
                 }
                 ParamClass::RegReturnBuffer { .. } => {
-                    let source = self.slot_ref(StackSlot(self.vector_ret_buffer_offset));
+                    let source = self.vector_ret_buffer_ref();
                     emit!(self.state, "    leal {}, %eax", source);
                     self.store_eax_to(dest);
                     return;

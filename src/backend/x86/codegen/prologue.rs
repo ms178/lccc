@@ -3333,12 +3333,15 @@ impl X86Codegen {
         // this private buffer; the return sequence loads the buffer into the
         // register. 16-aligned like every vector slot (the frame base is
         // only 16-aligned, so the moves are the unaligned forms anyway).
+        // Reserved only for a function that reads the pointer: one that
+        // returns the vector as a value never does.
         self.vector_ret_buffer_bytes = crate::backend::call_abi::hidden_vector_return_bytes(
             func.uses_sret,
             &func.ret_eightbyte_classes,
         )
         .unwrap_or(0);
-        if self.vector_ret_buffer_bytes > 0 {
+        self.vector_ret_buffer_offset = 0;
+        if self.vector_ret_buffer_bytes > 0 && self.state.hidden_return_pointer_is_read(func) {
             space = (space + 15) & !15;
             space += self.vector_ret_buffer_bytes as i64;
             self.vector_ret_buffer_offset = -space;
@@ -4083,7 +4086,15 @@ impl X86Codegen {
     /// `leaq` the private buffer of a `%ymm0`/`%zmm0`-returned aggregate
     /// (`vector_ret_buffer_offset`, frame-relative) into `reg`.
     pub(super) fn emit_vector_ret_buffer_addr(&mut self, reg: &str) {
-        debug_assert!(self.vector_ret_buffer_bytes > 0);
+        // The buffer lies below the frame base, so its offset is negative;
+        // zero is "not reserved" (`hidden_return_pointer_is_read` saw no
+        // reader).  Handing out the frame base as the buffer would let the
+        // callee write over its own return address, so this is checked in
+        // every build.
+        assert!(
+            self.vector_ret_buffer_bytes > 0 && self.vector_ret_buffer_offset < 0,
+            "the hidden return buffer is addressed but was not reserved"
+        );
         self.state
             .out
             .emit_instr_rbp_reg("    leaq", self.vector_ret_buffer_offset, reg);

@@ -880,9 +880,10 @@ pub struct X86Codegen {
     /// (`APPLY_ARGS_*`).  `None` in every other function.
     pub(super) apply_args_capture_offset: Option<i64>,
     /// The current function returns its aggregate in ONE `%ymm0` / `%zmm0`
-    /// (`call_abi::hidden_vector_return_bytes`): the byte width, and the
-    /// frame offset (negative from the frame base) of the private buffer
-    /// that homes the hidden return pointer. `0` when not applicable.
+    /// (`call_abi::hidden_vector_return_bytes`): the byte width, `0` when
+    /// not applicable; and the frame offset (negative from the frame base)
+    /// of the private buffer that homes the hidden return pointer, `0` when
+    /// the function never reads that pointer and no buffer is reserved.
     pub(super) vector_ret_buffer_bytes: usize,
     pub(super) vector_ret_buffer_offset: i64,
     /// Set by `emit_post_call_restore_caller_regs`, cleared by the matching

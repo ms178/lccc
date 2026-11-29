@@ -2021,6 +2021,29 @@ impl CodegenState {
         self.value_locations.get(&v).copied()
     }
 
+    /// Whether `func`, which returns its aggregate in `%ymm0`/`%zmm0`
+    /// (`call_abi::hidden_vector_return_bytes`), ever takes the address of
+    /// the private frame buffer that stands in for its hidden return pointer
+    /// (`ParamClass::RegReturnBuffer`, parameter 0).
+    ///
+    /// The address is produced in two places and nowhere else: the prologue
+    /// writes it into the pointer's parameter object when that has a slot,
+    /// and a `ParamRef` of the pointer computes it.  A function that returns
+    /// the vector as a value (`return a + b;` after the SIMD return
+    /// lowering) has neither, and its buffer was 32 or 64 bytes of frame
+    /// that nothing addressed.  Asked once the stack layout is final.
+    pub fn hidden_return_pointer_is_read(&self, func: &crate::ir::reexports::IrFunction) -> bool {
+        func.param_alloca_values
+            .first()
+            .is_some_and(|object| self.get_slot(object.0).is_some())
+            || func.blocks.iter().any(|block| {
+                block
+                    .instructions
+                    .iter()
+                    .any(|inst| matches!(inst, Instruction::ParamRef { param_idx: 0, .. }))
+            })
+    }
+
     /// The slot that holds this VALUE's own bits (its data home), or `None`
     /// when the value's slot means something else.
     ///
