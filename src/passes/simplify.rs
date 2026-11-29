@@ -4763,7 +4763,9 @@ fn fold_add_self_eq_cmp(
         let (Operand::Value(v), Operand::Value(ov)) = (cand, other) else {
             return false;
         };
-        if def_counts.get(ov.0 as usize).copied() != Some(1) {
+        if def_counts.get(v.0 as usize).copied() != Some(1)
+            || def_counts.get(ov.0 as usize).copied() != Some(1)
+        {
             return false;
         }
         let Some(def) = binop_defs.get(v.0 as usize).and_then(|d| d.as_ref()) else {

@@ -237,12 +237,6 @@ pub struct LiveRange {
     /// density-style spill weight: a value with a huge envelope but a tiny
     /// live coverage barely occupies the register.
     pub occupancy_len: u32,
-    /// True for a loop-spanning Phi destination web whose internal
-    /// liveness hole `(last_read, latch)` is where its loop-latch partner
-    /// writes the next iteration's value: `commit_assignment` reserves the
-    /// full `[start, end + 1)` envelope in `reg_occupancy` so `Pass 2`
-    /// hole-reuse cannot steal the backedge hole before `phi_coalesce`.
-    pub protect_phi_holes: bool,
 }
 
 impl LiveRange {
@@ -278,7 +272,6 @@ impl LiveRange {
             span_marked: false,
             cost_boost: 1,
             occupancy_len: 0,
-            protect_phi_holes: false,
         }
     }
 
@@ -1246,18 +1239,7 @@ pub(crate) fn mark_loop_spanning_with_copy_policy(
                 }
             }
         }
-        let is_phi_dest = def_is_phi.contains(&range.value_id)
-            || members_of
-                .get(&range.value_id)
-                .is_some_and(|ms| ms.iter().any(|m| def_is_phi.contains(m)))
-            || phi_backedges.iter().any(|&(d, _)| {
-                d == range.value_id
-                    || members_of
-                        .get(&range.value_id)
-                        .is_some_and(|ms| ms.contains(&d))
-            });
         range.fold_only_uses = fold_only.contains(&range.value_id);
-        range.protect_phi_holes = spans && is_phi_dest;
         if spans {
             range.spans_loop = true;
             range.span_in_loop_uses = in_loop_uses;
@@ -1539,17 +1521,14 @@ impl LinearScanAllocator {
     ///    applies use-before-def adjacency).
     /// 2. If `prefer_touched` is enabled, prefer an already-touched free
     ///    register (rotating to avoid crowding one register).
-    /// 3. Otherwise, rotate across `available_regs` for ILP. In segment mode
-    ///    (RA-05), search in two passes:
-    ///    - Pass 1: prefer registers whose envelope has no active holder at
-    ///      `range.start` (`free_until <= range.start`) and whose occupancy
-    ///      does not overlap `range`'s segments.
-    ///    - Pass 2: under pressure, reuse internal segment holes where no
-    ///      recorded occupancy span overlaps `range`'s segments (ranges with
-    ///      `protect_phi_holes` reserve `[start, end + 1)` in
-    ///      [`Self::commit_assignment`] so loop-backedge gaps remain guarded).
-    ///    Touching spans are still rejected on the rotation path, matching
-    ///    the fat `free_until <= start` rule it generalizes.
+    /// 3. Otherwise a register whose last occupant died *strictly before*
+    ///    `range.start`, rotating the start index for ILP. In segment mode
+    ///    (RA-05) "free" means no occupancy span of the register overlaps
+    ///    the range's live segments — a register held across a liveness
+    ///    hole can be reused inside that hole. Touching spans are still
+    ///    rejected here: the rotation path never applies die-at-birth
+    ///    sharing, exactly like the fat `free_until <= start` test it
+    ///    generalizes.
     pub fn find_free_register(&mut self, range: &LiveRange) -> Option<PhysReg> {
         if let Some(hint) = range.reg_hint {
             if self.is_allocatable_reg(hint) && self.register_compatible(hint, range) {
@@ -1594,34 +1573,15 @@ impl LinearScanAllocator {
             }
         }
         let start = self.next_reg_idx % n;
-        if self.segment_mode {
-            // Pass 1: prefer registers whose envelope has no active holder at
-            // `range.start` (`free_until <= range.start`). Borrowing an internal
-            // liveness hole when completely unused registers exist injects false
-            // dependencies and clobbers accumulator homes mid-loop (breaking
-            // peephole 2-address/LEA folds like `check_seg_direct_home.sh`).
-            for offset in 0..n {
-                let idx = (start + offset) % n;
-                let reg = self.available_regs[idx];
-                let free_until = self.reg_free_until.get(&reg).copied().unwrap_or(0);
-                if free_until <= range.start && self.register_free_for_segments(reg, range) {
-                    self.next_reg_idx = idx + 1;
-                    return Some(reg);
-                }
-            }
-            // Pass 2: under pressure, reuse internal segment holes before spilling.
-            for offset in 0..n {
-                let idx = (start + offset) % n;
-                let reg = self.available_regs[idx];
+        for offset in 0..n {
+            let idx = (start + offset) % n;
+            let reg = self.available_regs[idx];
+            if self.segment_mode {
                 if self.register_free_for_segments(reg, range) {
                     self.next_reg_idx = idx + 1;
                     return Some(reg);
                 }
-            }
-        } else {
-            for offset in 0..n {
-                let idx = (start + offset) % n;
-                let reg = self.available_regs[idx];
+            } else {
                 let free_until = self.reg_free_until.get(&reg).copied().unwrap_or(0);
                 if free_until <= range.start {
                     self.next_reg_idx = idx + 1;
@@ -2900,16 +2860,15 @@ impl LinearScanAllocator {
         // RA-05: record exact occupancy spans (half-open). Fat coverage is
         // the single span [start, end+1); segment coverage contributes
         // [s, e+1) per closed segment.
-        let occupancy_spans: Vec<(u32, u32)> =
-            if range.protect_phi_holes || range.segments.is_empty() {
-                vec![(range.start, range.end.saturating_add(1))]
-            } else {
-                range
-                    .segments
-                    .iter()
-                    .map(|&(s, e)| (s, e.saturating_add(1)))
-                    .collect()
-            };
+        let occupancy_spans: Vec<(u32, u32)> = if range.segments.is_empty() {
+            vec![(range.start, range.end.saturating_add(1))]
+        } else {
+            range
+                .segments
+                .iter()
+                .map(|&(s, e)| (s, e.saturating_add(1)))
+                .collect()
+        };
         if self.segment_mode {
             self.insert_occupancy(reg, &occupancy_spans);
         }
@@ -3697,6 +3656,14 @@ fn hint_from_instruction(inst: &Instruction) -> Option<(u32, u32)> {
             dest,
             src: Operand::Value(src),
         } => Some((dest.0, src.0)),
+        Instruction::Select {
+            dest,
+            false_val: Operand::Value(fv),
+            ty,
+            ..
+        } if !ty.is_float() && !matches!(ty, IrType::I128 | IrType::U128 | IrType::F128) => {
+            Some((dest.0, fv.0))
+        }
         Instruction::UnaryOp {
             dest,
             op,
@@ -5107,7 +5074,6 @@ mod tests {
             span_marked: false,
             cost_boost: 1,
             occupancy_len: 0,
-            protect_phi_holes: false,
         };
         r.set_uses(uses);
         r
@@ -5250,25 +5216,24 @@ mod tests {
     }
 
     #[test]
-    fn test_segment_scan_protect_phi_holes_reserves_backedge_gap() {
-        let mut a = lr_seg(1, 0, 50, vec![0, 10, 40, 50], 10, vec![(0, 10), (40, 50)]);
-        a.protect_phi_holes = true;
-        let b = lr_seg(2, 20, 30, vec![20, 30], 5, vec![(20, 30)]);
-        let mut alloc = LinearScanAllocator::new(vec![a, b], vec![PhysReg(1), PhysReg(2)]);
-        assert!(alloc.segment_mode);
-        alloc.run();
-        assert_eq!(alloc.assignments.get(&1), Some(&PhysReg(1)));
-        // Protected phi-dest envelope keeps `b` off `PhysReg(1)`'s backedge
-        // hole even if `Pass 2` runs on a 1-register pool.
-        assert_eq!(alloc.assignments.get(&2), Some(&PhysReg(2)));
+    fn test_hint_from_instruction_select_follows_false_val() {
+        let sel_i32 = Instruction::Select {
+            dest: crate::ir::reexports::Value(10),
+            cond: Operand::Value(crate::ir::reexports::Value(1)),
+            true_val: Operand::Const(crate::ir::reexports::IrConst::I32(0)),
+            false_val: Operand::Value(crate::ir::reexports::Value(9)),
+            ty: IrType::I32,
+        };
+        assert_eq!(hint_from_instruction(&sel_i32), Some((10, 9)));
 
-        let mut a1 = lr_seg(1, 0, 50, vec![0, 10, 40, 50], 10, vec![(0, 10), (40, 50)]);
-        a1.protect_phi_holes = true;
-        let b1 = lr_seg(2, 20, 30, vec![20, 30], 5, vec![(20, 30)]);
-        let mut alloc1 = LinearScanAllocator::new(vec![a1, b1], vec![PhysReg(1)]);
-        alloc1.run();
-        assert_eq!(alloc1.assignments.get(&1), Some(&PhysReg(1)));
-        assert_eq!(alloc1.assignments.get(&2), None);
+        let sel_f64 = Instruction::Select {
+            dest: crate::ir::reexports::Value(11),
+            cond: Operand::Value(crate::ir::reexports::Value(1)),
+            true_val: Operand::Value(crate::ir::reexports::Value(2)),
+            false_val: Operand::Value(crate::ir::reexports::Value(3)),
+            ty: IrType::F64,
+        };
+        assert_eq!(hint_from_instruction(&sel_f64), None);
     }
 
     #[test]

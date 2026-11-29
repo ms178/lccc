@@ -685,4 +685,43 @@ mod strict_packed_dag_tests {
         );
         assert!(b.operand(Operand::Value(Value(0)), 65).is_none());
     }
+
+    #[test]
+    fn off_x86_64_strict_recip_uses_narrow_4lane_plan() {
+        let prev_simd = x86_simd_available_pub();
+        let prev_avx = x86_avx_available_pub();
+        let prev_avx2 = x86_avx2_available_pub();
+        let prev_sse41 = x86_sse41_available_pub();
+        let prev_vl = x86_avx512vl_available_pub();
+        let prev_x86_vec = x86_64_vector_intrinsics_available();
+        let prev_bits = x86_prefer_vector_bits_pub();
+
+        set_x86_simd_isa(true, true, true, true, false);
+        set_x86_prefer_vector_bits(0);
+        set_x86_64_vector_intrinsics_available(false);
+
+        let f = function(vec![bin(
+            2,
+            IrBinOp::Add,
+            Operand::Value(Value(0)),
+            Operand::Const(IrConst::I32(1)),
+        )]);
+        let pat = StrictComputedRecipReductionPattern {
+            header_idx: 0,
+            body_idx: 0,
+            preheader_idx: 0,
+            iv: Value(0),
+            sum_phi: Value(3),
+            sum_init: Operand::Const(IrConst::F64(0.0)),
+            limit: Operand::Const(IrConst::I32(16)),
+            denominator: Value(2),
+            source_base: Value(4),
+        };
+        let plan = build_carried_plan(&f, &pat, Value(100), 101).unwrap();
+        assert_eq!(plan.lanes, 4);
+
+        set_x86_64_vector_intrinsics_available(prev_x86_vec);
+        set_x86_prefer_vector_bits(prev_bits);
+        set_x86_simd_isa(prev_simd, prev_avx, prev_avx2, prev_sse41, prev_vl);
+    }
 }

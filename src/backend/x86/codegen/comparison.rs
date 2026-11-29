@@ -1816,8 +1816,63 @@ impl X86Codegen {
     /// the cmov (that is exactly why the legacy path needed pushfq/popfq).
     /// Value operands are always flag-neutral in the existing helpers
     /// (mov/movl/movslq/leaq family), so only constants are handled here.
+    /// Walk unhomed `Copy`/`Cast(bitidentical_nop)` chains to surface either an
+    /// underlying constant (so `select_operand_to_reg` never routes `Copy(0)`
+    /// through `operand_to_reg`'s flag-clobbering `xorl`) or flag-clobbering
+    /// materializations (over-aligned alloca address math, x87 F128 stack
+    /// shuffles, TLS descriptors).
+    fn inspect_select_arm_chain(&self, op: &Operand) -> (Option<IrConst>, bool) {
+        let mut cur = op.clone();
+        for _ in 0..32 {
+            match cur {
+                Operand::Const(c) => return (Some(c), false),
+                Operand::Value(v) => {
+                    if self.state.alloca_over_align(v.0).is_some() {
+                        return (None, true);
+                    }
+                    let has_fresh_reg = self.reg_assignments.get(&v.0).is_some()
+                        && (!self.home_clobbered.contains(&v.0)
+                            || self.home_readable_via_alias(v.0));
+                    if has_fresh_reg {
+                        return (None, false);
+                    }
+                    if self.state.f128_direct_slots.contains(&v.0)
+                        || self.value_types.get(&v.0) == Some(&IrType::F128)
+                    {
+                        return (None, true);
+                    }
+                    if self.state.get_slot(v.0).is_some() {
+                        return (None, false);
+                    }
+                    match self.get_defining_instruction(v.0) {
+                        Some(crate::ir::reexports::Instruction::Copy { src, .. }) => {
+                            cur = src.clone();
+                        }
+                        Some(crate::ir::reexports::Instruction::Cast {
+                            src,
+                            from_ty,
+                            to_ty,
+                            ..
+                        }) if IrType::cast_is_bitidentical_nop(*from_ty, *to_ty) => {
+                            cur = src.clone();
+                        }
+                        Some(crate::ir::reexports::Instruction::GlobalAddr { name, .. }) => {
+                            return (None, self.state.tls_symbols.contains(name));
+                        }
+                        _ => return (None, false),
+                    }
+                }
+            }
+        }
+        (None, true)
+    }
+
     fn select_operand_to_reg(&mut self, op: &Operand, reg64: &str, reg32: &str) {
-        if let Operand::Const(c) = op {
+        let resolved_const = match op {
+            Operand::Const(c) => Some(*c),
+            Operand::Value(_) => self.inspect_select_arm_chain(op).0,
+        };
+        if let Some(c) = resolved_const {
             // The raw immediate emitters below bypass the register cache
             // bookkeeping that `operand_to_rcx`/`operand_to_rax` maintain.
             // Writing %rcx/%rax without invalidating the corresponding
@@ -1855,10 +1910,10 @@ impl X86Codegen {
                 }
             };
             match c {
-                IrConst::I8(v) => emit_int_imm(self, *v as i64),
-                IrConst::I16(v) => emit_int_imm(self, *v as i64),
-                IrConst::I32(v) => emit_int_imm(self, *v as i64),
-                IrConst::I64(v) => emit_int_imm(self, *v),
+                IrConst::I8(v) => emit_int_imm(self, v as i64),
+                IrConst::I16(v) => emit_int_imm(self, v as i64),
+                IrConst::I32(v) => emit_int_imm(self, v as i64),
+                IrConst::I64(v) => emit_int_imm(self, v),
                 IrConst::F32(v) => {
                     // PF-16: 5-byte `movl` into the 32-bit sub-register avoids
                     // 10-byte `movabsq` whenever bit 31 (sign bit) is set.
@@ -1880,14 +1935,14 @@ impl X86Codegen {
                 IrConst::D32(v) => {
                     self.state
                         .out
-                        .emit_instr_imm_reg("    movl", *v as i32 as i64, reg32);
+                        .emit_instr_imm_reg("    movl", v as i32 as i64, reg32);
                 }
                 IrConst::D64(v) => {
                     self.state
                         .out
-                        .emit_instr_imm_reg("    movabsq", *v as i64, reg64);
+                        .emit_instr_imm_reg("    movabsq", v as i64, reg64);
                 }
-                IrConst::I128(v) => emit_int_imm(self, *v as i64),
+                IrConst::I128(v) => emit_int_imm(self, v as i64),
                 IrConst::Zero => {
                     // PF-16: movl $0 writes the same canonical value (zero-extend)
                     // two bytes shorter; neither form touches flags.
@@ -1916,11 +1971,16 @@ impl X86Codegen {
                 "rdi" => Some(PhysReg(14)),
                 "rsi" => Some(PhysReg(15)),
                 "rdx" => Some(PhysReg(16)),
-                _ => None,
+                _ => reg64
+                    .strip_prefix('r')
+                    .and_then(|s| s.parse::<u8>().ok())
+                    .filter(|&n| (16..=31).contains(&n))
+                    .map(|n| PhysReg(40 + (n - 16))),
             };
             if let Some(p) = phys {
                 self.operand_to_callee_reg(op, p);
             } else {
+                debug_assert!(false, "unexpected select target register %{reg64}");
                 self.operand_to_rax(op);
             }
         }
@@ -2425,9 +2485,11 @@ impl X86Codegen {
         true
     }
 
-    /// Is this select arm the address of an over-aligned (> 16) alloca?
+    /// Is this select arm the address of an over-aligned (> 16) alloca,
+    /// x87 F128 stack conversion, or TLS dynamic/IE descriptor (including
+    /// through unhomed Copy/bitidentical-Cast chains)?
     fn select_arm_over_aligned(&self, op: &Operand) -> bool {
-        matches!(op, Operand::Value(v) if self.state.alloca_over_align(v.0).is_some())
+        self.inspect_select_arm_chain(op).1
     }
 
     /// Select whose arm is an over-aligned alloca (> 16 bytes: a 32-byte GNU
@@ -2966,5 +3028,70 @@ mod tests {
             asm.contains("-16(%rbp)"),
             "stale rbx home must reload true operand from slot:\n{asm}"
         );
+    }
+
+    #[test]
+    fn select_operand_to_reg_supports_apx_egprs_and_flag_safe_copy_zero() {
+        let mut func = IrFunction::new("sel".into(), IrType::I64, vec![], false);
+        func.next_value_id = 3;
+        func.blocks = vec![BasicBlock {
+            label: BlockId(0),
+            instructions: vec![
+                Instruction::Alloca {
+                    dest: Value(0),
+                    ty: IrType::Ptr,
+                    size: 64,
+                    align: 32,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::Copy {
+                    dest: Value(1),
+                    src: Operand::Value(Value(0)),
+                },
+                Instruction::Copy {
+                    dest: Value(2),
+                    src: Operand::Const(IrConst::I64(0)),
+                },
+            ],
+            terminator: Terminator::Return(None),
+            source_spans: vec![],
+            source_inline_ids: Vec::new(),
+        }];
+        let mut cg = X86Codegen::new();
+        cg.set_current_function(&func);
+        cg.state.alloca_alignments.insert(0, 32);
+        cg.state
+            .value_locations
+            .insert(10, crate::backend::state::StackSlot(-24));
+
+        // APX EGPR destination (r16, r31) must write to %r16/%r31, never %rax.
+        cg.select_operand_to_reg(&Operand::Value(Value(10)), "r16", "r16d");
+        cg.select_operand_to_reg(&Operand::Value(Value(10)), "r31", "r31d");
+        // Unhomed Copy(0) must materialize via flag-neutral movl $0, not xorl.
+        cg.select_operand_to_reg(&Operand::Value(Value(2)), "r16", "r16d");
+
+        let asm = cg.state.out.buf.as_str();
+        assert!(
+            asm.contains("-24(%rbp), %r16"),
+            "expected %r16 write:\n{asm}"
+        );
+        assert!(
+            asm.contains("-24(%rbp), %r31"),
+            "expected %r31 write:\n{asm}"
+        );
+        assert!(
+            !asm.contains("%rax"),
+            "must not misroute APX EGPR to %rax:\n{asm}"
+        );
+        assert!(
+            asm.contains("movl $0, %r16d"),
+            "Copy(0) must emit flag-neutral movl $0:\n{asm}"
+        );
+        assert!(!asm.contains("xorl"), "Copy(0) must not emit xorl:\n{asm}");
+
+        // Copy(over-aligned alloca) must require pushfq/popfq guard.
+        assert!(cg.select_arm_over_aligned(&Operand::Value(Value(1))));
+        assert!(!cg.select_arm_over_aligned(&Operand::Value(Value(2))));
     }
 }

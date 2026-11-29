@@ -3629,6 +3629,11 @@ fn edge_guard_u64_range(
                 }) = ctx.defs.get(&ctx.resolve(cv).0)
                 && ty.is_integer()
                 && ty.size() <= 8
+                && ctx
+                    .defs
+                    .get(&target_root.0)
+                    .and_then(|d| d.result_type())
+                    .is_some_and(|vty| vty.is_integer() && vty.size() <= ty.size())
             {
                 let effective_op = if took_true { *op } else { op.inverse() };
                 let bound = match (lhs, rhs) {
@@ -7989,5 +7994,59 @@ mod decided_on_entry_tests {
             _ => unreachable!(),
         };
         assert_eq!(phi_slt, Some((0, (i32::MAX - 1) as u64)));
+
+        // An initializer exceeding the backedge upper bound (`init_hi > *b_hi`)
+        // must fail closed rather than collapsing the range to `back_bounds`.
+        let mut h_bad_init = h.clone();
+        if let Instruction::Phi { incoming, .. } = &mut h_bad_init.blocks[1].instructions[0] {
+            incoming[0].0 = Operand::Const(IrConst::I32(10));
+        }
+        h_bad_init.blocks[2].instructions[1] = Instruction::Cmp {
+            dest: Value(2),
+            op: IrCmpOp::Ult,
+            lhs: Operand::Value(Value(1)),
+            rhs: Operand::Const(IrConst::I32(5)),
+            ty: IrType::I32,
+        };
+        let ctx_bad = IfConvCtx::build(&h_bad_init);
+        let phi_bad = match &h_bad_init.blocks[1].instructions[0] {
+            Instruction::Phi { dest, incoming, ty } => {
+                phi_u64_range(&ctx_bad, *dest, incoming, *ty)
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(phi_bad, None);
+
+        // A narrower unsigned compare (U8 < 8) must NOT constrain a wider (U32) value.
+        let mut g_narrow = IrFunction::new("narrow_guard".into(), IrType::I32, vec![], false);
+        g_narrow.next_value_id = 4;
+        g_narrow.blocks = vec![
+            block(
+                0,
+                vec![
+                    Instruction::ParamRef {
+                        dest: Value(0),
+                        param_idx: 0,
+                        ty: IrType::U32,
+                    },
+                    Instruction::Cmp {
+                        dest: Value(1),
+                        op: IrCmpOp::Ult,
+                        lhs: Operand::Value(Value(0)),
+                        rhs: Operand::Const(IrConst::I8(8)),
+                        ty: IrType::U8,
+                    },
+                ],
+                Terminator::CondBranch {
+                    cond: Operand::Value(Value(1)),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            block(1, vec![], Terminator::Return(Some(int(0)))),
+            block(2, vec![], Terminator::Return(Some(int(1)))),
+        ];
+        let ctx_gn = IfConvCtx::build(&g_narrow);
+        assert_eq!(edge_guard_u64_range(&ctx_gn, 1, Value(0)), None);
     }
 }
