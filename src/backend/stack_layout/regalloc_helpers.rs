@@ -288,6 +288,7 @@ fn has_vector_location_contract(op: &crate::ir::intrinsics::IntrinsicOp) -> bool
             O::VecHorizontalAddF64x4
                 | O::VecHorizontalAddF64x2
                 | O::VecHorizontalAddI32x8
+                | O::VecHorizontalXorI32x8
                 | O::VecHorizontalAddI32x4
                 | O::VecHorizontalAddI64x4
                 | O::VecHorizontalAddI64x2
@@ -1778,6 +1779,7 @@ mod vector_location_contract_tests {
             O::VecHorizontalAddF64x4,
             O::VecHorizontalAddF64x2,
             O::VecHorizontalAddI32x8,
+            O::VecHorizontalXorI32x8,
             O::VecHorizontalAddI32x4,
             O::VecHorizontalAddF32x8,
             O::VecHorizontalAddF32x4,
@@ -1843,6 +1845,7 @@ mod vector_location_contract_tests {
             O::VecHorizontalAddF64x4,
             O::VecHorizontalAddF64x2,
             O::VecHorizontalAddI32x8,
+            O::VecHorizontalXorI32x8,
             O::VecHorizontalAddI32x4,
             O::VecHorizontalAddI64x4,
             O::VecHorizontalAddI64x2,

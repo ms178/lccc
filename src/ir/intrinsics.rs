@@ -1009,9 +1009,16 @@ pub enum IntrinsicOp {
     /// SSE2 converts two pairs; AVX2 converts all four lanes at once.
     /// Four products are added in source order, without horizontal reassociation.
     StrictRecipMulAddPackedF64x4,
+    /// Same ordered FP contract across eight packed signed I32 lanes (AVX2).
+    /// Args: [acc, packed_denominator_i32x8, base, byte_offset, scratch, one_f64x4].
+    /// Scalar F64 result; only xmm0/ymm0 and xmm1/ymm1 are scratch.
+    StrictRecipMulAddPackedF64x8,
     /// Horizontal reduction: %scalar = horizontal_add(%vec) - AVX2 8×I32 → I32
     /// args[0] = source vector value; dest = scalar I32 result
     VecHorizontalAddI32x8,
+    /// Horizontal XOR reduction: %scalar = horizontal_xor(%vec) - AVX2 8×I32 → I32
+    /// args[0] = source vector value; dest = scalar I32 result
+    VecHorizontalXorI32x8,
     /// AVX2 lane-wise signed max: %dest_vec = max(%src1_vec, %src2_vec) per
     /// lane, 8×I32 (vpmaxsd). args[0] = src1, args[1] = src2; dest = result.
     /// Signed max is associative, commutative, and idempotent, so lane-wise
@@ -2719,6 +2726,7 @@ impl IntrinsicOp {
             self,
             IntrinsicOp::VecNarrowMaxU8x4
                 | IntrinsicOp::VecHorizontalAddI32x8
+                | IntrinsicOp::VecHorizontalXorI32x8
                 | IntrinsicOp::VecHorizontalAddI32x4
                 | IntrinsicOp::VecHorizontalAddI64x4
                 | IntrinsicOp::VecHorizontalAddI64x2
@@ -2869,6 +2877,7 @@ impl IntrinsicOp {
             | IntrinsicOp::VecMaxU16x8
             | IntrinsicOp::VecHorizontalMaxI32x8
             | IntrinsicOp::VecHorizontalMinI32x8
+            | IntrinsicOp::VecHorizontalXorI32x8
         ) ||
         // The modern vectorizer's value-producing families (splats, zeros,
         // non-volatile vector loads, packed arithmetic) are pure: they have
@@ -2956,6 +2965,7 @@ impl IntrinsicOp {
                 | IntrinsicOp::MulAddF64x4HoistedSIB
                 | IntrinsicOp::StrictRecipMulAddF64x4
                 | IntrinsicOp::StrictRecipMulAddPackedF64x4
+                | IntrinsicOp::StrictRecipMulAddPackedF64x8
                 | IntrinsicOp::VecStoreI32x4
                 | IntrinsicOp::VecStoreI32x8
                 | IntrinsicOp::VecStoreF32x8
@@ -2996,6 +3006,7 @@ impl IntrinsicOp {
                 | IntrinsicOp::BroadcastLoadF64
                 | IntrinsicOp::StrictRecipMulAddF64x4
                 | IntrinsicOp::StrictRecipMulAddPackedF64x4
+                | IntrinsicOp::StrictRecipMulAddPackedF64x8
                 | IntrinsicOp::LoadF64x4
                 | IntrinsicOp::LoadF64x2
                 | IntrinsicOp::LoadI32x8
@@ -3832,6 +3843,7 @@ mod vector_width_tests {
             "VecHorizontalAddF64x4" => IntrinsicOp::VecHorizontalAddF64x4,
             "VecHorizontalAddI32x4" => IntrinsicOp::VecHorizontalAddI32x4,
             "VecHorizontalAddI32x8" => IntrinsicOp::VecHorizontalAddI32x8,
+            "VecHorizontalXorI32x8" => IntrinsicOp::VecHorizontalXorI32x8,
             "VecHorizontalAddI64x2" => IntrinsicOp::VecHorizontalAddI64x2,
             "VecHorizontalAddI64x4" => IntrinsicOp::VecHorizontalAddI64x4,
             "VecHorizontalMaxI32x4" => IntrinsicOp::VecHorizontalMaxI32x4,
@@ -4072,7 +4084,11 @@ mod memory_classification_tests {
         // despite the four input/product lanes encoded in the operation name.
         use crate::common::types::IrType;
         use crate::ir::reexports::{Instruction, Value};
-        for op in [O::StrictRecipMulAddF64x4, O::StrictRecipMulAddPackedF64x4] {
+        for op in [
+            O::StrictRecipMulAddF64x4,
+            O::StrictRecipMulAddPackedF64x4,
+            O::StrictRecipMulAddPackedF64x8,
+        ] {
             let inst = Instruction::Intrinsic {
                 dest: Some(Value(0)),
                 op,
@@ -4519,6 +4535,7 @@ mod vec_mem_offset_tests {
             O::MulAddF64x4HoistedSIB,
             O::StrictRecipMulAddF64x4,
             O::StrictRecipMulAddPackedF64x4,
+            O::StrictRecipMulAddPackedF64x8,
             O::BroadcastLoadF64,
             O::Loadu256,
             O::Load256,
@@ -4536,6 +4553,7 @@ mod vec_mem_offset_tests {
             O::VecMulI32x8,
             O::VecAndI32x8,
             O::VecHorizontalAddI32x8,
+            O::VecHorizontalXorI32x8,
             O::VecBroadcastI32x8,
             O::VecZeroI32x8,
             O::VecMaddwdI16x16,

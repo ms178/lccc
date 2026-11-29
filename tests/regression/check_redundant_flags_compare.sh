@@ -112,7 +112,7 @@ CCC_PEEPHOLE_SKIP=flags_compare,ebb_reuse \
 #     allocator would break the gate for a reason that has nothing to do with
 #     what it tests. Match any byte register instead.
 hot() { awk '/^\.LBB[0-9]+:/{blk=$0; buf=""} {buf=buf"\n"$0}
-        /cmovb/{seen[blk]=buf} END{for(b in seen) print seen[b]}' "$1" \
+        /cmov(b|ae)/{seen[blk]=buf} END{for(b in seen) print seen[b]}' "$1" \
         | awk '/^[[:space:]]+cmpb \$-128, %[a-z0-9]+b$/ {n++} END{print n+0}'; }
 
 on=$(hot "$work/on.s"); off=$(hot "$work/off.s")
@@ -124,11 +124,11 @@ else
     fail=1
 fi
 
-ncmov=$(grep -cE '^[[:space:]]+cmovb' "$work/on.s")
+ncmov=$(grep -cE '^[[:space:]]+cmov(b|ae)' "$work/on.s")
 if [ "$ncmov" -ge 2 ]; then
-    note "shape: $ncmov cmovb present, so the fold removed a cmp and not a cmov"
+    note "shape: $ncmov cmovb/cmovae present, so the fold removed a cmp and not a cmov"
 else
-    echo "FAIL: only $ncmov cmovb in the function; the fold may have eaten a move" >&2
+    echo "FAIL: only $ncmov cmovb/cmovae in the function; the fold may have eaten a move" >&2
     fail=1
 fi
 

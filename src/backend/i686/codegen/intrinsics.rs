@@ -1916,6 +1916,7 @@ impl I686Codegen {
             | IntrinsicOp::VecHorizontalAddF64x4
             | IntrinsicOp::VecHorizontalAddF64x2
             | IntrinsicOp::VecHorizontalAddI32x8
+            | IntrinsicOp::VecHorizontalXorI32x8
             | IntrinsicOp::VecHorizontalAddI32x4
             | IntrinsicOp::VecZeroF64x4
             | IntrinsicOp::VecZeroI32x8

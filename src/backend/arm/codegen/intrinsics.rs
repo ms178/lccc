@@ -1373,6 +1373,7 @@ fn unsupported_arm_vector_intrinsic(op: &IntrinsicOp) -> bool {
             | IntrinsicOp::VecAddI32x8
             | IntrinsicOp::VecHorizontalAddF64x4
             | IntrinsicOp::VecHorizontalAddI32x8
+            | IntrinsicOp::VecHorizontalXorI32x8
             | IntrinsicOp::VecZeroF64x4
             | IntrinsicOp::VecZeroI32x8
             | IntrinsicOp::VecAddF32x8

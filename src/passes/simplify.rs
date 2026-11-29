@@ -473,6 +473,22 @@ fn simplify_function_with_config(func: &mut IrFunction, fill_use_counts: bool) -
                 total += 1;
                 simplified_here = true;
             }
+            if !simplified_here {
+                if let Instruction::Cmp {
+                    dest,
+                    op,
+                    lhs,
+                    rhs,
+                    ty,
+                } = inst
+                    && let Some(folded) =
+                        fold_add_self_eq_cmp(*dest, *op, lhs, rhs, *ty, &binop_defs, &def_counts)
+                {
+                    *inst = folded;
+                    total += 1;
+                    simplified_here = true;
+                }
+            }
             if !simplify_skip("cmp") {
                 if let Instruction::Cmp {
                     dest,
@@ -4719,6 +4735,68 @@ fn narrow_widened_cmp_pair(
 /// Clang 23.1.4 and ICX 2026.2 all emit `shr $31`/`movsbl; shr` where the
 /// mask test costs `and; test; setne` or `test; setne; movzbl`), and it frees
 /// the widening cast when the compare was its only reader.
+/// Under fixed-width two's-complement arithmetic, `(x + C) == x` is always
+/// false and `(x + C) != x` is always true whenever `C != 0 (mod 2^W)`, and
+/// likewise for `x - C`.
+fn fold_add_self_eq_cmp(
+    dest: Value,
+    op: IrCmpOp,
+    lhs: &Operand,
+    rhs: &Operand,
+    ty: IrType,
+    binop_defs: &[Option<BinOpDef>],
+    def_counts: &[u8],
+) -> Option<Instruction> {
+    if !matches!(op, IrCmpOp::Eq | IrCmpOp::Ne)
+        || !ty.is_integer()
+        || ty.size() == 0
+        || ty.size() > 8
+    {
+        return None;
+    }
+    let mask = if ty.size() == 8 {
+        u64::MAX
+    } else {
+        (1u64 << (ty.size() * 8)) - 1
+    };
+    let is_offset_of = |cand: &Operand, other: &Operand| -> bool {
+        let (Operand::Value(v), Operand::Value(ov)) = (cand, other) else {
+            return false;
+        };
+        if def_counts.get(ov.0 as usize).copied() != Some(1) {
+            return false;
+        }
+        let Some(def) = binop_defs.get(v.0 as usize).and_then(|d| d.as_ref()) else {
+            return false;
+        };
+        if !def.ty.is_integer() || def.ty.size() != ty.size() {
+            return false;
+        }
+        let non_zero_const = |c: &Operand| -> bool {
+            matches!(c, Operand::Const(ic) if ic.to_i64().is_some_and(|k| ((k as u64) & mask) != 0))
+        };
+        match def.op {
+            IrBinOp::Add => {
+                (matches!(def.lhs, Operand::Value(x) if x == *ov) && non_zero_const(&def.rhs))
+                    || (matches!(def.rhs, Operand::Value(x) if x == *ov)
+                        && non_zero_const(&def.lhs))
+            }
+            IrBinOp::Sub => {
+                matches!(def.lhs, Operand::Value(x) if x == *ov) && non_zero_const(&def.rhs)
+            }
+            _ => false,
+        }
+    };
+    if is_offset_of(lhs, rhs) || is_offset_of(rhs, lhs) {
+        let ans = i8::from(op == IrCmpOp::Ne);
+        return Some(Instruction::Copy {
+            dest,
+            src: Operand::Const(IrConst::I8(ans)),
+        });
+    }
+    None
+}
+
 fn fold_sign_region_mask_test(
     dest: Value,
     op: IrCmpOp,
@@ -14930,5 +15008,69 @@ mod cast_narrowing_census_tests {
         // No reader at all: nothing to narrow, so nothing claims the cast dies.
         let unread = func(IrType::U8, IrType::U32, Vec::new(), ret(0));
         assert!(!census(&unread, true));
+    }
+
+    #[test]
+    fn fold_add_self_eq_cmp_handles_single_and_multi_def() {
+        use crate::ir::reexports::{BasicBlock, BlockId};
+        let mk_fn = |multi_def: bool| {
+            let mut f = IrFunction::new("t".to_string(), IrType::I8, vec![], false);
+            f.next_value_id = 10;
+            let mut insts = vec![
+                Instruction::ParamRef {
+                    dest: Value(0),
+                    param_idx: 0,
+                    ty: IrType::I32,
+                },
+                Instruction::BinOp {
+                    dest: Value(1),
+                    op: IrBinOp::Add,
+                    lhs: Operand::Value(Value(0)),
+                    rhs: Operand::Const(IrConst::I32(1)),
+                    ty: IrType::I32,
+                },
+            ];
+            if multi_def {
+                insts.push(Instruction::Copy {
+                    dest: Value(0),
+                    src: Operand::Value(Value(1)),
+                });
+            }
+            insts.push(Instruction::Cmp {
+                dest: Value(2),
+                op: IrCmpOp::Eq,
+                lhs: Operand::Value(Value(1)),
+                rhs: Operand::Value(Value(0)),
+                ty: IrType::I32,
+            });
+            f.blocks.push(BasicBlock {
+                label: BlockId(0),
+                instructions: insts,
+                terminator: Terminator::Return(Some(Operand::Value(Value(2)))),
+                source_spans: Vec::new(),
+                source_inline_ids: Vec::new(),
+            });
+            f
+        };
+
+        let mut single = mk_fn(false);
+        assert_eq!(simplify_function(&mut single), 1);
+        assert!(matches!(
+            single.blocks[0].instructions.last(),
+            Some(Instruction::Copy {
+                src: Operand::Const(IrConst::I8(0)),
+                ..
+            })
+        ));
+
+        let mut multi = mk_fn(true);
+        simplify_function(&mut multi);
+        assert!(matches!(
+            multi.blocks[0].instructions.last(),
+            Some(Instruction::Cmp {
+                op: IrCmpOp::Eq,
+                ..
+            })
+        ));
     }
 }

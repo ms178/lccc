@@ -912,6 +912,7 @@ fn build_loop_alias_info(func: &IrFunction, natural_loop: &NaturalLoop) -> LoopA
 
     let mut pointer_values = FxHashSet::default();
     let mut store_specs = Vec::new();
+    let mut vec_store_specs = Vec::new();
     let mut complete = true;
     for &block_idx in &natural_loop.body {
         for inst in &func.blocks[block_idx].instructions {
@@ -923,16 +924,26 @@ fn build_loop_alias_info(func: &IrFunction, natural_loop: &NaturalLoop) -> LoopA
                     pointer_values.insert(*ptr);
                     store_specs.push((*ptr, ty.size() as i64));
                 }
+                Instruction::Intrinsic {
+                    op, args, dest_ptr, ..
+                } => {
+                    if let Some((is_store, bytes, base, index, disp)) =
+                        alias::vec_intrinsic_access(op, args)
+                    {
+                        if is_store {
+                            vec_store_specs.push((*base, *index, disp, bytes));
+                        }
+                    } else if dest_ptr.is_some() || inst.may_write_memory() || orders_memory(inst) {
+                        complete = false;
+                    }
+                }
                 Instruction::Call { .. }
                 | Instruction::CallIndirect { .. }
                 | Instruction::AtomicRmw { .. }
                 | Instruction::AtomicCmpxchg { .. }
                 | Instruction::AtomicStore { .. }
                 | Instruction::Memcpy { .. }
-                | Instruction::InlineAsm { .. }
-                | Instruction::Intrinsic {
-                    dest_ptr: Some(_), ..
-                } => {
+                | Instruction::InlineAsm { .. } => {
                     complete = false;
                 }
                 // A missing write must never look like an empty store set.
@@ -951,6 +962,15 @@ fn build_loop_alias_info(func: &IrFunction, natural_loop: &NaturalLoop) -> LoopA
     let mut stores = Vec::new();
     for (pointer, size) in store_specs {
         let Some(form) = forms.get(&pointer.0).cloned() else {
+            complete = false;
+            continue;
+        };
+        stores.push((form, size));
+    }
+    for (base, index, disp, size) in vec_store_specs {
+        let Some(form) =
+            alias::resolve_vec_addr_in_frame(func, &defs, &frames, 0, &base, &index, disp)
+        else {
             complete = false;
             continue;
         };
@@ -2595,6 +2615,7 @@ mod tests {
         ops.extend([
             IntrinsicOp::StrictRecipMulAddF64x4,
             IntrinsicOp::StrictRecipMulAddPackedF64x4,
+            IntrinsicOp::StrictRecipMulAddPackedF64x8,
         ]);
         for op in ops {
             let mut func = make_loop_func();

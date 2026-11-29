@@ -465,6 +465,221 @@ pub(super) fn forward_aligned_vector_reload(store: &mut LineStore, infos: &mut [
     changed
 }
 
+/// Parse `leaq DISP(%rbp|%rsp), %reg` where `DISP` is optional and `%reg` is a
+/// trackable GP register (never `%rsp` or `%rbp`).
+fn parse_base_frame_lea(t: &str) -> Option<(RegId, u8, i32)> {
+    let (mnem, mem, dst) = two_ops(t)?;
+    if mnem != "leaq" {
+        return None;
+    }
+    let (disp, inner) = split_mem(mem)?;
+    let base_id = if inner == "%rbp" {
+        REG_RBP
+    } else if inner == "%rsp" {
+        REG_RSP
+    } else {
+        return None;
+    };
+    Some((trackable_gp(dst)?, base_id, disp))
+}
+
+fn next_active_line(infos: &[LineInfo], store: &LineStore, mut idx: usize) -> Option<usize> {
+    let len = store.len().min(infos.len());
+    while idx < len {
+        let info = infos[idx];
+        if info.is_nop() || info.kind == LineKind::Empty {
+            idx += 1;
+            continue;
+        }
+        let t = info.trimmed(store.get(idx));
+        if steps_over_line(&info, t) {
+            idx += 1;
+            continue;
+        }
+        return Some(idx);
+    }
+    None
+}
+
+fn is_bare_mem_use_only(info: &LineInfo, t: &str, reg: RegId) -> bool {
+    if info.pinned || info.volatile_access || has_implicit_reg_usage(t) {
+        return false;
+    }
+    // DIRECTIVE-LAW: bails
+    if info.kind == LineKind::Directive
+        || matches!(
+            info.kind,
+            LineKind::Label
+                | LineKind::Jmp
+                | LineKind::JmpIndirect
+                | LineKind::Ret
+                | LineKind::Call
+                | LineKind::InlineAsm
+        )
+    {
+        return false;
+    }
+    let Some((_mnem, a, b)) = two_ops(t) else {
+        return false;
+    };
+    let rname = reg_id_to_name(reg, MoveSize::Q);
+    let mut mem_tok = String::with_capacity(rname.len() + 2);
+    mem_tok.push('(');
+    mem_tok.push_str(rname);
+    mem_tok.push(')');
+    let (mem_side, other_side) = if a == mem_tok {
+        (a, b)
+    } else if b == mem_tok {
+        (b, a)
+    } else {
+        return false;
+    };
+    let _ = mem_side;
+    !src_mentions_family(other_side, reg) && get_dest_reg(info) != reg
+}
+
+fn dead_after_line(store: &LineStore, infos: &[LineInfo], after: usize, reg: RegId) -> bool {
+    let Some(next) = next_active_line(infos, store, after + 1) else {
+        return false;
+    };
+    let ni = infos[next];
+    if ni.pinned || ni.volatile_access {
+        return false;
+    }
+    if ni.kind == LineKind::Ret {
+        return !is_callee_saved_reg(reg)
+            && reg != REG_RAX
+            && reg != REG_RDX
+            && reg < VEC_FAMILY_BASE;
+    }
+    let nt = ni.trimmed(store.get(next));
+    if has_implicit_reg_usage(nt) {
+        return false;
+    }
+    if let Some((dst, _, _)) = parse_base_frame_lea(nt) {
+        return dst == reg;
+    }
+    writes_family_full(&ni, nt, reg) && !src_mentions_family(nt, reg)
+}
+
+/// Straight-line CSE of over-aligned frame address materializations
+/// (`leaq D(%rbp|%rsp), %r; andq $-A, %r`) within a basic block.
+pub(super) fn cse_overaligned_frame_addrs(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
+    let len = store.len().min(infos.len());
+    let mut changed = false;
+    // (base_reg: REG_RBP | REG_RSP, disp, align)
+    let mut addr: [Option<(RegId, i32, i64)>; 16] = [None; 16];
+    let mut i = 0;
+    while i < len {
+        let info = infos[i];
+        if info.is_nop() || info.kind == LineKind::Empty {
+            i += 1;
+            continue;
+        }
+        let t = info.trimmed(store.get(i));
+        if steps_over_line(&info, t) {
+            i += 1;
+            continue;
+        }
+        // DIRECTIVE-LAW: bails
+        if info.kind == LineKind::Directive
+            || info.pinned
+            || info.volatile_access
+            || matches!(
+                info.kind,
+                LineKind::Label
+                    | LineKind::Jmp
+                    | LineKind::JmpIndirect
+                    | LineKind::Ret
+                    | LineKind::Call
+                    | LineKind::Push { .. }
+                    | LineKind::Pop { .. }
+                    | LineKind::InlineAsm
+            )
+            || t == "leave"
+            || t == "leaveq"
+            || is_rsp_shift_line(t)
+            || writes_family(&info, t, REG_RSP)
+            || writes_family(&info, t, REG_RBP)
+            || has_implicit_reg_usage(t)
+        {
+            addr = [None; 16];
+            i += 1;
+            continue;
+        }
+
+        if let Some((reg, base, disp)) = parse_base_frame_lea(t)
+            && let Some(j) = next_active_line(infos, store, i + 1)
+            && !infos[j].pinned
+            && !infos[j].volatile_access
+        {
+            let tj = infos[j].trimmed(store.get(j));
+            if let Some((and_reg, align)) = parse_align_and(tj)
+                && and_reg == reg
+                && super::flag_peepholes::flags_dead_after(store, infos, j + 1)
+            {
+                let key = (base, disp, align);
+                if let Some(prev) = (0..16u8).find(|&f| addr[f as usize] == Some(key)) {
+                    if prev == reg {
+                        mark_nop(&mut infos[i]);
+                        mark_nop(&mut infos[j]);
+                        changed = true;
+                        i = j + 1;
+                        continue;
+                    }
+                    // Try direct bare `(%reg)` forwarding when `reg` dies right
+                    // after its next instruction (for example a vector store or
+                    // load whose `vmov*` copy_propagation declines).
+                    if let Some(k) = next_active_line(infos, store, j + 1)
+                        && is_bare_mem_use_only(&infos[k], infos[k].trimmed(store.get(k)), reg)
+                        && dead_after_line(store, infos, k, reg)
+                    {
+                        let old_mem = format!("({})", reg_id_to_name(reg, MoveSize::Q));
+                        let new_mem = format!("({})", reg_id_to_name(prev, MoveSize::Q));
+                        let updated = format!(
+                            "    {}",
+                            infos[k]
+                                .trimmed(store.get(k))
+                                .replacen(&old_mem, &new_mem, 1)
+                        );
+                        infos[k] = classify_line(&updated);
+                        store.replace(k, updated);
+                        mark_nop(&mut infos[i]);
+                        mark_nop(&mut infos[j]);
+                        addr[reg as usize] = None;
+                        changed = true;
+                        i = j + 1;
+                        continue;
+                    }
+                    let mov_text = format!(
+                        "    movq {}, {}",
+                        reg_id_to_name(prev, MoveSize::Q),
+                        reg_id_to_name(reg, MoveSize::Q)
+                    );
+                    mark_nop(&mut infos[i]);
+                    infos[j] = classify_line(&mov_text);
+                    store.replace(j, mov_text);
+                    addr[reg as usize] = Some(key);
+                    changed = true;
+                    i = j + 1;
+                    continue;
+                }
+                addr[reg as usize] = Some(key);
+                i = j + 1;
+                continue;
+            }
+        }
+
+        for fam in 0..16u8 {
+            if (info.reg_refs & (1u16 << fam)) != 0 && writes_family(&info, t, fam) {
+                addr[fam as usize] = None;
+            }
+        }
+        i += 1;
+    }
+    changed
+}
+
 #[cfg(test)]
 mod aligned_vector_reload_tests {
     use super::*;
@@ -844,5 +1059,58 @@ mod aligned_vector_reload_tests {
     fn empty_input_is_a_no_op() {
         let (mut store, mut infos) = build("");
         assert!(!forward_aligned_vector_reload(&mut store, &mut infos));
+    }
+
+    #[test]
+    fn cse_overaligned_frame_addrs_forwards_and_reuses() {
+        let asm = "\
+    leaq 431(%rsp), %rax
+    andq $-32, %rax
+    vmovups (%rax), %ymm0
+    leaq 431(%rsp), %rdi
+    andq $-32, %rdi
+    vmovups %ymm0, (%rdi)
+    leaq 111(%rsp), %rdi
+    andq $-32, %rdi
+    leaq 431(%rsp), %rsi
+    andq $-32, %rsi
+    call avx_private_frame@PLT";
+        let (mut store, mut infos) = build(asm);
+        assert!(cse_overaligned_frame_addrs(&mut store, &mut infos));
+        let out: Vec<&str> = (0..store.len())
+            .filter(|&i| !infos[i].is_nop())
+            .map(|i| store.get(i).trim_ascii())
+            .collect();
+        assert!(out.contains(&"vmovups %ymm0, (%rax)"), "{out:?}");
+        assert!(out.contains(&"movq %rax, %rsi"), "{out:?}");
+        assert!(!out.iter().any(|l| l.contains("(%rdi)")), "{out:?}");
+    }
+
+    #[test]
+    fn cse_overaligned_frame_addrs_respects_live_flags() {
+        let asm = "\
+    leaq 431(%rsp), %rax
+    andq $-32, %rax
+    leaq 431(%rsp), %rdi
+    andq $-32, %rdi
+    jz .Lzero";
+        let (mut store, mut infos) = build(asm);
+        assert!(!cse_overaligned_frame_addrs(&mut store, &mut infos));
+    }
+
+    #[test]
+    fn dead_after_line_preserves_ret_regs_and_block_tails() {
+        let asm = "\
+    movq %rcx, %rax
+    ret";
+        let (store, infos) = build(asm);
+        assert!(!dead_after_line(&store, &infos, 0, REG_RAX));
+        assert!(!dead_after_line(&store, &infos, 0, REG_RDX));
+        assert!(dead_after_line(&store, &infos, 0, REG_RCX));
+
+        let tail_only = "    movl $1, %eax";
+        let (store_tail, infos_tail) = build(tail_only);
+        assert!(!dead_after_line(&store_tail, &infos_tail, 0, REG_RAX));
+        assert!(!dead_after_line(&store_tail, &infos_tail, 0, REG_RCX));
     }
 }

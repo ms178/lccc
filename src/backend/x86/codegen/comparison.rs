@@ -1197,6 +1197,71 @@ impl X86Codegen {
         }
     }
 
+    fn invert_cmov_cc(cc: &str) -> Option<&'static str> {
+        match cc {
+            "e" => Some("ne"),
+            "ne" => Some("e"),
+            "l" => Some("ge"),
+            "ge" => Some("l"),
+            "le" => Some("g"),
+            "g" => Some("le"),
+            "b" => Some("ae"),
+            "ae" => Some("b"),
+            "be" => Some("a"),
+            "a" => Some("be"),
+            "p" => Some("np"),
+            "np" => Some("p"),
+            "s" => Some("ns"),
+            "ns" => Some("s"),
+            "o" => Some("no"),
+            "no" => Some("o"),
+            _ => None,
+        }
+    }
+
+    fn emit_cmov_direct_or_inverted(
+        &mut self,
+        d_reg: PhysReg,
+        cmov_cc: &str,
+        true_val: &Operand,
+        false_val: &Operand,
+        ty: IrType,
+    ) {
+        let d_name = phys_reg_name(d_reg);
+        let true_src_reg = match true_val {
+            Operand::Value(v) => self
+                .fresh_home_of(v.0)
+                .filter(|r| !is_xmm_reg(*r) && *r != d_reg),
+            _ => None,
+        };
+        if let Some(src_reg) = true_src_reg {
+            self.select_operand_to_reg(false_val, phys_reg_name(d_reg), phys_reg_name_32(d_reg));
+            self.emit_cmov_typed(cmov_cc, phys_reg_name(src_reg), d_name, ty);
+        } else if let Some(inv_cc) = Self::invert_cmov_cc(cmov_cc)
+            && matches!(
+                true_val,
+                Operand::Value(tv) if self.fresh_home_of(tv.0) == Some(d_reg)
+            )
+        {
+            let false_src_reg = match false_val {
+                Operand::Value(v) => self.fresh_home_of(v.0).filter(|r| !is_xmm_reg(*r)),
+                _ => None,
+            };
+            if let Some(f_reg) = false_src_reg {
+                if f_reg != d_reg {
+                    self.emit_cmov_typed(inv_cc, phys_reg_name(f_reg), d_name, ty);
+                }
+            } else {
+                self.select_operand_to_reg(false_val, "rcx", "ecx");
+                self.emit_cmov_typed(inv_cc, "rcx", d_name, ty);
+            }
+        } else {
+            self.select_operand_to_reg(true_val, "rcx", "ecx");
+            self.select_operand_to_reg(false_val, phys_reg_name(d_reg), phys_reg_name_32(d_reg));
+            self.emit_cmov_typed(cmov_cc, "rcx", d_name, ty);
+        }
+    }
+
     /// If `cond` is the destination of a fused Cmp whose flags are still
     /// pending, consume the pending flags and return the comparison opcode.
     fn take_pending_cmp(&mut self, cond: &Operand) -> Option<IrCmpOp> {
@@ -2610,36 +2675,7 @@ impl X86Codegen {
                     // avoids `xorl` for zero constants, which would clobber the
                     // flags between the test and the cmov).
                     //
-                    // Direct-cmov: when the true value already lives in a
-                    // (non-XMM, non-dest) register, emit `cmovcc %src, %dest`
-                    // straight from it — skipping the dead `movq %src, %rcx`
-                    // staging copy (fill_window's prev[] loop had one per
-                    // element). The rcx staging is only needed when true_val
-                    // aliases dest or isn't register-resident.
-                    let true_src_reg = match true_val {
-                        Operand::Value(v) => self
-                            .reg_assignments
-                            .get(&v.0)
-                            .copied()
-                            .filter(|r| !is_xmm_reg(*r) && *r != d_reg),
-                        _ => None,
-                    };
-                    if let Some(src_reg) = true_src_reg {
-                        self.select_operand_to_reg(
-                            false_val,
-                            phys_reg_name(d_reg),
-                            phys_reg_name_32(d_reg),
-                        );
-                        self.emit_cmov_typed(cmov_cc, phys_reg_name(src_reg), d_name, ty);
-                    } else {
-                        self.select_operand_to_reg(true_val, "rcx", "ecx");
-                        self.select_operand_to_reg(
-                            false_val,
-                            phys_reg_name(d_reg),
-                            phys_reg_name_32(d_reg),
-                        );
-                        self.emit_cmov_typed(cmov_cc, "rcx", d_name, ty);
-                    }
+                    self.emit_cmov_direct_or_inverted(d_reg, cmov_cc, true_val, false_val, ty);
                     self.state.reg_cache.invalidate_acc();
                     // Definition-writes-home accounting: the false_val
                     // staging + cmov defined the select's dest into its home.
@@ -2903,6 +2939,32 @@ mod tests {
         assert!(
             asm.contains("movl $0, %edi"),
             "F64(+0.0) must use movl $0, got:\n{asm}"
+        );
+    }
+
+    #[test]
+    fn emit_cmov_skips_stale_home_for_true_operand() {
+        let mut cg = X86Codegen::new();
+        cg.state
+            .value_locations
+            .insert(10, crate::backend::state::StackSlot(-16));
+        cg.reg_assignments.insert(10, PhysReg(2)); // rbx
+        cg.home_clobbered.insert(10);
+        cg.emit_cmov_direct_or_inverted(
+            PhysReg(3), // r12
+            "ne",
+            &Operand::Value(Value(10)),
+            &Operand::Const(IrConst::I64(0)),
+            IrType::I64,
+        );
+        let asm = cg.state.out.buf.as_str();
+        assert!(
+            !asm.contains("cmov") || !asm.contains("%rbx"),
+            "must not cmov directly from stale rbx home:\n{asm}"
+        );
+        assert!(
+            asm.contains("-16(%rbp)"),
+            "stale rbx home must reload true operand from slot:\n{asm}"
         );
     }
 }

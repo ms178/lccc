@@ -1356,7 +1356,17 @@ fn select_inline_site(
                 call_sites,
                 site,
                 loop_blocks,
-                (const_trip_admitted, caller_has_section, size_optimized),
+                (
+                    const_trip_admitted
+                        || small_const_trip_site_exempt(
+                            callee_data,
+                            callee_inst_count,
+                            site,
+                            size_optimized,
+                        ),
+                    caller_has_section,
+                    size_optimized,
+                ),
             )
         {
             continue;
@@ -1473,7 +1483,17 @@ fn select_inline_site(
                 call_sites,
                 site,
                 loop_blocks,
-                (const_trip_admitted, caller_has_section, size_optimized),
+                (
+                    const_trip_admitted
+                        || small_const_trip_site_exempt(
+                            callee_data,
+                            callee_inst_count,
+                            site,
+                            size_optimized,
+                        ),
+                    caller_has_section,
+                    size_optimized,
+                ),
             )
         {
             continue;
@@ -5754,6 +5774,23 @@ fn is_small_readonly_loop_helper_blocks(
     })
 }
 
+fn small_const_trip_site_exempt(
+    callee_data: &CalleeData,
+    callee_inst_count: usize,
+    site: &InlineCallSite,
+    size_optimized: bool,
+) -> bool {
+    !size_optimized
+        && callee_inst_count <= MAX_SMALL_STATIC_LOOP_INLINE_INSTRUCTIONS
+        && callee_data.blocks.len() <= MAX_SMALL_STATIC_LOOP_INLINE_BLOCKS
+        && callee_data.loop_bound_params != 0
+        && const_trip_site_arg(
+            callee_data.loop_bound_params,
+            &callee_data.param_struct_sizes,
+            &site.args,
+        )
+}
+
 fn wrapper_or_loop_clone_should_stay_outlined(
     callee_data: &CalleeData,
     callee_inst_count: usize,
@@ -5795,13 +5832,14 @@ fn wrapper_or_loop_clone_should_stay_outlined(
             site.pgo_force,
             size_optimized,
         ))
-        || repeated_small_loop_clone_should_stay_outlined(
-            callee_data,
-            callee_inst_count,
-            caller_has_section,
-            site.pgo_force,
-            size_optimized,
-        )
+        || (!const_trip_admitted
+            && repeated_small_loop_clone_should_stay_outlined(
+                callee_data,
+                callee_inst_count,
+                caller_has_section,
+                site.pgo_force,
+                size_optimized,
+            ))
 }
 
 fn small_loop_helper_exempt(data: &CalleeData, raw_inst_count: usize) -> bool {
@@ -5833,7 +5871,17 @@ fn small_loop_helper_site_exempt(
             }
         }
     }
-    caller_loop_sites <= 1 && caller_sites <= 2
+    (caller_loop_sites <= 1 && caller_sites <= 2)
+        || (caller_loop_sites <= 2
+            && caller_sites <= 2
+            && caller_sites == data.direct_call_count
+            && data.is_plain_static
+            && !data.address_referenced
+            && is_small_readonly_loop_helper_blocks(
+                &data.blocks,
+                raw_inst_count,
+                data.direct_call_count,
+            ))
 }
 
 /// Return whether a descendant is selected by the inliner's unconditional

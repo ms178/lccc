@@ -19,6 +19,7 @@ MATRIX = r"^pub\(crate\) const VECTOR_STORES: \[IntrinsicOp; (\d+)\] = \[(.*?)^\
 # Non-VecStore argument writers: private scratch and packed read/modify/write.
 # Keep this exact: an arbitrary new opcode must not silently join the set.
 OTHER_ARG_WRITERS = {"StrictRecipMulAddF64x4", "StrictRecipMulAddPackedF64x4",
+                     "StrictRecipMulAddPackedF64x8",
                      "FmaF64x4SIB", "FmaF64x4HoistedSIB", "MulAddF64x4HoistedSIB"}
 WRITES = r"^    pub fn writes_memory_via_args\(&self\) -> bool \{(.*?)^    \}"
 

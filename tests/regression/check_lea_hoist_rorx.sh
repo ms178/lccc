@@ -282,9 +282,11 @@ for i, l in enumerate(lines):
 # `d` directly before `)` — no real SIB load satisfies it, the match set
 # was EMPTY, and this check passed vacuously.)  A load-less result must
 # FAIL: this benchmark is supposed to contain the K load.
+has_fp = any(re.match(r'^\s*movq\s+%rsp,\s*%rbp\b', l) for l in lines)
+base_excl = r'rsp|rbp|esp|ebp' if has_fp else r'rsp|esp'
 loads = [
     i for i, l in enumerate(lines)
-    if re.match(r'^\s*(?:mov[lq]?|addl)\s+([0-9a-fxX+.-]+)?\(%(?!rsp|rbp|esp|ebp)(?:r\w+),\s*%r\w+(,\s*[1248])?\)', l)
+    if re.match(rf'^\s*(?:mov[lq]?|addl)\s+([0-9a-fxX+.-]+)?\(%(?!{base_excl})(?:r\w+),\s*%r\w+(,\s*[1248])?\)', l)
 ]
 if not loads:
     cand = [l.strip() for l in lines if re.match(r'^\s*(?:mov[lq]?|addl)\s+\(?\(', l)]

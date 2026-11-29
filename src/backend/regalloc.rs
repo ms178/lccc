@@ -4875,6 +4875,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                     op:
                         IntrinsicOp::VecHorizontalAddI32x4
                         | IntrinsicOp::VecHorizontalAddI32x8
+                        | IntrinsicOp::VecHorizontalXorI32x8
                         | IntrinsicOp::VecHorizontalAddI64x2
                         | IntrinsicOp::VecHorizontalAddI64x4
                         | IntrinsicOp::UsubSat32,
@@ -8741,6 +8742,7 @@ fn collect_vecreg_candidates(func: &IrFunction) -> FxHashSet<u32> {
                 | O::VecHorizontalAddF64x4
                 | O::VecHorizontalAddI32x4
                 | O::VecHorizontalAddI32x8
+                | O::VecHorizontalXorI32x8
                 | O::VecHorizontalAddF32x4
                 | O::VecHorizontalAddF32x8
                 | O::VecZeroF32x4
@@ -10822,6 +10824,7 @@ fn collect_non_gpr_values(func: &IrFunction, is_32bit: bool) -> FxHashSet<u32> {
                             // must use the normal XMM scalar allocation path.
                             | IntrinsicOp::StrictRecipMulAddF64x4
                             | IntrinsicOp::StrictRecipMulAddPackedF64x4
+                            | IntrinsicOp::StrictRecipMulAddPackedF64x8
                             | IntrinsicOp::VecHorizontalAddF32x8
                             | IntrinsicOp::VecHorizontalAddF32x4
                     ) || op.produces_vector_value()
@@ -11122,6 +11125,7 @@ fn collect_x86_reduction_vector_values(func: &IrFunction) -> FxHashSet<u32> {
                 O::VecAddI32x8
                     | O::VecMulI32x8
                     | O::VecHorizontalAddI32x8
+                    | O::VecHorizontalXorI32x8
                     // v12 Fix F: the lane-wise max consumes the I32x8
                     // accumulator (read+write); the horizontal max reduces
                     // it. Both lowerings confine scratch to xmm0/xmm1.
@@ -11157,6 +11161,7 @@ fn collect_x86_reduction_vector_values(func: &IrFunction) -> FxHashSet<u32> {
                     | O::VecAndI32x8
                     | O::VecOrI32x8
                     | O::VecXorI32x8
+                    | O::StrictRecipMulAddPackedF64x8
             ),
             6 => matches!(
                 op,
@@ -11362,6 +11367,7 @@ fn collect_x86_reduction_vector_values(func: &IrFunction) -> FxHashSet<u32> {
                                 | O::VecHorizontalAddF32x4
                                 | O::VecHorizontalAddF64x2
                                 | O::VecHorizontalAddI32x8
+                                | O::VecHorizontalXorI32x8
                                 | O::VecHorizontalAddI32x4
                                 | O::VecHorizontalAddI64x2
                                 // Byte-count/Adler-32 epic exits: the
@@ -11439,6 +11445,7 @@ fn collect_x86_reduction_vector_values(func: &IrFunction) -> FxHashSet<u32> {
                                 // accumulator web in the same function.
                                 | O::StrictRecipMulAddF64x4
                                 | O::StrictRecipMulAddPackedF64x4
+                                | O::StrictRecipMulAddPackedF64x8
                                 // v12 Fix C: broadcast/store intrinsics do
                                 // not themselves need an accumulator, but
                                 // they appear in the SAME function as
@@ -11881,11 +11888,13 @@ fn collect_x86_map_broadcast_values(func: &IrFunction) -> FxHashSet<u32> {
                     | O::VecMinF64x4
                     | O::VecMaxF64x4
                     | O::StrictRecipMulAddPackedF64x4
+                    | O::StrictRecipMulAddPackedF64x8
             ),
             3 => matches!(
                 op,
                 O::VecMulI32x8
                     | O::VecAddI32x8
+                    | O::StrictRecipMulAddPackedF64x8
                     // Masked reduction step: the hoisted preheader splat is
                     // its `lane > rhs` guard (guard slot only, enforced
                     // below); the emitter reads it via `vec_home_256` or
@@ -11913,6 +11922,9 @@ fn collect_x86_map_broadcast_values(func: &IrFunction) -> FxHashSet<u32> {
                     | O::VecShlvI32x8
                     | O::VecLShrvI32x8
                     | O::VecAShrvI32x8
+                    | O::VecShlI32x8
+                    | O::VecLShrI32x8
+                    | O::VecAShrI32x8
                     // Byte-lane maps share the 256-bit integer class:
                     // same YMM register file, same VecLoad/StoreI32x8
                     // endpoints, only the lane width of the ALU differs.
@@ -12002,6 +12014,9 @@ fn collect_x86_map_broadcast_values(func: &IrFunction) -> FxHashSet<u32> {
                     | O::VecXorI64x4
                     | O::VecShlvI64x4
                     | O::VecLShrvI64x4
+                    | O::VecShlvI32x8
+                    | O::VecLShrvI32x8
+                    | O::VecAShrvI32x8
                     | O::Cast256to128
             ),
             _ => false,
@@ -12057,6 +12072,18 @@ fn collect_x86_map_broadcast_values(func: &IrFunction) -> FxHashSet<u32> {
                         if let Operand::Value(v) = arg {
                             if let Some(&cls) = candidates.get(&v.0) {
                                 let ok = (cls == 6 && i == 1) || (cls == 2 && i == 5);
+                                if !ok {
+                                    bad.insert(v.0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if *op == O::StrictRecipMulAddPackedF64x8 {
+                    for (i, arg) in args.iter().enumerate() {
+                        if let Operand::Value(v) = arg {
+                            if let Some(&cls) = candidates.get(&v.0) {
+                                let ok = (cls == 3 && i == 1) || (cls == 2 && i == 5);
                                 if !ok {
                                     bad.insert(v.0);
                                 }
@@ -12480,6 +12507,7 @@ fn collect_x86_map_intermediate_values(func: &IrFunction) -> FxHashSet<u32> {
                     | O::VecAddF64x4
                     | O::VecMulF64x4
                     | O::VecXorF64x4
+                    | O::StrictRecipMulAddPackedF64x8
             ),
             4 => matches!(
                 op,
@@ -12615,6 +12643,8 @@ fn collect_x86_map_intermediate_values(func: &IrFunction) -> FxHashSet<u32> {
                     // Word-lane store: the `vec_store_source_256` arm
                     // shared with I32x8/I8x32.
                     | O::VecStoreI16x16
+                    | O::VecHorizontalXorI32x8
+                    | O::StrictRecipMulAddPackedF64x8
             ),
             6 => matches!(
                 op,
@@ -13062,6 +13092,7 @@ fn collect_f64_values(func: &IrFunction, fp_extract_homes: bool) -> FxHashSet<u3
                         | O::VecHorizontalAddF64x2
                         | O::StrictRecipMulAddF64x4
                                 | O::StrictRecipMulAddPackedF64x4
+                                | O::StrictRecipMulAddPackedF64x8
                         | O::VecHorizontalAddF32x8
                         | O::VecHorizontalAddF32x4
                 ) || (fp_extract_homes
@@ -21588,6 +21619,7 @@ mod scalar_lane_class_tests {
         let ops = [
             O::VecHorizontalAddI32x4,
             O::VecHorizontalAddI32x8,
+            O::VecHorizontalXorI32x8,
             O::VecHorizontalAddI64x2,
             O::VecHorizontalAddI64x4,
         ];

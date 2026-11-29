@@ -83,11 +83,36 @@ fn a_32_bit_self_move_survives_when_the_upper_half_is_unknown() {
 #[test]
 fn a_32_bit_self_move_survives_across_a_label() {
     // The late `return_home` copy-fusion legitimately recomputes this
-    // shape into the return register; pin the narrow-copy decision alone.
-    let _skip =
-        crate::backend::x86::codegen::peephole::passes::test_skips::skip_passes(&["return_home"]);
-    // The upper half may be nonzero on another incoming path.
-    let out = run(&f(concat!(
+    // shape into the return register; pin the narrow-copy / self-zext decision.
+    {
+        let _skip = crate::backend::x86::codegen::peephole::passes::test_skips::skip_passes(&[
+            "return_home",
+        ]);
+        // The upper half may be nonzero on the incoming `jnz .LBB1` path.
+        let out = run(&f(concat!(
+            "    testl %esi, %esi\n",
+            "    jnz .LBB1\n",
+            "    movl %edi, %ebx\n",
+            ".LBB1:\n",
+            "    movl %ebx, %ebx\n",
+            "    movq %rbx, %rax\n",
+            "    ret"
+        )));
+        assert_eq!(
+            count(&out, "movl %ebx, %ebx"),
+            1,
+            "must not be removed:\n{}",
+            out
+        );
+    }
+    // Even across an unreferenced label, `narrow_copy_fold` itself still stops
+    // at any `Label` barrier when `self_zext` (`dead_regs`) does not run.
+    let _skip_zext = crate::backend::x86::codegen::peephole::passes::test_skips::skip_passes(&[
+        "return_home",
+        "dead_regs",
+        "eliminate_redundant_self_zext",
+    ]);
+    let out_no_zext = run(&f(concat!(
         "    movl %edi, %ebx\n",
         ".LBB1:\n",
         "    movl %ebx, %ebx\n",
@@ -95,10 +120,10 @@ fn a_32_bit_self_move_survives_across_a_label() {
         "    ret"
     )));
     assert_eq!(
-        count(&out, "movl %ebx, %ebx"),
+        count(&out_no_zext, "movl %ebx, %ebx"),
         1,
-        "must not be removed:\n{}",
-        out
+        "narrow_copy_fold must not cross any label:\n{}",
+        out_no_zext
     );
 }
 

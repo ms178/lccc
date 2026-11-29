@@ -89,6 +89,8 @@
 //!   (resolved once per translation unit by the pipeline, like the other
 //!   `CCC_NO_*` switches)
 
+#[path = "vectorize_bittest_xor.rs"]
+mod bittest_xor;
 #[path = "vectorize_byte_count_normalize.rs"]
 mod byte_count_normalize;
 #[cfg(test)]
@@ -414,7 +416,7 @@ pub(crate) fn x86_prefer_wide_pub() -> bool {
 /// `vector_size` lowering: a user-written 32-byte vector type is a promise
 /// about the type, not a cost-model hint (GCC keeps one `vpaddd %ymm` for it
 /// under `-mprefer-vector-width=128`, measured).
-fn x86_avx2_width_wanted() -> bool {
+pub(crate) fn x86_avx2_width_wanted() -> bool {
     x86_avx2_available() && x86_prefer_wide()
 }
 
@@ -1049,6 +1051,25 @@ fn vectorize_with_analysis_mode(
                 total_changes += n;
                 continue;
             }
+        } else if !neon
+            && !force_two_wide
+            && !late_minmax_only()
+            && !force_sse2
+            && x86_avx2_width_wanted()
+            && x86_64_vector_intrinsics_available()
+            && {
+                let n = bittest_xor::try_transform(func, loop_info, cfg, symbol_facts);
+                total_changes += n;
+                n > 0
+            }
+        {
+            if debug {
+                lccc::cli::stderr_line(format_args!(
+                    "[VEC] BitTest+Xor table reduction vectorized (loop {})",
+                    idx
+                ));
+            }
+            continue;
         } else if !neon && !force_two_wide && !late_minmax_only() && x86_simd_available() && {
             // FIRST REFUSAL: `analyze_reduction_pattern` matches this loop
             // too (a strided `Sum`), and the reduction arm either rewrites
@@ -21911,7 +21932,16 @@ fn transform_strict_computed_recip_reduction(
             Operand::Value(byte_offset_phi),
             Operand::Value(scratch),
         ]);
-        if x86_avx2_width_wanted() {
+        let lanes = plan.lanes as i64;
+        let step_bytes = lanes * 8;
+        let shift_iters = if plan.lanes == 8 { 3i64 } else { 2i64 };
+        let shift_bytes = if plan.lanes == 8 { 6i64 } else { 5i64 };
+        let packed_op = if plan.lanes == 8 {
+            IntrinsicOp::StrictRecipMulAddPackedF64x8
+        } else {
+            IntrinsicOp::StrictRecipMulAddPackedF64x4
+        };
+        if x86_avx2_width_wanted() && x86_64_vector_intrinsics_available() {
             let one_splat = fresh_strict_value(&mut next_value_id);
             prefix.push(Instruction::Intrinsic {
                 dest: Some(one_splat),
@@ -21923,7 +21953,7 @@ fn transform_strict_computed_recip_reduction(
         }
         vector_body_instructions.push(Instruction::Intrinsic {
             dest: Some(vector_sum_next),
-            op: IntrinsicOp::StrictRecipMulAddPackedF64x4,
+            op: packed_op,
             dest_ptr: None,
             args,
         });
@@ -21931,7 +21961,7 @@ fn transform_strict_computed_recip_reduction(
             dest: byte_offset_next,
             op: IrBinOp::Add,
             lhs: Operand::Value(byte_offset_phi),
-            rhs: Operand::Const(IrConst::I64(32)),
+            rhs: Operand::Const(IrConst::I64(step_bytes)),
             ty: IrType::I64,
         });
 
@@ -21956,6 +21986,7 @@ fn transform_strict_computed_recip_reduction(
         });
 
         let const_limit = {
+            let multi_def = crate::passes::gvn::find_multi_def_values(func);
             let mut cur = pattern.limit.clone();
             let mut found = None;
             for _ in 0..4 {
@@ -21967,6 +21998,9 @@ fn transform_strict_computed_recip_reduction(
                         break;
                     }
                     Operand::Value(v) => {
+                        if multi_def.contains(&v.0) {
+                            break;
+                        }
                         let mut next_op = None;
                         'outer: for blk in &func.blocks {
                             for inst in &blk.instructions {
@@ -21989,8 +22023,8 @@ fn transform_strict_computed_recip_reduction(
             found
         };
         if let Some(n) = const_limit {
-            let vec_iters = n / 4;
-            let byte_limit = vec_iters * 32;
+            let vec_iters = n / lanes;
+            let byte_limit = vec_iters * step_bytes;
             header_instructions.push(Instruction::Cmp {
                 dest: enough_lanes,
                 op: IrCmpOp::Ult,
@@ -21998,9 +22032,9 @@ fn transform_strict_computed_recip_reduction(
                 rhs: Operand::Const(IrConst::I64(byte_limit)),
                 ty: IrType::U64,
             });
-            remainder_iv_operand = Operand::Const(IrConst::I32((vec_iters * 4) as i32));
-        } else if x86_avx2_width_wanted() {
-            let is_ge4 = fresh_strict_value(&mut next_value_id);
+            remainder_iv_operand = Operand::Const(IrConst::I32((vec_iters * lanes) as i32));
+        } else if x86_avx2_width_wanted() && x86_64_vector_intrinsics_available() {
+            let is_ge = fresh_strict_value(&mut next_value_id);
             let n_clamped = fresh_strict_value(&mut next_value_id);
             let n_u64 = fresh_strict_value(&mut next_value_id);
             let vec_iters = fresh_strict_value(&mut next_value_id);
@@ -22008,15 +22042,15 @@ fn transform_strict_computed_recip_reduction(
             let rem_iv_u64 = fresh_strict_value(&mut next_value_id);
             let rem_iv = fresh_strict_value(&mut next_value_id);
             prefix.push(Instruction::Cmp {
-                dest: is_ge4,
+                dest: is_ge,
                 op: IrCmpOp::Sgt,
                 lhs: pattern.limit.clone(),
-                rhs: Operand::Const(IrConst::I32(3)),
+                rhs: Operand::Const(IrConst::I32((lanes - 1) as i32)),
                 ty: IrType::I32,
             });
             prefix.push(Instruction::Select {
                 dest: n_clamped,
-                cond: Operand::Value(is_ge4),
+                cond: Operand::Value(is_ge),
                 true_val: pattern.limit.clone(),
                 false_val: Operand::Const(IrConst::I32(0)),
                 ty: IrType::I32,
@@ -22031,21 +22065,21 @@ fn transform_strict_computed_recip_reduction(
                 dest: vec_iters,
                 op: IrBinOp::LShr,
                 lhs: Operand::Value(n_u64),
-                rhs: Operand::Const(IrConst::I64(2)),
+                rhs: Operand::Const(IrConst::I64(shift_iters)),
                 ty: IrType::U64,
             });
             prefix.push(Instruction::BinOp {
                 dest: byte_limit,
                 op: IrBinOp::Shl,
                 lhs: Operand::Value(vec_iters),
-                rhs: Operand::Const(IrConst::I64(5)),
+                rhs: Operand::Const(IrConst::I64(shift_bytes)),
                 ty: IrType::U64,
             });
             prefix.push(Instruction::BinOp {
                 dest: rem_iv_u64,
                 op: IrBinOp::Shl,
                 lhs: Operand::Value(vec_iters),
-                rhs: Operand::Const(IrConst::I64(2)),
+                rhs: Operand::Const(IrConst::I64(shift_iters)),
                 ty: IrType::U64,
             });
             prefix.push(Instruction::Cast {
@@ -22068,7 +22102,7 @@ fn transform_strict_computed_recip_reduction(
                 dest: vector_iv_next,
                 op: IrBinOp::Add,
                 lhs: Operand::Value(vector_iv),
-                rhs: Operand::Const(IrConst::I32(4)),
+                rhs: Operand::Const(IrConst::I32(lanes as i32)),
                 ty: IrType::I32,
             });
             header_instructions.push(Instruction::Phi {
@@ -22094,12 +22128,12 @@ fn transform_strict_computed_recip_reduction(
                 dest: enough_lanes,
                 op: IrCmpOp::Sgt,
                 lhs: Operand::Value(remaining),
-                rhs: Operand::Const(IrConst::I32(3)),
+                rhs: Operand::Const(IrConst::I32((lanes - 1) as i32)),
                 ty: IrType::I32,
             });
             remainder_iv_operand = Operand::Value(vector_iv);
         }
-        IntrinsicOp::StrictRecipMulAddPackedF64x4
+        packed_op
     } else {
         // The private allocator MAY have advanced before a later DAG operand
         // failed. Discard its instructions AND IDs together; equality with

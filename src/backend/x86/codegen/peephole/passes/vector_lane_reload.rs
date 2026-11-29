@@ -239,6 +239,9 @@ fn rewrite_reload(p: &PendingStore<'_>, line: &str, avx: bool) -> Option<(String
         // may be dirty, and the extract must be VEX to avoid the legacy-SSE
         // transition stall; a legacy store answers with legacy SSE4.1.
         "movl" if is_gp_operand(dst) => {
+            if p.vex && !avx {
+                return None;
+            }
             if delta < 0 || delta % 4 != 0 || delta > p.width.min(16) - 4 {
                 return None; // GP forms have no scratch for the upper half
             }
@@ -247,6 +250,9 @@ fn rewrite_reload(p: &PendingStore<'_>, line: &str, avx: bool) -> Option<(String
             Some(format!("    {gv}extractps ${lane}, {xmm_src}, {dst}"))
         }
         "movq" if is_gp_operand(dst) => {
+            if p.vex && !avx {
+                return None;
+            }
             if delta < 0 || delta % 8 != 0 || delta > p.width.min(16) - 8 {
                 return None;
             }

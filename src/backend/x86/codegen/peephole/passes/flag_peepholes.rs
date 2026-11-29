@@ -198,6 +198,7 @@ pub(super) fn flags_effect(t: &str) -> FlagsEffect {
             | "cbw"
             | "cwde"
             | "cbtw"
+            | "vzeroupper"
     ) {
         return FlagsEffect::Neutral;
     }

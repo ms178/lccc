@@ -9779,6 +9779,15 @@ impl X86Codegen {
                     "strict reciprocal argument contract"
                 );
                 let base_index = if packed { 2 } else { 5 };
+                let denom_memfold = if packed && self.avx2_enabled {
+                    let m = self.memfold_operand(&args[1]);
+                    if m.is_some() {
+                        self.state.pending_vec_memfold = None;
+                    }
+                    m
+                } else {
+                    None
+                };
                 self.flush_pending_vec_store_impl();
                 self.state.invalidate_vec_peephole();
 
@@ -9801,7 +9810,9 @@ impl X86Codegen {
                     let Operand::Value(value) = args[1] else {
                         unreachable!("packed denominator must be a vector SSA value");
                     };
-                    let source = if let Some(name) = self
+                    let source = if let Some(mem) = denom_memfold {
+                        mem
+                    } else if let Some(name) = self
                         .vec_operand_reg(&value)
                         .filter(|name| name.starts_with("xmm"))
                     {
@@ -9810,6 +9821,7 @@ impl X86Codegen {
                         memory
                     } else {
                         self.operand_to_reg(&args[1], "rax");
+                        self.state.reg_cache.invalidate_acc();
                         "(%rax)".to_string()
                     };
                     self.state
@@ -9827,10 +9839,21 @@ impl X86Codegen {
                     self.state.emit("    vcvtdq2pd %xmm0, %ymm0");
                 }
                 self.state.dirty_upper_ymm = true;
+                let direct_dest = dest
+                    .and_then(|d| self.reg_assignments.get(&d.0).copied())
+                    .filter(|&r| is_xmm_reg(r))
+                    .map(phys_reg_name)
+                    .filter(|&name| name != "xmm0" && name != "xmm1");
                 if let Some(one_reg) = packed
                     .then(|| args.get(5))
                     .flatten()
                     .and_then(|arg| self.vec_home_256(arg))
+                    .filter(|name| {
+                        name != "%ymm0"
+                            && name != "%ymm1"
+                            && !direct_dest
+                                .is_some_and(|d| name.strip_prefix("%ymm") == d.strip_prefix("xmm"))
+                    })
                 {
                     // AT&T VEX order is src2, src1, dst: ymm0 = one_reg / ymm0.
                     self.state
@@ -9858,11 +9881,6 @@ impl X86Codegen {
                 // upper pair before rewriting the lower pair in ymm0, then
                 // consume lanes in source order.  No vector value can be live
                 // in xmm0/xmm1 across this intrinsic.
-                let direct_dest = dest
-                    .and_then(|d| self.reg_assignments.get(&d.0).copied())
-                    .filter(|&r| is_xmm_reg(r))
-                    .map(phys_reg_name)
-                    .filter(|&name| name != "xmm0" && name != "xmm1");
                 if let Some(name) = direct_dest {
                     self.state.reg_cache.invalidate_acc();
                     self.emit_fp_operand_to_xmm(&args[0], IrType::F64, name);
@@ -9903,6 +9921,9 @@ impl X86Codegen {
                         self.store_xmm_to(d, "xmm0", IrType::F64);
                     }
                 }
+            }
+            IntrinsicOp::StrictRecipMulAddPackedF64x8 => {
+                self.emit_strict_recip_packed_f64x8(dest.as_ref(), args);
             }
             IntrinsicOp::VecHorizontalAddF64x4 => {
                 self.flush_pending_vec_store_impl();
@@ -10002,6 +10023,24 @@ impl X86Codegen {
                 self.state.emit("    vpaddd %xmm1, %xmm0, %xmm0");
                 self.state.emit("    vpsrldq $4, %xmm0, %xmm1");
                 self.state.emit("    vpaddd %xmm1, %xmm0, %xmm0");
+                self.state.emit("    vmovd %xmm0, %eax");
+                if let Some(d) = dest {
+                    self.store_rax_to(d);
+                }
+            }
+            IntrinsicOp::VecHorizontalXorI32x8 => {
+                self.flush_pending_vec_store_impl();
+                self.state.invalidate_vec_peephole();
+                self.avx_load_arg(&args[0]);
+                self.state.emit_fmt(format_args!(
+                    "    {} $1, %ymm0, %xmm1",
+                    crate::backend::x86_common::vextract128_name(self.avx2_enabled)
+                ));
+                self.state.emit("    vpxor %xmm1, %xmm0, %xmm0");
+                self.state.emit("    vpsrldq $8, %xmm0, %xmm1");
+                self.state.emit("    vpxor %xmm1, %xmm0, %xmm0");
+                self.state.emit("    vpsrldq $4, %xmm0, %xmm1");
+                self.state.emit("    vpxor %xmm1, %xmm0, %xmm0");
                 self.state.emit("    vmovd %xmm0, %eax");
                 if let Some(d) = dest {
                     self.store_rax_to(d);
@@ -10988,6 +11027,158 @@ impl X86Codegen {
                     .emit_fmt(format_args!("    {} {}, %ymm1, %ymm0", mnemonic, scale_mem));
                 self.state.vec_last_store_reg = false;
                 self.avx_store_dest(dest);
+            }
+        }
+    }
+
+    fn emit_strict_recip_packed_f64x8(&mut self, dest: Option<&Value>, args: &[Operand]) {
+        if !self.avx2_enabled || args.len() < 5 {
+            self.flush_pending_vec_store_impl();
+            self.state.invalidate_vec_peephole();
+            return;
+        }
+        let Operand::Value(denom_val) = args[1] else {
+            self.flush_pending_vec_store_impl();
+            self.state.invalidate_vec_peephole();
+            return;
+        };
+        let denom_memfold = self.memfold_operand(&args[1]);
+        if denom_memfold.is_some() {
+            self.state.pending_vec_memfold = None;
+        }
+        self.flush_pending_vec_store_impl();
+        self.state.invalidate_vec_peephole();
+        let denom_ymm = self
+            .vec_home_256(&args[1])
+            .filter(|name| name != "%ymm0" && name != "%ymm1");
+        let denom_low = denom_ymm
+            .as_deref()
+            .map(|name| name.replacen("%y", "%x", 1));
+        let direct_dest = dest
+            .and_then(|d| self.reg_assignments.get(&d.0).copied())
+            .filter(|&r| is_xmm_reg(r))
+            .map(phys_reg_name)
+            .filter(|&name| name != "xmm0" && name != "xmm1");
+        let one_reg = args
+            .get(5)
+            .and_then(|arg| self.vec_home_256(arg))
+            .filter(|name| {
+                name != "%ymm0"
+                    && name != "%ymm1"
+                    && !direct_dest
+                        .is_some_and(|d| name.strip_prefix("%ymm") == d.strip_prefix("xmm"))
+            });
+        let dest_aliases_denom = direct_dest.is_some_and(|name| {
+            denom_low
+                .as_deref()
+                .is_some_and(|xmm| xmm.trim_start_matches('%') == name)
+        });
+        if dest_aliases_denom && let Some(ymm) = &denom_ymm {
+            self.operand_to_reg(&args[4], "rax");
+            self.state.reg_cache.invalidate_acc();
+            self.state
+                .emit_fmt(format_args!("    vextracti128 $1, {}, (%rax)", ymm));
+        }
+        for half in 0..2 {
+            if let (Some(ymm), Some(xmm)) = (&denom_ymm, &denom_low) {
+                if half == 0 {
+                    self.state
+                        .emit_fmt(format_args!("    vcvtdq2pd {}, %ymm0", xmm));
+                } else if dest_aliases_denom {
+                    self.operand_to_reg(&args[4], "rax");
+                    self.state.reg_cache.invalidate_acc();
+                    self.state.emit("    vcvtdq2pd (%rax), %ymm0");
+                } else {
+                    self.state
+                        .emit_fmt(format_args!("    vextracti128 $1, {}, %xmm0", ymm));
+                    self.state.emit("    vcvtdq2pd %xmm0, %ymm0");
+                }
+            } else if let Some(mem) = &denom_memfold {
+                self.state.emit_fmt(format_args!("    leaq {}, %rax", mem));
+                self.state.reg_cache.invalidate_acc();
+                let off = if half == 0 { "" } else { "16" };
+                self.state
+                    .emit_fmt(format_args!("    vcvtdq2pd {}(%rax), %ymm0", off));
+            } else {
+                if let Some(memory) = self.value_ptr_mem_operand(denom_val.0) {
+                    self.state
+                        .emit_fmt(format_args!("    leaq {}, %rax", memory));
+                } else {
+                    self.operand_to_reg(&args[1], "rax");
+                }
+                self.state.reg_cache.invalidate_acc();
+                let off = if half == 0 { "" } else { "16" };
+                self.state
+                    .emit_fmt(format_args!("    vcvtdq2pd {}(%rax), %ymm0", off));
+            }
+            self.state.dirty_upper_ymm = true;
+            if let Some(one) = &one_reg {
+                self.state
+                    .emit_fmt(format_args!("    vdivpd %ymm0, {}, %ymm0", one));
+            } else {
+                let one = self.vec_const_rip_operand(1.0f64.to_bits(), 8);
+                self.state
+                    .emit_fmt(format_args!("    vbroadcastsd {}, %ymm1", one));
+                self.state.emit("    vdivpd %ymm0, %ymm1, %ymm0");
+            }
+            let source = self.vec_mem_operand(&args[2], &args[3], (half * 32) as i64);
+            self.state
+                .emit_fmt(format_args!("    vmulpd {}, %ymm0, %ymm0", source));
+            if let Some(name) = direct_dest {
+                if half == 0 {
+                    self.state.reg_cache.invalidate_acc();
+                    self.emit_fp_operand_to_xmm(&args[0], IrType::F64, name);
+                }
+                self.state.emit("    vextractf128 $1, %ymm0, %xmm1");
+                self.state
+                    .emit_fmt(format_args!("    vaddsd %xmm0, %{}, %{}", name, name));
+                self.state.emit("    vunpckhpd %xmm0, %xmm0, %xmm0");
+                self.state
+                    .emit_fmt(format_args!("    vaddsd %xmm0, %{}, %{}", name, name));
+                self.state
+                    .emit_fmt(format_args!("    vaddsd %xmm1, %{}, %{}", name, name));
+                self.state.emit("    vunpckhpd %xmm1, %xmm1, %xmm1");
+                self.state
+                    .emit_fmt(format_args!("    vaddsd %xmm1, %{}, %{}", name, name));
+            } else {
+                let scratch_slot = match &args[4] {
+                    Operand::Value(v) => match self.state.resolve_slot_addr(v.0) {
+                        Some(crate::backend::state::SlotAddr::Direct(slot)) => Some(slot.0),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(base) = scratch_slot {
+                    let s0 = self.slot_ref(base);
+                    self.state
+                        .emit_fmt(format_args!("    vmovupd %ymm0, {}", s0));
+                } else {
+                    self.operand_to_reg(&args[4], "rax");
+                    self.state.reg_cache.invalidate_acc();
+                    self.state.emit("    vmovupd %ymm0, (%rax)");
+                }
+                if half == 0 {
+                    self.emit_fp_operand_to_xmm(&args[0], IrType::F64, "xmm0");
+                } else if let Some(d) = dest {
+                    self.emit_fp_operand_to_xmm(&Operand::Value(*d), IrType::F64, "xmm0");
+                }
+                if let Some(base) = scratch_slot {
+                    for lane_off in [0i64, 8, 16, 24] {
+                        let sr = self.slot_ref(base + lane_off);
+                        self.state
+                            .emit_fmt(format_args!("    vaddsd {}, %xmm0, %xmm0", sr));
+                    }
+                } else {
+                    self.operand_to_reg(&args[4], "rax");
+                    self.state.reg_cache.invalidate_acc();
+                    self.state.emit("    vaddsd (%rax), %xmm0, %xmm0");
+                    self.state.emit("    vaddsd 8(%rax), %xmm0, %xmm0");
+                    self.state.emit("    vaddsd 16(%rax), %xmm0, %xmm0");
+                    self.state.emit("    vaddsd 24(%rax), %xmm0, %xmm0");
+                }
+                if let Some(d) = dest {
+                    self.store_xmm_to(d, "xmm0", IrType::F64);
+                }
             }
         }
     }
@@ -16470,5 +16661,74 @@ mod cast256_low_half_tests {
         assert!(out.contains("vmovdqu -64(%rbp), %xmm0"), "{out}");
         assert!(!out.contains("vextract"), "{out}");
         assert!(cg.state.pending_vec_memfold.is_none(), "{out}");
+    }
+
+    #[test]
+    fn strict_recip_packed_f64x8_avoids_one_splat_aliasing_direct_dest() {
+        let mut cg = X86Codegen::new();
+        cg.avx2_enabled = true;
+        cg.reg_assignments.insert(1, PhysReg(21)); // denom: xmm3
+        cg.reg_assignments.insert(5, PhysReg(20)); // one_splat: ymm2
+        cg.reg_assignments.insert(10, PhysReg(20)); // direct_dest: xmm2 (same family!)
+        cg.state.vector_values.extend([1, 5]);
+        cg.state.value_locations.insert(0, StackSlot(-16));
+        cg.state.value_locations.insert(4, StackSlot(-64));
+        cg.state.value_locations.insert(10, StackSlot(-80));
+        cg.emit_intrinsic_impl(
+            &Some(Value(10)),
+            &IntrinsicOp::StrictRecipMulAddPackedF64x8,
+            &None,
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(1)),
+                Operand::Const(IrConst::I64(0)),
+                Operand::Const(IrConst::I64(0)),
+                Operand::Value(Value(4)),
+                Operand::Value(Value(5)),
+            ],
+        );
+        let out = cg.state.out.buf.clone();
+        assert!(
+            !out.contains("vdivpd %ymm0, %ymm2, %ymm0"),
+            "one_splat in ymm2 aliases direct_dest xmm2 and was clobbered:\n{out}"
+        );
+        assert!(
+            out.contains("vbroadcastsd"),
+            "must broadcast 1.0 into ymm1 instead of reading clobbered ymm2:\n{out}"
+        );
+    }
+
+    #[test]
+    fn strict_recip_packed_f64x8_consumes_pending_vec_memfold_denom() {
+        let mut cg = X86Codegen::new();
+        cg.avx2_enabled = true;
+        cg.state.vector_values.insert(1);
+        cg.state.value_locations.insert(0, StackSlot(-16));
+        cg.state.value_locations.insert(1, StackSlot(-112));
+        cg.state.value_locations.insert(4, StackSlot(-64));
+        cg.state.pending_vec_memfold = Some(PendingVecMemfold {
+            val: 1,
+            mem: "(%rdi)".to_string(),
+            mnemonic: "vmovdqu",
+            width: 32,
+        });
+        let args = [
+            Operand::Value(Value(0)),
+            Operand::Value(Value(1)),
+            Operand::Const(IrConst::I64(0)),
+            Operand::Const(IrConst::I64(0)),
+            Operand::Value(Value(4)),
+        ];
+        cg.emit_strict_recip_packed_f64x8(None, &args);
+        let out = cg.state.out.buf.clone();
+        assert!(cg.state.pending_vec_memfold.is_none(), "{out}");
+        assert!(
+            out.contains("leaq (%rdi), %rax"),
+            "must consume pending_vec_memfold (%rdi) for denom:\n{out}"
+        );
+        assert!(
+            !out.contains("-112(%rbp)"),
+            "must not read unmaterialized stack slot -112(%rbp):\n{out}"
+        );
     }
 }

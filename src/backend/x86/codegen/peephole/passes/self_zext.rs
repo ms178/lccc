@@ -1,4 +1,5 @@
 use super::super::types::*;
+use super::dead_writes::LabelRefs;
 use super::helpers::*;
 use super::relay_and_lea::LazyDeadness;
 
@@ -46,6 +47,7 @@ fn eliminate_redundant_self_zext_with_policy(
     // Caller-saved GP families: rax,rcx,rdx,rsi,rdi,r8,r9,r10,r11.
     // Callee-saved (rbx,rbp,r12-r15) survive calls with their full value.
     const CALLER_SAVED: [usize; 9] = [0, 1, 2, 6, 7, 8, 9, 10, 11];
+    let label_refs = LabelRefs::build(store, infos);
     let mut i = 0;
     while i < len {
         let info = infos[i];
@@ -55,7 +57,22 @@ fn eliminate_redundant_self_zext_with_policy(
         }
         let t = info.trimmed(store.get(i));
         match info.kind {
-            LineKind::Label | LineKind::Jmp | LineKind::JmpIndirect | LineKind::Ret => {
+            LineKind::Label => {
+                // Only local basic-block fallthrough-only labels preserve the
+                // incoming straight-line zero_upper facts; every targeted or
+                // non-local label is a CFG join/entry point and clears all.
+                if !(preserve_fallthrough
+                    && !info.pinned
+                    && t.starts_with(".L")
+                    && !t.starts_with(".Lfunc")
+                    && label_refs.is_fallthrough_only(store, infos, i))
+                {
+                    zero_upper = [false; 16];
+                }
+                i += 1;
+                continue;
+            }
+            LineKind::Jmp | LineKind::JmpIndirect | LineKind::Ret => {
                 zero_upper = [false; 16];
                 i += 1;
                 continue;

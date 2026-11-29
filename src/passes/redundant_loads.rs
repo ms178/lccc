@@ -38,7 +38,7 @@
 //! free_area_init_node GVN bug class.  Refuse and keep the recomputation.
 
 use super::alias;
-use crate::common::fx_hash::FxHashMap;
+use crate::common::fx_hash::{FxHashMap, FxHashSet};
 use crate::ir::reexports::{Instruction, IrFunction, Operand, Terminator, Value};
 
 /// Full-width integer carriers have identical bits for signed/unsigned
@@ -52,7 +52,13 @@ fn same_memory_value_type(
     a == b || matches!((a, b), (I64, U64) | (U64, I64))
 }
 
-type AvailableLoad = (alias::LinForm, crate::common::types::IrType, Value, Value);
+#[derive(Clone)]
+struct AvailableLoad {
+    form: Option<alias::LinForm>,
+    ty: crate::common::types::IrType,
+    canon: Value,
+    ptr: Value,
+}
 
 fn retain_available_across_call(
     func: &IrFunction,
@@ -62,8 +68,7 @@ fn retain_available_across_call(
     analysis: &super::ipa_pta::IpaPta,
 ) {
     let before = available.len();
-    available
-        .retain(|(_, _, _, pointer)| !analysis.may_call_modify(func, block, instruction, *pointer));
+    available.retain(|entry| !analysis.may_call_modify(func, block, instruction, entry.ptr));
     if std::env::var_os("CCC_IPA_PTA_STATS").is_some() {
         lccc::cli::stderr_line(format_args!(
             "[IPA-PTA] consumer function={} block={} instruction={} available={}->{}",
@@ -84,6 +89,120 @@ pub(crate) fn run_with_ipa_pta(func: &mut IrFunction, analysis: &super::ipa_pta:
     run_impl(func, Some(analysis))
 }
 
+fn compute_reachable_rpo(cfg: &crate::ir::analysis::CfgAnalysis) -> (Vec<bool>, Vec<usize>) {
+    let num_blocks = cfg.num_blocks;
+    let mut reachable = vec![false; num_blocks];
+    let mut postorder = Vec::with_capacity(num_blocks);
+    let mut stack: Vec<(usize, usize)> = Vec::with_capacity(num_blocks);
+    reachable[0] = true;
+    stack.push((0, 0));
+    while let Some((b, edge_idx)) = stack.last_mut() {
+        let succs = cfg.succs.row(*b);
+        if *edge_idx < succs.len() {
+            let next = succs[*edge_idx] as usize;
+            *edge_idx += 1;
+            if next < num_blocks && !reachable[next] {
+                reachable[next] = true;
+                stack.push((next, 0));
+            }
+        } else {
+            let done = *b;
+            stack.pop();
+            postorder.push(done);
+        }
+    }
+    postorder.reverse();
+    (reachable, postorder)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inherit_available_loads(
+    bi: usize,
+    frame: u32,
+    cfg: &crate::ir::analysis::CfgAnalysis,
+    dom_tree: &crate::ir::analysis::DominanceChecker,
+    frames: &alias::LoopFrames,
+    multi_def: &FxHashSet<u32>,
+    reachable: &[bool],
+    processed: &[bool],
+    out_available: &[Vec<AvailableLoad>],
+) -> Vec<AvailableLoad> {
+    if bi == 0 {
+        return Vec::new();
+    }
+    let preds = cfg.preds.row(bi);
+    let mut reach_preds = Vec::with_capacity(preds.len());
+    for &p_u32 in preds {
+        let p = p_u32 as usize;
+        if !reachable[p] {
+            continue;
+        }
+        if dom_tree.dominates(bi, p) || !processed[p] {
+            return Vec::new();
+        }
+        reach_preds.push(p);
+    }
+    if reach_preds.is_empty() || reach_preds.iter().any(|&p| frames.block_frame[p] != frame) {
+        return Vec::new();
+    }
+    let mut inherited = out_available[reach_preds[0]].clone();
+    inherited.retain(|entry| {
+        !multi_def.contains(&entry.canon.0)
+            && frames
+                .def_block
+                .get(&entry.canon.0)
+                .is_some_and(|&db| dom_tree.dominates(db, bi))
+            && match &entry.form {
+                Some(form) => form.syms.iter().all(|s| {
+                    !multi_def.contains(&s.0)
+                        && frames
+                            .def_block
+                            .get(&s.0)
+                            .is_some_and(|&db| dom_tree.dominates(db, bi))
+                }),
+                None => {
+                    !multi_def.contains(&entry.ptr.0)
+                        && frames
+                            .def_block
+                            .get(&entry.ptr.0)
+                            .is_some_and(|&db| dom_tree.dominates(db, bi))
+                }
+            }
+            && reach_preds[1..].iter().all(|&p| {
+                out_available[p].iter().any(|pe| {
+                    pe.canon == entry.canon
+                        && same_memory_value_type(pe.ty, entry.ty)
+                        && match (&entry.form, &pe.form) {
+                            (Some(f), Some(pf)) => f == pf,
+                            (None, None) => pe.ptr == entry.ptr,
+                            _ => false,
+                        }
+                })
+            })
+    });
+    inherited
+}
+
+fn retain_disjoint_on_store(
+    available: &mut Vec<AvailableLoad>,
+    sform: &alias::LinForm,
+    store_bytes: Option<i64>,
+) {
+    let keep = |entry: &AvailableLoad| {
+        let Some(ref lform) = entry.form else {
+            return false;
+        };
+        match (
+            crate::passes::loop_memory_promote::byte_size(entry.ty),
+            store_bytes,
+        ) {
+            (Some(lsz), Some(ssz)) => alias::forms_disjoint(lform, lsz, sform, ssz, true),
+            _ => false,
+        }
+    };
+    available.retain(keep);
+}
+
 fn run_impl(func: &mut IrFunction, ipa: Option<&super::ipa_pta::IpaPta>) -> usize {
     if std::env::var("CCC_NO_REDUNDANT_LOADS").is_ok() {
         return 0;
@@ -92,12 +211,18 @@ fn run_impl(func: &mut IrFunction, ipa: Option<&super::ipa_pta::IpaPta>) -> usiz
         return 0;
     }
     let cfg = crate::ir::analysis::CfgAnalysis::build(func);
+    let dom_tree = crate::ir::analysis::DominanceChecker::new(cfg.num_blocks, &cfg.idom);
     let frames = alias::LoopFrames::build_with_cfg(func, &cfg);
     let multi_def = super::gvn::find_multi_def_values(func);
 
+    // Compute reachable blocks in Reverse Post-Order so non-header DAG
+    // predecessors are processed before their successors.
+    let num_blocks = func.blocks.len();
+    let (reachable, rpo) = compute_reachable_rpo(&cfg);
+
     // Analysis phase: immutable borrow of func plus a defs map over it.
     let mut all_rewrites: FxHashMap<u32, u32> = FxHashMap::default();
-    let mut per_block_removals: Vec<Vec<usize>> = Vec::with_capacity(func.blocks.len());
+    let mut per_block_removals: Vec<Vec<usize>> = vec![Vec::new(); num_blocks];
     {
         let mut defs: FxHashMap<u32, &Instruction> = FxHashMap::default();
         for block in func.blocks.iter() {
@@ -110,12 +235,25 @@ fn run_impl(func: &mut IrFunction, ipa: Option<&super::ipa_pta::IpaPta>) -> usiz
             }
         }
 
-        for bi in 0..func.blocks.len() {
+        let mut out_available: Vec<Vec<AvailableLoad>> = vec![Vec::new(); num_blocks];
+        let mut processed = vec![false; num_blocks];
+
+        for bi in rpo {
             let frame = frames.block_frame[bi];
             // (form, type, canonical dest, address value).  Retaining the
             // original address is what lets IPA-PTA answer a call query per
             // available load rather than conservatively clearing the list.
-            let mut available: Vec<AvailableLoad> = Vec::new();
+            let mut available = inherit_available_loads(
+                bi,
+                frame,
+                &cfg,
+                &dom_tree,
+                &frames,
+                &multi_def,
+                &reachable,
+                &processed,
+                &out_available,
+            );
             let mut removed: Vec<usize> = Vec::new();
 
             for (ii, inst) in func.blocks[bi].instructions.iter().enumerate() {
@@ -128,7 +266,13 @@ fn run_impl(func: &mut IrFunction, ipa: Option<&super::ipa_pta::IpaPta>) -> usiz
                 // redefined, so the guard costs nothing there.
                 if let Some(dest) = inst.dest() {
                     if !available.is_empty() {
-                        available.retain(|(f, _, _, _)| !f.syms.iter().any(|s| s.0 == dest.0));
+                        available.retain(|entry| {
+                            entry.ptr.0 != dest.0
+                                && entry
+                                    .form
+                                    .as_ref()
+                                    .is_none_or(|f| !f.syms.iter().any(|s| s.0 == dest.0))
+                        });
                     }
                 }
                 match inst {
@@ -149,14 +293,27 @@ fn run_impl(func: &mut IrFunction, ipa: Option<&super::ipa_pta::IpaPta>) -> usiz
                         {
                             continue;
                         }
-                        let Some(form) = alias::resolve_in_frame(func, &defs, &frames, frame, *ptr)
-                        else {
-                            continue;
+                        let form = alias::resolve_in_frame(func, &defs, &frames, frame, *ptr);
+                        let matched_canon = if let Some(ref f) = form {
+                            available
+                                .iter()
+                                .find(|e| {
+                                    e.form.as_ref() == Some(f) && same_memory_value_type(e.ty, *ty)
+                                })
+                                .map(|e| e.canon)
+                        } else if !multi_def.contains(&ptr.0) {
+                            available
+                                .iter()
+                                .find(|e| {
+                                    e.form.is_none()
+                                        && e.ptr == *ptr
+                                        && same_memory_value_type(e.ty, *ty)
+                                })
+                                .map(|e| e.canon)
+                        } else {
+                            None
                         };
-                        if let Some((_, _, canon, _)) = available
-                            .iter()
-                            .find(|(f, t, _, _)| *f == form && same_memory_value_type(*t, *ty))
-                        {
+                        if let Some(canon) = matched_canon {
                             // MULTI-DEF GUARD: see the module doc. A multi-def
                             // canonical's content is not position-stable, and a
                             // multi-def duplicate's uses are not all reading
@@ -167,7 +324,14 @@ fn run_impl(func: &mut IrFunction, ipa: Option<&super::ipa_pta::IpaPta>) -> usiz
                                 continue;
                             }
                         }
-                        available.push((form, *ty, *dest, *ptr));
+                        if form.is_some() || !multi_def.contains(&ptr.0) {
+                            available.push(AvailableLoad {
+                                form,
+                                ty: *ty,
+                                canon: *dest,
+                                ptr: *ptr,
+                            });
+                        }
                     }
                     Instruction::Store {
                         ptr,
@@ -183,25 +347,7 @@ fn run_impl(func: &mut IrFunction, ipa: Option<&super::ipa_pta::IpaPta>) -> usiz
                         match alias::resolve_in_frame(func, &defs, &frames, frame, *ptr) {
                             Some(sform) => {
                                 let ssz = crate::passes::loop_memory_promote::byte_size(*ty);
-                                let keep = |entry: &AvailableLoad| {
-                                    match (
-                                        crate::passes::loop_memory_promote::byte_size(entry.1),
-                                        ssz,
-                                    ) {
-                                        // Keep ONLY loads provably disjoint from the store:
-                                        // a may-aliasing store clobbers the loaded value,
-                                        // so anything not proven disjoint must be
-                                        // invalidated. (The inverted predicate kept stale
-                                        // loads: gvn_global_partial_store forwarded a word
-                                        // load across a byte store to the same address.)
-                                        (Some(lsz), Some(ssz)) => {
-                                            alias::forms_disjoint(&entry.0, lsz, &sform, ssz, true)
-                                        }
-                                        // Unknown size: not provably disjoint.
-                                        _ => false,
-                                    }
-                                };
-                                available.retain(keep);
+                                retain_disjoint_on_store(&mut available, &sform, ssz);
                                 // Copy is not a truncating or bit-reinterpreting load.
                                 // Only a representation-compatible, single-definition value may be
                                 // forwarded; narrow stores of wider operands stay real.
@@ -216,7 +362,12 @@ fn run_impl(func: &mut IrFunction, ipa: Option<&super::ipa_pta::IpaPta>) -> usiz
                                             same_memory_value_type(source_ty, *ty)
                                         })
                                 {
-                                    available.push((sform, *ty, *value, *ptr));
+                                    available.push(AvailableLoad {
+                                        form: Some(sform),
+                                        ty: *ty,
+                                        canon: *value,
+                                        ptr: *ptr,
+                                    });
                                 }
                             }
                             None => available.clear(),
@@ -242,16 +393,7 @@ fn run_impl(func: &mut IrFunction, ipa: Option<&super::ipa_pta::IpaPta>) -> usiz
                                 func, &defs, &frames, frame, base, index, disp,
                             ) {
                                 Some(sform) => {
-                                    let keep = |entry: &AvailableLoad| match (
-                                        crate::passes::loop_memory_promote::byte_size(entry.1),
-                                        Some(ssz),
-                                    ) {
-                                        (Some(lsz), Some(_)) => {
-                                            alias::forms_disjoint(&entry.0, lsz, &sform, ssz, true)
-                                        }
-                                        _ => false,
-                                    };
-                                    available.retain(keep);
+                                    retain_disjoint_on_store(&mut available, &sform, Some(ssz));
                                 }
                                 None => available.clear(),
                             }
@@ -292,10 +434,20 @@ fn run_impl(func: &mut IrFunction, ipa: Option<&super::ipa_pta::IpaPta>) -> usiz
                     _ => {}
                 }
             }
-            per_block_removals.push(removed);
+            per_block_removals[bi] = removed;
+            out_available[bi] = available;
+            processed[bi] = true;
         }
     } // defs dropped: mutation phase
 
+    apply_load_eliminations(func, per_block_removals, all_rewrites)
+}
+
+fn apply_load_eliminations(
+    func: &mut IrFunction,
+    per_block_removals: Vec<Vec<usize>>,
+    mut all_rewrites: FxHashMap<u32, u32>,
+) -> usize {
     let mut total = 0usize;
     for (bi, removed) in per_block_removals.into_iter().enumerate() {
         if removed.is_empty() {
@@ -366,12 +518,6 @@ fn run_impl(func: &mut IrFunction, ipa: Option<&super::ipa_pta::IpaPta>) -> usiz
             for inst in block.instructions.iter_mut() {
                 crate::ir::instruction::replace_values_in_inst_map(inst, &all_rewrites);
             }
-            // Canonical terminator walk.  The hand-rolled match this replaces
-            // covered conditional branches, switches and returns but not
-            // `IndirectBranch`: a duplicate load whose result is a computed-goto
-            // target survived as a reference to a value this pass had just
-            // removed.  (Predates the consolidation, which is why it is fixed
-            // here rather than inherited.)
             crate::ir::instruction::replace_values_in_terminator_map(
                 &mut block.terminator,
                 &all_rewrites,
