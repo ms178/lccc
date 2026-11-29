@@ -40,14 +40,16 @@
 //!
 //! The duplication only pays when the backend then converts the call, so it
 //! applies the backend's refusals that are visible in the IR: the function
-//! guard (no live local alloca, no dynamic alloca, no inline asm), and per
-//! site a returns-twice callee, a variadic/sret/fastcall/regparm callee, or
-//! any argument that might not travel in a register. The argument test is a
-//! strict subset of `call_abi::classify_call_args`' register classes for
-//! the target ([`SiblingAbi`]: at most six INTEGER and eight SSE scalars on
-//! x86-64, eight GP and eight FP scalars on AArch64 and RISC-V, no
-//! aggregates, no x87 or 128-bit float), so a site this pass rewrites is
-//! one the backend arms; a site it refuses keeps today's code. The cases
+//! guard (no local whose address escapes, no dynamic alloca, no inline
+//! asm), and per site a returns-twice callee, a variadic/sret/fastcall/
+//! regparm callee, or any argument that might not travel in a register. The
+//! argument test is a strict subset of `call_abi::classify_call_args`'
+//! register classes for the target ([`SiblingAbi`]: at most six INTEGER and
+//! eight SSE registers on x86-64 -- scalars, and aggregates that are one
+//! vector register wide -- eight GP and eight FP scalars on AArch64 and
+//! RISC-V, no other aggregates, no x87 or 128-bit float), so a site this
+//! pass rewrites is one the backend arms; a site it refuses keeps today's
+//! code. The cases
 //! the backend can still refuse after a rewrite (the kernel return-thunk
 //! build, `-fno-omit` style per-function state) cost one duplicated
 //! epilogue instead of a branch, which is never slower.
@@ -77,6 +79,13 @@ pub(crate) struct SiblingAbi {
     /// returning a `_Float128` carrier (`ret_is_f128_sse`): its return
     /// sequence does work after the call.
     strict_frame: bool,
+    /// A by-value aggregate that is exactly one vector register wide (the
+    /// psABI classes SSE + SSEUPs: `__m128`, `__m256`, `__m512` and their
+    /// one-member wrappers) travels in one SSE argument register, and the
+    /// call sequence stages it there (x86-64 `CallArgClass::StructXmmReg`).
+    /// The other targets pass a vector aggregate by the address of a copy,
+    /// which is a local's address in the callee's hands.
+    vector_register_aggregates: bool,
 }
 
 impl SiblingAbi {
@@ -90,32 +99,53 @@ impl SiblingAbi {
                 max_fp: 8,
                 wide_int_gp: Some(2),
                 strict_frame: false,
+                vector_register_aggregates: true,
             }),
             Target::Aarch64 | Target::Riscv64 => Some(Self {
                 max_gp: 8,
                 max_fp: 8,
                 wide_int_gp: None,
                 strict_frame: true,
+                vector_register_aggregates: false,
             }),
             Target::I686 => None,
         }
     }
 }
 
-/// True when every argument of `info` is a scalar the target's call
-/// sequence passes in a register (see [`SiblingAbi`]). Aggregates, `long
-/// double` / `_Float128` and decimal floats are refused outright -- the
-/// backend's classifier decides those, and a refusal here only keeps the
-/// existing code.
+/// True when every argument of `info` is one the target's call sequence
+/// passes in a register (see [`SiblingAbi`]): a scalar, or on x86-64 an
+/// aggregate that is exactly one vector register wide. Every other
+/// aggregate, `long double` / `_Float128` and decimal floats are refused
+/// outright -- the backend's classifier decides those, and a refusal here
+/// only keeps the existing code.
+///
+/// A vector aggregate that the IR still passes as the ADDRESS of a stack
+/// object needs no test here: that address is a local's address in a call
+/// argument, and the function guard refuses the whole function for it
+/// (`local_address_escapes`). What reaches this count is the vector VALUE
+/// (`vec_ssa` put it there) or a pointer the function was handed.
 fn register_only_args(info: &CallInfo, abi: SiblingAbi) -> bool {
-    if info.struct_arg_sizes.iter().any(Option::is_some)
-        || info.struct_arg_is_f128_sse.iter().any(|&f| f)
-        || info.struct_arg_classes.iter().any(|c| !c.is_empty())
-    {
+    if info.struct_arg_is_f128_sse.iter().any(|&f| f) {
         return false;
     }
     let (mut gpr, mut fpr) = (0u32, 0u32);
-    for ty in &info.arg_types {
+    for (index, ty) in info.arg_types.iter().enumerate() {
+        let size = info.struct_arg_sizes.get(index).copied().flatten();
+        let classes = info
+            .struct_arg_classes
+            .get(index)
+            .map_or(&[][..], Vec::as_slice);
+        if size.is_some() || !classes.is_empty() {
+            let one_vector_register = abi.vector_register_aggregates
+                && size.is_some()
+                && crate::common::sysv_classify::vector_reg_bytes_of(classes) == size;
+            if !one_vector_register {
+                return false;
+            }
+            fpr += 1;
+            continue;
+        }
         match ty {
             IrType::I8
             | IrType::I16
@@ -194,19 +224,24 @@ fn use_counts(func: &IrFunction) -> FxHashMap<u32, u32> {
     counts
 }
 
-/// The function-level guard of `generation.rs` (`sibcall_fn_ok`): a live
-/// local alloca's address could reach the tail callee, and dynamic allocas
-/// and inline asm have unbounded stack expectations. The backend exempts
-/// incoming by-value parameter homes; that fact is backend state, so this
-/// pass refuses them too (a miss, never a wrong rewrite).
-fn function_admits_sibcalls(func: &IrFunction, counts: &FxHashMap<u32, u32>) -> bool {
+/// The function-level guard of `generation.rs` (`sibcall_fn_ok`): the
+/// address of a local that escapes could reach the tail callee
+/// (`local_escape::local_address_escapes`, the backend's own predicate), and
+/// dynamic allocas and inline asm have unbounded stack expectations. The
+/// backend exempts incoming by-value parameter homes; that fact is backend
+/// state, so this pass refuses them too (a miss, never a wrong rewrite).
+///
+/// This pass runs before phi elimination, where the predicate is only more
+/// careful: a local's address that flows into a phi is an escape there.
+fn function_admits_sibcalls(func: &IrFunction) -> bool {
     !func.blocks.iter().any(|b| {
-        b.instructions.iter().any(|inst| match inst {
-            Instruction::Alloca { dest, .. } => counts.get(&dest.0).copied().unwrap_or(0) > 0,
-            Instruction::DynAlloca { .. } | Instruction::InlineAsm { .. } => true,
-            _ => false,
+        b.instructions.iter().any(|inst| {
+            matches!(
+                inst,
+                Instruction::DynAlloca { .. } | Instruction::InlineAsm { .. }
+            )
         })
-    })
+    }) && !crate::backend::local_escape::local_address_escapes(func, |_| false)
 }
 
 /// The `Return` a predecessor ending in `info`'s call takes over from the
@@ -250,10 +285,10 @@ pub(crate) fn run(func: &mut IrFunction, abi: SiblingAbi) -> usize {
     {
         return 0;
     }
-    let counts = use_counts(func);
-    if !function_admits_sibcalls(func, &counts) {
+    if !function_admits_sibcalls(func) {
         return 0;
     }
+    let counts = use_counts(func);
     let entry = func.blocks[0].label;
     // A block whose address escapes (`&&label`) stays even with no
     // predecessor edge left: a computed goto may still reach it.
@@ -472,6 +507,120 @@ mod tests {
                 let expect = if admit { 2 } else { 0 };
                 assert_eq!(run(&mut f, abi(target)), expect, "{target:?} {args:?}");
             }
+        }
+    }
+
+    /// Turn argument `index` of every call of `f` into a by-value aggregate
+    /// of `size` bytes with the psABI classes of one vector register.
+    fn make_vector_argument(f: &mut IrFunction, index: usize, size: usize) {
+        use crate::common::types::EightbyteClass;
+        for block in &mut f.blocks {
+            for inst in &mut block.instructions {
+                if let Instruction::Call { info, .. } = inst {
+                    let n = info.args.len();
+                    info.struct_arg_sizes.resize(n, None);
+                    info.struct_arg_classes.resize(n, Vec::new());
+                    info.arg_types[index] = IrType::Ptr;
+                    info.args[index] = Operand::Value(Value(5));
+                    info.struct_arg_sizes[index] = Some(size);
+                    let mut classes = vec![EightbyteClass::Sse];
+                    classes.resize(size / 8, EightbyteClass::SseUp);
+                    info.struct_arg_classes[index] = classes;
+                }
+            }
+        }
+    }
+
+    /// `return c ? g(a, b) : g(b, a);` over vectors: on x86-64 a vector that
+    /// is one register wide is a register argument like a `double`, so both
+    /// arms take the return (and the backend turns each into `jmp g`).
+    /// AArch64 and RISC-V pass it by the address of a copy and keep the
+    /// shared return.
+    #[test]
+    fn vector_register_arguments_are_register_arguments_on_x86_64() {
+        for size in [16, 32, 64] {
+            for (target, expect) in SIBLING_TARGETS.into_iter().zip([2, 0, 0]) {
+                let mut f = dispatcher(&[IrType::I32, IrType::Ptr], IrType::I64);
+                make_vector_argument(&mut f, 1, size);
+                assert_eq!(run(&mut f, abi(target)), expect, "{target:?} {size}");
+            }
+        }
+        // Eight SSE registers: seven doubles and a vector fit, eight doubles
+        // and a vector do not (the vector would go to the stack).
+        let mut seven = vec![IrType::F64; 7];
+        seven.push(IrType::Ptr);
+        let mut f = dispatcher(&seven, IrType::I64);
+        make_vector_argument(&mut f, 7, 16);
+        assert_eq!(run(&mut f, abi(Target::X86_64)), 2);
+        let mut eight = vec![IrType::F64; 8];
+        eight.push(IrType::Ptr);
+        let mut f = dispatcher(&eight, IrType::I64);
+        make_vector_argument(&mut f, 8, 16);
+        assert_eq!(run(&mut f, abi(Target::X86_64)), 0);
+    }
+
+    /// An aggregate that is not one vector register wide stays refused: two
+    /// SSE eightbytes (`struct { double x, y; }`), a size that disagrees with
+    /// its classes, a memory-class object.
+    #[test]
+    fn other_aggregates_stay_refused() {
+        use crate::common::types::EightbyteClass;
+        let shapes: [(usize, Vec<EightbyteClass>); 3] = [
+            (16, vec![EightbyteClass::Sse, EightbyteClass::Sse]),
+            (32, vec![EightbyteClass::Sse, EightbyteClass::SseUp]),
+            (24, Vec::new()),
+        ];
+        for (size, classes) in shapes {
+            let mut f = dispatcher(&[IrType::I32, IrType::Ptr], IrType::I64);
+            make_vector_argument(&mut f, 1, 16);
+            for block in &mut f.blocks {
+                for inst in &mut block.instructions {
+                    if let Instruction::Call { info, .. } = inst {
+                        info.struct_arg_sizes[1] = Some(size);
+                        info.struct_arg_classes[1] = classes.clone();
+                    }
+                }
+            }
+            assert_eq!(run(&mut f, abi(Target::X86_64)), 0, "{size} {classes:?}");
+        }
+    }
+
+    /// The function guard is the backend's: a local that is only stored to
+    /// and loaded from does not hold the frame, one whose address reaches a
+    /// call does.
+    #[test]
+    fn an_accessed_local_admits_the_rewrite_and_an_escaped_one_refuses_it() {
+        use crate::common::types::AddressSpace;
+        let alloca = Instruction::Alloca {
+            dest: Value(5),
+            ty: IrType::I32,
+            size: 4,
+            align: 4,
+            volatile: false,
+            semantic_volatile: false,
+        };
+        let store = Instruction::Store {
+            val: Operand::Const(IrConst::I32(1)),
+            ptr: Value(5),
+            ty: IrType::I32,
+            seg_override: AddressSpace::Default,
+            volatile: false,
+        };
+        for target in SIBLING_TARGETS {
+            let mut accessed = dispatcher(&[IrType::I32], IrType::I32);
+            accessed.blocks[0].instructions = vec![alloca.clone(), store.clone()];
+            assert_eq!(run(&mut accessed, abi(target)), 2, "{target:?}");
+
+            let mut escaped = dispatcher(&[IrType::Ptr], IrType::I32);
+            escaped.blocks[0].instructions = vec![alloca.clone(), store.clone()];
+            for block in &mut escaped.blocks {
+                for inst in &mut block.instructions {
+                    if let Instruction::Call { info, .. } = inst {
+                        info.args[0] = Operand::Value(Value(5));
+                    }
+                }
+            }
+            assert_eq!(run(&mut escaped, abi(target)), 0, "{target:?}");
         }
     }
 
