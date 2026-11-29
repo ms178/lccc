@@ -2990,6 +2990,15 @@ jobs:
         # the four design refusals asserted as refusals, the kill-switch
         # control, runtime parity on-vs-off, and the §5.3 gcc-16.2 shape pin.
         env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_sibcall_shapes.sh
+        # Vectors through calls: generated two-file programs route vectors
+        # of ten types into calls (parameters, expressions, nested calls,
+        # joins, loops, escaped and volatile locals, function pointers,
+        # unnamed variadic arguments); each is built with gcc-16 and lccc
+        # on either side of the call under eight flag sets and must print
+        # gcc-16's checksum.  Seed 1 here and seed 18 in shard b are the
+        # programs that found the register-homed call-result web read as
+        # 64 bits.
+        python3 scripts/vector_call_differential.py --check --lccc target/fastbuild/lccc --gcc gcc-16 --seeds 0..8 --jobs 4
         bash tests/regression/check_movabs_symdiff.sh
         python3 -m unittest discover -s tests/fuzz -p test_punning_fuzz.py
         python3 scripts/check_doc_links.py
@@ -3484,6 +3493,9 @@ jobs:
         # no register allocation), every one printing what GCC 16.2's
         # program prints. One planted wrong carry is the negative control.
         python3 tests/regression/check_carry_chain_fuzz.py --lccc target/fastbuild/lccc --gcc gcc-16
+        # Vectors through calls, the second half of the generated programs
+        # (shard a runs seeds 0..8).
+        python3 scripts/vector_call_differential.py --check --lccc target/fastbuild/lccc --gcc gcc-16 --seeds 16..24 --jobs 4
         python3 scripts/edg_corpus_mine.py selftest
         # IPA-RA must not summarize weak/interposable bodies: a strong
         # override linked from another TU clobbers %r8-%r11 (was 55, not 79)

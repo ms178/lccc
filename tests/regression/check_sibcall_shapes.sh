@@ -3,8 +3,8 @@
 #
 # A call that is the last instruction of its block, whose result is returned
 # verbatim by the block's Return (or whose result is dead under Return(None)),
-# with zero stack-passed arguments, no used alloca, no dynamic alloca, no
-# inline asm, non-variadic, not sret, is converted to
+# with zero stack-passed arguments, no local whose address escapes, no dynamic
+# alloca, no inline asm, non-variadic, not sret, is converted to
 # `<arg setup>; <epilogue>; jmp target` — the §5b soundness core: with no
 # stack-passed arguments the callee reads nothing below %rsp, so the 16-byte
 # window shift between `call` and `jmp` cannot change any byte it observes
@@ -742,6 +742,103 @@ for sib in on off; do
 done
 echo "PASS: sibling calls through a loaded target keep neither the target nor a frame"
 
+# --- Locals: an access does not hold the frame, an escaped address does ------
+# The tail callee runs on the stack that held this function's locals, so the
+# conversion needs "no local's address can still be held by anybody".  It used
+# to ask for "no local is used", which refused a function for reading its own
+# vector parameter (`return g(a, b);` kept `subq; call; addq; ret`).  The
+# positive half pins locals that are loaded and stored through -- a volatile,
+# an array indexed by a variable, vectors that only travel to the callee; the
+# negative half pins, AS refusals, every way an address leaves: a call
+# argument, an address derived by indexing, a store to a global.
+cat > "$tmp/locals.c" <<'C'
+#include <stdio.h>
+typedef float v4 __attribute__((vector_size(16)));
+__attribute__((noinline)) int g6(int a,int b,int c,int d,int e,int f)
+{ return a+b+c+d+e+f; }
+__attribute__((noinline)) int gp(volatile int *p) { return p[0] * 3; }
+__attribute__((noinline)) v4 gv(v4 a, v4 b) { return a * 2.0f - b; }
+int *leak;
+
+int vol_local(int x) { volatile int v = x; return g6(v, 1, 2, 3, 4, 5); }
+int arr_local(int x, int i)
+{ int t[4]; t[0] = x; t[1] = x + 1; t[2] = x + 2; t[3] = x + 3; return g6(t[i & 3], 0, 0, 0, 0, 0); }
+v4 vec_pass(v4 a, v4 b) { return gv(a, b); }
+v4 vec_swap(v4 a, v4 b) { return gv(b, a); }
+v4 vec_sum(v4 a, v4 b) { return gv(a + b, b); }
+v4 vec_chain(v4 a, v4 b) { return gv(gv(a, b), b); }
+
+int esc_arg(int x) { volatile int t = x; return gp(&t); }
+int esc_gep(int x) { volatile int t[2]; t[0] = x; t[1] = x + 1; return gp(&t[1]); }
+int esc_global(int x) { volatile int t = x; leak = (int *)&t; return g6(x, 0, 0, 0, 0, 0); }
+
+int main(void)
+{
+    v4 a = {1, 2, 3, 4}, b = {10, 20, 30, 40};
+    v4 r1 = vec_pass(a, b), r2 = vec_swap(a, b), r3 = vec_sum(a, b), r4 = vec_chain(a, b);
+    printf("%d %d %d %d %d\n", vol_local(7), arr_local(5, 2), esc_arg(9), esc_gep(4), esc_global(6));
+    printf("%g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g\n",
+           r1[0], r1[1], r1[2], r1[3], r2[0], r2[1], r2[2], r2[3],
+           r3[0], r3[1], r3[2], r3[3], r4[0], r4[1], r4[2], r4[3]);
+    return 0;
+}
+C
+"$CCC" -O2 -S "$tmp/locals.c" -o "$tmp/locals.s"
+for fn in vol_local arr_local vec_pass vec_swap vec_sum vec_chain; do
+    b=$(body "$tmp/locals.s" "$fn")
+    case "$fn" in
+        vol_local|arr_local) want='jmp g6' ;;
+        *) want='jmp gv' ;;
+    esac
+    has "$b" "^[[:space:]]*$want" || { echo "$fn: a local that is only accessed kept the frame:" >&2; echo "$b" >&2; exit 1; }
+    lacks "$b" '^[[:space:]]*ret$' || { echo "$fn: tail still rets" >&2; exit 1; }
+done
+# The inner call of `vec_chain` is a real call; the outer one is the jump.
+b=$(body "$tmp/locals.s" vec_chain)
+[ "$(grep -c '^[[:space:]]*call ' <<<"$b")" = 1 ] || { echo "vec_chain: expected exactly one call:" >&2; echo "$b" >&2; exit 1; }
+for fn in vec_pass vec_swap vec_sum; do
+    b=$(body "$tmp/locals.s" "$fn")
+    lacks "$b" '^[[:space:]]*call ' || { echo "$fn: tail still calls" >&2; exit 1; }
+    # A vector that only travels to the callee never touches the stack.
+    lacks "$b" '(%rsp)' || { echo "$fn: a forwarded vector went through memory:" >&2; echo "$b" >&2; exit 1; }
+done
+for fn in esc_arg esc_gep esc_global; do
+    b=$(body "$tmp/locals.s" "$fn")
+    has "$b" '^[[:space:]]*call ' || { echo "$fn: an escaped local did not hold the frame:" >&2; echo "$b" >&2; exit 1; }
+    has "$b" '^[[:space:]]*ret$' || { echo "$fn: refusal lost its ret" >&2; exit 1; }
+done
+# Runtime: every level, conversion on and off, against the same values.
+for opt in -O1 -O2 -O3; do
+    "$CCC" $opt "$tmp/locals.c" -o "$tmp/locals_on"
+    CCC_NO_SIBCALL=1 "$CCC" $opt "$tmp/locals.c" -o "$tmp/locals_off"
+    on=$("$tmp/locals_on"); off=$("$tmp/locals_off")
+    [ "$on" = "$off" ] || { echo "locals $opt: conversion changed the output:" >&2; echo "on : $on" >&2; echo "off: $off" >&2; exit 1; }
+    want='22 7 27 15 6
+-8 -16 -24 -32 | 19 38 57 76 | 12 24 36 48 | -26 -52 -78 -104'
+    [ "$on" = "$want" ] || { echo "locals $opt: unexpected values:" >&2; echo "$on" >&2; exit 1; }
+done
+# GCC 16.2 is the yardstick for the vector shapes: no function may need more
+# instructions than it does (`vec_pass` is one `jmp`, `vec_sum` is `addps` and
+# a `jmp`, `vec_chain` saves `b` across the inner call and jumps to the outer).
+count_insns() { # $1 asm, $2 label
+    body "$1" "$2" | grep -c '^[[:space:]]\+[a-z]' || true
+}
+if "$gcc" --version 2>/dev/null | grep -c "16\.2" >/dev/null; then
+    "$gcc" -O2 -S "$tmp/locals.c" -o "$tmp/locals_gcc.s"
+    for fn in vec_pass vec_swap vec_sum vec_chain vol_local; do
+        ours=$(count_insns "$tmp/locals.s" "$fn")
+        theirs=$(count_insns "$tmp/locals_gcc.s" "$fn")
+        [ "$ours" -le "$theirs" ] || {
+            echo "$fn: $ours instructions, gcc-16.2 needs $theirs:" >&2
+            body "$tmp/locals.s" "$fn" >&2
+            exit 1
+        }
+    done
+    echo "PASS: locals that are only accessed do not hold the frame (within gcc-16.2's instruction counts)"
+else
+    echo "PASS: locals that are only accessed do not hold the frame (gcc-16.2 not on PATH: counts not compared)"
+fi
+
 # The shared driver computes hints on every target.  i686 implements no
 # conversion and must not grow a silent partial tail-call path: its code is
 # identical with and without the kill switch.  AArch64 and RISC-V convert
@@ -751,9 +848,11 @@ echo "PASS: sibling calls through a loaded target keep neither the target nor a 
 # a1; tail target; .L: mv a0, a1; tail other` -- while CCC_NO_SIBCALL=1
 # restores ordinary calls that return.
 cat > "$tmp/cross.c" <<'C'
-extern int target(int), other(int);
+extern int target(int), other(int), targetp(volatile int *);
 int forward(int x) { return target(x); }
 int arms(int c, int x) { return c ? target(x) : other(x); }
+int local(int x) { volatile int v = x; return target(v); }
+int escaped(int x) { volatile int v = x; return targetp(&v); }
 C
 bindir=$(dirname "$CCC")
 for target_cc in lccc-i686 lccc-arm lccc-riscv; do
@@ -785,7 +884,7 @@ for target_cc in lccc-i686 lccc-arm lccc-riscv; do
         lccc-arm) jump='b'; call='bl'; ret='ret' ;;
         lccc-riscv) jump='tail'; call='call'; ret='ret' ;;
     esac
-    for fn in forward arms; do
+    for fn in forward arms local; do
         b=$(body "$tmp/$target_cc.on.s" "$fn")
         has "$b" "^[[:space:]]*$jump target\$" || {
             echo "$target_cc $fn: missing '$jump target':" >&2; echo "$b" >&2; exit 1; }
@@ -800,6 +899,11 @@ for target_cc in lccc-i686 lccc-arm lccc-riscv; do
     b=$(body "$tmp/$target_cc.on.s" arms)
     has "$b" "^[[:space:]]*$jump other\$" || {
         echo "$target_cc arms: the second arm is not a sibling call:" >&2; echo "$b" >&2; exit 1; }
+    # The callee holds the address of `v`: the frame stays until it returns.
+    b=$(body "$tmp/$target_cc.on.s" escaped)
+    has "$b" "^[[:space:]]*$call targetp" || {
+        echo "$target_cc escaped: a local whose address the callee holds lost its frame:" >&2; echo "$b" >&2; exit 1; }
+    has "$b" "^[[:space:]]*$ret\$" || { echo "$target_cc escaped: refusal lost its return" >&2; exit 1; }
     echo "PASS: $target_cc converts straight-line and branch-arm sibling calls"
 done
 

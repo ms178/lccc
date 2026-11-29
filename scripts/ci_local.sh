@@ -386,6 +386,12 @@ gate "i128-atomic-reproducer" fast \
 gate "sibcall-shapes" fast \
     env CCC="$LCCC" GCC="${GCC:-gcc-16}" \
     bash tests/regression/check_sibcall_shapes.sh
+# Vectors through calls, differentially against gcc-16: both sides of the
+# call, eight flag sets, generated programs (see the script's header).
+gate "vector-call-differential-a" fast \
+    python3 scripts/vector_call_differential.py --check --lccc "$LCCC" --gcc "${GCC:-gcc-16}" --seeds 0..8 --jobs 4
+gate "vector-call-differential-b" fast \
+    python3 scripts/vector_call_differential.py --check --lccc "$LCCC" --gcc "${GCC:-gcc-16}" --seeds 16..24 --jobs 4
 # LICM load speculation of non-faulting objects (positives hoisted, refusals
 # kept, weak-undefined runtime); call-argument staging vs register homes
 # (pinned __int128 stack arguments + seeds 1-6 and 11/14/16/26/30, the

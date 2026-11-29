@@ -996,10 +996,13 @@ impl X86Codegen {
                                 // value (`vec_ssa` hands the backend the SSA
                                 // value, not the address of a stack copy) is
                                 // the whole register: 16 or 32 bytes of it.
+                                // A `_Float128` is 16 bytes in one
+                                // register in the same way.
                                 let spill = match arg_classes[i] {
                                     CallArgClass::StructXmmReg { size, .. } => {
                                         HazardSpill::Vector(size)
                                     }
+                                    CallArgClass::F128SseReg { .. } => HazardSpill::Vector(16),
                                     _ => HazardSpill::FpScalar,
                                 };
                                 hazards.push((i, phys, spill));
@@ -1179,18 +1182,47 @@ impl X86Codegen {
                         ));
                         continue;
                     }
-                    // A register-valued vector whose home an earlier
-                    // argument's staging overwrote: the pre-spill holds the
-                    // whole register.  (An ADDRESS operand homed in a GPR is
-                    // the `Gpr` kind and takes the ordinary arm below, as it
-                    // always has: the allocator keeps a later argument's
-                    // pointer out of the registers staged before it.)
+                    // A register-valued vector (or `_Float128`) whose home
+                    // an earlier argument's staging overwrote: the pre-spill
+                    // holds the whole register.
                     CallArgClass::StructXmmReg { reg_idx, size }
                         if matches!(spill, HazardSpill::Vector(_)) =>
                     {
                         let (mov, reg) = vector_reg_move(*size, *reg_idx);
                         self.state
                             .emit_fmt(format_args!("    {mov} {off}(%rsp), %{reg}"));
+                        self.state.vec_evict_bank(xmm_regs[*reg_idx]);
+                        float_count += 1;
+                        continue;
+                    }
+                    CallArgClass::F128SseReg { reg_idx }
+                        if matches!(spill, HazardSpill::Vector(_)) =>
+                    {
+                        let (mov, reg) = vector_reg_move(16, *reg_idx);
+                        self.state
+                            .emit_fmt(format_args!("    {mov} {off}(%rsp), %{reg}"));
+                        self.state.vec_evict_bank(xmm_regs[*reg_idx]);
+                        float_count += 1;
+                        continue;
+                    }
+                    // A vector passed by ADDRESS whose pointer lived in a
+                    // general argument register that an earlier argument
+                    // overwrote: the pre-spill holds the pointer.  The
+                    // allocator keeps a later argument's pointer out of the
+                    // registers staged before it (`x86_64_call_staging_depths`),
+                    // so this arm completes the pre-spill rather than
+                    // serving a case that occurs; it costs nothing to be
+                    // right when a caller of this function is not that
+                    // allocator.
+                    CallArgClass::StructXmmReg { reg_idx, size }
+                        if matches!(spill, HazardSpill::Gpr) =>
+                    {
+                        self.state
+                            .emit_fmt(format_args!("    movq {off}(%rsp), %rax"));
+                        self.state.reg_cache.invalidate_acc();
+                        let (mov, reg) = vector_reg_move(*size, *reg_idx);
+                        self.state
+                            .emit_fmt(format_args!("    {mov} (%rax), %{reg}"));
                         self.state.vec_evict_bank(xmm_regs[*reg_idx]);
                         float_count += 1;
                         continue;
@@ -2635,6 +2667,242 @@ pub(super) fn vector_reg_move(size: usize, idx: usize) -> (&'static str, String)
             };
             (instruction, format!("xmm{idx}"))
         }
+    }
+}
+
+#[cfg(test)]
+mod vector_argument_staging_tests {
+    //! A by-value vector argument that travels in one vector register may be
+    //! the vector VALUE, homed in a register.  These tests drive the register
+    //! staging directly, with the homes the allocator would have assigned,
+    //! and read the emitted text.
+    use super::*;
+    use crate::backend::regalloc::PhysReg;
+
+    // Allocator XMM homes: PhysReg 20..33 = %xmm2..%xmm15.
+    const fn xmm(n: u8) -> PhysReg {
+        PhysReg(n + 18)
+    }
+    // %rdi as an allocator home.
+    const RDI: PhysReg = PhysReg(14);
+
+    fn val(id: u32) -> Operand {
+        Operand::Value(Value(id))
+    }
+
+    fn vec_arg(reg_idx: usize, size: usize) -> CallArgClass {
+        CallArgClass::StructXmmReg { reg_idx, size }
+    }
+
+    fn emitter(isa: crate::backend::x86::isa::X86Isa) -> X86Codegen {
+        let mut cg = X86Codegen::new();
+        cg.isa = isa;
+        cg.state.out.use_rsp_addressing = true;
+        cg
+    }
+
+    fn stage(cg: &mut X86Codegen, args: &[Operand], classes: &[CallArgClass]) -> String {
+        let types = vec![IrType::Ptr; args.len()];
+        cg.emit_call_reg_args_impl(args, classes, &types, 0, 0, 0, &[]);
+        cg.state.out.buf.clone()
+    }
+
+    /// Position of the first line that ends with `tail`.
+    fn line_ending(out: &str, tail: &str) -> Option<usize> {
+        out.lines().position(|l| l.trim_end().ends_with(tail))
+    }
+
+    #[test]
+    fn a_register_homed_vector_is_moved_not_loaded_through_its_bits() {
+        let mut cg = emitter(crate::backend::x86::isa::X86Isa::SSE2);
+        cg.reg_assignments.insert(1, xmm(8));
+        cg.reg_assignments.insert(2, xmm(9));
+        let out = stage(
+            &mut cg,
+            &[val(1), val(2)],
+            &[vec_arg(0, 16), vec_arg(1, 16)],
+        );
+        assert!(out.contains("movdqa %xmm8, %xmm0"), "{out}");
+        assert!(out.contains("movdqa %xmm9, %xmm1"), "{out}");
+        // Never the address form: the register holds the vector, and its low
+        // 64 bits are not a pointer.
+        assert!(!out.contains("(%rax)"), "{out}");
+        assert_eq!(cg.state.out.rsp_frame_size, 0, "no hazard area: {out}");
+    }
+
+    #[test]
+    fn a_vector_already_in_its_argument_register_costs_nothing() {
+        let mut cg = emitter(crate::backend::x86::isa::X86Isa::SSE2);
+        cg.reg_assignments.insert(1, xmm(2));
+        let out = stage(
+            &mut cg,
+            &[
+                Operand::Const(IrConst::F64(1.0)),
+                Operand::Const(IrConst::F64(2.0)),
+                val(1),
+            ],
+            &[
+                CallArgClass::FloatReg { reg_idx: 0 },
+                CallArgClass::FloatReg { reg_idx: 1 },
+                vec_arg(2, 16),
+            ],
+        );
+        assert!(!out.contains("%xmm2"), "{out}");
+    }
+
+    /// `g(a, b, c, d)` with `c` homed in %xmm4 and `d` in %xmm2: staging `c`
+    /// into %xmm2 destroys `d` before `d` is read.
+    #[test]
+    fn a_vector_home_an_earlier_argument_overwrites_is_spilled_whole() {
+        let mut cg = emitter(crate::backend::x86::isa::X86Isa::SSE2);
+        for (id, home) in [(1, 8), (2, 9), (3, 4), (4, 2)] {
+            cg.reg_assignments.insert(id, xmm(home));
+        }
+        let out = stage(
+            &mut cg,
+            &[val(1), val(2), val(3), val(4)],
+            &[
+                vec_arg(0, 16),
+                vec_arg(1, 16),
+                vec_arg(2, 16),
+                vec_arg(3, 16),
+            ],
+        );
+        let reserve = line_ending(&out, "subq $16, %rsp").expect(&out);
+        let spill = line_ending(&out, "%xmm2, 0(%rsp)").expect(&out);
+        let overwrite = line_ending(&out, "movdqa %xmm4, %xmm2").expect(&out);
+        let reread = line_ending(&out, "0(%rsp), %xmm3").expect(&out);
+        let release = line_ending(&out, "addq $16, %rsp").expect(&out);
+        assert!(reserve < spill && spill < overwrite, "{out}");
+        assert!(overwrite < reread && reread < release, "{out}");
+        assert!(
+            !out.contains("%xmm2, %xmm3"),
+            "read after the overwrite: {out}"
+        );
+        assert_eq!(
+            cg.state.out.rsp_frame_size, 0,
+            "the hazard area is released: {out}"
+        );
+    }
+
+    /// The same hazard at 32 bytes: the spill is the whole `%ymm`, and the
+    /// area is 32 bytes -- an 8-byte scalar spill would keep a quarter of it.
+    #[test]
+    fn a_32_byte_hazard_is_spilled_at_32_bytes() {
+        let mut cg = emitter(crate::backend::x86::isa::X86Isa::V3);
+        for (id, home) in [(3, 4), (4, 2)] {
+            cg.reg_assignments.insert(id, xmm(home));
+            cg.state.vector_values.insert(id);
+        }
+        let out = stage(
+            &mut cg,
+            &[
+                Operand::Const(IrConst::F64(1.0)),
+                Operand::Const(IrConst::F64(2.0)),
+                val(3),
+                val(4),
+            ],
+            &[
+                CallArgClass::FloatReg { reg_idx: 0 },
+                CallArgClass::FloatReg { reg_idx: 1 },
+                vec_arg(2, 32),
+                vec_arg(3, 32),
+            ],
+        );
+        let reserve = line_ending(&out, "subq $32, %rsp").expect(&out);
+        let spill = line_ending(&out, "vmovdqu %ymm2, 0(%rsp)").expect(&out);
+        let reread = line_ending(&out, "vmovdqu 0(%rsp), %ymm3").expect(&out);
+        assert!(reserve < spill && spill < reread, "{out}");
+        assert!(!out.contains("%ymm2, %ymm3"), "{out}");
+    }
+
+    /// A scalar hazard keeps its 8-byte spill: two of them share 16 bytes.
+    #[test]
+    fn scalar_hazards_keep_their_eight_byte_spills() {
+        let mut cg = emitter(crate::backend::x86::isa::X86Isa::SSE2);
+        cg.reg_assignments.insert(1, xmm(3));
+        cg.reg_assignments.insert(2, xmm(2));
+        let out = stage(
+            &mut cg,
+            &[
+                Operand::Const(IrConst::F64(1.0)),
+                Operand::Const(IrConst::F64(2.0)),
+                val(1),
+                val(2),
+            ],
+            &[
+                CallArgClass::FloatReg { reg_idx: 0 },
+                CallArgClass::FloatReg { reg_idx: 1 },
+                CallArgClass::FloatReg { reg_idx: 2 },
+                CallArgClass::FloatReg { reg_idx: 3 },
+            ],
+        );
+        // %xmm3 -> %xmm2 overwrites value 2's home before it is read.
+        assert!(out.contains("subq $16, %rsp"), "{out}");
+        assert!(out.contains("movsd %xmm2, 0(%rsp)"), "{out}");
+        assert!(out.contains("movsd 0(%rsp), %xmm3"), "{out}");
+    }
+
+    /// A vector passed by ADDRESS whose pointer is homed in %rdi, after an
+    /// integer argument that is staged into %rdi: the pointer is read from
+    /// its spill, not from the overwritten register.
+    #[test]
+    fn a_pointer_home_an_earlier_argument_overwrites_is_reread_from_its_spill() {
+        let mut cg = emitter(crate::backend::x86::isa::X86Isa::SSE2);
+        cg.reg_assignments.insert(2, RDI);
+        let out = stage(
+            &mut cg,
+            &[Operand::Const(IrConst::I64(5)), val(2)],
+            &[CallArgClass::IntReg { reg_idx: 0 }, vec_arg(0, 16)],
+        );
+        let spill = line_ending(&out, "movq %rdi, 0(%rsp)").expect(&out);
+        let reload = line_ending(&out, "movq 0(%rsp), %rax").expect(&out);
+        let deref = line_ending(&out, "(%rax), %xmm0").expect(&out);
+        assert!(spill < reload && reload < deref, "{out}");
+        assert!(!out.contains("(%rdi), %xmm0"), "{out}");
+    }
+
+    /// A block-local claim says "value 5 is in %xmm2".  The scalar staging of
+    /// the third argument writes %xmm2 without telling the claim map, so the
+    /// claim must be gone before the fourth argument looks for value 5.
+    #[test]
+    fn a_claim_on_a_bank_the_staging_wrote_is_not_read() {
+        let mut cg = emitter(crate::backend::x86::isa::X86Isa::SSE2);
+        // Value 5 lives in a 16-byte slot; the claim is its second copy.
+        cg.state.out.use_rsp_addressing = false;
+        cg.state
+            .value_locations
+            .insert(5, crate::backend::state::StackSlot(-32));
+        cg.state.vector_values.insert(5);
+        cg.state.vector128_values.insert(5);
+        cg.state.vec_claim_live_reg(5, "xmm2");
+        assert_eq!(cg.state.vec_live_xmm(5), Some("xmm2"));
+        let out = stage(
+            &mut cg,
+            &[
+                Operand::Const(IrConst::F64(1.0)),
+                Operand::Const(IrConst::F64(2.0)),
+                Operand::Const(IrConst::F64(3.0)),
+                val(5),
+            ],
+            &[
+                CallArgClass::FloatReg { reg_idx: 0 },
+                CallArgClass::FloatReg { reg_idx: 1 },
+                CallArgClass::FloatReg { reg_idx: 2 },
+                vec_arg(3, 16),
+            ],
+        );
+        assert!(!out.contains("%xmm2, %xmm3"), "stale claim read: {out}");
+        assert!(out.contains("-32(%rbp), %xmm3"), "the slot is read: {out}");
+    }
+
+    /// The claim is honoured while it is true: nothing wrote %xmm9.
+    #[test]
+    fn a_live_claim_is_a_register_move() {
+        let mut cg = emitter(crate::backend::x86::isa::X86Isa::SSE2);
+        cg.state.vec_claim_live_reg(5, "xmm9");
+        let out = stage(&mut cg, &[val(5)], &[vec_arg(0, 16)]);
+        assert!(out.contains("movdqa %xmm9, %xmm0"), "{out}");
     }
 }
 

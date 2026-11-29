@@ -353,13 +353,15 @@ done
 
 # A plain (non-inline) call to a function that carries target("sse4.1") is
 # legal everywhere: GCC compiles the call, and the callee is the only code that
-# runs the SSE4.1 instruction. Only always_inline edges are refused.
+# runs the SSE4.1 instruction. Only always_inline edges are refused.  The call
+# is the caller's last act and its vector arguments arrive in the registers
+# they leave in, so it is a sibling call: `jmp sse41_max`, as GCC emits it.
 cat >"$tmp/plain_sse41_call.c" <<'EOF'
 #include <immintrin.h>
 __attribute__((target("sse4.1"))) __m128i sse41_max(__m128i a, __m128i b) { return _mm_max_epu32(a, b); }
 __m128i call_it(__m128i a, __m128i b) { return sse41_max(a, b); }
 EOF
-accept plain_sse41_call.c call -march=x86-64
+accept plain_sse41_call.c 'jmp sse41_max' -march=x86-64
 
 # A target-less always_inline wrapper hands the SSE4.1 requirement to its
 # callers (lccc's deferred-requirement design). A baseline caller is refused,

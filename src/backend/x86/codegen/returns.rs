@@ -17,8 +17,8 @@ impl X86Codegen {
         // existing return address (at the post-epilogue `%rsp`, which the
         // callee's `ret` pops) is our caller's — the 16-byte window at the
         // entry line is handed over byte-for-byte identical (zero stack
-        // arguments, no dynamic alloca, no address-taken local: the §5b
-        // guards the arming proved).
+        // arguments, no dynamic alloca, no local whose address escapes: the
+        // §5b guards the arming proved).
         if let Some(SibcallPending::Ready {
             target,
             preserve_upper_vector_lanes,

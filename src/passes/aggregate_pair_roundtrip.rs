@@ -3078,6 +3078,175 @@ mod tests {
         assert_eq!(run(&mut g), 0, "non-call carriers must fail closed");
     }
 
+    // ── Carrier to call argument ────────────────────────────────────────────
+    //
+    // `g(f(a), b)`: the inner call's carrier is split into the temporary
+    // that the outer call names as a by-value 16-byte vector argument.  On
+    // x86-64 that argument may be the vector itself, so the call takes the
+    // carrier and the temporary is gone.
+
+    /// `call g(args...)`, every argument a 16-byte vector by value.
+    fn vec_arg_call(args: &[u32]) -> Instruction {
+        use crate::common::types::EightbyteClass::{Sse, SseUp};
+        let n = args.len();
+        Instruction::Call {
+            func: "g".to_string(),
+            info: crate::ir::reexports::CallInfo {
+                dest: None,
+                args: args.iter().map(|a| Operand::Value(Value(*a))).collect(),
+                arg_types: vec![IrType::Ptr; n],
+                num_fixed_args: n,
+                return_type: IrType::Void,
+                struct_arg_sizes: vec![Some(16); n],
+                struct_arg_aligns: vec![Some(16); n],
+                struct_arg_classes: vec![vec![Sse, SseUp]; n],
+                struct_arg_fp_agg_classes: vec![None; n],
+                struct_arg_is_f128_sse: vec![false; n],
+                ..Default::default()
+            },
+        }
+    }
+
+    /// carrier %5 split into the staging alloca %6, then `call`.
+    fn carrier_split_then(between: Vec<Instruction>, call: Instruction) -> IrFunction {
+        let mut f = carrier_split(&mut Vec::new());
+        // Drop the reload `carrier_split` ends with; the call is the reader.
+        f.blocks[0].instructions.pop();
+        f.blocks[0].instructions.extend(between);
+        f.blocks[0].instructions.push(call);
+        f.blocks[0].terminator = Terminator::Return(None);
+        f
+    }
+
+    fn outer_call_args(f: &IrFunction) -> Vec<Operand> {
+        f.blocks[0]
+            .instructions
+            .iter()
+            .find_map(|i| match i {
+                Instruction::Call { func, info } if func == "g" => Some(info.args.clone()),
+                _ => None,
+            })
+            .expect("the outer call")
+    }
+
+    #[test]
+    fn a_carrier_split_feeding_a_register_argument_becomes_the_carrier() {
+        // The temporary in both positions: each is rewritten.
+        let mut f = carrier_split_then(Vec::new(), vec_arg_call(&[6, 30, 6]));
+        assert_eq!(run(&mut f), 2, "one rewrite per argument position");
+        assert_eq!(
+            outer_call_args(&f),
+            vec![
+                Operand::Value(Value(5)),
+                Operand::Value(Value(30)),
+                Operand::Value(Value(5))
+            ]
+        );
+        let insts = &f.blocks[0].instructions;
+        assert!(
+            !insts
+                .iter()
+                .any(|i| matches!(i, Instruction::Store { .. } | Instruction::Alloca { .. })),
+            "nothing reads the temporary any more: {insts:?}"
+        );
+    }
+
+    #[test]
+    fn a_memory_barrier_between_the_split_and_the_call_declines() {
+        // The call reads the temporary's bytes at the call: a store in
+        // between may have changed them.
+        let mut f = carrier_split_then(vec![store_const(2)], vec_arg_call(&[6]));
+        assert_eq!(run(&mut f), 0);
+        assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
+        // ... and so may another call.
+        let mut f = carrier_split_then(vec![vec128_call(40, 2)], vec_arg_call(&[6]));
+        assert_eq!(run(&mut f), 0);
+        assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
+    }
+
+    #[test]
+    fn an_argument_the_call_does_not_stage_from_a_register_keeps_its_address() {
+        // The ninth vector overflows to the stack and is copied from its
+        // address.
+        let mut f = carrier_split_then(
+            Vec::new(),
+            vec_arg_call(&[30, 30, 30, 30, 30, 30, 30, 30, 6]),
+        );
+        assert_eq!(run(&mut f), 0);
+        assert_eq!(outer_call_args(&f)[8], Operand::Value(Value(6)));
+
+        // A plain pointer argument: the callee receives the address.
+        let mut plain = vec_arg_call(&[6]);
+        if let Instruction::Call { info, .. } = &mut plain {
+            info.struct_arg_sizes = vec![None];
+            info.struct_arg_aligns = vec![None];
+            info.struct_arg_classes = vec![Vec::new()];
+        }
+        let mut f = carrier_split_then(Vec::new(), plain);
+        assert_eq!(run(&mut f), 0);
+        assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
+
+        // Win64 passes the vector by reference.
+        let mut ms = vec_arg_call(&[6]);
+        if let Instruction::Call { info, .. } = &mut ms {
+            info.calling_convention = crate::common::types::CallingConvention::MicrosoftX64;
+        }
+        let mut f = carrier_split_then(Vec::new(), ms);
+        assert_eq!(run(&mut f), 0);
+        assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
+    }
+
+    #[test]
+    fn a_call_argument_stays_an_address_where_value_forms_are_not_emitted() {
+        // i686, AArch64 and RISC-V read a by-value vector argument through
+        // its address only.
+        let mut f = carrier_split_then(Vec::new(), vec_arg_call(&[6]));
+        assert_eq!(
+            run_with_symbol_facts(&mut f, &ModuleSymbolFacts::default(), false),
+            0
+        );
+        assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
+    }
+
+    #[test]
+    fn a_call_argument_fed_by_another_kind_of_carrier_declines() {
+        // A GP-pair I128 is not a vector register's content.
+        let mut f = carrier_split_then(Vec::new(), vec_arg_call(&[6]));
+        for inst in &mut f.blocks[0].instructions {
+            if let Instruction::Call { func, info } = inst {
+                if func == "mk4" {
+                    info.ret_is_vector128 = false;
+                }
+            }
+        }
+        assert_eq!(run(&mut f), 0);
+        assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
+
+        // Halves of two different carriers are no single value.
+        let mut f = carrier_split_then(Vec::new(), vec_arg_call(&[6]));
+        f.blocks[0].instructions.insert(2, vec128_call(25, 2));
+        for inst in &mut f.blocks[0].instructions {
+            if let Instruction::BinOp {
+                dest: Value(8),
+                lhs,
+                ..
+            } = inst
+            {
+                *lhs = Operand::Value(Value(25));
+            }
+        }
+        assert_eq!(run(&mut f), 0);
+        assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
+    }
+
+    #[test]
+    fn an_argument_that_names_half_of_the_temporary_declines() {
+        // `%t + 8` names the high half and eight bytes beyond the object.
+        let mut f = carrier_split_then(Vec::new(), vec_arg_call(&[10]));
+        assert_eq!(run(&mut f), 0);
+        assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(10))]);
+    }
+
     #[test]
     fn a_reload_at_the_wrong_offset_declines() {
         let mut f = carrier_split(&mut Vec::new());
