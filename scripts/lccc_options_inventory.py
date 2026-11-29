@@ -77,6 +77,8 @@ SOURCES = {
                "case 3:return g(99);case 4:return g(7);case 5:return g(13);case 6:return g(77);}return 0;}\n"),
     "hugearg": "struct h{long a[4096];}; void take(struct h); void pass(const struct h*p){take(*p);}\n",
     "tls": "static __thread int t; int f(void){return t;}\n",
+    "upper": ("typedef float v8 __attribute__((vector_size(32)));\nvoid g(void);\n"
+              "int f(v8 *p){*p = *p + *p; g(); return 1;}\n"),
 }
 
 # view -> how the observable text is produced.
@@ -175,6 +177,13 @@ ROWS: tuple[Row, ...] = (
       source="tls", expect=(r"%fs:",)),
     R("-mapx-inline-asm-use-gpr32", "implemented", "defines GCC's macro of that name", source="const1",
       view="macros", expect=(r"__APX_INLINE_ASM_USE_GPR32__ 1",)),
+    R("-O2 -mavx2 -mvzeroupper", "implemented",
+      "the default with AVX: the upper halves a function used are zeroed before it calls code that was "
+      "handed no wide register (`x86_vzeroupper`)",
+      source="upper", expect=(r"^\s*vzeroupper\n(?:.*\n)*?\s*call\s+g\b",)),
+    R("-O2 -mavx2 -mno-vzeroupper", "implemented",
+      "no `vzeroupper` is placed; what the program writes itself (`_mm256_zeroupper`) stays",
+      source="upper", expect=(r"%ymm",), absent=(r"vzeroupper",)),
     R("-O2 -fno-omit-frame-pointer", "implemented", "keeps the frame pointer (`pushq %rbp`)",
       source="callee", expect=(r"pushq\s+%rbp",)),
     R("-O2 -fno-asynchronous-unwind-tables", "implemented", "no `.cfi_*` unwind directives",
@@ -207,8 +216,6 @@ ROWS: tuple[Row, ...] = (
       message=r"tolerated but not implemented"),
     R("-gz", "tolerated", "debug sections are not compressed", message=r"not supported"),
     R("-mbranch-cost=3", "tolerated", "a tuning preference, like the other hints of docs/x86-machine-options.md",
-      message=r"tolerated but not implemented"),
-    R("-mno-vzeroupper", "tolerated", "`vzeroupper` stays where the compiler writes it",
       message=r"tolerated but not implemented"),
     R("-fxyzzy-lccc-control", "tolerated", "unknown `-f` options are accepted with a warning (negative control)",
       message=r"tolerated but not implemented"),

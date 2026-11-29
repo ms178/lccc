@@ -1112,12 +1112,12 @@ pub(crate) static BOOLEAN: &[Boolean] = &[
     Boolean {
         name: "vzeroupper",
         on: Some(Modes {
-            x86_64: Verdict::State,
-            ia32: Verdict::State,
+            x86_64: Verdict::Effect,
+            ia32: Verdict::Effect,
         }),
         off: Some(Modes {
-            x86_64: Verdict::Hint,
-            ia32: Verdict::Hint,
+            x86_64: Verdict::Effect,
+            ia32: Verdict::Effect,
         }),
     },
     Boolean {

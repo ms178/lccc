@@ -27,7 +27,7 @@ The words:
 An `-mno-NAME` whose name GCC 16.2 does not have is accepted as before (nothing by that name exists
 here to switch off) and refused under `LCCC_STRICT_MFLAGS`; an `-mNAME` GCC does not have is an error.
 
-Verdicts in the table, counted per spelling and mode: 118 state, 119 hint, 11 ignored, 38 effect, 8 depends, 106 refused, 8 invalid.
+Verdicts in the table, counted per spelling and mode: 116 state, 117 hint, 11 ignored, 42 effect, 8 depends, 106 refused, 8 invalid.
 
 `scripts/gen_x86_mflag_policy.py --check --lccc BIN --gcc gcc-16` holds every row to the compiler
 and the whole of GCC's list to the table.
@@ -121,7 +121,7 @@ and the whole of GCC's list to the table.
 | `uclibc` | **refused**: it selects another C library (headers, start files, dynamic linker); LCCC builds for glibc | not an option of GCC 16.2 |
 | `unroll-only-small-loops` | hint: a choice among ways of generating the same code; nothing in the object, the ABI or the language depends on it | hint: a choice among ways of generating the same code; nothing in the object, the ABI or the language depends on it |
 | `vect8-ret-in-mem` | x86-64: accepted: it changes nothing on x86-64 (GCC's output is identical)<br>IA-32: **refused**: it returns 8-byte vectors in memory on IA-32: another return convention | accepted: 8-byte vectors are returned as the psABI has it |
-| `vzeroupper` | accepted: `vzeroupper` is written before a call or return whenever a 256-bit register was written | hint: `vzeroupper` stays where it is written: it avoids a transition penalty and changes no value the ABI defines |
+| `vzeroupper` | implemented: `vzeroupper` is placed where control leaves a function for code that was handed no 256-bit register, with the upper halves in use; GCC's default, and LCCC's | implemented: no `vzeroupper` is placed; the ones a program writes with `_mm256_zeroupper` stay |
 | `widekl` | **refused**: its intrinsics are not provided, and the macro GCC defines for it is a promise of them (docs/x86-isa-permissions-and-simd-abi.md, section 1.6) | accepted: the instructions are never generated |
 | `x32` | **refused**: the x32 ABI (ILP32 on x86-64) is not implemented | not an option of GCC 16.2 |
 | `xop` | **refused**: its intrinsics are not provided, and the macro GCC defines for it is a promise of them (docs/x86-isa-permissions-and-simd-abi.md, section 1.6) | accepted: the instructions are never generated |

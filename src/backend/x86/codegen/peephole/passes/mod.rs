@@ -595,6 +595,14 @@ pub(crate) fn peephole_optimize_with_config(
     optimize_for_size: bool,
 ) -> String {
     let mut out = peephole_optimize_inner(asm, ra_config, optimize_for_size);
+    // Where `vzeroupper` stands is read off the text every pass above is
+    // done with: what a pass deleted dirties nothing, what a pass wrote
+    // does.  In front of the promotion, which takes each one for the end of
+    // the upper halves it is.
+    crate::backend::x86_vzeroupper::place_vzeroupper(
+        &mut out,
+        crate::backend::x86_vzeroupper::Markers::Keep,
+    );
     if std::env::var("CCC_NO_VEX_PROMOTE").is_err() {
         let _ = vex_promote::promote_legacy_sse_to_vex(&mut out);
     }
@@ -1683,16 +1691,6 @@ fn peephole_optimize_inner(
                     fix1!(
                         "eliminate_dead_vector_copies",
                         vector_copy::eliminate_dead_vector_copies(&store, &mut infos)
-                    );
-                }
-            }
-        }
-        if !sk("vzeroupper_entry_state") {
-            {
-                if has_vec {
-                    fix1!(
-                        "elide_vzeroupper_without_upper_writes",
-                        vector_copy::elide_vzeroupper_without_upper_writes(&store, &mut infos)
                     );
                 }
             }

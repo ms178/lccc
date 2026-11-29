@@ -3724,6 +3724,10 @@ impl X86Codegen {
         };
         self.state
             .emit_fmt(format_args!("    # LCCC_RET_XMM_BITS {}", ret_xmm_bits));
+        // The same two facts, for the `vzeroupper` placement: a return that
+        // reads `%ymm0`/`%zmm0` above bit 127 is no place for one.  A width
+        // this could not bound (`RET_XMM_BITS_UNKNOWN`) reads as wide.
+        self.returns_wide_register = ret_xmm_mask & 1 != 0 && ret_xmm_bits > 128;
 
         self.emit_gp_return_liveness_markers(func, vector_ret_in_xmm0);
         self.emit_vex_legal_marker(func);
@@ -4115,21 +4119,25 @@ impl X86Codegen {
             "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
         ];
         let param_classes = self.classify_params_of(func);
-        // A 256- or 512-bit argument arrives in a `%ymm`/`%zmm` register: the
-        // upper halves are in use from the first instruction on, whether or
-        // not this function ever touches the argument at that width (a dead
-        // parameter, one read lane by lane from its home).  The obligation
-        // `dirty_upper_ymm` stands for -- `vzeroupper` in front of a call
-        // that passes no such value and in front of the return -- therefore
-        // starts armed.  GCC (the AVX_U128 entry mode) and Clang
-        // (`X86VZeroUpper`, a YMM live-in) do the same; unarmed,
-        // `void f(__m256 a) { g(); }` ran a legacy-SSE `g` with every XMM
-        // write merging into the stale upper half.
-        if param_classes
-            .iter()
-            .any(|class| matches!(class, ParamClass::F128SseReg { size, .. } if *size > 16))
-        {
-            self.state.dirty_upper_ymm = true;
+        // What the `vzeroupper` placement cannot read off the text
+        // (`x86_vzeroupper`).  A 256- or 512-bit argument arrives in a
+        // `%ymm`/`%zmm` register: the upper halves are in use from the first
+        // instruction on, whether or not this function ever touches the
+        // argument at that width (a dead parameter, one read lane by lane
+        // from its home) -- GCC's AVX_U128 entry mode, Clang's YMM live-in;
+        // without it `void f(__m256 a) { g(); }` ran a legacy-SSE `g` with
+        // every XMM write merging into the stale upper half.  And a return
+        // that hands back a wide register must keep it.  A function without
+        // this line is not touched.
+        if self.places_vzeroupper() {
+            let wide_in = param_classes
+                .iter()
+                .any(|class| matches!(class, ParamClass::F128SseReg { size, .. } if *size > 16));
+            self.state
+                .emit(&crate::backend::x86_vzeroupper::function_marker(
+                    wide_in,
+                    self.returns_wide_register,
+                ));
         }
         self.state.param_classes = param_classes.clone();
         self.state.num_params = func.params.len();
@@ -5064,23 +5072,9 @@ impl X86Codegen {
 
     pub(super) fn emit_epilogue_and_ret_impl(&mut self, frame_size: i64) {
         self.state.flush_epilogue_loc();
-        // IS-20: a function that dirtied upper YMM halves must clean them
-        // before returning, or every legacy-SSE instruction in the caller
-        // pays the AVX-SSE transition penalty (~50-100 cycles on current
-        // Intel). GCC/Clang emit the same vzeroupper-before-ret. The other
-        // two placements are sibcalls (`returns.rs`) and ordinary calls
-        // (`calls.rs`, `emit_vzeroupper_before_call`).
-        // `dirty_upper_ymm` is an obligation, not a permission: it records that
-        // some path wrote bits above 128, but only AVX supplies `vzeroupper`.
-        // Arming is deliberately broad (any ymm/zmm claim or scratch load, so
-        // no writer can forget it), which means a stale or over-eager arm must
-        // never be able to emit an instruction the target cannot execute.
-        // `-mno-sse2 -msse` really does reach here with the flag set, and
-        // emitting `vzeroupper` there is an illegal instruction, not a slow
-        // one -- caught by check_sse2_i32_product.py's SSE1 denial arm.
-        if self.isa.avx && self.state.dirty_upper_ymm {
-            self.state.emit("    vzeroupper");
-        }
+        // No `vzeroupper` here: whether the state this function leaves is
+        // one it must clean is decided per path over the finished text
+        // (`x86_vzeroupper`), not by what was emitted before this return.
         self.emit_epilogue_impl(frame_size);
         if self.state.function_return_thunk {
             // One spelling, shared with the peephole that has to know this

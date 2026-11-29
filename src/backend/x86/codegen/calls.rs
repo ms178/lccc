@@ -1653,38 +1653,12 @@ impl X86Codegen {
         self.state.out.rsp_frame_size -= total_sp_adjust;
     }
 
-    /// Clean dirty upper YMM state before an ordinary call, as GCC 16.2 and
-    /// Clang 23.1.4 do: a legacy-SSE callee otherwise runs every XMM write
-    /// with a merge and a false dependency on the upper half (Skylake and
-    /// later, including the Raptor Lake target) or pays a ~70-cycle state
-    /// transition (Haswell/Broadwell). Sound because SysV keeps no vector
-    /// value in a register across a call: every XMM/YMM register is
-    /// caller-saved and the allocator refuses call-spanning vector homes
-    /// (`spans_any_call`). A YMM/ZMM argument is the one live upper half and
-    /// suppresses it (`call_passes_wide_vector`).
-    ///
-    /// `dirty_upper_ymm` stays set after the call. It is tracked in emission
-    /// order, not per path, so clearing it here would let a path that
-    /// bypasses this call return dirty; the epilogue `vzeroupper` that may
-    /// follow is cheap and never wrong.
-    ///
-    /// A call that DOES pass a `%ymm`/`%zmm` argument arms the obligation
-    /// instead.  The argument is an upper half this function wrote (or was
-    /// handed), and the callee need not give the state back clean: one that
-    /// only reads its vector arguments returns as it was entered (GCC's rule
-    /// for its own callees and this compiler's,
-    /// `elide_vzeroupper_without_upper_writes`).  So the next call that
-    /// takes no such argument, and the return, clean up, as after any other
-    /// 256-bit write.  Clang 23.1 does the same.  GCC 16.2 assumes the callee
-    /// cleaned and lets `int f(v8 *p, v8 *q) { st(p, *q); return 1; }`
-    /// return dirty, as this compiler did: the argument staging loads its
-    /// register through four paths, and none of them armed.
-    fn emit_vzeroupper_before_call(&mut self) {
-        if self.state.call_passes_wide_vector {
-            self.state.dirty_upper_ymm = true;
-        } else if self.isa.avx && self.state.dirty_upper_ymm {
-            self.state.emit("    vzeroupper");
-        }
+    /// Whether the `vzeroupper` placement runs over this function
+    /// (`x86_vzeroupper`): AVX is legal in it, and `-mno-vzeroupper` was not
+    /// given.  The function's marker and the markers of its calls are
+    /// written under this one condition.
+    pub(super) fn places_vzeroupper(&self) -> bool {
+        self.isa.avx && self.vzeroupper
     }
 
     pub(super) fn emit_call_instruction_impl(
@@ -1724,7 +1698,6 @@ impl X86Codegen {
             }) => Some(*preserve_upper_vector_lanes),
             _ => None,
         };
-        // A sibcall cleans at its `jmp` (returns.rs), not here.
         if preserve_upper_vector_lanes.is_none() {
             // The frame planner dropped the call-alignment pad only after
             // predicting that every call of this function converts; a real
@@ -1735,7 +1708,6 @@ impl X86Codegen {
                  did not become a sibling call",
                 self.state.current_func_name
             );
-            self.emit_vzeroupper_before_call();
         }
         if let Some(preserve_upper_vector_lanes) = preserve_upper_vector_lanes {
             let target = if let Some(name) = direct_name {
@@ -1904,6 +1876,23 @@ impl X86Codegen {
         let keep = self.ipa_keep_at(self.state.current_program_point);
         if keep != 0 {
             self.emit_call_marker(format!("    # LCCC_IPA_KEEP {:#06x}", keep));
+        }
+        // What the call does to the upper halves of the vector registers
+        // (`x86_vzeroupper`): it passes a `%ymm`/`%zmm` argument, so no
+        // `vzeroupper` may stand in front of it, or it returns a value in
+        // `%ymm0`/`%zmm0`, so the state is in use behind it.  From the
+        // classification that staged the arguments and stores the result
+        // (`emit_call`).  A call that does neither says nothing: the block
+        // itself tells the placement that this is an ordinary call, which
+        // leaves no vector register alive.  Last, behind every marker another
+        // reader finds by its place.
+        if self.places_vzeroupper()
+            && (self.state.call_passes_wide_vector || self.state.call_returns_wide_vector)
+        {
+            self.emit_call_marker(crate::backend::x86_vzeroupper::call_marker(
+                self.state.call_passes_wide_vector,
+                self.state.call_returns_wide_vector,
+            ));
         }
         self.state.reg_cache.invalidate_all();
         self.flush_pending_vec_store_impl();

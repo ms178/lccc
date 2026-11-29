@@ -26,6 +26,7 @@ pub(crate) mod state; // CodegenState, StackSlot, SlotAddr
 pub(crate) mod traits; // ArchCodegen trait with default implementations
 pub(crate) mod x86_common; // Shared x86/i686 register names, condition codes, asm template parsing
 pub(crate) mod x86_late_text; // -mharden-sls=, -mcld, notrack jump tables: rules on the finished x86 text
+pub(crate) mod x86_vzeroupper; // where `vzeroupper` stands: a dataflow over the text of each x86 function
 pub(crate) mod x86_zmm_homes; // 512-bit vector objects that live in zmm16..zmm31 instead of a stack slot
 pub mod zero_call_used_regs; // -fzero-call-used-regs=* post-peephole return-site zeroing
 
@@ -205,6 +206,10 @@ pub(crate) struct CodegenOptions {
     /// `-mcld`: `cld` in front of every string instruction the compiler
     /// writes (`x86_late_text`).
     pub(crate) cld: bool,
+    /// `-mno-vzeroupper`: no `vzeroupper` is placed where control leaves a
+    /// function with the upper halves of the vector registers in use
+    /// (`x86_vzeroupper`).  The ones a program writes stay.
+    pub(crate) no_vzeroupper: bool,
     /// `-fstack-clash-protection`: probe every 4096-byte page of static and
     /// dynamic stack allocations so a frame cannot jump across a guard page.
     pub(crate) stack_clash_protection: bool,
@@ -887,8 +892,12 @@ impl Target {
                     // so it runs under an ISA legal in all of them.
                     cg.publish_peephole_isa();
                     // Escape hatch for bisecting a suspected peephole miscompile:
-                    // LCCC_NO_PEEPHOLE=1 emits the pre-peephole assembly verbatim.
+                    // LCCC_NO_PEEPHOLE=1 emits the pre-peephole assembly as it
+                    // is -- with `vzeroupper` placed, which is no rewrite of
+                    // what the code generator wrote but the rest of it.
                     let asm = if std::env::var_os("LCCC_NO_PEEPHOLE").is_some() {
+                        let mut raw = raw;
+                        x86_vzeroupper::place_vzeroupper(&mut raw, x86_vzeroupper::Markers::Keep);
                         x86::codegen::peephole::strip_volatile_markers(raw)
                     } else {
                         x86::codegen::peephole::peephole_optimize_with_config(
@@ -946,6 +955,12 @@ impl Target {
                     opts.debug_info,
                     source_mgr,
                 );
+                // Where `vzeroupper` stands (`x86_vzeroupper`).  In front of
+                // the peephole here, which reads adjacent lines and is not to
+                // learn the markers: they are taken out again.  It has always
+                // seen the instruction where the code generator put it.
+                let mut raw = raw;
+                x86_vzeroupper::place_vzeroupper(&mut raw, x86_vzeroupper::Markers::Strip);
                 // Same bisection escape hatch as x86-64: LCCC_NO_PEEPHOLE=1
                 // emits the pre-peephole assembly verbatim. Without this the
                 // i686 peepholes could not be ruled out when triaging a

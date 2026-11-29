@@ -293,6 +293,9 @@ pub struct I686Codegen {
     /// 128-bit VEX spellings of the i686 backend; there is no text-level
     /// legacy-to-VEX pass on this target to rescue a legacy SSE spelling.
     pub(super) avx_enabled: bool,
+    /// Whether `vzeroupper` is placed (`x86_vzeroupper`): unless
+    /// `-mno-vzeroupper`.  See [`I686Codegen::places_vzeroupper`].
+    pub(super) vzeroupper: bool,
     /// Final TU permission for SSE1 `movups` copies. This is independent of
     /// SSE2/AVX: no-SSE targets retain the scalar bit-exact copy loops.
     pub(super) sse_enabled: bool,
@@ -785,6 +788,7 @@ impl I686Codegen {
             prefetch_isa: None,
             avx2_enabled: false,
             avx_enabled: false,
+            vzeroupper: true,
             sse_enabled: false,
             sse2_scalar_enabled: true,
             fisttp_enabled: true,
@@ -832,6 +836,7 @@ impl I686Codegen {
         self.prefetch_isa = (!opts.no_prefetch).then_some(opts.x86_prefetch);
         self.avx2_enabled = opts.i686_avx2;
         self.avx_enabled = opts.i686_avx;
+        self.vzeroupper = !opts.no_vzeroupper;
         self.sse_enabled = !opts.no_sse && !opts.general_regs_only;
         self.sse2_scalar_enabled = !opts.i686_no_sse2 && !opts.general_regs_only;
         self.fisttp_enabled = self.sse2_scalar_enabled && !opts.i686_no_sse3;
@@ -2378,6 +2383,7 @@ impl I686Codegen {
                 emit!(self.state, "    call {}", name);
             }
         }
+        self.emit_upper_state_marker();
 
         // Variadic fastcall falls back to SysV cdecl, including its hidden
         // record-result pointer rule: the callee still pops that one word.
@@ -3714,16 +3720,20 @@ impl ArchCodegen for I686Codegen {
                     crate::common::types::EightbyteClass::Sse,
                     crate::common::types::EightbyteClass::SseUp,
                 ];
-        // `call_passes_wide_vector` gates the pre-call vzeroupper
-        // (calls.rs). This override bypasses the generic `emit_call` that
-        // publishes it, so set it here: conservatively first (any by-value
-        // aggregate wider than 16 bytes, a superset of %ymm/%zmm vectors;
-        // fastcall keeps this), exactly below once the standard path has
-        // classified. A spurious `true` only skips the cleanup; a stale
-        // `false` would zero a YMM argument.
+        // What the call's marker says to the `vzeroupper` placement
+        // (`x86_vzeroupper`, `emit_upper_state_marker`).  This override
+        // bypasses the generic `emit_call` that publishes the two facts, so
+        // they are set here: the argument one conservatively first (any
+        // by-value aggregate wider than 16 bytes, a superset of %ymm/%zmm
+        // vectors; fastcall keeps this), exactly below once the standard
+        // path has classified. A spurious `true` only leaves a callee
+        // uncleaned; a stale `false` would zero a YMM argument.
         self.state.call_passes_wide_vector = struct_arg_sizes
             .iter()
             .any(|size| size.is_some_and(|bytes| bytes > 16));
+        self.state.call_returns_wide_vector =
+            crate::backend::call_abi::hidden_vector_return_bytes(is_sret, ret_eightbyte_classes)
+                .is_some_and(|bytes| bytes > 16);
         if is_fastcall {
             let gp3_dest = returns_i686_ext_vector_gp3.then(|| dest.clone()).flatten();
             let xmm_dest = returns_i686_xmm.then(|| dest.clone()).flatten();

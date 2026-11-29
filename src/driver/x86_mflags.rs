@@ -490,7 +490,6 @@ mod tests {
             "-mtls-direct-seg-refs",
             "-mdirect-extern-access",
             "-mieee-fp",
-            "-mvzeroupper",
             "-masm=att",
             "-mlam=none",
             "-minstrument-return=none",
@@ -592,7 +591,6 @@ mod tests {
             "-mno-push-args",
             "-mrecip",
             "-m8bit-idiv",
-            "-mno-vzeroupper",
             "-mno-ieee-fp",
             "-mhle",
             "-mno-default",
@@ -749,6 +747,8 @@ mod tests {
             "-mno-fentry",
             "-mfentry-name=foo",
             "-mfunction-return=keep",
+            "-mvzeroupper",
+            "-mno-vzeroupper",
         ] {
             assert!(is_refusal(&outcome(arg, &X64), "internal error"), "{arg}");
         }

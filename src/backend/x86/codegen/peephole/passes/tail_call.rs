@@ -74,6 +74,9 @@ pub(super) fn optimize_tail_calls(store: &mut LineStore, infos: &mut [LineInfo])
     let mut func_suppress_tailcall = false;
     // Track whether we're inside a function (seen pushq %rbp or label)
     let mut in_function = false;
+    // Whether `vzeroupper` is placed in this function afterwards (its
+    // prologue carries the marker of `x86_vzeroupper`).
+    let mut places_vzeroupper = false;
     // Simulated net %rsp displacement vs. function entry, in bytes.
     //
     // STACK-WINDOW SOUNDNESS GATE (see module docs, item 3): `None` = unknown
@@ -98,6 +101,7 @@ pub(super) fn optimize_tail_calls(store: &mut LineStore, infos: &mut [LineInfo])
                 // A global label (not starting with .L) indicates a new function
                 if !trimmed.starts_with(".L") {
                     func_suppress_tailcall = false;
+                    places_vzeroupper = false;
                     in_function = true;
                     // Function boundary: known depth again. A global label only
                     // starts a new translation unit's function stream here.
@@ -116,11 +120,17 @@ pub(super) fn optimize_tail_calls(store: &mut LineStore, infos: &mut [LineInfo])
                 let trimmed = infos[i].trimmed(line);
                 if trimmed == ".cfi_startproc" {
                     func_suppress_tailcall = false;
+                    places_vzeroupper = false;
                     in_function = true;
                     depth = Some(0);
                 }
                 i += 1;
                 continue;
+            }
+            LineKind::Empty => {
+                places_vzeroupper |= crate::backend::x86_vzeroupper::is_function_marker(
+                    infos[i].trimmed(store.get(i)),
+                );
             }
             _ => {}
         }
@@ -225,16 +235,29 @@ pub(super) fn optimize_tail_calls(store: &mut LineStore, infos: &mut [LineInfo])
             let trimmed = infos[i].trimmed(call_line);
 
             if let Some(jmp_text) = convert_call_to_jmp(trimmed) {
+                // The jump is the call, and says so to the `vzeroupper`
+                // placement in the words of the call's own marker block,
+                // which stays where the call stood: whether a `%ymm`/`%zmm`
+                // argument travels with it.  A jump to a symbol that says
+                // nothing is a transfer the placement knows nothing about,
+                // and it then leaves the callee to run in whatever state
+                // this function made.
+                let mut jump = format!("    {jmp_text}");
+                if places_vzeroupper {
+                    let wide_args = crate::backend::x86_vzeroupper::block_passes_wide_argument(
+                        (i + 1..len)
+                            .filter(|&k| !infos[k].is_nop())
+                            .map(|k| store.get(k)),
+                    );
+                    jump.push('\n');
+                    jump.push_str(&crate::backend::x86_vzeroupper::tail_marker(wide_args));
+                }
+
                 // NOP the call
                 mark_nop(&mut infos[i]);
 
                 // Replace the `ret` with `jmp TARGET`
-                replace_line(
-                    store,
-                    &mut infos[ret_idx],
-                    ret_idx,
-                    format!("    {}", jmp_text),
-                );
+                replace_line(store, &mut infos[ret_idx], ret_idx, jump);
 
                 changed = true;
             }

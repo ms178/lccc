@@ -143,9 +143,9 @@ for _name in ('8bit-idiv', 'avx256-split-unaligned-load', 'avx256-split-unaligne
 B('dispatch-scheduler', both(H(TUNING)), None)
 B('default', None, both(H('`-mno-default` clears GCC\'s tuning features: ' + TUNING)))
 B('vzeroupper',
-  both(S('`vzeroupper` is written before a call or return whenever a 256-bit register was written')),
-  both(H('`vzeroupper` stays where it is written: it avoids a transition penalty and changes no value '
-         'the ABI defines')))
+  both(E('`vzeroupper` is placed where control leaves a function for code that was handed no 256-bit '
+         'register, with the upper halves in use; GCC\'s default, and LCCC\'s')),
+  both(E('no `vzeroupper` is placed; the ones a program writes with `_mm256_zeroupper` stay')))
 B('hle', both(H('the XACQUIRE and XRELEASE prefixes are hints to elide a lock; an atomic operation '
                 'without them does the same thing on every processor')),
   both(S('no XACQUIRE or XRELEASE prefix is ever generated')))

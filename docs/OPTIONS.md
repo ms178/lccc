@@ -44,6 +44,8 @@ Accepted **and** observed to do what it says.  The *Effect* column names the evi
 | `-mlong-double-80` | names the `long double` the compiler has (x87, 64-bit mantissa) | macros: `__LDBL_MANT_DIG__ 64`; `__SIZEOF_LONG_DOUBLE__ 16` |
 | `-O2 -mtls-direct-seg-refs` | names what the compiler does: a thread-local is read at `%fs:` | asm: `%fs:` |
 | `-mapx-inline-asm-use-gpr32` | defines GCC's macro of that name | macros: `__APX_INLINE_ASM_USE_GPR32__ 1` |
+| `-O2 -mavx2 -mvzeroupper` | the default with AVX: the upper halves a function used are zeroed before it calls code that was handed no wide register (`x86_vzeroupper`) | asm: `^\s*vzeroupper\n(?:.*\n)*?\s*call\s+g\b` |
+| `-O2 -mavx2 -mno-vzeroupper` | no `vzeroupper` is placed; what the program writes itself (`_mm256_zeroupper`) stays | asm: `%ymm`; absent `vzeroupper` |
 | `-O2 -fno-omit-frame-pointer` | keeps the frame pointer (`pushq %rbp`) | asm: `pushq\s+%rbp` |
 | `-O2 -fno-asynchronous-unwind-tables` | no `.cfi_*` unwind directives | asm: absent `\.cfi_startproc` |
 | `-O2 -fpatchable-function-entry=2` | two `nop`s at entry and a `__patchable_function_entries` record | asm: `__patchable_function_entries`; `^\s*nop$` |
@@ -65,7 +67,6 @@ Accepted with a warning; the compiler does nothing with it.  Builds that pass th
 | `-Wmaybe-uninitialized` | no maybe-uninitialized diagnostics are produced | `tolerated but not implemented` |
 | `-gz` | debug sections are not compressed | `not supported` |
 | `-mbranch-cost=3` | a tuning preference, like the other hints of docs/x86-machine-options.md | `tolerated but not implemented` |
-| `-mno-vzeroupper` | `vzeroupper` stays where the compiler writes it | `tolerated but not implemented` |
 | `-fxyzzy-lccc-control` | unknown `-f` options are accepted with a warning (negative control) | `tolerated but not implemented` |
 | `-Wxyzzy-lccc-control` | unknown `-W` options are accepted with a warning (negative control) | `tolerated but not implemented` |
 

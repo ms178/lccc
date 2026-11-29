@@ -386,6 +386,11 @@ gate "i128-atomic-reproducer" fast \
 gate "sibcall-shapes" fast \
     env CCC="$LCCC" GCC="${GCC:-gcc-16}" \
     bash tests/regression/check_sibcall_shapes.sh
+# Where `vzeroupper` stands: the second reader of the assembly with its
+# controls, the places, and what must not be there (see the script's header).
+gate "vzeroupper-placement" fast \
+    env CCC="$LCCC" \
+    bash tests/regression/check_vzeroupper_placement.sh
 # Vectors through calls, differentially against gcc-16: both sides of the
 # call, eight flag sets, generated programs (see the script's header).
 gate "vector-call-differential-a" fast \

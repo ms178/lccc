@@ -1422,6 +1422,7 @@ pub trait ArchCodegen: crate::backend::inline_asm::InlineAsmEmitter {
         self.state().call_passes_wide_vector = arg_classes
             .iter()
             .any(|class| matches!(class, CallArgClass::StructXmmReg { size, .. } if *size > 16));
+        self.state().call_returns_wide_vector = vector_return_bytes.is_some_and(|bytes| bytes > 16);
         self.emit_call_reg_args(
             args,
             &arg_classes,

@@ -460,7 +460,7 @@
     "backend-contracts-b": {
       "group": "backend-contracts",
       "mode": "shell",
-      "predicted_gate_seconds": 709.16,
+      "predicted_gate_seconds": 734.56,
       "shards": 2,
       "step": "Verify remaining fast local contracts (shard b of 2)",
       "steps": [
@@ -1035,6 +1035,10 @@
         {
           "measured_s": 105.1,
           "name": "python3 scripts/vector_call_differential.py --check --lccc target/fastbuild/lccc --gcc gcc-16 --seeds 16..24 --jobs 4"
+        },
+        {
+          "measured_s": 25.4,
+          "name": "env CCC=target/fastbuild/lccc bash tests/regression/check_vzeroupper_placement.sh"
         }
       ]
     },

@@ -3644,6 +3644,12 @@ impl Driver {
                 // compiler writes (`backend::x86_late_text`).
                 "-mcld" if self.target_is_x86() => self.mcld = true,
                 "-mno-cld" if self.target_is_x86() => self.mcld = false,
+                // -mno-vzeroupper: the compiler places no `vzeroupper` of
+                // its own (`backend::x86_vzeroupper`); the ones a program
+                // writes with `_mm256_zeroupper` stay.  GCC 16.2 does the
+                // same, and has it on by default wherever AVX is.
+                "-mvzeroupper" if self.target_is_x86() => self.mno_vzeroupper = false,
+                "-mno-vzeroupper" if self.target_is_x86() => self.mno_vzeroupper = true,
                 // GCC's macro of the same name, and nothing else: no `asm`
                 // operand is given one of r16 to r31 here.
                 "-mapx-inline-asm-use-gpr32" if self.target_is_x86() => {
@@ -9983,6 +9989,12 @@ mod x86_mflag_policy_tests {
         assert!(!parse(&[]).mcld);
         assert!(parse(&["-mcld"]).mcld);
         assert!(!parse(&["-mcld", "-mno-cld"]).mcld);
+        // The last of the two forms decides.
+        assert!(!parse(&[]).mno_vzeroupper);
+        assert!(!parse(&["-mvzeroupper"]).mno_vzeroupper);
+        assert!(parse(&["-mno-vzeroupper"]).mno_vzeroupper);
+        assert!(!parse(&["-mno-vzeroupper", "-mvzeroupper"]).mno_vzeroupper);
+        assert!(parse(&["-mvzeroupper", "-mno-vzeroupper"]).mno_vzeroupper);
         let named = parse(&["-mfentry-name=my_entry", "-mfentry-section=.my_records"]);
         assert_eq!(named.mcount_submode.fentry_symbol(), "my_entry");
         assert_eq!(named.mcount_submode.record_section_name(), ".my_records");

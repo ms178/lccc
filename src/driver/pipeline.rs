@@ -317,6 +317,8 @@ pub struct Driver {
     /// `-mcld`: `cld` in front of the string instructions the compiler
     /// writes.
     pub(super) mcld: bool,
+    /// `-mno-vzeroupper`: the compiler places no `vzeroupper` of its own.
+    pub(super) mno_vzeroupper: bool,
     /// `-mapx-inline-asm-use-gpr32`: GCC's macro of that name. The
     /// permission it stands for (r16 to r31 for `asm` operands) is not
     /// used.
@@ -942,6 +944,7 @@ impl Driver {
             mcount_submode: crate::backend::McountInstrumentation::default(),
             harden_sls: crate::backend::x86_late_text::HardenSls::default(),
             mcld: false,
+            mno_vzeroupper: false,
             apx_inline_asm_use_gpr32: false,
             x86_deferred_mflags: Vec::new(),
             x86_code_model_name: None,
@@ -5140,6 +5143,7 @@ impl Driver {
             cf_protection_branch: self.cf_protection_branch,
             harden_sls: self.harden_sls,
             cld: self.mcld,
+            no_vzeroupper: self.mno_vzeroupper,
             stack_clash_protection: self.stack_clash_protection,
             stack_protector_guard: (self.stack_protector_mode
                 != crate::backend::stack_protector::StackProtectorMode::None)

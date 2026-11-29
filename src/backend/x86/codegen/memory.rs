@@ -4156,10 +4156,13 @@ impl X86Codegen {
         self.state.invalidate_vec_peephole();
 
         // A complete 64-byte assignment is the profitable boundary for YMM:
-        // four memory instructions replace eight XMM instructions, and an
-        // explicit vzeroupper prevents any later legacy-SSE transition. Smaller
-        // 32/48-byte copies stay XMM (the vzeroupper cost erases their one- or
-        // two-instruction saving in hot struct loops).
+        // four memory instructions replace eight XMM instructions.  Smaller
+        // 32/48-byte copies stay XMM (the `vzeroupper` the wide registers ask
+        // for where control leaves the function erases their one- or
+        // two-instruction saving in hot struct loops).  Where that
+        // `vzeroupper` stands is decided over the finished text
+        // (`x86_vzeroupper`): one behind every copy made a loop of copies
+        // pay for each.
         if size == 64
             && self.avx2_enabled
             && !self.no_sse
@@ -4177,10 +4180,6 @@ impl X86Codegen {
                 self.state.emit("    vmovdqu 32(%rsi), %ymm1");
                 self.state.emit("    vmovdqu %ymm1, 32(%rdi)");
             }
-            self.state.emit("    vzeroupper");
-            // This copy cleans only its own YMM writes. `dirty_upper_ymm` is
-            // tracked in emission order, not per path, so it must keep any
-            // dirt an earlier-emitted block left on a path that bypasses it.
             self.state.reg_cache.invalidate_all();
             return;
         }

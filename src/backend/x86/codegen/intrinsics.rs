@@ -10556,10 +10556,8 @@ impl X86Codegen {
             self.state.emit("    vmovshdup %xmm0, %xmm1");
             self.state.emit("    vaddss %xmm1, %xmm0, %xmm0");
         }
-        self.state.emit("    vzeroupper");
-        // This sequence cleans only its own YMM writes. `dirty_upper_ymm` is
-        // tracked in emission order, not per path, so it must keep any dirt
-        // an earlier-emitted block left on a path that bypasses this one.
+        // The `%ymm0` this wrote is cleaned where control leaves the
+        // function (`x86_vzeroupper`), not behind every use of the kernel.
         self.state.direct_fp_result = Some(dest.0);
     }
 

@@ -600,18 +600,43 @@ impl I686Codegen {
     ) {
         // x87 registers are caller-saved: drop any cached st(0) copy first.
         self.flush_x87_pending_copy();
-        // Clean dirty upper YMM state before the call, as GCC 16.2 does on
-        // i386 too; a YMM/ZMM argument (`call_passes_wide_vector`) is the
-        // one live upper half: it suppresses the cleanup and arms the
-        // obligation for whatever follows the call. The x86-64 twin
-        // (`emit_vzeroupper_before_call`) documents the soundness argument,
-        // why the flag stays set after the call, and why such a call arms.
-        if self.state.call_passes_wide_vector {
-            self.state.dirty_upper_ymm = true;
-        } else if self.state.dirty_upper_ymm {
-            self.state.emit("    vzeroupper");
-        }
         self.emit_pending_static_chain("ecx");
+        self.emit_call_text(direct_name, func_ptr, indirect);
+        self.emit_upper_state_marker();
+    }
+
+    /// Whether the `vzeroupper` placement runs over this module
+    /// (`x86_vzeroupper`): AVX is on, and `-mno-vzeroupper` was not given.
+    pub(super) fn places_vzeroupper(&self) -> bool {
+        self.avx_enabled && self.vzeroupper
+    }
+
+    /// What the call just written does to the upper halves of the vector
+    /// registers, for the `vzeroupper` placement: whether it passes a
+    /// `%ymm`/`%zmm` argument (no `vzeroupper` may stand in front of it) and
+    /// whether it returns a value in `%ymm0`/`%zmm0` (the state is in use
+    /// behind it).  IA-32 has no other marker behind a call, so this line is
+    /// also what tells the placement that the call is one under the ABI --
+    /// the PC thunk and the helpers called by name keep the registers a
+    /// `vzeroupper` in front of them would destroy.  The placement takes the
+    /// line out again: the peephole reads adjacent lines.
+    pub(super) fn emit_upper_state_marker(&mut self) {
+        if self.places_vzeroupper() {
+            self.state
+                .emit(&crate::backend::x86_vzeroupper::call_marker(
+                    self.state.call_passes_wide_vector,
+                    self.state.call_returns_wide_vector,
+                ));
+        }
+    }
+
+    /// The `call` itself, in the spelling the target of it asks for.
+    fn emit_call_text(
+        &mut self,
+        direct_name: Option<&str>,
+        func_ptr: Option<&Operand>,
+        indirect: bool,
+    ) {
         if let Some(name) = direct_name {
             if self.state.needs_got_call(name) {
                 let n = name.split('@').next().unwrap_or(name);

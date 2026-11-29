@@ -24,15 +24,6 @@ impl X86Codegen {
             preserve_upper_vector_lanes,
         }) = self.state.pending_sibcall.take()
         {
-            // IS-20 discipline, same as `emit_epilogue_and_ret_impl`: clean
-            // dirty upper lanes before an ordinary tail callee. A YMM/ZMM
-            // argument is the exception: vzeroupper would destroy the value
-            // being handed over. Such a callee uses the AVX ABI and owns the
-            // eventual cleanup before it returns to our caller.
-            if self.isa.avx && self.state.dirty_upper_ymm && !preserve_upper_vector_lanes {
-                self.state.emit("    vzeroupper");
-            }
-            self.emit_epilogue_impl(frame_size);
             let markers = std::mem::take(&mut self.state.sibcall_marker_lines);
             // Every form is one `jmp` line except the inline retpoline
             // (a `call`/`pause`/`lfence`/`ret` thunk), which stays unmarked:
@@ -44,6 +35,17 @@ impl X86Codegen {
                     !self.state.indirect_branch_thunk_inline
                 }
             };
+            // Whether the tail callee is entered with the upper halves of
+            // the vector registers clean is the placement's business
+            // (`x86_vzeroupper`), which reads the marked jump below.  The
+            // unmarked form it cannot read, so that one is cleaned here,
+            // whatever the state: the callee takes no `%ymm`/`%zmm` argument
+            // (one that does must get it whole), and next to a retpoline the
+            // instruction is noise.
+            if !single_jump && self.places_vzeroupper() && !preserve_upper_vector_lanes {
+                self.state.emit("    vzeroupper");
+            }
+            self.emit_epilogue_impl(frame_size);
             match target {
                 SibcallTarget::Direct(name) => {
                     // Same formatting path as `emit_call` uses for call
@@ -95,12 +97,7 @@ impl X86Codegen {
                         self.emit_epilogue_and_ret_impl(frame_size);
                     } else {
                         self.avx_load_arg_to(val, "ymm0");
-                        // No `vzeroupper` on this exit (see the hidden-buffer
-                        // path below): it would zero the upper lanes of
-                        // the value just loaded.
-                        let dirty = std::mem::replace(&mut self.state.dirty_upper_ymm, false);
                         self.emit_epilogue_and_ret_impl(frame_size);
-                        self.state.dirty_upper_ymm = dirty;
                     }
                     return;
                 }
@@ -138,12 +135,10 @@ impl X86Codegen {
                 let (mov, reg) = super::calls::vector_reg_move(self.vector_ret_buffer_bytes, 0);
                 self.state
                     .emit_fmt(format_args!("    {mov} (%rax), %{reg}"));
-                // No `vzeroupper` on this exit: it would zero the upper
-                // lanes of the value just loaded. GCC/Clang skip it as
-                // well (a `%ymm0`/`%zmm0` return has an AVX-aware caller).
-                let dirty = std::mem::replace(&mut self.state.dirty_upper_ymm, false);
+                // No `vzeroupper` behind this: the function's marker says
+                // that its return hands back a wide register
+                // (`returns_wide_register`).
                 self.emit_epilogue_and_ret_impl(frame_size);
-                self.state.dirty_upper_ymm = dirty;
                 return;
             }
             if ret_ty.is_long_double() {

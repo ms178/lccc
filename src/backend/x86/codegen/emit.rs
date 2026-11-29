@@ -1154,6 +1154,14 @@ pub struct X86Codegen {
     /// Per-function measured copy policy: only audited wide conversion/cast
     /// webs use ZMM aggregate copies. Plain memcpy loops retain YMM.
     pub(super) wide_simd_copies: bool,
+    /// Whether `vzeroupper` is placed (`x86_vzeroupper`): unless
+    /// `-mno-vzeroupper`.  See [`X86Codegen::places_vzeroupper`].
+    pub(super) vzeroupper: bool,
+    /// Whether a return of the function being emitted reads `%ymm0` or
+    /// `%zmm0` above bit 127: decided where the `# LCCC_RET_XMM_BITS` marker
+    /// is, said to the `vzeroupper` placement with the parameters
+    /// (`emit_store_params_impl`).
+    pub(super) returns_wide_register: bool,
     /// The 512-bit vector objects of the current function that live in a
     /// register: the `Alloca`'s value to the number of its `zmm` register
     /// (`IrFunction::zmm_homes`, decided by `backend::x86_zmm_homes`). Such
@@ -1785,6 +1793,8 @@ impl X86Codegen {
             isa: super::super::isa::X86Isa::default(),
             avx512_enabled: false,
             wide_simd_copies: false,
+            vzeroupper: true,
+            returns_wide_register: false,
             zmm_homes: FxHashMap::default(),
             avx512vl_enabled: false,
             optimize_for_size: false,
@@ -1918,6 +1928,7 @@ impl X86Codegen {
         self.set_patchable_function_entry(opts.patchable_function_entry);
         self.set_mcount(opts.mcount);
         self.set_cf_protection_branch(opts.cf_protection_branch);
+        self.vzeroupper = !opts.no_vzeroupper;
         self.function_alignment = opts.function_alignment;
         self.skip_rax_setup = opts.skip_rax_setup;
         self.set_no_sse(opts.no_sse);

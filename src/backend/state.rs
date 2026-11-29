@@ -719,6 +719,12 @@ pub struct CodegenState {
     /// The sibcall exit applies the identical test
     /// (`SibcallPending::preserve_upper_vector_lanes`).
     pub call_passes_wide_vector: bool,
+    /// Does the call being emitted return a 256/512-bit vector in
+    /// `%ymm0`/`%zmm0` (the `vector_return_bytes` of its classification)?
+    /// With `call_passes_wide_vector` this is what the call's marker block
+    /// tells the `vzeroupper` placement (`x86_vzeroupper`): such a call
+    /// leaves the upper halves in use.
+    pub call_returns_wide_vector: bool,
     /// Was a `SetStaticChain` emitted since the last call/transfer emission?
     ///
     /// The nested-call lowering stages the static chain into %r10 directly
@@ -1158,6 +1164,7 @@ impl CodegenState {
             call_calling_convention: Default::default(),
             call_shadow_active: false,
             call_passes_wide_vector: false,
+            call_returns_wide_vector: false,
             chain_call: false,
             call_gp_arg_count: 6,
             call_fp_arg_count: None,
@@ -1558,6 +1565,7 @@ impl CodegenState {
         self.chain_call = false;
         self.call_is_variadic = false;
         self.call_passes_wide_vector = false;
+        self.call_returns_wide_vector = false;
         self.call_gp_arg_count = 6;
         self.call_fp_arg_count = None;
         self.value_locations.clear();

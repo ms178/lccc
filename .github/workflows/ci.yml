@@ -3508,6 +3508,14 @@ jobs:
         # Vectors through calls, the second half of the generated programs
         # (shard a runs seeds 0..8).
         python3 scripts/vector_call_differential.py --check --lccc target/fastbuild/lccc --gcc gcc-16 --seeds 16..24 --jobs 4
+        # Where `vzeroupper` stands (src/backend/x86_vzeroupper.rs): a second
+        # reader of the assembly over the fixture and the benchmark kernels,
+        # each time with its two controls; the places of the shapes the
+        # placement exists for (the call inside a loop, the arm that
+        # dirties, the conditional sibling call taken apart, the zero fill);
+        # and what -mno-vzeroupper, a build without AVX and IA-32 must not
+        # have.
+        env CCC=target/fastbuild/lccc bash tests/regression/check_vzeroupper_placement.sh
         python3 scripts/edg_corpus_mine.py selftest
         # IPA-RA must not summarize weak/interposable bodies: a strong
         # override linked from another TU clobbers %r8-%r11 (was 55, not 79)

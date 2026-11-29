@@ -1233,6 +1233,21 @@ impl I686Codegen {
         let param_homes = ParamAllocaIndex::build(func);
         let config = self.call_abi_config();
         let param_classes = classify_params(func, &config);
+        // What the `vzeroupper` placement cannot read off the text
+        // (`x86_vzeroupper`): a `%ymm`/`%zmm` argument puts the upper halves
+        // in use from the first instruction on, whether or not the parameter
+        // has a home to be stored to (a dead one has none), and a return
+        // that hands back a wide register must keep it.  As on x86-64.
+        if self.places_vzeroupper() {
+            let wide_in = param_classes
+                .iter()
+                .any(|class| matches!(class, ParamClass::F128SseReg { size, .. } if *size > 16));
+            self.state
+                .emit(&crate::backend::x86_vzeroupper::function_marker(
+                    wide_in,
+                    self.vector_ret_buffer_bytes > 16,
+                ));
+        }
         self.state.param_classes = param_classes.clone();
         self.state.num_params = func.params.len();
         self.state.func_is_variadic = func.is_variadic;
@@ -2194,12 +2209,9 @@ impl I686Codegen {
 
     pub(super) fn emit_epilogue_and_ret_impl(&mut self, frame_size: i64) {
         self.state.flush_epilogue_loc();
-        // Same discipline as x86-64 (and GCC on i386): a function that wrote
-        // YMM/ZMM upper state cleans it before returning, or the caller's
-        // legacy-SSE code pays the AVX-SSE transition / false-dependency cost.
-        if self.state.dirty_upper_ymm {
-            self.state.emit("    vzeroupper");
-        }
+        // No `vzeroupper` here: whether this return leaves a state the
+        // function must clean is decided per path over the text
+        // (`x86_vzeroupper`), as on x86-64.
         self.emit_epilogue(frame_size);
         let cleanup = if self.is_fastcall && !self.is_variadic {
             // Fastcall owns the whole compacted argument area, including
