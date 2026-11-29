@@ -128,7 +128,7 @@ pub(super) fn direct_vector_load_width(op: IntrinsicOp) -> Option<usize> {
 /// relaxation.  Address operands (for example the base of `LoadF64x4`) are
 /// deliberately not vector-value operands even though the backend also reads
 /// memory through them.  Scalar/immediate positions are likewise excluded.
-pub(super) fn pointer_vector_arg_width(op: IntrinsicOp, index: usize) -> Option<usize> {
+pub(crate) fn pointer_vector_arg_width(op: IntrinsicOp, index: usize) -> Option<usize> {
     if matches!(op, IntrinsicOp::AvxWiden(_)) {
         return (index == 0).then_some(16);
     }

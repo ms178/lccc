@@ -452,15 +452,6 @@ pub(crate) fn sibcall_function_use_counts(
     }
     let refused = func.blocks.iter().any(|b| {
         b.instructions.iter().any(|inst| match inst {
-            // A live LOCAL alloca's address could reach the tail callee.
-            // Checked incoming MEMORY parameter homes are different:
-            // their storage belongs to the caller's argument area and
-            // remains above the tail callee's frame after our epilogue.
-            // Keep refusing every ordinary or dynamic local object.
-            Instruction::Alloca { dest, .. } => {
-                !incoming_byval_slots.contains_key(&dest.0)
-                    && sibcall_use_counts.get(&dest.0).copied().unwrap_or(0) > 0
-            }
             // Dynamic stack allocation: memory below %rsp, and the
             // epilogue would hand the tail callee unowned stack.
             Instruction::DynAlloca { .. } => true,
@@ -469,7 +460,23 @@ pub(crate) fn sibcall_function_use_counts(
             _ => false,
         })
     });
-    (!refused).then_some(sibcall_use_counts)
+    if refused {
+        return None;
+    }
+    // The address of a LOCAL object could reach the tail callee, which runs
+    // on the stack that held it.  A local that is only ever accessed -- a
+    // parameter that is read, a variable that is assigned and loaded, the
+    // stack object a vector waits in between two operations -- has no
+    // address anyone else holds, and the frame can go.  Checked incoming
+    // MEMORY parameter homes are different again: their storage belongs to
+    // the caller's argument area and remains above the tail callee's frame
+    // after our epilogue, so their address may go anywhere.
+    if crate::backend::local_escape::local_address_escapes(func, |id| {
+        incoming_byval_slots.contains_key(&id)
+    }) {
+        return None;
+    }
+    Some(sibcall_use_counts)
 }
 
 /// GEP/`Add`/`Sub` with a constant offset foldable into a Load/Store.
@@ -7321,15 +7328,12 @@ fn generate_function_body(
 
     // Sibling-call site analysis (TODO-3 / §5b of the codegen-gaps ledger),
     // part 1: the function-level guards and the whole-function use counts,
-    // computed once. The conversion is sound only when no Alloca whose
-    // ADDRESS IS USED survives (a used alloca's pointer could reach the
-    // tail callee, and the epilogue hands it unowned stack — the design's
-    // "no Alloca whose address escapes", with "used anywhere" as the
-    // conservative proxy: a Load/Store through it before the epilogue is
-    // harmless, but distinguishing that from an address that reaches the
-    // callee costs coverage, never correctness, to refuse). A DEAD alloca
-    // (zero uses — the lowering's artifacts, e.g. an unused parameter temp)
-    // is just frame space the epilogue discards: allowed. DynAlloca is
+    // computed once. The conversion is sound only when no Alloca's
+    // ADDRESS ESCAPES (a pointer to a local could reach the tail callee,
+    // and the epilogue hands it unowned stack): the design's "no Alloca
+    // whose address escapes", decided by `local_escape::local_address_escapes`
+    // -- a local that is only loaded and stored through, in any number of
+    // places, is frame space the epilogue discards. DynAlloca is
     // refused on sight (its memory lives below %rsp); inline asm anywhere
     // is refused on sight (the design's "no live inline-asm barrier", made
     // function-wide: an IR-level analysis cannot bound the asm's stack

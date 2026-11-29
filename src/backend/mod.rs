@@ -32,6 +32,7 @@ pub mod zero_call_used_regs; // -fzero-call-used-regs=* post-peephole return-sit
 // Register allocation and liveness analysis
 pub(crate) mod live_range; // Linear scan data structures (LiveRange, LinearScanAllocator)
 pub(crate) mod liveness; // Live interval computation
+pub(crate) mod local_escape; // Whether the address of a local stack object leaves its accesses
 pub(crate) mod location_alloc;
 pub(crate) mod narrow_copy; // Bounded aggregate tail copy, shared by both x86 backends
 pub(crate) mod regalloc; // Linear scan register allocator
