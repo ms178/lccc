@@ -3443,6 +3443,46 @@ impl X86Codegen {
                 return;
             }
             // A non-XMM register home falls through to the generic copy.
+        } else if let Some(held) = match src {
+            Operand::Value(v) => self.xmm_home_of_16_byte_value(v.0),
+            Operand::Const(_) => None,
+        } {
+            // The source is homed in an XMM register: all 128 bits of that
+            // register are the value, and the copy is one register move or
+            // one 16-byte store.  The pair path below is right as well
+            // (`operand_to_rax_rdx` extracts both halves from the register),
+            // but it is four instructions and two domain crossings for it.
+            self.flush_pending_vec_store_impl();
+            if let Some(home) = self
+                .reg_assignments
+                .get(&dest.0)
+                .copied()
+                .filter(|r| is_xmm_reg(*r))
+            {
+                let target = phys_reg_name(home);
+                if target != held {
+                    let mov = self.xmm_move(true);
+                    self.state
+                        .emit_fmt(format_args!("    {mov} %{held}, %{target}"));
+                }
+                self.state.vec_claim_live_reg(dest.0, target);
+                self.state.reg_cache.invalidate_all();
+                return;
+            }
+            if !self.reg_assignments.contains_key(&dest.0) {
+                if let Some(slot) = self.state.get_slot(dest.0) {
+                    let mov = self.xmm_move(false);
+                    self.state
+                        .out
+                        .emit_instr_reg_rbp(&format!("    {mov}"), held, slot.0);
+                    self.state.i128_values.insert(dest.0);
+                    self.state.f128_direct_slots.insert(dest.0);
+                    self.state.reg_cache.invalidate_all();
+                    return;
+                }
+            }
+            // A destination homed in a general register, or with no home:
+            // the pair path.
         } else if let Some(&reg) = self.reg_assignments.get(&dest.0) {
             // NON-resident source into an XMM-homed destination: a source
             // whose 16 bytes sit in a Direct slot (a vector call return

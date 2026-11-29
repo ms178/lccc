@@ -5107,6 +5107,42 @@ impl X86Codegen {
     // Stack slots for 128-bit values are 16 bytes: slot(%rbp) = low, slot+8(%rbp) = high.
 
     /// Load a 128-bit operand into %rax (low) and %rdx (high).
+    /// The XMM register that is the home of `v` when `v` is a 16-byte value
+    /// (a vector, or the 128-bit integer that carries a vector call result
+    /// and the copies made of it): all 128 bits of that register are `v`.
+    /// `None` for a scalar an XMM register carries, for a value homed in a
+    /// general register or a slot, and without SSE2.
+    pub(super) fn xmm_home_of_16_byte_value(&self, v: u32) -> Option<&'static str> {
+        if !self.isa.simd {
+            return None;
+        }
+        let home = self
+            .reg_assignments
+            .get(&v)
+            .copied()
+            .filter(|r| is_xmm_reg(*r))?;
+        (self.state.is_i128_value(v) || self.state.vector128_values.contains(&v))
+            .then(|| phys_reg_name(home))
+    }
+
+    /// Both halves of XMM register `xmm` into `%rax` (low) and `%rdx`
+    /// (high), leaving the register as it was and using no other register
+    /// and no memory.  SSE4.1 extracts the high half; SSE2 swaps the halves
+    /// in place, reads the low one and swaps them back.
+    fn xmm_to_rax_rdx(&mut self, xmm: &str) {
+        self.state.emit_fmt(format_args!("    movq %{xmm}, %rax"));
+        if self.isa.sse41 {
+            self.state
+                .emit_fmt(format_args!("    pextrq $1, %{xmm}, %rdx"));
+        } else {
+            self.state
+                .emit_fmt(format_args!("    pshufd $78, %{xmm}, %{xmm}"));
+            self.state.emit_fmt(format_args!("    movq %{xmm}, %rdx"));
+            self.state
+                .emit_fmt(format_args!("    pshufd $78, %{xmm}, %{xmm}"));
+        }
+    }
+
     pub(super) fn operand_to_rax_rdx(&mut self, op: &Operand) {
         match op {
             Operand::Const(c) => {
@@ -5148,6 +5184,18 @@ impl X86Codegen {
                 }
             }
             Operand::Value(v) => {
+                // A 16-byte value homed in an XMM register: the register is
+                // the value, all 128 bits of it.  The arms below read such a
+                // home with `movq %xmmN, %rax; xorl %edx, %edx` -- right for
+                // a scalar that an XMM register carries, and half of a value
+                // that fills the register.  The home is read before the slot,
+                // as every vector reader does (`sse_load_arg`): the writers
+                // of an XMM-homed value always write the register and only
+                // sometimes a slot.
+                if let Some(home) = self.xmm_home_of_16_byte_value(v.0) {
+                    self.xmm_to_rax_rdx(home);
+                    return;
+                }
                 if let Some(slot) = self.state.get_slot(v.0) {
                     if self.state.is_alloca(v.0) {
                         // Alloca: load the address (not a 128-bit value itself)

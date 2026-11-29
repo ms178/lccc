@@ -1967,14 +1967,30 @@ impl X86Codegen {
 
     /// Load a 16-byte SSE + SSEUP value (it travels in ONE XMM register) into
     /// `xmm`: a scalar `_Float128` / `_Decimal128` argument or return, or the
-    /// returned bytes of a one-XMM aggregate. Such a value is always homed in
-    /// a 16-byte slot; a constant is materialized bit-exact through a stack
-    /// scratch, so no other XMM or argument register is disturbed. Aggregate
+    /// returned bytes of a one-XMM aggregate. Such a value is homed in a
+    /// 16-byte slot or in an XMM register (the allocator gives one to a copy
+    /// web of vector call results that a vector operation reads); a constant
+    /// is materialized bit-exact through a stack scratch, so no other XMM or
+    /// argument register is disturbed. Aggregate
     /// ARGUMENTS use `StructXmmReg` (operand = address) instead, and
     /// `long double` (X87 class) never travels in XMM.
     pub(super) fn emit_f128_sse_operand_to_xmm(&mut self, op: &Operand, xmm: &str) {
         let bits: u128 = match op {
             Operand::Value(v) => {
+                // A value homed in an XMM register is read from the register
+                // (it has a slot only by accident, and nothing keeps one
+                // written): the copy web of a vector call's results has such
+                // a home when a vector operation also reads it, and
+                // `return v;` then reaches this function with no slot at all.
+                if let Some(home) = self.xmm_home_of_16_byte_value(v.0) {
+                    self.flush_pending_vec_store_impl();
+                    if home != xmm {
+                        let mov = self.xmm_move(true);
+                        self.state
+                            .emit_fmt(format_args!("    {mov} %{home}, %{xmm}"));
+                    }
+                    return;
+                }
                 let slot = crate::backend::call_abi::require_f128_sse_value_slot(
                     self.state.get_slot(v.0),
                     v.0,
