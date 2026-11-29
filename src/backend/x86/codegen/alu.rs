@@ -3406,6 +3406,13 @@ impl X86Codegen {
         // here; asking whether it is resident let a redefinition (a sequenced
         // parallel copy, or simply a stale id) store whatever `%xmm0` held into
         // its home instead of copying `src`.
+        // A copy of a vector call result is one too (see
+        // `vector_carrier_values`: a hint that selects the fast copy).
+        let carrier =
+            matches!(src, Operand::Value(v) if self.state.vector_carrier_values.contains(&v.0));
+        if carrier {
+            self.state.vector_carrier_values.insert(dest.0);
+        }
         if matches!(src, Operand::Value(v) if self.state.call_ret_vector_in_xmm0.contains(&v.0)) {
             // A destination homed in an XMM register is read through that
             // register: move the value there. %xmm0 still holds it, so the
@@ -3432,6 +3439,9 @@ impl X86Codegen {
                     .emit_instr_reg_rbp(&format!("    {mov}"), &reg, slot.0);
                 self.state.i128_values.insert(dest.0);
                 self.state.f128_direct_slots.insert(dest.0);
+                // The register still holds the value the slot now holds: a
+                // rename of the rename reads it too.
+                self.state.call_ret_vector_in_xmm0.insert(dest.0);
                 self.state.reg_cache.invalidate_all();
                 return;
             }
@@ -3521,6 +3531,32 @@ impl X86Codegen {
                         self.state.reg_cache.invalidate_all();
                         return;
                     }
+                }
+            }
+        }
+        // A vector that lives in a slot, copied to a slot: one 16-byte load
+        // and one 16-byte store through `%xmm0`, which a `Copy` may use (the
+        // driver flushes what is pending there ahead of every one,
+        // `instruction_may_clobber_vector_scratch`).  The pair path is right
+        // for these bytes too and wrong for the machine: two 8-byte stores
+        // that the vector load of the copy cannot be forwarded from.
+        if carrier && !self.reg_assignments.contains_key(&dest.0) {
+            if let (Operand::Value(v), Some(dest_slot)) = (src, self.state.get_slot(dest.0)) {
+                if !self.state.is_alloca(v.0)
+                    && let Some(crate::backend::state::SlotAddr::Direct(src_slot)) =
+                        self.state.resolve_slot_addr(v.0)
+                {
+                    self.flush_pending_vec_store_impl();
+                    let mov = format!("    {}", self.xmm_move(false));
+                    self.state
+                        .with_out_checked(|o| o.emit_instr_rbp_reg(&mov, src_slot.0, "xmm0"));
+                    self.state
+                        .with_out_checked(|o| o.emit_instr_reg_rbp(&mov, "xmm0", dest_slot.0));
+                    self.state.i128_values.insert(dest.0);
+                    self.state.f128_direct_slots.insert(dest.0);
+                    self.state.reg_cache.invalidate_all();
+                    self.state.invalidate_vec_peephole();
+                    return;
                 }
             }
         }

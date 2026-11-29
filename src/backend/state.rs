@@ -329,6 +329,21 @@ pub struct CodegenState {
     /// What remains between the call and its consumer is a chain of renames,
     /// none of which changes the register's content.
     pub call_ret_vector_in_xmm0: FxHashSet<u32>,
+    /// 16-byte vector call results and the copies made of them, as far as the
+    /// emission has seen them: values whose slot was written by ONE 16-byte
+    /// store.
+    ///
+    /// A hint, never a proof.  Such a value and a genuine `__int128` share the
+    /// `IrType::I128` carrier and both are right to copy either way; they
+    /// differ in what is fast.  A vector copied as two 64-bit halves is four
+    /// instructions through the general registers, and the 16-byte load that
+    /// reads the copy back then cannot be forwarded from two 8-byte stores (a
+    /// store-forwarding stall on every x86-64 core); an integer pair copied
+    /// through an XMM register stalls the other way round.  `emit_copy_i128`
+    /// picks the vector move for members of this set and the pair for
+    /// everything else, so a missing or stale member costs speed and nothing
+    /// else.
+    pub vector_carrier_values: FxHashSet<u32>,
     pub(crate) frame_report: Option<crate::backend::FrameReport>,
     /// Where an error only code generation can see is reported
     /// ([`Self::report_error`]).
@@ -1044,6 +1059,7 @@ impl CodegenState {
     pub fn new_with_ra_config(ra_config: Arc<crate::backend::regalloc::RaConfig>) -> Self {
         Self {
             call_ret_vector_in_xmm0: Default::default(),
+            vector_carrier_values: Default::default(),
             frame_report: None,
             codegen_errors: None,
             debug_homes: None,
@@ -1578,6 +1594,7 @@ impl CodegenState {
         self.vector_values.clear();
         self.vector128_values.clear();
         self.call_ret_vector_in_xmm0.clear();
+        self.vector_carrier_values.clear();
         self.protected_slot_values.clear();
         self.vector_temp_released.clear();
         self.unused_protected_values.clear();
@@ -1652,12 +1669,21 @@ impl CodegenState {
     }
 
     /// End the register residency of vector call results
-    /// ([`Self::call_ret_vector_in_xmm0`]) at `inst`, unless `inst` only
-    /// renames a resident value.
+    /// ([`Self::call_ret_vector_in_xmm0`]) at `inst`, unless `inst` renames a
+    /// resident value or cannot write the register.
     ///
-    /// A resident value is the result of the call just emitted; the one
-    /// thing that may stand between that call and the `return` (or the
-    /// store) that consumes the register is a `Copy` of the value itself.
+    /// A resident value is the result of the call just emitted.  What may
+    /// stand between that call and the consumer of the register is a `Copy`
+    /// of the value itself, and an instruction whose lowering has no use for
+    /// a vector register at all: integer arithmetic, an integer compare, an
+    /// integer load, address arithmetic -- the induction step between
+    /// `a = f(a, b)` and the copy that carries `a` round the loop.  The second
+    /// set is not listed here.  It is the complement of
+    /// `generation::instruction_may_clobber_vector_scratch`, the predicate
+    /// that already decides whether a value PENDING in `%xmm0`/`%xmm1`
+    /// survives an instruction, so the two cannot disagree about what writes
+    /// those registers; an intrinsic is excluded from that predicate on other
+    /// grounds (it manages its own forwarding chain) and ends residency.
     /// Anything else may write `%xmm0` -- scalar floating point computes in
     /// it, a 32-byte block copy travels through it -- and the membership
     /// test in the return path would then skip a load that is needed.
@@ -1670,7 +1696,9 @@ impl CodegenState {
             Instruction::Copy { src: Operand::Value(v), .. }
                 if self.call_ret_vector_in_xmm0.contains(&v.0)
         );
-        if !renames_resident {
+        let leaves_the_register_alone = !matches!(inst, Instruction::Intrinsic { .. })
+            && !crate::backend::generation::instruction_may_clobber_vector_scratch(inst);
+        if !(renames_resident || leaves_the_register_alone) {
             self.call_ret_vector_in_xmm0.clear();
         }
     }
@@ -2874,6 +2902,96 @@ mod call_ret_vector_residency_tests {
             size: 32,
         };
         for inst in [unrelated_copy, constant_copy, block_copy] {
+            let mut state = resident(&[5]);
+            state.expire_call_ret_vector_residency(&inst);
+            assert!(state.call_ret_vector_in_xmm0.is_empty(), "{inst:?}");
+        }
+    }
+
+    /// An instruction whose lowering never touches a vector register leaves
+    /// the result where it is: the induction step of `a = f(a, b)` sits
+    /// between the call and the copy that carries `a` round the loop.
+    #[test]
+    fn integer_work_between_the_call_and_the_rename_keeps_residency() {
+        use crate::common::types::{AddressSpace, IrType};
+        use crate::ir::reexports::{IrBinOp, IrCmpOp};
+        let step = Instruction::BinOp {
+            dest: Value(8),
+            op: IrBinOp::Add,
+            lhs: Operand::Value(Value(7)),
+            rhs: Operand::Const(IrConst::I32(1)),
+            ty: IrType::I32,
+        };
+        let compare = Instruction::Cmp {
+            dest: Value(9),
+            op: IrCmpOp::Slt,
+            lhs: Operand::Value(Value(8)),
+            rhs: Operand::Value(Value(3)),
+            ty: IrType::I32,
+        };
+        let load = Instruction::Load {
+            dest: Value(10),
+            ptr: Value(2),
+            ty: IrType::I64,
+            seg_override: AddressSpace::Default,
+            volatile: false,
+        };
+        let address = Instruction::GetElementPtr {
+            dest: Value(11),
+            base: Value(2),
+            offset: Operand::Const(IrConst::I64(8)),
+            ty: IrType::I64,
+        };
+        for inst in [step, compare, load, address] {
+            let mut state = resident(&[5]);
+            state.expire_call_ret_vector_residency(&inst);
+            assert!(state.call_ret_vector_in_xmm0.contains(&5), "{inst:?}");
+        }
+    }
+
+    /// Floating point computes in `%xmm0`, a 128-bit integer travels through
+    /// it, an intrinsic may write it, a store may be of either kind, and a
+    /// call returns in it.
+    #[test]
+    fn work_that_may_write_the_register_ends_residency() {
+        use crate::common::types::{AddressSpace, IrType};
+        use crate::ir::intrinsics::IntrinsicOp;
+        use crate::ir::reexports::IrBinOp;
+        let fp = Instruction::BinOp {
+            dest: Value(8),
+            op: IrBinOp::Add,
+            lhs: Operand::Value(Value(7)),
+            rhs: Operand::Value(Value(7)),
+            ty: IrType::F64,
+        };
+        let wide = Instruction::BinOp {
+            dest: Value(8),
+            op: IrBinOp::Add,
+            lhs: Operand::Value(Value(7)),
+            rhs: Operand::Value(Value(7)),
+            ty: IrType::I128,
+        };
+        let fp_load = Instruction::Load {
+            dest: Value(10),
+            ptr: Value(2),
+            ty: IrType::F32,
+            seg_override: AddressSpace::Default,
+            volatile: false,
+        };
+        let store = Instruction::Store {
+            val: Operand::Value(Value(7)),
+            ptr: Value(2),
+            ty: IrType::I64,
+            seg_override: AddressSpace::Default,
+            volatile: false,
+        };
+        let intrinsic = Instruction::Intrinsic {
+            dest: Some(Value(12)),
+            op: IntrinsicOp::VecZeroF32x4,
+            dest_ptr: None,
+            args: vec![],
+        };
+        for inst in [fp, wide, fp_load, store, intrinsic] {
             let mut state = resident(&[5]);
             state.expire_call_ret_vector_residency(&inst);
             assert!(state.call_ret_vector_in_xmm0.is_empty(), "{inst:?}");

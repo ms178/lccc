@@ -2341,6 +2341,7 @@ impl X86Codegen {
                 // touches the stack at all.  This is the case that made
                 // `v8 f(v8 a){ return ext8(a); }` 13 instructions instead of 1.
                 self.state.call_ret_vector_in_xmm0.insert(dest.0);
+                self.state.vector_carrier_values.insert(dest.0);
                 self.state.i128_values.insert(dest.0);
                 self.state.reg_cache.invalidate_all();
                 self.flush_pending_vec_store_impl();
@@ -2368,6 +2369,9 @@ impl X86Codegen {
             self.state.reg_cache.invalidate_all();
             self.flush_pending_vec_store_impl();
             self.state.invalidate_vec_peephole();
+            if is_vector128 {
+                self.note_vector_result_still_in_xmm0(dest);
+            }
             return;
         }
         // A 16-byte vector returned in ONE `%xmm0` (`__m128`, `__m128i`,
@@ -2578,6 +2582,19 @@ impl X86Codegen {
         self.state.reg_cache.invalidate_all();
         self.flush_pending_vec_store_impl();
         self.state.invalidate_vec_peephole();
+        self.note_vector_result_still_in_xmm0(dest);
+    }
+
+    /// A 16-byte vector call result was stored to its home: `%xmm0` still
+    /// holds it, the store copied it.  A rename that follows (`a = f(a, b)`,
+    /// the join of `c ? f() : g()`) reads the register instead of loading
+    /// the slot back, and when the rename was the slot's only reader the
+    /// store is dead for the peephole to retire.  Residency ends as it does
+    /// for a slot-less result: at the first instruction that may write the
+    /// register (`expire_call_ret_vector_residency`) and with the block.
+    fn note_vector_result_still_in_xmm0(&mut self, dest: &Value) {
+        self.state.call_ret_vector_in_xmm0.insert(dest.0);
+        self.state.vector_carrier_values.insert(dest.0);
     }
 
     pub(super) fn emit_call_store_i128_result_impl(&mut self, dest: &Value) {
