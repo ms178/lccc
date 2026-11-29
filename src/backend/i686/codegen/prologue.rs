@@ -1607,13 +1607,6 @@ impl I686Codegen {
                 continue;
             }
             if let ParamClass::F128SseReg { reg_idx, size } = class {
-                // The upper halves are in use from the first instruction on,
-                // whether or not the parameter has a home to be stored to (a
-                // dead parameter has none): the `vzeroupper` obligation
-                // starts armed, as on x86-64 and as GCC and Clang have it.
-                if size > 16 {
-                    self.state.dirty_upper_ymm = true;
-                }
                 if let Some((destination, _)) = param_homes.get(i) {
                     let Some(slot) = self.state.get_slot(destination.0) else {
                         continue;

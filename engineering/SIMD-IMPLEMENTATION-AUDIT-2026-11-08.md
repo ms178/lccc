@@ -1230,6 +1230,18 @@ directly — verified for `emit_evex_insert_512`, `emit_evex_extract_512`,
 that, the `format!` proxy is redundant and was **deleted**, which also removes
 one heap allocation per intrinsic call from a hot emitter (a partial SA-46 win).
 
+**Superseded, 2026-11-29.**  The four choke points above still had to be the
+only ways to write a wide register, and they were not: the argument staging of
+a call loaded `%ymm` registers through four paths, none of which armed, and a
+flag in emission order could not see a loop (a call emitted above the write of
+the same round).  `dirty_upper_ymm` and every site that set it are gone.
+`src/backend/x86_vzeroupper.rs` solves the state as a dataflow over the
+finished text of each function, where a write is a line that names
+`%ymm0..15`/`%zmm0..15` as its destination, whichever helper printed it
+(`writes_upper`); the audit row keeps its assembly check (`vzeroupper` behind
+the digit-less insert), and `test_11_source_claims_still_true` pins the reader
+and the absence of the flag.
+
 The rule is exact, not conservative-by-name: an **xmm** claim writes only the
 low 128 bits (VEX/EVEX zeroes above) and must *not* arm, so
 `vextracti32x4` into xmm correctly stays unarmed.  `narrow_register_claims_do_not_arm_vzeroupper`

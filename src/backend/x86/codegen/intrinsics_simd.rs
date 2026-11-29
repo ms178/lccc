@@ -129,18 +129,11 @@ impl X86Codegen {
     /// Load a 512-bit operand into a ZMM register.
     /// Honors vec_live_regs (register-held values) and direct slot addressing.
     fn evex_load_arg_to(&mut self, arg: &Operand, zmm: &'static str) {
-        // SA-33: every path below writes the named register at its full
-        // width.  A zmm/ymm target therefore dirties the upper state even
-        // when the op's RESULT is narrow or scalar (a 512-bit source read by
-        // `vextract*`, a mask compare, a movemask), which is exactly the case
-        // a result-width or opcode-name rule cannot see.  Armed here for the
-        // same reason `avx_load_arg_to` arms there: one choke point, so no
-        // caller can forget.  Conservative by design -- re-arming an already
-        // dirty state costs one store to a bool, while missing it costs an
-        // AVX->SSE transition penalty on every legacy-SSE callee.
-        if zmm.starts_with("ymm") || zmm.starts_with("zmm") {
-            self.state.dirty_upper_ymm = true;
-        }
+        // Every path below writes the named register at its full width,
+        // also when the op's RESULT is narrow or scalar (a 512-bit source
+        // read by `vextract*`, a mask compare, a movemask).  What that does
+        // to the upper state is read off the text (`x86_vzeroupper`), which
+        // is where a rule by result width or by opcode name went wrong.
         let value_id = match arg {
             Operand::Value(v) => Some(v.0),
             Operand::Const(_) => None,
@@ -370,10 +363,8 @@ impl X86Codegen {
     /// opcode: a 512-bit operand must use `vmovdqu64` (64-byte access), a
     /// 256-bit one `vmovdqu`, a 128-bit one the SSE2 `movdqu`.  Loading a
     /// 64-byte value through a 16-byte mnemonic would silently truncate.
-    /// 256/512-bit loads dirty the upper YMM halves, so the epilogue's
-    /// `vzeroupper` obligation is armed here exactly as `avx_load_arg_to`
-    /// does.  The load overwrites the register's physical bank, so every
-    /// other value's claim on it is evicted (the stale-claim contract).
+    /// The load overwrites the register's physical bank, so every other
+    /// value's claim on it is evicted (the stale-claim contract).
     fn emit_mask_cmp_global_load(&mut self, arg: &Operand, reg: &'static str) -> bool {
         let Some(mem) = self.mask_cmp_global_mem(arg) else {
             return false;
@@ -387,9 +378,6 @@ impl X86Codegen {
         };
         self.state
             .emit_fmt(format_args!("    {} {}, %{}", mnemonic, mem, reg));
-        if !reg.starts_with("xmm") {
-            self.state.dirty_upper_ymm = true;
-        }
         self.state.vec_evict_bank(reg);
         true
     }
@@ -843,19 +831,6 @@ impl X86Codegen {
         args: &[Operand],
     ) -> bool {
         use IntrinsicOp::*;
-        // IS-20 / SA-33: the `vzeroupper` obligation is armed at the physical
-        // wide-register WRITE, not inferred from the opcode's spelling.  This
-        // used to be `format!("{:?}").contains("256" | "512")`, which both
-        // allocated a String per intrinsic call and MISSED every digit-less
-        // wide variant (vinserti32x8, vextracti64x4, vpermd/vpermq, the
-        // vbroadcasti* family, maskz insert/extract).  The four choke points
-        // that actually write ymm/zmm now arm it unconditionally:
-        //   * `avx_load_arg_to`      -- 256-bit scratch loads
-        //   * `avx_store_dest_from`  -- 256-bit results
-        //   * `evex_load_arg_to`     -- 256/512-bit scratch loads
-        //   * `vec_claim_live_reg`   -- any ymm/zmm result home
-        // so coverage follows the emitted register, and a new variant cannot
-        // silently opt out by being named without a width digit.
         let Some(dptr) = dest_ptr else {
             // Scalar-result ops use `dest` (lowering already produced the
             // real operands: dummy/imm dropped, imm re-appended last).
@@ -3516,7 +3491,11 @@ mod mask_cmp_global_mem_tests {
                 out.contains(&format!("{mnemonic} A(%rip), %{reg}")),
                 "{reg}: {out}"
             );
-            assert_eq!(cg.state.dirty_upper_ymm, dirty, "{reg} dirty_upper_ymm");
+            assert_eq!(
+                crate::backend::x86_vzeroupper::writes_wide_register(out),
+                dirty,
+                "{reg}: {out}"
+            );
             assert_eq!(
                 cg.state.vec_live_regs.len(),
                 1,
@@ -3539,7 +3518,6 @@ mod mask_cmp_global_mem_tests {
         cg.state.tls_symbols.insert("A".into());
         assert!(!cg.emit_mask_cmp_global_load(&arg(), "xmm0"));
         assert!(cg.state.out.buf.is_empty(), "{}", cg.state.out.buf);
-        assert!(!cg.state.dirty_upper_ymm);
     }
 
     /// `vec_evict_bank` must drop EVERY claim on the register's physical
@@ -3732,9 +3710,6 @@ mod simd_operand_role_and_upper_state_tests {
         cg.state.value_locations.insert(2, StackSlot(-192));
         let reg_only = if folded == 0 { 1 } else { 0 };
         cg.state.vec_claim_live_reg(reg_only, "zmm5");
-        // The claim itself arms the upper state; clear it so each assertion
-        // observes only what the emitted op does.
-        cg.state.dirty_upper_ymm = false;
         cg
     }
 
@@ -3805,11 +3780,12 @@ mod simd_operand_role_and_upper_state_tests {
         );
     }
 
-    /// SA-33: the digit-less wide EVEX ops write ymm/zmm and MUST arm the
-    /// `vzeroupper` obligation.  Every one of these was missed by the old
-    /// `format!("{:?}").contains("256" | "512")` proxy.
+    /// The wide EVEX ops without a width digit in their name write ymm/zmm,
+    /// and the text says so, which is what the `vzeroupper` placement reads
+    /// (`x86_vzeroupper`).  A rule by opcode name
+    /// (`format!("{:?}").contains("256" | "512")`) missed every one of these.
     #[test]
-    fn digitless_wide_evex_ops_arm_vzeroupper() {
+    fn digitless_wide_evex_ops_write_a_wide_register() {
         let cases: &[(IntrinsicOp, &[Operand])] = &[
             (
                 IntrinsicOp::InsertI32x8,
@@ -3851,31 +3827,10 @@ mod simd_operand_role_and_upper_state_tests {
                 "{op:?} must be handled by the SIMD dispatcher"
             );
             assert!(
-                cg.state.dirty_upper_ymm,
-                "{op:?} writes a wide register but did not arm vzeroupper: {}",
+                crate::backend::x86_vzeroupper::writes_wide_register(&cg.state.out.buf),
+                "{op:?} writes no wide register: {}",
                 cg.state.out.buf
             );
-        }
-    }
-
-    /// The rule must stay EXACT, not conservative-by-name: an xmm claim writes
-    /// only the low 128 bits (VEX/EVEX zeroes above), so it must NOT arm.
-    /// Arming on every claim would emit a pointless `vzeroupper` in pure-SSE
-    /// functions and hide the real regression above.
-    #[test]
-    fn narrow_register_claims_do_not_arm_vzeroupper() {
-        let mut cg = X86Codegen::new();
-        assert!(!cg.state.dirty_upper_ymm);
-        cg.state.vec_claim_live_reg(0, "xmm3");
-        assert!(
-            !cg.state.dirty_upper_ymm,
-            "an xmm home cannot dirty bits above 128"
-        );
-        // ... while the ymm and zmm views of the SAME bank must.
-        for wide in ["ymm3", "zmm3"] {
-            cg.state.dirty_upper_ymm = false;
-            cg.state.vec_claim_live_reg(0, wide);
-            assert!(cg.state.dirty_upper_ymm, "{wide} must arm vzeroupper");
         }
     }
 
@@ -5041,14 +4996,18 @@ mod zmm_home_tests {
         let args = [Operand::Value(Value(0)), Operand::Value(Value(1))];
         assert!(cg.emit_simd_op(&None, &IntrinsicOp::Paddd512, &Some(Value(DEST)), &args));
         assert_eq!(cg.state.out.buf.trim(), "vpaddd %zmm17, %zmm16, %zmm18");
-        assert!(!cg.state.dirty_upper_ymm);
+        assert!(!crate::backend::x86_vzeroupper::writes_wide_register(
+            &cg.state.out.buf
+        ));
         // The scratch registers are below 16: a source that comes from
         // memory through one of them does.
         let places = [Place::Memory, Place::Memory];
         let mut cg = codegen(&places, Some(Place::Home(18)));
         assert!(cg.emit_simd_op(&None, &IntrinsicOp::Psubd512, &Some(Value(DEST)), &args));
         assert!(cg.state.out.buf.contains("%zmm0"), "{}", cg.state.out.buf);
-        assert!(cg.state.dirty_upper_ymm);
+        assert!(crate::backend::x86_vzeroupper::writes_wide_register(
+            &cg.state.out.buf
+        ));
     }
 
     /// A 512-bit mask compare reads its second source where it is: the
@@ -5075,7 +5034,8 @@ mod zmm_home_tests {
                 .find(|line| line.starts_with("vpcmp"))
                 .unwrap_or_else(|| panic!("no compare:\n{text}"))
                 .to_string();
-            (line, text, cg.state.dirty_upper_ymm)
+            let wide = crate::backend::x86_vzeroupper::writes_wide_register(&text);
+            (line, text, wide)
         };
         let names = codegen(&[], None);
         let slot = |value: u32| names.slot_ref(slot_of(value));

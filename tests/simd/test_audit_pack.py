@@ -440,16 +440,20 @@ class AuditPackTests(unittest.TestCase):
         """Spot-check headline claims that the register asserts as S-evidence.
         Snippets, not line numbers: line anchors drift, prose does not."""
         claims = (
-            # SA-33 is FIXED (§9c.10.4): the obligation is armed at the
-            # physical wide-register write, so the old opcode-name proxy is
-            # gone.  Pin the replacement invariant instead of the defect, and
-            # assert below that the proxy really was removed -- otherwise a
-            # revert would restore the snippet and silently satisfy a test
-            # that was only ever checking the bug still existed.
-            ('src/backend/x86/codegen/intrinsics_simd.rs',
-             'zmm.starts_with("ymm") || zmm.starts_with("zmm")'),
-            ('src/backend/state.rs',
-             'reg.starts_with("ymm") || reg.starts_with("zmm")'),
+            # SA-33 is FIXED (§9c.10.4), and its cause is gone.  First the
+            # obligation was armed at the physical wide-register write
+            # instead of by an opcode-name proxy; then the flag that had to
+            # be armed went altogether: `x86_vzeroupper` reads what writes
+            # an upper half off the finished text, whoever emitted it, so
+            # there is nothing left for a lowering to forget.  Pin that
+            # reader instead of the defect, and assert below that neither
+            # the proxy nor the flag came back -- otherwise a revert would
+            # restore the old text and silently satisfy a test that was only
+            # ever checking the bug still existed.
+            ('src/backend/x86_vzeroupper.rs',
+             'fn writes_upper(mnemonic: &str, operands: &str) -> bool'),
+            ('src/backend/x86_vzeroupper.rs',
+             'digits.parse::<u32>().is_ok_and(|n| n < 16)'),
             ('src/passes/vectorize.rs', 'debug_assert!(false'),
             ('scripts/gen_lcccsimd.py', '"vmovdqu64_load"'),
             ('scripts/gen_lcccsimd.py', '"vpshuflw512"'),
@@ -465,6 +469,13 @@ class AuditPackTests(unittest.TestCase):
         self.assertNotIn('format!("{:?}", op)',
                          (ROOT / 'src/backend/x86/codegen/intrinsics_simd.rs').read_text(),
                          'SA-33 regressed: the opcode-name vzeroupper proxy is back')
+        # ... nor the emission-order flag every wide write had to arm.
+        for rel in ('src/backend/state.rs',
+                    'src/backend/x86/codegen/intrinsics_simd.rs',
+                    'src/backend/x86/codegen/intrinsics.rs',
+                    'src/backend/i686/codegen/intrinsics.rs'):
+            self.assertNotIn('dirty_upper_ymm', (ROOT / rel).read_text(),
+                             f'SA-33 regressed: {rel} arms a vzeroupper flag again')
         # SA-05 must stay non-commutative at 512 bits.
         self.assertIn('"vpmaddubsw", false',
                       (ROOT / 'src/backend/x86/codegen/intrinsics_simd.rs').read_text(),

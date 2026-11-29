@@ -2330,9 +2330,6 @@ impl I686Codegen {
             self.operand_to_eax(&args[i]);
             let (instruction, register) = width.load(reg_idx);
             emit!(self.state, "    {} (%eax), %{}", instruction, register);
-            if width != VectorRegWidth::Xmm {
-                self.state.dirty_upper_ymm = true;
-            }
         }
 
         // Phase 2: Load register args. Load the %edx argument before the

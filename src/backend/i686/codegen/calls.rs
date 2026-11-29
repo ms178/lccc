@@ -406,9 +406,6 @@ impl I686Codegen {
                     _ => unreachable!("invalid native vector argument width"),
                 };
                 emit!(self.state, "    {} (%eax), %{}", instruction, register);
-                if *size > 16 {
-                    self.state.dirty_upper_ymm = true;
-                }
             }
         }
         if self.current_call_regparm == 0 {
@@ -729,9 +726,6 @@ impl I686Codegen {
             _ => unreachable!("invalid wide vector return width"),
         };
         emit!(self.state, "    vmovups %{}, (%eax)", register);
-        // The callee came back with a result above bit 127: the upper
-        // halves are in use, whatever this function did before the call.
-        self.state.dirty_upper_ymm = true;
         self.state.invalidate_vec_peephole();
         if let Some(dest) = dest {
             self.store_eax_to(dest);

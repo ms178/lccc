@@ -4136,10 +4136,6 @@ impl X86Codegen {
                 ));
             }
         }
-        if use_ymm {
-            // Arm the epilogue vzeroupper (upper %ymm0 half is dirty).
-            self.state.dirty_upper_ymm = true;
-        }
         self.store_inline_libc_result(result);
         self.state.reg_cache.invalidate_all();
     }
@@ -4389,9 +4385,6 @@ impl X86Codegen {
                     self.state
                         .emit_fmt(format_args!("    {} {}, {}(%rdi)", mv, reg, off));
                 }
-                if use_ymm && full_chunks > 0 {
-                    self.state.dirty_upper_ymm = true;
-                }
             } else if full_chunks > 0 {
                 // Counted loop: two vector moves (2 × vb bytes) per iteration.
                 self.state
@@ -4413,12 +4406,6 @@ impl X86Codegen {
                     .emit_fmt(format_args!("    addq ${}, %rdi", chunk));
                 self.state.emit("    decq %rcx");
                 self.state.emit_fmt(format_args!("    jne {}", loop_label));
-                if use_ymm {
-                    // The upper YMM halves are dirty: arm the epilogue
-                    // vzeroupper so later legacy-SSE code (scalar FP in this
-                    // backend) does not pay the AVX/SSE transition.
-                    self.state.dirty_upper_ymm = true;
-                }
             }
 
             // Remainder ladder.  After the counted loop %rsi/%rdi already
@@ -4436,7 +4423,6 @@ impl X86Codegen {
                         .emit_fmt(format_args!("    vmovdqu {}(%rsi), %ymm0", offset));
                     self.state
                         .emit_fmt(format_args!("    vmovdqu %ymm0, {}(%rdi)", offset));
-                    self.state.dirty_upper_ymm = true;
                     offset += 32;
                     remaining -= 32;
                 } else if remaining >= 16 && !self.no_sse {

@@ -5772,7 +5772,6 @@ impl X86Codegen {
                 .state
                 .with_out_checked(|o| o.emit_instr_reg_reg("    movaps", src, dst)),
             FpPrestoreKind::V256 => {
-                self.state.dirty_upper_ymm = true;
                 self.state
                     .emit_fmt(format_args!("    vmovaps %y{}, %y{}", &src[1..], &dst[1..]));
             }

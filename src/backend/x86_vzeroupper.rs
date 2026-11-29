@@ -416,6 +416,19 @@ fn narrowed_clear(line: &str) -> Option<String> {
     ))
 }
 
+/// Whether some instruction of `text` writes one of `%ymm0..15` or
+/// `%zmm0..15` at 256 or 512 bits, as this pass reads a line; a wide clear
+/// counts, which is narrowed only when the function is placed in.  For the
+/// tests of what a lowering writes.
+#[cfg(test)]
+pub(crate) fn writes_wide_register(text: &str) -> bool {
+    text.lines().any(|line| {
+        let code = code_of(line);
+        let (mnemonic, operands) = control_instruction(code);
+        is_insn_line(code) && writes_upper(mnemonic, operands)
+    })
+}
+
 /// `jCC` for the opposite condition, or `None` for a jump that has none
 /// (`jrcxz`, `loop`).
 fn negated_jump(mnemonic: &str) -> Option<&'static str> {

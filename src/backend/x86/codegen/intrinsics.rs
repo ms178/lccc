@@ -733,7 +733,6 @@ impl X86Codegen {
     /// allocator unifying the accumulator web; a constant accumulator is the
     /// zero identity. Scratch: ymm0/ymm1 only.
     fn fold_ymm0_into_acc_256(&mut self, dest: &Option<Value>, acc: &Operand, add: &str) {
-        self.state.dirty_upper_ymm = true;
         let Some(d) = dest else {
             return;
         };
@@ -1296,8 +1295,8 @@ impl X86Codegen {
     /// intervenes. WIDTH-EXACT: a 128-bit fold materialises through `%xmm0`
     /// and the SSE store discipline reading ONLY 16 bytes — a 32-byte read
     /// of a 16-byte object could cross a page the program never touched —
-    /// and a VEX.128 load zeroes the upper YMM half, so `dirty_upper_ymm`
-    /// stays clear exactly like every other 128-bit VEX load.
+    /// and a VEX.128 load zeroes the upper YMM half, so no upper half is
+    /// written, exactly as by every other 128-bit VEX load.
     pub(super) fn materialize_pending_memfold(&mut self) {
         let Some(pf) = self.state.pending_vec_memfold.take() else {
             return;
@@ -1316,7 +1315,6 @@ impl X86Codegen {
         } else {
             self.state
                 .emit_fmt(format_args!("    {} {}, %ymm0", pf.mnemonic, pf.mem));
-            self.state.dirty_upper_ymm = true;
             self.avx_store_dest(&Value(pf.val));
         }
         // The value now has a real home; a later deferral is not permitted
@@ -2096,17 +2094,7 @@ impl X86Codegen {
     pub(super) fn avx_load_arg_to(&mut self, arg: &Operand, ymm: &'static str) {
         // Every path below leaves 256 bits of `arg` in `ymm` (re-issued fold,
         // home or block-local copy, last-store rename, reload) except the
-        // WIDTH-EXACT 16-byte fold, a VEX.128 load. Arm the epilogue/call
-        // `vzeroupper` once, here, so no path can forget it: `simd_load_arg_to`
-        // and the many direct callers loading a second source into `%ymm1`
-        // do not pass through `avx_load_arg`.
-        let xmm_fold = matches!(
-            (arg, &self.state.pending_vec_memfold),
-            (Operand::Value(v), Some(pf)) if pf.val == v.0 && pf.width == 16
-        );
-        if !xmm_fold {
-            self.state.dirty_upper_ymm = true;
-        }
+        // WIDTH-EXACT 16-byte fold, a VEX.128 load.
         if let Operand::Value(v) = arg {
             // VLFOLD: a consumer path that needs the elided load in a
             // register performs the load itself (from the recorded source
@@ -2114,8 +2102,8 @@ impl X86Codegen {
             // a 128-bit fold re-issues a 16-byte load into the XMM view of
             // the requested register (a 32-byte read of a 16-byte object
             // could cross a page); the upper YMM half then holds nothing
-            // this family reads, so `dirty_upper_ymm` stays clear exactly
-            // like every other VEX.128 load.
+            // this family reads, and nothing is written there, exactly as
+            // by every other VEX.128 load.
             if let Some(pf) = self.state.pending_vec_memfold.clone() {
                 if v.0 == pf.val {
                     self.state.pending_vec_memfold = None;
@@ -2236,8 +2224,6 @@ impl X86Codegen {
         self.state.vec_last_store_reg = false;
     }
     pub(super) fn avx_load_arg(&mut self, arg: &Operand) {
-        // 256-bit loads write the full YMM register: upper halves dirty.
-        self.state.dirty_upper_ymm = true;
         self.avx_load_arg_to(arg, "ymm0");
     }
 
@@ -2280,9 +2266,10 @@ impl X86Codegen {
     /// use. The predicate is `is_all_zero_bits` (bit-exact, so an FP +0.0
     /// can never route here — these are integer-only call sites anyway).
     ///
-    /// The 256-bit form writes the full register and marks the upper half
-    /// dirty (the `VecZeroI64x4`/`VecZeroI32x8` convention: a later legacy
-    /// SSE op on the same register needs the `vzeroupper` hygiene).
+    /// The 256-bit form is written as the 256-bit clear it is; the
+    /// `vzeroupper` placement narrows every such clear to the 128-bit one
+    /// that zeroes the same register and writes no upper half
+    /// (`x86_vzeroupper::narrowed_clear`).
     fn try_zero_splat(&mut self, args: &[Operand], dest: &Option<Value>, avx: bool) -> bool {
         match &args.first() {
             Some(Operand::Const(c)) if c.is_all_zero_bits() => {}
@@ -2292,11 +2279,9 @@ impl X86Codegen {
         self.state.invalidate_vec_peephole();
         if avx && self.avx2_enabled {
             self.state.emit("    vpxor %ymm0, %ymm0, %ymm0");
-            self.state.dirty_upper_ymm = true;
         } else if avx {
             // AVX1: `vxorps %xmm` is legal and VEX.128 zeroes bits 255:128.
             self.state.emit("    vxorps %xmm0, %xmm0, %xmm0");
-            self.state.dirty_upper_ymm = true;
         } else {
             self.state.emit("    pxor %xmm0, %xmm0");
         }
@@ -2666,10 +2651,6 @@ impl X86Codegen {
         if self.state.unused_protected_values.contains(&dest_ptr.0) {
             return;
         }
-        // 256-bit store paths read the full YMM register; the earlier load
-        // already dirtied it, but mark defensively (a broadcast-only body
-        // could reach here through a register-copy path).
-        self.state.dirty_upper_ymm = true;
         if let Some(&reg) = self.reg_assignments.get(&dest_ptr.0) {
             if is_xmm_reg(reg) {
                 let name = phys_reg_name_256(reg);
@@ -3343,9 +3324,6 @@ impl X86Codegen {
                     };
                     self.state.vector_values.insert(d.0);
                     self.state.vec_claim_live_reg(d.0, name);
-                    if wide {
-                        self.state.dirty_upper_ymm = true;
-                    }
                 }
                 return;
             }
@@ -3353,15 +3331,9 @@ impl X86Codegen {
             // is both its parameter object and its home
             // (`vec_param_slot_shared`): the prologue stored the incoming
             // argument there, which is this load's source and its
-            // destination.  A 256-bit value is about to be read at that
-            // width, so the `vzeroupper` obligation is armed as the load
-            // this replaces armed it (a register argument armed it at entry
-            // already; one that arrived in memory did not).
+            // destination.
             if self.state.vec_param_slot_shared.contains(&d.0) {
                 self.state.vector_values.insert(d.0);
-                if op.vector_home_width() == Some(32) {
-                    self.state.dirty_upper_ymm = true;
-                }
                 return;
             }
         }
@@ -4635,7 +4607,7 @@ impl X86Codegen {
                 // view. Three operand shapes, cheapest first:
                 //   * a pending 32-byte load: narrow the load to its low 16
                 //     bytes (same address; the low half is at offset 0), so
-                //     no 32-byte read and no `dirty_upper_ymm` arming;
+                //     no 32-byte read and no write of an upper half;
                 //   * a register home: read the XMM alias directly, no
                 //     `vextractf128` and no full YMM copy;
                 //   * anything else: the full 256-bit load then `vextractf128`.
@@ -4956,7 +4928,6 @@ impl X86Codegen {
                 // VEX.256 `vsha512msg2 %ymm1, %ymm0`: both operands are 256-bit.
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
                     self.avx_load_arg(&args[0]);
-                    self.state.dirty_upper_ymm = true;
                     self.avx_load_arg_to(&args[1], "ymm1");
                     self.state.emit("    vsha512msg2 %ymm1, %ymm0");
                     self.avx_store_dest(dptr);
@@ -4969,7 +4940,6 @@ impl X86Codegen {
                 // pool for this op, as it does for SHA256RNDS2.
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
                     self.avx_load_arg(&args[0]);
-                    self.state.dirty_upper_ymm = true;
                     self.avx_load_arg_to(&args[1], "ymm1");
                     let wk = self.vex128_source(&args[2], "xmm2");
                     self.state
@@ -6089,7 +6059,6 @@ impl X86Codegen {
                 // An XMM-homed destination loads directly into its home.
                 let disp = Self::vec_disp_arg(args, 2);
                 let mem = self.vec_mem_operand(&args[0], &args[1], disp);
-                self.state.dirty_upper_ymm = true;
                 let mut loaded_home = false;
                 if let Some(d) = dest {
                     if let Some(&reg) = self.reg_assignments.get(&d.0) {
@@ -6097,12 +6066,6 @@ impl X86Codegen {
                             let name = phys_reg_name_256(reg);
                             self.state
                                 .emit_fmt(format_args!("    vmovupd {}, %{}", mem, name));
-                            // A 256-bit load writes the full YMM: the upper
-                            // halves are dirty and the function epilogue owes
-                            // a `vzeroupper` (this arm used to skip the flag,
-                            // so a loop whose ONLY 256-bit op was a homed load
-                            // left the AVX-SSE transition penalty in place).
-                            self.state.dirty_upper_ymm = true;
                             self.state.vector_values.insert(d.0);
                             self.state.vec_claim_live_reg(d.0, name);
                             self.state.vec_last_store_val = Some(d.0);
@@ -6324,7 +6287,6 @@ impl X86Codegen {
                             let name = phys_reg_name_256(reg);
                             self.state
                                 .emit_fmt(format_args!("    vmovdqu {}, %{}", mem, name));
-                            self.state.dirty_upper_ymm = true;
                             self.state.vector_values.insert(d.0);
                             self.state.vec_claim_live_reg(d.0, name);
                             self.state.vec_last_store_val = Some(d.0);
@@ -6404,7 +6366,6 @@ impl X86Codegen {
                             );
                             self.state
                                 .emit_fmt(format_args!("    vmovdqu {}, %{}", mem, name));
-                            self.state.dirty_upper_ymm = true;
                             self.state.vector_values.insert(d.0);
                             self.state.vec_claim_live_reg(d.0, name);
                             self.state.vec_last_store_val = Some(d.0);
@@ -6441,7 +6402,6 @@ impl X86Codegen {
                             );
                             self.state
                                 .emit_fmt(format_args!("    vmovdqu {}, %{}", mem, name));
-                            self.state.dirty_upper_ymm = true;
                             self.state.vector_values.insert(d.0);
                             self.state.vec_claim_live_reg(d.0, name);
                             self.state.vec_last_store_val = Some(d.0);
@@ -6573,10 +6533,7 @@ impl X86Codegen {
                 let mem = self.vec_mem_operand(&args[1], &args[2], Self::vec_disp_arg(args, 4));
                 // ymm0 = lanes masked to `lane > rhs` (a homed zero splat
                 // folds the load into vpmaxsd), then fold into the
-                // accumulator for every home combination. The 256-bit
-                // writes dirty the upper halves: the fold re-arms the
-                // epilogue vzeroupper.
-                self.state.dirty_upper_ymm = true;
+                // accumulator for every home combination.
                 self.emit_masked_lanes_from_mem(&mem, &args[3], true);
                 self.fold_ymm0_into_acc_256(dest, &args[0], "vpaddd");
             }
@@ -6710,7 +6667,6 @@ impl X86Codegen {
                 // VecZeroI64x4; any IR reaching it silently did nothing.)
                 let disp = Self::vec_disp_arg(args, 2);
                 let mem = self.vec_mem_operand(&args[0], &args[1], disp);
-                self.state.dirty_upper_ymm = true;
                 self.flush_pending_vec_store_impl();
                 self.state.invalidate_vec_peephole();
                 let mut loaded_home = false;
@@ -6755,11 +6711,9 @@ impl X86Codegen {
                         // constant-store seeds unlocked it).
                         self.state
                             .emit_fmt(format_args!("    vpxor %{}, %{}, %{}", name, name, name));
-                        self.state.dirty_upper_ymm = true;
                         self.state.vec_claim_live_reg(d.0, name);
                     } else {
                         self.state.emit("    vpxor %ymm0, %ymm0, %ymm0");
-                        self.state.dirty_upper_ymm = true;
                         self.avx_store_dest(d);
                     }
                 }
@@ -6933,7 +6887,6 @@ impl X86Codegen {
                         }
                     }
                     self.state.emit("    vpbroadcastq %xmm0, %ymm0");
-                    self.state.dirty_upper_ymm = true;
                     if let Some(d) = dest {
                         self.state.vector_values.insert(d.0);
                         self.avx_store_dest(d);
@@ -7895,7 +7848,6 @@ impl X86Codegen {
                         let name = phys_reg_name_256(reg);
                         self.state
                             .emit_fmt(format_args!("    vmovdqu {}, %{}", mem, name));
-                        self.state.dirty_upper_ymm = true;
                         self.state.vec_claim_live_reg(d.0, name);
                         self.state.vec_last_store_val = Some(d.0);
                         self.state.vec_last_store_reg = true;
@@ -7903,7 +7855,6 @@ impl X86Codegen {
                     } else {
                         self.state
                             .emit_fmt(format_args!("    vmovdqu {}, %ymm0", mem));
-                        self.state.dirty_upper_ymm = true;
                         self.avx_store_dest(d);
                     }
                 }
@@ -8538,7 +8489,6 @@ impl X86Codegen {
                             ("xmm0", "ymm0"),
                         );
                     }
-                    self.state.dirty_upper_ymm = true;
                     if let Some(d) = dest {
                         self.state.vector_values.insert(d.0);
                         self.avx_store_dest(d);
@@ -8590,7 +8540,6 @@ impl X86Codegen {
                             ("xmm0", "ymm0"),
                         );
                     }
-                    self.state.dirty_upper_ymm = true;
                     if let Some(d) = dest {
                         self.state.vector_values.insert(d.0);
                         self.avx_store_dest(d);
@@ -9897,7 +9846,6 @@ impl X86Codegen {
                     }
                     self.state.emit("    vcvtdq2pd %xmm0, %ymm0");
                 }
-                self.state.dirty_upper_ymm = true;
                 let direct_dest = dest
                     .and_then(|d| self.reg_assignments.get(&d.0).copied())
                     .filter(|&r| is_xmm_reg(r))
@@ -10197,7 +10145,6 @@ impl X86Codegen {
                         if is_xmm_reg(reg) {
                             let name = phys_reg_name_256(reg);
                             if is8 {
-                                self.state.dirty_upper_ymm = true;
                                 self.state
                                     .emit_fmt(format_args!("    vmovups {}, %{}", mem, name));
                             } else {
@@ -10799,7 +10746,6 @@ impl X86Codegen {
                     // is this instruction (the VDEFER single-use window).
                     this.state.pending_vec_store = None;
                 }
-                this.state.dirty_upper_ymm = true;
                 this.state
                     .emit_fmt(format_args!("    {} {}, {}, %{}", form, mem, src2, dst));
                 this.state.pending_vec_memfold = None;
@@ -11172,7 +11118,6 @@ impl X86Codegen {
                 self.state
                     .emit_fmt(format_args!("    vcvtdq2pd {}(%rax), %ymm0", off));
             }
-            self.state.dirty_upper_ymm = true;
             if let Some(one) = &one_reg {
                 self.state
                     .emit_fmt(format_args!("    vdivpd %ymm0, {}, %ymm0", one));
@@ -11319,7 +11264,6 @@ impl X86Codegen {
                 .expect("all-homed fast path requires a destination home"),
         );
         debug_assert_eq!(format!("%{}", name), dest_name);
-        self.state.dirty_upper_ymm = true;
         self.state.vec_claim_live_reg(dest.0, name);
         self.state.vec_last_store_val = Some(dest.0);
         self.state.vec_last_store_reg = true;
@@ -11967,7 +11911,6 @@ impl X86Codegen {
                     "%ymm0".to_string()
                 }
             };
-            self.state.dirty_upper_ymm = true;
             match dest_home {
                 Some(dr) => {
                     let dst = phys_reg_name_256(dr);
@@ -13046,7 +12989,6 @@ impl X86Codegen {
             "emit_avx_shift_imm_256: shift amount {amount} outside the defined range 1..={max_amount}"
         );
         self.state.invalidate_vec_peephole();
-        self.state.dirty_upper_ymm = true;
         // NO VLFOLD here, ever: the VEX.256 immediate-shift encoding is
         // REGISTER-ONLY (the memory form exists solely under EVEX /
         // AVX-512 — see the ISA NOTE on `memfold_consumer_128`). The
@@ -13066,7 +13008,6 @@ impl X86Codegen {
                                 "    {} ${}, %{}, %{}",
                                 avx_inst, amount, n0, nd
                             ));
-                            self.state.dirty_upper_ymm = true;
                             self.state.vec_claim_live_reg(dest_ptr.0, nd);
                             self.state.vec_last_store_val = Some(dest_ptr.0);
                             self.state.vec_last_store_reg = true;
@@ -13412,7 +13353,6 @@ impl X86Codegen {
             "    {} {}, {}, %ymm0, {}",
             inst, mask, tval, dst
         ));
-        self.state.dirty_upper_ymm = true;
         match dest_home {
             Some(name) => {
                 self.state.vec_claim_live_reg(dest.0, name);
@@ -13738,7 +13678,6 @@ impl X86Codegen {
                         let nd = phys_reg_name_256(rd);
                         self.state
                             .emit_fmt(format_args!("    {} %{}, %{}, %{}", avx_inst, n1, n0, nd));
-                        self.state.dirty_upper_ymm = true;
                         self.state.vec_claim_live_reg(dest_ptr.0, nd);
                         self.state.vec_last_store_val = Some(dest_ptr.0);
                         self.state.vec_last_store_reg = true;
@@ -13820,7 +13759,6 @@ impl X86Codegen {
                         if held.is_some() {
                             self.state.pending_vec_store = None;
                         }
-                        self.state.dirty_upper_ymm = true;
                         let dest_home = self
                             .reg_assignments
                             .get(&dest_ptr.0)
@@ -14057,7 +13995,6 @@ impl X86Codegen {
                         .filter(|r| is_xmm_reg(*r))
                     {
                         let n1 = phys_reg_name_256(r1);
-                        self.state.dirty_upper_ymm = true;
                         self.state
                             .emit_fmt(format_args!("    {} {}, %{}, %ymm0", avx_inst, m0, n1));
                         self.state.vec_last_store_reg = false;
@@ -14507,13 +14444,14 @@ mod vector_address_contract_tests {
         }
     }
 
-    /// Every 256-bit route into a YMM scratch arms the epilogue/call
-    /// `vzeroupper`; only the width-exact 16-byte fold (a VEX.128 load) does
-    /// not. Before, only the fold path armed it, so a consumer loading its
-    /// operands through `simd_load_arg_to` (e.g. `_mm256_testc_ps` from two
-    /// folded loads) returned with dirty upper state.
+    /// Every 256-bit route into a YMM scratch writes the register at that
+    /// width, and the text says so; only the width-exact 16-byte fold (a
+    /// VEX.128 load) does not.  (A consumer loading its operands through
+    /// `simd_load_arg_to`, e.g. `_mm256_testc_ps` from two folded loads, used
+    /// to return with the upper state in use: the flag that stood for this
+    /// was armed on the fold path only.)
     #[test]
-    fn every_256_bit_load_route_arms_vzeroupper() {
+    fn every_256_bit_load_route_writes_a_wide_register() {
         use crate::backend::state::PendingVecMemfold;
         let cases: [(&str, fn(&mut X86Codegen)); 4] = [
             ("home copy", |cg| {
@@ -14550,7 +14488,7 @@ mod vector_address_contract_tests {
                 "{name}: {out}"
             );
             assert_eq!(
-                cg.state.dirty_upper_ymm,
+                crate::backend::x86_vzeroupper::writes_wide_register(&out),
                 name != "16-byte fold",
                 "{name}: {out}"
             );
@@ -14793,7 +14731,10 @@ mod vector_address_contract_tests {
             }
             let guard = if zero { v(4) } else { k(1000) };
             cg.emit_intrinsic_impl(&Some(Value(9)), &op, &None, &[v(0), v(1), v(2), guard]);
-            assert!(cg.state.dirty_upper_ymm, "256-bit fold must arm vzeroupper");
+            assert!(
+                crate::backend::x86_vzeroupper::writes_wide_register(&cg.state.out.buf),
+                "a 256-bit fold writes a wide register"
+            );
             cg.state
                 .out
                 .buf
@@ -14898,8 +14839,8 @@ mod vector_address_contract_tests {
             }
             cg.emit_intrinsic_impl(&Some(Value(9)), &op, &None, args);
             assert!(
-                cg.state.dirty_upper_ymm,
-                "YMM accumulator must arm vzeroupper"
+                crate::backend::x86_vzeroupper::writes_wide_register(&cg.state.out.buf),
+                "the accumulator is a YMM register"
             );
             cg.state.out.buf.clone()
         };
@@ -15657,8 +15598,8 @@ mod intrinsic_destination_contract_tests {
             "an all-off masked load must not introduce a memory read: {out}"
         );
         assert!(
-            cg.state.dirty_upper_ymm,
-            "a 512-bit op must request the vzeroupper epilogue"
+            crate::backend::x86_vzeroupper::writes_wide_register(&out),
+            "a 512-bit op writes a wide register: {out}"
         );
     }
 
@@ -15693,8 +15634,8 @@ mod intrinsic_destination_contract_tests {
             "a register-home shortcut would read the wrong bytes: {out}"
         );
         assert!(
-            cg.state.dirty_upper_ymm,
-            "a 256-bit op must request the vzeroupper epilogue"
+            crate::backend::x86_vzeroupper::writes_wide_register(&out),
+            "a 256-bit op writes a wide register: {out}"
         );
     }
 
@@ -16094,7 +16035,6 @@ mod avx_homed_fast_path_tests {
                     phys_reg_name_256(PhysReg(dest)),
                 ),
             );
-            assert!(cg.state.dirty_upper_ymm);
             assert_eq!(cg.state.vec_last_store_val, Some(2));
             assert!(cg.state.vec_last_store_reg);
             assert_eq!(
@@ -16122,7 +16062,6 @@ mod avx_homed_fast_path_tests {
                     "vsubps",
                 ));
                 assert!(cg.state.out.buf.is_empty());
-                assert!(!cg.state.dirty_upper_ymm);
                 assert_eq!(cg.state.vec_last_store_val, None);
             }
         }
@@ -16750,7 +16689,10 @@ mod cast256_low_half_tests {
         let out = emit_cast(&mut cg);
         assert!(out.contains("vmovdqu (%rdi), %xmm0"), "{out}");
         assert!(!out.contains("ymm") && !out.contains("vextract"), "{out}");
-        assert!(!cg.state.dirty_upper_ymm, "{out}");
+        assert!(
+            !crate::backend::x86_vzeroupper::writes_wide_register(&out),
+            "{out}"
+        );
         assert!(cg.state.pending_vec_memfold.is_none(), "{out}");
     }
 
@@ -16779,7 +16721,10 @@ mod cast256_low_half_tests {
         let out = emit_cast(&mut cg);
         assert!(out.contains("%xmm5"), "{out}");
         assert!(!out.contains("%ymm5") && !out.contains("vextract"), "{out}");
-        assert!(!cg.state.dirty_upper_ymm, "{out}");
+        assert!(
+            !crate::backend::x86_vzeroupper::writes_wide_register(&out),
+            "{out}"
+        );
     }
 
     #[test]
@@ -16794,7 +16739,10 @@ mod cast256_low_half_tests {
         let out = emit_cast(&mut cg);
         assert!(out.contains("vmovdqu -64(%rbp), %xmm0"), "{out}");
         assert!(!out.contains("ymm") && !out.contains("vextract"), "{out}");
-        assert!(!cg.state.dirty_upper_ymm, "{out}");
+        assert!(
+            !crate::backend::x86_vzeroupper::writes_wide_register(&out),
+            "{out}"
+        );
     }
 
     #[test]

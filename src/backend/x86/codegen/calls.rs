@@ -2129,11 +2129,6 @@ impl X86Codegen {
         let (mov, reg) = vector_reg_move(bytes, 0);
         self.state
             .emit_fmt(format_args!("    {mov} %{reg}, (%rax)"));
-        // The callee came back with a result above bit 127: the upper
-        // halves are in use, whatever this function did before the call.
-        if bytes > 16 {
-            self.state.dirty_upper_ymm = true;
-        }
         // The whole SSE file is caller-saved; nothing cached survives a
         // call, and the pending-vector-store peephole must not see a stale
         // image of the buffer.
@@ -2552,15 +2547,12 @@ impl X86Codegen {
     /// 64-byte argument is never a register value (`vec_ssa` promotes 16-
     /// and 32-byte objects) and keeps the load through its address.
     ///
-    /// The upper-half state is the caller's to leave as it found it: the
-    /// register is live into the callee, which returns with clean upper
-    /// halves unless it hands one back.  A value that was computed in this
-    /// function armed the epilogue `vzeroupper` where it was computed.
+    /// What the call does to the upper halves is said once per call, in its
+    /// marker block (`# LCCC_CALL_UPPER`), whichever path staged the
+    /// arguments.
     fn stage_vector_register_arg(&mut self, arg: &Operand, reg_idx: usize, size: usize) {
         match size {
             16 => self.sse_load_arg(arg, XMM_ARG_REGS[reg_idx]),
-            // (The upper halves this writes are accounted for once per call,
-            // by `emit_vzeroupper_before_call`, whichever path staged them.)
             32 => self.avx_load_arg_to(arg, YMM_ARG_REGS[reg_idx]),
             _ => {
                 self.operand_to_rax(arg);

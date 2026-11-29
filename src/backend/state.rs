@@ -554,11 +554,6 @@ pub struct CodegenState {
     /// `set_vec_home_reg`), so a 256-bit read can take the register and no
     /// 128-bit read can mistake it for its own contents.
     pub vec_home_reg: FxHashMap<u32, &'static str>,
-    /// True once this function emitted any 256/512-bit vector instruction.
-    /// Dirty upper YMM halves trigger the AVX-SSE transition penalty in
-    /// callers that use legacy SSE encodings; the epilogue emits
-    /// `vzeroupper` before `ret` when this is set (IS-20).
-    pub dirty_upper_ymm: bool,
     /// True once any function emitted a nested-function trampoline. The
     /// stack must be executable for trampolines to work; the output's
     /// .note.GNU-stack section is emitted with the "x" flag.
@@ -1122,7 +1117,6 @@ impl CodegenState {
             sibcall_marker_lines: Vec::new(),
             vec_live_regs: FxHashMap::default(),
             vec_home_reg: FxHashMap::default(),
-            dirty_upper_ymm: false,
             requires_executable_stack: false,
             trampoline_data_blocks: Vec::new(),
             pic_mode: false,
@@ -1635,7 +1629,6 @@ impl CodegenState {
         self.sibcall_marker_lines.clear();
         self.vec_live_regs.clear();
         self.vec_home_reg.clear();
-        self.dirty_upper_ymm = false;
         self.uses_sret = false;
         self.next_block_label = None;
         self.branch_elided_into_next_block = false;
@@ -1732,11 +1725,6 @@ impl CodegenState {
         self.invalidate_vec_scratch_peephole();
         self.vec_live_regs.clear();
         self.vec_home_reg.clear();
-        // NOTE: dirty_upper_ymm is deliberately NOT cleared here. The vec
-        // peephole cache is compiler bookkeeping, but upper-half dirtiness is
-        // physical machine state that persists until an explicit vzeroupper
-        // (or the epilogue's); invalidating the cache mid-function must not
-        // lose the pending epilogue emission.
     }
 
     /// Record that vector value `v` is currently held in the physical
@@ -1758,22 +1746,6 @@ impl CodegenState {
     /// `reg`, so eviction at the claim is exactly the point where the
     /// previous content provably died.
     pub fn vec_claim_live_reg(&mut self, v: u32, reg: &'static str) {
-        // SA-33: claiming a YMM/ZMM home means the instruction just wrote
-        // bits above 128, so the epilogue/call `vzeroupper` obligation is
-        // armed HERE, at the physical write, rather than inferred from the
-        // opcode's spelling.  `avx_load_arg_to` already uses this discipline
-        // ("so no path can forget it"); the EVEX result path did not, and
-        // `emit_simd_op`'s `format!("{:?}").contains("512")` proxy missed every
-        // digit-less variant -- vinserti32x8, vinserti64x4, vextracti32x8,
-        // vextracti64x4, vpermd/vpermq, the four vbroadcasti* forms and the
-        // maskz insert/extract family all write ymm/zmm and never armed it.
-        //
-        // Keying on the register NAME is exact, not heuristic: an xmm claim
-        // writes only the low 128 bits (VEX/EVEX zeroes above), so it must
-        // NOT arm, and a `vextracti32x4` into xmm correctly stays unarmed.
-        if reg.starts_with("ymm") || reg.starts_with("zmm") {
-            self.dirty_upper_ymm = true;
-        }
         let bank = vector_reg_bank(reg);
         // The RESERVED SCRATCH PAIR (banks 0 and 1) is never claimable.
         //
