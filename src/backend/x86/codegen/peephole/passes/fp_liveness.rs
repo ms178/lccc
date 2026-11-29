@@ -2483,12 +2483,13 @@ fn fold_frame_ops(slots: &[(u8, i32, i32)], ops: &[(u8, i32, i32, bool)]) -> (u1
 /// an instruction that is no label, control transfer, directive, comment or
 /// inline assembly, moves no stack pointer and sets up or tears down no frame.
 fn is_spliceable_shape(info: &LineInfo, t: &str) -> bool {
-    !info.structural
-        && !matches!(
-            info.kind,
-            LineKind::Directive | LineKind::Push { .. } | LineKind::Pop { .. }
-        )
-        && !is_frame_shape(t)
+    // DIRECTIVE-LAW: bails -- a directive in a span refuses the splice; the
+    // analysis of the whole function that follows decides about its content.
+    let instruction = !matches!(
+        info.kind,
+        LineKind::Directive | LineKind::Push { .. } | LineKind::Pop { .. }
+    );
+    instruction && !info.structural && !is_frame_shape(t)
 }
 
 /// A line that moves `%rsp` or makes or unmakes `%rbp` the frame pointer.
