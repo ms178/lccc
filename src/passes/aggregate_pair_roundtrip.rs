@@ -368,6 +368,7 @@ pub(crate) fn run_with_symbol_facts(
                 forward_scalar_lane_loads(func)
                     + forward_param_lane_loads(func)
                     + forward_carriers_to_call_arguments(func)
+                    + load_register_results_for_call_arguments(func)
             } else {
                 0
             };
@@ -1902,6 +1903,120 @@ fn forward_carriers_to_call_arguments(func: &mut IrFunction) -> usize {
     total
 }
 
+/// Hand a call the 256-bit vector another call returned, as a value.
+///
+/// `h(h(a, b), b)` with `h` returning in `%ymm0` reaches this pass as
+///
+/// ```text
+///   call h(%r1, a, b)       ; %r1: the hidden buffer of a register result.
+///                           ; No ABI passes it; the CALLER stores `%ymm0`
+///                           ; through it when the call has returned.
+///   call h(%r2, %r1, b)     ; argument 1: 32 bytes by value, read from %r1
+/// ```
+///
+/// The outer call names the buffer as a by-value argument, which is the
+/// address of a local in a call argument: the buffer cannot leave memory,
+/// and the function cannot end in a sibling call because a local's address
+/// is in an argument list.  The read is made explicit instead,
+///
+/// ```text
+///   call h(%r1, a, b)
+///   %v = VecLoadI64x4(%r1, 0)
+///   call h(%r2, %v, b)
+/// ```
+///
+/// which is what the call sequence does with the address anyway (load the
+/// register through it), moved in front of the call.  It is the same read
+/// at the same point when nothing between the producing call and the
+/// consuming one moves memory, and it leaves the buffer with two accesses
+/// and no argument position -- so the frame rule lets the outer call be the
+/// `jmp` it is in GCC's and Clang's output, and the store/reload of the
+/// buffer is a pair the backend forwards.
+///
+/// 256 bits only: that is the width the IR has a whole-register load for
+/// behind a hidden result buffer (a 16-byte result is a carrier value,
+/// `forward_carriers_to_call_arguments`).  Which arguments are register
+/// arguments is the call emission's own answer.
+fn load_register_results_for_call_arguments(func: &mut IrFunction) -> usize {
+    use crate::ir::intrinsics::IntrinsicOp;
+    let mut total = 0;
+    while let Some((block, inst, arg, buffer)) = find_register_result_argument(func) {
+        let fresh = Value(func.sound_next_value_id());
+        func.next_value_id = fresh.0 + 1;
+        let b = &mut func.blocks[block];
+        if let Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. } =
+            &mut b.instructions[inst]
+        {
+            info.args[arg] = Operand::Value(fresh);
+        }
+        let span = b.span_at(inst);
+        b.insert_inst(
+            inst,
+            Instruction::Intrinsic {
+                dest: Some(fresh),
+                op: IntrinsicOp::VecLoadI64x4,
+                dest_ptr: None,
+                args: vec![Operand::Value(buffer), Operand::Const(IrConst::I64(0))],
+            },
+            span,
+        );
+        total += 1;
+    }
+    total
+}
+
+/// Locate one call argument `load_register_results_for_call_arguments`
+/// rewrites: `(block, consuming call, argument, result buffer)`.
+fn find_register_result_argument(func: &IrFunction) -> Option<(usize, usize, usize, Value)> {
+    const YMM_BYTES: usize = 32;
+    let ymm_result_buffer = |inst: &Instruction| -> Option<Value> {
+        let (Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }) = inst else {
+            return None;
+        };
+        let bytes = crate::backend::call_abi::hidden_vector_return_bytes(
+            info.is_sret,
+            &info.ret_eightbyte_classes,
+        )?;
+        match info.args.first() {
+            Some(Operand::Value(buffer)) if bytes == YMM_BYTES => Some(*buffer),
+            _ => None,
+        }
+    };
+    for (bi, block) in func.blocks.iter().enumerate() {
+        for (ci, inst) in block.instructions.iter().enumerate() {
+            let (Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }) = inst
+            else {
+                continue;
+            };
+            for (arg, bytes) in crate::backend::call_abi::x86_64_vector_register_args(info) {
+                if bytes != YMM_BYTES {
+                    continue;
+                }
+                let Operand::Value(buffer) = info.args[arg] else {
+                    continue;
+                };
+                // The latest call before this one that the buffer is the
+                // result buffer of, with nothing in between that moves
+                // memory: the bytes the argument names are that result.
+                let producer = block.instructions[..ci]
+                    .iter()
+                    .rposition(|earlier| ymm_result_buffer(earlier) == Some(buffer));
+                let Some(producer) = producer else {
+                    continue;
+                };
+                if block.instructions[producer + 1..ci]
+                    .iter()
+                    .any(memory_motion_barrier)
+                {
+                    continue;
+                }
+                return Some((bi, ci, arg, buffer));
+            }
+        }
+    }
+    None
+}
+
 /// Locate one call argument `forward_carriers_to_call_arguments` rewrites:
 /// `(block, instruction, argument, carrier)`.
 fn find_carrier_call_argument(func: &IrFunction) -> Option<(usize, usize, usize, Value)> {
@@ -3237,6 +3352,156 @@ mod tests {
         }
         assert_eq!(run(&mut f), 0);
         assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
+    }
+
+    // ── A `%ymm0` result to a call argument ─────────────────────────────────
+    //
+    // `h(h(a, b), b)` at 256 bits: the inner result lives in the buffer the
+    // inner call was handed, and the outer call names that buffer as a
+    // by-value argument.  The read becomes an explicit whole-register load.
+
+    /// `call h(%buf, args...)`: a 32-byte vector result through the hidden
+    /// buffer `%buf`, every real argument a 32-byte vector by value.
+    fn ymm_call(buf: u32, args: &[u32]) -> Instruction {
+        use crate::common::types::EightbyteClass::{Sse, SseUp};
+        let ymm = vec![Sse, SseUp, SseUp, SseUp];
+        let n = args.len() + 1;
+        let mut sizes = vec![Some(32); n];
+        sizes[0] = None;
+        let mut classes = vec![ymm.clone(); n];
+        classes[0] = Vec::new();
+        Instruction::Call {
+            func: "h".to_string(),
+            info: crate::ir::reexports::CallInfo {
+                dest: None,
+                args: std::iter::once(buf)
+                    .chain(args.iter().copied())
+                    .map(|a| Operand::Value(Value(a)))
+                    .collect(),
+                arg_types: vec![IrType::Ptr; n],
+                num_fixed_args: n,
+                return_type: IrType::Ptr,
+                struct_arg_sizes: sizes,
+                struct_arg_aligns: vec![None; n],
+                struct_arg_classes: classes,
+                struct_arg_fp_agg_classes: vec![None; n],
+                struct_arg_is_f128_sse: vec![false; n],
+                is_sret: true,
+                ret_eightbyte_classes: ymm,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn calls_of(f: &IrFunction) -> Vec<Vec<Operand>> {
+        f.blocks[0]
+            .instructions
+            .iter()
+            .filter_map(|i| match i {
+                Instruction::Call { info, .. } => Some(info.args.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn ymm_loads_of(f: &IrFunction) -> Vec<(Value, Value)> {
+        f.blocks[0]
+            .instructions
+            .iter()
+            .filter_map(|i| match i {
+                Instruction::Intrinsic {
+                    dest: Some(d),
+                    op: crate::ir::intrinsics::IntrinsicOp::VecLoadI64x4,
+                    args,
+                    ..
+                } => match args.as_slice() {
+                    [Operand::Value(p), Operand::Const(IrConst::I64(0))] => Some((*d, *p)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_ymm_result_passed_on_is_loaded_and_passed_by_value() {
+        // %6, %7: the result buffers of the inner and the outer call.
+        let mut f = func_with(vec![
+            alloca(6, 32),
+            alloca(7, 32),
+            ymm_call(6, &[30, 31]),
+            ymm_call(7, &[6, 31, 6]),
+        ]);
+        assert_eq!(run(&mut f), 2, "one explicit read per argument position");
+        let loads = ymm_loads_of(&f);
+        assert_eq!(loads.len(), 2);
+        assert!(loads.iter().all(|(_, p)| *p == Value(6)), "{loads:?}");
+        let outer = &calls_of(&f)[1];
+        assert_eq!(outer[0], Operand::Value(Value(7)), "its own buffer stays");
+        assert_eq!(outer[1], Operand::Value(loads[0].0));
+        assert_eq!(outer[2], Operand::Value(Value(31)));
+        assert_eq!(outer[3], Operand::Value(loads[1].0));
+        // The loads sit between the two calls, in front of the consumer.
+        let insts = &f.blocks[0].instructions;
+        let first_call = insts
+            .iter()
+            .position(|i| matches!(i, Instruction::Call { .. }))
+            .expect("the producing call");
+        assert!(matches!(
+            insts[first_call + 1],
+            Instruction::Intrinsic { .. }
+        ));
+        assert!(matches!(
+            insts[first_call + 2],
+            Instruction::Intrinsic { .. }
+        ));
+        assert!(matches!(insts[first_call + 3], Instruction::Call { .. }));
+        // A second run finds nothing to do.
+        assert_eq!(run(&mut f), 0);
+    }
+
+    #[test]
+    fn a_ymm_argument_that_is_no_fresh_result_keeps_its_address() {
+        // Memory moves between the producing call and the consumer.
+        let mut f = func_with(vec![
+            alloca(6, 32),
+            alloca(7, 32),
+            ymm_call(6, &[30]),
+            store_const(2),
+            ymm_call(7, &[6]),
+        ]);
+        assert_eq!(run(&mut f), 0);
+        assert_eq!(calls_of(&f)[1][1], Operand::Value(Value(6)));
+
+        // The buffer of no call at all: a plain 32-byte local.
+        let mut f = func_with(vec![alloca(6, 32), alloca(7, 32), ymm_call(7, &[6])]);
+        assert_eq!(run(&mut f), 0);
+
+        // Another call's result: the latest writer of the buffer decides,
+        // and here a call that does not write it sits in between.
+        let mut f = func_with(vec![
+            alloca(6, 32),
+            alloca(7, 32),
+            alloca(8, 32),
+            ymm_call(6, &[30]),
+            ymm_call(8, &[30]),
+            ymm_call(7, &[6]),
+        ]);
+        assert_eq!(run(&mut f), 0);
+        assert_eq!(calls_of(&f)[2][1], Operand::Value(Value(6)));
+
+        // Value forms are an x86-64 shape.
+        let mut f = func_with(vec![
+            alloca(6, 32),
+            alloca(7, 32),
+            ymm_call(6, &[30]),
+            ymm_call(7, &[6]),
+        ]);
+        assert_eq!(
+            run_with_symbol_facts(&mut f, &ModuleSymbolFacts::default(), false),
+            0
+        );
+        assert!(ymm_loads_of(&f).is_empty());
     }
 
     #[test]

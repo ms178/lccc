@@ -839,6 +839,91 @@ else
     echo "PASS: locals that are only accessed do not hold the frame (gcc-16.2 not on PATH: counts not compared)"
 fi
 
+# --- Vectors round a loop, through a join, and at 256 bits -------------------
+# Three more ways a vector reaches a call, each of which used to go through
+# the stack:
+#   * a loop-carried accumulator (`a = g(a, b)`): the result was stored,
+#     read back as two integers, written to `a` as two integers and loaded
+#     as a vector for the next round;
+#   * the join of two call results (`c ? g(a, b) : g(b, a)`): each arm ends
+#     in the call, so each arm is a sibling call;
+#   * a `%ymm0`-returning callee: the IR hands such a call a result buffer
+#     that no ABI passes, so `return h(a, b);` stored `%ymm0` to the buffer
+#     and loaded it back instead of jumping.
+cat > "$tmp/vec2.c" <<'C'
+#include <stdio.h>
+typedef float v4 __attribute__((vector_size(16)));
+typedef float v8 __attribute__((vector_size(32)));
+__attribute__((noinline)) v4 gv(v4 a, v4 b) { return a * 2.0f - b; }
+__attribute__((noinline)) v8 gv8(v8 a, v8 b) { return a * 2.0f - b; }
+v4 vec_loop(v4 a, v4 b, int n) { for (int i = 0; i < n; i++) a = gv(a, b); return a; }
+v4 vec_tern(v4 a, v4 b, int c) { return c ? gv(a, b) : gv(b, a); }
+v8 vec8_pass(v8 a, v8 b) { return gv8(a, b); }
+v8 vec8_swap(v8 a, v8 b) { return gv8(b, a); }
+v8 vec8_sum(v8 a, v8 b) { return gv8(a + b, b); }
+v8 vec8_chain(v8 a, v8 b) { return gv8(gv8(a, b), b); }
+static void p4(v4 r) { printf("%g %g %g %g\n", r[0], r[1], r[2], r[3]); }
+static void p8(v8 r)
+{ printf("%g %g %g %g %g %g %g %g\n", r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]); }
+int main(void)
+{
+    v4 a = {1, 2, 3, 4}, b = {10, 20, 30, 40};
+    v8 a8 = {1, 2, 3, 4, 5, 6, 7, 8}, b8 = {10, 20, 30, 40, 50, 60, 70, 80};
+    p4(vec_loop(a, b, 3)); p4(vec_loop(a, b, 0));
+    p4(vec_tern(a, b, 1)); p4(vec_tern(a, b, 0));
+    p8(vec8_pass(a8, b8)); p8(vec8_swap(a8, b8)); p8(vec8_sum(a8, b8)); p8(vec8_chain(a8, b8));
+    return 0;
+}
+C
+"$CCC" -O2 -mavx2 -S "$tmp/vec2.c" -o "$tmp/vec2.s"
+b=$(body "$tmp/vec2.s" vec_loop)
+[ "$(grep -c '^[[:space:]]*call ' <<<"$b")" = 1 ] || { echo "vec_loop: expected exactly one call:" >&2; echo "$b" >&2; exit 1; }
+lacks "$b" '^[[:space:]]*movq .*(%rsp), %r[a-d]x$' || { echo "vec_loop: the accumulator travels as two integers:" >&2; echo "$b" >&2; exit 1; }
+b=$(body "$tmp/vec2.s" vec_tern)
+[ "$(grep -c '^[[:space:]]*jmp gv' <<<"$b")" = 2 ] || { echo "vec_tern: both arms must be sibling calls:" >&2; echo "$b" >&2; exit 1; }
+lacks "$b" '^[[:space:]]*call ' || { echo "vec_tern: an arm still calls" >&2; exit 1; }
+lacks "$b" '(%rsp)' || { echo "vec_tern: a forwarded vector went through memory:" >&2; echo "$b" >&2; exit 1; }
+for fn in vec8_pass vec8_swap vec8_sum; do
+    b=$(body "$tmp/vec2.s" "$fn")
+    has "$b" '^[[:space:]]*jmp gv8' || { echo "$fn: a %ymm0-returning callee was not jumped to:" >&2; echo "$b" >&2; exit 1; }
+    lacks "$b" '^[[:space:]]*call ' || { echo "$fn: tail still calls" >&2; exit 1; }
+    lacks "$b" '^[[:space:]]*ret$' || { echo "$fn: tail still rets" >&2; exit 1; }
+    lacks "$b" '(%rsp)' || { echo "$fn: a forwarded 256-bit vector went through memory:" >&2; echo "$b" >&2; exit 1; }
+done
+b=$(body "$tmp/vec2.s" vec8_chain)
+[ "$(grep -c '^[[:space:]]*call ' <<<"$b")" = 1 ] || { echo "vec8_chain: expected exactly one call:" >&2; echo "$b" >&2; exit 1; }
+has "$b" '^[[:space:]]*jmp gv8' || { echo "vec8_chain: the outer call is not a sibling call:" >&2; echo "$b" >&2; exit 1; }
+want='-62 -124 -186 -248
+1 2 3 4
+-8 -16 -24 -32
+19 38 57 76
+-8 -16 -24 -32 -40 -48 -56 -64
+19 38 57 76 95 114 133 152
+12 24 36 48 60 72 84 96
+-26 -52 -78 -104 -130 -156 -182 -208'
+for opt in -O1 -O2 -O3; do
+    "$CCC" $opt -mavx2 "$tmp/vec2.c" -o "$tmp/vec2_on"
+    CCC_NO_SIBCALL=1 "$CCC" $opt -mavx2 "$tmp/vec2.c" -o "$tmp/vec2_off"
+    on=$("$tmp/vec2_on"); off=$("$tmp/vec2_off")
+    [ "$on" = "$off" ] || { echo "vec2 $opt: conversion changed the output:" >&2; echo "on : $on" >&2; echo "off: $off" >&2; exit 1; }
+    [ "$on" = "$want" ] || { echo "vec2 $opt: unexpected values:" >&2; echo "$on" >&2; exit 1; }
+done
+if "$gcc" --version 2>/dev/null | grep -c "16\.2" >/dev/null; then
+    "$gcc" -O2 -mavx2 -S "$tmp/vec2.c" -o "$tmp/vec2_gcc.s"
+    for fn in vec8_pass vec8_swap vec8_sum vec8_chain; do
+        ours=$(count_insns "$tmp/vec2.s" "$fn")
+        theirs=$(count_insns "$tmp/vec2_gcc.s" "$fn")
+        [ "$ours" -le "$theirs" ] || {
+            echo "$fn: $ours instructions, gcc-16.2 needs $theirs:" >&2
+            body "$tmp/vec2.s" "$fn" >&2
+            exit 1
+        }
+    done
+    echo "PASS: vectors round a loop, through a join and at 256 bits (within gcc-16.2's instruction counts)"
+else
+    echo "PASS: vectors round a loop, through a join and at 256 bits (gcc-16.2 not on PATH: counts not compared)"
+fi
+
 # The shared driver computes hints on every target.  i686 implements no
 # conversion and must not grow a silent partial tail-call path: its code is
 # identical with and without the kill switch.  AArch64 and RISC-V convert
