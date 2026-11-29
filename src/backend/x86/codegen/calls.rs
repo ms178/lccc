@@ -1667,8 +1667,22 @@ impl X86Codegen {
     /// order, not per path, so clearing it here would let a path that
     /// bypasses this call return dirty; the epilogue `vzeroupper` that may
     /// follow is cheap and never wrong.
+    ///
+    /// A call that DOES pass a `%ymm`/`%zmm` argument arms the obligation
+    /// instead.  The argument is an upper half this function wrote (or was
+    /// handed), and the callee need not give the state back clean: one that
+    /// only reads its vector arguments returns as it was entered (GCC's rule
+    /// for its own callees and this compiler's,
+    /// `elide_vzeroupper_without_upper_writes`).  So the next call that
+    /// takes no such argument, and the return, clean up, as after any other
+    /// 256-bit write.  Clang 23.1 does the same.  GCC 16.2 assumes the callee
+    /// cleaned and lets `int f(v8 *p, v8 *q) { st(p, *q); return 1; }`
+    /// return dirty, as this compiler did: the argument staging loads its
+    /// register through four paths, and none of them armed.
     fn emit_vzeroupper_before_call(&mut self) {
-        if self.isa.avx && self.state.dirty_upper_ymm && !self.state.call_passes_wide_vector {
+        if self.state.call_passes_wide_vector {
+            self.state.dirty_upper_ymm = true;
+        } else if self.isa.avx && self.state.dirty_upper_ymm {
             self.state.emit("    vzeroupper");
         }
     }
@@ -2126,6 +2140,11 @@ impl X86Codegen {
         let (mov, reg) = vector_reg_move(bytes, 0);
         self.state
             .emit_fmt(format_args!("    {mov} %{reg}, (%rax)"));
+        // The callee came back with a result above bit 127: the upper
+        // halves are in use, whatever this function did before the call.
+        if bytes > 16 {
+            self.state.dirty_upper_ymm = true;
+        }
         // The whole SSE file is caller-saved; nothing cached survives a
         // call, and the pending-vector-store peephole must not see a stale
         // image of the buffer.
@@ -2551,11 +2570,9 @@ impl X86Codegen {
     fn stage_vector_register_arg(&mut self, arg: &Operand, reg_idx: usize, size: usize) {
         match size {
             16 => self.sse_load_arg(arg, XMM_ARG_REGS[reg_idx]),
-            32 => {
-                let dirty = self.state.dirty_upper_ymm;
-                self.avx_load_arg_to(arg, YMM_ARG_REGS[reg_idx]);
-                self.state.dirty_upper_ymm = dirty;
-            }
+            // (The upper halves this writes are accounted for once per call,
+            // by `emit_vzeroupper_before_call`, whichever path staged them.)
+            32 => self.avx_load_arg_to(arg, YMM_ARG_REGS[reg_idx]),
             _ => {
                 self.operand_to_rax(arg);
                 let (mov, reg) = vector_reg_move(size, reg_idx);

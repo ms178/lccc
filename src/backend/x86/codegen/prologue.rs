@@ -4115,6 +4115,22 @@ impl X86Codegen {
             "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
         ];
         let param_classes = self.classify_params_of(func);
+        // A 256- or 512-bit argument arrives in a `%ymm`/`%zmm` register: the
+        // upper halves are in use from the first instruction on, whether or
+        // not this function ever touches the argument at that width (a dead
+        // parameter, one read lane by lane from its home).  The obligation
+        // `dirty_upper_ymm` stands for -- `vzeroupper` in front of a call
+        // that passes no such value and in front of the return -- therefore
+        // starts armed.  GCC (the AVX_U128 entry mode) and Clang
+        // (`X86VZeroUpper`, a YMM live-in) do the same; unarmed,
+        // `void f(__m256 a) { g(); }` ran a legacy-SSE `g` with every XMM
+        // write merging into the stale upper half.
+        if param_classes
+            .iter()
+            .any(|class| matches!(class, ParamClass::F128SseReg { size, .. } if *size > 16))
+        {
+            self.state.dirty_upper_ymm = true;
+        }
         self.state.param_classes = param_classes.clone();
         self.state.num_params = func.params.len();
         self.state.func_is_variadic = func.is_variadic;

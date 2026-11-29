@@ -602,10 +602,13 @@ impl I686Codegen {
         self.flush_x87_pending_copy();
         // Clean dirty upper YMM state before the call, as GCC 16.2 does on
         // i386 too; a YMM/ZMM argument (`call_passes_wide_vector`) is the
-        // one live upper half and suppresses it. The x86-64 twin
-        // (`emit_vzeroupper_before_call`) documents the soundness argument
-        // and why the flag stays set after the call.
-        if self.state.dirty_upper_ymm && !self.state.call_passes_wide_vector {
+        // one live upper half: it suppresses the cleanup and arms the
+        // obligation for whatever follows the call. The x86-64 twin
+        // (`emit_vzeroupper_before_call`) documents the soundness argument,
+        // why the flag stays set after the call, and why such a call arms.
+        if self.state.call_passes_wide_vector {
+            self.state.dirty_upper_ymm = true;
+        } else if self.state.dirty_upper_ymm {
             self.state.emit("    vzeroupper");
         }
         self.emit_pending_static_chain("ecx");
@@ -701,6 +704,9 @@ impl I686Codegen {
             _ => unreachable!("invalid wide vector return width"),
         };
         emit!(self.state, "    vmovups %{}, (%eax)", register);
+        // The callee came back with a result above bit 127: the upper
+        // halves are in use, whatever this function did before the call.
+        self.state.dirty_upper_ymm = true;
         self.state.invalidate_vec_peephole();
         if let Some(dest) = dest {
             self.store_eax_to(dest);

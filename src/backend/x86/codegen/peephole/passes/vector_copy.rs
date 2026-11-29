@@ -2148,9 +2148,21 @@ pub(super) fn retarget_vex_result(store: &mut LineStore, infos: &mut [LineInfo])
 /// Refused -- the whole function is left alone -- when any line writes a
 /// `%ymm`/`%zmm` register (last operand at 256/512 bits, `vzeroall`, an
 /// AVX-512 masked form), contains a `call` (the callee may dirty the state
-/// on this function's behalf), or is pinned (inline asm).  Reads of 256-bit
-/// registers (stores, `vextract*128` into an XMM, `vmovmsk`) are what the
-/// rule exists for.
+/// on this function's behalf), leaves the function by a jump, or is pinned
+/// (inline asm).  Reads of 256-bit registers (stores, `vextract*128` into
+/// an XMM, `vmovmsk`) are what the rule exists for.
+///
+/// A jump out of the function is a sibling call, and the argument above is
+/// about a RETURN: the state goes back to the caller that made it.  A tail
+/// callee is a third function.  It was handed no `%ymm` argument (the
+/// `vzeroupper` would not have been emitted in front of one that was), so it
+/// may be legacy SSE code, and it would run with the upper halves this
+/// function was entered with.  On the build host (Ice Lake) a scalar
+/// `mulsd` loop entered that way ran 6.98 times slower: every legacy write
+/// of an XMM register merges into the stale upper half and inherits a
+/// dependency on it.  `void f(__m256 a, __m256 *p) { *p = a; g(); }` lost
+/// its `vzeroupper` here the moment `g()` became `jmp g`; GCC 16.2 and
+/// Clang 23.1 both keep it.
 pub(super) fn elide_vzeroupper_without_upper_writes(
     store: &LineStore,
     infos: &mut [LineInfo],
@@ -2167,6 +2179,10 @@ pub(super) fn elide_vzeroupper_without_upper_writes(
             j += 1;
             continue;
         };
+        let local_labels: crate::common::fx_hash::FxHashSet<&str> = (fstart..fend)
+            .filter(|&n| infos[n].kind == LineKind::Label)
+            .filter_map(|n| infos[n].trimmed(store.get(n)).strip_suffix(':'))
+            .collect();
         let writes_upper = (fstart..fend).any(|n| {
             if infos[n].is_nop() {
                 return false;
@@ -2175,6 +2191,18 @@ pub(super) fn elide_vzeroupper_without_upper_writes(
                 return true;
             }
             let t = infos[n].trimmed(store.get(n));
+            // A jump whose target is not a label of this function leaves it
+            // (a sibling call, marked or not); so may an indirect one.
+            match infos[n].kind {
+                LineKind::JmpIndirect => return true,
+                LineKind::Jmp | LineKind::CondJmp => {
+                    let target = t.split_whitespace().nth(1).unwrap_or("");
+                    if !local_labels.contains(target) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
             if t.starts_with('.') || t.ends_with(':') {
                 return false;
             }
@@ -5356,6 +5384,65 @@ mod tests {
             .map(|i| classify_line(store.get(i)))
             .collect();
         assert!(!elide_vzeroupper_without_upper_writes(&store, &mut infos));
+    }
+
+    /// A return hands the state back to the caller that made it.  A sibling
+    /// call hands it to a third function, which was passed no `%ymm`
+    /// argument and may be legacy SSE code.
+    #[test]
+    fn vzeroupper_in_front_of_a_sibling_call_is_kept() {
+        // `void f(__m256 a, __m256 *p) { *p = a; g(); }`
+        assert_eq!(
+            vzeroupper_only(
+                "    vmovups %ymm0, (%rdi)\n    vzeroupper\n    jmp g@PLT\n    # LCCC_TAIL_CALL\n"
+            ),
+            vec![
+                "vmovups %ymm0, (%rdi)",
+                "vzeroupper",
+                "jmp g@PLT",
+                "# LCCC_TAIL_CALL"
+            ]
+        );
+        // Not marked by the code generator: still a jump out of the function.
+        assert_eq!(
+            vzeroupper_only("    vmovups %ymm0, (%rdi)\n    vzeroupper\n    jmp g\n").len(),
+            3
+        );
+        // Through a register, and as the taken edge of a conditional jump.
+        assert_eq!(
+            vzeroupper_only("    vmovups %ymm0, (%rdi)\n    vzeroupper\n    jmp *%rax\n").len(),
+            3
+        );
+        assert_eq!(
+            vzeroupper_only(
+                "    vmovups %ymm0, (%rdi)\n    testl %esi, %esi\n    vzeroupper\n    je g@PLT\n    ret\n"
+            )
+            .len(),
+            5
+        );
+        // One path returns and one leaves: the function is left alone, both
+        // keep theirs.
+        assert_eq!(
+            vzeroupper_only(
+                "    vmovups %ymm0, (%rdi)\n    testl %esi, %esi\n    je .LBB1\n    vzeroupper\n    \
+                 jmp g@PLT\n.LBB1:\n    vzeroupper\n    ret\n"
+            )
+            .iter()
+            .filter(|line| *line == "vzeroupper")
+            .count(),
+            2
+        );
+    }
+
+    /// A jump to a label of the function is no exit: branches and loops do
+    /// not stand in the way of the rule.
+    #[test]
+    fn vzeroupper_is_still_elided_across_branches_inside_the_function() {
+        let got = vzeroupper_only(
+            "    testl %esi, %esi\n    je .LBB1\n    vmovups %ymm0, (%rdi)\n    jmp .LBB2\n.LBB1:\n    \
+             vmovups %ymm0, 32(%rdi)\n.LBB2:\n    vzeroupper\n    ret\n",
+        );
+        assert!(!got.iter().any(|line| line == "vzeroupper"), "{got:?}");
     }
 
     /// Run just the result retarget and report the surviving lines.
