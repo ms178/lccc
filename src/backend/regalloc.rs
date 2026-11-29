@@ -10492,13 +10492,11 @@ fn gp_slots_written_end(cls: &crate::backend::call_abi::CallArgClass) -> Option<
 /// an earlier argument consumed: a prefix. A stack-class argument is read by
 /// the stack phase, before any register is written: depth 0.
 ///
-/// The classification is the emitter's own (`classify_call_args` with the
-/// hidden `%ymm0`/`%zmm0` return buffer skipped, as `emit_call` does). The
-/// variadic wide-vector demotion is not replayed: it turns a vector-register
-/// argument into a stack one, which leaves every GP slot unchanged and only
-/// lowers that argument's own depth -- the model's answer stays an upper
-/// bound. F128 arguments (helper-calling pre-conversion), fastcall and
-/// regparm keep the blanket rule.
+/// The classification is the emitter's own
+/// (`call_abi::classify_call_for_emission`: the hidden `%ymm0`/`%zmm0` return
+/// buffer skipped and the unnamed wide vectors of a variadic call demoted to
+/// memory, as `emit_call` does). F128 arguments (helper-calling
+/// pre-conversion), fastcall and regparm keep the blanket rule.
 fn x86_64_call_staging_depths(info: &crate::ir::reexports::CallInfo) -> Option<Vec<u8>> {
     use crate::backend::call_abi::CallArgClass as C;
     let (skip, classes) = x86_64_sysv_call_classes(info)?;
@@ -10650,11 +10648,16 @@ fn riscv_call_staging_depths(info: &crate::ir::reexports::CallInfo) -> Option<Ve
 
 /// `(skipped leading args, classes of the rest)` of a direct SysV x86-64
 /// call whose staging the precise model covers.
+///
+/// The classes are the emission's own (`call_abi::classify_call_for_emission`
+/// through `x86_64_call_arg_classes`): the hidden `%ymm0`/`%zmm0` result
+/// buffer is skipped and an unnamed wide vector of a variadic call is the
+/// memory argument the psABI makes it.
 fn x86_64_sysv_call_classes(
     info: &crate::ir::reexports::CallInfo,
 ) -> Option<(usize, Vec<crate::backend::call_abi::CallArgClass>)> {
     use crate::backend::call_abi::{
-        CallAbiConfig, CallArgClass as C, classify_call_args, hidden_vector_return_bytes,
+        CallArgClass as C, hidden_vector_return_bytes, x86_64_call_arg_classes,
     };
     if info.is_fastcall || info.regparm.is_some() {
         return None;
@@ -10663,25 +10666,15 @@ fn x86_64_sysv_call_classes(
         hidden_vector_return_bytes(info.is_sret, &info.ret_eightbyte_classes).is_some()
             && !info.args.is_empty(),
     );
-    let classes = classify_call_args(
-        &info.args[skip..],
-        info.arg_types.get(skip..).unwrap_or(&[]),
-        info.struct_arg_sizes.get(skip..).unwrap_or(&[]),
-        info.struct_arg_aligns.get(skip..).unwrap_or(&[]),
-        info.struct_arg_classes.get(skip..).unwrap_or(&[]),
-        info.struct_arg_fp_agg_classes.get(skip..).unwrap_or(&[]),
-        info.struct_arg_is_f128_sse.get(skip..).unwrap_or(&[]),
-        info.is_variadic
-            .then(|| info.num_fixed_args.saturating_sub(skip)),
-        &CallAbiConfig::x86_64(info.calling_convention),
-    );
-    if classes.len() + skip != info.args.len()
+    let mut classes = x86_64_call_arg_classes(info);
+    if classes.len() != info.args.len()
         || classes
             .iter()
             .any(|c| matches!(c, C::F128Reg { .. } | C::F128SseReg { .. } | C::F128Stack))
     {
         return None;
     }
+    classes.drain(..skip);
     Some((skip, classes))
 }
 
