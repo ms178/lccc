@@ -74,6 +74,10 @@
 //! Anything the table does not list is left alone; an unknown legacy
 //! instruction merely keeps its (already correct) encoding.
 
+use crate::backend::x86_common::{
+    control_instruction, is_function_label, is_insn_line, label_name, split_operands,
+};
+
 /// How the operand list changes between the legacy and the VEX spelling.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Form {
@@ -149,30 +153,6 @@ fn lookup(mnemonic: &str) -> Option<Form> {
         | "cmpordpd" => Three,
         _ => return None,
     })
-}
-
-/// Split an AT&T operand list at top-level commas (parentheses of a memory
-/// operand are never split).
-fn split_operands(s: &str) -> Vec<&str> {
-    let mut out = Vec::with_capacity(3);
-    let mut depth = 0i32;
-    let mut start = 0usize;
-    for (i, b) in s.bytes().enumerate() {
-        match b {
-            b'(' => depth += 1,
-            b')' => depth -= 1,
-            b',' if depth == 0 => {
-                out.push(s[start..i].trim_ascii());
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    let last = s[start..].trim_ascii();
-    if !last.is_empty() {
-        out.push(last);
-    }
-    out
 }
 
 /// `%xmmN` → `N` (0..=15); `None` for anything else.
@@ -329,77 +309,6 @@ fn rewrite_line(line: &str, allowed: u32) -> Option<String> {
         out.push_str(dst);
     }
     Some(out)
-}
-
-fn is_function_label(line: &str) -> bool {
-    let t = line.trim_ascii_end();
-    if !t.ends_with(':') || t.starts_with(".L") || t.starts_with(' ') || t.starts_with('\t') {
-        return false;
-    }
-    let name = &t[..t.len() - 1];
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'$' || b == b'@')
-}
-
-/// Instruction line? (not a label, directive, comment, or blank).
-fn is_insn_line(t: &str) -> bool {
-    !t.is_empty() && !t.starts_with('.') && !t.ends_with(':') && !t.starts_with('#')
-}
-
-/// A label line (`foo:` / `.LBB2:`) → its name, else `None`.
-fn label_name(l: &str) -> Option<&str> {
-    let t = l.trim_ascii_end();
-    if !t.ends_with(':') || t.is_empty() || t.contains(' ') || t.contains('\t') {
-        return None;
-    }
-    Some(&t[..t.len() - 1])
-}
-
-/// Decode the compiler's AT&T control-transfer spelling without changing the
-/// original instruction. Prefixes can be stacked and separated by tabs; both
-/// observer classification and CFG successors must use the same opcode.
-fn control_instruction(text: &str) -> (&str, &str) {
-    let mut text = text.trim_ascii();
-    loop {
-        let (mn, operands) = text
-            .split_once(|c: char| c.is_ascii_whitespace())
-            .unwrap_or((text, ""));
-        if !matches!(
-            mn,
-            "bnd"
-                | "notrack"
-                | "lock"
-                | "rep"
-                | "repe"
-                | "repz"
-                | "repne"
-                | "repnz"
-                | "cs"
-                | "ds"
-                | "es"
-                | "fs"
-                | "gs"
-                | "ss"
-                | "cs:"
-                | "ds:"
-                | "es:"
-                | "fs:"
-                | "gs:"
-                | "ss:"
-                | "data16"
-                | "data32"
-                | "addr16"
-                | "addr32"
-                | "addr64"
-                | "rex"
-                | "rex64"
-        ) {
-            return (mn, operands.trim_ascii());
-        }
-        text = operands.trim_ascii_start();
-    }
 }
 
 fn is_far_jump(mn: &str) -> bool {
