@@ -924,6 +924,108 @@ else
     echo "PASS: vectors round a loop, through a join and at 256 bits (gcc-16.2 not on PATH: counts not compared)"
 fi
 
+# --- A vector parameter that outlives a call, and the state it arrives in ----
+# Every vector register is call-clobbered, so a vector parameter that is read
+# after a call lives in memory.  The prologue stores the incoming register
+# once, into the one slot that is both the parameter object and the value's
+# home; it used to store it to the object and then copy the object into a
+# second slot (`movups %xmm0, O; movdqu O, %xmm0; movups %xmm0, H`).
+#
+# A `%ymm` parameter also arrives with the upper halves in use.  A callee that
+# is handed no `%ymm` argument may be legacy SSE code, and it must not run in
+# that state: on the Ice Lake build host a scalar `mulsd` loop entered with a
+# dirty upper half ran 6.98 times slower.  So `vzeroupper` stands in front of
+# every call and sibling call that passes no wide vector, whether the
+# function writes a `%ymm` itself or only received one, and in front of the
+# return of a function that passed one on.  A function that only reads what
+# it was given and returns hands the state back as it found it.
+cat > "$tmp/vparam.c" <<'C'
+typedef float v4 __attribute__((vector_size(16)));
+typedef float v8 __attribute__((vector_size(32)));
+void sink(void);
+void take8(v8 *, v8);
+v4 keep2(v4 a, v4 b) { sink(); return a + b; }
+v8 keep8(v8 a, v8 b) { sink(); return a + b; }
+v4 keep_web(v4 a, int n) { sink(); v4 s = a; do { s += s; sink(); } while (--n > 0); return s; }
+int unread8(v8 a, int x) { sink(); return x + 1; }
+void store8_tail(v8 a, v8 *p) { *p = a; sink(); }
+void store8(v8 *p, v8 a) { *p = a; }
+int pass8_ret(v8 *p, v8 *q) { take8(p, *q); return 1; }
+void pass8_tail(v8 *p, v8 *q) { take8(p, *q); }
+void pass8_then_tail(v8 *p, v8 *q) { take8(p, *q); sink(); }
+C
+"$CCC" -O2 -mavx2 -S "$tmp/vparam.c" -o "$tmp/vparam.s"
+"$CCC" -O2 -S "$tmp/vparam.c" -o "$tmp/vparam_sse.s" 2>/dev/null
+frame_bytes() { # $1 asm, $2 label: the bytes `subq` takes from %rsp
+    body "$1" "$2" | sed -n 's/^[[:space:]]*subq \$\([0-9]*\), %rsp$/\1/p' | sed -n '1p'
+}
+stack_stores() { # $1 asm, $2 label: vector stores into the frame
+    body "$1" "$2" | grep -cE '^[[:space:]]*v?mov(ups|dqu|aps|dqa) %[xy]mm[0-9]+, [0-9]*\(%rsp\)' || true
+}
+# before_line TEXT A B: the first line matching A comes before the first matching B.
+before_line() {
+    local a b
+    a=$(grep -n -m1 -e "$2" <<<"$1" | cut -d: -f1)
+    b=$(grep -n -m1 -e "$3" <<<"$1" | cut -d: -f1)
+    [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]
+}
+# keep2: two parameters, two stores.  (The sum is the function's result and
+# the dead-store pass retires its own store.)
+for asm in vparam vparam_sse; do
+    b=$(body "$tmp/$asm.s" keep2)
+    [ "$(stack_stores "$tmp/$asm.s" keep2)" -eq 2 ] || {
+        echo "keep2 ($asm): a parameter is stored more than once:" >&2; echo "$b" >&2; exit 1; }
+    [ "$(frame_bytes "$tmp/$asm.s" keep2)" -le 56 ] || {
+        echo "keep2 ($asm): frame larger than 56 bytes:" >&2; echo "$b" >&2; exit 1; }
+done
+b=$(body "$tmp/vparam.s" keep8)
+[ "$(stack_stores "$tmp/vparam.s" keep8)" -eq 2 ] || {
+    echo "keep8: a parameter is stored more than once:" >&2; echo "$b" >&2; exit 1; }
+[ "$(frame_bytes "$tmp/vparam.s" keep8)" -le 104 ] || {
+    echo "keep8: frame larger than 104 bytes:" >&2; echo "$b" >&2; exit 1; }
+before_line "$b" '^[[:space:]]*vzeroupper$' '^[[:space:]]*call sink' || {
+    echo "keep8: sink() is entered with dirty upper halves:" >&2; echo "$b" >&2; exit 1; }
+# keep_web: the parameter joins the accumulator's copy web after a call.  The
+# prologue stores it where the web lives; the loop then reads and writes that
+# one slot.
+b=$(body "$tmp/vparam.s" keep_web)
+entry=$(sed '/call sink/q' <<<"$b")
+[ "$(grep -cE '^[[:space:]]*v?mov(ups|dqu|aps|dqa) %xmm0, [0-9]*\(%rsp\)' <<<"$entry")" -eq 1 ] || {
+    echo "keep_web: the parameter is not stored exactly once before the first call:" >&2
+    echo "$b" >&2; exit 1; }
+lacks "$entry" '(%rsp), %xmm' || {
+    echo "keep_web: the parameter is read back before the first call:" >&2; echo "$b" >&2; exit 1; }
+# unread8: the `%ymm0` argument is never read, and the state it arrived in is
+# still cleaned for sink(); after sink() there is nothing left to clean.
+b=$(body "$tmp/vparam.s" unread8)
+before_line "$b" '^[[:space:]]*vzeroupper$' '^[[:space:]]*call sink' || {
+    echo "unread8: sink() is entered with dirty upper halves:" >&2; echo "$b" >&2; exit 1; }
+# store8_tail: the sibling call is a call.
+b=$(body "$tmp/vparam.s" store8_tail)
+before_line "$b" '^[[:space:]]*vzeroupper$' '^[[:space:]]*jmp sink' || {
+    echo "store8_tail: the tail callee is entered with dirty upper halves:" >&2
+    echo "$b" >&2; exit 1; }
+# store8: reads what it was given and returns -- nothing to clean (GCC 16.2
+# agrees; the caller that made the state owns it).
+b=$(body "$tmp/vparam.s" store8)
+lacks "$b" 'vzeroupper' || { echo "store8: cleans a state it did not make" >&2; exit 1; }
+# pass8_ret: this function loaded `%ymm0` itself and take8() need not clean.
+b=$(body "$tmp/vparam.s" pass8_ret)
+lacks "$(sed '/call take8/q' <<<"$b")" 'vzeroupper' || {
+    echo "pass8_ret: vzeroupper destroys the argument:" >&2; echo "$b" >&2; exit 1; }
+before_line "$(sed '1,/call take8/d' <<<"$b")" '^[[:space:]]*vzeroupper$' '^[[:space:]]*ret$' || {
+    echo "pass8_ret: returns with dirty upper halves:" >&2; echo "$b" >&2; exit 1; }
+# pass8_tail: the argument travels in `%ymm0` through the jump.
+b=$(body "$tmp/vparam.s" pass8_tail)
+has "$b" '^[[:space:]]*jmp take8' || { echo "pass8_tail: not a sibling call:" >&2; echo "$b" >&2; exit 1; }
+lacks "$b" 'vzeroupper' || { echo "pass8_tail: vzeroupper destroys the argument:" >&2; echo "$b" >&2; exit 1; }
+# pass8_then_tail: clean between the callee that took the vector and the one
+# that takes none.
+b=$(body "$tmp/vparam.s" pass8_then_tail)
+before_line "$(sed '1,/call take8/d' <<<"$b")" '^[[:space:]]*vzeroupper$' '^[[:space:]]*jmp sink' || {
+    echo "pass8_then_tail: sink() is entered with dirty upper halves:" >&2; echo "$b" >&2; exit 1; }
+echo "PASS: a vector parameter that outlives a call is stored once, and no callee inherits dirty upper halves"
+
 # The shared driver computes hints on every target.  i686 implements no
 # conversion and must not grow a silent partial tail-call path: its code is
 # identical with and without the kill switch.  AArch64 and RISC-V convert
