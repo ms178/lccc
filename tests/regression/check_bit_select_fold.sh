@@ -261,6 +261,8 @@ CCC_SIMPLIFY_SKIP=cast_sign_range "$CCC" -O2 -S "$tmp/rows.c" -o "$tmp/rows-nofo
 CCC_SIMPLIFY_SKIP=cast_sign_range CCC_NO_BT_ADC_FUSION=1 \
     "$CCC" -O2 -S "$tmp/rows.c" -o "$tmp/rows-nofold-noadc.s"
 # label on off: the folded count and the kill-switch count.
+# (`guarded_set` under `CCC_NO_BIT_SELECT=1` drops 11 -> 10 with `Select`
+# `false_val` coalescing eliminating the pre-cmov move; `on` stays 3 `btsl`.)
 while read -r label on off; do
     expect "$label" "$on" rows-on.s
     expect "$label" "$off" rows-off.s
@@ -271,7 +273,7 @@ branch_clear 7 15
 branch_eq 5 8
 branch_not 5 9
 cond_tail 4 6
-guarded_set 3 11
+guarded_set 3 10
 select_clear 3 12
 msb_test 9 11
 not_test 4 8
