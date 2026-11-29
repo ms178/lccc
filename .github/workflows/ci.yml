@@ -2594,6 +2594,18 @@ jobs:
         python3 scripts/x86_intrinsic_values.py --check --lccc target/fastbuild/lccc
         --gcc "${{ steps.gcc162.outputs.bin }}"
         --as "$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/as"
+    # The step above builds for the runner (`-march=native`), and the runners
+    # are of two kinds: with AVX-512 it tests the 512-bit lowering of an
+    # intrinsic, without it the AVX2 one. A defect in either was red or green
+    # by the machine the job was given (`_mm256_set1_epi64x((int)x)` through
+    # an XMM register). Every runner executes x86-64-v3, so that lowering is
+    # compared on every run.
+    - name: Verify the values of the x86 intrinsics for x86-64-v3 (no AVX-512)
+      run: >-
+        python3 scripts/x86_intrinsic_values.py --check --lccc target/fastbuild/lccc
+        --gcc "${{ steps.gcc162.outputs.bin }}"
+        --as "$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/as"
+        --target x86-64-v3 --levels=-O2
     # The hand-written cases once more, without optimization: there nothing
     # folds an immediate or forwards a temporary, and what goes wrong there
     # does not show at -O2 (`_mm256_clmulepi64_epi128`).

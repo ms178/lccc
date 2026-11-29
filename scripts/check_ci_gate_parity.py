@@ -1108,6 +1108,26 @@ INVOCATION_CONTRACTS: tuple[InvocationContract, ...] = (
                      "--gcc": (HOSTED_GCC162,), "--as": (PINNED_AS,)},
         rest_spec=("--check",),
     ),
+    # The same tool for a processor every runner executes: `native` tests
+    # whichever lowering the machine of the day selects.
+    InvocationContract(
+        program="scripts/x86_intrinsic_values.py",
+        name="x86-intrinsic-values-v3-local",
+        sides=frozenset({"local"}),
+        option_spec={"--lccc": ("$LCCC",), "--gcc": ("${GCC16:-gcc-16}",),
+                     "--as": (PINNED_AS,), "--target": ("x86-64-v3",)},
+        rest_spec=("--check", "--levels=-O2"),
+        local_gate=("x86-intrinsic-values-v3", "slow"),
+    ),
+    InvocationContract(
+        program="scripts/x86_intrinsic_values.py",
+        name="x86-intrinsic-values-v3-hosted",
+        sides=frozenset({"hosted"}),
+        option_spec={"--lccc": ("target/fastbuild/lccc",),
+                     "--gcc": (HOSTED_GCC162,), "--as": (PINNED_AS,),
+                     "--target": ("x86-64-v3",)},
+        rest_spec=("--check", "--levels=-O2"),
+    ),
 )
 
 # The programs under invocation contract — derived, never hand-maintained:

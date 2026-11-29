@@ -1437,6 +1437,12 @@ gate "x86-intrinsic-values-self-test" fast \
 gate "x86-intrinsic-values" slow \
     python3 scripts/x86_intrinsic_values.py --check --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
         --as "$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/as"
+# The same for a fixed processor every host runs: `native` tests whichever
+# lowering the machine of the day selects.
+gate "x86-intrinsic-values-v3" slow \
+    python3 scripts/x86_intrinsic_values.py --check --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
+        --as "$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/as" \
+        --target x86-64-v3 --levels=-O2
 gate "ivsr-reproducers" fast \
     env CCC="$LCCC" bash tests/regression/check_ivsr_reproducers.sh
 

@@ -15,7 +15,8 @@ tests the ones lccc has.
 How
 ---
 For every intrinsic of GCC 16.2's headers that both compilers accept for
-the host (`-march=native`), a test is written from the header's own types:
+the target (`-march=native` unless `--target` names another), a test is
+written from the header's own types:
 
     void v7(void) { lv_begin("_mm256_add_ps");
       for (unsigned q = 0; q < 48; q++) {
@@ -1138,6 +1139,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--levels", default="-O2,-O0",
                         help="the optimization levels lccc is tested at")
     parser.add_argument("--only", metavar="HEADER", action="append", default=[])
+    parser.add_argument("--target", default="native", metavar="MARCH",
+                        help="the processor the tests are built for (-march=): `native`, or "
+                             "one the host can run (x86-64-v2, x86-64-v3)")
     parser.add_argument("--as", dest="gnu_as", default=None, metavar="AS",
                         help="GNU as 2.47: what lccc -S writes for the tests has to assemble")
     parser.add_argument("--check", action="store_true",
@@ -1148,6 +1152,11 @@ def main(argv: list[str] | None = None) -> int:
     if not Path(args.lccc).exists():
         print(f"x86_intrinsic_values: no lccc at {args.lccc} (--lccc)", file=sys.stderr)
         return 2
+    if not re.fullmatch(r"[A-Za-z0-9_.+-]+", args.target):
+        print(f"x86_intrinsic_values: {args.target!r} is no -march= value (--target)",
+              file=sys.stderr)
+        return 2
+    TARGET[0] = f"-march={args.target}"
     # The tests are compiled in a directory of their own.
     args.lccc = str(Path(args.lccc).resolve())
     if args.gnu_as and os.sep in args.gnu_as:
@@ -1199,7 +1208,8 @@ def main(argv: list[str] | None = None) -> int:
         if names:
             print(f"{title} ({len(names)}): {' '.join(sorted(names))}")
     print(f"{len(total.tested)} intrinsics compared with GCC {version} in "
-          f"{sum(total.tested.values())} tests at {args.levels}; {len(total.differ)} differ, "
+          f"{sum(total.tested.values())} tests at {args.levels} for {TARGET[0]}; "
+          f"{len(total.differ)} differ, "
           f"{len(total.dies)} die, {len(total.refused)} refused, {len(total.crashes)} crash, "
           f"{len(total.not_assembly)} not assembly; run and not compared "
           f"{len(total.run_only)}, not run {len(total.not_run)}")
