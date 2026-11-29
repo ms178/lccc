@@ -344,10 +344,14 @@ struct CopyLoop {
     store_base: Value,
     /// Store init pointer (bump-phi init, or GEP base itself).
     store_init: Value,
+    /// Optional integer bump-phi for indexed store `base[pos++]`.
+    store_int_bump: Option<(Value, Operand, IrType)>,
     /// Load side, same layout.
     load_is_bump: bool,
     load_base: Value,
     load_init: Value,
+    /// Optional integer bump-phi for indexed load `base[pos++]`.
+    load_int_bump: Option<(Value, Operand, IrType)>,
     /// Preserve the scalar loop for forward overlap (memmove fast path).
     needs_overlap_guard: bool,
     /// For a provably disjoint copy with a pointer parameter, the parameter
@@ -619,6 +623,153 @@ fn def_block(
         Operand::Const(_) => None,
         Operand::Value(v) => def_blocks.get(&v.0).copied(),
     }
+}
+
+struct LoopBoundCheckCtx<'a> {
+    func: &'a IrFunction,
+    defs: &'a FxHashMap<u32, &'a Instruction>,
+    store_root: &'a ObjectRoot,
+    load_root: &'a ObjectRoot,
+    symbol_facts: &'a ModuleSymbolFacts,
+    name: &'a str,
+    header: usize,
+}
+
+fn validate_header_bound_loads(
+    ctx: &LoopBoundCheckCtx<'_>,
+    header_loads: &[Value],
+    bound_val: Option<Value>,
+) -> bool {
+    let (name, header) = (ctx.name, ctx.header);
+    for hl in header_loads {
+        match bound_val {
+            Some(bv) if *hl == bv => {}
+            _ => {
+                dlog!("{name} loop@{header}: bail (stray header load)");
+                return false;
+            }
+        }
+        let ptr = match ctx.defs.get(&hl.0) {
+            Some(Instruction::Load { ptr, .. }) => *ptr,
+            _ => {
+                dlog!("{name} loop@{header}: bail (header load form)");
+                return false;
+            }
+        };
+        let addr = resolve_copy_cast(ctx.defs, ptr);
+        let bound_root = match ctx.defs.get(&addr.0) {
+            Some(Instruction::GlobalAddr { name, .. }) => ObjectRoot::Global(name.clone()),
+            Some(Instruction::Alloca { dest, .. }) => ObjectRoot::Alloca(dest.0),
+            _ => {
+                dlog!("{name} loop@{header}: bail (bound load not static addr)");
+                return false;
+            }
+        };
+        // Hoisting a header load is valid only when its address is provably
+        // independent of BOTH copy operands, not just a different SSA/name.
+        if !roots_proven_disjoint(ctx.func, &bound_root, ctx.store_root, ctx.symbol_facts)
+            || !roots_proven_disjoint(ctx.func, &bound_root, ctx.load_root, ctx.symbol_facts)
+        {
+            dlog!("{name} loop@{header}: bail (bound load may alias copy)");
+            return false;
+        }
+    }
+    true
+}
+
+struct LoopEscapeCtx<'a> {
+    func: &'a IrFunction,
+    lp: &'a crate::passes::loop_analysis::NaturalLoop,
+    def_blocks: &'a FxHashMap<u32, usize>,
+    label_to_idx: &'a FxHashMap<BlockId, usize>,
+    defs: &'a FxHashMap<u32, &'a Instruction>,
+    dom: &'a DominanceChecker,
+    iv_phi: Value,
+    bump_phis: &'a FxHashMap<u32, (Value, Value)>,
+    bump_int_phis: &'a FxHashMap<u32, (Operand, Value, IrType)>,
+    exit_idx: usize,
+    name: &'a str,
+    header: usize,
+}
+
+fn has_non_rewritable_loop_escape(ctx: &LoopEscapeCtx<'_>) -> bool {
+    let (name, header) = (ctx.name, ctx.header);
+    let loop_defined = |v: Value| -> bool {
+        matches!(ctx.def_blocks.get(&v.0), Some(db) if ctx.lp.body.contains(db))
+    };
+    let invariant_outside = |v: Value| -> bool {
+        match ctx.def_blocks.get(&v.0) {
+            None => true,
+            Some(db) => !ctx.lp.body.contains(db),
+        }
+    };
+    let is_rewritable_phi = |v: Value| -> bool {
+        v == ctx.iv_phi || ctx.bump_phis.contains_key(&v.0) || ctx.bump_int_phis.contains_key(&v.0)
+    };
+    for (bi, block) in ctx.func.blocks.iter().enumerate() {
+        if ctx.lp.body.contains(&bi) {
+            continue;
+        }
+        for inst in &block.instructions {
+            if let Instruction::Phi { incoming, .. } = inst {
+                for (op, label) in incoming {
+                    let from = match ctx.label_to_idx.get(label) {
+                        Some(f) => *f,
+                        None => {
+                            dlog!("{name} loop@{header}: bail (phi bad label)");
+                            return true;
+                        }
+                    };
+                    if ctx.lp.body.contains(&from) {
+                        if let Operand::Value(v) = op {
+                            let r = resolve_copy(ctx.defs, *v);
+                            if !is_rewritable_phi(r) && !invariant_outside(r) {
+                                dlog!("{name} loop@{header}: bail (exit phi val v{})", v.0);
+                                return true;
+                            }
+                        }
+                    } else if let Operand::Value(v) = op {
+                        if loop_defined(*v)
+                            && !(is_rewritable_phi(*v) && ctx.dom.dominates(ctx.exit_idx, from))
+                        {
+                            dlog!("{name} loop@{header}: bail (outside-edge phi esc)");
+                            return true;
+                        }
+                    }
+                }
+                continue;
+            }
+            let mut escaped = None;
+            let mut direct_ok = true;
+            inst.for_each_used_value(|v| {
+                if loop_defined(Value(v)) {
+                    if is_rewritable_phi(Value(v)) && ctx.dom.dominates(ctx.exit_idx, bi) {
+                        return;
+                    }
+                    if direct_ok {
+                        escaped = Some(v);
+                        direct_ok = false;
+                    }
+                }
+            });
+            if let Some(vn) = escaped {
+                dlog!("{name} loop@{header}: bail (escape v{vn} in block {bi})");
+                return true;
+            }
+        }
+        let mut term_escape = None;
+        block.terminator.for_each_used_value(|id| {
+            let v = Value(id);
+            if loop_defined(v) && !(is_rewritable_phi(v) && ctx.dom.dominates(ctx.exit_idx, bi)) {
+                term_escape = Some(id);
+            }
+        });
+        if let Some(id) = term_escape {
+            dlog!("{name} loop@{header}: bail (terminator escapes v{id})");
+            return true;
+        }
+    }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1024,6 +1175,9 @@ fn try_match_copy_loop(
     let mut iv_latch_add: Option<Value> = None; // the `iv+1` BinOp dest
     // Bump-pointer phis: dest -> (init Value, bump BinOp dest).
     let mut bump_phis: FxHashMap<u32, (Value, Value)> = FxHashMap::default();
+    // Integer bump phis (`base[pos++]` alongside `iv`): dest -> (init Operand, bump BinOp dest, ty).
+    let mut bump_int_phis: FxHashMap<u32, (Operand, Value, IrType)> = FxHashMap::default();
+    let ptr_idx_bytes = crate::common::types::target_int_ir_type().size();
     let mut int_phis = 0usize;
     for phi in &phis {
         if phi.dest == iv_phi {
@@ -1134,6 +1288,41 @@ fn try_match_copy_loop(
                     return None;
                 }
             }
+        } else if is_int_type(phi.ty)
+            && !matches!(phi.ty, IrType::I128 | IrType::U128)
+            && phi.ty.size() == ptr_idx_bytes
+            && phi.ty.size() >= ult_ty.size()
+        {
+            let latch_v = match &phi.latch {
+                Operand::Value(v) => Some(resolve_copy(&defs, *v)),
+                Operand::Const(_) => None,
+            };
+            if let Some(Instruction::BinOp {
+                dest,
+                op: IrBinOp::Add,
+                lhs,
+                rhs,
+                ..
+            }) = latch_v.and_then(|lv| defs.get(&lv.0))
+            {
+                let l = match lhs {
+                    Operand::Value(v) => resolve_copy(&defs, *v),
+                    Operand::Const(_) => Value(u32::MAX),
+                };
+                let r = match rhs {
+                    Operand::Value(v) => resolve_copy(&defs, *v),
+                    Operand::Const(_) => Value(u32::MAX),
+                };
+                let r_is_one = operand_const_int(rhs) == Some(1);
+                let l_is_one = operand_const_int(lhs) == Some(1);
+                if (l == phi.dest && r_is_one) || (l_is_one && r == phi.dest) {
+                    bump_int_phis.insert(phi.dest.0, (phi.init.clone(), *dest, phi.ty));
+                } else {
+                    int_phis += 1;
+                }
+            } else {
+                int_phis += 1;
+            }
         } else if is_int_type(phi.ty) {
             int_phis += 1;
         } else {
@@ -1155,12 +1344,37 @@ fn try_match_copy_loop(
 
     let dom = DominanceChecker::new(func.blocks.len(), &cfg.idom);
 
-    // Pointer-form analysis: each side is `GEP(base, iv)` or a bump phi.
-    // Returns (is_bump, base_or_phi, init_ptr).
-    let classify_addr = |ptr: Value, side: &str| -> Option<(bool, Value, Value)> {
+    // Pointer-form analysis: each side is `GEP(base, iv)`, `GEP(base, bump_int)`,
+    // or a Ptr bump phi.
+    let resolve_same_width_copy_cast = |mut v: Value| -> Value {
+        for _ in 0..32 {
+            match defs.get(&v.0) {
+                Some(Instruction::Copy {
+                    src: Operand::Value(inner),
+                    ..
+                }) => v = *inner,
+                Some(Instruction::Cast {
+                    src: Operand::Value(inner),
+                    from_ty,
+                    to_ty,
+                    ..
+                }) if from_ty.size() == to_ty.size()
+                    && is_int_type(*from_ty)
+                    && is_int_type(*to_ty) =>
+                {
+                    v = *inner
+                }
+                _ => break,
+            }
+        }
+        v
+    };
+    let classify_addr = |ptr: Value,
+                         side: &str|
+     -> Option<(bool, Value, Value, Option<(Value, Operand, IrType)>)> {
         let r = resolve_copy_cast(&defs, ptr);
         if let Some(bump) = bump_phis.get(&r.0) {
-            return Some((true, r, bump.0));
+            return Some((true, r, bump.0, None));
         }
         match defs.get(&r.0) {
             Some(Instruction::GetElementPtr { base, offset, .. }) => {
@@ -1171,11 +1385,23 @@ fn try_match_copy_loop(
                         return None;
                     }
                 };
-                if off != iv_phi {
-                    dlog!("{name} loop@{header}: bail ({side} GEP off not IV)");
-                    return None;
+                if off == iv_phi {
+                    return Some((false, *base, *base, None));
                 }
-                Some((false, *base, *base))
+                let off_sw = match offset {
+                    Operand::Value(v) => resolve_same_width_copy_cast(*v),
+                    Operand::Const(_) => Value(u32::MAX),
+                };
+                if let Some((init_op, _, phi_ty)) = bump_int_phis.get(&off_sw.0) {
+                    return Some((
+                        false,
+                        *base,
+                        *base,
+                        Some((off_sw, init_op.clone(), *phi_ty)),
+                    ));
+                }
+                dlog!("{name} loop@{header}: bail ({side} GEP off not IV)");
+                None
             }
             _ => {
                 dlog!("{name} loop@{header}: bail ({side} addr form)");
@@ -1183,8 +1409,43 @@ fn try_match_copy_loop(
             }
         }
     };
-    let (store_is_bump, store_base, store_init) = classify_addr(store_ptr, "store")?;
-    let (load_is_bump, load_base, load_init) = classify_addr(load_ptr, "load")?;
+    let (store_is_bump, store_base, store_init, store_int_bump) =
+        classify_addr(store_ptr, "store")?;
+    let (load_is_bump, load_base, load_init, load_int_bump) = classify_addr(load_ptr, "load")?;
+    // Every integer bump phi must actually be consumed by the copy's load or store GEP
+    // and have no other uses inside the loop besides its +1 latch and that GEP.
+    for &bp_id in bump_int_phis.keys() {
+        let used_by_store = store_int_bump
+            .as_ref()
+            .is_some_and(|(v, _, _)| v.0 == bp_id);
+        let used_by_load = load_int_bump.as_ref().is_some_and(|(v, _, _)| v.0 == bp_id);
+        if !used_by_store && !used_by_load {
+            dlog!("{name} loop@{header}: bail (unused int bump phi v{bp_id})");
+            return None;
+        }
+        let allowed_in_loop = 1 + usize::from(used_by_store) + usize::from(used_by_load);
+        let mut actual_in_loop = 0usize;
+        for &bi in &lp.body {
+            for inst in &func.blocks[bi].instructions {
+                inst.for_each_used_value(|uv| {
+                    if uv == bp_id {
+                        actual_in_loop += 1;
+                    }
+                });
+            }
+            func.blocks[bi].terminator.for_each_used_value(|uv| {
+                if uv == bp_id {
+                    actual_in_loop += 1;
+                }
+            });
+        }
+        if actual_in_loop != allowed_in_loop {
+            dlog!(
+                "{name} loop@{header}: bail (int bump phi v{bp_id} extra loop uses {actual_in_loop}!={allowed_in_loop})"
+            );
+            return None;
+        }
+    }
 
     // Base/init invariance: const or defined outside the loop, and the
     // definition must dominate the preheader (the rewrite sinks the base
@@ -1230,6 +1491,12 @@ fn try_match_copy_loop(
         check_invariant(load_base, "load base")?;
     }
     check_invariant(load_init, "load init")?;
+    if let Some((_, Operand::Value(iv), _)) = &store_int_bump {
+        check_invariant(*iv, "store int bump init")?;
+    }
+    if let Some((_, Operand::Value(iv), _)) = &load_int_bump {
+        check_invariant(*iv, "load int bump init")?;
+    }
     // The bound likewise (consts are trivially invariant; args are
     // available everywhere so they pass; header bound-loads are
     // validated later and hoisted by the M2 rewrite).
@@ -1321,6 +1588,11 @@ fn try_match_copy_loop(
                 Operand::Value(v) => check_single_threaded(*v, bump, "ptr bump")?,
                 Operand::Const(_) => return None,
             }
+        } else if let Some((_, bump, _)) = bump_int_phis.get(&phi.dest.0) {
+            match &phi.latch {
+                Operand::Value(v) => check_single_threaded(*v, *bump, "int bump")?,
+                Operand::Const(_) => return None,
+            }
         }
     }
 
@@ -1349,156 +1621,43 @@ fn try_match_copy_loop(
         && (matches!(store_root, ObjectRoot::Param(_))
             || matches!(load_root, ObjectRoot::Param(_)));
 
-    // Bound loads: every header load must be THE bound — resolving
-    // through copies to the `Ult` rhs — read through a bare
-    // GlobalAddr/Alloca pointer. Bare static addresses are
-    // unconditionally dereferenceable (globals always mapped, stack
-    // slots always live), so M2 may hoist the load above the loop even
-    // when the trip count is 0; and its object differs from both copy
-    // roots, so the copy's writes cannot change the loaded bound
-    // (loop-invariant). Anything else bails: a stray header load might
-    // fault (dropping it would remove a trap) or vary per iteration.
+    // Bound loads: every header load must be THE bound read through a bare
+    // GlobalAddr/Alloca pointer disjoint from both copy roots.
     let bound_val = match &bound {
         Operand::Value(v) => Some(resolve_copy(&defs, *v)),
         Operand::Const(_) => None,
     };
-    for hl in &header_loads {
-        match bound_val {
-            Some(bv) if *hl == bv => {}
-            _ => {
-                dlog!("{name} loop@{header}: bail (stray header load)");
-                return None;
-            }
-        }
-        let ptr = match defs.get(&hl.0) {
-            Some(Instruction::Load { ptr, .. }) => *ptr,
-            _ => {
-                dlog!("{name} loop@{header}: bail (header load form)");
-                return None;
-            }
-        };
-        let addr = resolve_copy_cast(&defs, ptr);
-        let bound_root = match defs.get(&addr.0) {
-            Some(Instruction::GlobalAddr { name, .. }) => ObjectRoot::Global(name.clone()),
-            Some(Instruction::Alloca { dest, .. }) => ObjectRoot::Alloca(dest.0),
-            _ => {
-                dlog!("{name} loop@{header}: bail (bound load not static addr)");
-                return None;
-            }
-        };
-        // Hoisting a header load is valid only when its address is provably
-        // independent of BOTH copy operands, not just a different SSA/name:
-        // a parameter may point into the bound global; two global names can
-        // be linker aliases. Failing this test retains the original loop.
-        if !roots_proven_disjoint(func, &bound_root, &store_root, symbol_facts)
-            || !roots_proven_disjoint(func, &bound_root, &load_root, symbol_facts)
-        {
-            dlog!("{name} loop@{header}: bail (bound load may alias copy)");
-            return None;
-        }
+    let bound_ctx = LoopBoundCheckCtx {
+        func,
+        defs: &defs,
+        store_root: &store_root,
+        load_root: &load_root,
+        symbol_facts,
+        name,
+        header,
+    };
+    if !validate_header_bound_loads(&bound_ctx, &header_loads, bound_val) {
+        return None;
     }
 
-    // Escape check: scan every outside block. Loop-edge phi incomings must
-    // be the IV, a bump phi, or loop-invariant (M2 rewrites the first two
-    // to bound/`GEP(init, bound)`, keeps the third). Every other operand
-    // defined inside the loop is escaping state -> bail.
-    let loop_defined =
-        |v: Value| -> bool { matches!(def_blocks.get(&v.0), Some(db) if lp.body.contains(db)) };
-    let invariant_outside = |v: Value| -> bool {
-        match def_blocks.get(&v.0) {
-            None => true, // const-impossible here (Value); args are invariant.
-            Some(db) => !lp.body.contains(db),
-        }
+    // Escape check: outside uses/phis of loop values are allowed only for
+    // the IV and bump phis in blocks/incoming-edges dominated by the exit.
+    let escape_ctx = LoopEscapeCtx {
+        func,
+        lp,
+        def_blocks: &def_blocks,
+        label_to_idx: &label_to_idx,
+        defs: &defs,
+        dom: &dom,
+        iv_phi,
+        bump_phis: &bump_phis,
+        bump_int_phis: &bump_int_phis,
+        exit_idx,
+        name,
+        header,
     };
-    for (bi, block) in func.blocks.iter().enumerate() {
-        if lp.body.contains(&bi) {
-            continue;
-        }
-        for inst in &block.instructions {
-            if let Instruction::Phi { incoming, .. } = inst {
-                for (op, label) in incoming {
-                    let from = match label_to_idx.get(label) {
-                        Some(f) => *f,
-                        None => {
-                            dlog!("{name} loop@{header}: bail (phi bad label)");
-                            return None;
-                        }
-                    };
-                    if lp.body.contains(&from) {
-                        match op {
-                            Operand::Const(_) => {}
-                            Operand::Value(v) => {
-                                let r = resolve_copy(&defs, *v);
-                                if r == iv_phi
-                                    || bump_phis.contains_key(&r.0)
-                                    || invariant_outside(r)
-                                {
-                                    continue;
-                                }
-                                dlog!("{name} loop@{header}: bail (exit phi val v{})", v.0);
-                                return None;
-                            }
-                        }
-                    } else if let Operand::Value(v) = op {
-                        if loop_defined(*v) {
-                            dlog!("{name} loop@{header}: bail (outside-edge phi esc)");
-                            return None;
-                        }
-                    }
-                }
-                continue;
-            }
-            // Direct uses of the IV / bump phis in blocks dominated by
-            // the exit are rewritable (M2 substitutes bound /
-            // `GEP(init, bound)`): the single-predecessor exit needs no
-            // phi, so post-loop uses commonly reference the header phis
-            // directly. Domination by the exit proves the loop ran.
-            let mut escaped = None;
-            let mut direct_ok = true;
-            inst.for_each_used_value(|v| {
-                if loop_defined(Value(v)) {
-                    // With a const bound the IV rewrites to a const, which
-                    // only fits `Operand` slots; a `Value`-slot use would
-                    // be unrewritable. That check lives in the M2 pre-scan
-                    // (pre-scan 2), which uses the canonical exhaustive
-                    // `Value`-slot walker and aborts pre-mutation — the
-                    // matcher cannot distinguish slot kinds without a
-                    // fragile hand-rolled walk, so it allows the use here.
-                    // A Copy defined inside the deleted loop does not
-                    // dominate a new fast exit merely because it *resolves*
-                    // to the IV. Only the phi itself can be reconstructed.
-                    if (Value(v) == iv_phi || bump_phis.contains_key(&v))
-                        && dom.dominates(exit_idx, bi)
-                    {
-                        return;
-                    }
-                    if direct_ok {
-                        escaped = Some(v);
-                        direct_ok = false;
-                    }
-                }
-            });
-            if let Some(vn) = escaped {
-                dlog!("{name} loop@{header}: bail (escape v{vn} in block {bi})");
-                return None;
-            }
-        }
-        // Canonical walker includes Return, CondBranch, Switch and indirect
-        // branches. The old Return-only check missed a loop value escaping
-        // through a different terminator and deleting its definition.
-        let mut term_escape = None;
-        block.terminator.for_each_used_value(|id| {
-            let v = Value(id);
-            if loop_defined(v)
-                && !((v == iv_phi || bump_phis.contains_key(&id)) && dom.dominates(exit_idx, bi))
-            {
-                term_escape = Some(id);
-            }
-        });
-        if let Some(id) = term_escape {
-            dlog!("{name} loop@{header}: bail (terminator escapes v{id})");
-            return None;
-        }
+    if has_non_rewritable_loop_escape(&escape_ctx) {
+        return None;
     }
 
     Some(CopyLoop {
@@ -1513,9 +1672,11 @@ fn try_match_copy_loop(
         store_is_bump,
         store_base,
         store_init,
+        store_int_bump,
         load_is_bump,
         load_base,
         load_init,
+        load_int_bump,
         needs_overlap_guard,
         needs_zero_guard,
         copy_in_header,
@@ -1604,6 +1765,205 @@ fn make_copy_call(
             ret_is_vector128: false,
             cold: false,
         },
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn emit_copy_loop_bump_exits(
+    func: &mut IrFunction,
+    m: &CopyLoop,
+    clone_of: &FxHashMap<u32, Value>,
+    const_len: Option<u64>,
+    len: &Operand,
+    size_ty: IrType,
+    bound_ult: &Operand,
+    store_ptr_src: Value,
+    load_ptr_src: Value,
+) -> FxHashMap<u32, Value> {
+    let mut bump_final: FxHashMap<u32, Value> = FxHashMap::default();
+    for int_bump in [&m.store_int_bump, &m.load_int_bump].into_iter().flatten() {
+        let (bp, init_op, bp_ty) = int_bump;
+        if bump_final.contains_key(&bp.0) {
+            continue;
+        }
+        let init_resolved = match init_op {
+            Operand::Const(c) => Operand::Const(*c),
+            Operand::Value(v) => Operand::Value(clone_of.get(&v.0).copied().unwrap_or(*v)),
+        };
+        let cnt = match const_len {
+            Some(n) => Operand::Const(match bp_ty {
+                IrType::I32 | IrType::U32 => IrConst::I32(n as u32 as i32),
+                _ => IrConst::I64(n as i64),
+            }),
+            None => {
+                if *bp_ty == size_ty {
+                    len.clone()
+                } else {
+                    let c = alloc_value(func);
+                    func.blocks[m.preheader].push_inst(
+                        Instruction::Cast {
+                            dest: c,
+                            src: len.clone(),
+                            from_ty: size_ty,
+                            to_ty: *bp_ty,
+                        },
+                        crate::common::source::Span::dummy(),
+                    );
+                    Operand::Value(c)
+                }
+            }
+        };
+        let d = alloc_value(func);
+        func.blocks[m.preheader].push_inst(
+            Instruction::BinOp {
+                dest: d,
+                op: IrBinOp::Add,
+                lhs: init_resolved,
+                rhs: cnt,
+                ty: *bp_ty,
+            },
+            crate::common::source::Span::dummy(),
+        );
+        bump_final.insert(bp.0, d);
+    }
+    if m.store_is_bump {
+        let init = clone_of
+            .get(&store_ptr_src.0)
+            .copied()
+            .unwrap_or(store_ptr_src);
+        let d = alloc_value(func);
+        func.blocks[m.preheader].push_inst(
+            Instruction::GetElementPtr {
+                dest: d,
+                base: init,
+                offset: bound_ult.clone(),
+                ty: IrType::Ptr,
+            },
+            crate::common::source::Span::dummy(),
+        );
+        bump_final.insert(m.store_base.0, d);
+    }
+    if m.load_is_bump {
+        let init = clone_of
+            .get(&load_ptr_src.0)
+            .copied()
+            .unwrap_or(load_ptr_src);
+        let d = alloc_value(func);
+        func.blocks[m.preheader].push_inst(
+            Instruction::GetElementPtr {
+                dest: d,
+                base: init,
+                offset: bound_ult.clone(),
+                ty: IrType::Ptr,
+            },
+            crate::common::source::Span::dummy(),
+        );
+        bump_final.insert(m.load_base.0, d);
+    }
+    bump_final
+}
+
+#[expect(clippy::too_many_arguments)]
+fn patch_copy_loop_outside_uses(
+    func: &mut IrFunction,
+    m: &CopyLoop,
+    body: &FxHashSet<usize>,
+    dom: &DominanceChecker,
+    header_label: BlockId,
+    preheader_label: BlockId,
+    bound_ult: Operand,
+    bump_final: FxHashMap<u32, Value>,
+) {
+    let mut phi_edits: Vec<(usize, usize, Operand)> = Vec::new();
+    {
+        let mut defs: FxHashMap<u32, &Instruction> = FxHashMap::default();
+        for block in &func.blocks {
+            for inst in &block.instructions {
+                if let Some(d) = inst.dest() {
+                    defs.insert(d.0, inst);
+                }
+            }
+        }
+        for (pos, inst) in func.blocks[m.exit].instructions.iter().enumerate() {
+            if let Instruction::Phi { incoming, .. } = inst {
+                for (ipos, (op, label)) in incoming.iter().enumerate() {
+                    if *label == header_label {
+                        let new_op = match op {
+                            Operand::Const(_) => op.clone(),
+                            Operand::Value(v) => {
+                                let r = resolve_copy(&defs, *v);
+                                if r == m.iv_phi {
+                                    bound_ult.clone()
+                                } else if let Some(g) = bump_final.get(&r.0) {
+                                    Operand::Value(*g)
+                                } else {
+                                    op.clone()
+                                }
+                            }
+                        };
+                        phi_edits.push((pos, ipos, new_op));
+                    }
+                }
+            }
+        }
+    }
+    for (pos, ipos, new_op) in phi_edits {
+        if let Instruction::Phi { incoming, .. } = &mut func.blocks[m.exit].instructions[pos] {
+            incoming[ipos] = (new_op, preheader_label);
+        }
+    }
+
+    let mut repl: FxHashMap<u32, Operand> = FxHashMap::default();
+    repl.insert(m.iv_phi.0, bound_ult);
+    for (phi, g) in &bump_final {
+        repl.insert(*phi, Operand::Value(*g));
+    }
+    let outside_label_to_idx: FxHashMap<BlockId, usize> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.label, i))
+        .collect();
+    for (bi, block) in func.blocks.iter_mut().enumerate() {
+        if body.contains(&bi) {
+            continue;
+        }
+        for inst in &mut block.instructions {
+            if let Instruction::Phi { incoming, .. } = inst {
+                if bi != m.exit {
+                    for (op, label) in incoming.iter_mut() {
+                        if let Some(&from_idx) = outside_label_to_idx.get(label)
+                            && !body.contains(&from_idx)
+                            && dom.dominates(m.exit, from_idx)
+                            && let Operand::Value(v) = op
+                            && let Some(new) = repl.get(&v.0)
+                        {
+                            *op = new.clone();
+                        }
+                    }
+                }
+                continue;
+            }
+            inst.for_each_operand_mut(|op| {
+                if let Operand::Value(v) = op {
+                    if let Some(new) = repl.get(&v.0) {
+                        *op = new.clone();
+                    }
+                }
+            });
+            inst.for_each_value_use_mut(|v| {
+                if let Some(Operand::Value(nv)) = repl.get(&v.0) {
+                    *v = *nv;
+                }
+            });
+        }
+        block.terminator.for_each_operand_mut(|op| {
+            if let Operand::Value(v) = op {
+                if let Some(new) = repl.get(&v.0) {
+                    *op = new.clone();
+                }
+            }
+        });
     }
 }
 
@@ -1871,8 +2231,48 @@ fn rewrite_copy_loop(func: &mut IrFunction, m: &CopyLoop, body: &FxHashSet<usize
             }
         }
     };
-    let dst = use_val(store_ptr_src, store_mat, &mut *func, &mut clone_of);
-    let src = use_val(load_ptr_src, load_mat, &mut *func, &mut clone_of);
+    let dst_base = use_val(store_ptr_src, store_mat, &mut *func, &mut clone_of);
+    let src_base = use_val(load_ptr_src, load_mat, &mut *func, &mut clone_of);
+    let mut resolve_int_bump_start =
+        |base: Value, int_bump: &Option<(Value, Operand, IrType)>| -> Value {
+            let Some((_, init_op, bp_ty)) = int_bump else {
+                return base;
+            };
+            let off = match init_op {
+                Operand::Const(c) => Operand::Const(*c),
+                Operand::Value(v) => {
+                    let iv = clone_of.get(&v.0).copied().unwrap_or(*v);
+                    if *bp_ty == size_ty {
+                        Operand::Value(iv)
+                    } else {
+                        let c = alloc_value(&mut *func);
+                        func.blocks[m.preheader].push_inst(
+                            Instruction::Cast {
+                                dest: c,
+                                src: Operand::Value(iv),
+                                from_ty: *bp_ty,
+                                to_ty: size_ty,
+                            },
+                            crate::common::source::Span::dummy(),
+                        );
+                        Operand::Value(c)
+                    }
+                }
+            };
+            let d = alloc_value(&mut *func);
+            func.blocks[m.preheader].push_inst(
+                Instruction::GetElementPtr {
+                    dest: d,
+                    base,
+                    offset: off,
+                    ty: IrType::Ptr,
+                },
+                crate::common::source::Span::dummy(),
+            );
+            d
+        };
+    let dst = resolve_int_bump_start(dst_base, &m.store_int_bump);
+    let src = resolve_int_bump_start(src_base, &m.load_int_bump);
 
     // Bound as a preheader `Ult`-typed operand.
     let bound_ult: Operand = match &m.bound {
@@ -1943,131 +2343,31 @@ fn rewrite_copy_loop(func: &mut IrFunction, m: &CopyLoop, body: &FxHashSet<usize
     // `memcpy`). A forward-overlap scalar loop cannot be replaced by either
     // memcpy or memmove.
     let call_name = m.callee().name();
-    let call = make_copy_call(func, call_name, dst, src, len, size_ty);
+    let call = make_copy_call(func, call_name, dst, src, len.clone(), size_ty);
     func.blocks[m.preheader].push_inst(call, crate::common::source::Span::dummy());
 
-    // Bump-pointer exit values: `GEP(init, bound)` (byte scale, matching
-    // the per-iteration `+1`). Always emitted (dead ones fold away);
-    // indexed sides need none (their bases are unchanged).
-    let mut bump_final: FxHashMap<u32, Value> = FxHashMap::default();
-    if m.store_is_bump {
-        let init = clone_of
-            .get(&store_ptr_src.0)
-            .copied()
-            .unwrap_or(store_ptr_src);
-        let d = alloc_value(&mut *func);
-        func.blocks[m.preheader].push_inst(
-            Instruction::GetElementPtr {
-                dest: d,
-                base: init,
-                offset: bound_ult.clone(),
-                ty: IrType::Ptr,
-            },
-            crate::common::source::Span::dummy(),
-        );
-        bump_final.insert(m.store_base.0, d);
-    }
-    if m.load_is_bump {
-        let init = clone_of
-            .get(&load_ptr_src.0)
-            .copied()
-            .unwrap_or(load_ptr_src);
-        let d = alloc_value(&mut *func);
-        func.blocks[m.preheader].push_inst(
-            Instruction::GetElementPtr {
-                dest: d,
-                base: init,
-                offset: bound_ult.clone(),
-                ty: IrType::Ptr,
-            },
-            crate::common::source::Span::dummy(),
-        );
-        bump_final.insert(m.load_base.0, d);
-    }
-
-    // Exit-phi surgery: the header-edge incoming becomes a
-    // preheader-edge incoming carrying the loop's exit value (IV →
-    // bound, bump phi → `GEP(init, bound)`, invariant → unchanged).
-    // Only exit-block phis can hold loop-edge incomings: the sole
-    // loop→outside edge is header→exit (proven in the matcher).
-    // Compute first (immutable), apply after (borrow discipline).
-    let mut phi_edits: Vec<(usize, usize, Operand)> = Vec::new();
-    {
-        let mut defs: FxHashMap<u32, &Instruction> = FxHashMap::default();
-        for block in &func.blocks {
-            for inst in &block.instructions {
-                if let Some(d) = inst.dest() {
-                    defs.insert(d.0, inst);
-                }
-            }
-        }
-        for (pos, inst) in func.blocks[m.exit].instructions.iter().enumerate() {
-            if let Instruction::Phi { incoming, .. } = inst {
-                for (ipos, (op, label)) in incoming.iter().enumerate() {
-                    if *label == header_label {
-                        let new_op = match op {
-                            Operand::Const(_) => op.clone(),
-                            Operand::Value(v) => {
-                                let r = resolve_copy(&defs, *v);
-                                if r == m.iv_phi {
-                                    bound_ult.clone()
-                                } else if let Some(g) = bump_final.get(&r.0) {
-                                    Operand::Value(*g)
-                                } else {
-                                    op.clone()
-                                }
-                            }
-                        };
-                        phi_edits.push((pos, ipos, new_op));
-                    }
-                }
-            }
-        }
-    }
-    for (pos, ipos, new_op) in phi_edits {
-        if let Instruction::Phi { incoming, .. } = &mut func.blocks[m.exit].instructions[pos] {
-            incoming[ipos] = (new_op, preheader_label);
-        }
-    }
-
-    // Rewrite direct outside uses (non-phi instructions + terminators).
-    // Phis were handled surgically above; inside-loop uses die with it.
-    let mut repl: FxHashMap<u32, Operand> = FxHashMap::default();
-    repl.insert(m.iv_phi.0, bound_ult);
-    for (phi, g) in &bump_final {
-        repl.insert(*phi, Operand::Value(*g));
-    }
-    for (bi, block) in func.blocks.iter_mut().enumerate() {
-        if body.contains(&bi) {
-            continue;
-        }
-        for inst in &mut block.instructions {
-            if matches!(inst, Instruction::Phi { .. }) {
-                continue;
-            }
-            inst.for_each_operand_mut(|op| {
-                if let Operand::Value(v) = op {
-                    if let Some(new) = repl.get(&v.0) {
-                        *op = new.clone();
-                    }
-                }
-            });
-            // `Value`-typed slots only accept values; a const IV
-            // replacement here is unreachable (pre-scan 2 proved none).
-            inst.for_each_value_use_mut(|v| {
-                if let Some(Operand::Value(nv)) = repl.get(&v.0) {
-                    *v = *nv;
-                }
-            });
-        }
-        block.terminator.for_each_operand_mut(|op| {
-            if let Operand::Value(v) = op {
-                if let Some(new) = repl.get(&v.0) {
-                    *op = new.clone();
-                }
-            }
-        });
-    }
+    // Bump-pointer exit values and outside/exit-phi patching.
+    let bump_final = emit_copy_loop_bump_exits(
+        func,
+        m,
+        &clone_of,
+        const_len,
+        &len,
+        size_ty,
+        &bound_ult,
+        store_ptr_src,
+        load_ptr_src,
+    );
+    patch_copy_loop_outside_uses(
+        func,
+        m,
+        body,
+        &dom,
+        header_label,
+        preheader_label,
+        bound_ult,
+        bump_final,
+    );
 
     // Retarget the preheader at the exit and drop the dead loop.
     func.blocks[m.preheader].terminator = Terminator::Branch(exit_label);
@@ -2113,6 +2413,8 @@ fn rewrite_guarded_copy_loop(
     if !matches!(m.ult_ty, IrType::U32 | IrType::U64)
         || m.ult_ty.size() > size_ty.size()
         || m.bound_load.is_some()
+        || m.store_int_bump.is_some()
+        || m.load_int_bump.is_some()
         || cfg.preds.row(m.exit) != [m.header as u32]
     {
         dlog!(

@@ -1476,6 +1476,8 @@ fn select_inline_site(
             .iter()
             .map(|b| b.instructions.len())
             .sum();
+        let small_const_trip_admitted =
+            small_const_trip_site_exempt(callee_data, callee_inst_count, site, size_optimized);
         if aggregate_frame_should_stay_outlined(callee_data, site.pgo_force, size_optimized)
             || wrapper_or_loop_clone_should_stay_outlined(
                 callee_data,
@@ -1484,13 +1486,7 @@ fn select_inline_site(
                 site,
                 loop_blocks,
                 (
-                    const_trip_admitted
-                        || small_const_trip_site_exempt(
-                            callee_data,
-                            callee_inst_count,
-                            site,
-                            size_optimized,
-                        ),
+                    const_trip_admitted || small_const_trip_admitted,
                     caller_has_section,
                     size_optimized,
                 ),
@@ -1643,6 +1639,7 @@ fn select_inline_site(
                 && !callee_data.is_always_inline
                 && !size_cap_exempt
                 && !const_trip_admitted
+                && !small_const_trip_admitted
                 && !const_branch_admitted
                 && !(loop_guard_admitted && loop_guard_committed.contains(&site.callee_name))
                 && !hot_inline_leaf
@@ -4764,6 +4761,35 @@ fn aggregate_frame_bytes(func: &IrFunction) -> usize {
         .sum()
 }
 
+/// Whether `func` contains constructs that cannot be safely inlined
+/// (setjmp/returns_twice, varargs/dyn-alloca/stack-save intrinsics,
+/// indirect branches, or static locals carrying label-address refs).
+fn callee_has_uninlineable_body(func: &IrFunction, module: &IrModule) -> bool {
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if crate::backend::liveness::is_returns_twice_call(inst) {
+                return true;
+            }
+            match inst {
+                Instruction::InlineAsm { .. } => {}
+                Instruction::VaStart { .. }
+                | Instruction::VaEnd { .. }
+                | Instruction::VaArg { .. }
+                | Instruction::VaArgStruct { .. }
+                | Instruction::VaCopy { .. }
+                | Instruction::DynAlloca { .. }
+                | Instruction::StackSave { .. }
+                | Instruction::StackRestore { .. } => return true,
+                _ => {}
+            }
+        }
+        if matches!(block.terminator, Terminator::IndirectBranch { .. }) {
+            return true;
+        }
+    }
+    func_has_static_locals_with_label_refs(module, &func.name)
+}
+
 fn callee_data_for(
     func: &IrFunction,
     module: &IrModule,
@@ -5134,50 +5160,7 @@ fn callee_data_for(
             }
         }
 
-        // Skip functions containing constructs that are hard to inline correctly.
-        // Inline asm is allowed: the inliner handles it correctly and the
-        // resolve_inline_asm_symbols post-pass resolves operand symbols.
-        // This is important because many kernel static inline functions use
-        // inline asm (cr reads/writes, atomic ops, barriers, RIP_REL_REF, etc.)
-        // and must be inlinable to avoid cross-section call issues.
-        let mut has_problematic = false;
-        for block in &func.blocks {
-            for inst in &block.instructions {
-                match inst {
-                    // Inline asm is allowed for all inlined functions
-                    Instruction::InlineAsm { .. } => {}
-                    Instruction::VaStart { .. }
-                    | Instruction::VaEnd { .. }
-                    | Instruction::VaArg { .. }
-                    | Instruction::VaArgStruct { .. }
-                    | Instruction::VaCopy { .. }
-                    | Instruction::DynAlloca { .. }
-                    | Instruction::StackSave { .. }
-                    | Instruction::StackRestore { .. } => {
-                        has_problematic = true;
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            if has_problematic {
-                break;
-            }
-            if matches!(block.terminator, Terminator::IndirectBranch { .. }) {
-                has_problematic = true;
-                break;
-            }
-        }
-        if has_problematic {
-            return None;
-        }
-
-        // Don't inline functions whose static local variables contain label
-        // address references (&&label). The label references in static data are
-        // stored as assembly label strings (e.g., ".L3") and are NOT remapped
-        // when block IDs are remapped during inlining. This causes dangling
-        // references to non-existent labels, resulting in linker errors.
-        if func_has_static_locals_with_label_refs(module, &func.name) {
+        if callee_has_uninlineable_body(func, module) {
             return None;
         }
 
