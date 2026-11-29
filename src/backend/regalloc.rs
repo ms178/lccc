@@ -9787,6 +9787,45 @@ fn collect_sse128_chain_values(func: &IrFunction) -> FxHashSet<u32> {
             }
         }
     }
+    // A vector on its way to a call.  The call sequence stages a by-value
+    // vector argument that travels in one register the way an intrinsic
+    // reads an operand (`stage_vector_register_arg` -> `sse_load_arg`): from
+    // the value's home when it has one, from its slot otherwise.  A value
+    // whose readers are calls was no candidate at all -- only intrinsics
+    // nominated operands -- so the accumulator of
+    //
+    //     for (i = 0; i < n; i++) a = f(a, b);
+    //
+    // was stored after every call and loaded before the next one, and the
+    // join of two call results on its way to a third went through memory
+    // twice.  It is a candidate like any chain operand, under the same gate:
+    // the producer must commit a home (an intrinsic result or a copy; a call
+    // result itself is written to its slot and read from `%xmm0`).  The
+    // positions are the emission's own (`x86_64_vector_register_args`), and
+    // the allocator's rules decide the rest: a value that is live ACROSS a
+    // call keeps its slot (the pool is caller-saved), one whose last reader
+    // is the call does not span it.  A home in `%xmm3..7` that an earlier
+    // argument's staging overwrites is the hazard the call sequence spills
+    // at full width.
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            let (Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }) = inst
+            else {
+                continue;
+            };
+            for (index, bytes) in crate::backend::call_abi::x86_64_vector_register_args(info) {
+                if bytes != 16 {
+                    continue;
+                }
+                if let Some(Operand::Value(v)) = info.args.get(index) {
+                    if committing.contains(&v.0) {
+                        out.insert(v.0);
+                    }
+                }
+            }
+        }
+    }
+
     // RETURN-ONLY chain results never earn a home (see
     // `drop_return_only_vector_results`).
     drop_return_only_vector_results(func, &mut out);
@@ -10046,6 +10085,53 @@ fn collect_copy_redef_deaths(
     copy_redef_dies
 }
 
+/// Whether the content `v` has when the call at program point `call_point`
+/// is made is read after the call returns: scanning the rest of the call's
+/// block, a read of `v` comes before a redefinition of it, or neither comes
+/// and the block ends (`v` may be live out).  `false` only when `v` is
+/// REDEFINED first, so the old content is dead across the call.
+///
+/// Points are the liveness numbering (one per instruction and one per
+/// terminator, in layout order), so `call_point - block_starts[b]` is the
+/// call's index in block `b`.  A point this cannot place answers `true`.
+fn value_read_after_call(
+    func: &IrFunction,
+    liveness: &LivenessResult,
+    v: u32,
+    call_point: u32,
+) -> bool {
+    let block_index = match liveness.block_starts.binary_search(&call_point) {
+        Ok(b) => b,
+        Err(0) => return true,
+        Err(next) => next - 1,
+    };
+    let Some(block) = func.blocks.get(block_index) else {
+        return true;
+    };
+    let call_index = (call_point - liveness.block_starts[block_index]) as usize;
+    if call_index >= block.instructions.len() {
+        return true;
+    }
+    for inst in &block.instructions[call_index + 1..] {
+        let mut reads = false;
+        for_each_operand_in_instruction(inst, |op| {
+            reads |= matches!(op, Operand::Value(x) if x.0 == v);
+        });
+        for_each_value_use_in_instruction(inst, |x| reads |= x.0 == v);
+        if let Instruction::InlineAsm { outputs, .. } = inst {
+            // An output is written through, not redefined: the pass that
+            // names it cannot be asked what it does to the old content.
+            reads |= outputs.iter().any(|(_, x, _)| x.0 == v);
+        }
+        if reads {
+            return true;
+        }
+        if inst.dest().is_some_and(|d| d.0 == v) {
+            return false;
+        }
+    }
+    true
+}
 fn allocate_vector_registers_destructive(
     func: &IrFunction,
     candidates: &FxHashSet<u32>,
@@ -10117,20 +10203,60 @@ fn allocate_vector_registers_destructive(
     // call (the pool is caller-saved XMM).  Values with no coverage at all
     // are skipped, fail-closed.
     let mut coverage: FxHashMap<u32, Vec<(u32, u32)>> = FxHashMap::default();
+    let trace_refusals = sse_chain_debug_enabled();
+    let refused = |v: u32, why: &str| {
+        if trace_refusals {
+            lccc::cli::stderr_line(format_args!(
+                "[SSE-CHAIN] func={} v{v} keeps its slot: {why}",
+                func.name
+            ));
+        }
+    };
     for &v in candidates {
         if taken(v) {
+            refused(v, "already homed");
             continue;
         }
         let Some(pieces) = owned.get(&v) else {
+            refused(v, "no live coverage");
             continue;
         };
         if pieces.is_empty() {
+            refused(v, "empty live coverage");
             continue;
         }
+        // The pool is caller-saved, so a value that a call's return finds
+        // live cannot sit in it.  The pieces are block-granular and answer
+        // "the call lies inside a covered block"; that is the same question
+        // except in the one block shape a loop-carried value has:
+        //
+        //     call f(v, ...)          ; the last reader of this round's `v`
+        //     v = copy <result>       ; the next round's `v`
+        //
+        // `v` enters and leaves the block live, the piece covers the block,
+        // and the call is inside it -- yet nothing the call returns to reads
+        // the `v` it was handed.  So a call inside a piece is put to the
+        // instructions: it spans only when `v` is read again before it is
+        // redefined (`value_read_after_call`).
         let spans_call = pieces.iter().any(|&(start, end)| {
-            liveness.range_spans_any_call(v, start, end, &liveness.call_points)
+            if start >= end {
+                return false;
+            }
+            // `range_spans_any_call`'s rule for the first call that counts:
+            // strictly inside, or at the start of a block `v` is live into.
+            let calls = &liveness.call_points;
+            let first = if liveness.is_live_in_at_point(v, start) {
+                calls.partition_point(|&cp| cp < start)
+            } else {
+                calls.partition_point(|&cp| cp <= start)
+            };
+            calls[first..]
+                .iter()
+                .take_while(|&&cp| cp < end)
+                .any(|&cp| value_read_after_call(func, liveness, v, cp))
         });
         if spans_call {
+            refused(v, "live across a call");
             continue;
         }
         // Proof witnesses, checked in test builds: a chain value is a
@@ -12882,6 +13008,14 @@ fn collect_x86_map_intermediate_values(func: &IrFunction) -> FxHashSet<u32> {
                     // register to register.  The web poisoning below keeps a
                     // homed source from ever meeting a slot-homed destination.
                     Instruction::Copy { dest, .. } => candidates.get(&dest.0) == Some(&class),
+                    // A by-value argument that travels in one vector
+                    // register of the value's width: the call sequence
+                    // stages it through `sse_load_arg` / `avx_load_arg_to`
+                    // (register home first), like every consumer above.
+                    Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. } => {
+                        let width = if (1..=3).contains(&class) { 32 } else { 16 };
+                        vector_call_argument_only(inst, info, value.0, width)
+                    }
                     _ => false,
                 };
                 if !legal {
@@ -12921,6 +13055,33 @@ fn collect_x86_map_intermediate_values(func: &IrFunction) -> FxHashSet<u32> {
     // a loss from homing — drop those.
     drop_return_only_vector_results(func, &mut out);
     out
+}
+
+/// Whether every mention of `value` in the call `inst` is a by-value
+/// argument that the x86-64 call sequence stages into ONE vector register of
+/// `width` bytes (`call_abi::x86_64_vector_register_args`, the emission's
+/// own classification).  The callee of an indirect call, an argument that
+/// overflows to the stack, a pointer argument and a vector of another width
+/// are all mentions this answers `false` for: the value would be read as an
+/// address there.
+fn vector_call_argument_only(
+    inst: &Instruction,
+    info: &crate::ir::reexports::CallInfo,
+    value: u32,
+    width: usize,
+) -> bool {
+    let mut mentions = 0usize;
+    for_each_operand_in_instruction(inst, |op| {
+        mentions += usize::from(matches!(op, Operand::Value(v) if v.0 == value));
+    });
+    let staged = crate::backend::call_abi::x86_64_vector_register_args(info)
+        .into_iter()
+        .filter(|&(index, bytes)| {
+            bytes == width
+                && matches!(info.args.get(index), Some(Operand::Value(v)) if v.0 == value)
+        })
+        .count();
+    mentions != 0 && mentions == staged
 }
 
 /// Remove from `set` every value whose ONLY consumer is a `Return`

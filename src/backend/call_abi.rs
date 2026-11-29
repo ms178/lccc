@@ -1848,6 +1848,15 @@ pub fn x86_64_vector_register_args(info: &crate::ir::reexports::CallInfo) -> Vec
     {
         return Vec::new();
     }
+    // Most calls pass no vector at all, and the callers of this function
+    // ask about every call of a function: answer those without classifying.
+    if !info
+        .struct_arg_classes
+        .iter()
+        .any(|classes| crate::common::sysv_classify::vector_reg_bytes_of(classes).is_some())
+    {
+        return Vec::new();
+    }
     x86_64_call_arg_classes(info)
         .iter()
         .enumerate()
