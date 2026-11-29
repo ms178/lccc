@@ -1,6 +1,6 @@
 //! X86Codegen: comparison and select operations.
 
-use super::emit::{X86Codegen, is_xmm_reg, phys_reg_name, phys_reg_name_32};
+use super::emit::{X86Codegen, is_xmm_reg, phys_reg_name, phys_reg_name_32, typed_phys_reg_name};
 use crate::backend::regalloc::PhysReg;
 use crate::common::types::IrType;
 use crate::ir::reexports::{BlockId, IrCmpOp, IrConst, Operand, Value};
@@ -1069,20 +1069,32 @@ impl X86Codegen {
             IrCmpOp::Ugt => "seta",
             IrCmpOp::Uge => "setae",
         };
-        self.state.emit_fmt(format_args!("    {} %al", set_instr));
-
-        // Register-direct: movzbl %al, %dest_reg_32 — skip %rax relay.
-        // Safe because %al is part of %rax, never overlaps callee-saved registers.
-        if let Some(d_reg) = self.dest_reg(dest).filter(|r| !super::emit::is_xmm_reg(*r)) {
-            if !is_xmm_reg(d_reg) {
-                let d_name = phys_reg_name_32(d_reg);
-                self.state
-                    .emit_fmt(format_args!("    movzbl %al, %{}", d_name));
+        // A result with a register home is made in that register: the flag
+        // byte goes into its low byte and is widened in place, which is what
+        // the MachInst lowering of the same compare emits (`SetCC` +
+        // `Movzx`).  Relaying it through `%al` cost nothing in instructions
+        // but wrote `%rax` for no reason: the accumulator cache was dropped,
+        // and to the late peephole `%rax` looked live across the compare
+        // (`setb %al` keeps bits 63:8), so a fold that needed it dead two
+        // lines earlier was refused.  Which values take this path rather than
+        // MachInst's is the allocator's doing -- a destination homed in
+        // `%rbp` is one -- so the two had to agree.
+        if let Some(d_reg) = self.dest_reg(dest).filter(|r| !is_xmm_reg(*r)) {
+            let byte = typed_phys_reg_name(d_reg, IrType::U8);
+            self.state
+                .emit_fmt(format_args!("    {} %{}", set_instr, byte));
+            self.state.emit_fmt(format_args!(
+                "    movzbl %{}, %{}",
+                byte,
+                phys_reg_name_32(d_reg)
+            ));
+            if d_reg == super::emit::R_RAX {
                 self.state.reg_cache.invalidate_acc();
-                return;
             }
+            return;
         }
 
+        self.state.emit_fmt(format_args!("    {} %al", set_instr));
         self.state.emit("    movzbl %al, %eax");
         self.state.reg_cache.invalidate_acc();
         self.store_rax_to(dest);

@@ -163,10 +163,10 @@ SHAPES: dict[str, tuple[int, int, int]] = {
     # read behind it, the step in front of the limb, the top limb first.
     "atk_alias_next": (5, 2, 61),
     "atk_double": (5, 2, 47),
-    "atk_prev_carry": (5, 3, 67),
+    "atk_prev_carry": (5, 3, 63),
     "atk_last_sum": (5, 2, 57),
     "atk_counter_after": (5, 2, 54),
-    "atk_step_first": (5, 2, 58),
+    "atk_step_first": (5, 2, 56),
     "atk_downward": (5, 2, 45),
     # Left whole, one link a trip: the index is a value of the trip, the
     # loop can leave early, a second value goes round that reads the index.
