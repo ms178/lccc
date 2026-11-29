@@ -9807,6 +9807,14 @@ fn collect_sse128_chain_values(func: &IrFunction) -> FxHashSet<u32> {
     // is the call does not span it.  A home in `%xmm3..7` that an earlier
     // argument's staging overwrites is the hazard the call sequence spills
     // at full width.
+    //
+    // The operand of such an argument is the vector or the ADDRESS of one
+    // (`g(*p, x)` passes `p`), and an address is as likely to be a copy as a
+    // vector is -- `p = c ? a : b`, a pointer walked by a loop.  A pointer in
+    // an XMM home would be read as 16 bytes of vector.  So the operand has to
+    // be a vector by definition (`vector128_values_by_definition`), not
+    // merely something a copy defines.
+    let vectors = vector128_values_by_definition(func);
     for block in &func.blocks {
         for inst in &block.instructions {
             let (Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }) = inst
@@ -9818,7 +9826,7 @@ fn collect_sse128_chain_values(func: &IrFunction) -> FxHashSet<u32> {
                     continue;
                 }
                 if let Some(Operand::Value(v)) = info.args.get(index) {
-                    if committing.contains(&v.0) {
+                    if committing.contains(&v.0) && vectors.contains(&v.0) {
                         out.insert(v.0);
                     }
                 }
@@ -9885,6 +9893,99 @@ fn collect_sse128_chain_values(func: &IrFunction) -> FxHashSet<u32> {
         }
     }
     out
+}
+
+/// The values of `func` that are 16-byte vectors by the way they are
+/// defined: the result of an intrinsic whose result is a 128-bit vector, the
+/// result of a call that returns one in `%xmm0`, and a value EVERY definition
+/// of which is a copy of such a value (the phi webs of the above).
+///
+/// The IR does not type a `Copy`, and a by-value vector argument names either
+/// the vector or its address, so "is this operand a vector" has no local
+/// answer at a call.  This is the global one, and it errs to one side only: a
+/// value with any other kind of definition -- a parameter, a load, address
+/// arithmetic, a select, a constant, an inline-asm output, a copy of any of
+/// those -- is not in the set, and neither is a copy cycle that no producer
+/// feeds.
+fn vector128_values_by_definition(func: &IrFunction) -> FxHashSet<u32> {
+    let mut producers: FxHashSet<u32> = FxHashSet::default();
+    let mut other_definition: FxHashSet<u32> = FxHashSet::default();
+    let mut copy_sources: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            match inst {
+                Instruction::Intrinsic {
+                    dest: Some(d), op, ..
+                } if op.vector_home_width() == Some(16) => {
+                    producers.insert(d.0);
+                }
+                Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }
+                    if info.ret_is_vector128 && info.dest.is_some() =>
+                {
+                    producers.extend(info.dest.map(|d| d.0));
+                }
+                Instruction::Copy {
+                    dest,
+                    src: Operand::Value(v),
+                } => copy_sources.entry(dest.0).or_default().push(v.0),
+                Instruction::InlineAsm { outputs, .. } => {
+                    other_definition.extend(outputs.iter().map(|(_, v, _)| v.0));
+                }
+                _ => other_definition.extend(inst.dest().map(|d| d.0)),
+            }
+        }
+    }
+    // Candidates: a producer or a copy destination with no other kind of
+    // definition.  Two rules then shrink the set to a fixpoint:
+    //   * every copy source of a member is a member (a copy of anything
+    //     else makes the web something else);
+    //   * every member is fed by a producer through copies (a cycle of
+    //     copies among themselves defines nothing).
+    let mut vectors: FxHashSet<u32> = producers
+        .iter()
+        .chain(copy_sources.keys())
+        .copied()
+        .filter(|v| !other_definition.contains(v))
+        .collect();
+    loop {
+        let before = vectors.len();
+        let closed: Vec<u32> = vectors
+            .iter()
+            .copied()
+            .filter(|v| {
+                copy_sources
+                    .get(v)
+                    .is_none_or(|sources| sources.iter().all(|s| s == v || vectors.contains(s)))
+            })
+            .collect();
+        // Grounding: forward reachability from the producers over the copy
+        // edges of the surviving members.
+        let mut fed: FxHashSet<u32> = closed
+            .iter()
+            .copied()
+            .filter(|v| producers.contains(v))
+            .collect();
+        loop {
+            let reached = fed.len();
+            for &v in &closed {
+                if !fed.contains(&v)
+                    && copy_sources
+                        .get(&v)
+                        .is_some_and(|sources| sources.iter().any(|s| fed.contains(s)))
+                {
+                    fed.insert(v);
+                }
+            }
+            if fed.len() == reached {
+                break;
+            }
+        }
+        vectors = fed;
+        if vectors.len() == before {
+            break;
+        }
+    }
+    vectors
 }
 
 /// Env-gated trace for the destructive SSE-128 scan: prints candidates,
@@ -10132,76 +10233,18 @@ fn value_read_after_call(
     }
     true
 }
-fn allocate_vector_registers_destructive(
+
+/// The homeable subset of `candidates` with the live pieces each member
+/// occupies: live coverage, not already homed, not held across a call (the
+/// pool is caller-saved XMM).  Values with no coverage at all are skipped,
+/// fail-closed.  `LCCC_DEBUG_SSE_CHAIN=1` says why a candidate was left out.
+fn homeable_vector_coverage(
     func: &IrFunction,
     candidates: &FxHashSet<u32>,
-    pool: &[PhysReg],
     taken: &dyn Fn(u32) -> bool,
     liveness: &LivenessResult,
-) -> Vec<(u32, PhysReg)> {
-    if pool.is_empty() || candidates.is_empty() {
-        return Vec::new();
-    }
-    if sse_chain_debug_enabled() {
-        let pool_ids: Vec<u8> = pool.iter().map(|r| r.0).collect();
-        let mut taken_ids: Vec<u32> = candidates.iter().copied().filter(|v| taken(*v)).collect();
-        taken_ids.sort_unstable();
-        lccc::cli::stderr_line(format_args!(
-            "[SSE-CHAIN] func={} pool={pool_ids:?} taken={taken_ids:?}",
-            func.name
-        ));
-    }
-    // Coverage: hole-aware segments where present, fat-envelope fallback.
-    // Chain values never join a GPR coalesce web, so the owner map is empty
-    // and every value owns exactly its own pieces.
-    let no_webs: FxHashMap<u32, u32> = FxHashMap::default();
-    let owned = owned_live_segments(liveness, &no_webs);
-
-    // Pass 1: exact last-read points + hidden-use vetoes.  Same point
-    // scheme as liveness (layout order, +1 per instruction, +1 per
-    // terminator) so these coordinates compare directly against segment
-    // endpoints.  Instruction + terminator operands are the complete read
-    // model for vector values: anything else (`for_each_value_use` extras,
-    // inline-asm outputs) vetoes the value out of handoffs, fail-closed.
-    let mut last_read: FxHashMap<u32, u32> = FxHashMap::default();
-    let mut hidden: FxHashSet<u32> = FxHashSet::default();
-    let mut point: u32 = 0;
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            for_each_operand_in_instruction(inst, |op| {
-                if let Operand::Value(v) = op {
-                    if candidates.contains(&v.0) {
-                        last_read.insert(v.0, point);
-                    }
-                }
-            });
-            for_each_value_use_in_instruction(inst, |v| {
-                if candidates.contains(&v.0) {
-                    hidden.insert(v.0);
-                }
-            });
-            if let Instruction::InlineAsm { outputs, .. } = inst {
-                for (_, v, _) in outputs {
-                    if candidates.contains(&v.0) {
-                        hidden.insert(v.0);
-                    }
-                }
-            }
-            point = point.saturating_add(1);
-        }
-        for_each_operand_in_terminator(&block.terminator, |op| {
-            if let Operand::Value(v) = op {
-                if candidates.contains(&v.0) {
-                    last_read.insert(v.0, point);
-                }
-            }
-        });
-        point = point.saturating_add(1);
-    }
-
-    // Homeable set: live coverage, not already homed, not held across a
-    // call (the pool is caller-saved XMM).  Values with no coverage at all
-    // are skipped, fail-closed.
+    owned: &FxHashMap<u32, Vec<(u32, u32)>>,
+) -> FxHashMap<u32, Vec<(u32, u32)>> {
     let mut coverage: FxHashMap<u32, Vec<(u32, u32)>> = FxHashMap::default();
     let trace_refusals = sse_chain_debug_enabled();
     let refused = |v: u32, why: &str| {
@@ -10273,6 +10316,77 @@ fn allocate_vector_registers_destructive(
         );
         coverage.insert(v, occupied_pieces(&pieces));
     }
+    coverage
+}
+
+fn allocate_vector_registers_destructive(
+    func: &IrFunction,
+    candidates: &FxHashSet<u32>,
+    pool: &[PhysReg],
+    taken: &dyn Fn(u32) -> bool,
+    liveness: &LivenessResult,
+) -> Vec<(u32, PhysReg)> {
+    if pool.is_empty() || candidates.is_empty() {
+        return Vec::new();
+    }
+    if sse_chain_debug_enabled() {
+        let pool_ids: Vec<u8> = pool.iter().map(|r| r.0).collect();
+        let mut taken_ids: Vec<u32> = candidates.iter().copied().filter(|v| taken(*v)).collect();
+        taken_ids.sort_unstable();
+        lccc::cli::stderr_line(format_args!(
+            "[SSE-CHAIN] func={} pool={pool_ids:?} taken={taken_ids:?}",
+            func.name
+        ));
+    }
+    // Coverage: hole-aware segments where present, fat-envelope fallback.
+    // Chain values never join a GPR coalesce web, so the owner map is empty
+    // and every value owns exactly its own pieces.
+    let no_webs: FxHashMap<u32, u32> = FxHashMap::default();
+    let owned = owned_live_segments(liveness, &no_webs);
+
+    // Pass 1: exact last-read points + hidden-use vetoes.  Same point
+    // scheme as liveness (layout order, +1 per instruction, +1 per
+    // terminator) so these coordinates compare directly against segment
+    // endpoints.  Instruction + terminator operands are the complete read
+    // model for vector values: anything else (`for_each_value_use` extras,
+    // inline-asm outputs) vetoes the value out of handoffs, fail-closed.
+    let mut last_read: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut hidden: FxHashSet<u32> = FxHashSet::default();
+    let mut point: u32 = 0;
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            for_each_operand_in_instruction(inst, |op| {
+                if let Operand::Value(v) = op {
+                    if candidates.contains(&v.0) {
+                        last_read.insert(v.0, point);
+                    }
+                }
+            });
+            for_each_value_use_in_instruction(inst, |v| {
+                if candidates.contains(&v.0) {
+                    hidden.insert(v.0);
+                }
+            });
+            if let Instruction::InlineAsm { outputs, .. } = inst {
+                for (_, v, _) in outputs {
+                    if candidates.contains(&v.0) {
+                        hidden.insert(v.0);
+                    }
+                }
+            }
+            point = point.saturating_add(1);
+        }
+        for_each_operand_in_terminator(&block.terminator, |op| {
+            if let Operand::Value(v) = op {
+                if candidates.contains(&v.0) {
+                    last_read.insert(v.0, point);
+                }
+            }
+        });
+        point = point.saturating_add(1);
+    }
+
+    let coverage = homeable_vector_coverage(func, candidates, taken, liveness, &owned);
     if coverage.is_empty() {
         return Vec::new();
     }
@@ -21951,6 +22065,239 @@ mod sse_destructive_tests {
         allocate_vector_registers_destructive(func, &candidates, pool, &|_| false, &liveness)
             .into_iter()
             .collect()
+    }
+
+    // ---- vectors on their way to a call ----
+
+    /// `dest = call g(args...)`: every argument a 16-byte vector by value,
+    /// the result (when there is one) a 16-byte vector in `%xmm0`.
+    fn vector_call(dest: Option<u32>, args: &[u32]) -> Instruction {
+        use crate::common::types::EightbyteClass::{Sse, SseUp};
+        let n = args.len();
+        Instruction::Call {
+            func: "g".to_string(),
+            info: crate::ir::reexports::CallInfo {
+                dest: dest.map(Value),
+                args: args.iter().map(|a| v(*a)).collect(),
+                arg_types: vec![IrType::Ptr; n],
+                return_type: if dest.is_some() {
+                    IrType::I128
+                } else {
+                    IrType::Void
+                },
+                num_fixed_args: n,
+                struct_arg_sizes: vec![Some(16); n],
+                struct_arg_aligns: vec![Some(16); n],
+                struct_arg_classes: vec![vec![Sse, SseUp]; n],
+                struct_arg_fp_agg_classes: vec![None; n],
+                struct_arg_is_f128_sse: vec![false; n],
+                ret_is_vector128: dest.is_some(),
+                ret_is_f128_sse: dest.is_some(),
+                ..Default::default()
+            },
+        }
+    }
+
+    /// A 16-byte vector producer.
+    fn zero(dest: u32) -> Instruction {
+        Instruction::Intrinsic {
+            dest: Some(Value(dest)),
+            op: O::VecZeroF32x4,
+            dest_ptr: None,
+            args: vec![],
+        }
+    }
+
+    fn copy(dest: u32, src: u32) -> Instruction {
+        Instruction::Copy {
+            dest: Value(dest),
+            src: v(src),
+        }
+    }
+
+    fn pointer_param(dest: u32) -> Instruction {
+        Instruction::ParamRef {
+            dest: Value(dest),
+            param_idx: 0,
+            ty: IrType::Ptr,
+        }
+    }
+
+    #[test]
+    fn a_vector_that_only_travels_to_a_call_is_a_candidate() {
+        let func = mkfunc(vec![block(
+            0,
+            vec![zero(1), copy(2, 1), vector_call(None, &[2, 1])],
+            Terminator::Return(None),
+        )]);
+        let candidates = collect_sse128_chain_values(&func);
+        assert!(
+            candidates.contains(&2),
+            "a copy of a vector, passed by value"
+        );
+        assert!(
+            candidates.contains(&1),
+            "an intrinsic result, passed by value"
+        );
+    }
+
+    /// The operand of a by-value vector argument may be the ADDRESS of the
+    /// vector, and an address is as likely to be defined by copies as a
+    /// vector is.  A pointer homed in `%xmm15` would be staged as 16 bytes
+    /// of vector.
+    #[test]
+    fn an_address_that_travels_to_a_call_is_never_a_candidate() {
+        // `g(*r)` with `r = c ? p : q`: one value, two copies of pointers.
+        let join = mkfunc(vec![
+            block(
+                0,
+                vec![pointer_param(1), pointer_param(3)],
+                Terminator::CondBranch {
+                    cond: v(9),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            block(1, vec![copy(2, 1)], Terminator::Branch(BlockId(3))),
+            block(2, vec![copy(2, 3)], Terminator::Branch(BlockId(3))),
+            block(3, vec![vector_call(None, &[2])], Terminator::Return(None)),
+        ]);
+        assert!(!collect_sse128_chain_values(&join).contains(&2));
+
+        // A pointer walked by a loop: `r = r + 1` is a copy of address
+        // arithmetic into the same value.
+        let walk = mkfunc(vec![
+            block(
+                0,
+                vec![pointer_param(1), copy(2, 1)],
+                Terminator::Branch(BlockId(1)),
+            ),
+            block(
+                1,
+                vec![
+                    Instruction::GetElementPtr {
+                        dest: Value(4),
+                        base: Value(2),
+                        offset: Operand::Const(IrConst::I64(16)),
+                        ty: IrType::Ptr,
+                    },
+                    copy(2, 4),
+                ],
+                Terminator::CondBranch {
+                    cond: v(9),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            block(2, vec![vector_call(None, &[2])], Terminator::Return(None)),
+        ]);
+        assert!(!collect_sse128_chain_values(&walk).contains(&2));
+    }
+
+    #[test]
+    fn vectors_by_definition_are_fed_by_producers_through_copies_only() {
+        // v2: a join of a vector and a call result -- a vector.
+        // v6: a join of a vector and a pointer -- not one.
+        // v7 <-> v8: copies of each other that nothing feeds -- not vectors.
+        // v10: a copy of a constant -- not one.
+        let func = mkfunc(vec![block(
+            0,
+            vec![
+                zero(1),
+                vector_call(Some(3), &[1]),
+                copy(2, 1),
+                copy(2, 3),
+                pointer_param(5),
+                copy(6, 1),
+                copy(6, 5),
+                copy(7, 8),
+                copy(8, 7),
+                root(10),
+                copy(11, 2),
+            ],
+            Terminator::Return(None),
+        )]);
+        let vectors = vector128_values_by_definition(&func);
+        for id in [1, 2, 3, 11] {
+            assert!(vectors.contains(&id), "v{id} is a vector");
+        }
+        for id in [5, 6, 7, 8, 10] {
+            assert!(!vectors.contains(&id), "v{id} is not a vector");
+        }
+    }
+
+    /// `for (...) a = g(a, b);` -- `a` enters and leaves the loop block
+    /// live, and the call lies inside that block, but the `a` the call was
+    /// handed is not read again: the next instruction that names `a`
+    /// redefines it.  It is homed.
+    fn accumulator_loop(reads_after_the_call: bool) -> IrFunction {
+        let mut body = vec![vector_call(Some(9), &[20, 1])];
+        if reads_after_the_call {
+            body.push(chain(12, O::VecAddF32x4, 9, 20));
+        }
+        body.push(copy(20, 9));
+        mkfunc(vec![
+            block(
+                0,
+                vec![zero(1), zero(2), copy(20, 2)],
+                Terminator::Branch(BlockId(1)),
+            ),
+            block(
+                1,
+                body,
+                Terminator::CondBranch {
+                    cond: v(8),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            block(2, vec![sink(20)], Terminator::Return(None)),
+        ])
+    }
+
+    #[test]
+    fn a_loop_accumulator_redefined_after_its_call_is_homed() {
+        let func = accumulator_loop(false);
+        let pool = vec![PhysReg(32), PhysReg(33)];
+        let home = run(&func, &pool);
+        assert!(home.contains_key(&20), "the accumulator: {home:?}");
+        // `b` (v1) is read by every round's call: it spans the call.
+        assert!(
+            !home.contains_key(&1),
+            "a value live across the call: {home:?}"
+        );
+    }
+
+    #[test]
+    fn a_value_read_after_its_call_keeps_its_slot() {
+        let func = accumulator_loop(true);
+        let pool = vec![PhysReg(32), PhysReg(33)];
+        let home = run(&func, &pool);
+        assert!(
+            !home.contains_key(&20),
+            "read after the call returns: {home:?}"
+        );
+    }
+
+    #[test]
+    fn value_read_after_call_scans_the_calls_block() {
+        let func = accumulator_loop(false);
+        let liveness = compute_live_intervals(&func);
+        // Block 1 starts with the call.
+        let call_point = liveness.block_starts[1];
+        assert!(!value_read_after_call(&func, &liveness, 20, call_point));
+        // `b` is never redefined: the block ends first.
+        assert!(value_read_after_call(&func, &liveness, 1, call_point));
+        let func = accumulator_loop(true);
+        let liveness = compute_live_intervals(&func);
+        assert!(value_read_after_call(
+            &func,
+            &liveness,
+            20,
+            liveness.block_starts[1]
+        ));
+        // A point that is no instruction of any block answers "read".
+        assert!(value_read_after_call(&func, &liveness, 20, u32::MAX));
     }
 
     #[test]
