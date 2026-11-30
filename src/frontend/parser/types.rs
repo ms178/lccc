@@ -113,6 +113,9 @@ struct RecordLevel {
     nested_body_outer_vector_size: Option<usize>,
     nested_body_outer_vector_size_expr: Option<Box<Expr>>,
     nested_body_outer_ext_vector_nelem: Option<usize>,
+    /// The calling-convention attributes of the member whose type the
+    /// nested definition is: for its declarators, not the nested members.
+    nested_body_outer_conventions: super::parse::PendingConventions,
     /// Paused parent body-loop state.
     parent_fields: Vec<StructFieldDecl>,
     parent_open: Span,
@@ -279,6 +282,9 @@ impl Parser {
                         // every exit below.
                         let enclosing_address_space =
                             std::mem::take(&mut self.attrs.parsing_address_space);
+                        // ... and likewise a calling convention, in both
+                        // directions (`parse_nested_type_name`).
+                        let enclosing_conventions = self.attrs.take_conventions();
                         let inner = self.parse_type_specifier();
                         let inner_base_const = self.attrs.parsing_const();
                         self.attrs.set_const(saved_const);
@@ -286,6 +292,7 @@ impl Parser {
                             let (result, pointer_quals) =
                                 self.parse_abstract_declarator_suffix_quals(inner_type);
                             self.attrs.parsing_address_space = enclosing_address_space;
+                            self.attrs.restore_conventions(enclosing_conventions);
                             self.expect_closing(&TokenKind::RParen, open);
                             // `_Atomic(T *)` is an atomic POINTER: the
                             // qualifier belongs to the type the parentheses
@@ -320,6 +327,7 @@ impl Parser {
                         }
                         self.consume_if(&TokenKind::RParen);
                         self.attrs.parsing_address_space = enclosing_address_space;
+                        self.attrs.restore_conventions(enclosing_conventions);
                         return Some(TypeSpecifier::Int);
                     }
                     // _Atomic without parens is a type qualifier; since we don't
@@ -1149,7 +1157,24 @@ impl Parser {
         self.attrs.parsed_alignas_type = saved_pending_alignas_type;
         // A member's `unused` is the member's, not the record's.
         self.attrs.set_maybe_unused(false);
+        // A calling convention named behind the body is named for the
+        // record, which has none: GCC says so and ignores the attribute.
+        // It is not the convention of a function the declaration goes on
+        // to declare (`struct S { ... } __attribute__((regparm(3))) *f(int);`
+        // takes its argument on the stack), whose own stays pending.
+        let declaration_conventions = fields.is_some().then(|| self.attrs.take_conventions());
+        let attributes_span = self.peek_span();
         let (packed3, aligned3, _, _, sso3) = self.parse_record_attributes();
+        if let Some(pending) = declaration_conventions {
+            if let Some(name) = self.attrs.take_conventions().attribute() {
+                self.attribute_warning(
+                    format!("'{name}' attribute only applies to function types"),
+                    attributes_span,
+                    false,
+                );
+            }
+            self.attrs.restore_conventions(pending);
+        }
         record_unused |= self.attrs.parsing_maybe_unused();
         // Without a body the attribute has no type to attach to and stays
         // with the declaration, as before.
@@ -1540,6 +1565,9 @@ impl Parser {
         let outer_vector_size = self.attrs.parsing_vector_size.take();
         let outer_vector_size_expr = self.attrs.parsing_vector_size_expr.take();
         let outer_ext_vector_nelem = self.attrs.parsing_ext_vector_nelem.take();
+        // And of its own for calling conventions: the one pending for the
+        // declaration the record is the type of is that declaration's.
+        let outer_conventions = self.attrs.take_conventions();
         self.expect_context(&TokenKind::LBrace, "for struct/union body");
         // Trampoline levels for member types that are nested record
         // DEFINITIONS (`struct A { struct B { ... } y; }`): the nested body is
@@ -1586,6 +1614,8 @@ impl Parser {
                     self.attrs.parsing_vector_size = level.nested_body_outer_vector_size;
                     self.attrs.parsing_vector_size_expr = level.nested_body_outer_vector_size_expr;
                     self.attrs.parsing_ext_vector_nelem = level.nested_body_outer_ext_vector_nelem;
+                    self.attrs
+                        .restore_conventions(level.nested_body_outer_conventions);
                     self.attrs.set_const(level.nested_body_saved_const);
                     let ts = self.record_finish(level.nested_header, Some(fields));
                     let ts = self.consume_trailing_qualifiers(ts);
@@ -1606,6 +1636,11 @@ impl Parser {
             self.attrs.parsing_vector_size = None;
             self.attrs.parsing_vector_size_expr = None;
             self.attrs.parsing_ext_vector_nelem = None;
+            // A member's convention is its own: the one a previous member
+            // named and could not use (`int __attribute__((fastcall)) n;`)
+            // is not this member's, and `fastcall` there and `regparm` here
+            // are not the two on one function that is an error.
+            self.attrs.restore_conventions(Default::default());
             let (pre_spec_packed, pre_spec_align, _, _, _) = self.parse_gcc_attributes_spec();
             if let Some(a) = pre_spec_align {
                 self.attrs.parsed_alignas =
@@ -1662,6 +1697,7 @@ impl Parser {
                     nested_body_outer_vector_size: self.attrs.parsing_vector_size.take(),
                     nested_body_outer_vector_size_expr: self.attrs.parsing_vector_size_expr.take(),
                     nested_body_outer_ext_vector_nelem: self.attrs.parsing_ext_vector_nelem.take(),
+                    nested_body_outer_conventions: self.attrs.take_conventions(),
                     parent_fields: std::mem::take(&mut fields),
                     parent_open: open,
                     parent_pos_before: pos_before,
@@ -1693,6 +1729,7 @@ impl Parser {
         self.attrs.parsing_vector_size = outer_vector_size;
         self.attrs.parsing_vector_size_expr = outer_vector_size_expr;
         self.attrs.parsing_ext_vector_nelem = outer_ext_vector_nelem;
+        self.attrs.restore_conventions(outer_conventions);
         fields
     }
 
@@ -2571,6 +2608,8 @@ impl Parser {
         self.attrs.set_const(false);
         self.attrs.set_volatile(false);
         self.attrs.parsing_address_space = AddressSpace::Default;
+        // No enclosing declaration's calling convention is this type's.
+        self.attrs.restore_conventions(Default::default());
 
         let Some(type_spec) = self.parse_type_specifier() else {
             let span = self.peek_span();
@@ -2635,13 +2674,27 @@ impl Parser {
     /// `parse_nested_type_name`, also returning the per-pointer-level CVR bits
     /// of the type name's abstract declarator (index `L-1` is pointer level
     /// `L`). Callers that only need the type drop them.
+    ///
+    /// Calling conventions are scoped the same way, in both directions.  The
+    /// convention pending for an enclosing declaration is not the nested
+    /// type name's, and the one a type name is written with ends with it:
+    ///
+    /// ```c
+    /// ((int __attribute__((fastcall)) (*)(int))p)(1) + ((int (*)(int))q)(2);
+    /// ```
+    ///
+    /// called `q` as a `fastcall` function too -- the attribute stayed
+    /// pending behind the first cast, for the next function type parsed,
+    /// which could as well be the next declaration of the block.
     pub(super) fn parse_nested_type_name_with_quals(&mut self) -> Option<(TypeSpecifier, Vec<u8>)> {
         let enclosing_address_space = self.attrs.parsing_address_space;
         self.attrs.parsing_address_space = AddressSpace::Default;
+        let enclosing_conventions = self.attrs.take_conventions();
         let result = self.parse_type_specifier().map(|base| {
             let (ty, quals) = self.parse_abstract_declarator_suffix_quals(base);
             (ty, quals)
         });
+        self.attrs.restore_conventions(enclosing_conventions);
         self.attrs.parsing_address_space = enclosing_address_space;
         result
     }
@@ -2649,12 +2702,14 @@ impl Parser {
     pub(super) fn parse_nested_type_name(&mut self) -> Option<TypeSpecifier> {
         let enclosing_address_space = self.attrs.parsing_address_space;
         self.attrs.parsing_address_space = AddressSpace::Default;
+        let enclosing_conventions = self.attrs.take_conventions();
         // The closure borrows `&mut self` after `parse_type_specifier` has
         // returned (no live borrow of the Option), so the mutable capture
         // is fine; the restore below still runs on both arms of the map.
         let result = self
             .parse_type_specifier()
             .map(|base| self.parse_abstract_declarator_suffix(base));
+        self.attrs.restore_conventions(enclosing_conventions);
         self.attrs.parsing_address_space = enclosing_address_space;
         result
     }

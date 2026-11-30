@@ -12,7 +12,7 @@
 use crate::common::source::Span;
 use crate::common::types::{AddressSpace, CType, ExtVectorLayout, FunctionType, PtrQuals};
 use crate::frontend::parser::ast::{
-    DerivedDeclarator, EnumVariant, Expr, ParamDecl, StructFieldDecl, TypeSpecifier,
+    DeclAttributes, DerivedDeclarator, EnumVariant, Expr, ParamDecl, StructFieldDecl, TypeSpecifier,
 };
 
 /// Trait for contexts that can resolve types and evaluate constant expressions.
@@ -1395,6 +1395,91 @@ fn apply_declaration_address_space_bounded(
         ),
         _ => false,
     }
+}
+
+/// What [`apply_named_function_convention`] made of a declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedFunctionConvention {
+    /// No convention to place: none was written, or the declarator derives
+    /// the function type and the parser has placed it.
+    Nothing,
+    /// The type has been given the convention.
+    Applied,
+    /// The declared type is a pointer to the named function type and
+    /// `pointers` was not asked for; the attribute's name.
+    Pointer(&'static str),
+    /// The declared type is neither a function nor a pointer to one (GCC:
+    /// "attribute only applies to function types"); the attribute's name.
+    NotAFunction(&'static str),
+}
+
+/// Gives `ty` the calling convention its declaration names for a function
+/// type that the SPECIFIERS name -- a typedef, a `typeof` -- where the
+/// declarator derives none:
+///
+/// ```c
+/// typedef int fn_t(int);
+/// fn_t __attribute__((regparm(3))) f;            // f
+/// typedef fn_t __attribute__((regparm(3))) *p_t; // the function a p_t points to
+/// int __attribute__((regparm(3))) x;             // nothing: GCC warns
+/// ```
+///
+/// The parser gives a convention to the function types a declarator
+/// derives.  This one it can only leave in the declaration's own records
+/// (`regparm`, `fastcall`), which served direct calls of `f` and nothing
+/// else: `f`'s type and the pointer type stayed those of the unit's own
+/// convention, and a call through a `p_t` passed its arguments by it.
+///
+/// Sema and the lowering each build a typedef's type from the syntax, and
+/// both come here, so the two cannot disagree.  `pointers` is whether a
+/// declared pointer may be given the convention: yes for a typedef, whose
+/// type is all its uses read; an object's caller decides (the lowering
+/// builds an object's type in more places than this is called from).
+pub fn apply_named_function_convention(
+    ty: &mut CType,
+    attrs: &DeclAttributes,
+    derived: &[DerivedDeclarator],
+    pointers: bool,
+) -> NamedFunctionConvention {
+    use crate::common::types::CallingConvention;
+    let written = if attrs.is_fastcall() {
+        CallingConvention::I686Fastcall
+    } else if let Some(count) = attrs.regparm {
+        CallingConvention::I686Regparm(count)
+    } else {
+        return NamedFunctionConvention::Nothing;
+    };
+    // IA-32 has these conventions; elsewhere the records mean nothing.
+    if crate::common::types::target_elf_machine() != 3 {
+        return NamedFunctionConvention::Nothing;
+    }
+    let derives_function = derived.iter().any(|d| {
+        matches!(
+            d,
+            DerivedDeclarator::Function(..) | DerivedDeclarator::FunctionPointer(..)
+        )
+    });
+    if derives_function {
+        return NamedFunctionConvention::Nothing;
+    }
+    let function = match ty {
+        CType::Function(ft) => ft,
+        CType::Pointer(pointee, _) => match pointee.as_mut() {
+            CType::Function(ft) if pointers => ft,
+            CType::Function(ft) if ft.calling_convention == CallingConvention::Default => {
+                return NamedFunctionConvention::Pointer(written.attribute_name());
+            }
+            CType::Function(_) => return NamedFunctionConvention::Nothing,
+            _ => return NamedFunctionConvention::NotAFunction(written.attribute_name()),
+        },
+        _ => return NamedFunctionConvention::NotAFunction(written.attribute_name()),
+    };
+    // A typedef that names a convention of its own keeps it.
+    if function.calling_convention != CallingConvention::Default {
+        return NamedFunctionConvention::Nothing;
+    }
+    function.calling_convention = written;
+    NamedFunctionConvention::Applied
 }
 
 pub fn apply_declaration_address_space_for_object(

@@ -376,6 +376,9 @@ impl Parser {
         def_attrs.set_used(self.attrs.parsing_used());
         def_attrs.set_fastcall(self.attrs.parsing_fastcall());
         def_attrs.regparm = self.attrs.parsing_regparm;
+        // The convention is this function's, not that of the declarations
+        // in its body.
+        self.attrs.restore_conventions(Default::default());
         def_attrs.set_naked(self.attrs.parsing_naked());
         def_attrs.set_no_instrument(self.attrs.parsing_no_instrument());
         def_attrs.set_noreturn(self.attrs.parsing_noreturn());

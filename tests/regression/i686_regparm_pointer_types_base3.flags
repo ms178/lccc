@@ -1,0 +1,1 @@
+-Os -m32 -mregparm=3 -std=gnu17

@@ -37,7 +37,10 @@ struct DeclContext {
     spec_visibility: Option<String>,
     spec_tls_model: Option<crate::common::tls::TlsModel>,
     spec_noinline: bool,
-    spec_calling_convention: Option<crate::common::types::CallingConvention>,
+    /// The calling convention written in the specifiers, in all its
+    /// records: every declarator's, where one written behind a declarator
+    /// (`int f(int) __attribute__((regparm(3))), g(int);`) is that one's.
+    spec_conventions: super::parse::PendingConventions,
     spec_retain: bool,
     spec_noinit: bool,
     spec_persistent: bool,
@@ -211,7 +214,7 @@ impl Parser {
         let spec_visibility = self.attrs.parsing_visibility.clone();
         let spec_tls_model = self.attrs.parsing_tls_model;
         let spec_noinline = self.attrs.parsing_noinline();
-        let spec_calling_convention = self.attrs.parsing_calling_convention;
+        let spec_conventions = self.attrs.conventions();
 
         // Bare type with no declarator (e.g., struct definition)
         if self.at_eof() || matches!(self.peek(), TokenKind::Semicolon) {
@@ -231,7 +234,7 @@ impl Parser {
         // unrelated entries to the pool.
         let spec_attr_targets = std::mem::take(&mut self.attrs.parsing_attr_targets);
 
-        let (name, derived, decl_mode, decl_common, decl_aligned, _) =
+        let (name, mut derived, decl_mode, decl_common, decl_aligned, _) =
             self.parse_declarator_with_attrs();
         // Before an initializer or a body parses declarations of its own.
         let declarator_name_span = self.attrs.last_decl_name_span.filter(|_| name.is_some());
@@ -272,6 +275,11 @@ impl Parser {
             start,
         );
         let is_noinline = is_noinline || spec_noinline;
+        // A convention written behind an asm label
+        // (`int f(int) __asm__("g") __attribute__((regparm(3)));`) was read
+        // just now, after the declarator: it is the declared entity's all
+        // the same.
+        self.place_declaration_convention(&mut derived, start);
 
         // Apply __attribute__((mode(...))): transform type to specified
         // bit-width.  A POINTER declarator is different (measured gcc 16.2):
@@ -327,7 +335,7 @@ impl Parser {
                 spec_visibility,
                 spec_tls_model,
                 spec_noinline,
-                spec_calling_convention,
+                spec_conventions,
                 spec_retain,
                 spec_noinit,
                 spec_persistent,
@@ -630,6 +638,11 @@ impl Parser {
         let recorded = std::mem::take(&mut decl_attrs.parsing_attr_targets);
         self.check_attribute_targets(&type_spec, &derived, &recorded, start);
         self.attrs.set_typedef(false); // function defs are never typedefs
+        // Nor is its calling convention that of the declarations in its
+        // body or among its K&R parameters: `decl_attrs` holds it, and the
+        // records left in the parser state named every local of a
+        // `regparm` function a `regparm` object.
+        self.attrs.restore_conventions(Default::default());
         // Two distinct anchors, both measured against gcc-16.2: a function
         // *definition* reports an unprototyped declarator at its name
         // (`int k() {}` -> `1:5`), while a declaration reports it at the
@@ -1155,8 +1168,13 @@ impl Parser {
         // declarator of the statement (`__attribute__((noplt)) void f(), g();`
         // marks both, measured against gcc-16.2.0).
         let spec_noplt = ctx.attrs.is_noplt();
+        // The declarator's calling convention is not that of a declaration
+        // inside its initializer (a statement expression's); set aside for
+        // the records merged behind it.
+        let declarator_conventions = self.attrs.take_conventions();
         let init =
             self.parse_declarator_initializer(&type_spec, name.as_deref(), &derived, is_typedef);
+        self.attrs.restore_conventions(declarator_conventions);
         let section = ctx.attrs.section.clone();
         declarators.push(InitDeclarator {
             name: name.unwrap_or_default(),
@@ -1312,7 +1330,7 @@ impl Parser {
             // Specifier attributes apply to every sibling; attributes attached
             // to one declarator must not leak to the next one.
             self.attrs.set_noinline(ctx.spec_noinline);
-            self.attrs.parsing_calling_convention = ctx.spec_calling_convention;
+            self.attrs.restore_conventions(ctx.spec_conventions);
             let (dname, dderived) = self.parse_declarator();
             let dname_span = self.attrs.last_decl_name_span.filter(|_| dname.is_some());
             let dderived_is_plain = dderived.is_empty();
@@ -1327,6 +1345,12 @@ impl Parser {
             let d_base_atomic = self.attrs.declarator_base_atomic;
             let d_base_restrict = self.attrs.declarator_base_restrict;
             let (d_ctor, d_dtor, _, d_common, _, d_asm_reg) = self.parse_asm_and_attributes();
+            let mut dderived = dderived;
+            self.place_declaration_convention(&mut dderived, start);
+            // This declarator's records, before its initializer parses
+            // declarations of its own; the next declarator starts from the
+            // specifiers' again.
+            let d_conventions = self.attrs.take_conventions();
             ctx.is_common = ctx.is_common || d_common;
             let d_weak = self.attrs.parsing_weak();
             let d_alias = self.attrs.parsing_alias_target.take();
@@ -1382,8 +1406,8 @@ impl Parser {
             self.attrs.set_noinit(false);
             self.attrs.set_persistent(false);
             self.attrs.set_nocommon(false);
-            let d_fastcall = self.attrs.parsing_fastcall();
-            let d_regparm = self.attrs.parsing_regparm;
+            let d_fastcall = d_conventions.is_fastcall();
+            let d_regparm = d_conventions.regparm();
             declarators.push(InitDeclarator {
                 name: dname.unwrap_or_default(),
                 derived: dderived,
@@ -1821,7 +1845,12 @@ impl Parser {
 
         let mut mode_kind: Option<ModeKind> = None;
         let mut alignment: Option<usize> = None;
+        // The specifiers' calling convention is every declarator's
+        // (`int FC (*a)(int), (*b)(int);`); one written behind a declarator
+        // is that declarator's.
+        let spec_conventions = self.attrs.conventions();
         loop {
+            self.attrs.restore_conventions(spec_conventions);
             let (name, derived, decl_mode, _, decl_aligned, _) = self.parse_declarator_with_attrs();
             // The specifier records check the first declarator once; later
             // declarators of the statement inherit the same verdict.
@@ -1839,6 +1868,11 @@ impl Parser {
             let l_base_atomic = self.attrs.declarator_base_atomic;
             let l_base_restrict = self.attrs.declarator_base_restrict;
             let (skip_mode, skip_aligned, skip_asm_reg) = self.skip_asm_and_attributes();
+            let mut derived = derived;
+            self.place_declaration_convention(&mut derived, start);
+            // This declarator's records, before its initializer parses
+            // declarations of its own.
+            let local_conventions = self.attrs.take_conventions();
             let local_maybe_unused = spec_maybe_unused
                 || self.attrs.parsing_maybe_unused()
                 || (spec_type_unused && derived.is_empty());
@@ -1923,8 +1957,8 @@ impl Parser {
                     da.set_destructor(self.attrs.parsing_destructor());
                     da.set_weak(self.attrs.parsing_weak());
                     da.set_noplt(spec_noplt);
-                    da.set_fastcall(self.attrs.parsing_fastcall());
-                    da.regparm = self.attrs.parsing_regparm;
+                    da.set_fastcall(local_conventions.is_fastcall());
+                    da.regparm = local_conventions.regparm();
                     da.set_naked(self.attrs.parsing_naked());
                     da.set_no_instrument(self.attrs.parsing_no_instrument());
                     da.set_error_attr(self.attrs.parsing_error_attr());
@@ -3248,5 +3282,512 @@ mod vector_attr_scope_tests {
             "attribute leaked into the next declaration"
         );
         no_pending_attrs(&p);
+    }
+}
+
+#[cfg(test)]
+mod convention_scope_tests {
+    //! A calling-convention attribute belongs to the declaration it is
+    //! written in, and `regparm(N)` to the function TYPE it is written for.
+    //!
+    //! The parser keeps a pending convention in three places (the typed
+    //! one for the declarator, and `fastcall`/`regparm` records the
+    //! declaration reads for its name).  A parameter list and a record body
+    //! are declarations inside a declaration; while they shared the pending
+    //! state, a parameter's or a member's convention became the enclosing
+    //! function's -- which then took its own arguments in registers that no
+    //! caller written elsewhere loads.  The run-time proof, against
+    //! assembly callers and GCC, is
+    //! `tests/regression/i686_regparm_pointer_types.c` and the
+    //! `i386_convention_types` pair; these pin the parser state itself.
+    use super::*;
+    use crate::common::types::{CallingConvention, set_target_elf_machine, target_elf_machine};
+    use crate::frontend::lexer::Lexer;
+
+    /// A target for the lifetime of the value: it is thread-local, and
+    /// libtest may run the next test on this thread.
+    struct Target(u16);
+    impl Target {
+        fn ia32() -> Self {
+            Self::machine(3)
+        }
+        fn machine(machine: u16) -> Self {
+            let old = Self(target_elf_machine());
+            set_target_elf_machine(machine);
+            old
+        }
+    }
+    impl Drop for Target {
+        fn drop(&mut self) {
+            set_target_elf_machine(self.0);
+        }
+    }
+
+    fn parse(source: &str) -> (TranslationUnit, Parser) {
+        let mut parser = Parser::new(Lexer::new(source, 0).tokenize());
+        let unit = parser.parse();
+        assert_eq!(parser.error_count, 0, "does not parse: {source}");
+        (unit, parser)
+    }
+
+    /// The declarator named `name` at file scope.
+    fn declarator<'a>(unit: &'a TranslationUnit, name: &str) -> &'a InitDeclarator {
+        unit.decls
+            .iter()
+            .find_map(|d| match d {
+                ExternalDecl::Declaration(decl) => decl.declarators.iter().find(|i| i.name == name),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no declaration of `{name}`"))
+    }
+
+    /// The convention written for the function or function pointer that
+    /// `derived` declares.
+    fn written(derived: &[DerivedDeclarator]) -> Option<CallingConvention> {
+        derived.iter().rev().find_map(|d| match d {
+            DerivedDeclarator::Function(_, _, _, cc)
+            | DerivedDeclarator::FunctionPointer(_, _, _, cc) => Some(*cc),
+            _ => None,
+        })?
+    }
+
+    /// The conventions of all the function types `derived` contains, in
+    /// its own order: the declared entity's last.
+    fn conventions(derived: &[DerivedDeclarator]) -> Vec<Option<CallingConvention>> {
+        derived
+            .iter()
+            .filter_map(|d| match d {
+                DerivedDeclarator::Function(_, _, _, cc)
+                | DerivedDeclarator::FunctionPointer(_, _, _, cc) => Some(*cc),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn parameters(derived: &[DerivedDeclarator]) -> &[ParamDecl] {
+        derived
+            .iter()
+            .find_map(|d| match d {
+                DerivedDeclarator::Function(params, ..) => Some(params.as_slice()),
+                _ => None,
+            })
+            .expect("a function declarator")
+    }
+
+    fn members(ts: &TypeSpecifier) -> &[StructFieldDecl] {
+        match ts {
+            TypeSpecifier::Struct(_, Some(fields), ..) => fields,
+            other => panic!("not a struct definition: {other:?}"),
+        }
+    }
+
+    fn nothing_pending(p: &Parser) {
+        assert!(
+            p.attrs.parsing_calling_convention.is_none(),
+            "a convention is left pending"
+        );
+        assert!(!p.attrs.parsing_fastcall(), "`fastcall` is left pending");
+        assert!(
+            p.attrs.parsing_regparm.is_none(),
+            "`regparm` is left pending"
+        );
+    }
+
+    #[test]
+    fn regparm_is_written_into_the_function_type() {
+        let _target = Target::ia32();
+        let (unit, p) = parse(
+            "int __attribute__((regparm(3))) f(int, int, int);\n\
+             int __attribute__((regparm(2))) (*p2)(int, int);\n\
+             int (__attribute__((regparm(1))) *p1)(int);\n\
+             int (*behind)(int) __attribute__((regparm(3)));\n\
+             int plain(int);\n",
+        );
+        for (name, want) in [
+            ("f", Some(CallingConvention::I686Regparm(3))),
+            ("p2", Some(CallingConvention::I686Regparm(2))),
+            ("p1", Some(CallingConvention::I686Regparm(1))),
+            ("behind", Some(CallingConvention::I686Regparm(3))),
+            ("plain", None),
+        ] {
+            assert_eq!(written(&declarator(&unit, name).derived), want, "`{name}`");
+        }
+        // The name-level record a direct call reads is still made.
+        assert_eq!(declarator(&unit, "f").attrs.regparm, Some(3));
+        assert_eq!(declarator(&unit, "plain").attrs.regparm, None);
+        nothing_pending(&p);
+    }
+
+    /// The written count is the type: `regparm(0)` is not the type of a
+    /// function declared without the attribute, whatever `-mregparm=` makes
+    /// of the latter (GCC: `__builtin_types_compatible_p` is 0 for the
+    /// pair, with and without the option).
+    #[test]
+    fn a_written_count_is_a_type_of_its_own() {
+        let _target = Target::ia32();
+        let (unit, _) = parse(
+            "int __attribute__((regparm(0))) stack(int);\n\
+             int __attribute__((regparm(3))) three(int);\n\
+             int __attribute__((regparm(7))) clamped(int);\n",
+        );
+        assert_eq!(
+            written(&declarator(&unit, "stack").derived),
+            Some(CallingConvention::I686Regparm(0))
+        );
+        assert_ne!(
+            CallingConvention::I686Regparm(0),
+            CallingConvention::Default
+        );
+        assert_eq!(CallingConvention::I686Regparm(0).regparm(), Some(0));
+        assert_eq!(CallingConvention::Default.regparm(), None);
+        assert_eq!(CallingConvention::I686Fastcall.regparm(), None);
+        assert_eq!(
+            written(&declarator(&unit, "three").derived),
+            Some(CallingConvention::I686Regparm(3))
+        );
+        // GCC warns "argument to 'regparm' attribute larger than 3" and
+        // uses 3.
+        assert_eq!(
+            written(&declarator(&unit, "clamped").derived),
+            Some(CallingConvention::I686Regparm(3))
+        );
+    }
+
+    /// No other target has the convention: the attribute must not make a
+    /// function type there a different type.
+    #[test]
+    fn regparm_names_no_convention_off_ia32() {
+        let _target = Target::machine(183);
+        let (unit, _) = parse("int __attribute__((regparm(3))) f(int);\n");
+        assert_eq!(written(&declarator(&unit, "f").derived), None);
+    }
+
+    #[test]
+    fn a_parameters_convention_is_not_the_functions() {
+        let _target = Target::ia32();
+        let (unit, p) = parse(
+            "int takes_fastcall(int __attribute__((fastcall)) (*f)(int, int), int a);\n\
+             int takes_regparm(int __attribute__((regparm(3))) (*f)(int, int), int a);\n\
+             int after(int a, int b);\n",
+        );
+        for (name, want) in [
+            ("takes_fastcall", CallingConvention::I686Fastcall),
+            ("takes_regparm", CallingConvention::I686Regparm(3)),
+        ] {
+            let d = declarator(&unit, name);
+            assert_eq!(
+                written(&d.derived),
+                None,
+                "`{name}` itself has no convention"
+            );
+            assert!(!d.attrs.is_fastcall(), "`{name}` is not fastcall");
+            assert_eq!(d.attrs.regparm, None, "`{name}` is not regparm");
+            let params = parameters(&d.derived);
+            assert_eq!(
+                params[0].fptr_calling_convention, want,
+                "`{name}`: the parameter's"
+            );
+            assert_eq!(
+                params[1].fptr_calling_convention,
+                CallingConvention::Default,
+                "`{name}`: not the next parameter's"
+            );
+        }
+        let after = declarator(&unit, "after");
+        assert_eq!(written(&after.derived), None);
+        assert!(!after.attrs.is_fastcall());
+        nothing_pending(&p);
+    }
+
+    /// ... while the function's own, written in front of the parameter
+    /// list, survives the list.
+    #[test]
+    fn the_functions_convention_survives_its_parameter_list() {
+        let _target = Target::ia32();
+        let (unit, _) = parse(
+            "int __attribute__((fastcall)) outer(int __attribute__((regparm(2))) (*f)(int), int a);\n\
+             int __attribute__((regparm(1))) outer1(int (*f)(int), int a);\n",
+        );
+        let outer = declarator(&unit, "outer");
+        assert_eq!(
+            written(&outer.derived),
+            Some(CallingConvention::I686Fastcall)
+        );
+        assert!(outer.attrs.is_fastcall());
+        assert_eq!(outer.attrs.regparm, None);
+        assert_eq!(
+            parameters(&outer.derived)[0].fptr_calling_convention,
+            CallingConvention::I686Regparm(2)
+        );
+        let outer1 = declarator(&unit, "outer1");
+        assert_eq!(
+            written(&outer1.derived),
+            Some(CallingConvention::I686Regparm(1))
+        );
+        assert_eq!(outer1.attrs.regparm, Some(1));
+        assert_eq!(
+            parameters(&outer1.derived)[0].fptr_calling_convention,
+            CallingConvention::Default
+        );
+    }
+
+    #[test]
+    fn a_members_convention_is_not_the_enclosing_declarations() {
+        let _target = Target::ia32();
+        let (unit, p) = parse(
+            "struct ops { int __attribute__((fastcall)) (*f)(int, int); } *get(int a, int b);\n\
+             struct ops3 { int __attribute__((regparm(3))) (*f)(int, int); } *get3(int a, int b);\n",
+        );
+        for name in ["get", "get3"] {
+            let d = declarator(&unit, name);
+            assert_eq!(written(&d.derived), None, "`{name}`");
+            assert!(!d.attrs.is_fastcall(), "`{name}`");
+            assert_eq!(d.attrs.regparm, None, "`{name}`");
+        }
+        nothing_pending(&p);
+    }
+
+    #[test]
+    fn a_members_convention_is_not_the_next_members() {
+        let _target = Target::ia32();
+        let (unit, _) = parse(
+            "struct both {\n\
+                 int __attribute__((fastcall)) not_a_function;\n\
+                 int (*plain)(int, int);\n\
+                 int __attribute__((regparm(2))) (*two)(int, int);\n\
+                 int __attribute__((fastcall)) (*fast)(int, int);\n\
+                 struct inner { int __attribute__((regparm(1))) (*one)(int); } __attribute__((packed)) in;\n\
+                 int (*last)(int);\n\
+             } object;\n",
+        );
+        let ExternalDecl::Declaration(decl) = &unit.decls[0] else {
+            panic!("a declaration");
+        };
+        let fields = members(&decl.type_spec);
+        let member = |name: &str| {
+            fields
+                .iter()
+                .find(|f| f.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("no member `{name}`"))
+        };
+        assert_eq!(written(&member("plain").derived), None);
+        assert_eq!(
+            written(&member("two").derived),
+            Some(CallingConvention::I686Regparm(2))
+        );
+        // `fastcall` here and `regparm` on the member before it are not
+        // the two on one function that is an error: `parse` saw none.
+        assert_eq!(
+            written(&member("fast").derived),
+            Some(CallingConvention::I686Fastcall)
+        );
+        // A nested definition is a scope of its own, in both directions.
+        let inner = members(&member("in").type_spec);
+        assert_eq!(
+            written(&inner[0].derived),
+            Some(CallingConvention::I686Regparm(1))
+        );
+        assert_eq!(written(&member("in").derived), None);
+        assert_eq!(written(&member("last").derived), None);
+    }
+
+    const R3: Option<CallingConvention> = Some(CallingConvention::I686Regparm(3));
+
+    /// Among the specifiers, in front of the declarator or behind it, the
+    /// attribute is the declared entity's: a function's, or the function's
+    /// that a declared pointer points to.  (GCC 16.2, each row measured by
+    /// where the arguments of a call go.)
+    #[test]
+    fn a_declarations_convention_is_the_declared_entitys() {
+        let _target = Target::ia32();
+        let source = [
+            "int RP f(int);",
+            "int g(int) RP;",
+            "int RP *returns_pointer(int);",
+            "int RP (*p)(int);",
+            "int (*q)(int) RP;",
+            "int RP (*get(int))(char);",
+            "int (*trail(int))(char) RP;",
+        ]
+        .join("\n")
+        .replace("RP", "__attribute__((regparm(3)))");
+        let (unit, p) = parse(&source);
+        for name in ["f", "g", "returns_pointer", "p", "q"] {
+            assert_eq!(
+                conventions(&declarator(&unit, name).derived),
+                [R3],
+                "`{name}`"
+            );
+        }
+        // A function that returns a pointer to a function: the function,
+        // not the one it returns a pointer to.
+        for name in ["get", "trail"] {
+            let d = declarator(&unit, name);
+            assert_eq!(conventions(&d.derived), [None, R3], "`{name}`");
+            assert_eq!(d.attrs.regparm, Some(3), "`{name}`");
+        }
+        assert_eq!(p.diagnostics.warning_count(), 0);
+        nothing_pending(&p);
+    }
+
+    /// ... and nobody's where the declared entity is neither.  The eager
+    /// rule this replaces gave it to the nearest function type, so an array
+    /// of pointers to plain functions was called with the convention GCC
+    /// ignores (and says so).
+    #[test]
+    fn a_convention_for_neither_a_function_nor_a_pointer_to_one_is_ignored() {
+        let _target = Target::ia32();
+        let source = [
+            "int RP (*table[2])(int);",
+            "int RP (**pp)(int);",
+            "int (*trail_table[2])(int) RP;",
+            "int after(int);",
+        ]
+        .join("\n")
+        .replace("RP", "__attribute__((regparm(3)))");
+        let (unit, p) = parse(&source);
+        for name in ["table", "pp", "trail_table"] {
+            let d = declarator(&unit, name);
+            assert_eq!(conventions(&d.derived), [None], "`{name}`");
+            assert_eq!(d.attrs.regparm, None, "`{name}`");
+        }
+        assert_eq!(conventions(&declarator(&unit, "after").derived), [None]);
+        assert_eq!(
+            p.diagnostics.warning_count(),
+            3,
+            "'regparm' attribute only applies to function types, three times"
+        );
+        nothing_pending(&p);
+    }
+
+    /// Inside parentheses the attribute is written for the type those
+    /// parentheses are derived from -- what the suffix behind them makes --
+    /// and not for the declaration.
+    #[test]
+    fn a_convention_inside_parentheses_is_for_the_type_they_derive_from() {
+        let _target = Target::ia32();
+        let source = [
+            "int (RP *p)(int);",
+            "int (* RP star)(int);",
+            "int (RP *table[2])(int);",
+            "int (RP **pp)(int);",
+            "int ((RP *deep))(int);",
+            "int (*(RP *through_one_pointer))(int);",
+            "int (RP *get(int))(char);",
+        ]
+        .join("\n")
+        .replace("RP", "__attribute__((regparm(3)))");
+        let (unit, p) = parse(&source);
+        for name in ["p", "star", "table", "pp", "deep", "through_one_pointer"] {
+            let d = declarator(&unit, name);
+            assert_eq!(conventions(&d.derived), [R3], "`{name}`");
+            // The pointed-to function's, not a record for the name.
+            assert_eq!(d.attrs.regparm, None, "`{name}`");
+        }
+        // The function `get` returns a pointer to; `get` itself takes its
+        // argument as every other function of the unit.  (Both were the
+        // other way round.)
+        let get = declarator(&unit, "get");
+        assert_eq!(conventions(&get.derived), [R3, None]);
+        assert_eq!(get.attrs.regparm, None);
+        assert_eq!(p.diagnostics.warning_count(), 0);
+        nothing_pending(&p);
+    }
+
+    /// ... and for no type where they are derived from none that is a
+    /// function: an array, or a pointer further than one level from one.
+    #[test]
+    fn a_convention_inside_parentheses_around_no_function_is_ignored() {
+        let _target = Target::ia32();
+        let source = [
+            "int (RP *array)[3];",
+            "int (**(RP *two_pointers))(int);",
+            "int after(int);",
+        ]
+        .join("\n")
+        .replace("RP", "__attribute__((regparm(3)))");
+        let (unit, p) = parse(&source);
+        assert_eq!(conventions(&declarator(&unit, "array").derived), []);
+        assert_eq!(
+            conventions(&declarator(&unit, "two_pointers").derived),
+            [None]
+        );
+        assert_eq!(conventions(&declarator(&unit, "after").derived), [None]);
+        assert_eq!(p.diagnostics.warning_count(), 2);
+        nothing_pending(&p);
+    }
+
+    /// The same placement for `fastcall`, whose records the declaration
+    /// reads as a flag.
+    #[test]
+    fn fastcall_is_placed_like_regparm() {
+        let _target = Target::ia32();
+        let fast = Some(CallingConvention::I686Fastcall);
+        let source = [
+            "int FC f(int);",
+            "int FC (*get(int))(char);",
+            "int (FC *get_inside(int))(char);",
+            "int FC (*table[2])(int);",
+            "int (FC *table_inside[2])(int);",
+            "int FC first(int), second(int);",
+        ]
+        .join("\n")
+        .replace("FC", "__attribute__((fastcall))");
+        let (unit, p) = parse(&source);
+        assert_eq!(conventions(&declarator(&unit, "f").derived), [fast]);
+        assert_eq!(conventions(&declarator(&unit, "get").derived), [None, fast]);
+        assert!(declarator(&unit, "get").attrs.is_fastcall());
+        assert_eq!(
+            conventions(&declarator(&unit, "get_inside").derived),
+            [fast, None]
+        );
+        assert!(!declarator(&unit, "get_inside").attrs.is_fastcall());
+        assert_eq!(conventions(&declarator(&unit, "table").derived), [None]);
+        assert!(!declarator(&unit, "table").attrs.is_fastcall());
+        assert_eq!(
+            conventions(&declarator(&unit, "table_inside").derived),
+            [fast]
+        );
+        // The specifiers' attribute is every declarator's.
+        assert_eq!(conventions(&declarator(&unit, "first").derived), [fast]);
+        assert_eq!(conventions(&declarator(&unit, "second").derived), [fast]);
+        assert_eq!(p.diagnostics.warning_count(), 1, "for `table`");
+    }
+
+    /// Behind a record's body the attribute is the record's, which has no
+    /// convention (GCC: "attribute only applies to function types"); the
+    /// function the declaration goes on to declare keeps the one written
+    /// for it.
+    #[test]
+    fn a_convention_behind_a_record_body_is_ignored_with_a_warning() {
+        let _target = Target::ia32();
+        let (unit, p) = parse(
+            "struct tagged { int x; } __attribute__((regparm(3))) *make(int a, int b);\n\
+             __attribute__((fastcall)) struct other { int x; } __attribute__((regparm(3))) *fast(int a);\n\
+             struct tagged __attribute__((regparm(2))) *no_body(int a, int b);\n",
+        );
+        let make = declarator(&unit, "make");
+        assert_eq!(written(&make.derived), None);
+        assert_eq!(make.attrs.regparm, None);
+        let fast = declarator(&unit, "fast");
+        assert_eq!(
+            written(&fast.derived),
+            Some(CallingConvention::I686Fastcall)
+        );
+        assert!(fast.attrs.is_fastcall());
+        assert_eq!(fast.attrs.regparm, None);
+        // Without a body the attribute stands among the declaration's
+        // specifiers and is the function's.
+        let no_body = declarator(&unit, "no_body");
+        assert_eq!(
+            written(&no_body.derived),
+            Some(CallingConvention::I686Regparm(2))
+        );
+        assert_eq!(no_body.attrs.regparm, Some(2));
+        assert_eq!(
+            p.diagnostics.warning_count(),
+            2,
+            "one warning per ignored attribute"
+        );
     }
 }

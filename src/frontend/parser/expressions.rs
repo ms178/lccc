@@ -1461,6 +1461,9 @@ impl Parser {
         // path.
         let enclosing_address_space = self.attrs.parsing_address_space;
         self.attrs.parsing_address_space = AddressSpace::Default;
+        // ... and likewise a calling convention, in both directions
+        // (`parse_nested_type_name`).
+        let enclosing_conventions = self.attrs.take_conventions();
         let result = self.parse_type_specifier().map(|ts| {
             // `const` seen before the pointer declarators qualifies the base
             // type: for `const int *`, the pointee.
@@ -1468,6 +1471,7 @@ impl Parser {
             let (ts, levels) = self.parse_abstract_declarator_suffix_quals(ts);
             (ts, base_const, levels)
         });
+        self.attrs.restore_conventions(enclosing_conventions);
         self.attrs.parsing_address_space = enclosing_address_space;
         self.attrs.set_const(saved_const);
         result

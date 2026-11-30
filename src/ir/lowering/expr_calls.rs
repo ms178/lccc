@@ -2254,7 +2254,11 @@ impl Lowerer {
                     }
                     let callee_is_fastcall =
                         typed_fastcall || self.fastcall_functions.contains(name.as_str());
-                    let mut callee_regparm = self.regparm_functions.get(name.as_str()).copied();
+                    let mut callee_regparm = self
+                        .regparm_functions
+                        .get(name.as_str())
+                        .copied()
+                        .or(calling_convention.regparm());
                     if callee_is_fastcall {
                         callee_regparm = None;
                     }
@@ -2365,8 +2369,11 @@ impl Lowerer {
                     }
                     let callee_is_fastcall =
                         typed_fastcall || self.fastcall_functions.contains(call_name.as_str());
-                    let mut callee_regparm =
-                        self.regparm_functions.get(call_name.as_str()).copied();
+                    let mut callee_regparm = self
+                        .regparm_functions
+                        .get(call_name.as_str())
+                        .copied()
+                        .or(calling_convention.regparm());
                     if callee_is_fastcall {
                         callee_regparm = None;
                     }
@@ -2427,7 +2434,10 @@ impl Lowerer {
                 is_sret: ret_abi.sret_size.is_some(),
                 calling_convention,
                 is_fastcall: typed_fastcall,
-                regparm: None,
+                // The pointer's function type is all that is known of the
+                // callee, and a written `regparm(N)` is part of it.  (None:
+                // the unit's own count, `-mregparm=`.)
+                regparm: calling_convention.regparm(),
                 is_pure: false,
                 is_const: false,
                 memory: Default::default(),

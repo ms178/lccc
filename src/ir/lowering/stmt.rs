@@ -396,6 +396,13 @@ impl Lowerer {
                     .insert(declarator.name.clone(), fti);
             }
             let mut resolved_ctype = self.build_full_ctype(type_spec, &declarator.derived);
+            // As sema does for the same typedef (`typedef fn_t RP *p_t;`).
+            crate::common::type_builder::apply_named_function_convention(
+                &mut resolved_ctype,
+                &declarator.attrs,
+                &declarator.derived,
+                true,
+            );
             crate::common::type_builder::apply_declaration_address_space_for_object(
                 &mut resolved_ctype,
                 decl.address_space,

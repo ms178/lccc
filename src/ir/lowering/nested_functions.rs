@@ -1201,7 +1201,7 @@ impl Lowerer {
             calling_convention,
             is_fastcall: nf.attrs.is_fastcall()
                 || calling_convention == crate::common::types::CallingConvention::I686Fastcall,
-            regparm: None,
+            regparm: nf.attrs.regparm.or(calling_convention.regparm()),
             is_naked: false,
             no_instrument: false,
             param_alloca_values: param_alloca_vals,

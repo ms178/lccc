@@ -327,6 +327,14 @@ CROSS_CASES=(
 "tests/regression/i386_staging/i386_mixed12_caller.c|tests/regression/i386_staging/i386_mixed12_callee.c|-m32 -mregparm=3 -O2"
 "tests/regression/i386_staging/i386_mixed12_caller.c|tests/regression/i386_staging/i386_mixed12_callee.c|-m32 -mregparm=3 -O0"
 "tests/regression/i386_staging/i386_mixed12_caller.c|tests/regression/i386_staging/i386_mixed12_callee.c|-m32 -O2"
+# A convention that is part of a pointer's type (`regparm(N)`, `fastcall`):
+# the caller reads it from the type alone.  lccc knew `regparm` by function
+# name only and called through every such pointer with the unit's own
+# convention; all twelve cells with lccc on either side failed.
+"tests/regression/i386_staging/i386_convention_types_caller.c|tests/regression/i386_staging/i386_convention_types_callee.c|-m32 -O2"
+"tests/regression/i386_staging/i386_convention_types_caller.c|tests/regression/i386_staging/i386_convention_types_callee.c|-m32 -O0"
+"tests/regression/i386_staging/i386_convention_types_caller.c|tests/regression/i386_staging/i386_convention_types_callee.c|-m32 -mregparm=3 -Os"
+"tests/regression/i386_staging/i386_convention_types_caller.c|tests/regression/i386_staging/i386_convention_types_callee.c|-m32 -mregparm=1 -O2 -fpic"
 )
 
 cross_build_run() { # $1=caller cc $2=callee cc $3=flags $4=caller src $5=callee src

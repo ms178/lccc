@@ -392,7 +392,93 @@ pub(super) struct ParsedDeclAttrs {
     pub parsed_alignment_sizeof_type: Option<TypeSpecifier>,
 }
 
+/// The calling-convention attributes read and not yet given to a
+/// declarator: what [`ParsedDeclAttrs::take_conventions`] sets aside.
+#[derive(Clone, Copy, Default)]
+pub(super) struct PendingConventions {
+    /// `parsing_calling_convention`: the convention for a function type.
+    typed: Option<crate::common::types::CallingConvention>,
+    /// `parsing_fastcall()`: read by the declaration, for its name.
+    fastcall: bool,
+    /// `parsing_regparm`: read by the declaration, for its name.
+    regparm: Option<u8>,
+}
+
+impl PendingConventions {
+    /// The convention for a function type.
+    pub(super) fn typed(&self) -> Option<crate::common::types::CallingConvention> {
+        self.typed
+    }
+
+    /// The declaration's own record of `fastcall`.
+    pub(super) fn is_fastcall(&self) -> bool {
+        self.fastcall
+    }
+
+    /// The declaration's own record of `regparm(N)`.
+    pub(super) fn regparm(&self) -> Option<u8> {
+        self.regparm
+    }
+
+    /// The attribute that named a convention here, as a diagnostic spells
+    /// it; none when no convention is pending.
+    pub(super) fn attribute(&self) -> Option<&'static str> {
+        if self.regparm.is_some() {
+            return Some("regparm");
+        }
+        if self.fastcall {
+            return Some("fastcall");
+        }
+        Some(self.typed?.attribute_name())
+    }
+}
+
 impl ParsedDeclAttrs {
+    /// Sets the pending calling-convention attributes aside and leaves
+    /// none.
+    ///
+    /// They belong to the declaration they were written in.  A parameter
+    /// list and a record body are declarations inside a declaration, and
+    /// their conventions are not the enclosing one's, nor the other way
+    /// round:
+    ///
+    /// ```c
+    /// int apply(int __attribute__((fastcall)) (*f)(int, int));
+    /// struct ops { int __attribute__((fastcall)) (*f)(int, int); } *get(int, int);
+    /// struct both { int __attribute__((fastcall)) bad; int (*plain)(int, int); };
+    /// ```
+    ///
+    /// `apply` and `get` take their arguments on the stack and `plain` is
+    /// called that way (GCC 16.2).  Each used the registers instead while
+    /// the attribute of the inner declaration stayed pending: wrong for
+    /// every caller and callee that another compiler, or assembly, wrote.
+    pub(super) fn take_conventions(&mut self) -> PendingConventions {
+        let pending = PendingConventions {
+            typed: self.parsing_calling_convention.take(),
+            fastcall: self.parsing_fastcall(),
+            regparm: self.parsing_regparm.take(),
+        };
+        self.set_fastcall(false);
+        pending
+    }
+
+    /// The pending calling-convention attributes, left pending.
+    pub(super) fn conventions(&self) -> PendingConventions {
+        PendingConventions {
+            typed: self.parsing_calling_convention,
+            fastcall: self.parsing_fastcall(),
+            regparm: self.parsing_regparm,
+        }
+    }
+
+    /// Makes the conventions [`Self::take_conventions`] set aside pending
+    /// again, in place of whatever the declarations in between left.
+    pub(super) fn restore_conventions(&mut self, pending: PendingConventions) {
+        self.parsing_calling_convention = pending.typed;
+        self.set_fastcall(pending.fastcall);
+        self.parsing_regparm = pending.regparm;
+    }
+
     // --- flag getters ---
 
     #[inline]
@@ -2772,7 +2858,7 @@ impl Parser {
     /// GCC caret position, measured). `explicit_only` gates the
     /// known-but-unimplemented inventory behind a positive `-Wattributes`
     /// or `-Werror=attributes` request.
-    fn attribute_warning(
+    pub(super) fn attribute_warning(
         &mut self,
         message: String,
         span: crate::common::source::Span,
@@ -3295,6 +3381,18 @@ impl Parser {
                             .warning("argument to 'regparm' attribute larger than 3", span);
                     }
                     self.attrs.parsing_regparm = Some(n);
+                    // The count belongs to the function TYPE: a call
+                    // through a pointer, a member or a typedef passes its
+                    // arguments by it.  (The name-level record above is what
+                    // a direct call and the definition read.)  IA-32 only:
+                    // no other target has the convention, and a type that
+                    // named it would be a different type for nothing.
+                    if super::attribute_registry::abi_target()
+                        == super::attribute_registry::AbiTarget::I686
+                    {
+                        self.attrs.parsing_calling_convention =
+                            Some(crate::common::types::CallingConvention::I686Regparm(n));
+                    }
                     if self.attrs.parsing_fastcall() {
                         self.emit_error("fastcall and regparm attributes are not compatible", span);
                     }

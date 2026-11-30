@@ -1258,7 +1258,7 @@ impl Lowerer {
             calling_convention,
             is_fastcall: func.attrs.is_fastcall()
                 || calling_convention == crate::common::types::CallingConvention::I686Fastcall,
-            regparm: func.attrs.regparm,
+            regparm: func.attrs.regparm.or(calling_convention.regparm()),
             is_naked: func.attrs.is_naked(),
             no_instrument: func.attrs.is_no_instrument(),
             global_init_label_blocks: global_init_labels,

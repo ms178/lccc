@@ -190,7 +190,6 @@ pub fn set_target_elf_machine(machine: u16) {
     TARGET_ELF_MACHINE.with(|c| c.set(machine));
 }
 
-/// ELF e_machine of the current target.
 /// Human-readable name of the compilation target, for diagnostics that must
 /// name the architecture ("`__builtin_ia32_aesenc128` is not available on
 /// aarch64").  Mirrors the backend's own `elf_machine_name`, but lives in the
@@ -207,6 +206,7 @@ pub fn target_arch_name() -> &'static str {
     }
 }
 
+/// ELF e_machine of the current target.
 pub fn target_elf_machine() -> u16 {
     TARGET_ELF_MACHINE.with(|c| c.get())
 }
@@ -1205,6 +1205,52 @@ pub enum CallingConvention {
     MicrosoftX64,
     /// GNU i386 fastcall: ECX/EDX arguments and callee stack cleanup.
     I686Fastcall,
+    /// GNU i386 `regparm(N)`, written: the first N (0 to 3) integer
+    /// arguments in EAX, EDX, ECX.
+    ///
+    /// The written attribute is the type, as in GCC, whatever the count the
+    /// unit has without it (`-mregparm=`): `regparm(0)` is not the type of
+    /// a function declared without the attribute although both take their
+    /// arguments on the stack, and under `-mregparm=3` neither is
+    /// `regparm(3)` (GCC 16.2: `__builtin_types_compatible_p` is 0 for
+    /// each pair with and without the option, and `_Generic` selects
+    /// accordingly).  [`CallingConvention::Default`] is the unit's count.
+    I686Regparm(u8),
+}
+
+impl CallingConvention {
+    /// The register-argument count the convention names; `None` where the
+    /// unit's own (`-mregparm=`) applies.
+    pub fn regparm(self) -> Option<u8> {
+        match self {
+            Self::I686Regparm(count) => Some(count),
+            Self::Default | Self::MicrosoftX64 | Self::I686Fastcall => None,
+        }
+    }
+
+    /// The name of the attribute that selects the convention.
+    pub fn attribute_name(self) -> &'static str {
+        match self {
+            Self::Default => "sysv_abi",
+            Self::MicrosoftX64 => "ms_abi",
+            Self::I686Fastcall => "fastcall",
+            Self::I686Regparm(_) => "regparm",
+        }
+    }
+
+    /// The attribute as GCC writes it into the name of a pointer type that
+    /// carries the convention -- `int (__attribute__((regparm(3))) *)(int)`
+    /// -- with the space that separates it from the `*`; empty for the
+    /// default convention, which a type's name does not mention.
+    fn type_name_prefix(self) -> String {
+        match self {
+            Self::Default => String::new(),
+            Self::I686Regparm(count) => format!("__attribute__((regparm({count}))) "),
+            Self::MicrosoftX64 | Self::I686Fastcall => {
+                format!("__attribute__(({})) ", self.attribute_name())
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -2987,7 +3033,12 @@ impl std::fmt::Display for CType {
                 // Function pointer: void (*)(int) instead of void (*)(int) *
                 if let CType::Function(ft) = inner.as_ref() {
                     write!(f, "{}", ft.return_type)?;
-                    write!(f, " ({}*)", prefix)?;
+                    // A convention is part of the type and of its name:
+                    // without it "initialization of 'int (*)(int)' from
+                    // incompatible pointer type 'int (*)(int)'" is all a
+                    // mismatch of conventions had to say.
+                    let convention = ft.calling_convention.type_name_prefix();
+                    write!(f, " ({prefix}{convention}*)")?;
                     write_function_params(f, ft)
                 } else {
                     // GCC's spelling: the base type's qualifiers lead
@@ -5365,6 +5416,44 @@ mod record_display_tag_tests {
         assert_eq!(
             ptr(func(ptr(arr(CType::Int, 3)), vec![], false)).to_string(),
             "int (* (*)(void))[3]"
+        );
+    }
+
+    /// A calling convention is part of a function type, and gcc-16.2 names
+    /// it where it names a pointer to one.  Without it a mismatch of
+    /// conventions read "initialization of 'int (*)(int)' from incompatible
+    /// pointer type 'int (*)(int)'".
+    #[test]
+    fn display_names_the_convention_of_a_pointed_to_function() {
+        let pointer_to = |calling_convention| {
+            CType::Pointer(
+                Box::new(CType::Function(Box::new(FunctionType {
+                    calling_convention,
+                    return_type: CType::Int,
+                    params: vec![(CType::Int, None)],
+                    variadic: false,
+                    has_prototype: true,
+                }))),
+                PtrQuals::GENERIC,
+            )
+            .to_string()
+        };
+        assert_eq!(pointer_to(CallingConvention::Default), "int (*)(int)");
+        assert_eq!(
+            pointer_to(CallingConvention::I686Regparm(3)),
+            "int (__attribute__((regparm(3))) *)(int)"
+        );
+        assert_eq!(
+            pointer_to(CallingConvention::I686Regparm(0)),
+            "int (__attribute__((regparm(0))) *)(int)"
+        );
+        assert_eq!(
+            pointer_to(CallingConvention::I686Fastcall),
+            "int (__attribute__((fastcall)) *)(int)"
+        );
+        assert_eq!(
+            pointer_to(CallingConvention::MicrosoftX64),
+            "int (__attribute__((ms_abi)) *)(int)"
         );
     }
 }

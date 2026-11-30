@@ -923,6 +923,49 @@ impl SemanticAnalyzer {
         self.symbol_table.pop_scope();
     }
 
+    /// [`type_builder::apply_named_function_convention`] for a declaration,
+    /// with its two verdicts reported.
+    ///
+    /// A typedef's type is all that its uses read, so a typedef of a
+    /// pointer is given the convention.  An object's type is built again
+    /// from the syntax by the lowering, in more places than apply it: a
+    /// pointer OBJECT declared this way is refused rather than called
+    /// through with the unit's own convention.
+    fn convention_for_a_named_function_type(
+        &self,
+        ty: &mut CType,
+        declarator: &InitDeclarator,
+        is_typedef: bool,
+    ) {
+        use type_builder::NamedFunctionConvention;
+        match type_builder::apply_named_function_convention(
+            ty,
+            &declarator.attrs,
+            &declarator.derived,
+            is_typedef,
+        ) {
+            NamedFunctionConvention::Nothing | NamedFunctionConvention::Applied => {}
+            NamedFunctionConvention::Pointer(attribute) => {
+                self.diagnostics.borrow_mut().error(
+                    format!(
+                        "'{attribute}' is not supported on a pointer whose function type is \
+                         named by the declaration specifiers; declare '{}' with a typedef \
+                         that carries the attribute",
+                        declarator.name
+                    ),
+                    declarator.span,
+                );
+            }
+            NamedFunctionConvention::NotAFunction(attribute) => {
+                self.diagnostics.borrow_mut().warning_with_kind(
+                    format!("'{attribute}' attribute only applies to function types"),
+                    declarator.span,
+                    crate::common::error::WarningKind::Attributes,
+                );
+            }
+        }
+    }
+
     // An absent ABI inherits a prior declaration. Explicit sysv_abi is NOT
     // absence: it must conflict with a visible Microsoft ABI declaration.
     fn function_definition_cc(
@@ -1575,6 +1618,7 @@ impl SemanticAnalyzer {
             self.result
                 .type_context
                 .set_typedef_top_cvr(&declarator.name, top_cvr);
+            self.convention_for_a_named_function_type(&mut resolved_ctype, declarator, true);
             type_builder::apply_declaration_address_space_for_object(
                 &mut resolved_ctype,
                 decl.address_space,
@@ -1924,6 +1968,7 @@ impl SemanticAnalyzer {
                     &init_decl.derived,
                 )
             };
+            self.convention_for_a_named_function_type(&mut full_type, init_decl, false);
             if let CType::Function(ft) = &mut full_type {
                 let prior = if init_decl.attrs.is_nested_fn() {
                     self.symbol_table.lookup_current(&init_decl.name)
