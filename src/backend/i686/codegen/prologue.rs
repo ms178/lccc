@@ -2263,49 +2263,30 @@ impl I686Codegen {
         } else {
             0
         };
-        if self.state.function_return_thunk {
-            if cleanup == 0 {
-                emit!(
-                    self.state,
-                    "    {}",
-                    crate::backend::x86_common::RETURN_THUNK_JUMP
-                );
-            } else if self.current_return_i686_ext_vector_gp3 {
-                // ECX is the third return lane, so it cannot carry the PC.
-                // Relocate the PC over the dead argument area while preserving
-                // every return register, then use the ordinary stack thunk.
-                self.state.emit("    pushl %eax");
-                if self.state.emit_cfi {
-                    self.state.emit("    .cfi_adjust_cfa_offset 4");
+        // A return is written as a return, whatever `-mfunction-return=`
+        // asks for: the thunk is a rule about the finished text
+        // (`x86_late_text`), so that the peephole reads here what it reads
+        // in every other function.  This used to write GCC's `popl %ecx;
+        // leal N(%esp), %esp; jmp __x86_return_thunk_ecx` itself, and to
+        // the peephole that jump is a jump out of the function: one whose
+        // every exit was written so had no return, so nothing read `%eax`
+        // at the end of it, and the copy into `%eax` of a value no other
+        // line read was deleted.  `-m32 -mfunction-return=thunk-extern`:
+        //
+        //     __attribute__((fastcall)) int first(int a, int b, int c)
+        //     { return a; }
+        //
+        // returned whatever `%eax` held, and a function returning a
+        // structure did not return the structure's address.
+        if cleanup != 0 {
+            if !self.current_return_i686_ext_vector_gp3 {
+                // `%ecx` carries nothing of the value: the late rule may
+                // take the return address through it.
+                let name = &self.state.current_func_name;
+                if !self.state.ret_pop_frees_ecx.contains(name) {
+                    self.state.ret_pop_frees_ecx.insert(name.clone());
                 }
-                self.state.emit("    movl 4(%esp), %eax");
-                emit!(self.state, "    movl %eax, {}(%esp)", cleanup + 4);
-                self.state.emit("    popl %eax");
-                emit!(self.state, "    leal {}(%esp), %esp", cleanup);
-                if self.state.emit_cfi {
-                    emit!(self.state, "    .cfi_def_cfa_offset {}", 4 - cleanup as i64);
-                }
-                emit!(
-                    self.state,
-                    "    {}",
-                    crate::backend::x86_common::RETURN_THUNK_JUMP
-                );
-            } else {
-                // GCC's external-thunk ABI for RET imm16: ECX carries the
-                // return PC, with the callee-cleaned arguments already gone.
-                // Preserve EAX:EDX (including aggregate/scalar return values).
-                self.state.emit("    popl %ecx");
-                if self.state.emit_cfi {
-                    self.state.emit("    .cfi_register 8, 1");
-                    self.state.emit("    .cfi_def_cfa_offset 0");
-                }
-                emit!(self.state, "    leal {}(%esp), %esp", cleanup);
-                if self.state.emit_cfi {
-                    emit!(self.state, "    .cfi_def_cfa_offset -{}", cleanup);
-                }
-                self.state.emit("    jmp __x86_return_thunk_ecx");
             }
-        } else if cleanup != 0 {
             emit!(self.state, "    ret ${}", cleanup);
         } else {
             self.state.emit("    ret");

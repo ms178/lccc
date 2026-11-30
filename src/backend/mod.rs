@@ -957,7 +957,11 @@ impl Target {
                             cfi_synth::CfiArch::X86_64,
                         );
                         let asm = insert_fn_entry_locs(asm, &cg.state.fn_entry_locs);
-                        let asm = x86_late_text::apply(asm, late_text_rules(opts, false));
+                        let asm = x86_late_text::apply(
+                            asm,
+                            late_text_rules(opts, false),
+                            &cg.state.ret_pop_frees_ecx,
+                        );
                         break x86::assembler::generated::rewrite(asm, generated_optimize(opts));
                     }
                     if opts.ra_config.debug_ra {
@@ -1018,7 +1022,11 @@ impl Target {
                     cfi_synth::CfiArch::I386,
                 );
                 let optimized = insert_fn_entry_locs(optimized, &cg.state.fn_entry_locs);
-                let optimized = x86_late_text::apply(optimized, late_text_rules(opts, true));
+                let optimized = x86_late_text::apply(
+                    optimized,
+                    late_text_rules(opts, true),
+                    &cg.state.ret_pop_frees_ecx,
+                );
                 if opts.code16gcc {
                     // 16-bit code, in which every size prefix is the other
                     // way round: as the code generator wrote it.

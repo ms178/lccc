@@ -1,0 +1,1 @@
+-m32 -O1 -DEXTERN_THUNKS -mfunction-return=thunk-extern -fzero-call-used-regs=used-gpr

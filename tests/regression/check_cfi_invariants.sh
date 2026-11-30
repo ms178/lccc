@@ -13,9 +13,16 @@
 # every function, whether or not something unwinds through it:
 #
 #   1. the CFA is never described below one slot above %sp (the return
-#      address itself), in particular never negative;
+#      address itself), in particular never negative -- while the return
+#      address is in the frame.  The one place it is not: the i686 return
+#      that pops arguments under `-mfunction-return=`, which takes its
+#      address to the thunk in %ecx (`popl %ecx; leal N(%esp), %esp; jmp
+#      __x86_return_thunk_ecx`, GCC's form).  There the CFA is at %sp and
+#      then N below it, and `.cfi_register 8, 1` says where the address is;
 #   2. at every function-returning `ret`/`ret $N`, CFA = %sp + slot (the
-#      inline-retpoline `ret`, which follows `mov %reg, (%sp)`, is a jump);
+#      inline-retpoline `ret`, which follows `mov %reg, (%sp)`, is a jump),
+#      and at every `jmp __x86_return_thunk_ecx` the return address is
+#      described as in a register;
 #   3. the synthesizer finds no label reached with two different frame
 #      rules and announces every prologue save (LCCC_CFI_DEBUG=1);
 #   4. -fno-asynchronous-unwind-tables produces the same code with the CFI
@@ -88,6 +95,10 @@ for fn in sorted(glob.glob(os.path.join(tmp, "*.s"))):
     slot = 4 if fn.endswith(".m32.s") else 8
     name = os.path.basename(fn)
     cfa = off = None
+    # Where the return address is: "frame" (at CFA - slot) or "reg".
+    ra = "frame"
+    ra_column = r"(?:8|%eip)" if slot == 4 else r"(?:16|%rip)"
+    remembered = []
     func = None
     app = False
     prev = ""
@@ -100,7 +111,8 @@ for fn in sorted(glob.glob(os.path.join(tmp, "*.s"))):
         if t.endswith(":") and not t.startswith("."):
             func = t[:-1]
         if t == ".cfi_startproc":
-            cfa, off = "sp", slot
+            cfa, off, ra = "sp", slot, "frame"
+            remembered = []
             nfn += 1
             continue
         if t == ".cfi_endproc":
@@ -111,6 +123,17 @@ for fn in sorted(glob.glob(os.path.join(tmp, "*.s"))):
         m = re.match(r"\.cfi_def_cfa_offset (-?\d+)$", t)
         if m:
             off = int(m.group(1))
+        m = re.match(r"\.cfi_adjust_cfa_offset (-?\d+)$", t)
+        if m and off is not None:
+            off += int(m.group(1))
+        if re.match(rf"\.cfi_register {ra_column},", t):
+            ra = "reg"
+        elif re.match(rf"\.cfi_(restore {ra_column}$|offset {ra_column},)", t):
+            ra = "frame"
+        elif t == ".cfi_remember_state":
+            remembered.append((cfa, off, ra))
+        elif t == ".cfi_restore_state" and remembered:
+            cfa, off, ra = remembered.pop()
         m = re.match(r"\.cfi_def_cfa %(\w+), (-?\d+)$", t)
         if m:
             cfa = "sp" if m.group(1) in ("rsp", "esp") else m.group(1)
@@ -120,8 +143,12 @@ for fn in sorted(glob.glob(os.path.join(tmp, "*.s"))):
             cfa = "sp" if m.group(1) in ("rsp", "esp") else m.group(1)
         if re.match(r"\.cfi_undefined %[re]ip$", t):
             cfa = "undef"
-        if t.startswith(".cfi_") and cfa == "sp" and off is not None and off < slot:
+        if t.startswith(".cfi_") and cfa == "sp" and ra == "frame" and off is not None and off < slot:
             bad.append(f"{name}: {func}: CFA %sp{off:+d} ({t})")
+        if not app and re.match(r"jmp\s+__x86_return_thunk_ecx$", t) and cfa != "undef":
+            nret += 1
+            if ra != "reg":
+                bad.append(f"{name}: {func}: `{t}` with the return address described as in the frame")
         if not app and re.match(r"ret[lq]?(\s|$)", t) and cfa != "undef":
             nret += 1
             retpoline = re.match(r"mov[lq]?\s+%\w+,\s*(0)?\(%[re]sp\)$", prev)

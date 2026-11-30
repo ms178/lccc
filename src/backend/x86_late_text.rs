@@ -48,6 +48,11 @@
 //!   trap loop, `.L1: mov %rax, (%rsp); ret` -- for a call and a function
 //!   return: the registers a computed goto's labels read were dead to it
 //!   (`emit_retpoline_call`).
+//! * all of IA-32's returns.  Its code generator wrote the thunk jumps
+//!   itself, and its peephole took `jmp __x86_return_thunk_ecx` -- the
+//!   return that pops arguments -- for a jump out of the function: nothing
+//!   read `%eax` behind it, and the value a `fastcall` function returns
+//!   was deleted as dead.
 //! * what the code generators write without asking the option: the `call
 //!   *%r11` of `__builtin_apply` and of `-finstrument-functions`, the `jmp
 //!   *%rdx` of `__builtin_longjmp`, the `ret` of the helper routines that
@@ -70,7 +75,7 @@
 //! that slot with the target (or drops it) and returns.  IA-32 has the
 //! same with `%esp` and a word of four, and `__x86_return_thunk_ecx` for
 //! the return that pops its hidden argument: the return address is in
-//! `%ecx` by then.
+//! `%ecx` by then (`Site::function_return`).
 //!
 //! `__x86_indirect_thunk`, without a register, has the body of the return
 //! thunk: it returns to the word under its own return address, which the
@@ -249,8 +254,11 @@ const INDIRECT_THUNK: &str = "__x86_indirect_thunk_";
 /// top of the stack, pushed by the site.  GCC's name and protocol for a
 /// target that is in memory.
 const PUSHED_THUNK: &str = "__x86_indirect_thunk";
-/// The return thunk; `_ecx` follows for the IA-32 return that pops.
+/// The return thunk.
 const RETURN_THUNK: &str = "__x86_return_thunk";
+/// The thunk of the IA-32 return that pops arguments: the return address
+/// is in `%ecx`.
+const RETURN_THUNK_ECX: &str = "__x86_return_thunk_ecx";
 
 /// Whether the thunk `name` is the one of `%r8`-`%r15`: those calls are a
 /// byte longer in the form a kernel patches in, and take the CS prefix.
@@ -359,6 +367,8 @@ impl Written {
 struct Site<'a> {
     out: &'a mut String,
     rules: LateText,
+    /// The branch is inside a function that has unwind information.
+    unwinds: bool,
     /// `Unwind::follows_stack` at the branch.
     follows_stack: bool,
     /// How far the stack pointer has moved since the unwind rule was last
@@ -373,11 +383,24 @@ impl Drop for Site<'_> {
 }
 
 impl<'a> Site<'a> {
-    fn at(out: &'a mut String, rules: LateText, follows_stack: bool) -> Self {
+    fn at(out: &'a mut String, rules: LateText, unwind: &Unwind) -> Self {
         Site {
             out,
             rules,
-            follows_stack,
+            unwinds: unwind.in_region,
+            follows_stack: unwind.follows_stack(),
+            unsaid: 0,
+        }
+    }
+
+    /// A site in a function of its own that the rules write: its frame
+    /// address follows the stack pointer if it has unwind information.
+    fn alone(out: &'a mut String, rules: LateText, unwinds: bool) -> Self {
+        Site {
+            out,
+            rules,
+            unwinds,
+            follows_stack: unwinds,
             unsaid: 0,
         }
     }
@@ -410,6 +433,13 @@ impl<'a> Site<'a> {
         use std::fmt::Write as _;
         self.say_unsaid();
         let _ = writeln!(self.out, "{text}:");
+    }
+
+    /// An unwind directive of the function at hand, if it has any.
+    fn unwind(&mut self, directive: &str) {
+        if self.unwinds {
+            self.line(format_args!("{directive}"));
+        }
     }
 
     /// The stack pointer is `bytes` further from the canonical frame
@@ -562,16 +592,41 @@ impl<'a> Site<'a> {
 
     /// In place of a return, the same return through the return thunk.
     ///
-    /// A return that pops `pop` bytes of arguments first moves its return
-    /// address to the last word of them and drops the rest.  No register
-    /// is lost on the way (every one of them may carry part of the
-    /// value), which is why this is not GCC's `pop %ecx` and
-    /// `__x86_return_thunk_ecx`: the IA-32 code generator writes that
-    /// form itself where it knows `%ecx` to be free, and what arrives
-    /// here is a return somebody else wrote.
-    fn function_return(&mut self, pop: i64, written: &mut Written) {
+    /// A return that pops `pop` bytes of arguments has to drop them and
+    /// still hand its return address to the thunk.  IA-32 only: no x86-64
+    /// convention has the callee pop.
+    ///
+    /// With `through_ecx` the address travels in `%ecx`, which is GCC's
+    /// form (16.2, `-m32 -mfunction-return=thunk-extern`, a function that
+    /// returns a structure), unwind rule included:
+    ///
+    /// ```text
+    ///     popl  %ecx                  .cfi_register 8, 1
+    ///     leal  4(%esp), %esp         (the frame address is 4 under %esp)
+    ///     jmp   __x86_return_thunk_ecx
+    /// ```
+    ///
+    /// That is what the IA-32 code generator's own returns get: it says
+    /// which functions leave `%ecx` free (`ret_pop_frees_ecx`).  Any other
+    /// popping return -- of a function that returns a third word in `%ecx`,
+    /// or one somebody else wrote -- moves its return address to the last
+    /// word of the arguments instead and drops the rest, through no
+    /// register that could carry part of the value, and goes through the
+    /// thunk of an ordinary return.
+    ///
+    /// The return address is in the frame again for whatever stands behind
+    /// the site: the rule for its column goes back to the function's first
+    /// (`.cfi_restore`).
+    fn function_return(&mut self, pop: i64, through_ecx: bool, written: &mut Written) {
         let (word, sp, suffix) = self.machine();
-        if pop != 0 {
+        let through_ecx = through_ecx && pop != 0 && self.rules.ia32;
+        if through_ecx {
+            self.line(format_args!("popl %ecx"));
+            self.unwind(".cfi_register 8, 1");
+            self.moved(-word);
+            self.line(format_args!("leal {pop}(%esp), %esp"));
+            self.moved(-pop);
+        } else if pop != 0 {
             let accumulator = if self.rules.ia32 { "%eax" } else { "%rax" };
             self.line(format_args!("push{suffix} {accumulator}"));
             self.moved(word);
@@ -585,19 +640,29 @@ impl<'a> Site<'a> {
             self.line(format_args!("lea{suffix} {pop}({sp}), {sp}"));
             self.moved(-pop);
         }
+        let name = if through_ecx {
+            RETURN_THUNK_ECX
+        } else {
+            RETURN_THUNK
+        };
         match self.rules.thunks.returns {
             ThunkPlace::Inline => {
                 let id = written.label();
-                self.thunk(RETURN_THUNK, id, true);
+                self.thunk(name, id, true);
             }
             place => {
                 if place == ThunkPlace::Object {
-                    written.define(RETURN_THUNK);
+                    written.define(name);
                 }
-                self.line(format_args!("jmp {RETURN_THUNK}"));
+                self.line(format_args!("jmp {name}"));
             }
         }
-        self.moved(pop);
+        if through_ecx {
+            self.moved(pop + word);
+            self.unwind(".cfi_restore 8");
+        } else {
+            self.moved(pop);
+        }
     }
 }
 
@@ -637,7 +702,7 @@ fn thunk_definition(name: &str, id: usize, rules: LateText, unwind: bool) -> Str
     if unwind {
         out.push_str(".cfi_startproc\n");
     }
-    Site::at(&mut out, rules, unwind).thunk(name, id, false);
+    Site::alone(&mut out, rules, unwind).thunk(name, id, false);
     if unwind {
         out.push_str(".cfi_endproc\n");
     }
@@ -762,7 +827,15 @@ fn dispatches_through_table(lines: &[&str], at: usize, operand: &str) -> bool {
 }
 
 /// Apply `rules` to the finished text of one module.
-pub(crate) fn apply(asm: String, rules: LateText) -> String {
+///
+/// `ret_pop_frees_ecx` names the functions whose `ret $N` may hand its
+/// return address to the thunk in `%ecx` (`CodegenState::ret_pop_frees_ecx`;
+/// empty for x86-64, which has no such return).
+pub(crate) fn apply(
+    asm: String,
+    rules: LateText,
+    ret_pop_frees_ecx: &crate::common::fx_hash::FxHashSet<String>,
+) -> String {
     if rules.is_noop() {
         return asm;
     }
@@ -778,6 +851,11 @@ pub(crate) fn apply(asm: String, rules: LateText) -> String {
     // thunk hands back the address it was called for, and stays one under
     // `-mfunction-return=` (GCC 16.2 writes it so too).
     let mut in_pc_thunk = false;
+    // The line is inside a function of `ret_pop_frees_ecx`: behind its
+    // label and in front of the next label that is not local.  Any other
+    // name -- another function, a label somebody wrote inside this one --
+    // ends it, and a popping return behind that keeps every register.
+    let mut pop_frees_ecx = false;
     // The instruction in front of the line at hand, if nothing but
     // directives stands between the two.
     let mut previous = "";
@@ -810,13 +888,13 @@ pub(crate) fn apply(asm: String, rules: LateText) -> String {
             let local = name.starts_with(".L") || name.starts_with(|c: char| c.is_ascii_digit());
             if !local {
                 in_pc_thunk = name.starts_with("__x86.get_pc_thunk.");
+                pop_frees_ecx = ret_pop_frees_ecx.contains(name);
             }
         }
         if rules.cld && kind == Line::Repeated && !direction_clear {
             out.push_str("    cld\n");
         }
         let indent = &line[..line.len() - line.trim_start().len()];
-        let follows_stack = unwind.follows_stack();
         // What the rules write in the place of the line, if anything; the
         // line itself otherwise.
         let replaced = match kind {
@@ -824,7 +902,7 @@ pub(crate) fn apply(asm: String, rules: LateText) -> String {
                 if rules.thunks.indirect != ThunkPlace::Keep && !linker_owns_the_call(operand) =>
             {
                 let jump = matches!(kind, Line::IndirectJump(_));
-                Site::at(&mut out, rules, follows_stack).indirect(operand, jump, &mut written);
+                Site::at(&mut out, rules, &unwind).indirect(operand, jump, &mut written);
                 true
             }
             Line::Return(pop)
@@ -836,7 +914,11 @@ pub(crate) fn apply(asm: String, rules: LateText) -> String {
                 // writes; the return is left as it is.
                 match pop.map_or(Some(0), |count| count.trim_start_matches('$').parse().ok()) {
                     Some(pop) => {
-                        Site::at(&mut out, rules, follows_stack).function_return(pop, &mut written);
+                        Site::at(&mut out, rules, &unwind).function_return(
+                            pop,
+                            pop_frees_ecx,
+                            &mut written,
+                        );
                         true
                     }
                     None => false,
@@ -858,7 +940,7 @@ pub(crate) fn apply(asm: String, rules: LateText) -> String {
             }
             Line::ReturnThunk(name) if rules.thunks.returns == ThunkPlace::Inline => {
                 let id = written.label();
-                Site::at(&mut out, rules, follows_stack).thunk(name, id, true);
+                Site::at(&mut out, rules, &unwind).thunk(name, id, true);
                 true
             }
             Line::Thunk { name, jump }
@@ -866,7 +948,7 @@ pub(crate) fn apply(asm: String, rules: LateText) -> String {
                     && !text.starts_with("cs ")
                     && thunk_of_extended_register(name) =>
             {
-                Site::at(&mut out, rules, follows_stack).branch_to_thunk(name, jump);
+                Site::at(&mut out, rules, &unwind).branch_to_thunk(name, jump);
                 if rules.thunks.indirect == ThunkPlace::Object {
                     written.define(name);
                 }
@@ -929,6 +1011,13 @@ fn define_thunks(out: &mut String, written: &mut Written, rules: LateText, unwin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::fx_hash::FxHashSet;
+
+    /// The rules on a text none of whose functions frees `%ecx` at a
+    /// popping return: every test but the ones of that return.
+    fn apply(asm: String, rules: LateText) -> String {
+        super::apply(asm, rules, &FxHashSet::default())
+    }
 
     const ALL: HardenSls = HardenSls {
         ret: true,
@@ -1853,9 +1942,143 @@ f:
         assert_eq!(trapped, "    jmp __x86_return_thunk\n");
     }
 
-    /// A return that pops arguments moves its return address over the last
-    /// word of them first, through no register that could carry part of
-    /// the value, and the unwind rule follows.
+    /// The popping return of a function that leaves `%ecx` free is GCC's:
+    /// the return address goes to the thunk in `%ecx`, and the unwind rule
+    /// says so for the two instructions it is true of.  GCC 16.2, `-m32
+    /// -O2 -mfunction-return=thunk-extern`, a function returning a
+    /// structure: `popl %ecx / .cfi_register 8, 1 / .cfi_def_cfa_offset 0 /
+    /// leal 4(%esp), %esp / .cfi_def_cfa_offset -4 / jmp
+    /// __x86_return_thunk_ecx`.
+    #[test]
+    fn a_popping_return_of_the_code_generator_goes_through_ecx() {
+        let frees: FxHashSet<String> = ["make".to_string()].into_iter().collect();
+        let run = |text: &str, thunks: Thunks| {
+            super::apply(
+                text.to_string(),
+                LateText {
+                    thunks,
+                    ia32: true,
+                    ..LateText::default()
+                },
+                &frees,
+            )
+        };
+        let text = "make:\n.cfi_startproc\n    movl %esi, %eax\n    ret $4\n.LBB1:\n    ret $4\n.cfi_endproc\n";
+        assert_eq!(
+            run(text, EXTERN),
+            "\
+make:
+.cfi_startproc
+    movl %esi, %eax
+    popl %ecx
+    .cfi_register 8, 1
+    .cfi_adjust_cfa_offset -4
+    leal 4(%esp), %esp
+    .cfi_adjust_cfa_offset -4
+    jmp __x86_return_thunk_ecx
+    .cfi_adjust_cfa_offset 8
+    .cfi_restore 8
+.LBB1:
+    popl %ecx
+    .cfi_register 8, 1
+    .cfi_adjust_cfa_offset -4
+    leal 4(%esp), %esp
+    .cfi_adjust_cfa_offset -4
+    jmp __x86_return_thunk_ecx
+    .cfi_adjust_cfa_offset 8
+    .cfi_restore 8
+.cfi_endproc
+"
+        );
+        // The object defines the thunk it names; inline, the thunk's
+        // instructions stand at the return and store `%ecx` over the word
+        // their own `call` pushed.
+        let defined = run(text, DEFINE);
+        assert!(
+            defined.contains("    jmp __x86_return_thunk_ecx\n"),
+            "{defined}"
+        );
+        assert!(
+            defined.contains("\n__x86_return_thunk_ecx:\n.cfi_startproc\n    call .Lthunk_set_0\n"),
+            "{defined}"
+        );
+        assert!(!defined.contains("\n__x86_return_thunk:\n"), "{defined}");
+        assert_eq!(
+            run(
+                "make:\n.cfi_startproc\n    ret $12\n.LBB1:\n.cfi_endproc\n",
+                INLINE
+            ),
+            "\
+make:
+.cfi_startproc
+    popl %ecx
+    .cfi_register 8, 1
+    .cfi_adjust_cfa_offset -4
+    leal 12(%esp), %esp
+    .cfi_adjust_cfa_offset -12
+    call .Lthunk_set_0
+.Lthunk_spec_0:
+    pause
+    lfence
+    jmp .Lthunk_spec_0
+.Lthunk_set_0:
+    .cfi_adjust_cfa_offset 4
+    movl %ecx, (%esp)
+    ret
+    .cfi_adjust_cfa_offset 12
+    .cfi_restore 8
+.LBB1:
+.cfi_endproc
+"
+        );
+        // Without unwind information there is no rule to keep.
+        assert_eq!(
+            run("make:\n    ret $4\n", EXTERN),
+            "make:\n    popl %ecx\n    leal 4(%esp), %esp\n    jmp __x86_return_thunk_ecx\n"
+        );
+        // A return that pops nothing has its address where the thunk of an
+        // ordinary return looks for it.
+        assert_eq!(
+            run("make:\n    ret\n", EXTERN),
+            "make:\n    jmp __x86_return_thunk\n"
+        );
+        // The name is the function's: another function, and whatever stands
+        // behind a label somebody put inside this one, keeps every register.
+        for text in [
+            "other:\n    ret $4\n",
+            "make:\n    nop\ninside:\n    ret $4\n",
+            "    ret $4\n",
+        ] {
+            let out = run(text, EXTERN);
+            assert!(out.contains("    pushl %eax\n"), "{text}: {out}");
+            assert!(!out.contains("%ecx"), "{text}: {out}");
+            assert!(
+                out.ends_with("    jmp __x86_return_thunk\n"),
+                "{text}: {out}"
+            );
+        }
+        // A local label is inside the function.
+        let out = run("make:\n    nop\n.LBB7:\n1:\n    ret $4\n", EXTERN);
+        assert!(out.contains("    popl %ecx\n"), "{out}");
+        // x86-64 has no return that pops: the name alone decides nothing.
+        let out = super::apply(
+            "make:\n    ret $8\n".to_string(),
+            LateText {
+                thunks: EXTERN,
+                ia32: false,
+                ..LateText::default()
+            },
+            &frees,
+        );
+        assert!(
+            out.contains("    pushq %rax\n") && !out.contains("%ecx"),
+            "{out}"
+        );
+    }
+
+    /// Any other return that pops arguments moves its return address over
+    /// the last word of them first, through no register that could carry
+    /// part of the value, and the unwind rule follows.
     #[test]
     fn a_popping_return_keeps_every_register() {
         assert_eq!(

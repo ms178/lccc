@@ -686,6 +686,8 @@ pub struct CodegenState {
     pub pending_load_cmp: FxHashMap<u32, (u32, IrType, i64)>,
     /// Whether to replace `ret` with `jmp __x86_return_thunk` (-mfunction-return=thunk-extern).
     /// Used by the Linux kernel for Spectre v2 (retbleed) mitigation.
+    /// x86-64 only: the IA-32 code generator writes `ret` and leaves the
+    /// thunk to `x86_late_text`.
     pub function_return_thunk: bool,
     /// Whether to replace indirect calls/jumps with retpoline thunks (-mindirect-branch=thunk-extern).
     /// Used by the Linux kernel for Spectre v2 (retpoline) mitigation.
@@ -979,6 +981,13 @@ pub struct CodegenState {
     /// i686: per function, the bytes each indirect call pops, in emission
     /// order (`None`: not knowable, e.g. `__builtin_apply`'s call).
     pub callee_pops_indirect: FxHashMap<String, Vec<Option<u32>>>,
+    /// i686: the functions whose `ret $N` leaves `%ecx` free -- every one
+    /// the code generator writes but those that return a third word of
+    /// their value in it.  Under `-mfunction-return=` such a return hands
+    /// its address to the thunk in `%ecx`, as GCC's does
+    /// (`x86_late_text`); a `ret $N` of any other function, and one that
+    /// somebody else wrote, keeps every register.
+    pub ret_pop_frees_ecx: FxHashSet<String>,
 
     /// Floating-point constant pool: maps bit pattern → label name.
     /// FP constants are emitted as .rodata entries and loaded via
@@ -1212,6 +1221,7 @@ impl CodegenState {
             fn_entry_locs: FxHashMap::default(),
             callee_pops_direct: FxHashMap::default(),
             callee_pops_indirect: FxHashMap::default(),
+            ret_pop_frees_ecx: FxHashSet::default(),
 
             fp_const_pool: FxHashMap::default(),
             vec_const_pool: FxHashMap::default(),

@@ -824,7 +824,9 @@ impl I686Codegen {
         self.state.disable_regalloc = opts.disable_regalloc;
         self.state.apply_tls_options(opts);
         self.state.cf_protection_branch = opts.cf_protection_branch;
-        self.state.function_return_thunk = opts.function_return_thunk;
+        // `opts.function_return_thunk` is not read here: a return is
+        // written as a return and the thunk is the late text's
+        // (`emit_epilogue_and_ret_impl`).
         self.state.indirect_branch_thunk = opts.indirect_branch_thunk;
         self.state.indirect_branch_thunk_inline = opts.indirect_branch_thunk_inline;
         self.set_pic(opts.pic || opts.pie);
