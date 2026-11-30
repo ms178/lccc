@@ -2158,14 +2158,28 @@ impl Lowerer {
     /// fall back to the round trip this pair exists to remove.
     ///
     /// * `_Float128` / `_Decimal128` -- psABI `[Sse, Sse]`, `one_xmm`.
-    /// * a 16-byte vector -- psABI `[Sse, SseUp]`, `ret_is_vector128`.
+    /// * 16 bytes that are one vector register -- psABI `[Sse, SseUp]`,
+    ///   `ret_is_vector128`.
+    ///
+    /// The second is a fact about the classes, not about the C type or about
+    /// how the callee is named.  It used to be read from the registered
+    /// signature alone, which only a 16-byte *vector* return type of a
+    /// function called *by name* has: `struct W { __m128 v; }` (the wrapper
+    /// every C math library passes around) and every call through a pointer
+    /// (`v4 (*f)(v4)`) came back in the same `%xmm0` under the same classes
+    /// and were unpacked through the general registers instead --
+    /// `struct W wrap(struct W w) { return gw(w); }` was ten instructions, a
+    /// 72-byte frame and a 16-byte load from two 8-byte stores (which no
+    /// processor forwards) where the vector spelling of it is `jmp gw`.
     fn vector_return_flags(
         ret_abi: &AggregateReturn,
         sig: Option<&super::definitions::FuncSig>,
     ) -> (bool, bool) {
+        let one_vector_register = !crate::common::types::target_is_32bit()
+            && crate::common::sysv_classify::vector_reg_bytes_of(&ret_abi.classes) == Some(16);
         (
             ret_abi.one_xmm || sig.is_some_and(|s| s.ret_is_f128_sse),
-            sig.is_some_and(|s| s.ret_is_vector128),
+            one_vector_register || sig.is_some_and(|s| s.ret_is_vector128),
         )
     }
 
@@ -2395,6 +2409,7 @@ impl Lowerer {
         };
         // A call through a pointer: the callee is known by its type alone,
         // so nothing is claimed about what it does.
+        let (ret_is_f128_sse, ret_is_vector128) = Self::vector_return_flags(ret_abi, None);
         self.emit(Instruction::CallIndirect {
             func_ptr,
             info: CallInfo {
@@ -2419,8 +2434,8 @@ impl Lowerer {
                 assume_library: false,
                 ret_eightbyte_classes: ret_abi.classes.clone(),
                 // From the callee's type: `indirect_aggregate_return`.
-                ret_is_f128_sse: ret_abi.one_xmm,
-                ret_is_vector128: false,
+                ret_is_f128_sse,
+                ret_is_vector128,
                 cold: false,
             },
         });
