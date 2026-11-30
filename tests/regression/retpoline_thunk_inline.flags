@@ -1,1 +1,1 @@
--mindirect-branch=thunk-inline
+-mindirect-branch=thunk-inline -fjump-tables

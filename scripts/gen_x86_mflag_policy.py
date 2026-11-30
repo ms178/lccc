@@ -256,10 +256,12 @@ B('skip-rax-setup', both(E('`%al` is not set for a variadic call (with `-mno-sse
 B('soft-float', both(E('no x87 instruction')), both(E('as `-mhard-float`: the x87 is used')))
 B('prefer-avx128', both(E('as `-mprefer-vector-width=128`')),
   both(E('as `-mprefer-vector-width=256`: GCC 16.2 gives the negative of this alias that meaning')))
-B('indirect-branch-cs-prefix', both(E('a CS prefix before a call or jump to an indirect-branch thunk')),
+B('indirect-branch-cs-prefix', both(E('a CS prefix before a call or jump to the thunk of `%r8`-`%r15`')),
   both(E('no such prefix')))
 B('indirect-branch-register',
-  both(E('nothing to do: a call or tail call through a pointer goes through a register')),
+  both(E('nothing to switch: under `-mindirect-branch=thunk*` the target of every indirect call and '
+         'jump is in a register with or without it, and without a thunk a branch through memory is '
+         'left as it is')),
   both(S('a permission to branch through memory')))
 
 # ---- startup objects ----------------------------------------------------------------------
@@ -365,14 +367,19 @@ V('-mfpmath=', {
 })
 V('-mfunction-return=', {
     'keep': both(E('a return is a `ret`')),
-    'thunk': both(X('only `thunk-extern` is implemented: the return thunk is the program\'s to supply')),
-    'thunk-inline': both(X('only `thunk-extern` is implemented: the return thunk is the program\'s to '
-                           'supply')),
+    'thunk-extern': both(E('a return is a jump to `__x86_return_thunk`, which the program supplies')),
+    'thunk': both(E('a return is a jump to `__x86_return_thunk`, which the object defines (hidden, in '
+                    'a COMDAT section)')),
+    'thunk-inline': both(E('a return is the return thunk\'s instructions, written where it stands')),
 })
 V('-mindirect-branch=', {
     'keep': both(E('an indirect branch is an indirect branch')),
-    'thunk': both(X('`thunk-extern` and `thunk-inline` are implemented; a thunk defined in the object '
-                    'itself is not')),
+    'thunk-extern': both(E('an indirect call or jump goes through `__x86_indirect_thunk_REG`, which '
+                           'the program supplies')),
+    'thunk': both(E('an indirect call or jump goes through `__x86_indirect_thunk_REG`, which the '
+                    'object defines (hidden, in a COMDAT section)')),
+    'thunk-inline': both(E('an indirect call or jump is the thunk\'s instructions, written where it '
+                           'stands')),
 })
 V('-minstrument-return=', {
     'none': both(S('returns are not instrumented')),

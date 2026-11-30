@@ -340,7 +340,7 @@ for mode in thunk-extern thunk-inline; do
             exit 1
         }
     else
-        has "$b" 'call \.Lrpl_set_' || {
+        has "$b" 'call \.Lthunk_set_' || {
             echo "$mode: missing inline tail-retpoline sequence" >&2
             echo "$b" >&2
             exit 1

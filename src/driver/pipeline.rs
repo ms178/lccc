@@ -531,8 +531,11 @@ pub struct Driver {
     /// indirect branch site (kernel vDSO: userspace code, no kernel thunks).
     pub(super) indirect_branch_thunk_inline: bool,
     /// -mindirect-branch-cs-prefix: CS prefix before thunk calls.
-    #[allow(dead_code)]
     pub(super) indirect_branch_cs_prefix: bool,
+    /// Where the thunks of `-mindirect-branch=` and `-mfunction-return=`
+    /// are: the program's (`thunk-extern`), defined by the object
+    /// (`thunk`) or written out at the branch (`thunk-inline`).
+    pub(super) x86_thunks: crate::backend::x86_late_text::Thunks,
     /// Explicit SIMD feature flags from -msse3, -msse4.1, -mavx, -mavx2, etc.
     /// When set, the corresponding __SSE3__, __AVX__, __AVX2__ macros are defined.
     /// These flags enable projects like blosc to compile SIMD-optimized code paths.
@@ -642,6 +645,9 @@ pub struct Driver {
     /// The Linux kernel uses this with -mindirect-branch=thunk-extern (retpoline) to
     /// prevent indirect jumps that objtool would reject.
     pub(super) no_jump_tables: bool,
+    /// `-fjump-tables` is the last word on jump tables: they stay on under
+    /// `-mindirect-branch=thunk*`, which turns them off otherwise.
+    pub(super) jump_tables_requested: bool,
     /// `-fno-optimize-sibling-calls`: withdraw the sibling-call conversion so
     /// a call whose result is returned verbatim keeps its `call` + `ret`
     /// instead of collapsing into a tail `jmp`. GCC's default is the
@@ -993,6 +999,7 @@ impl Driver {
             no_x87: false,
             no_fp_ret_in_387: false,
             indirect_branch_thunk_inline: false,
+            x86_thunks: crate::backend::x86_late_text::Thunks::default(),
             indirect_branch_cs_prefix: false,
             enable_sse3: false,
             enable_ssse3: false,
@@ -1060,6 +1067,7 @@ impl Driver {
             general_regs_only: false,
             code_model_kernel: false,
             no_jump_tables: false,
+            jump_tables_requested: false,
             no_sibling_calls: false,
             riscv_abi: None,
             riscv_march: None,
@@ -5134,6 +5142,10 @@ impl Driver {
             function_return_thunk: self.function_return_thunk,
             indirect_branch_thunk: self.indirect_branch_thunk,
             indirect_branch_thunk_inline: self.indirect_branch_thunk_inline,
+            thunks: crate::backend::x86_late_text::Thunks {
+                cs_prefix: self.indirect_branch_cs_prefix,
+                ..self.x86_thunks
+            },
             patchable_function_entry: self.patchable_function_entry,
             mcount: if self.mcount_pg {
                 Some(self.mcount_submode)
@@ -5173,7 +5185,9 @@ impl Driver {
                 && (self.general_regs_only || !self.resolved_i686_sse3()),
             general_regs_only: self.general_regs_only,
             code_model_kernel: self.code_model_kernel,
-            no_jump_tables: self.no_jump_tables,
+            no_jump_tables: self.no_jump_tables
+                || (self.x86_thunks.indirect != crate::backend::x86_late_text::ThunkPlace::Keep
+                    && !self.jump_tables_requested),
             bmi1: self.resolved_codegen_bmi1(),
             bmi2: self.resolved_bmi2(),
             apx: self.enable_apxf,

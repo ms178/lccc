@@ -182,10 +182,15 @@ pub(crate) struct CodegenOptions {
     /// (GCC's `flag_shlib`) it is the compilation-wide input of
     /// `common::tls::select_model`.
     pub(crate) tls_model_floor: Option<crate::common::tls::TlsModel>,
-    /// Whether to replace `ret` with `jmp __x86_return_thunk` (-mfunction-return=thunk-extern)
+    /// Whether a return is `jmp __x86_return_thunk` (-mfunction-return=thunk-extern,
+    /// thunk, thunk-inline; the last two say in `thunks` where the thunk is).
     pub(crate) function_return_thunk: bool,
-    /// Whether to replace indirect calls/jumps with retpoline thunks (-mindirect-branch=thunk-extern)
+    /// Whether an indirect call or jump goes through `__x86_indirect_thunk_REG`
+    /// (-mindirect-branch=thunk-extern, thunk; the second defines them, `thunks`).
     pub(crate) indirect_branch_thunk: bool,
+    /// Where the thunks are that the two options above name, and the CS prefix
+    /// in front of a call to one (`x86_late_text`).
+    pub(crate) thunks: x86_late_text::Thunks,
     /// Whether to expand the full retpoline inline at each indirect branch
     /// site (-mindirect-branch=thunk-inline). Kernel vDSO objects use this:
     /// they run in userspace and cannot reference kernel thunk symbols.
@@ -633,11 +638,13 @@ fn x86_optimize(extra_args: &[String]) -> x86::assembler::Optimize {
 /// Not at all under `LCCC_NO_PEEPHOLE`, which is there to see the text as
 /// the code generator wrote it.
 /// The options that are rules about the finished x86 text.
-fn late_text_rules(opts: &CodegenOptions) -> x86_late_text::LateText {
+fn late_text_rules(opts: &CodegenOptions, ia32: bool) -> x86_late_text::LateText {
     x86_late_text::LateText {
         sls: opts.harden_sls,
         cld: opts.cld,
         notrack_tables: opts.cf_protection_branch,
+        thunks: opts.thunks,
+        ia32,
     }
 }
 
@@ -950,7 +957,7 @@ impl Target {
                             cfi_synth::CfiArch::X86_64,
                         );
                         let asm = insert_fn_entry_locs(asm, &cg.state.fn_entry_locs);
-                        let asm = x86_late_text::apply(asm, late_text_rules(opts));
+                        let asm = x86_late_text::apply(asm, late_text_rules(opts, false));
                         break x86::assembler::generated::rewrite(asm, generated_optimize(opts));
                     }
                     if opts.ra_config.debug_ra {
@@ -1011,7 +1018,7 @@ impl Target {
                     cfi_synth::CfiArch::I386,
                 );
                 let optimized = insert_fn_entry_locs(optimized, &cg.state.fn_entry_locs);
-                let optimized = x86_late_text::apply(optimized, late_text_rules(opts));
+                let optimized = x86_late_text::apply(optimized, late_text_rules(opts, true));
                 if opts.code16gcc {
                     // 16-bit code, in which every size prefix is the other
                     // way round: as the code generator wrote it.

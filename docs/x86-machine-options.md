@@ -27,7 +27,7 @@ The words:
 An `-mno-NAME` whose name GCC 16.2 does not have is accepted as before (nothing by that name exists
 here to switch off) and refused under `LCCC_STRICT_MFLAGS`; an `-mNAME` GCC does not have is an error.
 
-Verdicts in the table, counted per spelling and mode: 116 state, 117 hint, 11 ignored, 42 effect, 8 depends, 106 refused, 8 invalid.
+Verdicts in the table, counted per spelling and mode: 116 state, 117 hint, 11 ignored, 54 effect, 8 depends, 100 refused, 8 invalid.
 
 `scripts/gen_x86_mflag_policy.py --check --lccc BIN --gcc gcc-16` holds every row to the compiler
 and the whole of GCC's list to the table.
@@ -74,8 +74,8 @@ and the whole of GCC's list to the table.
 | `hle` | hint: the XACQUIRE and XRELEASE prefixes are hints to elide a lock; an atomic operation without them does the same thing on every processor | accepted: no XACQUIRE or XRELEASE prefix is ever generated |
 | `iamcu` | x86-64: error, as in GCC: "Intel MCU psABI isn't supported in 64-bit mode"<br>IA-32: **refused**: the Intel MCU psABI is not implemented | accepted: the code is not built for the Intel MCU psABI |
 | `ieee-fp` | accepted: floating-point comparisons treat unordered operands as IEEE 754 has them | hint: a permission to compare without regard to unordered operands; comparisons stay IEEE |
-| `indirect-branch-cs-prefix` | implemented: a CS prefix before a call or jump to an indirect-branch thunk | implemented: no such prefix |
-| `indirect-branch-register` | implemented: nothing to do: a call or tail call through a pointer goes through a register | accepted: a permission to branch through memory |
+| `indirect-branch-cs-prefix` | implemented: a CS prefix before a call or jump to the thunk of `%r8`-`%r15` | implemented: no such prefix |
+| `indirect-branch-register` | implemented: nothing to switch: under `-mindirect-branch=thunk*` the target of every indirect call and jump is in a register with or without it, and without a thunk a branch through memory is left as it is | accepted: a permission to branch through memory |
 | `inline-all-stringops` | hint: a choice among ways of generating the same code; nothing in the object, the ABI or the language depends on it | hint: a choice among ways of generating the same code; nothing in the object, the ABI or the language depends on it |
 | `inline-stringops-dynamically` | hint: a choice among ways of generating the same code; nothing in the object, the ABI or the language depends on it | hint: a choice among ways of generating the same code; nothing in the object, the ABI or the language depends on it |
 | `kl` | **refused**: its intrinsics are not provided, and the macro GCC defines for it is a promise of them (docs/x86-isa-permissions-and-simd-abi.md, section 1.6) | accepted: the instructions are never generated |
@@ -164,12 +164,15 @@ and the whole of GCC's list to the table.
 | `-mfpmath=` | `sse,387` | hint: GCC calls this choice experimental and promises nothing by it: a choice among ways of generating the same code; nothing in the object, the ABI or the language depends on it |
 | `-mfpmath=` | any other | error, as in GCC: "unrecognized argument in option" |
 | `-mfunction-return=` | `keep` | implemented: a return is a `ret` |
-| `-mfunction-return=` | `thunk` | **refused**: only `thunk-extern` is implemented: the return thunk is the program's to supply |
-| `-mfunction-return=` | `thunk-inline` | **refused**: only `thunk-extern` is implemented: the return thunk is the program's to supply |
+| `-mfunction-return=` | `thunk` | implemented: a return is a jump to `__x86_return_thunk`, which the object defines (hidden, in a COMDAT section) |
+| `-mfunction-return=` | `thunk-extern` | implemented: a return is a jump to `__x86_return_thunk`, which the program supplies |
+| `-mfunction-return=` | `thunk-inline` | implemented: a return is the return thunk's instructions, written where it stands |
 | `-mfunction-return=` | any other | error, as in GCC: "unrecognized argument in option" |
 | `-mincoming-stack-boundary=` | any | 4 (16 bytes): the state. 5 to 12: a hint (a promise of more alignment that nothing uses). 3 on x86-64, 2 or 3 on IA-32: refused, functions are compiled for a stack that is 16-byte aligned when they are entered, and cannot realign it. Anything else is GCC's error |
 | `-mindirect-branch=` | `keep` | implemented: an indirect branch is an indirect branch |
-| `-mindirect-branch=` | `thunk` | **refused**: `thunk-extern` and `thunk-inline` are implemented; a thunk defined in the object itself is not |
+| `-mindirect-branch=` | `thunk` | implemented: an indirect call or jump goes through `__x86_indirect_thunk_REG`, which the object defines (hidden, in a COMDAT section) |
+| `-mindirect-branch=` | `thunk-extern` | implemented: an indirect call or jump goes through `__x86_indirect_thunk_REG`, which the program supplies |
+| `-mindirect-branch=` | `thunk-inline` | implemented: an indirect call or jump is the thunk's instructions, written where it stands |
 | `-mindirect-branch=` | any other | error, as in GCC: "unrecognized argument in option" |
 | `-minstrument-return=` | `call` | **refused**: a call to `__return__` before each return is not implemented |
 | `-minstrument-return=` | `none` | accepted: returns are not instrumented |

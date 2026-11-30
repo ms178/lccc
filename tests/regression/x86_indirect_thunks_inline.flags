@@ -1,0 +1,1 @@
+-Os -mindirect-branch=thunk-inline -mfunction-return=thunk-inline -fjump-tables -mharden-sls=all

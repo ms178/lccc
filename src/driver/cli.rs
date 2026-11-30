@@ -65,6 +65,7 @@
 
 use super::pipeline::{CliDefine, CompileMode, Driver};
 use crate::backend::Target;
+use crate::backend::x86_late_text::ThunkPlace;
 use crate::common::error::ColorMode;
 use crate::common::fp_contract::FpContract;
 use crate::passes::loop_align::AlignControl;
@@ -3203,19 +3204,45 @@ impl Driver {
                 arg if arg.starts_with("-std=") => self.apply_std_dialect(&arg[5..])?,
 
                 // Machine/target flags
-                "-mfunction-return=thunk-extern" => self.function_return_thunk = true,
-                "-mindirect-branch=thunk-extern" => self.indirect_branch_thunk = true,
-                // thunk-inline: full retpoline expanded at each indirect
-                // branch site. The kernel vDSO needs this — it is userspace
-                // code that cannot reference kernel-internal thunk symbols.
-                "-mindirect-branch=thunk-inline" => self.indirect_branch_thunk_inline = true,
-                // -mindirect-branch-register: indirect branches only through
-                // registers, never memory. Vacuous for lccc: the only
-                // indirect-branch patterns emitted are `call *%reg`/`jmp *%reg`.
+                //
+                // -mfunction-return= and -mindirect-branch=: the last one
+                // on the command line is the one in force, so each sets the
+                // whole state.  `thunk-extern` calls thunks the program
+                // supplies (the kernel); `thunk` calls the same thunks and
+                // the object defines them; `thunk-inline` writes the
+                // thunk's instructions at the site (the kernel vDSO:
+                // userspace code that cannot name a kernel symbol).  What
+                // the three do not go with is decided when the last
+                // argument has been read (`check_x86_thunks`).
+                "-mfunction-return=thunk-extern" if self.target_is_x86() => {
+                    self.set_function_return(ThunkPlace::Extern);
+                }
+                "-mfunction-return=thunk" if self.target_is_x86() => {
+                    self.set_function_return(ThunkPlace::Object);
+                }
+                "-mfunction-return=thunk-inline" if self.target_is_x86() => {
+                    self.set_function_return(ThunkPlace::Inline);
+                }
+                "-mindirect-branch=thunk-extern" if self.target_is_x86() => {
+                    self.set_indirect_branch(ThunkPlace::Extern);
+                }
+                "-mindirect-branch=thunk" if self.target_is_x86() => {
+                    self.set_indirect_branch(ThunkPlace::Object);
+                }
+                "-mindirect-branch=thunk-inline" if self.target_is_x86() => {
+                    self.set_indirect_branch(ThunkPlace::Inline);
+                }
+                // -mindirect-branch-register: under a thunk option an
+                // indirect branch has its target in a register, never in
+                // memory (a kernel has thunks for registers only).  Both
+                // x86 code generators load the target of every call and
+                // jump they route through a thunk, with or without this
+                // option, so there is nothing to switch.
                 "-mindirect-branch-register" => {}
-                // -mindirect-branch-cs-prefix: CS segment prefix before
-                // indirect-thunk calls so objtool can patch the 6-byte site.
-                // Recorded; only meaningful with thunk-extern which we honor.
+                // -mindirect-branch-cs-prefix: a CS prefix on a call or
+                // jump to the thunk of %r8-%r15, which makes the site six
+                // bytes, the length of the `lfence; call *%r11` a kernel
+                // may patch in (`backend::x86_late_text`).
                 "-mindirect-branch-cs-prefix" => self.indirect_branch_cs_prefix = true,
                 "-m16" => {
                     // -m16 generates i386 code with .code16gcc prepended so the
@@ -3634,11 +3661,10 @@ impl Driver {
                 //
                 // `keep` is GCC's default and ends an earlier thunk request.
                 "-mfunction-return=keep" if self.target_is_x86() => {
-                    self.function_return_thunk = false;
+                    self.set_function_return(ThunkPlace::Keep);
                 }
                 "-mindirect-branch=keep" if self.target_is_x86() => {
-                    self.indirect_branch_thunk = false;
-                    self.indirect_branch_thunk_inline = false;
+                    self.set_indirect_branch(ThunkPlace::Keep);
                 }
                 // -mcld: `cld` in front of every string instruction the
                 // compiler writes (`backend::x86_late_text`).
@@ -3928,7 +3954,22 @@ profile-guided optimisation, or an oracle-compiler build for coverage"
                 // ORC/CFI checks.
                 "-fno-optimize-sibling-calls" => self.no_sibling_calls = true,
                 "-foptimize-sibling-calls" => self.no_sibling_calls = false,
-                "-fno-jump-tables" => self.no_jump_tables = true,
+                // The last of the two is in force.  Without either, a
+                // `switch` is a jump table where that is the faster
+                // dispatch -- except under `-mindirect-branch=thunk*`,
+                // where the table's indirect jump would go through a thunk
+                // that costs more than the compare chain it replaces: GCC
+                // turns the tables off there unless `-fjump-tables` is
+                // written (measured, 16.2, -m64 and -m32), and so does the
+                // place where the code generator's options are made.
+                "-fno-jump-tables" => {
+                    self.no_jump_tables = true;
+                    self.jump_tables_requested = false;
+                }
+                "-fjump-tables" => {
+                    self.no_jump_tables = false;
+                    self.jump_tables_requested = true;
+                }
                 // (-ffreestanding/-fhosted/-fbuiltin/-fno-builtin are
                 // handled by the A13 arms above; per-name `-fno-builtin-<fn>`
                 // withdrawals are supported there with GCC's stickiness.)
@@ -4681,6 +4722,7 @@ profile-guided optimisation, or an oracle-compiler build for coverage"
             check_tls_dialect(&self.target, dialect)?;
         }
         self.resolve_x86_deferred_mflags(strict_options)?;
+        self.check_x86_thunks()?;
         // IA-32 has one code model, `32`. GCC 16.2 refuses the others
         // there; they were accepted and meant nothing.
         if let (Target::I686, Some(model)) = (self.target, self.x86_code_model_name) {
@@ -4708,6 +4750,45 @@ profile-guided optimisation, or an oracle-compiler build for coverage"
 
     fn target_is_x86(&self) -> bool {
         matches!(self.target, Target::X86_64 | Target::I686)
+    }
+
+    /// `-mfunction-return=`: where the thunk of a return is.  The code
+    /// generators write `jmp __x86_return_thunk` for every place but
+    /// `keep`; `backend::x86_late_text` defines the thunk or writes it out
+    /// where the place asks for that.
+    fn set_function_return(&mut self, place: ThunkPlace) {
+        self.x86_thunks.returns = place;
+        self.function_return_thunk = place != ThunkPlace::Keep;
+    }
+
+    /// `-mindirect-branch=`: where the thunk of an indirect call or jump
+    /// is.  The x86-64 code generator calls `__x86_indirect_thunk_REG` for
+    /// `thunk-extern` and `thunk` and writes the thunk out for
+    /// `thunk-inline`; `backend::x86_late_text` does the same for every
+    /// indirect branch that reaches the finished text as one, which on
+    /// IA-32 is all of them.
+    fn set_indirect_branch(&mut self, place: ThunkPlace) {
+        self.x86_thunks.indirect = place;
+        self.indirect_branch_thunk = matches!(place, ThunkPlace::Extern | ThunkPlace::Object);
+        self.indirect_branch_thunk_inline = place == ThunkPlace::Inline;
+    }
+
+    /// What the thunk options do not go with, judged on the final command
+    /// line (`-fcf-protection=` may stand behind them): a shadow stack.  A
+    /// thunk the compiler writes returns to an address it stored over the
+    /// one its `call` pushed; under `-fcf-protection=return` (or `full`)
+    /// that return faults.  GCC 16.2 refuses the combination in these
+    /// words, for `thunk` and `thunk-inline`; `thunk-extern` is the
+    /// program's thunk and its business.
+    fn check_x86_thunks(&self) -> Result<(), String> {
+        let shadow_stack = matches!(self.cf_protection_value, Some("2" | "3"));
+        if shadow_stack && self.x86_thunks.indirect.written_here() {
+            return Err("'-mindirect-branch' and '-fcf-protection' are not compatible".to_string());
+        }
+        if shadow_stack && self.x86_thunks.returns.written_here() {
+            return Err("'-mfunction-return' and '-fcf-protection' are not compatible".to_string());
+        }
+        Ok(())
     }
 
     /// Judge the x86 machine options the argument loop set aside

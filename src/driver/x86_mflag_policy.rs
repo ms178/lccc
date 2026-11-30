@@ -1369,23 +1369,22 @@ pub(crate) static VALUED: &[Valued] = &[
             (
                 "thunk",
                 Modes {
-                    x86_64: Verdict::Refused(
-                        "only `thunk-extern` is implemented: the return thunk is the program's to supply",
-                    ),
-                    ia32: Verdict::Refused(
-                        "only `thunk-extern` is implemented: the return thunk is the program's to supply",
-                    ),
+                    x86_64: Verdict::Effect,
+                    ia32: Verdict::Effect,
+                },
+            ),
+            (
+                "thunk-extern",
+                Modes {
+                    x86_64: Verdict::Effect,
+                    ia32: Verdict::Effect,
                 },
             ),
             (
                 "thunk-inline",
                 Modes {
-                    x86_64: Verdict::Refused(
-                        "only `thunk-extern` is implemented: the return thunk is the program's to supply",
-                    ),
-                    ia32: Verdict::Refused(
-                        "only `thunk-extern` is implemented: the return thunk is the program's to supply",
-                    ),
+                    x86_64: Verdict::Effect,
+                    ia32: Verdict::Effect,
                 },
             ),
         ],
@@ -1409,12 +1408,22 @@ pub(crate) static VALUED: &[Valued] = &[
             (
                 "thunk",
                 Modes {
-                    x86_64: Verdict::Refused(
-                        "`thunk-extern` and `thunk-inline` are implemented; a thunk defined in the object itself is not",
-                    ),
-                    ia32: Verdict::Refused(
-                        "`thunk-extern` and `thunk-inline` are implemented; a thunk defined in the object itself is not",
-                    ),
+                    x86_64: Verdict::Effect,
+                    ia32: Verdict::Effect,
+                },
+            ),
+            (
+                "thunk-extern",
+                Modes {
+                    x86_64: Verdict::Effect,
+                    ia32: Verdict::Effect,
+                },
+            ),
+            (
+                "thunk-inline",
+                Modes {
+                    x86_64: Verdict::Effect,
+                    ia32: Verdict::Effect,
                 },
             ),
         ],

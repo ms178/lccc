@@ -19,32 +19,15 @@ impl X86Codegen {
         // entry line is handed over byte-for-byte identical (zero stack
         // arguments, no dynamic alloca, no local whose address escapes: the
         // §5b guards the arming proved).
-        if let Some(SibcallPending::Ready {
-            target,
-            preserve_upper_vector_lanes,
-        }) = self.state.pending_sibcall.take()
-        {
+        if let Some(SibcallPending::Ready { target, .. }) = self.state.pending_sibcall.take() {
             let markers = std::mem::take(&mut self.state.sibcall_marker_lines);
-            // Every form is one `jmp` line except the inline retpoline
-            // (a `call`/`pause`/`lfence`/`ret` thunk), which stays unmarked:
-            // the liveness oracle then keeps treating the function as
-            // unanalysable, as it did for every tail call before.
-            let single_jump = match &target {
-                SibcallTarget::Direct(_) => true,
-                SibcallTarget::RipSlot(_) | SibcallTarget::Reg(_) => {
-                    !self.state.indirect_branch_thunk_inline
-                }
-            };
-            // Whether the tail callee is entered with the upper halves of
-            // the vector registers clean is the placement's business
-            // (`x86_vzeroupper`), which reads the marked jump below.  The
-            // unmarked form it cannot read, so that one is cleaned here,
-            // whatever the state: the callee takes no `%ymm`/`%zmm` argument
-            // (one that does must get it whole), and next to a retpoline the
-            // instruction is noise.
-            if !single_jump && self.places_vzeroupper() && !preserve_upper_vector_lanes {
-                self.state.emit("    vzeroupper");
-            }
+            // Every form is one `jmp` line, the one of
+            // `-mindirect-branch=thunk-inline` too: the thunk's
+            // instructions are written in its place when the peephole has
+            // read it (`x86_late_text`).  Whether the tail callee is
+            // entered with the upper halves of the vector registers clean
+            // is the placement's business (`x86_vzeroupper`), which reads
+            // the marked jump below.
             self.emit_epilogue_impl(frame_size);
             match target {
                 SibcallTarget::Direct(name) => {
@@ -76,11 +59,9 @@ impl X86Codegen {
             // return, the callee-saved registers our caller expects. The
             // peephole liveness oracle models it so (`liveness.rs`,
             // `tail_call_marked`) instead of refusing the function.
-            if single_jump {
-                self.state.emit("    # LCCC_TAIL_CALL");
-                for line in &markers {
-                    self.state.emit(line);
-                }
+            self.state.emit("    # LCCC_TAIL_CALL");
+            for line in &markers {
+                self.state.emit(line);
             }
             return;
         }

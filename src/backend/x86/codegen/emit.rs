@@ -1629,41 +1629,37 @@ impl X86Codegen {
         self.state.out.emit_jcc_label("    jne", label);
     }
 
-    /// Emit a retpoline-protected indirect CALL through `reg`.
+    /// Emit an indirect CALL through `reg`, as `-mindirect-branch=` has it.
     ///
-    /// thunk-inline (kernel vDSO: userspace code that cannot reference the
-    /// kernel's __x86_indirect_thunk_* symbols) expands the full retpoline
-    /// at the call site — byte-equivalent to GCC's
-    /// -mindirect-branch=thunk-inline output (verified against gcc -O2 on
-    /// the fp-call reproducer):
-    ///     jmp .Louter
-    ///   .Linner: call .Lset
-    ///   .Lspec:  pause; lfence; jmp .Lspec   ; speculation trap
-    ///   .Lset:   mov %reg,(%rsp); ret        ; RSB-safe dispatch
-    ///   .Louter: call .Linner                ; pushes the REAL return addr
-    /// thunk-extern emits `call __x86_indirect_thunk_<reg>` (kernel proper,
-    /// resolved at link time and patchable by objtool --retpoline).
+    /// `thunk-extern` and `thunk` call `__x86_indirect_thunk_<reg>`: the
+    /// kernel's, resolved at link time and patchable by objtool
+    /// --retpoline, or the object's own, which `x86_late_text` defines.
+    ///
+    /// `thunk-inline` (the kernel vDSO: userspace code that cannot name a
+    /// kernel symbol) writes the plain call here, like `keep`:
+    /// `x86_late_text` puts the thunk's instructions in its place once the
+    /// peephole is done.  They used to be written here, and the peephole
+    /// read what it saw -- for the jump form below, a `call` of a local
+    /// label and a `ret`: a call that clobbers the call-clobbered
+    /// registers, then a function return.  It was neither.  With
+    ///
+    /// ```c
+    /// static const void *const labels[] = { &&l0, &&l1, &&l2, &&l3 };
+    /// int sum = 0;
+    /// goto *labels[k & 3];
+    /// l0: sum += 1;
+    /// l1: sum += 10;
+    /// l2: sum += 100;
+    /// l3: sum += 1000;
+    ///     return sum + k;
+    /// ```
+    ///
+    /// the three copies of `sum` that the labels read (`%r11d`, `%r10d`,
+    /// `%esi`) were deleted as dead in front of the jump, all but the one
+    /// in a register a `ret` leaves alone: `k == 2` returned garbage at
+    /// every level from -O1.
     pub(super) fn emit_retpoline_call(&mut self, reg: &str) {
-        if self.state.indirect_branch_thunk_inline {
-            let id = self.state.next_label_id();
-            self.state
-                .emit_fmt(format_args!("    jmp .Lrpl_outer_{}", id));
-            self.state.emit_fmt(format_args!(".Lrpl_inner_{}:", id));
-            self.state
-                .emit_fmt(format_args!("    call .Lrpl_set_{}", id));
-            self.state.emit_fmt(format_args!(".Lrpl_spec_{}:", id));
-            self.state.emit("    pause");
-            self.state.emit("    lfence");
-            self.state
-                .emit_fmt(format_args!("    jmp .Lrpl_spec_{}", id));
-            self.state.emit_fmt(format_args!(".Lrpl_set_{}:", id));
-            self.state
-                .emit_fmt(format_args!("    movq %{}, (%rsp)", reg));
-            self.state.emit("    ret");
-            self.state.emit_fmt(format_args!(".Lrpl_outer_{}:", id));
-            self.state
-                .emit_fmt(format_args!("    call .Lrpl_inner_{}", id));
-        } else if self.state.indirect_branch_thunk {
+        if self.state.indirect_branch_thunk {
             self.state
                 .emit_fmt(format_args!("    call __x86_indirect_thunk_{}", reg));
         } else {
@@ -1671,26 +1667,11 @@ impl X86Codegen {
         }
     }
 
-    /// Emit a retpoline-protected indirect JMP through `reg` (tail calls,
-    /// computed goto, switch tables). GCC's jump form:
-    ///     call .Lset          ; pushes .Lspec as the "return" address
-    ///   .Lspec: pause; lfence; jmp .Lspec
-    ///   .Lset:  mov %reg,(%rsp); ret   ; ret consumes the rewritten slot
+    /// Emit an indirect JMP through `reg` (tail calls, computed goto,
+    /// switch tables), as `-mindirect-branch=` has it; see
+    /// `emit_retpoline_call`.
     pub(super) fn emit_retpoline_jump(&mut self, reg: &str) {
-        if self.state.indirect_branch_thunk_inline {
-            let id = self.state.next_label_id();
-            self.state
-                .emit_fmt(format_args!("    call .Lrpl_set_{}", id));
-            self.state.emit_fmt(format_args!(".Lrpl_spec_{}:", id));
-            self.state.emit("    pause");
-            self.state.emit("    lfence");
-            self.state
-                .emit_fmt(format_args!("    jmp .Lrpl_spec_{}", id));
-            self.state.emit_fmt(format_args!(".Lrpl_set_{}:", id));
-            self.state
-                .emit_fmt(format_args!("    movq %{}, (%rsp)", reg));
-            self.state.emit("    ret");
-        } else if self.state.indirect_branch_thunk {
+        if self.state.indirect_branch_thunk {
             self.state
                 .emit_fmt(format_args!("    jmp __x86_indirect_thunk_{}", reg));
         } else {
@@ -10115,14 +10096,18 @@ impl ArchCodegen for X86Codegen {
         // R_X86_64_RELATIVE in ET_DYN output (see emit_shared.rs) — but
         // the SIB reference is what keeps this form out of
         // position-dependent code.
-        // A Spectre-v2 retpoline option keeps the portable form, since the
-        // thunk wrapper applies to the indirect-jump sequence rather than
-        // to a SIB reference.
+        // A Spectre-v2 retpoline option keeps the portable form in every
+        // code model: the thunk is that of a register, so the entry has to
+        // be loaded into one, and the portable form does that.  (The
+        // absolute form was kept for the kernel model and for code that is
+        // not position-independent, where `-mindirect-branch=thunk-extern
+        // -fjump-tables` therefore left a bare `jmpq *.Ljt_0(,%r11,8)`:
+        // the one indirect jump of the object without a thunk.  A kernel
+        // did not see it only because it passes `-fno-jump-tables` there.)
         let retpoline_on =
             self.state.indirect_branch_thunk || self.state.indirect_branch_thunk_inline;
-        let absolute_table = self.state.code_model_kernel
-            || !self.state.pic_mode
-            || (self.state.fixed_exec_link && !retpoline_on);
+        let absolute_table = !retpoline_on
+            && (self.state.code_model_kernel || !self.state.pic_mode || self.state.fixed_exec_link);
         if absolute_table {
             self.state
                 .emit_fmt(format_args!("    jmpq *{}(,%{},8)", table_label, index_reg));

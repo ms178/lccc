@@ -25,6 +25,16 @@ What is checked, in both modes:
    used to be swallowed (`-mfentry -mno-fentry` called `__fentry__`).
 5. `-mapx-inline-asm-use-gpr32` defines GCC's macro and its `-mno-` form
    takes it back.
+6. `-mindirect-branch=` and `-mfunction-return=`, each of `thunk-extern`,
+   `thunk` and `thunk-inline`: no indirect call, no indirect jump and no
+   `ret` of the compiler's own code is left -- IA-32 accepted the options
+   and wrote `call *%eax` -- the target of every thunk is in a register (a
+   kernel has no thunk for one in memory), `thunk` defines what it names
+   once, hidden, in a COMDAT group, `thunk-inline` names nothing, a
+   `switch` is a jump table only where `-fjump-tables` says so (GCC's
+   rule), and the program runs, two objects with the same thunks linked.
+   Counted at run time too: every indirect call a program makes is one
+   use of a thunk it supplies.
 
 Each rule is also run against the option switched off, so that a check
 which cannot fail is seen.
@@ -94,6 +104,16 @@ void fill(char *d, unsigned long n) { memset(d, 0, n); }
 struct huge { long a[4096]; };
 extern void byval(struct huge h);
 void pass(const struct huge *p) { byval(*p); }
+#ifdef __i386__
+/* Three arguments in registers leave none of %eax, %edx, %ecx for the
+   target of the call; the second target is a constant, which has no home
+   in the frame to be called through either. */
+typedef int __attribute__((regparm(3))) (*reg3_fn)(int, int, int);
+int reg3(reg3_fn f, int a, int b, int c) { return f(a, b, c) + f(c, b, a); }
+int reg3_fixed(int a, int b, int c) { return ((reg3_fn)0x1000)(a, b, c) + 1; }
+__attribute__((fastcall)) int fast_callee(int a, int b, int c) { return a + b + c; }
+int fast(__attribute__((fastcall)) int (*f)(int, int, int), int a) { return f(a, 2, 3) + 1; }
+#endif
 '''
 
 MAIN = r'''
@@ -227,6 +247,157 @@ def check_sls(lccc, gcc, src, mode):
                      f'{"is" if trapped else "is not"} followed by int3; the rule here says otherwise')
 
 
+THUNK = re.compile(r'^(?:cs )?(call|jmp)[lq]? (__x86_(?:indirect|return)_thunk\w*)$')
+BARE_BRANCH = re.compile(r'^(notrack )?(call|jmp)[lq]? \*')
+THUNK_TAIL = re.compile(r'^(mov[lq]? %\w+, \(%[er]sp\)|lea[lq]? [48]\(%[er]sp\), %[er]sp)$')
+
+
+def check_thunks(lccc, gcc, src, mode):
+    """Rule 6 of the module's text."""
+    variants = [[], ['-O0'], ['-Os'], ['-fPIC'], ['-fPIC', '-fno-plt'], ['-fjump-tables'],
+                ['-mharden-sls=all'], ['-fomit-frame-pointer', '-fjump-tables', '-fPIC']]
+    if mode == '32':
+        variants += [['-mregparm=3'], ['-mregparm=3', '-O0'], ['-mregparm=3', '-fPIC', '-fno-plt']]
+    else:
+        variants += [['-mcmodel=kernel', '-fno-pie', '-fjump-tables'], ['-mindirect-branch-cs-prefix']]
+
+    def own(asm):
+        return [(function, text) for function, text, in_asm in instructions(asm) if not in_asm]
+
+    # The readers see what they are to find: without the options the fixture
+    # has all three kinds of statement.
+    plain = own(compile_asm(lccc, [f'-m{mode}', '-O2'], src))
+    for name, found in (('indirect call', any(re.match(r'^call[lq]? \*', text) for _, text in plain)),
+                        ('indirect jump', any(re.match(r'^(notrack )?jmp[lq]? \*', text) for _, text in plain)),
+                        ('return', any(RETURN.match(text) for _, text in plain))):
+        if not found:
+            fail(f'-m{mode} -O2: the fixture has no {name} (the thunk check is blind)')
+
+    for place in ('thunk-extern', 'thunk', 'thunk-inline'):
+        for extra in variants:
+            flags = [f'-m{mode}', '-O2', *extra, f'-mindirect-branch={place}', f'-mfunction-return={place}',
+                     '-mindirect-branch-register']
+            name = ' '.join(flags)
+            asm = compile_asm(lccc, flags, src)
+            items = own(asm)
+            if not items:
+                continue
+            named: dict[str, int] = {}
+            for at, (function, text) in enumerate(items):
+                if BARE_BRANCH.match(text):
+                    fail(f'{name}: {function}: `{text}` is left')
+                if RETURN.match(text):
+                    in_thunk = function and function.startswith(('__x86_indirect_thunk', '__x86_return_thunk'))
+                    its_own = at > 0 and THUNK_TAIL.match(items[at - 1][1])
+                    allowed = ((function or '').startswith('__x86.get_pc_thunk.')
+                               or (place == 'thunk' and in_thunk and its_own)
+                               or (place == 'thunk-inline' and its_own))
+                    if not allowed:
+                        fail(f'{name}: {function}: `{text}` is left')
+                thunk = THUNK.match(text)
+                if thunk:
+                    named[thunk.group(2)] = named.get(thunk.group(2), 0) + 1
+                    prefixed = text.startswith('cs ')
+                    extended = re.search(r'_r(8|9|1[0-5])$', thunk.group(2)) is not None
+                    if prefixed != (extended and '-mindirect-branch-cs-prefix' in extra):
+                        fail(f'{name}: {function}: `{text}`: the CS prefix is for the thunks of %r8-%r15, '
+                             'under -mindirect-branch-cs-prefix')
+            if place == 'thunk-inline':
+                if named:
+                    fail(f'{name}: names {sorted(named)}: the thunks were to be written out')
+            else:
+                if not any(thunk.startswith('__x86_indirect_thunk') for thunk in named):
+                    fail(f'{name}: no indirect-branch thunk is named (the check is blind)')
+                if '__x86_return_thunk' not in named:
+                    fail(f'{name}: no return goes through __x86_return_thunk')
+                # A kernel has `__x86_indirect_thunk_REG` and the return
+                # thunks, and nothing for a target in memory.
+                for thunk in named:
+                    if not re.fullmatch(r'__x86_indirect_thunk_[a-z0-9]+|__x86_return_thunk(_ecx)?', thunk):
+                        fail(f'{name}: `{thunk}` is named: a thunk for a target that is not in a register')
+            for thunk in named:
+                defined = len(re.findall(rf'^{re.escape(thunk)}:', asm, re.M))
+                if defined != (1 if place == 'thunk' else 0):
+                    fail(f'{name}: `{thunk}` is defined {defined} time(s)')
+                if place == 'thunk':
+                    section = f'.section .text.{thunk},"axG",@progbits,{thunk},comdat'
+                    if section not in asm or f'.hidden {thunk}' not in asm:
+                        fail(f'{name}: `{thunk}` is not a hidden definition in a COMDAT group of its own')
+            # A table is what -fjump-tables asks for, and then its jump goes
+            # through a thunk like any other.
+            table = re.search(r'^\.Ljt_\d+:', asm, re.M) is not None
+            if table != ('-fjump-tables' in extra):
+                fail(f'{name}: `sw` has {"a" if table else "no"} jump table')
+            body = sorted(text for _, text, in_asm in instructions(asm) if in_asm)
+            if body != HAND_WRITTEN:
+                fail(f'{name}: the hand-written assembly reads {body}')
+    # Each option alone leaves the other kind of statement alone.
+    only_returns = own(compile_asm(lccc, [f'-m{mode}', '-O2', '-mfunction-return=thunk-extern'], src))
+    if not any(BARE_BRANCH.match(text) for _, text in only_returns):
+        fail(f'-m{mode} -mfunction-return=thunk-extern: the indirect branches are gone too')
+    only_branches = own(compile_asm(lccc, [f'-m{mode}', '-O2', '-mindirect-branch=thunk-extern'], src))
+    if not any(RETURN.match(text) for _, text in only_branches):
+        fail(f'-m{mode} -mindirect-branch=thunk-extern: the returns are gone too')
+    # A thunk the compiler writes cannot return under a shadow stack: GCC's
+    # refusal, in its words.  The program's own thunk is its business.
+    for option, word in (('-mindirect-branch', 'indirect-branch'), ('-mfunction-return', 'function-return')):
+        for place in ('thunk', 'thunk-inline'):
+            for cc in filter(None, (lccc, gcc)):
+                proc = run([cc, f'-m{mode}', '-O2', '-fcf-protection=full', f'{option}={place}', '-S', '-o',
+                            os.devnull, src])
+                want = f"'{option}' and '-fcf-protection' are not compatible"
+                if proc.returncode == 0 or want not in proc.stderr:
+                    fail(f'{Path(cc).name} -m{mode} -fcf-protection=full {option}={place}: exit {proc.returncode}, '
+                         f'{proc.stderr.strip()[:160]!r}')
+        proc = run([lccc, f'-m{mode}', '-O2', '-fcf-protection=full', f'{option}=thunk-extern', '-S', '-o',
+                    os.devnull, src])
+        if proc.returncode != 0:
+            fail(f'-m{mode} -fcf-protection=full {option}=thunk-extern: {proc.stderr.strip()[:160]!r}')
+    if not gcc:
+        return
+    # GCC 16.2: no table under a thunk option, one with -fjump-tables, and
+    # under -mindirect-branch-register no thunk but those of the registers.
+    for tables in (False, True):
+        flags = [f'-m{mode}', '-O2', '-fno-pic', '-mindirect-branch=thunk-extern', '-mindirect-branch-register']
+        flags += ['-fjump-tables'] if tables else []
+        asm = compile_asm(gcc, flags, src)
+        items = own(asm)
+        dispatch = any(function == 'sw' and text.startswith('jmp __x86_indirect_thunk') for function, text in items)
+        if dispatch != tables:
+            fail(f'GCC {" ".join(flags)}: `sw` has {"a" if dispatch else "no"} jump table; the rule here '
+                 'follows GCC')
+        for _, text in items:
+            thunk = THUNK.match(text)
+            if thunk and not re.fullmatch(r'__x86_indirect_thunk_[a-z0-9]+', thunk.group(2)):
+                fail(f'GCC {" ".join(flags)}: `{text}`')
+
+
+def check_every_call(lccc, tmp, mode):
+    """Counted at run time: `x86_indirect_thunks.c` supplies the thunks of
+    `thunk-extern`, which count their uses, and with -DEVERY_CALL it holds
+    the compiler to one use for every indirect call the program makes (no
+    call of it is turned into a direct one here; the corpus runs the same
+    file against GCC, which does that to some)."""
+    program = Path(__file__).with_name('x86_indirect_thunks.c')
+    variants = [['-O2'], ['-O0'], ['-Os', '-fjump-tables'], ['-O1', '-fomit-frame-pointer']]
+    if mode == '32':
+        variants += [['-O2', '-mregparm=3'], ['-O0', '-mregparm=3'], ['-Os', '-mregparm=3', '-fjump-tables']]
+    for extra in variants:
+        flags = [f'-m{mode}', *extra, '-DEXTERN_THUNKS', '-DEVERY_CALL', '-mindirect-branch=thunk-extern',
+                 '-mfunction-return=thunk-extern', '-mindirect-branch-register']
+        exe = os.path.join(tmp, f'every{mode}')
+        proc = run([lccc, *flags, '-w', str(program), '-o', exe])
+        if proc.returncode != 0:
+            if mode == '32' and extra == variants[0] and 'thunk' not in proc.stderr:
+                print(f'  -m32: cannot link here ({proc.stderr.strip()[:120]}); the counted run is skipped')
+                return
+            fail(f'{" ".join(flags)}: {proc.stderr.strip()[:200]}')
+            continue
+        out = run([exe])
+        if out.returncode != 0 or 'thunks: ok' not in out.stdout:
+            fail(f'{" ".join(flags)}: exit {out.returncode}: {out.stdout.strip()[-160:]!r}')
+
+
 def check_cld(lccc, src, mode):
     for flags in (['-O2'], ['-Os'], ['-O0']):
         base = [f'-m{mode}', *flags]
@@ -299,8 +470,16 @@ def check_run(lccc, gcc, src, main, tmp, mode):
         return
     if reference[0] != 0 or not reference[1].strip():
         fail(f'-m{mode}: the fixture exits {reference[0]}')
+    inline = ['-mindirect-branch=thunk-inline', '-mfunction-return=thunk-inline']
+    defined = ['-mindirect-branch=thunk', '-mfunction-return=thunk']
     for flags in (['-mharden-sls=all'], ['-mcld'], ['-mharden-sls=all', '-mcld', '-fcf-protection=branch'],
-                  ['-mharden-sls=all', '-mcld', '-fPIC'], ['-Os', '-mharden-sls=all', '-mcld']):
+                  ['-mharden-sls=all', '-mcld', '-fPIC'], ['-Os', '-mharden-sls=all', '-mcld'],
+                  # The thunks the compiler writes itself.  Both objects of
+                  # the program define the ones they name: one copy is kept.
+                  defined, [*defined, '-fPIC', '-fjump-tables'], [*defined, '-O0'],
+                  [*defined, '-mharden-sls=all', '-mcld', '-fcf-protection=branch'],
+                  inline, [*inline, '-fPIC', '-fjump-tables', '-mharden-sls=all'], [*inline, '-Os'],
+                  [*inline, '-O0']):
         got, error = build(lccc, flags, 'on' + mode)
         if got != reference:
             fail(f'-m{mode} {" ".join(flags)}: output {got or error}, without the options {reference}')
@@ -375,6 +554,8 @@ def main(argv=None) -> int:
         Path(main_src).write_text(MAIN)
         for mode in ('64', '32'):
             check_sls(args.lccc, gcc, src, mode)
+            check_thunks(args.lccc, gcc, src, mode)
+            check_every_call(args.lccc, tmp, mode)
             check_cld(args.lccc, src, mode)
             check_notrack(args.lccc, gcc, src, mode)
             check_run(args.lccc, gcc, src, main_src, tmp, mode)
@@ -386,7 +567,8 @@ def main(argv=None) -> int:
         print(f'check_x86_mflag_effects: FAIL ({len(FAILURES)} problem(s))')
         return 1
     print('check_x86_mflag_effects: PASS (-mharden-sls=, -mcld, notrack switch dispatch, -pg names and '
-          f'negatives, the APX asm macro; -m64 and -m32{", against GCC 16.2" if gcc else ""})')
+          'negatives, the APX asm macro, the thunks of -mindirect-branch= and -mfunction-return=; '
+          f'-m64 and -m32{", against GCC 16.2" if gcc else ""})')
     return 0
 
 

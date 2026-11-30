@@ -566,8 +566,6 @@ mod tests {
             ("-mpc32", "crtprec32.o"),
             ("-mxop", "intrinsics"),
             ("-mfma4", "intrinsics"),
-            ("-mfunction-return=thunk", "thunk-extern"),
-            ("-mindirect-branch=thunk", "thunk-extern"),
             ("-minstrument-return=call", "__return__"),
             ("-mlam=u57", "tag bits"),
             ("-mlarge-data-threshold=65536", "large data sections"),

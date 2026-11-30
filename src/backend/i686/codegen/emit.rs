@@ -244,6 +244,15 @@ pub struct I686Codegen {
     /// Effective regparm for the call currently being emitted (per-callee
     /// __attribute__((regparm(N))) override of `base_regparm`; 0 = cdecl).
     pub(super) current_call_regparm: u8,
+    /// The registers that carry an argument of the call currently being
+    /// emitted: bit 0 `%eax`, bit 1 `%edx`, bit 2 `%ecx` (the regparm
+    /// order).  What is left is free for the call's target
+    /// (`call_target_register`).
+    pub(super) current_call_arg_regs: u8,
+    /// A callee-saved register this function keeps free for the target of
+    /// a call whose arguments take `%eax`, `%edx` and `%ecx`
+    /// (`reserve_call_target_scratch`).
+    pub(super) call_target_scratch: Option<PhysReg>,
     /// Stack boundary in bytes for frame rounding (4, 8, or 16).
     /// From -mpreferred-stack-boundary; the kernel realmode code uses 4.
     pub(super) stack_boundary: i64,
@@ -343,6 +352,11 @@ pub struct I686Codegen {
 // Callee-saved physical register indices for i686
 // PhysReg(0) = ebx, PhysReg(1) = esi, PhysReg(2) = edi, PhysReg(3) = ebp
 pub(super) const I686_CALLEE_SAVED: &[PhysReg] = &[PhysReg(0), PhysReg(1), PhysReg(2)];
+/// The register a function keeps free for the target of a call that has
+/// none of the call-clobbered ones left (`needs_call_target_scratch`):
+/// %edi.  Not %ebx, which is the GOT pointer of position-independent code;
+/// %esi would do as well.
+pub(super) const CALL_TARGET_SCRATCH: PhysReg = PhysReg(2);
 // Extended callee-saved list including ebp (used when -fomit-frame-pointer)
 pub(super) const I686_CALLEE_SAVED_WITH_EBP: &[PhysReg] =
     &[PhysReg(0), PhysReg(1), PhysReg(2), PhysReg(3)];
@@ -775,6 +789,8 @@ impl I686Codegen {
             regparm: 0,
             base_regparm: 0,
             current_call_regparm: 0,
+            current_call_arg_regs: 0,
+            call_target_scratch: None,
             stack_boundary: 16,
             omit_frame_pointer: false,
             omit_frame_pointer_requested: false,
@@ -809,6 +825,8 @@ impl I686Codegen {
         self.state.apply_tls_options(opts);
         self.state.cf_protection_branch = opts.cf_protection_branch;
         self.state.function_return_thunk = opts.function_return_thunk;
+        self.state.indirect_branch_thunk = opts.indirect_branch_thunk;
+        self.state.indirect_branch_thunk_inline = opts.indirect_branch_thunk_inline;
         self.set_pic(opts.pic || opts.pie);
         self.state.pie_mode = opts.pie;
         self.state.no_plt = opts.no_plt;
@@ -2368,11 +2386,14 @@ impl I686Codegen {
             // to an external symbol would create a text relocation or
             // resolve to the wrong address in a PIE.
             if self.state.needs_got_call(name) {
-                let n = name.split('@').next().unwrap_or(name);
-                if self.state.pic_mode {
-                    emit!(self.state, "    call *{}@GOT(%ebx)", n);
+                let entry = self.got_entry_of(name);
+                if self.branches_through_thunks() {
+                    // The arguments are in %ecx and %edx, and no nested
+                    // function is reached through the GOT: %eax is free.
+                    emit!(self.state, "    movl {}, %eax", entry);
+                    self.state.emit("    call *%eax");
                 } else {
-                    emit!(self.state, "    call *{}@GOT", n);
+                    emit!(self.state, "    call *{}", entry);
                 }
             } else if self.state.needs_plt(name) {
                 emit!(self.state, "    call {}@PLT", name);
@@ -3768,6 +3789,7 @@ impl ArchCodegen for I686Codegen {
         // -mregparm flag for this call only (GCC semantics: the attribute
         // wins over the command-line flag).
         self.current_call_regparm = is_regparm.unwrap_or(self.base_regparm).min(3);
+        self.current_call_arg_regs = 0;
         let mut config = self.call_abi_config();
         // Zero is an override too: call_abi_config() describes the current
         // function's parameters, not this callee. Leaving its register count
@@ -4239,6 +4261,12 @@ impl ArchCodegen for I686Codegen {
             emit!(self.state, "    leal {}@GOTOFF(%ebx), %ecx", table_label);
             self.state.emit("    movl (%ecx, %eax, 4), %eax");
             self.state.emit("    addl %ecx, %eax");
+            self.state.emit("    jmp *%eax");
+        } else if self.branches_through_thunks() {
+            // A table under `-mindirect-branch=thunk*` is one the command
+            // line asked for (`-fjump-tables`).  The jump goes through the
+            // thunk of a register, so the entry is loaded first.
+            emit!(self.state, "    movl {}(, %eax, 4), %eax", table_label);
             self.state.emit("    jmp *%eax");
         } else {
             emit!(self.state, "    jmp *{}(, %eax, 4)", table_label);

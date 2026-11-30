@@ -411,6 +411,17 @@ impl I686Codegen {
         if self.current_call_regparm == 0 {
             return; // cdecl: no register args
         }
+        self.current_call_arg_regs = arg_classes.iter().fold(0, |taken, class| {
+            let (first, count) = match class {
+                call_abi::CallArgClass::IntReg { reg_idx } => (*reg_idx, 1),
+                call_abi::CallArgClass::I64RegPair { base_reg_idx } => (*base_reg_idx, 2),
+                call_abi::CallArgClass::StructByValReg { base_reg_idx, size } => {
+                    (*base_reg_idx, size.div_ceil(4))
+                }
+                _ => return taken,
+            };
+            (first..first + count).fold(taken, |taken, register| taken | (1 << register.min(7)))
+        });
         // regparm register order: EAX (reg_idx 0), EDX (reg_idx 1), ECX (reg_idx 2).
         //
         // Args are emitted in DESCENDING base-register order so that %eax —
@@ -597,9 +608,86 @@ impl I686Codegen {
     ) {
         // x87 registers are caller-saved: drop any cached st(0) copy first.
         self.flush_x87_pending_copy();
+        if self.pending_static_chain {
+            // The chain travels in %ecx.
+            self.current_call_arg_regs |= 0b100;
+        }
         self.emit_pending_static_chain("ecx");
         self.emit_call_text(direct_name, func_ptr, indirect);
         self.emit_upper_state_marker();
+    }
+
+    /// Whether `-mindirect-branch=` asks for a thunk.  `x86_late_text`
+    /// puts one in the place of every indirect call and jump this back end
+    /// writes; what is asked of the code here is that the target is in a
+    /// register when it gets there, which is `-mindirect-branch-register`
+    /// (a kernel has a thunk for each register and none for a target in
+    /// memory) and what GCC does whenever it has a register to spare.
+    pub(super) fn branches_through_thunks(&self) -> bool {
+        self.state.indirect_branch_thunk || self.state.indirect_branch_thunk_inline
+    }
+
+    /// The GOT entry of `name` as an operand.
+    pub(super) fn got_entry_of(&self, name: &str) -> String {
+        let symbol = name.split('@').next().unwrap_or(name);
+        if self.state.pic_mode {
+            format!("{symbol}@GOT(%ebx)")
+        } else {
+            format!("{symbol}@GOT")
+        }
+    }
+
+    /// A register for the target of the call being emitted, written by
+    /// nothing between here and the `call`: one of `%ecx`, `%edx`, `%eax`
+    /// that carries no argument (they are dead at a call otherwise), or
+    /// the register the function keeps free for this
+    /// (`reserve_call_target_scratch`).  `None` where the arguments take
+    /// all three and the function could reserve none.
+    fn call_target_register(&self) -> Option<&'static str> {
+        [(0b100, "ecx"), (0b010, "edx"), (0b001, "eax")]
+            .into_iter()
+            .find(|(bit, _)| self.current_call_arg_regs & bit == 0)
+            .map(|(_, name)| name)
+            .or(self.call_target_scratch.map(super::emit::phys_reg_name))
+    }
+
+    /// `movl SOURCE, %REGISTER` for a call's target.
+    fn load_call_target(&mut self, source: std::fmt::Arguments<'_>, register: &str) {
+        emit!(self.state, "    movl {}, %{}", source, register);
+        if register == "eax" {
+            self.state.reg_cache.invalidate_acc();
+        }
+    }
+
+    /// Whether the arguments of the call `info` may take `%eax`, `%edx`
+    /// and `%ecx` together, judged from the call alone: the frame is laid
+    /// out before any call is classified.  Never `false` for a call that
+    /// does (an aggregate is counted as all three, an eight-byte scalar as
+    /// two); `true` for some that do not, which costs their function a
+    /// register it did not need to keep free.
+    pub(super) fn call_may_fill_the_argument_registers(
+        &self,
+        info: &crate::ir::reexports::CallInfo,
+    ) -> bool {
+        if info.is_fastcall || info.regparm.unwrap_or(self.base_regparm) < 3 {
+            return false;
+        }
+        let words: usize = info
+            .args
+            .iter()
+            .enumerate()
+            .map(|(at, _)| {
+                if info.struct_arg_sizes.get(at).is_some_and(Option::is_some) {
+                    return 3;
+                }
+                match info.arg_types.get(at) {
+                    Some(ty) if ty.size() <= 4 => 1,
+                    Some(ty) if ty.size() <= 8 => 2,
+                    _ => 3,
+                }
+            })
+            .sum();
+        words >= 3
     }
 
     /// Whether the `vzeroupper` placement runs over this module
@@ -636,11 +724,15 @@ impl I686Codegen {
     ) {
         if let Some(name) = direct_name {
             if self.state.needs_got_call(name) {
-                let n = name.split('@').next().unwrap_or(name);
-                if self.state.pic_mode {
-                    emit!(self.state, "    call *{}@GOT(%ebx)", n);
-                } else {
-                    emit!(self.state, "    call *{}@GOT", n);
+                let entry = self.got_entry_of(name);
+                match self.call_target_register() {
+                    Some(register) if self.branches_through_thunks() => {
+                        self.load_call_target(format_args!("{entry}"), register);
+                        emit!(self.state, "    call *%{}", register);
+                    }
+                    // No register: `x86_late_text` pushes the entry for
+                    // the thunk that takes its target from the stack.
+                    _ => emit!(self.state, "    call *{}", entry),
                 }
             } else if self.state.needs_plt(name) {
                 emit!(self.state, "    call {}@PLT", name);
@@ -651,9 +743,50 @@ impl I686Codegen {
             if let Some(fptr) = func_ptr {
                 if self.current_call_regparm > 0 {
                     // Under regparm, %eax/%edx/%ecx carry arguments — staging
-                    // the target in %eax would destroy arg 0. Call through
-                    // the value's home directly (register or stack slot);
-                    // i686 values always have one or the other.
+                    // the target in %eax would destroy arg 0.
+                    //
+                    // A constant target has no home to call through, and
+                    // under `-mindirect-branch=thunk*` the target is to be
+                    // in a register: it is loaded into one the arguments
+                    // left free.
+                    //
+                    // (`call *$4096` was written for the constant, which
+                    // is no instruction: `((fn_t)0x1000)(a, b, c)` with a
+                    // `regparm` type did not assemble.)
+                    let constant = match fptr {
+                        Operand::Const(c) => c.to_i64(),
+                        Operand::Value(_) => None,
+                    };
+                    if constant.is_some() || self.branches_through_thunks() {
+                        let home = match fptr {
+                            Operand::Value(v) if !self.reg_assignments.contains_key(&v.0) => self
+                                .state
+                                .get_slot(v.0)
+                                .filter(|_| !self.state.is_alloca(v.0))
+                                .map(|slot| self.slot_ref(slot)),
+                            _ => None,
+                        };
+                        let source = constant.map(|v| format!("${v}")).or(home);
+                        if let (Some(source), Some(register)) =
+                            (source, self.call_target_register())
+                        {
+                            self.load_call_target(format_args!("{source}"), register);
+                            emit!(self.state, "    call *%{}", register);
+                            return;
+                        }
+                    }
+                    if constant.is_some() {
+                        self.state.report_error(
+                            crate::common::source::Span::dummy(),
+                            "sorry, unimplemented: a call of a constant address whose arguments \
+                             take every call-clobbered register, in a function that cannot keep \
+                             another register free (it leaves by '__builtin_longjmp' or a \
+                             non-local goto)",
+                        );
+                        return;
+                    }
+                    // Call through the value's home directly (register or
+                    // stack slot); i686 values always have one or the other.
                     if let Operand::Value(v) = fptr {
                         if let Some(&phys) = self.reg_assignments.get(&v.0) {
                             emit!(
@@ -666,15 +799,6 @@ impl I686Codegen {
                         if let Some(slot) = self.state.get_slot(v.0) {
                             let sr = self.slot_ref(slot);
                             emit!(self.state, "    call *{}", sr);
-                            return;
-                        }
-                    }
-                    // Constant target (rare): safe only because no register
-                    // argument exists if we got here without a home — still,
-                    // prefer an absolute call over clobbering %eax.
-                    if let Operand::Const(c) = fptr {
-                        if let Some(v) = c.to_i64() {
-                            emit!(self.state, "    call *${}", v);
                             return;
                         }
                     }

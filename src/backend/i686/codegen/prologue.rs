@@ -1,8 +1,8 @@
 //! I686Codegen: prologue/epilogue and stack frame operations.
 
 use super::emit::{
-    I686_CALLEE_SAVED, I686_CALLEE_SAVED_WITH_EBP, I686_CALLER_SAVED, I686Codegen,
-    I686FastcallSlot, i686_clobber_to_phys, i686_constraint_to_phys, phys_reg_name,
+    CALL_TARGET_SCRATCH, I686_CALLEE_SAVED, I686_CALLEE_SAVED_WITH_EBP, I686_CALLER_SAVED,
+    I686Codegen, I686FastcallSlot, i686_clobber_to_phys, i686_constraint_to_phys, phys_reg_name,
 };
 use crate::backend::call_abi::{ParamClass, classify_params};
 use crate::backend::generation::{
@@ -15,7 +15,7 @@ use crate::backend::traits::ArchCodegen;
 use crate::common::fx_hash::FxHashMap;
 use crate::common::types::IrType;
 use crate::emit;
-use crate::ir::reexports::{Instruction, IntrinsicOp, IrFunction, Value};
+use crate::ir::reexports::{Instruction, IntrinsicOp, IrFunction, Operand, Value};
 use std::collections::hash_map::Entry;
 
 fn has_overaligned_call_args(func: &IrFunction) -> bool {
@@ -309,6 +309,38 @@ impl I686Codegen {
         }
     }
 
+    /// Whether some call of `func` needs its target in a register and may
+    /// have none of %eax, %edx, %ecx left for it:
+    ///
+    /// * under `-mindirect-branch=thunk*`, every indirect call and every
+    ///   call through a GOT entry (`branches_through_thunks`);
+    /// * in every mode, a call of a constant address under `regparm` --
+    ///   the other targets are called through their home in the frame.
+    ///
+    /// The function then keeps `CALL_TARGET_SCRATCH` free, at the price of
+    /// saving it.  GCC's allocator finds a register per call; this back end
+    /// gives the target of an indirect call no register at all
+    /// (`remove_ineligible_operands`), and three `regparm` arguments leave
+    /// no call-clobbered one.
+    fn needs_call_target_scratch(&self, func: &IrFunction) -> bool {
+        let thunks = self.branches_through_thunks();
+        func.blocks
+            .iter()
+            .flat_map(|block| block.instructions.iter())
+            .any(|inst| match inst {
+                Instruction::CallIndirect { func_ptr, info } => {
+                    (thunks || matches!(func_ptr, Operand::Const(_)))
+                        && self.call_may_fill_the_argument_registers(info)
+                }
+                Instruction::Call { func: callee, info } => {
+                    thunks
+                        && self.state.needs_got_call(callee)
+                        && self.call_may_fill_the_argument_registers(info)
+                }
+                _ => false,
+            })
+    }
+
     // ---- calculate_stack_space ----
 
     pub(super) fn calculate_stack_space_impl(&mut self, func: &IrFunction) -> i64 {
@@ -484,6 +516,19 @@ impl I686Codegen {
         });
         if has_longjmp || has_nonlocal_goto {
             available_regs.clear();
+        }
+        // A register for the target of a call whose arguments take %eax,
+        // %edx and %ecx (`call_target_register`).  Not in a function that
+        // leaves without its epilogue, for the reason above: the register
+        // would not be restored.
+        self.call_target_scratch = None;
+        if !(has_longjmp || has_nonlocal_goto) && self.needs_call_target_scratch(func) {
+            let scratch = CALL_TARGET_SCRATCH;
+            available_regs.retain(|&reg| reg != scratch);
+            if !asm_clobbered_regs.contains(&scratch) {
+                asm_clobbered_regs.push(scratch);
+            }
+            self.call_target_scratch = Some(scratch);
         }
 
         let mut caller_saved_regs = I686_CALLER_SAVED.to_vec();
