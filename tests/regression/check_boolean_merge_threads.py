@@ -83,20 +83,28 @@ EXPECTED = "boolean merges 764046bd538df876"
 # Function -> (the most instructions it may have, whether it tests a character
 # class and has to do so with a bit test). Today's counts; with the early
 # position of the threader off each of these breaks.
+#
+# "Today" is the compiler with main's #1216 in it: the set fold it runs once
+# more behind the threads, and the cleanup behind them, take an instruction
+# off `merge_count_before` and `merge_count_ordered` and two off
+# `huffman_merge` -- and, with the early threader off, reach what three of
+# these ceilings used to be (33, 27 and 253, where the code below then has
+# 33, 27 and 249).  A ceiling that is not today's count lets the pass go
+# unnoticed, which is what the negative control is for and what it said.
 PINS = {
-    "merge_count_before": (33, False),
-    "merge_count_ordered": (44, False),
+    "merge_count_before": (32, False),
+    "merge_count_ordered": (43, False),
     "nest_skip_separators": (15, True),
     "nest_token_end": (12, True),
     "nest_skip_sparse": (15, True),
     "nest_skip_nested": (15, True),
     "nest_skip_sparse_bool": (15, True),
     "nest_skip_nested_byte": (15, True),
-    "nest_count_punctuation": (27, True),
+    "nest_count_punctuation": (25, True),
     "nest_sum_wanted": (23, False),
 }
 HUFFMAN_FUNCTION = "huffman_merge"
-HUFFMAN_CEILING = 253
+HUFFMAN_CEILING = 215
 
 # The pass whose absence has to break every pin, and the one whose absence
 # has to break every pin that asks for a bit test.
