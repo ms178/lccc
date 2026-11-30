@@ -20,8 +20,7 @@ use super::flag_peepholes::flags_dead_after;
 use super::helpers::{HIGH_BYTE_NAMES, get_dest_reg, has_implicit_reg_usage, writes_family};
 use super::liveness::{DeadWriteRefresh, FileLiveness};
 use super::relay_and_lea::{
-    RbpRoles, dead_single_write_lv, is_relayable_family, is_writable_family_gpr, plain_gp_operand,
-    split_two_operands,
+    RbpRoles, dead_single_write_lv, is_writable_family_gpr, plain_gp_operand, split_two_operands,
 };
 use crate::common::fx_hash::FxHashMap;
 
@@ -1568,6 +1567,7 @@ const RMW_OPS: &[&str] = &[
 pub(super) fn fold_accumulator_roundtrip(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
     let len = store.len();
     let mut lv = FileLiveness::new(store, infos);
+    let mut rbp_roles = RbpRoles::default();
     let mut changed = false;
     let mut i = 0;
     while i < len {
@@ -1599,7 +1599,25 @@ pub(super) fn fold_accumulator_roundtrip(store: &mut LineStore, infos: &mut [Lin
             i += 1;
             continue;
         };
-        if acc_fam == tmp_fam || !is_relayable_family(acc_fam) || !is_relayable_family(tmp_fam) {
+        // `%rbp`.  As the ACCUMULATOR it needs no proof of its role: the
+        // copy-back already writes it, and the in-place operation leaves the
+        // same value there, the same flags, and one fewer point in between
+        // -- whatever the function uses the register for, the two sequences
+        // are the same program.  As the SCRATCH it is a register this
+        // rewrite stops writing, which is right only where it is the
+        // allocator's and dead afterwards: that takes the whole-function
+        // proof the relay and dead-write passes ask for (a frame pointer is
+        // read by the unwinder without being named).  `%rsp` is neither.
+        //
+        // (Both were refused outright, and a recurrence the allocator had
+        // put in `%rbp` kept two copies that the same loop in `%rbx` lost:
+        // zmm_home_control_flow.c, parade.)
+        let rbp_gpr = tmp_fam == REG_RBP && rbp_roles.is_gpr(&lv, store, infos, i);
+        if acc_fam == tmp_fam
+            || acc_fam > REG_GP_MAX
+            || acc_fam == REG_RSP
+            || !is_writable_family_gpr(tmp_fam, rbp_gpr)
+        {
             i += 1;
             continue;
         }
@@ -1686,19 +1704,40 @@ pub(super) fn fold_accumulator_roundtrip(store: &mut LineStore, infos: &mut [Lin
             i += 1;
             continue;
         }
-        // The copy-back must be the same width as the staging copy: `movl`
-        // into the scratch followed by `movq` back would publish the
-        // zero-extended value, which the in-place form does not compute.
-        let brest = if wide {
+        // The copy-back.  Its width is the staging copy's -- or, behind a
+        // 32-bit round trip, the whole register:
+        //
+        //     movl %ebp, %esi         xorl %edi, %ebp
+        //     xorl %edi, %esi    ->
+        //     movq %rsi, %rbp
+        //
+        // A 32-bit operation zeroes the upper half of the register it
+        // writes, so `%rsi` is the zero-extended result and the `movq`
+        // publishes exactly what the in-place `xorl` leaves in `%rbp`.
+        // (The staging copy is `movl` here, so the operation is 32-bit by
+        // the width check above.)  The emitter spells the copy-back that
+        // way when it is the copy-in of the next operation's destination;
+        // the text comparison below could never match it and the round trip
+        // stayed, two moves on a three-instruction recurrence.
+        //
+        // The converse is not a round trip: behind a 64-bit staging copy
+        // and a 64-bit operation, a `movl` back truncates.
+        let same_width = if wide {
             back.strip_prefix("movq ")
         } else {
             back.strip_prefix("movl ")
         };
-        let Some(brest) = brest else {
-            i += 1;
-            continue;
+        let returns = match same_width {
+            Some(brest) => split_two_operands(brest) == Some((tmp, acc)),
+            None if !wide => back
+                .strip_prefix("movq ")
+                .and_then(split_two_operands)
+                .is_some_and(|(from, to)| {
+                    plain_gp_operand(from) == Some(tmp_fam) && plain_gp_operand(to) == Some(acc_fam)
+                }),
+            None => false,
         };
-        if split_two_operands(brest) != Some((tmp, acc)) {
+        if !returns {
             i += 1;
             continue;
         }
@@ -1714,6 +1753,7 @@ pub(super) fn fold_accumulator_roundtrip(store: &mut LineStore, infos: &mut [Lin
         replace_line(store, &mut infos[j], j, new_line);
         mark_nop(&mut infos[k]);
         lv.refresh_at(store, infos, j);
+        rbp_roles.edited(&lv, store, infos, j);
         changed = true;
         i = k + 1;
     }
@@ -2840,6 +2880,147 @@ mod tests {
         ));
         assert!(out.contains("sarl $1, %eax"), "{out}");
         assert!(!out.contains("%r11"), "{out}");
+    }
+
+    /// `fold_accumulator_roundtrip` alone on `asm`: whether it changed
+    /// anything, and the text it left.  (The whole pipeline rewrites these
+    /// shapes in other passes too -- it renames a leaf's `%rbp` to a
+    /// caller-saved register, for one -- and would hide which pass did
+    /// what.)
+    fn roundtrip_alone(asm: &str) -> (bool, String) {
+        let mut store = LineStore::new(asm.to_string());
+        let mut infos: Vec<LineInfo> = (0..store.len())
+            .map(|i| classify_line(store.get(i)))
+            .collect();
+        let changed = fold_accumulator_roundtrip(&mut store, &mut infos);
+        (changed, store.build_result(|i| infos[i].is_nop()))
+    }
+
+    #[test]
+    fn a_thirty_two_bit_roundtrip_may_come_back_at_full_width() {
+        // `acc = (t ^ acc) - t` in a loop: the subtraction's destination is
+        // the accumulator's register, and the emitter copies its left
+        // operand in with a `movq`.  A 32-bit operation leaves the upper
+        // half of its destination zero, so that `movq` publishes what the
+        // in-place `xorl` computes.  (zmm_home_control_flow.c, parade.)
+        let (changed, out) = roundtrip_alone(concat!(
+            "foo:\n",
+            ".cfi_startproc\n",
+            ".LBB2:\n",
+            "    leal (%r15,%rbx), %edi\n",
+            "    movl %ebx, %esi\n",
+            "    xorl %edi, %esi\n",
+            "    movq %rsi, %rbx\n",
+            "    subl %edi, %ebx\n",
+            "    addl $1, %r15d\n",
+            "    cmpl $20, %r15d\n",
+            "    jbe .LBB2\n",
+            "    movl %ebx, %eax\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        ));
+        assert!(changed, "{out}");
+        assert!(out.contains("xorl %edi, %ebx"), "{out}");
+        assert!(!out.contains("%esi") && !out.contains("%rsi"), "{out}");
+    }
+
+    #[test]
+    fn a_sixty_four_bit_roundtrip_never_comes_back_truncated() {
+        // The converse: `movl` back behind a 64-bit copy and a 64-bit
+        // operation drops the upper half, which the in-place form keeps.
+        let (changed, out) = roundtrip_alone(concat!(
+            "foo:\n",
+            ".cfi_startproc\n",
+            ".LBB2:\n",
+            "    movq %rbx, %rsi\n",
+            "    xorq %rdi, %rsi\n",
+            "    movl %esi, %ebx\n",
+            "    movq %rbx, %rax\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        ));
+        assert!(!changed, "{out}");
+        assert!(out.contains("movl %esi, %ebx"), "{out}");
+    }
+
+    #[test]
+    fn a_full_width_copy_back_into_another_register_is_no_roundtrip() {
+        // Same shape, but the `movq` goes somewhere else: nothing to fold.
+        let (changed, out) = roundtrip_alone(concat!(
+            "foo:\n",
+            ".cfi_startproc\n",
+            ".LBB2:\n",
+            "    movl %ebx, %esi\n",
+            "    xorl %edi, %esi\n",
+            "    movq %rsi, %r12\n",
+            "    leaq (%r12,%rbx), %rax\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        ));
+        assert!(!changed, "{out}");
+    }
+
+    #[test]
+    fn rbp_as_the_accumulator_needs_no_proof_of_its_role() {
+        // The function also adds through `%rbp` (`leal 16(%rbp)`), which
+        // the role scan reads as possible frame traffic and answers "not
+        // proven".  The round trip folds all the same: the copy-back writes
+        // `%rbp` already, and the in-place form leaves the same value.
+        let (changed, out) = roundtrip_alone(concat!(
+            "foo:\n",
+            ".cfi_startproc\n",
+            "    pushq %rbp\n",
+            "    movl %edi, %ebp\n",
+            "    leal 16(%rbp), %r8d\n",
+            ".LBB2:\n",
+            "    movl %ebp, %esi\n",
+            "    xorl %r8d, %esi\n",
+            "    movq %rsi, %rbp\n",
+            "    addl $1, %r8d\n",
+            "    cmpl $20, %r8d\n",
+            "    jbe .LBB2\n",
+            "    movl %ebp, %eax\n",
+            "    popq %rbp\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        ));
+        assert!(changed, "{out}");
+        assert!(out.contains("xorl %r8d, %ebp"), "{out}");
+        assert!(!out.contains("%esi") && !out.contains("%rsi"), "{out}");
+    }
+
+    #[test]
+    fn rbp_as_the_scratch_takes_the_whole_function_proof() {
+        // Scratch `%rbp`, accumulator `%rbx`.  Where `%rbp` is the frame
+        // pointer the rewrite would stop writing a register the unwinder
+        // reads; where the function shows it is an ordinary register (and
+        // it is dead after the copy-back) the round trip folds.
+        let body = |prologue: &str, epilogue: &str| {
+            roundtrip_alone(&format!(
+                "foo:\n\
+                 .cfi_startproc\n\
+                 {prologue}\
+                 .LBB2:\n\
+                 \x20   movq %rbx, %rbp\n\
+                 \x20   xorq %rdi, %rbp\n\
+                 \x20   movq %rbp, %rbx\n\
+                 \x20   addl $1, %esi\n\
+                 \x20   cmpl $4, %esi\n\
+                 \x20   jne .LBB2\n\
+                 \x20   movq %rbx, %rax\n\
+                 {epilogue}\
+                 \x20   ret\n\
+                 .cfi_endproc\n"
+            ))
+        };
+        let (changed, frame) = body(
+            "    pushq %rbp\n    movq %rsp, %rbp\n    movq -8(%rbp), %rbx\n",
+            "    leave\n",
+        );
+        assert!(!changed, "{frame}");
+        let (changed, plain) = body("    pushq %rbp\n", "    popq %rbp\n");
+        assert!(changed, "{plain}");
+        assert!(plain.contains("xorq %rdi, %rbx"), "{plain}");
     }
 
     #[test]
