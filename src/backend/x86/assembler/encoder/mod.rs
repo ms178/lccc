@@ -7252,9 +7252,11 @@ impl InstructionEncoder {
             "xrstors64" => self.encode_xsave_family(ops, &[0x0F, 0xC7], 3, true),
 
             // System table instructions
-            "sgdt" | "sidt" | "lgdt" | "lidt" | "sgdtq" | "sidtq" | "lgdtq" | "lidtq" => {
-                self.encode_system_table(ops, mnemonic)
-            }
+            // Two rows and not one: the pattern and the call do not fit on a
+            // line together, and the block rustfmt then makes of the arm is one
+            // `check_sdm_isa_crossref.py` does not read.
+            "sgdt" | "sidt" | "lgdt" | "lidt" => self.encode_system_table(ops, mnemonic),
+            "sgdtq" | "sidtq" | "lgdtq" | "lidtq" => self.encode_system_table(ops, mnemonic),
 
             _ if mnemonic.starts_with("set") => {
                 // Handle setXXb forms (e.g., setcb = setc with byte suffix)
