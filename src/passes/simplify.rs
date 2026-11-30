@@ -3026,7 +3026,7 @@ struct BinOpDef {
 /// `bittest`, `reassoc`, `cast`, `cast_ident`, `gep`, `cmp`, `select`, `ident`,
 /// `negneg`, `addneg`, `cast_narrow`, `cast_widen`, `cast_same`, `cast_mix`,
 /// `pack_extract`, `rotate_chain`, `widened_cond`, `zeroneg`, `negcast`,
-/// `notcast`, `booldiff`, `cmprange`, `cast_sign_range`.
+/// `notcast`, `booldiff`, `cmprange`, `cast_sign_range`, `rejoin`.
 /// `zeroneg` (`0 - x` => `Neg`), `negcast` (a truncation distributes over a
 /// negate) and `notcast` (a truncation distributes over a complement) are the
 /// pieces of a narrow unary op; each is measured on its own by
@@ -3975,6 +3975,87 @@ fn packed_range_source(
         return None;
     }
     (found != *src).then_some((found, ty))
+}
+
+/// `x`, when `a | b` puts the 128-bit `x` back together from its own two
+/// words: one operand is the low word zero-extended, the other the high word
+/// shifted back into place,
+///
+/// ```text
+///   %lo = trunc64 %x                 %a = zext128 %lo
+///   %hi = trunc64 (%x >> 64)         %b = ext128 %hi << 64
+/// ```
+///
+/// This is what is left of a 16-byte aggregate that a call returned in two
+/// registers and the caller returns in turn, or passes on: the lowering
+/// unpacks the pair into the aggregate's two words in memory and packs the
+/// two words again for the next register pair, and once the words are
+/// forwarded the pack reads the unpack.  `union U { long long q[2]; ... }
+/// f(union U a) { return g(a); }` was eighteen instructions and a 120-byte
+/// frame around the call for it; GCC 16.2 and Clang 23.1.5 write `jmp g`.
+///
+/// Exact for any `x`: the high operand's low 64 bits are zero and its high 64
+/// are `%hi` whatever extension made it 128 bits wide (the shift drops what
+/// the extension added), so only the low operand has to be the *zero*
+/// extension; an arithmetic shift of `x` has the same low 64 bits as a
+/// logical one.  No reader of a new kind is added to `x`: it is read as a
+/// 128-bit integer by the two truncations already.  A 64-bit target only
+/// (i686 models `I128` as its low pair, where a shift by 64 is not this).
+fn rejoined_words(
+    lhs: &Operand,
+    rhs: &Operand,
+    ty: IrType,
+    cast_defs: &[Option<CastDef>],
+    binop_defs: &[Option<BinOpDef>],
+) -> Option<Operand> {
+    if bits_of(ty) != 128 || !ty.is_integer() || crate::common::types::target_is_32bit() {
+        return None;
+    }
+    let defs = BitDefs {
+        cast_defs,
+        binop_defs,
+        value_types: &[],
+    };
+    let wide = |ty: IrType| ty.is_integer() && bits_of(ty) == 128;
+    let word = |ty: IrType| ty.is_integer() && bits_of(ty) == 64;
+    // `trunc64(y)` of a 128-bit `y`: `y`.
+    let truncated = |op: &Operand| -> Option<Operand> {
+        let cast = defs.cast(op)?;
+        (wide(cast.from_ty) && word(cast.to_ty)).then_some(cast.src)
+    };
+    // The low word of `x`, zero-extended: `x`.
+    let low_of = |op: &Operand| -> Option<Operand> {
+        let extended = defs.cast(op)?;
+        if !(word(extended.from_ty) && extended.from_ty.is_unsigned() && wide(extended.to_ty)) {
+            return None;
+        }
+        truncated(&extended.src)
+    };
+    // The high word of `x`, back in the high half: `x`.
+    let high_of = |op: &Operand| -> Option<Operand> {
+        let shifted = defs.binop(op)?;
+        if shifted.op != IrBinOp::Shl
+            || !wide(shifted.ty)
+            || BitDefs::shift(&shifted.rhs, 128) != Some(64)
+        {
+            return None;
+        }
+        let extended = defs.cast(&shifted.lhs)?;
+        if !(word(extended.from_ty) && wide(extended.to_ty)) {
+            return None;
+        }
+        let down = defs.binop(&truncated(&extended.src)?)?;
+        (matches!(down.op, IrBinOp::LShr | IrBinOp::AShr)
+            && wide(down.ty)
+            && BitDefs::shift(&down.rhs, 128) == Some(64))
+        .then_some(down.lhs)
+    };
+    [(lhs, rhs), (rhs, lhs)]
+        .into_iter()
+        .find_map(|(low, high)| {
+            let whole = low_of(low)?;
+            (matches!(whole, Operand::Value(_)) && high_of(high) == Some(whole)).then_some(whole)
+        })
 }
 
 fn bits_of(ty: IrType) -> i64 {
@@ -6072,6 +6153,12 @@ fn simplify_binop(
             if same_value {
                 // x | x => x
                 return Some(Instruction::Copy { dest, src: *lhs });
+            }
+            // (hi(x) << 64) | lo(x) => x
+            if !simplify_skip("rejoin") {
+                if let Some(whole) = rejoined_words(lhs, rhs, ty, cast_defs, binop_defs) {
+                    return Some(Instruction::Copy { dest, src: whole });
+                }
             }
             // Reassociation: (x | C1) | C2 => x | (C1 | C2)
             if let Some(inst) =
@@ -14537,6 +14624,142 @@ mod highbit_tests {
         let mut f = guard_fn(IrUnaryOp::CtzNonZero, 31, false);
         assert_eq!(remove_redundant_bitop_guards(&mut f), 0);
         assert_eq!(count_op(&f), IrUnaryOp::CtzNonZero);
+    }
+}
+
+#[cfg(test)]
+mod rejoin_tests {
+    //! `(hi(x) << 64) | lo(x)` is `x` (`rejoined_words`): what is left of a
+    //! two-register aggregate that a call returned and the caller hands on.
+    use super::*;
+    use crate::ir::reexports::{BasicBlock, BlockId, Terminator};
+
+    const WIDE: IrType = IrType::I128;
+
+    /// `%7 = or(shl(ext_hi(trunc64(shr(%0, 64))), 64), ext_lo(trunc64(%0)))`,
+    /// the `or` at index 6; `%0` and `%20` are 128-bit inputs.
+    fn rejoin(lo_ext: IrType, hi_ext: IrType, shr: IrBinOp, swap: bool) -> IrFunction {
+        let cast = |dest: u32, src: u32, from_ty: IrType, to_ty: IrType| Instruction::Cast {
+            dest: Value(dest),
+            src: Operand::Value(Value(src)),
+            from_ty,
+            to_ty,
+        };
+        let bin = |dest: u32, op: IrBinOp, lhs: u32, rhs: Operand| Instruction::BinOp {
+            dest: Value(dest),
+            op,
+            lhs: Operand::Value(Value(lhs)),
+            rhs,
+            ty: WIDE,
+        };
+        let by64 = Operand::Const(IrConst::I64(64));
+        let (or_l, or_r) = if swap { (5, 6) } else { (6, 5) };
+        let mut f = IrFunction::new("f".into(), WIDE, vec![], false);
+        f.blocks.push(BasicBlock {
+            label: BlockId(0),
+            instructions: vec![
+                cast(1, 0, WIDE, IrType::I64),
+                bin(2, shr, 0, by64),
+                cast(3, 2, WIDE, IrType::I64),
+                cast(4, 3, hi_ext, WIDE),
+                cast(5, 1, lo_ext, WIDE),
+                bin(6, IrBinOp::Shl, 4, by64),
+                bin(7, IrBinOp::Or, or_l, Operand::Value(Value(or_r))),
+            ],
+            terminator: Terminator::Return(Some(Operand::Value(Value(7)))),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        });
+        f.next_value_id = 21;
+        f
+    }
+
+    /// What the `or` became: the value it now copies, if it is a copy.
+    fn rejoined(f: &IrFunction) -> Option<Operand> {
+        match &f.blocks[0].instructions[6] {
+            Instruction::Copy {
+                dest: Value(7),
+                src,
+            } => Some(*src),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_two_words_of_a_value_put_back_together_are_the_value() {
+        for swap in [false, true] {
+            for shr in [IrBinOp::LShr, IrBinOp::AShr] {
+                // The high word's extension is shifted out: either kind.
+                for hi_ext in [IrType::U64, IrType::I64] {
+                    let mut f = rejoin(IrType::U64, hi_ext, shr, swap);
+                    simplify_function(&mut f);
+                    assert_eq!(
+                        rejoined(&f),
+                        Some(Operand::Value(Value(0))),
+                        "swap={swap} {shr:?} high extension from {hi_ext:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sign_extended_low_word_is_not_the_low_half() {
+        // Bit 63 of the low word would fill bits 64..128 and be OR-ed into
+        // the high word.
+        let mut f = rejoin(IrType::I64, IrType::U64, IrBinOp::LShr, false);
+        simplify_function(&mut f);
+        assert_eq!(rejoined(&f), None);
+    }
+
+    #[test]
+    fn words_of_two_values_or_at_another_distance_stay_an_or() {
+        // The high word is another value's.
+        let mut f = rejoin(IrType::U64, IrType::U64, IrBinOp::LShr, false);
+        if let Instruction::BinOp { lhs, .. } = &mut f.blocks[0].instructions[1] {
+            *lhs = Operand::Value(Value(20));
+        }
+        simplify_function(&mut f);
+        assert_eq!(rejoined(&f), None, "halves of two values");
+
+        // The high word is taken, or put back, somewhere else.
+        for at in [1, 5] {
+            let mut f = rejoin(IrType::U64, IrType::U64, IrBinOp::LShr, false);
+            if let Instruction::BinOp { rhs, .. } = &mut f.blocks[0].instructions[at] {
+                *rhs = Operand::Const(IrConst::I64(63));
+            }
+            simplify_function(&mut f);
+            assert_eq!(rejoined(&f), None, "shift 63 at {at}");
+        }
+
+        // The low operand is the high word too: `(hi << 64) | hi`.
+        let mut f = rejoin(IrType::U64, IrType::U64, IrBinOp::LShr, false);
+        if let Instruction::Cast { src, .. } = &mut f.blocks[0].instructions[4] {
+            *src = Operand::Value(Value(3));
+        }
+        simplify_function(&mut f);
+        assert_eq!(rejoined(&f), None, "the high word twice");
+
+        // A 32-bit low word leaves bits 32..64 of the value out.
+        let mut f = rejoin(IrType::U64, IrType::U64, IrBinOp::LShr, false);
+        if let Instruction::Cast { to_ty, .. } = &mut f.blocks[0].instructions[0] {
+            *to_ty = IrType::U32;
+        }
+        if let Instruction::Cast { from_ty, .. } = &mut f.blocks[0].instructions[4] {
+            *from_ty = IrType::U32;
+        }
+        simplify_function(&mut f);
+        assert_eq!(rejoined(&f), None, "a 32-bit low word");
+    }
+
+    #[test]
+    fn the_i686_low_pair_model_keeps_the_or() {
+        let saved = crate::common::types::target_ptr_size();
+        crate::common::types::set_target_ptr_size(4);
+        let mut f = rejoin(IrType::U64, IrType::U64, IrBinOp::LShr, false);
+        simplify_function(&mut f);
+        crate::common::types::set_target_ptr_size(saved);
+        assert_eq!(rejoined(&f), None);
     }
 }
 

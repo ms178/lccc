@@ -1026,6 +1026,137 @@ before_line "$(sed '1,/call take8/d' <<<"$b")" '^[[:space:]]*vzeroupper$' '^[[:s
     echo "pass8_then_tail: sink() is entered with dirty upper halves:" >&2; echo "$b" >&2; exit 1; }
 echo "PASS: a vector parameter that outlives a call is stored once, and no callee inherits dirty upper halves"
 
+# --- A vector inside an aggregate, and through a function pointer ------------
+# `struct W { __m128 v; }` has the SysV classes [Sse, SseUp]: a function that
+# returns it returns in `%xmm0`, exactly like one that returns the bare vector.
+# Three places asked for the C type instead of the classes:
+#
+#   * the call was only marked as returning a vector when its C result type
+#     was one, and never when it was made through a pointer, so `return gw(a);`
+#     homed `%xmm0`, read the home back in two halves and rebuilt the vector
+#     (eleven instructions and a 72-byte frame for a `jmp`);
+#   * `*p = gw(a);` wrote the result as two 8-byte halves through `%rax`
+#     (twelve instructions; the next 16-byte load of `*p` cannot be forwarded
+#     from two stores);
+#   * `a = gw(a);` in a loop kept the object in memory for the address of its
+#     high half, which nothing read any more.
+#
+# A union of the vector with two integers is [Integer, Integer] and travels in
+# `%rax:%rdx`; `return gu(a);` took the pair apart and put it together again.
+cat > "$tmp/wrapped.c" <<'C'
+#include <stdio.h>
+typedef float v4 __attribute__((vector_size(16)));
+struct W { v4 v; };
+union U { v4 v; long long q[2]; };
+__attribute__((noinline)) struct W gw(struct W a) { a.v = a.v * 2.0f + 1.0f; return a; }
+__attribute__((noinline)) v4 gv(v4 a) { return a - 0.5f; }
+__attribute__((noinline)) union U gu(union U a) { a.q[0] += 1; a.q[1] ^= 5; return a; }
+
+struct W wrap_tail(struct W a) { return gw(a); }
+struct W wrap_copy(struct W a) { struct W t = gw(a); return t; }
+struct W wrap_chain(struct W a) { return gw(gw(a)); }
+v4 wrap_add(struct W a) { return gw(a).v + a.v; }
+void wrap_store(struct W *p, struct W a) { *p = gw(a); }
+struct W wrap_loop(struct W a, int n) { for (int i = 0; i < n; i++) a = gw(a); return a; }
+v4 ptr_tail(v4 (*f)(v4), v4 a) { return f(a); }
+struct W wrap_ptr_tail(struct W (*f)(struct W), struct W a) { return f(a); }
+v4 ptr_add(v4 (*f)(v4), v4 a) { return f(a) + a; }
+union U union_tail(union U a) { return gu(a); }
+
+static void p4(v4 r) { printf("%g %g %g %g\n", r[0], r[1], r[2], r[3]); }
+int main(void)
+{
+    struct W a = {{1, 2, 3, 4}}, out = {{0}};
+    p4(wrap_tail(a).v); p4(wrap_copy(a).v); p4(wrap_chain(a).v); p4(wrap_add(a));
+    wrap_store(&out, a); p4(out.v);
+    p4(wrap_loop(a, 0).v); p4(wrap_loop(a, 3).v);
+    p4(ptr_tail(gv, a.v)); p4(wrap_ptr_tail(gw, a).v); p4(ptr_add(gv, a.v));
+    union U u; u.q[0] = 41; u.q[1] = 0x70;
+    u = union_tail(u);
+    printf("%lld %lld\n", u.q[0], u.q[1]);
+    return 0;
+}
+C
+"$CCC" -O2 -S "$tmp/wrapped.c" -o "$tmp/wrapped.s"
+for fn in wrap_tail wrap_copy; do
+    b=$(body "$tmp/wrapped.s" "$fn")
+    has "$b" '^[[:space:]]*jmp gw' || { echo "$fn: a vector returned in a struct was not jumped to:" >&2; echo "$b" >&2; exit 1; }
+    lacks "$b" '(%rsp)' || { echo "$fn: a vector returned in a struct went through memory:" >&2; echo "$b" >&2; exit 1; }
+done
+for fn in ptr_tail wrap_ptr_tail; do
+    b=$(body "$tmp/wrapped.s" "$fn")
+    has "$b" '^[[:space:]]*jmpq\? \*%' || { echo "$fn: a vector returned through a pointer was not jumped to:" >&2; echo "$b" >&2; exit 1; }
+    lacks "$b" '(%rsp)' || { echo "$fn: a vector returned through a pointer went through memory:" >&2; echo "$b" >&2; exit 1; }
+done
+b=$(body "$tmp/wrapped.s" wrap_chain)
+has "$b" '^[[:space:]]*jmp gw' || { echo "wrap_chain: the outer call is not the jump:" >&2; echo "$b" >&2; exit 1; }
+lacks "$b" '(%rsp)' || { echo "wrap_chain: the inner result went through memory:" >&2; echo "$b" >&2; exit 1; }
+# One 16-byte store of `%xmm0` through the pointer, and no general register
+# carries half a vector anywhere.
+b=$(body "$tmp/wrapped.s" wrap_store)
+[ "$(grep -cE '^[[:space:]]*v?mov(ups|dqu|aps|dqa) %xmm0, \(%r[a-z0-9]+\)' <<<"$b")" -eq 1 ] || {
+    echo "wrap_store: the result is not stored as the one vector it is:" >&2; echo "$b" >&2; exit 1; }
+lacks "$b" '(%rsp)' || { echo "wrap_store: the result went through the frame:" >&2; echo "$b" >&2; exit 1; }
+for fn in wrap_add wrap_loop ptr_add; do
+    b=$(body "$tmp/wrapped.s" "$fn")
+    lacks "$b" '^[[:space:]]*movq [0-9]*(%rsp), %r' || {
+        echo "$fn: half a vector was read into a general register:" >&2; echo "$b" >&2; exit 1; }
+done
+# The accumulator of the loop is a register across the back edge.
+b=$(sed -n '/^wrap_loop:/,/^\.size/p' "$tmp/wrapped.s" | sed -n '/^\.LBB[0-9]*:/,$p')
+lacks "$(sed -n '1,/^[[:space:]]*j[a-z]* \.LBB/p' <<<"$b")" '(%rsp)' || {
+    echo "wrap_loop: the accumulator lives in memory round the loop:" >&2; body "$tmp/wrapped.s" wrap_loop >&2; exit 1; }
+# The pair comes back in `%rax:%rdx` and leaves in them: nothing rebuilds it.
+b=$(body "$tmp/wrapped.s" union_tail)
+lacks "$b" '^[[:space:]]*\(or\|xor\|shl\|shr\)' || {
+    echo "union_tail: a two-register result was taken apart and rebuilt:" >&2; echo "$b" >&2; exit 1; }
+for opt in -O0 -O1 -O2 -O3 "-O2 -mavx2"; do
+    # shellcheck disable=SC2086
+    "$CCC" $opt "$tmp/wrapped.c" -o "$tmp/wrapped_on"
+    # shellcheck disable=SC2086
+    CCC_NO_SIBCALL=1 "$CCC" $opt "$tmp/wrapped.c" -o "$tmp/wrapped_off"
+    on=$("$tmp/wrapped_on"); off=$("$tmp/wrapped_off")
+    [ "$on" = "$off" ] || { echo "wrapped $opt: conversion changed the output:" >&2; echo "on : $on" >&2; echo "off: $off" >&2; exit 1; }
+    want='3 5 7 9
+3 5 7 9
+7 11 15 19
+4 7 10 13
+3 5 7 9
+1 2 3 4
+15 23 31 39
+0.5 1.5 2.5 3.5
+3 5 7 9
+1.5 3.5 5.5 7.5
+42 117'
+    [ "$on" = "$want" ] || { echo "wrapped $opt: unexpected values:" >&2; echo "$on" >&2; exit 1; }
+done
+if "$gcc" --version 2>/dev/null | grep -c "16\.2" >/dev/null; then
+    "$gcc" -O2 -S "$tmp/wrapped.c" -o "$tmp/wrapped_gcc.s"
+    # Within GCC 16.2's count; `ptr_tail` and `wrap_ptr_tail` move the target
+    # to the scratch register the jump goes through, one instruction more.
+    for fn in wrap_tail wrap_copy wrap_chain; do
+        ours=$(count_insns "$tmp/wrapped.s" "$fn")
+        theirs=$(count_insns "$tmp/wrapped_gcc.s" "$fn")
+        [ "$ours" -le "$theirs" ] || {
+            echo "$fn: $ours instructions, gcc-16.2 needs $theirs:" >&2
+            body "$tmp/wrapped.s" "$fn" >&2
+            exit 1
+        }
+    done
+    for fn in ptr_tail wrap_ptr_tail wrap_store; do
+        ours=$(count_insns "$tmp/wrapped.s" "$fn")
+        theirs=$(count_insns "$tmp/wrapped_gcc.s" "$fn")
+        [ "$ours" -le $((theirs + 1)) ] || {
+            echo "$fn: $ours instructions, gcc-16.2 needs $theirs:" >&2
+            body "$tmp/wrapped.s" "$fn" >&2
+            exit 1
+        }
+    done
+    echo "PASS: a vector in an aggregate or behind a function pointer is the %xmm0 it is (within gcc-16.2's instruction counts)"
+else
+    echo "PASS: a vector in an aggregate or behind a function pointer is the %xmm0 it is (gcc-16.2 not on PATH: counts not compared)"
+fi
+
 # The shared driver computes hints on every target.  i686 implements no
 # conversion and must not grow a silent partial tail-call path: its code is
 # identical with and without the kill switch.  AArch64 and RISC-V convert
