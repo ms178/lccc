@@ -29,14 +29,18 @@ for opt in -O0 -O1 -O2 -O3; do
         extra=()
         if [ "$isa" = i686 ]; then arch=(-m32); extra=(-msse2); fi
         for test in slp_fp_extract_home fp_extract_slot_boundary; do
-            for mode in default homes wide-slots; do
+            # A lane lives in an XMM register by default and in a stack slot
+            # under the kill switch; a slot is 4 or 8 bytes wide by default
+            # and 8 everywhere under CCC_NO_SMALL_SLOTS.  All four.
+            for mode in homes homes-wide-slots slots slots-wide; do
                 echo "FP lane: $test $opt $isa $mode"
                 knobs=()
                 case $mode in
-                    homes) knobs+=(CCC_FP_EXTRACT_HOMES=1);;
-                    wide-slots) knobs+=(CCC_NO_SMALL_SLOTS=1);;
+                    homes-wide-slots) knobs+=(CCC_NO_SMALL_SLOTS=1);;
+                    slots) knobs+=(CCC_NO_FP_EXTRACT_HOMES=1);;
+                    slots-wide) knobs+=(CCC_NO_FP_EXTRACT_HOMES=1 CCC_NO_SMALL_SLOTS=1);;
                 esac
-                env -u CCC_FP_EXTRACT_HOMES -u CCC_NO_SMALL_SLOTS "${knobs[@]}" \
+                env -u CCC_NO_FP_EXTRACT_HOMES -u CCC_NO_SMALL_SLOTS "${knobs[@]}" \
                     "$ccc" "$opt" "${arch[@]}" "${extra[@]}" -I"$inc" \
                     tests/regression/"$test".c -o "$td/fp"
                 "$td/fp"
@@ -44,3 +48,20 @@ for opt in -O0 -O1 -O2 -O3; do
         done
     done
 done
+
+# The kill switch has to switch something: with it, the lanes of the hot loop
+# of slp_fp_extract_home.c go through the frame; without it, they do not.
+"$ccc" -O2 -S -I"$inc" tests/regression/slp_fp_extract_home.c -o "$td/homes.s"
+CCC_NO_FP_EXTRACT_HOMES=1 "$ccc" -O2 -S -I"$inc" tests/regression/slp_fp_extract_home.c -o "$td/slots.s"
+if cmp -s "$td/homes.s" "$td/slots.s"; then
+    echo "FAIL: CCC_NO_FP_EXTRACT_HOMES=1 changes nothing in slp_fp_extract_home.c" >&2
+    exit 1
+fi
+count() { grep -c '^[[:space:]]\+[a-z]' "$1" || true; }
+homes=$(count "$td/homes.s")
+slots=$(count "$td/slots.s")
+if [ "$homes" -ge "$slots" ]; then
+    echo "FAIL: lanes in registers need $homes instructions, lanes in slots $slots" >&2
+    exit 1
+fi
+echo "PASS: FP lanes in registers ($homes instructions) and in slots ($slots) agree at every level"

@@ -140,10 +140,22 @@ pub(crate) struct RaConfig {
     pub(crate) no_map_vecreg: bool,
     /// `CCC_NO_FP_COPY_WEB`: disable x86 FP copy-web homes (default: false).
     pub(crate) no_fp_copy_web: bool,
-    /// `CCC_FP_EXTRACT_HOMES`: experimental scalar lane-extract homes (default: false).
-    /// Correctness/assembly validated; runtime is highly link-layout-sensitive.
-    /// Keep opt-in until layout-distributed and target-hardware A/B is stable.
-    pub(crate) fp_extract_homes: bool,
+    /// `CCC_NO_FP_EXTRACT_HOMES`: keep the F32/F64 lane a vector extract
+    /// produces in a stack slot instead of an XMM register (default: false,
+    /// the lane gets a register like any other scalar FP value).
+    ///
+    /// The register was opt-in (a switch of the opposite sense) from
+    /// 2026-10-06 until 2026-11-30, on one measurement: nbody ran 63% slower
+    /// with it on a host that is no longer available, with 11% fewer
+    /// instructions retired and no change in simulated cache or branch
+    /// misses; the mechanism was never found.  Measured again on the Ice
+    /// Lake Xeon this series is developed on, with the compiler as it is
+    /// now, the wall clock goes the other way in every configuration tried
+    /// -- nbody at four option sets, with and without `-lm`, and at seven
+    /// link layouts; five lane kernels at three ISA levels.  The numbers and
+    /// the commands are in
+    /// `engineering/FOLLOWUP-2026-11-30-fp-lane-homes.md`.
+    pub(crate) no_fp_extract_homes: bool,
     /// `CCC_CALLER_SAVE_SPANNING`: enable caller-save spans (default: false).
     pub(crate) caller_save_spanning: bool,
     /// `CCC_NO_COLD_CALL_SPLIT`: keep scalar FP values live across cold calls
@@ -414,7 +426,7 @@ impl RaConfig {
             no_reduction_vecreg: present("CCC_NO_REDUCTION_VECREG"),
             no_map_vecreg: present("CCC_NO_MAP_VECREG"),
             no_fp_copy_web: present("CCC_NO_FP_COPY_WEB"),
-            fp_extract_homes: present("CCC_FP_EXTRACT_HOMES"),
+            no_fp_extract_homes: present("CCC_NO_FP_EXTRACT_HOMES"),
             caller_save_spanning: present("CCC_CALLER_SAVE_SPANNING"),
             no_cold_call_split: present("CCC_NO_COLD_CALL_SPLIT"),
             no_phi_blocker_rehome: present("CCC_NO_PHI_BLOCKER_REHOME"),
@@ -7574,7 +7586,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
         FxHashSet::default()
     };
     let f64_value_set = if arm_fp_pool || (x86_fp_pool && !config.ra_config.no_fp_copy_web) {
-        collect_f64_values(func, config.ra_config.fp_extract_homes)
+        collect_f64_values(func, !config.ra_config.no_fp_extract_homes)
     } else {
         FxHashSet::default()
     };
@@ -13404,6 +13416,12 @@ fn is_scalar_fp(ty: &IrType) -> bool {
 ///
 /// Copy propagation is what makes loop-carried FP accumulators (Copy form
 /// after phi elimination) visible to the scan.
+///
+/// `fp_extract_homes` admits the lane a vector extract produces
+/// (`RaConfig::no_fp_extract_homes` withdraws it).  The four extracts are
+/// named, not derived from `result_type()`: an intrinsic that gains a scalar
+/// FP result type later is not thereby given a register its emitter was
+/// never written to store into.
 fn collect_f64_values(func: &IrFunction, fp_extract_homes: bool) -> FxHashSet<u32> {
     use crate::ir::intrinsics::IntrinsicOp as O;
 
@@ -13473,7 +13491,13 @@ fn collect_f64_values(func: &IrFunction, fp_extract_homes: bool) -> FxHashSet<u3
                         | O::VecHorizontalAddF32x8
                         | O::VecHorizontalAddF32x4
                 ) || (fp_extract_homes
-                    && inst.result_type().as_ref().is_some_and(is_scalar_fp)) =>
+                    && matches!(
+                        op,
+                        O::VecExtractLaneF32x4
+                            | O::VecExtractLaneF32x8
+                            | O::VecExtractLaneF64x2
+                            | O::VecExtractLaneF64x4
+                    )) =>
                 {
                     f64_values.insert(d.0);
                 }
@@ -16898,7 +16922,7 @@ mod ra_config_tests {
         switch!(no_reduction_vecreg, "CCC_NO_REDUCTION_VECREG");
         switch!(no_map_vecreg, "CCC_NO_MAP_VECREG");
         switch!(no_fp_copy_web, "CCC_NO_FP_COPY_WEB");
-        switch!(fp_extract_homes, "CCC_FP_EXTRACT_HOMES");
+        switch!(no_fp_extract_homes, "CCC_NO_FP_EXTRACT_HOMES");
         switch!(caller_save_spanning, "CCC_CALLER_SAVE_SPANNING");
         switch!(no_cold_call_split, "CCC_NO_COLD_CALL_SPLIT");
         switch!(no_phi_blocker_rehome, "CCC_NO_PHI_BLOCKER_REHOME");

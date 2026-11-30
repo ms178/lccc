@@ -1285,8 +1285,8 @@ impl Instruction {
                 | IntrinsicOp::FmaScalarF32Signed(..)
                 | IntrinsicOp::RoundScalarF32(_)
                 // Scalar lane extracts report their REAL scalar type. This arm
-                // is unconditional (not behind `CCC_FP_EXTRACT_HOMES`), so every
-                // `result_type()` consumer sees it.
+                // is unconditional (`CCC_NO_FP_EXTRACT_HOMES` does not withdraw
+                // it), so every `result_type()` consumer sees it.
                 //
                 // PROVENANCE, because a squashed commit message once claimed this
                 // arm as a new behaviour: the F32/F64 returns shipped in
@@ -1337,7 +1337,9 @@ impl Instruction {
                 //     GPRs instead of the `None` default 1; that is the
                 //     correct residency weight for an XMM value.
                 //   backend/regalloc.rs collect_f64_values/collect_non_gpr —
-                //     the only two sites gated by `CCC_FP_EXTRACT_HOMES`.
+                //     the register home of a lane is decided there, by the
+                //     four extract opcodes and `CCC_NO_FP_EXTRACT_HOMES`, not
+                //     by this type.
                 | IntrinsicOp::CopysignF32
                 | IntrinsicOp::VecExtractLaneF32x4
                 | IntrinsicOp::VecExtractLaneF32x8 => Some(IrType::F32),

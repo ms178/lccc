@@ -159,13 +159,15 @@ if [ "$n_lof_v" -lt 2 ]; then
 fi
 # Lane 2 must be serviced from the VECTOR (vextracti128 for a register
 # home, or the direct +16 half-slot load for a slot home) — never by
-# re-reading the source memory scalarly.
+# re-reading the source memory scalarly.  The half lands in whatever XMM
+# register the lane lives in: the staging register %xmm1 when the lane goes
+# on to a stack slot, the lane's own register otherwise.
 n_lof_reload=$(scoped v3_liveout_f64 | grep -cE "(movsd|movss)[^(]*\(%rdi\)" || true)
 if [ "$n_lof_reload" -gt 0 ]; then
     echo "FAIL: v3_liveout_f64 re-reads the source scalarly ($n_lof_reload)"
     exit 1
 fi
-n_lof_x=$(scoped v3_liveout_f64 | grep -cE "vextracti128|vmovdqu [0-9-]+\(%r(sp|bp)\), %xmm1" || true)
+n_lof_x=$(scoped v3_liveout_f64 | grep -cE "vextracti128|vmovdqu [0-9-]+\(%r(sp|bp)\), %xmm[0-9]+" || true)
 if [ "$n_lof_x" -lt 1 ]; then
     echo "FAIL: v3_liveout_f64 must stage the high half (vextracti128 or half-slot load)"
     exit 1

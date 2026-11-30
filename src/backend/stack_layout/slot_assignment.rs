@@ -2435,10 +2435,15 @@ mod scalar_lane_slot_tests {
             source_inline_ids: Vec::new(),
         });
         f.next_value_id = 104;
+        // The lanes of this test live in slots: the configuration of the
+        // kill switch (no register assignment is handed to the layout below).
         let mut state = crate::backend::state::CodegenState::new_with_ra_config(
-            std::sync::Arc::new(crate::backend::regalloc::RaConfig::default()),
+            std::sync::Arc::new(crate::backend::regalloc::RaConfig {
+                no_fp_extract_homes: true,
+                ..Default::default()
+            }),
         );
-        assert!(!state.ra_config.fp_extract_homes);
+        assert!(state.ra_config.no_fp_extract_homes);
         let total = super::super::calculate_stack_space_common(
             &mut state,
             &f,
