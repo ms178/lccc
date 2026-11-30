@@ -476,6 +476,16 @@ enum IConvContext<'a> {
     Argument { index: usize, callee: &'a str },
 }
 
+/// Whether a misplaced `auto` in a parameter's type is still to be
+/// reported by the walk at hand, or was by the check of the type around it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AutoCheck {
+    /// Not looked at yet: report it.
+    Pending,
+    /// The whole enclosing type has been checked already.
+    Done,
+}
+
 /// Which declarator layer owns a parameter's TOP-LEVEL `const`.
 ///
 /// The two parameter-declaration sites in this file used to carry identical
@@ -1031,10 +1041,10 @@ impl SemanticAnalyzer {
         self.check_no_nested_auto_type(&func.return_type, func.span);
         if func.is_kr {
             for p in &func.params {
-                self.check_void_param(p, VoidRole::KrParameter, func.span);
+                self.check_void_param(p, VoidRole::KrParameter, AutoCheck::Pending, func.span);
             }
         } else {
-            self.check_void_params(&func.params, func.variadic, func.span);
+            self.check_void_params(&func.params, func.variadic, AutoCheck::Pending, func.span);
         }
 
         // Register enum constants from the return type (e.g., anonymous enums
@@ -1337,7 +1347,7 @@ impl SemanticAnalyzer {
             };
             let name = (!d.name.is_empty()).then_some(d.name.as_str());
             self.report_void_declarator(&decl.type_spec, &d.derived, name, role, d.span);
-            self.check_void_derived_params(&d.derived, d.span);
+            self.check_void_derived_params(&d.derived, AutoCheck::Pending, d.span);
         }
     }
 
@@ -1638,31 +1648,44 @@ impl SemanticAnalyzer {
     }
 
     /// The parameter lists inside a declarator's function derivations.
-    fn check_void_derived_params(&self, derived: &[DerivedDeclarator], span: Span) {
+    ///
+    /// `auto` says whether a misplaced `auto` in the parameters' types is
+    /// still to be reported: not for the declarator of a record member,
+    /// whose parameters the check of the whole record has seen
+    /// ([`Self::check_no_nested_auto_type`] reads every member's
+    /// declarator).
+    fn check_void_derived_params(
+        &self,
+        derived: &[DerivedDeclarator],
+        auto: AutoCheck,
+        span: Span,
+    ) {
         for d in derived {
             if let DerivedDeclarator::Function(params, variadic, _, _)
             | DerivedDeclarator::FunctionPointer(params, variadic, _, _) = d
             {
-                self.check_void_params(params, *variadic, span);
+                self.check_void_params(params, *variadic, auto, span);
             }
         }
     }
 
     /// A prototype's parameter list.  `(void)` reaches here as an empty list;
     /// a lone unnamed `V` (`typedef void V;`) means the same and is accepted.
-    fn check_void_params(&self, params: &[ParamDecl], variadic: bool, span: Span) {
+    fn check_void_params(&self, params: &[ParamDecl], variadic: bool, auto: AutoCheck, span: Span) {
         for p in params {
             let role = VoidRole::Parameter {
                 sole: params.len() == 1,
                 variadic,
                 qualified: p.is_const || p.is_volatile,
             };
-            self.check_void_param(p, role, span);
+            self.check_void_param(p, role, auto, span);
         }
     }
 
-    fn check_void_param(&self, p: &ParamDecl, role: VoidRole, span: Span) {
-        self.check_no_nested_auto_type(&p.type_spec, span);
+    fn check_void_param(&self, p: &ParamDecl, role: VoidRole, auto: AutoCheck, span: Span) {
+        if auto == AutoCheck::Pending {
+            self.check_no_nested_auto_type(&p.type_spec, span);
+        }
         // The constraints apply to the type as declared, before `T a[2]` was
         // adjusted to `T *a` (which is all `type_spec` still says).
         let unadjusted;
@@ -1675,12 +1698,24 @@ impl SemanticAnalyzer {
         };
         self.report_void_declarator(ts, &[], p.name.as_deref(), role, span);
         if let Some(inner) = &p.fptr_params {
-            self.check_void_params(inner, p.fptr_variadic, span);
+            // The parameters of a parameter that is a function pointer are
+            // kept beside its type, where no walk of the type finds them.
+            self.check_void_params(inner, p.fptr_variadic, AutoCheck::Pending, span);
         }
     }
 
     /// The members of every struct/union defined in the type specifier,
     /// reported at the declaration (members carry no span of their own).
+    ///
+    /// A misplaced `auto` among the members is not this function's to
+    /// report: each caller checks the whole type for it once
+    /// ([`Self::check_no_nested_auto_type`], which descends into every
+    /// member of every record, and into the parameters of every member's
+    /// declarator, on its own).  Checking each member's type here as well
+    /// walked the rest of the nesting again at every level -- time
+    /// quadratic in the depth (50,000 nested records: 77 seconds, now 0.4)
+    /// and one more copy of the same error for every level the mistake is
+    /// nested at.
     fn check_void_members(&self, ts: &TypeSpecifier, span: Span) {
         let mut stack = vec![ts];
         while let Some(cur) = stack.pop() {
@@ -1699,7 +1734,7 @@ impl SemanticAnalyzer {
                                 span,
                             );
                         }
-                        self.check_void_derived_params(&f.derived, span);
+                        self.check_void_derived_params(&f.derived, AutoCheck::Done, span);
                     }
                     for f in fields.iter().rev() {
                         stack.push(&f.type_spec);
@@ -13290,6 +13325,72 @@ mod kr_prototype_tests {
         sema.diagnostics.borrow_mut().set_warning_config(config);
         let result = sema.analyze(&tu);
         (sema, result)
+    }
+
+    /// One misplaced `auto` is one error, however deep it is nested.
+    ///
+    /// The member walk used to check every member's type for it at every
+    /// level of nesting, on top of the check of the whole type its callers
+    /// make: the same mistake was reported once per level it was nested at
+    /// and once more (four times for the first fixture), and a declaration
+    /// nested N records deep took time quadratic in N.
+    #[test]
+    fn a_misplaced_auto_is_reported_once_at_any_depth() {
+        for (source, errors) in [
+            (
+                "struct A { struct B { struct C { __auto_type x; } c; } b; } a;",
+                1,
+            ),
+            ("struct D { __auto_type y; } d;", 1),
+            (
+                "void f(void) { (void)sizeof(struct E { struct F { __auto_type z; } f; }); }",
+                1,
+            ),
+            ("typedef struct G { struct H { __auto_type w; } h; } G;", 1),
+            (
+                "void m(void) { (void)(struct { struct { __auto_type q; } i; }){0}; }",
+                1,
+            ),
+            // Two mistakes, at different depths: two errors.
+            (
+                "struct N { union { struct { __auto_type r; } s; } u; __auto_type t; } n;",
+                2,
+            ),
+            // The parameter of a member's declarator, and of a parameter
+            // that is itself a function pointer.
+            ("struct P { void (*fp)(__auto_type p); } p;", 1),
+            (
+                "struct Q { void (*cb)(void (*inner)(__auto_type x)); } q;",
+                1,
+            ),
+            ("void g(__auto_type p);", 1),
+            ("void g2(void (*cb)(void (*inner)(__auto_type x)));", 1),
+            ("int k = sizeof(__auto_type *);", 1),
+        ] {
+            let (sema, result) = analyze(source);
+            assert!(result.is_err(), "must be rejected: {source}");
+            assert_eq!(
+                sema.diagnostics.borrow().error_count(),
+                errors,
+                "one error for each misplaced `auto`: {source}"
+            );
+        }
+    }
+
+    /// The same at a depth no person writes.  One error means the walk met
+    /// the mistake once, which is also what makes it linear in the depth:
+    /// the old walk reported it 66 times here, and spent 77 seconds on the
+    /// 50,000 levels `scripts/check_deep_nesting_robustness.py` generates
+    /// (0.4 now).
+    #[test]
+    fn a_misplaced_auto_sixty_four_records_deep_is_one_error() {
+        let mut body = String::from("__auto_type x;");
+        for i in 0..64 {
+            body = format!("struct t{i} {{ {body} }} s;");
+        }
+        let (sema, result) = analyze(&format!("struct top {{ {body} }} v;"));
+        assert!(result.is_err());
+        assert_eq!(sema.diagnostics.borrow().error_count(), 1);
     }
 
     #[test]
