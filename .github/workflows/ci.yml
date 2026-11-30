@@ -3010,6 +3010,14 @@ jobs:
         # and with the controls that make both checks fail (the pass off)
         # and that forbid any fused instruction (-ffp-contract=off, no FMA3).
         python3 tests/regression/check_fma_recurrence_product.py --lccc target/fastbuild/lccc
+        # Which operand a commutative operation overwrites
+        # (src/passes/tie_order.rs): ten recurrences written with the
+        # carried operand on the right have no register copy in the loop;
+        # straight-line ties within their pins; and the controls -- the
+        # pass off has the copies, AVX floating point and x86-64 integer
+        # additions are byte for byte unchanged, IA-32 is never longer, and
+        # the values are the same on and off.
+        python3 tests/regression/check_two_address_tie_order.py --lccc target/fastbuild/lccc
         # Vectors through calls: generated two-file programs route vectors
         # of ten types into calls (parameters, expressions, nested calls,
         # joins, loops, escaped and volatile locals, function pointers,

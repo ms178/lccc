@@ -28,7 +28,8 @@ cd "$ROOT"
 #      reloads into broadcast/blend chains, another IR transform whose hook
 #      is mandatory; `fmaorder` moves a product in front of the add that
 #      fuses it, and an instruction moved past a use of its result is exactly
-#      what the def-before-use rule catches)
+#      what the def-before-use rule catches; `tieorder` exchanges the
+#      operands of commutative operations, the last pass to write operands)
 #      hook site is counted under its pass name, and the macro funnels (one
 #      source line each, expanding per pass) are pinned separately.  Adding
 #      or dropping a hook therefore fails with the pass name in the message,
@@ -71,6 +72,7 @@ WANT_LITERAL=$(sort -k2 <<'EOF'
 1 slp
 1 slp_late
 2 sret_copy_elision
+1 tieorder
 1 vec_interleave_late
 1 vecabialign
 1 vecaddr
@@ -106,7 +108,7 @@ for funnel in iphase_dump o1_checkpoint preloop_dump timed_pass; do
     grep -q "macro_rules! $funnel" src/passes/mod.rs \
         || { echo "FAIL: hook funnel $funnel is gone from src/passes/mod.rs" >&2; exit 1; }
 done
-WANT_HOOKS=48
+WANT_HOOKS=49
 if [ "$HOOKS" -ne "$WANT_HOOKS" ]; then
     echo "FAIL: $HOOKS verify::verify_after_pass hooks in src/passes/mod.rs, pinned at $WANT_HOOKS." >&2
     echo "      If a pass hook was added/removed on purpose, update WANT_HOOKS in this same change." >&2

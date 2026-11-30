@@ -898,7 +898,7 @@ CCC_DISABLE_PASSES=gvn,licm ./ccc input.c -o output.o
 
 Recognized names: `all`, `inline`, `cfg`, `copyprop`, `narrow`, `simplify`,
 `constfold`, `gvn`, `licm`, `ifconv`, `dce`, `ipcp`, `divconst`, `ivsr`,
-`reassoc_lat`, `join_store_forward`.
+`reassoc_lat`, `fmaorder`, `tieorder`, `join_store_forward`.
 
 `join_store_forward` replaces a pointer reload after a two-way join only when
 both direct incoming edges contain an exact, unclobbered store to that address.
@@ -940,6 +940,8 @@ behavior across iterations.
 | `loop_analysis.rs`       | Shared loop detection and body computation utilities   |
 | `narrow.rs`              | Integer narrowing (3-phase C promotion elimination)    |
 | `reassoc_latency.rs`     | Loop recurrences plus guarded wrapping-Add reduction   |
+| `fma_chain_order.rs`     | Which of two products an add fuses: the carried one     |
+| `tie_order.rs`           | Which operand a commutative operation overwrites (x86)  |
 | `resolve_asm.rs`         | Post-inline assembly symbol resolution                 |
 | `simplify.rs`            | Algebraic simplification, strength reduction, and peephole |
 
@@ -954,6 +956,33 @@ within both the original peak and the target budget (including two-word I64
 values on i686). It never reshapes straight-line XOR/AND/OR
 trees. Set `CCC_NO_REASSOC_STRAIGHTLINE=1` to bisect this extension, or disable
 the full pass with `CCC_DISABLE_PASSES=reassoc_lat`.
+
+### Operand order for the backend
+
+Two passes behind `reassoc_lat` change no value and create none; they put
+what is there in the order the backend acts on.
+
+`fmaorder` (`fma_chain_order.rs`; x86-64 with FMA3 unless contraction is off,
+AArch64 under `-ffp-contract=fast`).  The backend fuses an add with the
+multiply directly in front of it.  Of the two products of
+`s = s * a + x[i] * y[i]`, the one computed from the value the loop carries
+is moved there: fused, one instruction stands between two values of `s`
+instead of a multiply and the fused instruction (1.21 against 2.42 ns a trip
+on an Ice Lake Xeon; `tests/bench/cpu_model/fma_recurrence.c`).  A product
+moves only across instructions that neither read nor change the
+floating-point environment, and only if the contraction in force lets the
+add take it.  Gate: `tests/regression/check_fma_recurrence_product.py`.
+
+`tieorder` (`tie_order.rs`; x86-64 and IA-32).  x86 computes `d = a op b` in
+place of one operand, and the backend ties the result to the left one.  For
+`+ * & | ^` the operands are exchanged so that the left one is the operand
+that is not read again -- and, of two that are not, the one on the loop's
+recurrence -- which makes the copy into the result disappear
+(`(a + b * c) * a`, `s = x[i] * y[i] + s * a`).  Left alone, each for a
+measured reason given in the file: floating point where AVX names every
+destination, integer addition on x86-64 (`lea`), an address formed in
+place, a load on the right.  Gate:
+`tests/regression/check_two_address_tie_order.py`.
 
 ### Exact floating recurrences and doubling
 

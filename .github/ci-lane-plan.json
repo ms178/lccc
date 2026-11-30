@@ -3,7 +3,7 @@
     "backend-contracts-a": {
       "group": "backend-contracts",
       "mode": "shell",
-      "predicted_gate_seconds": 722.23,
+      "predicted_gate_seconds": 723.33,
       "shards": 2,
       "step": "Verify remaining fast local contracts (shard a of 2)",
       "steps": [
@@ -142,6 +142,10 @@
         {
           "measured_s": 2.1,
           "name": "python3 tests/regression/check_fma_recurrence_product.py --lccc target/fastbuild/lccc"
+        },
+        {
+          "measured_s": 1.1,
+          "name": "python3 tests/regression/check_two_address_tie_order.py --lccc target/fastbuild/lccc"
         },
         {
           "measured_s": 105.1,

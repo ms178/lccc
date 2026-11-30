@@ -260,9 +260,18 @@ CCC_NO_BT_ADC_FUSION=1 "$CCC" -O2 -S "$tmp/rows.c" -o "$tmp/rows-noadc.s"
 CCC_SIMPLIFY_SKIP=cast_sign_range "$CCC" -O2 -S "$tmp/rows.c" -o "$tmp/rows-nofold.s"
 CCC_SIMPLIFY_SKIP=cast_sign_range CCC_NO_BT_ADC_FUSION=1 \
     "$CCC" -O2 -S "$tmp/rows.c" -o "$tmp/rows-nofold-noadc.s"
+# The operand-order kill switch is the provenance control for the
+# kill-switch counts of `guarded_set` and `select_clear` (see the note below).
+CCC_NO_BIT_SELECT=1 CCC_DISABLE_PASSES=tieorder \
+    "$CCC" -O2 -S "$tmp/rows.c" -o "$tmp/rows-off-notie.s"
 # label on off: the folded count and the kill-switch count.
 # (`guarded_set` under `CCC_NO_BIT_SELECT=1` drops 11 -> 10 with `Select`
-# `false_val` coalescing eliminating the pre-cmov move; `on` stays 3 `btsl`.)
+# `false_val` coalescing eliminating the pre-cmov move, and 10 -> 9 with
+# src/passes/tie_order.rs: of `m | (1u << i)` the mask is not read again and
+# `m` is -- the select needs it -- so the `or` overwrites the mask,
+# `orl %edi, %eax`, where it used to copy `m` first.  `on` stays 3 `btsl`.
+# `select_clear` drops 12 -> 11 the same way: `x & ~m` overwrites the
+# complemented mask, `andl %edi, %edx`.)
 while read -r label on off; do
     expect "$label" "$on" rows-on.s
     expect "$label" "$off" rows-off.s
@@ -273,12 +282,33 @@ branch_clear 7 15
 branch_eq 5 8
 branch_not 5 9
 cond_tail 4 6
-guarded_set 3 10
-select_clear 3 12
+guarded_set 3 9
+select_clear 3 11
 msb_test 9 11
 not_test 4 8
 keep_sext_mask 8 8
 ROWS
+# Provenance of the 9 and the 11: with the operand ordering off they are the
+# 10 and the 12 these rows were pinned at, and no other kill-switch count of
+# the table moves with the switch -- a bare count update without this
+# control would be a rebaseline.
+while read -r label off; do
+    expect "$label" "$off" rows-off-notie.s
+done <<'ROWS'
+test_clear 13
+test_set 10
+branch_clear 15
+branch_eq 8
+branch_not 9
+cond_tail 6
+guarded_set 10
+select_clear 12
+msb_test 11
+not_test 8
+keep_sext_mask 8
+ROWS
+want rows-off.s guarded_set 'orl[[:space:]]+%edi, %e[a-d]x'
+want rows-off.s select_clear 'andl[[:space:]]+%edi, %e[a-d]x'
 want rows-on.s test_clear 'btr[lq][[:space:]]'
 want rows-on.s test_set 'bts[lq][[:space:]]'
 want rows-on.s branch_eq 'bt[lq][[:space:]]'

@@ -390,6 +390,10 @@ gate "sibcall-shapes" fast \
 # the controls, on x86-64 with FMA3 and AArch64 (see the script's header).
 gate "fma-recurrence-product" fast \
     python3 tests/regression/check_fma_recurrence_product.py --lccc "$LCCC"
+# Which operand a commutative operation overwrites: no register copy in the
+# recurrence loops, the pins, the controls (see the script's header).
+gate "two-address-tie-order" fast \
+    python3 tests/regression/check_two_address_tie_order.py --lccc "$LCCC"
 # Where `vzeroupper` stands: the second reader of the assembly with its
 # controls, the places, and what must not be there (see the script's header).
 gate "vzeroupper-placement" fast \

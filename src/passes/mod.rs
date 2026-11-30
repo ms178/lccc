@@ -115,6 +115,7 @@ pub(crate) mod sret_copy_elision;
 pub(crate) mod store_load_forward;
 pub(crate) mod switch_lut;
 pub(crate) mod tail_call_elim;
+mod tie_order;
 pub(crate) mod univsr;
 pub(crate) mod use_def;
 pub(crate) mod vec_addr_fold;
@@ -5172,6 +5173,26 @@ pub(crate) fn run_passes(
     if fused_multiply_add && !pass_disabled(&disabled, "fmaorder") {
         module.for_each_function(|f| fma_chain_order::run_function(f, fp_contract));
         verify::verify_after_pass(module, "fmaorder");
+    }
+
+    // Phase 11g'': x86 instructions overwrite an operand with the result;
+    // of a commutative operation's two, the one that is not read again is
+    // the one to overwrite (tie_order.rs).  It runs last of the passes that
+    // write operands, so the order it leaves is the order the backend ties.
+    // What is tied where is measured there: scalar SSE floating point on
+    // x86-64 without AVX; integer addition on IA-32 only (`lea` on x86-64).
+    // AArch64 and RISC-V name every destination.  Pass name: "tieorder".
+    if matches!(
+        target,
+        crate::backend::Target::X86_64 | crate::backend::Target::I686
+    ) && !pass_disabled(&disabled, "tieorder")
+    {
+        let ties = tie_order::Ties {
+            float: target == crate::backend::Target::X86_64 && !x86_isa.avx,
+            int_add: target == crate::backend::Target::I686,
+        };
+        module.for_each_function(|f| tie_order::run_function(f, ties));
+        verify::verify_after_pass(module, "tieorder");
     }
 
     // Producer ranges survive copies/casts without conflating carrier widths.
