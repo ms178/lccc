@@ -4782,6 +4782,35 @@ fn reduction_step(
         && matches!(addend, Operand::Value(a) if accumulator_dests.contains(&a.0))
 }
 
+/// A float `Sub` into the accumulator web whose PRODUCT is what carries the
+/// recurrence: one factor of the multiply is a member of the web and the
+/// other operand of the subtraction is not, as in `s' = s * a - x` and
+/// `s' = x - s * a`.
+///
+/// This is the opposite of a reduction step.  There the accumulator is the
+/// operand the product is subtracted from, and fusing would put the
+/// multiply's latency on a chain that had only the subtraction's.  Here the
+/// multiply IS on the chain -- the next `s` cannot start before `s * a` --
+/// and fusing takes it off: a multiply and a subtract (8 cycles on every x86
+/// core since Haswell) become one fused instruction (4).  Measured on an Ice
+/// Lake Xeon, ns per iteration: `s = s * a - x[i]` 2.41 split, 1.19 for GCC
+/// 16.2 and Clang 23.1.5, which fuse it.
+fn recurrence_product(
+    accumulator_dests: &FxHashSet<u32>,
+    factors: (&Operand, &Operand),
+    product: u32,
+    lhs: &Operand,
+    rhs: &Operand,
+) -> bool {
+    let carried =
+        |op: &Operand| matches!(op, Operand::Value(v) if accumulator_dests.contains(&v.0));
+    let other = match (lhs, rhs) {
+        (Operand::Value(v), other) | (other, Operand::Value(v)) if v.0 == product => other,
+        _ => return false,
+    };
+    (carried(factors.0) || carried(factors.1)) && !carried(other)
+}
+
 fn detect_mul_add_fusions(
     block: &BasicBlock,
     use_counts: &[u32],
@@ -4816,13 +4845,14 @@ fn detect_mul_add_fusions(
     let mut claimed_adds: FxHashSet<usize> = FxHashSet::default();
 
     for (idx, inst) in block.instructions.iter().enumerate() {
-        let (mul_dest, mul_ty) = match inst {
+        let (mul_dest, mul_ty, factors) = match inst {
             Instruction::BinOp {
                 dest,
                 op: IrBinOp::Mul,
+                lhs,
+                rhs,
                 ty,
-                ..
-            } => (dest, ty),
+            } => (dest, ty, (lhs, rhs)),
             _ => continue,
         };
         if (mul_ty.is_float() && !fuse_float)
@@ -4892,7 +4922,8 @@ fn detect_mul_add_fusions(
                 // Float Sub fusion: `a - b*c` -> fmsub, `b*c - a` -> fnmsub
                 // (both single-rounding, matching GCC -ffp-contract=fast).
                 // Subs whose dest is a loop-carried accumulator stay split
-                // (see accumulator_dests above).
+                // (see accumulator_dests above) -- unless the product is
+                // what carries the recurrence (`recurrence_product`).
                 Instruction::BinOp {
                     dest: sub_dest,
                     op: IrBinOp::Sub,
@@ -4902,7 +4933,14 @@ fn detect_mul_add_fusions(
                     ..
                 } if mul_ty.is_float()
                     && fuse_float_sub
-                    && !accumulator_dests.contains(&sub_dest.0) =>
+                    && (!accumulator_dests.contains(&sub_dest.0)
+                        || recurrence_product(
+                            accumulator_dests,
+                            factors,
+                            product_val,
+                            lhs,
+                            rhs,
+                        )) =>
                 {
                     add_idx = Some(scan);
                     add_lhs_r = Some(lhs);
@@ -5083,13 +5121,14 @@ fn detect_gap_fma_fusions(
     }
     let fp_int = FpIntHelper;
     for (idx, inst) in block.instructions.iter().enumerate() {
-        let (mul_dest, mul_ty) = match inst {
+        let (mul_dest, mul_ty, factors) = match inst {
             Instruction::BinOp {
                 dest,
                 op: IrBinOp::Mul,
+                lhs,
+                rhs,
                 ty,
-                ..
-            } => (dest, ty),
+            } => (dest, ty, (lhs, rhs)),
             _ => continue,
         };
         if !mul_ty.is_float() || matches!(mul_ty, IrType::F128) {
@@ -5162,13 +5201,17 @@ fn detect_gap_fma_fusions(
                     // between the multiply and the subtract).
                     let sub_ok = *partner_op == IrBinOp::Add || fuse_float_sub;
                     // Accumulator gate mirrors the adjacent detector: a
-                    // plain-Add reduction step (`reduction_step`) and any
+                    // plain-Add reduction step (`reduction_step`) and a
                     // Sub into the accumulator web stay split, since fusing
-                    // them lengthens the serial dependency chain.
+                    // them lengthens the serial dependency chain -- unless
+                    // the product is what carries the chain
+                    // (`recurrence_product`: `s = s * a - x[i]`, the load
+                    // of `x[i]` being the gap).
                     let chain_step = if *partner_op == IrBinOp::Add {
                         reduction_step(accumulator_dests, add_dest.0, mul_dest.0, lhs, rhs)
                     } else {
                         accumulator_dests.contains(&add_dest.0)
+                            && !recurrence_product(accumulator_dests, factors, mul_dest.0, lhs, rhs)
                     };
                     if mul_used
                         && add_ty == mul_ty
