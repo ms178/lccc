@@ -6385,6 +6385,72 @@ fn emit_init_fini_arrays(
     }
 }
 
+/// One `asm` statement of a naked function, whose body is its statements'
+/// text and nothing else.
+///
+/// The text is a template like any other (`common::asm_template`), and it
+/// used to be written out raw: the `%%rax` of an extended statement reached
+/// the assembler with both percent signs, and `jmp %P0` with an `"i"`
+/// operand as it stands.  GCC documents basic statements as the only ones
+/// to rely on in a naked function, and prints the others all the same
+/// (16.2: `movq %rax, %rbx`, `movq $42, %rbx`, `jmp target`).
+///
+/// A statement whose operands are all constants needs no register and no
+/// frame to print them, and goes the way of every statement.  Any other
+/// operand would have to be loaded by code a naked function does not have;
+/// its statement is printed with the reference left in, which the assembler
+/// reports.
+fn emit_naked_asm(cg: &mut dyn ArchCodegen, inst: &Instruction) {
+    use crate::backend::inline_asm::{
+        expand_dialect_alternatives, expand_unique_labels, has_unique_label_marker,
+    };
+    use crate::common::asm_constraints::constraint_is_immediate_only;
+    let Instruction::InlineAsm {
+        template,
+        outputs,
+        inputs,
+        clobbers,
+        operand_types,
+        goto_labels,
+        input_symbols,
+        seg_overrides,
+    } = inst
+    else {
+        return;
+    };
+    let constants_only = outputs.is_empty()
+        && goto_labels.is_empty()
+        && !inputs.is_empty()
+        && inputs
+            .iter()
+            .all(|(constraint, ..)| constraint_is_immediate_only(constraint));
+    if constants_only {
+        cg.emit_inline_asm_with_segs(
+            template,
+            outputs,
+            inputs,
+            clobbers,
+            operand_types,
+            goto_labels,
+            input_symbols,
+            seg_overrides,
+        );
+        return;
+    }
+    let text = expand_dialect_alternatives(template);
+    let text = if has_unique_label_marker(&text) {
+        let id = cg.state().next_label_id();
+        std::borrow::Cow::Owned(expand_unique_labels(&text, id))
+    } else {
+        text
+    };
+    if text.contains("%%") {
+        cg.emit_raw_inline_asm(&text.replace("%%", "%"));
+    } else {
+        cg.emit_raw_inline_asm(&text);
+    }
+}
+
 /// Frame-pointer names that inline asm may capture. Bare `"fp"` is *not*
 /// listed: it matches `fpsr` / `__fp16` and wrongly forces a frame pointer.
 fn template_mentions_frame_pointer(template: &str) -> bool {
@@ -6899,9 +6965,7 @@ fn generate_function_body(
     if func.is_naked {
         for block in &func.blocks {
             for inst in &block.instructions {
-                if let Instruction::InlineAsm { template, .. } = inst {
-                    cg.emit_raw_inline_asm(template);
-                }
+                emit_naked_asm(cg, inst);
             }
         }
         if emit_cfi {

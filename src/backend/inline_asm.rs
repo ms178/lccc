@@ -663,23 +663,25 @@ pub(crate) fn expand_unique_labels(template: &str, id: u32) -> String {
     out
 }
 
-/// This handles the syntax used in GCC's `<cpuid.h>` for i686 CPUID detection.
-/// Expand GCC assembler-dialect alternatives in an inline-assembly template.
+/// Expand GCC assembler-dialect alternatives in an inline-assembly template
+/// (the syntax GCC's `<cpuid.h>` uses for i686 CPUID detection).
 ///
-/// Two independent conditions gate this, both measured against GCC 16.2 and
-/// then read back from `gcc/final.cc::output_asm_insn`:
+/// The target must have more than one assembler dialect (`ASSEMBLER_DIALECT`
+/// in `gcc/final.cc::output_asm_insn`, which only i386 defines) -- see
+/// [`target_has_assembler_dialects`]. On AArch64/RISC-V `{`, `}` and `|` are
+/// ordinary text, which is what makes `ld1 {v0.4s}, [%0]` work there.
 ///
-/// * The target must have more than one assembler dialect (`ASSEMBLER_DIALECT`,
-///   which only i386 defines) -- see [`target_has_assembler_dialects`]. On
-///   AArch64/RISC-V `{`, `}` and `|` are ordinary text, which is what makes
-///   `ld1 {v0.4s}, [%0]` work there.
-/// * The statement must be *extended* asm. GCC lowers an asm carrying operands,
-///   clobbers or goto labels to `ASM_OPERANDS`, which runs through
-///   `output_asm_insn`; a basic asm (none of those) becomes `ASM_INPUT` and is
-///   emitted verbatim, braces and all. `volatile` is irrelevant.
+/// Every template is expanded.  GCC expands the template of an *extended*
+/// statement -- one with a colon, whether or not an operand, a clobber or a
+/// label follows it (measured, 16.2: `asm("nop # {a|b}" : )` prints `nop #
+/// a`) -- and prints the text of a basic one as written.  The parser hands a
+/// basic statement on as the template that prints its text, braces escaped
+/// (`common::asm_template`), so the kind is not asked here; it used to be
+/// guessed from the operand lists, which kept the braces of an extended
+/// statement that has none.
 ///
-/// When both hold, `{...}` keeps the first (AT&T) alternative and the braces
-/// disappear -- including the pipeless `{l}` of `mov{l}`, and including AVX-512
+/// `{...}` keeps the first (AT&T) alternative and the braces disappear --
+/// including the pipeless `{l}` of `mov{l}`, and including AVX-512
 /// decorators, which is exactly why GCC documents `%{` / `%}` as the way to
 /// write a literal brace. `%|` likewise yields a literal `|`.
 ///
@@ -694,8 +696,8 @@ pub(crate) fn expand_unique_labels(template: &str, id: u32) -> String {
 /// report the problem instead of inventing text.
 ///
 /// [`target_has_assembler_dialects`]: crate::common::types::target_has_assembler_dialects
-pub fn expand_dialect_alternatives(template: &str, extended: bool) -> Cow<'_, str> {
-    if !extended || !crate::common::types::target_has_assembler_dialects() {
+pub fn expand_dialect_alternatives(template: &str) -> Cow<'_, str> {
+    if !crate::common::types::target_has_assembler_dialects() {
         return Cow::Borrowed(template);
     }
     // Outside a group `}` and `|` are literal, so only an opener or one of the
@@ -849,21 +851,18 @@ pub fn inline_asm_is_register_inert<'a>(
     template: &str,
     constraints: impl IntoIterator<Item = &'a str>,
     has_goto_labels: bool,
-    has_clobbers: bool,
 ) -> bool {
     fn memory_only(constraint: &str) -> bool {
         let class = constraint.trim_start_matches(['=', '+', '&', '%']);
         !class.is_empty() && class.chars().all(|c| matches!(c, 'm' | 'o' | 'V'))
     }
-    let mut constraints = constraints.into_iter().peekable();
-    // GCC's ASM_OPERANDS/ASM_INPUT split: operands, clobbers or goto labels
-    // make the statement extended. The emitter computes the same predicate
-    // from the same four lists, so liveness and emission can never disagree
-    // about whether the template is empty.
-    let extended = constraints.peek().is_some() || has_goto_labels || has_clobbers;
+    // The emitter asks the same question of the same expansion, so liveness
+    // and emission cannot disagree about whether the template is empty.
     !has_goto_labels
-        && inline_asm_template_has_no_instructions(&expand_dialect_alternatives(template, extended))
-        && constraints.all(|c| memory_only(c) || constraint_is_immediate_only(c))
+        && inline_asm_template_has_no_instructions(&expand_dialect_alternatives(template))
+        && constraints
+            .into_iter()
+            .all(|c| memory_only(c) || constraint_is_immediate_only(c))
 }
 
 pub fn emit_inline_asm_common_impl(
@@ -878,15 +877,8 @@ pub fn emit_inline_asm_common_impl(
     markers: Option<(&'static str, &'static str)>,
     seg_overrides: &[AddressSpace],
 ) {
-    // GCC processes dialect alternatives only for extended asm (operands,
-    // clobbers or goto labels -> ASM_OPERANDS); basic asm is ASM_INPUT and is
-    // emitted verbatim. `volatile` does not enter into it.
-    let extended_asm = !outputs.is_empty()
-        || !inputs.is_empty()
-        || !clobbers.is_empty()
-        || !goto_labels.is_empty();
     // The dialect expansion decides whether any instruction exists at all.
-    let dialect_expanded = expand_dialect_alternatives(template, extended_asm);
+    let dialect_expanded = expand_dialect_alternatives(template);
     let template_is_empty = inline_asm_template_has_no_instructions(&dialect_expanded);
 
     emitter.reset_scratch_state();
@@ -972,7 +964,6 @@ pub fn emit_inline_asm_common_impl(
                     .map(|(c, ..)| c.as_str())
                     .chain(inputs.iter().map(|(c, ..)| c.as_str())),
                 false,
-                !clobbers.is_empty(),
             ))
     {
         return;
@@ -2511,30 +2502,34 @@ mod dialect_alternative_tests {
             ("%{a%|b%}", "{a|b}"),
         ] {
             assert_eq!(
-                expand_dialect_alternatives(input, true).as_ref(),
+                expand_dialect_alternatives(input).as_ref(),
                 want,
                 "{input:?}"
             );
         }
     }
 
-    /// GCC lowers a basic asm (no operands, no clobbers, no labels) to
-    /// ASM_INPUT and emits the string verbatim. Measured: `nop {solo}` and
-    /// `nop {a|b}` both survive unchanged, while adding `::: "memory"` alone
-    /// turns them into `nop solo` / `nop a`.
+    /// GCC prints the text of a basic asm (no colon) as written: `nop {solo}`
+    /// and `nop {a|b}` survive, while a colon alone turns them into `nop
+    /// solo` / `nop a` (measured, 16.2).  The parser hands basic text on as
+    /// the template that prints it, and this expansion gives the text back.
     #[test]
-    fn basic_asm_is_verbatim() {
+    fn basic_text_comes_back_as_written() {
+        use crate::common::asm_template::basic_as_extended;
         let _g = TargetGuard::new(62);
-        for input in [
+        for text in [
             "nop {solo}",
             "nop {a|b}",
             "mov{l} %eax",
             "%{lit%}",
             "{unterminated",
+            "a | b } c {",
+            "vmovdqa32 %zmm0, %zmm1{%k1}{z}",
+            "nop # %k1 %0 %% %= {a|b} %{",
         ] {
-            let out = expand_dialect_alternatives(input, false);
-            assert!(matches!(out, std::borrow::Cow::Borrowed(_)), "{input:?}");
-            assert_eq!(out.as_ref(), input);
+            let template = basic_as_extended(text);
+            let printed = expand_dialect_alternatives(&template).replace("%%", "%");
+            assert_eq!(printed, text, "{template:?}");
         }
     }
 
@@ -2546,17 +2541,14 @@ mod dialect_alternative_tests {
         for machine in [183u16, 243, 40] {
             let _g = TargetGuard::new(machine);
             for input in ["ld1 {v0.4s}, [%0]", "nop {a|b}", "mov{l} %0", "%{lit%}"] {
-                let out = expand_dialect_alternatives(input, true);
+                let out = expand_dialect_alternatives(input);
                 assert!(matches!(out, std::borrow::Cow::Borrowed(_)), "{input:?}");
                 assert_eq!(out.as_ref(), input);
             }
         }
         // i686 is the other dialect-carrying machine (EM_386).
         let _g = TargetGuard::new(3);
-        assert_eq!(
-            expand_dialect_alternatives("mov{l} %0", true).as_ref(),
-            "movl %0"
-        );
+        assert_eq!(expand_dialect_alternatives("mov{l} %0").as_ref(), "movl %0");
     }
 
     /// GCC diagnoses nested and unterminated groups. This pass has no
@@ -2566,7 +2558,7 @@ mod dialect_alternative_tests {
     fn malformed_groups_pass_through_untouched() {
         let _g = TargetGuard::new(62);
         for input in ["{a{b|c}|d}", "{unterminated", "{a|", "{a|b", "{", "x{a|b%"] {
-            let out = expand_dialect_alternatives(input, true);
+            let out = expand_dialect_alternatives(input);
             assert!(matches!(out, std::borrow::Cow::Borrowed(_)), "{input:?}");
             assert_eq!(out.as_ref(), input);
         }
@@ -2578,24 +2570,24 @@ mod dialect_alternative_tests {
     fn double_percent_is_left_for_the_substitutor() {
         let _g = TargetGuard::new(62);
         assert_eq!(
-            expand_dialect_alternatives("mov{l} %%eax, %%ebx", true).as_ref(),
+            expand_dialect_alternatives("mov{l} %%eax, %%ebx").as_ref(),
             "movl %%eax, %%ebx"
         );
-        assert_eq!(expand_dialect_alternatives("%%=", true).as_ref(), "%%=");
+        assert_eq!(expand_dialect_alternatives("%%=").as_ref(), "%%=");
     }
 
     #[test]
     fn multibyte_text_is_never_split() {
         let _g = TargetGuard::new(62);
         let text = "# caf\u{e9} \u{1f980} {att|intel} \u{20ac}";
-        let out = expand_dialect_alternatives(text, true);
+        let out = expand_dialect_alternatives(text);
         assert_eq!(out.as_ref(), "# caf\u{e9} \u{1f980} att \u{20ac}");
         assert!(out.chars().all(|c| c != '\u{fffd}'));
         // A multi-byte character inside the dropped alternative must not be
         // sliced through either.
         let inner = "{\u{1f980}\u{20ac}|keep} tail";
         assert_eq!(
-            expand_dialect_alternatives(inner, true).as_ref(),
+            expand_dialect_alternatives(inner).as_ref(),
             "\u{1f980}\u{20ac} tail"
         );
     }
@@ -2621,7 +2613,7 @@ mod dialect_alternative_tests {
             for _ in 0..len {
                 text.push_str(ALPHABET[(next() % ALPHABET.len() as u64) as usize]);
             }
-            let out = expand_dialect_alternatives(&text, true);
+            let out = expand_dialect_alternatives(&text);
             assert!(out.len() <= text.len(), "{text:?} -> {out:?}");
             if let std::borrow::Cow::Owned(ref buf) = out {
                 assert_eq!(buf.capacity(), text.len(), "reallocated for {text:?}");
@@ -2634,19 +2626,16 @@ mod dialect_alternative_tests {
     #[test]
     fn an_escaped_brace_does_not_open_a_group() {
         let _g = TargetGuard::new(62);
+        assert_eq!(expand_dialect_alternatives("%{a|b%}").as_ref(), "{a|b}");
         assert_eq!(
-            expand_dialect_alternatives("%{a|b%}", true).as_ref(),
-            "{a|b}"
-        );
-        assert_eq!(
-            expand_dialect_alternatives("%{a|b%} {c|d}", true).as_ref(),
+            expand_dialect_alternatives("%{a|b%} {c|d}").as_ref(),
             "{a|b} c"
         );
         // A lone trailing percent and a percent before a multi-byte character
         // are copied, never sliced through.
-        assert_eq!(expand_dialect_alternatives("nop %", true).as_ref(), "nop %");
+        assert_eq!(expand_dialect_alternatives("nop %").as_ref(), "nop %");
         assert_eq!(
-            expand_dialect_alternatives("%\u{1f980}{a|b}", true).as_ref(),
+            expand_dialect_alternatives("%\u{1f980}{a|b}").as_ref(),
             "%\u{1f980}a"
         );
     }
@@ -2751,7 +2740,7 @@ mod dialect_alternative_tests {
             }
             let want = reference(&text).unwrap_or_else(|| text.clone());
             assert_eq!(
-                expand_dialect_alternatives(&text, true).as_ref(),
+                expand_dialect_alternatives(&text).as_ref(),
                 want,
                 "case {case}: {text:?}"
             );

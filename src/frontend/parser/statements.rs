@@ -624,6 +624,16 @@ impl Parser {
         self.expect_context(&TokenKind::LParen, "after 'asm'");
 
         let template = self.parse_asm_string();
+        // A colon makes the statement extended, whatever follows it; without
+        // one the text is the assembler's as written.  The text of a basic
+        // statement is handed on as the template that prints it, so nothing
+        // behind the parser has to know the kind (`common::asm_template`).
+        let basic = !matches!(self.peek(), TokenKind::Colon);
+        let template = if basic {
+            crate::common::asm_template::basic_as_extended(&template).into_owned()
+        } else {
+            template
+        };
 
         let mut outputs = Vec::new();
         let mut inputs = Vec::with_capacity(8);
@@ -655,7 +665,10 @@ impl Parser {
         }
 
         self.expect_closing(&TokenKind::RParen, open);
-        self.validate_inline_asm(&template, &outputs, &inputs, goto_labels.len(), open);
+        // A basic statement has no operand and no reference to one.
+        if !basic {
+            self.validate_inline_asm(&template, &outputs, &inputs, goto_labels.len(), open);
+        }
         let asm_target =
             asm_validate::AsmTarget::from_elf_machine(crate::common::types::target_elf_machine());
         for problem in asm_validate::validate_clobbers(&clobbers, asm_target) {

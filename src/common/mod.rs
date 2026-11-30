@@ -1,5 +1,6 @@
 pub(crate) mod asm_constraints;
 pub(crate) mod asm_scan;
+pub(crate) mod asm_template;
 pub(crate) mod avx_test;
 pub(crate) mod avx_widen;
 // Public: the standalone driver binaries must use the same best-effort CLI
