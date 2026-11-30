@@ -410,10 +410,17 @@ pub(crate) fn check_lock_prefixes(
     }
     let lower = instr.mnemonic.to_ascii_lowercase();
     let stem = prefix_stem(&lower);
-    let has_mem = instr
-        .operands
-        .iter()
-        .any(|op| matches!(op, Operand::Memory(_)));
+    // A bare symbol is memory too, at its absolute address
+    // (`normalize_bare_label`).  The x86-64 encoder has spelled it out as
+    // such by now; the IA-32 one comes here first, and `lock incl counter`
+    // -- the commonest way to count something in 32-bit assembly -- was
+    // refused there as not lockable.
+    let is_mem = |op: &Operand| match op {
+        Operand::Memory(_) => true,
+        Operand::Label(symbol) => !symbol.starts_with('{'),
+        _ => false,
+    };
+    let has_mem = instr.operands.iter().any(is_mem);
     let lockable = (stem == "xchg" || LOCKABLE_STEMS.contains(&stem.as_str())) && has_mem;
     if has_lock && !lockable {
         return Err("expecting lockable instruction after `lock'".to_string());
@@ -431,7 +438,7 @@ pub(crate) fn check_lock_prefixes(
     }
     if has_xrelease {
         if stem == "mov" {
-            let mem_dst = matches!(instr.operands.last(), Some(Operand::Memory(_)));
+            let mem_dst = instr.operands.last().is_some_and(is_mem);
             if !mem_dst {
                 return Err(
                     "memory destination needed for instruction `mov' after `xrelease'".to_string(),
@@ -506,7 +513,7 @@ pub(crate) fn has_vector_prefix(body: &[u8], long: bool) -> bool {
 /// bare label in operand position as a memory reference. (`*`-indirect
 /// forms are `Operand::Indirect`, never bare labels, so they are
 /// unaffected either way.)
-fn mnemonic_takes_label(mnemonic: &str) -> bool {
+pub(crate) fn mnemonic_takes_label(mnemonic: &str) -> bool {
     // GAS mnemonics are case-insensitive (`CALL foo` == `call foo`); the
     // kernel's assembly uses both spellings.  Normalize before matching or
     // `CALL`/`JMP` lose their label classification and the bare label

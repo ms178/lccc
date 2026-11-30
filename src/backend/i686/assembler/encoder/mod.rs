@@ -310,6 +310,13 @@ pub struct InstructionEncoder {
     /// one 0x66; a body that already carries 0x66 is a GAS error. The
     /// offset of a direct branch is as wide as the word says.
     pub(super) explicit_data: bool,
+    /// `xacquire` or `xrelease` stands in front of the instruction under
+    /// way.  The store of the accumulator to an absolute address then
+    /// takes the ModRM form (`xrelease movl %eax, counter` = F3 89 05, GNU
+    /// as 2.47): the one-byte-shorter `A2`/`A3` form is not an instruction
+    /// the hint may stand in front of, and a processor without TSX would
+    /// read `F3 A3` as a repeated store.
+    pub(super) hle_word: bool,
     /// The instruction under way was written from a row learned from GNU
     /// as (the 64-bit encoder's `learned`): the row said which registers
     /// and which decorations it takes, and the checks that go by the
@@ -357,6 +364,7 @@ impl InstructionEncoder {
             sized_op_callw: false,
             explicit_addr: false,
             explicit_data: false,
+            hle_word: false,
             learned_row: false,
         }
     }
@@ -394,7 +402,39 @@ impl InstructionEncoder {
     /// Encode one instruction atomically: callers may reuse this encoder
     /// after an error without exposing an emitted prefix, a stale relocation
     /// or a shifted location counter to the next instruction.
+    ///
+    /// A bare symbol in operand position is memory at the symbol's address
+    /// (`incl counter`), except where it is where a branch goes.  The
+    /// 64-bit encoder spells every one out as such before it looks at the
+    /// instruction; here each instruction reads the bare symbol itself, and
+    /// those that never learned to refused it: `xchgl %eax, counter`,
+    /// `shll $1, counter`, `imull counter, %eax`, `sete counter`, `cmovel
+    /// counter, %eax`, `bsfl counter, %eax`, `fldcw counter`, `movw %ds,
+    /// counter`, `prefetcht0 counter`, `ldmxcsr counter` and twenty more
+    /// were "unsupported operands" or "requires memory operand" at -m32 and
+    /// assembled at -m64.  An instruction that is refused with a bare
+    /// symbol is encoded with the symbol spelled out as the memory it is;
+    /// the ones that read it themselves are as they were.
     fn encode_as_written(&mut self, instr: &Instruction) -> Result<(), String> {
+        use crate::backend::x86::assembler::encoder::mnemonic_takes_label;
+        let refused = match self.encode_atomically(instr) {
+            Ok(()) => return Ok(()),
+            Err(refused) => refused,
+        };
+        let bare_symbol = |op: &Operand| matches!(op, Operand::Label(s) if !s.starts_with('{'));
+        if mnemonic_takes_label(&instr.mnemonic) || !instr.operands.iter().any(bare_symbol) {
+            return Err(refused);
+        }
+        let mut spelled_out = instr.clone();
+        spelled_out
+            .operands
+            .iter_mut()
+            .for_each(normalize_bare_label);
+        self.encode_atomically(&spelled_out).map_err(|_| refused)
+    }
+
+    /// [`Self::encode_as_written`] for the operands as they stand.
+    fn encode_atomically(&mut self, instr: &Instruction) -> Result<(), String> {
         let bytes = self.bytes.len();
         let relocations = self.relocations.len();
         let offset = self.offset;
@@ -440,6 +480,7 @@ impl InstructionEncoder {
         let mut pfx: Vec<u8> = Vec::new();
         self.explicit_addr = false;
         self.explicit_data = false;
+        self.hle_word = false;
         let (mut has_lock, mut has_xacquire, mut has_xrelease) = (false, false, false);
         // The segment a prefix word names (`cs nop`, `es movsb`, and
         // `notrack`, which is `ds`'s byte). One to an instruction: GNU as
@@ -537,6 +578,7 @@ impl InstructionEncoder {
         // instruction on memory (`lock addl %eax, %ebx` was `F0 01 C3`,
         // which no processor runs).
         check_lock_prefixes(instr, has_lock, has_xacquire, has_xrelease)?;
+        self.hle_word = has_xacquire || has_xrelease;
         pfx.sort_by_key(|&b| b == 0xF0);
         let body_prefix_count = pfx.len();
         for b in &pfx {
@@ -5415,6 +5457,94 @@ mod prefix_word_tests {
             Ok(bytes) => panic!("`{line}` was assembled: {bytes}"),
             Err(error) => error,
         }
+    }
+
+    /// `lock` and the HLE hints in front of an instruction whose memory
+    /// operand is a bare symbol: memory, at the symbol's address.  Every
+    /// `lock` row was "expecting lockable instruction after `lock'", and
+    /// the `xrelease mov` "memory destination needed".  The check ran on
+    /// the operands as they are parsed, where a bare symbol is still a
+    /// label; the x86-64 encoder makes it memory first.
+    #[test]
+    fn a_bare_symbol_is_memory_to_lock() {
+        for (line, bytes) in [
+            ("lock incl counter", "f0 ff 05 00 00 00 00"),
+            ("lock decl counter", "f0 ff 0d 00 00 00 00"),
+            ("lock addl $1, counter", "f0 83 05 00 00 00 00 01"),
+            ("lock xaddl %eax, counter", "f0 0f c1 05 00 00 00 00"),
+            ("lock cmpxchgl %ecx, counter", "f0 0f b1 0d 00 00 00 00"),
+            ("lock incw counter", "66 f0 ff 05 00 00 00 00"),
+            ("lock incb counter", "f0 fe 05 00 00 00 00"),
+            ("lock btsl $1, counter", "f0 0f ba 2d 00 00 00 00 01"),
+            ("lock xchgl %eax, counter", "f0 87 05 00 00 00 00"),
+            ("lock negl counter", "f0 f7 1d 00 00 00 00"),
+            ("lock orl %eax, counter", "f0 09 05 00 00 00 00"),
+            ("xacquire lock incl counter", "f2 f0 ff 05 00 00 00 00"),
+            ("xrelease movl %eax, counter", "f3 89 05 00 00 00 00"),
+            ("xrelease movb %al, counter", "f3 88 05 00 00 00 00"),
+            ("xrelease movl %ebx, counter", "f3 89 1d 00 00 00 00"),
+            // Without the hint the accumulator has its short store.
+            ("movl %eax, counter", "a3 00 00 00 00"),
+            ("movb %al, counter", "a2 00 00 00 00"),
+        ] {
+            assert_eq!(hex(line), bytes, "{line}");
+        }
+        // What is not memory stays refused.
+        for line in [
+            "lock incl %eax",
+            "lock addl $1, %ebx",
+            "lock movl %eax, counter",
+        ] {
+            assert_eq!(
+                fail_msg(line),
+                "expecting lockable instruction after `lock'",
+                "{line}"
+            );
+        }
+    }
+
+    /// A bare symbol is memory to every instruction that takes memory, not
+    /// only to the ones whose encoder spells the case out: each row was
+    /// "unsupported operands" or "requires memory operand" here and
+    /// assembled at -m64.  The bytes are GNU as 2.47's.
+    #[test]
+    fn a_bare_symbol_is_memory_to_every_instruction() {
+        for (line, bytes) in [
+            ("xchgl %eax, counter", "87 05 00 00 00 00"),
+            ("xchgl counter, %ebx", "87 1d 00 00 00 00"),
+            ("xchgw %ax, counter", "66 87 05 00 00 00 00"),
+            ("xchgb %al, counter", "86 05 00 00 00 00"),
+            ("imull counter, %eax", "0f af 05 00 00 00 00"),
+            ("imull $3, counter, %eax", "6b 05 00 00 00 00 03"),
+            ("shll $1, counter", "d1 25 00 00 00 00"),
+            ("shll counter", "d1 25 00 00 00 00"),
+            ("shrl %cl, counter", "d3 2d 00 00 00 00"),
+            ("sarl $3, counter", "c1 3d 00 00 00 00 03"),
+            ("roll $1, counter", "d1 05 00 00 00 00"),
+            ("sete counter", "0f 94 05 00 00 00 00"),
+            ("setne counter", "0f 95 05 00 00 00 00"),
+            ("cmovel counter, %eax", "0f 44 05 00 00 00 00"),
+            ("bsfl counter, %eax", "0f bc 05 00 00 00 00"),
+            ("bsrl counter, %eax", "0f bd 05 00 00 00 00"),
+            ("fldcw counter", "d9 2d 00 00 00 00"),
+            ("fnstcw counter", "d9 3d 00 00 00 00"),
+            ("fnstsw counter", "dd 3d 00 00 00 00"),
+            ("invlpg counter", "0f 01 3d 00 00 00 00"),
+            ("prefetcht0 counter", "0f 18 0d 00 00 00 00"),
+            ("clflush counter", "0f ae 3d 00 00 00 00"),
+            ("ldmxcsr counter", "0f ae 15 00 00 00 00"),
+            ("stmxcsr counter", "0f ae 1d 00 00 00 00"),
+            ("movw %ds, counter", "8c 1d 00 00 00 00"),
+            ("movw counter, %ds", "8e 1d 00 00 00 00"),
+            ("movntil %eax, counter", "0f c3 05 00 00 00 00"),
+        ] {
+            assert_eq!(hex(line), bytes, "{line}");
+        }
+        // Where a branch goes is not memory, and what an instruction
+        // cannot take it still cannot.
+        assert!(hex("jmp counter").starts_with("e9 "));
+        assert!(hex("call counter").starts_with("e8 "));
+        assert!(fail_msg("xchgl counter, counter").contains("xchg"));
     }
 
     /// A segment word is its byte in front of any instruction, first of

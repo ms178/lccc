@@ -144,9 +144,11 @@ impl super::InstructionEncoder {
             }
             (Operand::Register(src), Operand::Memory(mem)) => {
                 // Mirror of the load form: `mov %eax, abs` == A3 <disp>.
+                // Not behind an HLE hint (`hle_word`).
+                let absolute = mem.base.is_none() && mem.index.is_none() && !self.hle_word;
                 let accumulator =
                     (src.name == "eax" && size == 4) || (src.name == "ax" && size == 2);
-                if accumulator && mem.base.is_none() && mem.index.is_none() {
+                if accumulator && absolute {
                     self.sized_op = true;
                     if size == 2 {
                         self.bytes.push(0x66);
@@ -154,7 +156,7 @@ impl super::InstructionEncoder {
                     self.bytes.push(0xA3);
                     return self.encode_i686_moffs(&mem.displacement);
                 }
-                if src.name == "al" && mem.base.is_none() && mem.index.is_none() && size == 1 {
+                if src.name == "al" && absolute && size == 1 {
                     self.sized_op = false;
                     self.bytes.push(0xA2);
                     return self.encode_i686_moffs(&mem.displacement);
@@ -196,8 +198,9 @@ impl super::InstructionEncoder {
                 if size == 2 {
                     self.bytes.push(0x66);
                 }
-                // Accumulator shortform: A2 (byte) / A3 (word/dword).
-                if src_num == 0 {
+                // Accumulator shortform: A2 (byte) / A3 (word/dword).  Not
+                // behind an HLE hint (`hle_word`).
+                if src_num == 0 && !self.hle_word {
                     self.bytes.push(if size == 1 { 0xA2 } else { 0xA3 });
                     return self.encode_abs_addr_disp_only(label);
                 }
