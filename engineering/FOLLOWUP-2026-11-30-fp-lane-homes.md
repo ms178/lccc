@@ -126,5 +126,8 @@ host that matters.
 
 * The vector a call returns is still stored to its home and reloaded for each
   lane after the first (`call_lanes`: 33.5 ms against GCC's 18.3).
-* With FMA, `s = s * a + x * y` fuses `x * y` and leaves the loop-carried
+* With FMA, `s = s * a + x * y` fused `x * y` and left the loop-carried
   multiply on the chain (`dchain`: 29.6 ms against 14.9 for GCC and Clang).
+  That was never a question of where the lanes live.  Done since, in
+  `src/passes/fma_chain_order.rs` (`dchain` 14.8 ms); the kernels and the
+  table are in `tests/bench/cpu_model/fma_recurrence.c`.

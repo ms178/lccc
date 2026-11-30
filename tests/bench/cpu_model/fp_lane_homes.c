@@ -33,8 +33,10 @@
  * and `-O2 -march=native` (AVX-512) within 0.2 ms of the x86-64-v3 columns.
  * A register is faster, or the same to 0.1 ms, in every cell.  (What is left
  * to GCC in `call_lanes` is the vector result itself, which lccc still stores
- * to its home behind the call; what is left in `dchain` with FMA is which of
- * the two products is fused -- the one on the loop-carried chain should be.)
+ * to its home behind the call.  `dchain` with FMA was a question of which of
+ * the two products is fused, not of where the lanes live: since
+ * src/passes/fma_chain_order.rs fuses the one on the loop-carried chain it
+ * is 14.8 ms -- see fma_recurrence.c beside this file.)
  *
  * The checksum printed last is the same for every compiler and switch. */
 #include <stdio.h>

@@ -3002,6 +3002,14 @@ jobs:
         # the four design refusals asserted as refusals, the kill-switch
         # control, runtime parity on-vs-off, and the §5.3 gcc-16.2 shape pin.
         env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_sibcall_shapes.sh
+        # Which product a recurrence fuses (src/passes/fma_chain_order.rs):
+        # in `s = s * a + x * y` and its subtracting forms the product that
+        # carries `s` goes into the fused instruction, on x86-64 with FMA3
+        # and on AArch64 -- by the shape of the loop, by the bits it
+        # returns against the same recurrence written with an explicit fma,
+        # and with the controls that make both checks fail (the pass off)
+        # and that forbid any fused instruction (-ffp-contract=off, no FMA3).
+        python3 tests/regression/check_fma_recurrence_product.py --lccc target/fastbuild/lccc
         # Vectors through calls: generated two-file programs route vectors
         # of ten types into calls (parameters, expressions, nested calls,
         # joins, loops, escaped and volatile locals, function pointers,

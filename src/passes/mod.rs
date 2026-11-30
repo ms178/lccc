@@ -40,6 +40,7 @@ pub(crate) mod difference_compare;
 pub(crate) mod div_by_const;
 pub(crate) mod dse;
 pub(crate) mod expr_sink;
+mod fma_chain_order;
 pub(crate) mod fma_neg_peel;
 pub(crate) mod fortify_fold;
 pub(crate) mod fp_const_hoist;
@@ -5149,6 +5150,28 @@ pub(crate) fn run_passes(
             reassoc_latency::run_function_with_straightline(function, straightline_enabled)
         });
         verify::verify_after_pass(module, "reassoc_lat");
+    }
+
+    // Phase 11g': of the two products of `s = s * a + x * y`, the one on the
+    // loop's recurrence is the one to fuse (fma_chain_order.rs).  The backend
+    // pairs an add with the multiply directly in front of it, so the pass
+    // moves that product there; it changes no value and creates none.
+    // Only where a contraction can follow, which is each backend's own
+    // `supports_fused_float_mul_add`: x86-64 with FMA3 unless contraction is
+    // off, AArch64 under `-ffp-contract=fast`.  (Contraction is off whenever
+    // the floating-point environment is observable.  The RISC-V backend
+    // emits `fmul.d; fadd.d` although `fmadd.d` is in the D extension, and
+    // i686 has no fused form; ordering products for them would move
+    // instructions for nothing.)  Pass name for CCC_DISABLE_PASSES:
+    // "fmaorder".
+    let fused_multiply_add = match target {
+        crate::backend::Target::X86_64 => x86_isa.fma && fp_contract != FpContract::Off,
+        crate::backend::Target::Aarch64 => fp_contract == FpContract::Fast,
+        crate::backend::Target::Riscv64 | crate::backend::Target::I686 => false,
+    };
+    if fused_multiply_add && !pass_disabled(&disabled, "fmaorder") {
+        module.for_each_function(|f| fma_chain_order::run_function(f, fp_contract));
+        verify::verify_after_pass(module, "fmaorder");
     }
 
     // Producer ranges survive copies/casts without conflating carrier widths.
