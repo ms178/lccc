@@ -540,11 +540,25 @@ fn add_missing_prologue_end(body: &mut [String]) {
 /// the `NAME:` label and the `.cfi_endproc` directly before
 /// `.size NAME, .-NAME`, for NAME in `marked`. Identical directives inside
 /// user inline asm (a hand-written function with its own CFI) are kept.
+///
+/// So does the one annotation the prologue writes for the synthesizer: a
+/// Microsoft-ABI function saves `%rdi`, `%rsi` and `%xmm6..15`, which the
+/// synthesizer cannot tell from an ordinary store, so each save is followed
+/// by `# CFI_NONVOL_SAVE <register> <offset>`.  With unwind tables the
+/// synthesizer turns the line into a `.cfi_offset`; without them nothing
+/// consumed it, and every such function's assembly carried up to twelve
+/// comment lines that the same function with tables does not have
+/// (`check_cfi_invariants.sh`, rule 4, as soon as the corpus held a
+/// Microsoft-ABI function).
 fn strip_fn_boundary_markers(asm: &str, marked: &FxHashSet<String>) -> String {
     let mut out = String::with_capacity(asm.len());
     // Set after `NAME:` of a marked function: the next line should be the
     // generated `.cfi_startproc`.
     let mut expect_start = false;
+    // From `NAME:` of a marked function to its `.size`, outside inline asm:
+    // where a save annotation is the prologue's and not the user's comment.
+    let mut in_marked = false;
+    let mut in_app = false;
     let mut last_line_start: Option<(usize, bool)> = None;
     for line in asm.split_inclusive('\n') {
         let t = line.trim();
@@ -554,18 +568,25 @@ fn strip_fn_boundary_markers(asm: &str, marked: &FxHashSet<String>) -> String {
                 continue;
             }
         }
+        match t {
+            "#APP" => in_app = true,
+            "#NO_APP" => in_app = false,
+            _ if in_marked && !in_app && t.starts_with(cfi_synth::NONVOL_SAVE_MARKER) => continue,
+            _ => {}
+        }
         if let Some(name) = t.strip_suffix(':') {
             expect_start = marked.contains(name);
+            in_marked |= expect_start;
         }
         if let Some(rest) = t.strip_prefix(".size ") {
             if let Some((name, expr)) = rest.split_once(',') {
                 let name = name.trim();
                 let expr = expr.trim();
-                if marked.contains(name)
-                    && expr.strip_prefix(".-") == Some(name)
-                    && let Some((start, true)) = last_line_start
-                {
-                    out.truncate(start);
+                if marked.contains(name) && expr.strip_prefix(".-") == Some(name) {
+                    in_marked = false;
+                    if let Some((start, true)) = last_line_start {
+                        out.truncate(start);
+                    }
                 }
             }
         }
@@ -1203,6 +1224,29 @@ mod fn_boundary_marker_tests {
             out,
             "g:\n.cfi_startproc\nnop\n.cfi_endproc\n.size g, .-g\n\
              f:\n.cfi_startproc\nnop\n.cfi_endproc\n    ret\n    .size f, .-f\n"
+        );
+    }
+
+    #[test]
+    fn strips_the_save_annotations_of_a_generated_prologue() {
+        // What a Microsoft-ABI prologue writes for the CFI synthesizer is
+        // nobody's without unwind tables.  The same text in inline asm, in a
+        // function the code generator did not write, and behind the function
+        // is the user's comment and stays.
+        let asm = "g:\n    # CFI_NONVOL_SAVE rdi -24\n    ret\n.size g, .-g\n\
+                   f:\n    .cfi_startproc\n    pushq %rdi\n    # CFI_NONVOL_SAVE rdi -24\n\
+                   \x20   movdqu %xmm6, -48(%rbp)\n    # CFI_NONVOL_SAVE xmm6 -64\n\
+                   #APP\n    # CFI_NONVOL_SAVE rsi -32\n#NO_APP\n\
+                   \x20   ret\n    .cfi_endproc\n    .size f, .-f\n\
+                   \x20   # CFI_NONVOL_SAVE rdi -24\n";
+        let out = strip_fn_boundary_markers(asm, &marked(&["f"]));
+        assert_eq!(
+            out,
+            "g:\n    # CFI_NONVOL_SAVE rdi -24\n    ret\n.size g, .-g\n\
+             f:\n    pushq %rdi\n    movdqu %xmm6, -48(%rbp)\n\
+             #APP\n    # CFI_NONVOL_SAVE rsi -32\n#NO_APP\n\
+             \x20   ret\n    .size f, .-f\n\
+             \x20   # CFI_NONVOL_SAVE rdi -24\n"
         );
     }
 }
