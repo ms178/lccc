@@ -605,7 +605,7 @@ impl Lowerer {
         Operand::Value(dest)
     }
 
-    fn lower_identifier(&mut self, name: &str) -> Operand {
+    pub(super) fn lower_identifier(&mut self, name: &str) -> Operand {
         if crate::frontend::parser::ast::is_function_name_builtin(name) {
             let text = crate::frontend::parser::ast::function_name_builtin_text(
                 name,

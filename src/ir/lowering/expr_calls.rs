@@ -2442,49 +2442,28 @@ impl Lowerer {
         indirect_ret_ty
     }
 
-    /// Load a function pointer from a local or global variable.
+    /// The value of a function pointer variable that a call names: the
+    /// variable, read as every other read of it is.
     ///
-    /// A volatile pointer is read as one: `int (*volatile f)(int)` and
-    /// `static void *(*const volatile wipe)(void *, int, size_t) = memset;`
-    /// are how a program asks for a call the compiler cannot see through,
-    /// and the read was an ordinary load that the initializer's store was
-    /// forwarded to: with `static int h(int a) { return a + 1; }`, `int
-    /// (*volatile f)(int) = h; return f(1);` was `movl $2, %eax`.
+    /// This had a reader of its own, which knew a local, a static local and
+    /// a plain global.  Every global was read by its source name from the
+    /// default address space, so two properties of an object were lost on
+    /// the way to a call and nowhere else:
+    ///
+    /// * an asm label -- `int (*fp)(int) __asm__("storage");` defines
+    ///   `storage` and `fp(1)` read `fp`, an undefined symbol at link time;
+    /// * a named address space -- `int (*__seg_gs fp)(int);` and `fp(1)`
+    ///   read `fp(%rip)` without the `%gs:` of every other read: the wrong
+    ///   memory, silently (Linux declares per-CPU variables this way).
+    ///
+    /// A volatile pointer is read as one, which is what the separate reader
+    /// was last taught: `int (*volatile f)(int) = h; return f(1);` must
+    /// call through `f`, not forward the initializer's store.
+    /// `lower_identifier` reads the same qualifiers, and a symbol version,
+    /// a register variable, a nested function shadowing a global.
     fn load_func_ptr_variable(&mut self, name: &str) -> Value {
-        let (base_addr, volatile) = if let Some(info) = self.func_mut().locals.get(name).cloned() {
-            let addr = if let Some(ref global_name) = info.static_global_name {
-                let addr = self.fresh_value();
-                self.emit(Instruction::GlobalAddr {
-                    dest: addr,
-                    name: global_name.clone(),
-                });
-                addr
-            } else {
-                info.alloca
-            };
-            (addr, info.object_volatile)
-        } else {
-            // Global function pointer
-            let volatile = self
-                .globals
-                .get(name)
-                .is_some_and(|global| global.object_volatile);
-            let addr = self.fresh_value();
-            self.emit(Instruction::GlobalAddr {
-                dest: addr,
-                name: name.to_string(),
-            });
-            (addr, volatile)
-        };
-        let ptr_val = self.fresh_value();
-        self.emit(Instruction::Load {
-            volatile,
-            dest: ptr_val,
-            ptr: base_addr,
-            ty: IrType::Ptr,
-            seg_override: AddressSpace::Default,
-        });
-        ptr_val
+        let value = self.lower_identifier(name);
+        self.operand_to_value(value)
     }
 
     /// Narrow call result if return type is smaller than the widened operation type.
