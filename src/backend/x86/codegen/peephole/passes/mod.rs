@@ -413,6 +413,46 @@ fn pin_param_prestores(store: &LineStore, infos: &mut [LineInfo]) {
     }
 }
 
+/// The vector copy passes over the copies store forwarding has just made,
+/// in the order phase 1 runs them: a result is retargeted and a bracket
+/// closed before a copy is propagated.
+///
+/// The order is the point.  Forwarding turns a spilled operand into a
+/// bracket,
+///
+/// ```text
+///     movaps  %xmm0, %xmm15
+///     paddd   %xmm1, %xmm15
+///     movdqu  %xmm15, %xmm0        (the reload, forwarded)
+///     movd    %xmm0, %eax
+/// ```
+///
+/// which `coalesce_vector_brackets` closes into `paddd %xmm1, %xmm0`.
+/// Propagation alone reads `%xmm15` in the `movd` and drops the copy out:
+/// what is left is a copy in that no pass takes back, one instruction more
+/// than GCC 16.2 in six of `check_x86_simd_integer_results.py`'s SSE2
+/// shapes (`equal16`, `mask16`, `low32`, `signs`, `signs2`, `low64`).
+fn vector_copies_behind_forwarding(
+    store: &mut LineStore,
+    infos: &mut [LineInfo],
+    sk: &dyn Fn(&str) -> bool,
+) -> bool {
+    let mut changed = false;
+    if !sk("vector_copy_retarget") {
+        changed |= vector_copy::retarget_vex_result(store, infos);
+    }
+    if !sk("vector_copy_bracket") {
+        changed |= vector_copy::coalesce_vector_brackets(store, infos);
+    }
+    if !sk("vector_copy_prop") {
+        changed |= vector_copy::propagate_vector_copies(store, infos);
+    }
+    if !sk("vector_copy_dead") {
+        changed |= vector_copy::eliminate_dead_vector_copies(store, infos);
+    }
+    changed
+}
+
 fn pin_volatile_stack_slots(store: &LineStore, infos: &mut [LineInfo]) {
     let mut volatile_slots: Vec<(u8, i32)> = Vec::new();
     for i in 0..store.len() {
@@ -2053,11 +2093,8 @@ fn peephole_optimize_inner(
             global_changed |=
                 vector_copy::eliminate_unobserved_zeroing_self_moves(&store, &mut infos);
         }
-        if has_vec && !sk("vector_copy_prop") {
-            global_changed |= vector_copy::propagate_vector_copies(&mut store, &mut infos);
-        }
-        if has_vec && !sk("vector_copy_dead") {
-            global_changed |= vector_copy::eliminate_dead_vector_copies(&store, &mut infos);
+        if has_vec {
+            global_changed |= vector_copies_behind_forwarding(&mut store, &mut infos, &sk);
         }
         if !sk("spill_deref") {
             global_changed |= spill_deref::fold_spill_deref_roundtrip(&mut store, &mut infos);
@@ -2222,12 +2259,7 @@ fn peephole_optimize_inner(
                 phase2b_pending = false;
                 let mut refed = store_forwarding::global_store_forwarding(&mut store, &mut infos);
                 if refed && has_vec {
-                    if !sk("vector_copy_prop") {
-                        refed |= vector_copy::propagate_vector_copies(&mut store, &mut infos);
-                    }
-                    if !sk("vector_copy_dead") {
-                        refed |= vector_copy::eliminate_dead_vector_copies(&store, &mut infos);
-                    }
+                    refed |= vector_copies_behind_forwarding(&mut store, &mut infos, &sk);
                 }
                 if !sk("dead_pure_writes") {
                     refed |= retire_dead_pure_writes(&store, &mut infos, !sk("dead_flag_writes"));

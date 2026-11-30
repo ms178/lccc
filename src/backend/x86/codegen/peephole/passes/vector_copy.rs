@@ -4357,6 +4357,48 @@ mod tests {
         assert_eq!(got, vec!["vaddsd %xmm1, %xmm0, %xmm0", "ret"], "{got:?}");
     }
 
+    /// `_mm_cvtsi128_si32(_mm_add_epi32(a, b))` as the code generator writes
+    /// it: both operands copied to scratch registers, the sum spilled and
+    /// reloaded into `%xmm0` for the `movd`.
+    const SPILLED_INTEGER_RESULT: &str = "\
+low32:
+.cfi_startproc
+    subq $24, %rsp
+    .cfi_def_cfa_offset 32
+    # LCCC_RET_XMM 0
+    # LCCC_RET_XMM_BITS 512
+    # LCCC_RET_RDX 0
+    # LCCC_RET_RAX 1
+    movaps %xmm0, %xmm15
+    movaps %xmm1, %xmm14
+    paddd %xmm14, %xmm15
+    movups %xmm15, 0(%rsp)
+    movdqu 0(%rsp), %xmm0
+    movd %xmm0, %eax
+    movq %rax, %rdi
+    movl %edi, %eax
+    addq $24, %rsp
+    .cfi_def_cfa_offset 8
+    ret
+.cfi_endproc
+.size low32, .-low32
+";
+
+    #[test]
+    fn a_forwarded_reload_closes_its_bracket_before_a_copy_is_propagated() {
+        // Forwarding the reload leaves `movaps %xmm0, %xmm15; paddd %xmm1,
+        // %xmm15; movdqu %xmm15, %xmm0; movd %xmm0, %eax`: a bracket.  Run
+        // behind forwarding, propagation alone reads `%xmm15` in the `movd`
+        // and the copy out goes; the copy in then has nothing to close
+        // against and stays, an instruction GCC 16.2 does not have.
+        let got = insns(&run(SPILLED_INTEGER_RESULT));
+        assert_eq!(
+            got,
+            vec!["paddd %xmm1, %xmm0", "movd %xmm0, %eax", "ret"],
+            "{got:?}"
+        );
+    }
+
     #[test]
     fn a_cancelling_copy_pair_is_deleted() {
         // `__builtin_copysign` ends with exactly this: a copy out and straight
