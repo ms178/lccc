@@ -546,6 +546,17 @@ pub fn compute_live_intervals_with_hidden_reads(
     func: &IrFunction,
     hidden_reads: &FxHashMap<u32, Vec<u32>>,
 ) -> LivenessResult {
+    compute_live_intervals_with_hidden_and_point_reads(func, hidden_reads, &FxHashMap::default())
+}
+
+/// [`compute_live_intervals_with_hidden_reads`] plus exact `(block_idx, inst_idx)`
+/// hidden operand reads (used by gap-FMA fusion where multiply operands are
+/// re-read at the partner Add/Sub instruction rather than at later consumers).
+pub fn compute_live_intervals_with_hidden_and_point_reads(
+    func: &IrFunction,
+    hidden_reads: &FxHashMap<u32, Vec<u32>>,
+    point_reads: &FxHashMap<(usize, usize), Vec<u32>>,
+) -> LivenessResult {
     validate_program_point_capacity(func);
     let num_blocks = func.blocks.len();
     if num_blocks == 0 {
@@ -589,6 +600,18 @@ pub fn compute_live_intervals_with_hidden_reads(
     extend_hidden_operand_reads(
         func,
         hidden_reads,
+        &alloca_set,
+        &id_to_dense,
+        &ps.copy_src,
+        &mut ps.last_use_points,
+        &mut ps.block_gen,
+        &mut folded_read_points,
+        &mut ps.touches,
+    );
+
+    extend_hidden_point_reads(
+        func,
+        point_reads,
         &alloca_set,
         &id_to_dense,
         &ps.copy_src,
@@ -1936,6 +1959,47 @@ fn extend_hidden_operand_reads(
             }
         });
         read_at(&mut hits, point);
+        point = point.saturating_add(1);
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn extend_hidden_point_reads(
+    func: &IrFunction,
+    point_reads: &FxHashMap<(usize, usize), Vec<u32>>,
+    alloca_set: &FxHashSet<u32>,
+    id_to_dense: &FxHashMap<u32, usize>,
+    copy_src: &FxHashMap<u32, Vec<u32>>,
+    last_use_points: &mut [u32],
+    block_gen: &mut [BitSet],
+    read_points: &mut FxHashMap<u32, Vec<u32>>,
+    touches: &mut BlockTouches,
+) {
+    if point_reads.is_empty() {
+        return;
+    }
+    let mut point: u32 = 0;
+    for (bi, block) in func.blocks.iter().enumerate() {
+        for (ii, _inst) in block.instructions.iter().enumerate() {
+            if let Some(operands) = point_reads.get(&(bi, ii)) {
+                for &operand in operands {
+                    extend_use_following_copies(
+                        operand,
+                        point,
+                        bi,
+                        alloca_set,
+                        id_to_dense,
+                        copy_src,
+                        false,
+                        last_use_points,
+                        block_gen,
+                        read_points,
+                        touches,
+                    );
+                }
+            }
+            point = point.saturating_add(1);
+        }
         point = point.saturating_add(1);
     }
 }

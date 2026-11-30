@@ -58,6 +58,8 @@ pub struct SemaConstEval<'a> {
     pub const_values: Option<&'a FxHashMap<ExprId, IrConst>>,
     /// Pre-computed expression types from bottom-up sema walk.
     pub expr_types: Option<&'a FxHashMap<ExprId, CType>>,
+    /// Binary operators the bottom-up walk found not constant.
+    pub not_const: Option<&'a crate::common::fx_hash::FxHashSet<ExprId>>,
     /// The TU's builtin policy (the CLI's `-fno-builtin` family): bare
     /// library spellings must not fold when the policy withdraws them, in
     /// constant expressions exactly as in static initializers.
@@ -113,6 +115,12 @@ impl<'a> SemaConstEval<'a> {
             if let Some(cached) = cache.get(&expr.id()) {
                 return Some(*cached);
             }
+        }
+        if !has_param_overlay
+            && matches!(expr, Expr::BinaryOp(..))
+            && self.not_const.is_some_and(|s| s.contains(&expr.id()))
+        {
+            return None;
         }
 
         match expr {
@@ -449,6 +457,9 @@ impl<'a> SemaConstEval<'a> {
                 // (not target) to correctly interpret the bit pattern. E.g.,
                 // (double)(unsigned long)0xFFFFFFFFFFFFFFFF should produce
                 // 18446744073709551615.0, not -1.0.
+                // Convert the whole source integer value (never truncated to
+                // `float`'s 32 bits: `(float)9223372036854775808ul` is 2^63,
+                // not 0).
                 if matches!(
                     target_ctype,
                     CType::Float | CType::Double | CType::LongDouble
@@ -457,7 +468,7 @@ impl<'a> SemaConstEval<'a> {
                         .lookup_expr_type(inner)
                         .or_else(|| self.infer_expr_ctype(inner))
                         .is_none_or(|ct| !ct.is_unsigned());
-                    return self.bits_to_irconst(truncated, &target_ctype, src_signed);
+                    return self.bits_to_irconst(bits, &target_ctype, src_signed);
                 }
 
                 // Convert to IrConst based on target CType
@@ -608,21 +619,54 @@ impl<'a> SemaConstEval<'a> {
                 // 6.5.15p5), so the live arm's constant must be reinterpreted at
                 // that width: folding `1 ? -1 : 1u` to a bare -1 loses the
                 // `unsigned int` value 4294967295, and every enclosing conversion
-                // then sign-extends it instead of zero-extending it.
-                Some(
-                    match (
-                        self.infer_expr_ctype(then_e),
-                        self.infer_expr_ctype(else_e),
-                        value.to_i64(),
-                    ) {
-                        (Some(then_ct), Some(else_ct), Some(bits))
-                            if then_ct.is_integer() && else_ct.is_integer() =>
-                        {
-                            IrConst::I64(CType::ternary_value_as_i64(&then_ct, &else_ct, bits))
+                // then sign-extends it instead of zero-extending it. Likewise,
+                // an integer branch of a floating conditional converts by its
+                // own signedness and a float branch widens to double/long double.
+                match (self.infer_expr_ctype(then_e), self.infer_expr_ctype(else_e)) {
+                    (Some(then_ct), Some(else_ct))
+                        if then_ct.is_integer() && else_ct.is_integer() =>
+                    {
+                        if let Some(bits) = value.to_i64() {
+                            return Some(IrConst::I64(CType::ternary_value_as_i64(
+                                &then_ct, &else_ct, bits,
+                            )));
                         }
-                        _ => value,
-                    },
-                )
+                        Some(value)
+                    }
+                    (Some(then_ct), Some(else_ct))
+                        if (then_ct.is_integer() || then_ct.is_floating())
+                            && (else_ct.is_integer() || else_ct.is_floating()) =>
+                    {
+                        let common_ct = CType::usual_arithmetic_conversion(&then_ct, &else_ct);
+                        let live_ct = self
+                            .lookup_expr_type(live)
+                            .or_else(|| self.infer_expr_ctype(live));
+                        if common_ct.is_floating()
+                            && live_ct.as_ref().is_some_and(CType::is_integer)
+                        {
+                            let signed = live_ct.as_ref().is_none_or(|t| !t.is_unsigned());
+                            if let IrConst::I128(v128) = value {
+                                let size = self.ctype_size(&common_ct);
+                                return self.cast_i128_to_ctype(v128, &common_ct, size, !signed);
+                            }
+                            let (bits, _) = shared_const_eval::irconst_to_bits(&value);
+                            return self.bits_to_irconst(bits, &common_ct, signed);
+                        }
+                        match common_ct {
+                            CType::Double => match value {
+                                IrConst::F32(f) => Some(IrConst::F64(f as f64)),
+                                other => Some(other),
+                            },
+                            CType::LongDouble => match value {
+                                IrConst::F32(f) => Some(IrConst::long_double(f as f64)),
+                                IrConst::F64(f) => Some(IrConst::long_double(f)),
+                                other => Some(other),
+                            },
+                            _ => Some(value),
+                        }
+                    }
+                    _ => Some(value),
+                }
             }
 
             // GNU conditional (a ?: b)
@@ -630,25 +674,56 @@ impl<'a> SemaConstEval<'a> {
                 // `a ?: b` obeys the same common-type rule as `a ? a : b`:
                 // `-1 ?: 1u` is an `unsigned int` holding 4294967295.
                 let cond_val = self.eval_const_expr(cond)?;
-                let value = if self.const_truth(&cond_val, cond) {
-                    cond_val
+                let (live, value) = if self.const_truth(&cond_val, cond) {
+                    (cond.as_ref(), cond_val)
                 } else {
-                    self.eval_const_expr(else_e)?
+                    (else_e.as_ref(), self.eval_const_expr(else_e)?)
                 };
-                Some(
-                    match (
-                        self.infer_expr_ctype(cond),
-                        self.infer_expr_ctype(else_e),
-                        value.to_i64(),
-                    ) {
-                        (Some(then_ct), Some(else_ct), Some(bits))
-                            if then_ct.is_integer() && else_ct.is_integer() =>
-                        {
-                            IrConst::I64(CType::ternary_value_as_i64(&then_ct, &else_ct, bits))
+                match (self.infer_expr_ctype(cond), self.infer_expr_ctype(else_e)) {
+                    (Some(then_ct), Some(else_ct))
+                        if then_ct.is_integer() && else_ct.is_integer() =>
+                    {
+                        if let Some(bits) = value.to_i64() {
+                            return Some(IrConst::I64(CType::ternary_value_as_i64(
+                                &then_ct, &else_ct, bits,
+                            )));
                         }
-                        _ => value,
-                    },
-                )
+                        Some(value)
+                    }
+                    (Some(then_ct), Some(else_ct))
+                        if (then_ct.is_integer() || then_ct.is_floating())
+                            && (else_ct.is_integer() || else_ct.is_floating()) =>
+                    {
+                        let common_ct = CType::usual_arithmetic_conversion(&then_ct, &else_ct);
+                        let live_ct = self
+                            .lookup_expr_type(live)
+                            .or_else(|| self.infer_expr_ctype(live));
+                        if common_ct.is_floating()
+                            && live_ct.as_ref().is_some_and(CType::is_integer)
+                        {
+                            let signed = live_ct.as_ref().is_none_or(|t| !t.is_unsigned());
+                            if let IrConst::I128(v128) = value {
+                                let size = self.ctype_size(&common_ct);
+                                return self.cast_i128_to_ctype(v128, &common_ct, size, !signed);
+                            }
+                            let (bits, _) = shared_const_eval::irconst_to_bits(&value);
+                            return self.bits_to_irconst(bits, &common_ct, signed);
+                        }
+                        match common_ct {
+                            CType::Double => match value {
+                                IrConst::F32(f) => Some(IrConst::F64(f as f64)),
+                                other => Some(other),
+                            },
+                            CType::LongDouble => match value {
+                                IrConst::F32(f) => Some(IrConst::long_double(f as f64)),
+                                IrConst::F64(f) => Some(IrConst::long_double(f)),
+                                other => Some(other),
+                            },
+                            _ => Some(value),
+                        }
+                    }
+                    _ => Some(value),
+                }
             }
 
             // __builtin_types_compatible_p

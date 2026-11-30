@@ -368,6 +368,7 @@ mod tests {
                     xmm_regs: vec![],
                     never_materialized: FxHashSet::default(),
                     folded_index_uses: FxHashMap::default(),
+                    hidden_point_reads: FxHashMap::default(),
                     fold_base_regs: Vec::new(),
                     fold_readmit: FxHashSet::default(),
                     reg_hints: FxHashMap::default(),

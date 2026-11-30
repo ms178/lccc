@@ -165,13 +165,38 @@ fn suffix_parses(insts: &[Instruction]) -> bool {
     }
 }
 
+/// Follow a chain of empty unconditional-branch relay blocks (bounded to avoid
+/// loops in unreachable CFG cycles).
+fn resolve_empty_relays(
+    func: &IrFunction,
+    label_to_idx: &FxHashMap<u32, usize>,
+    mut label: BlockId,
+) -> BlockId {
+    for _ in 0..8 {
+        let Some(&idx) = label_to_idx.get(&label.0) else {
+            break;
+        };
+        let b = &func.blocks[idx];
+        if b.instructions.is_empty()
+            && let Terminator::Branch(next) = b.terminator
+            && next != label
+        {
+            label = next;
+        } else {
+            break;
+        }
+    }
+    label
+}
+
 /// Parse one member block. `expect_root` pins the compared value after the
 /// first member; `join` pins the hit target.
 fn parse_member(
     func: &IrFunction,
+    label_to_idx: &FxHashMap<u32, usize>,
     bi: usize,
     expect_root: Option<(u32, IrType)>,
-    join: Option<BlockId>,
+    join: Option<(BlockId, bool)>,
 ) -> Option<(u32, IrType, Member)> {
     let block = &func.blocks[bi];
     let insts = &block.instructions;
@@ -192,7 +217,7 @@ fn parse_member(
             Terminator::Branch(t),
         ) = (&insts[0], &block.terminator)
         {
-            if join.is_some_and(|j| j != *t) || !root_ty_ok(*ty) {
+            if join.is_some_and(|(j, _)| j != *t) || !root_ty_ok(*ty) {
                 return None;
             }
             let (val, con) = match (lhs, rhs) {
@@ -231,8 +256,15 @@ fn parse_member(
     else {
         return None;
     };
-    if join.is_some_and(|j| j != *true_label) {
-        return None;
+    if let Some((j, peel_relays)) = join {
+        let target = if peel_relays {
+            resolve_empty_relays(func, label_to_idx, *true_label)
+        } else {
+            *true_label
+        };
+        if target != j {
+            return None;
+        }
     }
 
     // Head blocks may carry a PRELUDE (function entry: Alloca, ParamRef,
@@ -561,7 +593,7 @@ fn fold_round(func: &mut IrFunction) -> usize {
             bi += 1;
             continue;
         }
-        let Some((root, root_ty, first)) = parse_member(func, bi, None, None) else {
+        let Some((root, root_ty, first)) = parse_member(func, &label_to_idx, bi, None, None) else {
             bi += 1;
             continue;
         };
@@ -569,9 +601,21 @@ fn fold_round(func: &mut IrFunction) -> usize {
             bi += 1;
             continue;
         }
-        let join = match &func.blocks[first.bi].terminator {
+        let raw_join = match &func.blocks[first.bi].terminator {
             Terminator::CondBranch { true_label, .. } => *true_label,
             _ => unreachable!("parse_member guarantees CondBranch"),
+        };
+        let peeled_join = resolve_empty_relays(func, &label_to_idx, raw_join);
+        let peeled_has_phi = label_to_idx.get(&peeled_join.0).is_some_and(|&idx| {
+            func.blocks[idx]
+                .instructions
+                .iter()
+                .any(|inst| matches!(inst, Instruction::Phi { .. }))
+        });
+        let (join, peel_relays) = if !peeled_has_phi {
+            (peeled_join, true)
+        } else {
+            (raw_join, false)
         };
         let Some(&join_idx) = label_to_idx.get(&join.0) else {
             bi += 1;
@@ -632,8 +676,13 @@ fn fold_round(func: &mut IrFunction) -> usize {
             if walked[next_idx] {
                 break;
             }
-            let Some((_, _, m)) = parse_member(func, next_idx, Some((root, root_ty)), Some(join))
-            else {
+            let Some((_, _, m)) = parse_member(
+                func,
+                &label_to_idx,
+                next_idx,
+                Some((root, root_ty)),
+                Some((join, peel_relays)),
+            ) else {
                 break;
             };
             if m.is_tail {
@@ -1881,5 +1930,87 @@ mod tests {
             let want = (x == 45 || x == 46 || x == 58) as i64;
             assert_eq!(eval(&f, x), want, "mismatch at byte {x}");
         }
+    }
+
+    #[test]
+    fn empty_relay_to_zero_phi_join_folds() {
+        let x = Value(1);
+        let mut f = IrFunction::new("f".into(), IrType::I64, vec![], false);
+        f.blocks = vec![
+            eq_block(0, x, 45, 70, 1, Value(70)),
+            eq_block(1, x, 46, 90, 2, Value(71)),
+            eq_block(2, x, 58, 71, 80, Value(72)),
+            BasicBlock {
+                label: BlockId(70),
+                instructions: vec![],
+                terminator: Terminator::Branch(BlockId(90)),
+                source_spans: vec![],
+                source_inline_ids: Vec::new(),
+            },
+            BasicBlock {
+                label: BlockId(71),
+                instructions: vec![],
+                terminator: Terminator::Branch(BlockId(70)),
+                source_spans: vec![],
+                source_inline_ids: Vec::new(),
+            },
+            BasicBlock {
+                label: BlockId(80),
+                instructions: vec![],
+                terminator: Terminator::Return(Some(Operand::Const(IrConst::I64(0)))),
+                source_spans: vec![],
+                source_inline_ids: Vec::new(),
+            },
+            BasicBlock {
+                label: BlockId(90),
+                instructions: vec![],
+                terminator: Terminator::Return(Some(Operand::Const(IrConst::I64(1)))),
+                source_spans: vec![],
+                source_inline_ids: Vec::new(),
+            },
+        ];
+        f.next_value_id = 100;
+        assert_eq!(run_function(&mut f), 1);
+        for x in 0..=255u8 {
+            let want = (x == 45 || x == 46 || x == 58) as i64;
+            assert_eq!(eval(&f, x), want, "mismatch at byte {x}");
+        }
+    }
+
+    #[test]
+    fn empty_relay_to_phi_join_stays_conservative() {
+        let x = Value(1);
+        let phi = Value(50);
+        let mut f = IrFunction::new("f".into(), IrType::I64, vec![], false);
+        f.blocks = vec![
+            eq_block(0, x, 45, 70, 1, Value(70)),
+            eq_block(1, x, 46, 90, 2, Value(71)),
+            eq_block(2, x, 58, 90, 80, Value(72)),
+            BasicBlock {
+                label: BlockId(70),
+                instructions: vec![],
+                terminator: Terminator::Branch(BlockId(90)),
+                source_spans: vec![],
+                source_inline_ids: Vec::new(),
+            },
+            BasicBlock {
+                label: BlockId(80),
+                instructions: vec![],
+                terminator: Terminator::Return(Some(Operand::Const(IrConst::I64(0)))),
+                source_spans: vec![],
+                source_inline_ids: Vec::new(),
+            },
+            join_block(
+                90,
+                phi,
+                vec![
+                    (Operand::Const(IrConst::I64(1)), BlockId(70)),
+                    (Operand::Const(IrConst::I64(1)), BlockId(1)),
+                    (Operand::Const(IrConst::I64(1)), BlockId(2)),
+                ],
+            ),
+        ];
+        f.next_value_id = 100;
+        assert_eq!(run_function(&mut f), 0);
     }
 }

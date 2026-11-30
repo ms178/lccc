@@ -84,6 +84,18 @@ fn private_count_with_uses(
 fn private_count(v: Operand, defs: &[Option<Instruction>], uses: &[u32]) -> bool {
     private_count_with_uses(v, defs, uses, 1)
 }
+fn narrow_mask(from_ty: IrType, to_ty: IrType) -> Option<u64> {
+    if full(from_ty).is_none() || to_ty.size() >= from_ty.size() {
+        return None;
+    }
+    match to_ty {
+        IrType::I8 | IrType::U8 => Some(0xff),
+        IrType::I16 | IrType::U16 => Some(0xffff),
+        IrType::I32 | IrType::U32 => Some(u32::MAX as u64),
+        _ => None,
+    }
+}
+
 fn demanded(
     v: Operand,
     mask: u64,
@@ -130,15 +142,19 @@ fn demanded(
             ty: t,
             ..
         } if compatible(*t, ty) => {
-            let constant = const_in_ring(*rhs, width).map(|c| (*lhs, c)).or_else(|| {
-                if matches!(op, IrBinOp::And | IrBinOp::Mul) {
-                    const_in_ring(*lhs, width).map(|c| (*rhs, c))
-                } else {
-                    None
-                }
-            });
-            if let Some((x, c)) = constant {
+            let const_side = const_in_ring(*rhs, width)
+                .map(|c| (*lhs, *rhs, c, true))
+                .or_else(|| {
+                    if matches!(op, IrBinOp::And | IrBinOp::Or | IrBinOp::Xor | IrBinOp::Mul) {
+                        const_in_ring(*lhs, width).map(|c| (*rhs, *lhs, c, false))
+                    } else {
+                        None
+                    }
+                });
+            if let Some((x, _, c, _)) = const_side {
                 if (*op == IrBinOp::And && mask & !c == 0)
+                    || (*op == IrBinOp::Or && (c & mask) == 0)
+                    || (*op == IrBinOp::Xor && (c & mask) == 0)
                     || (*op == IrBinOp::URem
                         && c != 0
                         && c.trailing_zeros() >= 64 - mask.leading_zeros())
@@ -147,12 +163,47 @@ fn demanded(
                     p.removed += 1;
                     return p;
                 }
+                if *op == IrBinOp::And && (mask & c) == 0 {
+                    return Plan {
+                        expr: Expr::Leaf(Operand::Const(IrConst::from_i64(0, ty))),
+                        removed: 1,
+                    };
+                }
+                if *op == IrBinOp::Or && (mask & !c) == 0 {
+                    return Plan {
+                        expr: Expr::Leaf(Operand::Const(IrConst::from_i64((c & mask) as i64, ty))),
+                        removed: 1,
+                    };
+                }
             }
             let (lm, rm) = match op {
-                IrBinOp::And | IrBinOp::Or | IrBinOp::Xor => (mask, mask),
+                IrBinOp::And | IrBinOp::Or => {
+                    if let Some((x, c_op, c, rhs_const)) = const_side {
+                        let x_mask = if *op == IrBinOp::And {
+                            mask & c
+                        } else {
+                            mask & !c
+                        };
+                        let p = demanded(x, x_mask, ty, defs, uses, budget);
+                        if p.removed == 0 {
+                            return Plan::unchanged(v);
+                        }
+                        let (l, r) = if rhs_const {
+                            (p.expr, Expr::Leaf(c_op))
+                        } else {
+                            (Expr::Leaf(c_op), p.expr)
+                        };
+                        return Plan {
+                            expr: Expr::Bin(*op, Box::new(l), Box::new(r)),
+                            removed: p.removed,
+                        };
+                    }
+                    (mask, mask)
+                }
+                IrBinOp::Xor => (mask, mask),
                 IrBinOp::Add | IrBinOp::Sub => (low_closure(mask), low_closure(mask)),
                 IrBinOp::Mul => {
-                    if let Some((x, c)) = constant {
+                    if let Some((x, _, c, _)) = const_side {
                         if c == 0 {
                             return Plan::unchanged(v);
                         }
@@ -254,6 +305,11 @@ fn emit(e: Expr, ty: IrType, next: &mut u32, out: &mut Vec<Instruction>) -> Oper
         Expr::Bin(op, a, b) => {
             let lhs = emit(*a, ty, next, out);
             let rhs = emit(*b, ty, next, out);
+            if let (Operand::Const(l), Operand::Const(r)) = (lhs, rhs)
+                && let Some(folded) = crate::passes::constant_fold::eval_binop_const(op, l, r, ty)
+            {
+                return Operand::Const(folded);
+            }
             let zero = |v| const_in_ring(v, ty.size() * 8) == Some(0);
             if zero(lhs)
                 && matches!(
@@ -679,6 +735,53 @@ fn instruction_uses(i: &Instruction, mut visit: impl FnMut(&Value)) {
     crate::backend::liveness::for_each_value_use_in_instruction(i, visit);
 }
 
+fn simplify_narrow_cast(
+    dest: Value,
+    src: Operand,
+    from_ty: IrType,
+    to_ty: IrType,
+    defs: &[Option<Instruction>],
+    uses: &[u32],
+    next: &mut u32,
+    output: &mut Vec<Instruction>,
+) {
+    let Some(mask) = narrow_mask(from_ty, to_ty) else {
+        return;
+    };
+    let mut budget = 32;
+    let plan = demanded(src, mask, from_ty, defs, uses, &mut budget);
+    if budget == 0 || plan.removed == 0 || next.checked_add(node_count(&plan.expr)).is_none() {
+        return;
+    }
+    let word = if from_ty.size() == 4 {
+        IrType::U32
+    } else {
+        IrType::U64
+    };
+    let pre = *next;
+    let root = emit(plan.expr, word, next, output);
+    let cast_from = if matches!(root, Operand::Value(v) if v.0 >= pre) {
+        word
+    } else {
+        from_ty
+    };
+    if let Operand::Const(c) = root
+        && let Some(folded) = crate::passes::constant_fold::eval_cast_const(c, cast_from, to_ty)
+    {
+        output.push(Instruction::Copy {
+            dest,
+            src: Operand::Const(folded),
+        });
+    } else {
+        output.push(Instruction::Cast {
+            dest,
+            src: root,
+            from_ty: cast_from,
+            to_ty,
+        });
+    }
+}
+
 pub(super) fn run(f: &mut IrFunction) -> usize {
     // Most functions cannot contain an observation handled here. Avoid SSA
     // snapshots and operand-use tables for those functions altogether.
@@ -696,6 +799,13 @@ pub(super) fn run(f: &mut IrFunction) -> usize {
                     | IrUnaryOp::ClzNonZero,
                 ..
             }
+        ) || matches!(
+            i,
+            Instruction::Cast {
+                from_ty,
+                to_ty,
+                ..
+            } if narrow_mask(*from_ty, *to_ty).is_some()
         )
     }) {
         return 0;
@@ -914,6 +1024,23 @@ pub(super) fn run(f: &mut IrFunction) -> usize {
                             }
                         }
                     }
+                }
+                Instruction::Cast {
+                    dest,
+                    src,
+                    from_ty,
+                    to_ty,
+                } if defs[dest.0 as usize].is_some() => {
+                    simplify_narrow_cast(
+                        *dest,
+                        *src,
+                        *from_ty,
+                        *to_ty,
+                        &defs,
+                        &uses,
+                        &mut next,
+                        &mut output,
+                    );
                 }
                 _ => (),
             }

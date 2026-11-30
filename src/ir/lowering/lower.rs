@@ -236,6 +236,11 @@ pub struct Lowerer {
     /// TODO: Once ExprId is backed by a counter-based scheme instead of pointer
     /// addresses, the ABA discriminant check can be removed entirely.
     pub(super) expr_ctype_cache: RefCell<FxHashMap<ExprId, (Discriminant<Expr>, Option<CType>)>>,
+    /// Binary operators of the statement being lowered that are not constant
+    /// (see eval_const_expr), and the IR types of those asked (get_expr_type).
+    /// Cleared at each statement and declaration (forget_statement_memos).
+    pub(super) not_const_binops: RefCell<FxHashSet<ExprId>>,
+    pub(super) binop_ir_types: RefCell<FxHashMap<ExprId, IrType>>,
     /// Diagnostic engine for emitting structured errors and warnings during lowering.
     /// Threaded from the driver through the compilation pipeline so that lowering-phase
     /// diagnostics get the same source location rendering and warning control as
@@ -289,6 +294,18 @@ impl Lowerer {
     /// a struct, and they stop existing when the lowerer does.
     pub fn type_context(&self) -> &TypeContext {
         &self.types
+    }
+
+    /// Within one statement or declaration nothing is declared between two
+    /// questions about the same expression; across them a declaration can
+    /// change the answers.
+    pub(super) fn forget_statement_memos(&self) {
+        if !self.not_const_binops.borrow().is_empty() {
+            self.not_const_binops.borrow_mut().clear();
+        }
+        if !self.binop_ir_types.borrow().is_empty() {
+            self.binop_ir_types.borrow_mut().clear();
+        }
     }
 
     pub(crate) fn with_pass_policy(
@@ -472,6 +489,8 @@ impl Lowerer {
             asm_label_map: FxHashMap::default(),
             symver_ref_map: FxHashMap::default(),
             expr_ctype_cache: RefCell::new(FxHashMap::default()),
+            not_const_binops: RefCell::new(FxHashSet::default()),
+            binop_ir_types: RefCell::new(FxHashMap::default()),
             diagnostics: RefCell::new(diagnostics),
             materialized_compound_literals: FxHashMap::default(),
             gnu89_inline,
@@ -1087,6 +1106,7 @@ impl Lowerer {
         // __attribute__((ext_vector_type(N))), then refresh any struct/union
         // layouts whose fields depend on those typedefs.
         self.apply_vector_typedefs(tu);
+        self.types.clear_anon_record_cache();
 
         // Pre-pass: register struct/union layouts from all declarations and function
         // definitions so that function signature registration (below) can compute

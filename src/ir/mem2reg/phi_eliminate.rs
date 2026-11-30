@@ -1272,10 +1272,27 @@ fn eliminate_phis_with_policy(
             continue;
         }
         let target_block_id = func.blocks[block_idx].label;
-        if phis.len() == 1 {
+        // An indirect branch's edges cannot be split, so its copies go before
+        // the branch, where they would also overwrite the phi's value on the
+        // paths to its other targets, which may still read it (a computed
+        // goto back to a loop label, the old value used past the loop). The
+        // branch then writes a temporary that the block copies in.
+        let indirect_pred = phis.iter().flat_map(|p| &p.incoming).any(|(_, pl)| {
+            ctx.label_to_idx
+                .get(pl)
+                .is_some_and(|&i| ctx.is_indirect_branch[i] && ctx.multi_succ[i])
+        });
+        if phis.len() == 1 && !indirect_pred {
             emit_single_phi_copies(&phis[0], target_block_id, &mut ctx);
         } else {
-            emit_multi_phi_copies(phis, block_idx, target_block_id, func, &mut ctx);
+            emit_multi_phi_copies(
+                phis,
+                block_idx,
+                target_block_id,
+                indirect_pred,
+                func,
+                &mut ctx,
+            );
         }
     }
 
@@ -1369,6 +1386,7 @@ fn emit_multi_phi_copies(
     phis: &[PhiInfo],
     block_idx: usize,
     target_block_id: BlockId,
+    all_temps: bool,
     func: &IrFunction,
     ctx: &mut PhiElimCtx,
 ) {
@@ -1400,10 +1418,16 @@ fn emit_multi_phi_copies(
         &func.blocks,
         ctx.copy_order,
     );
-    let mut globally_needs_temp: FxHashSet<usize> = FxHashSet::default();
-    for (_, plan) in &edge_plans {
-        for &i in &plan.cyclic {
-            globally_needs_temp.insert(i);
+    let mut globally_needs_temp: FxHashSet<usize> = if all_temps {
+        (0..phis.len()).collect()
+    } else {
+        FxHashSet::default()
+    };
+    if !all_temps {
+        for (_, plan) in &edge_plans {
+            for &i in &plan.cyclic {
+                globally_needs_temp.insert(i);
+            }
         }
     }
 

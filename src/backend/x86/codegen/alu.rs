@@ -1753,7 +1753,16 @@ impl X86Codegen {
                 return;
             }
             if matches!(op, IrBinOp::Shl | IrBinOp::AShr | IrBinOp::LShr) {
-                self.emit_shift_reg_direct(op, lhs, rhs, dest_phys, use_32bit, is_unsigned, dest.0);
+                self.emit_shift_reg_direct(
+                    op,
+                    lhs,
+                    rhs,
+                    dest_phys,
+                    ty,
+                    use_32bit,
+                    is_unsigned,
+                    dest.0,
+                );
                 return;
             }
             if matches!(op, IrBinOp::RotateLeft | IrBinOp::RotateRight) {
@@ -1935,7 +1944,7 @@ impl X86Codegen {
         }
 
         // Accumulator-based fallback: try immediate optimizations first
-        if self.try_emit_acc_immediate(dest, op, lhs, rhs, use_32bit, is_unsigned) {
+        if self.try_emit_acc_immediate(dest, op, lhs, rhs, ty, use_32bit, is_unsigned) {
             return;
         }
 
@@ -2553,13 +2562,23 @@ impl X86Codegen {
                 self.emit_divrem_reg(op, ty, use_32bit)
             }
             IrBinOp::Shl | IrBinOp::AShr | IrBinOp::LShr => {
+                // Subword right shifts (I8/U8/I16/U16) must normalize the low
+                // 8/16 bits into 32 bits before shifting right, because prior
+                // narrow arithmetic/left shifts may leave dirty upper bits in
+                // the backing GPR.
+                let subword_rshift = matches!(op, IrBinOp::LShr | IrBinOp::AShr)
+                    && matches!(ty, IrType::I8 | IrType::U8 | IrType::I16 | IrType::U16);
+                if subword_rshift {
+                    self.emit_subword_rshift_extend(super::emit::R_RAX, ty, op);
+                }
+                let shift_32bit = use_32bit || subword_rshift;
                 // Count already in %rcx, lhs in %rax: on Intel the VEX
                 // form is 1 µop against 2–3 for `shl %cl` (uops.info
                 // SHL_R64_CL vs SHLX_R64_R64_R64); on Zen both are 1 µop and
                 // the legacy encoding is shorter (tune row decides).
                 if self.tune.prefer_shlx(self.bmi2_enabled) {
                     let (x32, x64) = super::emit::shiftx_mnemonic(op);
-                    if use_32bit {
+                    if shift_32bit {
                         self.state
                             .emit_fmt(format_args!("    {} %ecx, %eax, %eax", x32));
                     } else {
@@ -2568,13 +2587,16 @@ impl X86Codegen {
                     }
                 } else {
                     let (mnem32, mnem64) = shift_mnemonic(op);
-                    if use_32bit {
+                    if shift_32bit {
                         self.state
                             .emit_fmt(format_args!("    {} %cl, %eax", mnem32));
                     } else {
                         self.state
                             .emit_fmt(format_args!("    {} %cl, %rax", mnem64));
                     }
+                }
+                if subword_rshift && op == IrBinOp::AShr {
+                    self.emit_sext32_for_value("eax", "rax", false, dest.0);
                 }
             }
             IrBinOp::BitTest => unreachable!("BitTest handled by native BT fallback"),

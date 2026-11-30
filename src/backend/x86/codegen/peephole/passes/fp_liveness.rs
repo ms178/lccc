@@ -1211,11 +1211,20 @@ fn is_plain_store(mn: &str) -> bool {
 ///    a step budget that covers the full 8-register staging window.  This
 ///    keeps the hand-emitted libcall sites sound too.
 fn call_xmm_reads(store: &LineStore, infos: &[LineInfo], start: usize, n: usize) -> u128 {
+    call_arg_reads_with_upper(store, infos, start, n).0
+}
+
+fn call_arg_reads_with_upper(
+    store: &LineStore,
+    infos: &[LineInfo],
+    start: usize,
+    n: usize,
+) -> (u128, u128) {
     // Phase 0: the authority marker. `# LCCC_CALL_FP <n>` is published by
     // `emit_call_instruction_impl` within a few lines after the call text
     // (same discharge contract as `# LCCC_CALL_ARGS`); it survives every
     // peephole pass because it is a comment. n = the exact number of
-    // leading SSE argument registers the callee reads (0..=8).
+    // leading SSE/AVX/EVEX argument registers the callee reads (0..=8).
     for k in n + 1..(n + 5).min(infos.len()) {
         if infos[k].is_nop() {
             continue;
@@ -1224,7 +1233,8 @@ fn call_xmm_reads(store: &LineStore, infos: &[LineInfo], start: usize, n: usize)
         if let Some(rest) = mk.strip_prefix("# LCCC_CALL_FP ") {
             if let Ok(v) = rest.trim_ascii().parse::<u32>() {
                 if v <= 8 {
-                    return (1u128 << v) - 1;
+                    let mask = (1u128 << v) - 1;
+                    return (mask, upper_regions(mask));
                 }
             }
             break; // illegible marker: fall through to the heuristics
@@ -1241,7 +1251,7 @@ fn call_xmm_reads(store: &LineStore, infos: &[LineInfo], start: usize, n: usize)
     let t = infos[n].trimmed(store.get(n));
     let target = t.split_whitespace().nth(1).unwrap_or("");
     if target.starts_with('*') || target.starts_with(".L") || target.contains("indirect_thunk") {
-        return CALL_READS;
+        return (CALL_READS, upper_regions(CALL_READS));
     }
     // Phase 1: the census, if any, within the few lines before the call.
     let mut k = n;
@@ -1279,7 +1289,7 @@ fn call_xmm_reads(store: &LineStore, infos: &[LineInfo], start: usize, n: usize)
         break; // first %rax-family line decides
     }
     if let Some(c) = census {
-        return c;
+        return (c, upper_regions(c));
     }
     // Phase 2: no census.  Indirect calls without one (`__builtin_apply`'s
     // `call *%r11`, whose eight `movups` loads sit behind a label) stay
@@ -1361,6 +1371,7 @@ fn call_xmm_reads(store: &LineStore, infos: &[LineInfo], start: usize, n: usize)
                 | "vmovq"
                 | "vmovd"
                 | "vmovdqu"
+                | "vmovdqa"
                 | "vmovups"
                 | "vmovaps"
                 | "vmovupd"
@@ -1393,7 +1404,7 @@ fn call_xmm_reads(store: &LineStore, infos: &[LineInfo], start: usize, n: usize)
             }
         }
     }
-    written & CALL_READS
+    (written & CALL_READS, upper_regions(CALL_READS))
 }
 
 /// XMM registers live at the function's `ret`s.  Compiler output carries
@@ -1588,11 +1599,13 @@ fn upper_effect(t: &str) -> Effect {
     ) && operand_list(operands)
         .iter()
         .all(|op| xmm_index(op) == Some(n));
-    if mn.starts_with('v') && (is_full_xmm_def(mn, operands) || zero_idiom) {
+    let is_fma = mn.strip_prefix('v').is_some_and(fma3_opcode);
+    if mn.starts_with('v') && (is_full_xmm_def(mn, operands) || zero_idiom || is_fma) {
         let all_upper = upper_regions(low);
-        if dst.contains('{') {
-            // Masked active lanes are not a full def. Bits above VL still
-            // become zero, even for a merge-masked destination.
+        if dst.contains('{') || is_fma {
+            // Masked active lanes and FMA3 instructions read their destination
+            // at the active width, so keep explicit upper reads; bits strictly
+            // above VL still become zero.
             writes = if bare_dst.starts_with("%xmm") {
                 all_upper
             } else if bare_dst.starts_with("%ymm") {
@@ -1655,16 +1668,16 @@ fn transfer_effect(
             },
             EdgeList::new(),
         ),
-        LineKind::Call => (
-            Effect {
-                reads: call_xmm_reads(store, infos, start, n)
-                    | xmm_mentions(t)
-                    | upper_regions(CALL_READS)
-                    | upper_mentions(t),
-                writes: VECTOR_ALL,
-            },
-            fall,
-        ),
+        LineKind::Call => {
+            let (low, upper) = call_arg_reads_with_upper(store, infos, start, n);
+            (
+                Effect {
+                    reads: low | xmm_mentions(t) | upper | upper_mentions(t),
+                    writes: VECTOR_ALL,
+                },
+                fall,
+            )
+        }
         // A codegen-marked sibling call (`# LCCC_TAIL_CALL`, see
         // `liveness::tail_call_marked`): the suppressed call's reads --
         // the same `# LCCC_CALL_FP` authority, now after the `jmp` --
@@ -1676,12 +1689,10 @@ fn transfer_effect(
                 && !(infos[n].kind == LineKind::Jmp
                     && resolve(t.split_whitespace().nth(1).unwrap_or("")).is_some()) =>
         {
+            let (low, upper) = call_arg_reads_with_upper(store, infos, start, n);
             (
                 Effect {
-                    reads: call_xmm_reads(store, infos, start, n)
-                        | xmm_mentions(t)
-                        | upper_regions(CALL_READS)
-                        | upper_mentions(t),
+                    reads: low | xmm_mentions(t) | upper | upper_mentions(t),
                     writes: 0,
                 },
                 EdgeList::new(),
@@ -1727,13 +1738,16 @@ fn transfer_effect(
                 // A conditional sibling call (see the `Jmp` arm above):
                 // the taken edge reads the suppressed call's vector
                 // arguments, the fall-through continues.
-                None if super::liveness::tail_call_marked(store, infos, n) => (
-                    Effect {
-                        reads: call_xmm_reads(store, infos, start, n) | upper_regions(CALL_READS),
-                        writes: 0,
-                    },
-                    fall,
-                ),
+                None if super::liveness::tail_call_marked(store, infos, n) => {
+                    let (low, upper) = call_arg_reads_with_upper(store, infos, start, n);
+                    (
+                        Effect {
+                            reads: low | upper,
+                            writes: 0,
+                        },
+                        fall,
+                    )
+                }
                 None => return None,
             }
         }
@@ -3038,6 +3052,39 @@ mod tests {
         );
         let n = line_of(&store, "movsd %xmm3, %xmm1");
         assert_eq!(lv.xmm_live_after(n, 1), Some(false));
+        assert!(lv.upper_regions_dead_after(n, 1));
+    }
+
+    #[test]
+    fn call_fp_one_marker_keeps_ymm0_live_but_frees_ymm1_to_7() {
+        let (store, _i, lv) = build(
+            "    vmovsd 8(%rdi), %xmm0\n\
+             \x20   vmovsd 16(%rdi), %xmm3\n\
+             \x20   call printf@PLT\n\
+             \x20   # LCCC_CALL_ARGS 1\n\
+             \x20   # LCCC_CALL_FP 1\n\
+             \x20   ret\n",
+        );
+        let n0 = line_of(&store, "vmovsd 8(%rdi), %xmm0");
+        let n3 = line_of(&store, "vmovsd 16(%rdi), %xmm3");
+        assert!(!lv.upper_regions_dead_after(n0, 0));
+        assert!(lv.upper_regions_dead_after(n3, 3));
+    }
+
+    #[test]
+    fn scalar_fma_kills_upper_regions_above_xmm_while_ymm_fma_preserves_ymm_read() {
+        let (store, _i, lv) = build(
+            "    movq %xmm0, %xmm3\n\
+             \x20   vfmadd231sd %xmm8, %xmm9, %xmm3\n\
+             \x20   vfmadd231pd %ymm8, %ymm9, %ymm4\n\
+             \x20   # LCCC_RET_XMM 0\n\
+             \x20   ret\n",
+        );
+        let m3 = line_of(&store, "movq %xmm0, %xmm3");
+        let fma_s = line_of(&store, "vfmadd231sd");
+        assert!(lv.upper_regions_dead_after(m3, 3));
+        assert!(!lv.upper_regions_dead_after(m3, 4));
+        assert!(lv.upper_regions_dead_after(fma_s, 3));
     }
 
     /// The hardened window walk (no marker, no census — the hand-emitted

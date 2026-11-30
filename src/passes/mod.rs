@@ -4697,6 +4697,7 @@ pub(crate) fn run_passes(
     // advance); see `jump_thread`. It duplicates up to a few instructions
     // per thread, so -Os/-Oz and -O1 keep the merged shape.
     // CCC_DISABLE_PASSES=jump_thread disables.
+    let mut post_thread_changed = 0usize;
     if opt_level >= 2 && !optimize_for_size && !pass_disabled(&disabled, "jump_thread") {
         if dump_each_pass {
             dump_ir_filtered(module, "before jump_thread");
@@ -4707,6 +4708,7 @@ pub(crate) fn run_passes(
         }
         verify::verify_after_pass(module, "jump_thread");
         if n > 0 {
+            post_thread_changed += n;
             // Clones end in jumps to single-predecessor blocks and carry
             // phi-turned-Copy instructions: merge, propagate, collect.
             // Constant homes are spared: jump_thread runs AFTER
@@ -4723,7 +4725,9 @@ pub(crate) fn run_passes(
                     propagate_copies_sparing_const_homes(func, target);
                 }
             }
-            module.for_each_function(dce::eliminate_dead_code);
+            if module.for_each_function(dce::eliminate_dead_code) > 0 {
+                module.for_each_function(cfg_simplify::simplify_cfg);
+            }
             verify::verify_after_pass(module, "jump_thread_cleanup");
         }
     }
@@ -4731,11 +4735,13 @@ pub(crate) fn run_passes(
     if !pass_disabled(&disabled, "boolthread") && std::env::var("CCC_NO_BOOL_THREAD").is_err() {
         let n = module.for_each_function(bool_thread::run);
         if n > 0 {
+            post_thread_changed += n;
             // Threaded merges leave unreachable phi-only blocks and dead
-            // arm computations behind; cfg_simplify removes the blocks and
-            // DCE collects the dead def chains (compare feeds, arm values).
+            // arm computations behind; DCE collects the dead def chains
+            // (compare feeds, arm values) and cfg_simplify removes the
+            // resulting empty relay blocks and unreachable blocks.
             module.for_each_function(cfg_simplify::simplify_cfg);
-            module.for_each_function(|f| {
+            let removed = module.for_each_function(|f| {
                 let removed = dce::eliminate_dead_code(f);
                 if std::env::var("CCC_PROBE_DCE").is_ok() {
                     // Count remaining VecBroadcast dests and their uses.
@@ -4782,6 +4788,20 @@ pub(crate) fn run_passes(
                 }
                 removed
             });
+            if removed > 0 {
+                module.for_each_function(cfg_simplify::simplify_cfg);
+            }
+        }
+    }
+
+    // Re-run set_membership once jump_thread / bool_thread collapsed classifier
+    // chains whose arms now target the same join block.
+    if post_thread_changed > 0 && opt_level >= 2 && !pass_disabled(&disabled, "set_membership") {
+        let sm = module.for_each_function(set_membership::run_function);
+        if sm > 0 {
+            module.for_each_function(cfg_simplify::simplify_cfg);
+            module.for_each_function(dce::eliminate_dead_code);
+            verify::verify_after_pass(module, "set_membership_post_thread");
         }
     }
 

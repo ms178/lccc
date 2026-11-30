@@ -360,12 +360,12 @@ impl Lowerer {
                 Some(fields),
                 is_packed,
                 pragma_pack,
-                _,
+                struct_aligned,
                 reverse_sso,
                 _,
                 _,
             ) => {
-                // Use cached layout for tagged structs
+                // Use cached layout for tagged or previously lowered anonymous structs
                 if let Some(tag) = tag {
                     if let Some(layout) = self
                         .types
@@ -374,6 +374,15 @@ impl Lowerer {
                     {
                         return Some(layout.clone());
                     }
+                } else if let Some(layout) = self.types.get_anon_record_layout((
+                    fields.as_ptr() as usize,
+                    false,
+                    *is_packed,
+                    *pragma_pack,
+                    *struct_aligned,
+                    reverse_sso.is_some_and(|v| v),
+                )) {
+                    return Some(layout);
                 }
                 let max_field_align = if *is_packed { Some(1) } else { *pragma_pack };
                 Some(Rc::new(self.compute_struct_union_layout_packed(
@@ -384,8 +393,16 @@ impl Lowerer {
                     reverse_sso.is_some_and(|v| v),
                 )))
             }
-            TypeSpecifier::Union(tag, Some(fields), is_packed, pragma_pack, _, reverse_sso, _) => {
-                // Use cached layout for tagged unions
+            TypeSpecifier::Union(
+                tag,
+                Some(fields),
+                is_packed,
+                pragma_pack,
+                struct_aligned,
+                reverse_sso,
+                _,
+            ) => {
+                // Use cached layout for tagged or previously lowered anonymous unions
                 if let Some(tag) = tag {
                     if let Some(layout) = self
                         .types
@@ -394,6 +411,15 @@ impl Lowerer {
                     {
                         return Some(layout.clone());
                     }
+                } else if let Some(layout) = self.types.get_anon_record_layout((
+                    fields.as_ptr() as usize,
+                    true,
+                    *is_packed,
+                    *pragma_pack,
+                    *struct_aligned,
+                    reverse_sso.is_some_and(|v| v),
+                )) {
+                    return Some(layout);
                 }
                 let max_field_align = if *is_packed { Some(1) } else { *pragma_pack };
                 Some(Rc::new(self.compute_struct_union_layout_packed(

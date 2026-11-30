@@ -904,10 +904,138 @@ pub(super) fn eliminate_flow_dead_vector_stores(store: &LineStore, infos: &mut [
     changed
 }
 
-pub(super) fn eliminate_never_read_stores(store: &LineStore, infos: &mut [LineInfo]) {
+/// Match Form 1 (frame pointer) or Form 2 (FPO) prologue at `i`.
+/// Returns `Ok((body_start, rbp_is_frame))` or `Err(next_i)` to advance `i`.
+fn detect_never_read_prologue(
+    store: &LineStore,
+    infos: &[LineInfo],
+    i: usize,
+) -> Result<(usize, bool), usize> {
+    let len = store.len();
+    if matches!(infos[i].kind, LineKind::Push { reg: REG_RBP }) {
+        // Form 1: frame pointer prologue
+        let mut j = next_non_nop(infos, i + 1, len);
+        if j >= len {
+            return Err(j);
+        }
+        let mov_line = infos[j].trimmed(store.get(j));
+        if mov_line != "movq %rsp, %rbp" {
+            // Not a frame-pointer prologue: %rbp was pushed as an ordinary
+            // callee-saved register (no-FP mode allocates rbp), and the
+            // real prologue marker is the `subq $N,%rsp` that follows the
+            // push chain.
+            return Err(i + 1);
+        }
+        j += 1;
+
+        j = next_non_nop(infos, j, len);
+        if j >= len {
+            return Err(j);
+        }
+        let subq_line = infos[j].trimmed(store.get(j));
+        let is_subq = if let Some(rest) = subq_line.strip_prefix("subq $") {
+            rest.strip_suffix(", %rsp")
+                .and_then(|v| v.parse::<i64>().ok())
+                .is_some()
+        } else {
+            false
+        };
+        if !is_subq {
+            return Err(j + 1);
+        }
+        j += 1;
+
+        j = next_non_nop(infos, j, len);
+        let mut callee_save_end = j;
+        while callee_save_end < len {
+            if infos[callee_save_end].is_nop() {
+                callee_save_end += 1;
+                continue;
+            }
+            if let LineKind::StoreRbp {
+                reg,
+                size: MoveSize::Q,
+                ..
+            } = infos[callee_save_end].kind
+            {
+                if is_callee_saved_reg(reg) {
+                    callee_save_end += 1;
+                    continue;
+                }
+            }
+            break;
+        }
+        return Ok((callee_save_end, true));
+    }
+
+    // Form 2: frame-pointer-less prologue (subq $N, %rsp)
+    let line = infos[i].trimmed(store.get(i));
+    let is_subq_rsp = if let Some(rest) = line.strip_prefix("subq $") {
+        rest.strip_suffix(", %rsp")
+            .and_then(|v| v.parse::<i64>().ok())
+            .is_some()
+    } else {
+        false
+    };
+    if !is_subq_rsp {
+        return Err(i + 1);
+    }
+    let mut found_cfi = false;
+    let check_start = i.saturating_sub(16);
+    for k in (check_start..i).rev() {
+        if infos[k].is_nop() || matches!(infos[k].kind, LineKind::Push { .. }) {
+            continue;
+        }
+        // DIRECTIVE-LAW: selecting
+        if matches!(infos[k].kind, LineKind::Directive) {
+            let dl = infos[k].trimmed(store.get(k));
+            if dl.contains("cfi_startproc") || dl.contains("cfi_def_cfa_offset") {
+                found_cfi = true;
+                break;
+            }
+            if infos[k].cfi != CfiMark::None {
+                continue;
+            }
+            break;
+        }
+        break;
+    }
+    if !found_cfi {
+        return Err(i + 1);
+    }
+
+    let mut j = next_non_nop(infos, i + 1, len);
+    // DIRECTIVE-LAW: selecting
+    if j < len && infos[j].is_cfi_dir() {
+        j = next_non_nop(infos, j + 1, len);
+    }
+    let mut callee_save_end = j;
+    while callee_save_end < len {
+        if infos[callee_save_end].is_nop() {
+            callee_save_end += 1;
+            continue;
+        }
+        if let LineKind::StoreRbp {
+            reg,
+            size: MoveSize::Q,
+            ..
+        } = infos[callee_save_end].kind
+        {
+            if is_callee_saved_reg(reg) {
+                callee_save_end += 1;
+                continue;
+            }
+        }
+        break;
+    }
+    Ok((callee_save_end, false))
+}
+
+pub(super) fn eliminate_never_read_stores(store: &LineStore, infos: &mut [LineInfo]) -> bool {
+    let mut changed = false;
     let len = store.len();
     if len == 0 {
-        return;
+        return false;
     }
 
     let mut i = 0;
@@ -917,165 +1045,13 @@ pub(super) fn eliminate_never_read_stores(store: &LineStore, infos: &mut [LineIn
             continue;
         }
 
-        // Detect function prologue — two forms:
-        // 1. Frame pointer: pushq %rbp + movq %rsp,%rbp + subq $N,%rsp
-        // 2. Frame-pointer-less: subq $N,%rsp (without push %rbp)
-        let body_start;
-
-        // Frame-pointer status: Form 1 establishes a frame pointer (so
-        // `(%rbp)` is a genuine stack slot); Form 2 does not (so %rbp is a free
-        // data register and `(%rbp)` is a pointer dereference, never a stack slot).
-        let rbp_is_frame;
-
-        if matches!(infos[i].kind, LineKind::Push { reg: REG_RBP }) {
-            rbp_is_frame = true;
-            // Form 1: frame pointer prologue
-            let mut j = next_non_nop(infos, i + 1, len);
-            if j >= len {
-                i = j;
+        let (body_start, rbp_is_frame) = match detect_never_read_prologue(store, infos, i) {
+            Ok(v) => v,
+            Err(next) => {
+                i = next;
                 continue;
             }
-            let mov_line = infos[j].trimmed(store.get(j));
-            if mov_line != "movq %rsp, %rbp" {
-                // Not a frame-pointer prologue: %rbp was pushed as an ordinary
-                // callee-saved register (no-FP mode allocates rbp), and the
-                // real prologue marker is the `subq $N,%rsp` that follows the
-                // push chain.  Falling through to the form-2 detection lets
-                // that line be examined instead of skipping it — the old
-                // `i = j + 1` jumped PAST the subq and disabled dead-store
-                // elimination for every six-push no-FP function.
-                i += 1;
-                continue;
-            }
-            j += 1;
-
-            j = next_non_nop(infos, j, len);
-            if j >= len {
-                i = j;
-                continue;
-            }
-            let subq_line = infos[j].trimmed(store.get(j));
-            let is_subq = if let Some(rest) = subq_line.strip_prefix("subq $") {
-                rest.strip_suffix(", %rsp")
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .is_some()
-            } else {
-                false
-            };
-            if !is_subq {
-                i = j + 1;
-                continue;
-            }
-            j += 1;
-
-            // Skip callee-saved register saves
-            j = next_non_nop(infos, j, len);
-            let mut callee_save_end = j;
-            while callee_save_end < len {
-                if infos[callee_save_end].is_nop() {
-                    callee_save_end += 1;
-                    continue;
-                }
-                if let LineKind::StoreRbp {
-                    reg,
-                    size: MoveSize::Q,
-                    ..
-                } = infos[callee_save_end].kind
-                {
-                    if is_callee_saved_reg(reg) {
-                        callee_save_end += 1;
-                        continue;
-                    }
-                }
-                break;
-            }
-            body_start = callee_save_end;
-        } else {
-            // Form 2: frame-pointer-less prologue (subq $N, %rsp)
-            rbp_is_frame = false;
-            let line = infos[i].trimmed(store.get(i));
-            let is_subq_rsp = if let Some(rest) = line.strip_prefix("subq $") {
-                rest.strip_suffix(", %rsp")
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .is_some()
-            } else {
-                false
-            };
-            if !is_subq_rsp {
-                i += 1;
-                continue;
-            }
-            // Must be preceded by .cfi_startproc (within 3 lines) to confirm this
-            // is a function prologue and not just a random subq in the middle.
-            // Callee-saved pushes (`pushq %rbx` … `pushq %rbp`) legitimately sit
-            // between the .cfi directives and the `subq $N,%rsp`: a six-push
-            // prologue moved the directive 7+ lines away and the old fixed
-            // 3-line window missed it, silently skipping dead-store
-            // elimination for the entire function (gzip CRC kernel: a
-            // never-read `movq %rax, 8(%rsp)` survived forever).  Scan back
-            // past up to 8 push-save lines for the directive; any other
-            // non-nop line terminates the window (an interior `subq` must not
-            // match a directive belonging to an earlier function).
-            let mut found_cfi = false;
-            let check_start = if i >= 16 { i - 16 } else { 0 };
-            for k in (check_start..i).rev() {
-                if infos[k].is_nop() || matches!(infos[k].kind, LineKind::Push { .. }) {
-                    continue;
-                }
-                // DIRECTIVE-LAW: selecting -- the walk reads each directive's
-                // text to locate the named prologue markers
-                // (cfi_startproc/cfi_def_cfa_offset). Only the code-less
-                // `.cfi_*` family (`.cfi_offset`/`.cfi_remember_state`), proven
-                // by its content prefix below, is stepped over; any other
-                // directive can emit data and ends the backward walk.
-                if matches!(infos[k].kind, LineKind::Directive) {
-                    let dl = infos[k].trimmed(store.get(k));
-                    if dl.contains("cfi_startproc") || dl.contains("cfi_def_cfa_offset") {
-                        found_cfi = true;
-                        break;
-                    }
-                    if infos[k].cfi != CfiMark::None {
-                        continue;
-                    }
-                    break;
-                }
-                break;
-            }
-            if !found_cfi {
-                i += 1;
-                continue;
-            }
-
-            // Skip callee-saved register saves after the subq
-            let mut j = next_non_nop(infos, i + 1, len);
-            // Skip .cfi_def_cfa_offset directive if present.  By *text*: matching the
-            // class would step the prologue walk over any directive, including a
-            // `.long` that emits instructions, and the callee-save scan below would
-            // then start inside data.  // DIRECTIVE-LAW: selecting
-            if j < len && infos[j].is_cfi_dir() {
-                j = next_non_nop(infos, j + 1, len);
-            }
-            let mut callee_save_end = j;
-            while callee_save_end < len {
-                if infos[callee_save_end].is_nop() {
-                    callee_save_end += 1;
-                    continue;
-                }
-                if let LineKind::StoreRbp {
-                    reg,
-                    size: MoveSize::Q,
-                    ..
-                } = infos[callee_save_end].kind
-                {
-                    if is_callee_saved_reg(reg) {
-                        callee_save_end += 1;
-                        continue;
-                    }
-                }
-                break;
-            }
-            body_start = callee_save_end;
-        }
+        };
 
         // Find the end of this function
         let mut func_end = len;
@@ -1368,6 +1344,7 @@ pub(super) fn eliminate_never_read_stores(store: &LineStore, infos: &mut [LineIn
                 let base = frame_base(store_text, b's');
                 if !slot_is_ever_read(base, offset, store_bytes, &read_ranges, &read_floors) {
                     mark_nop(&mut infos[k]);
+                    changed = true;
                 }
             }
             // Scalar-FP / SSE slot stores: same never-read test. Escape
@@ -1394,12 +1371,14 @@ pub(super) fn eliminate_never_read_stores(store: &LineStore, infos: &mut [LineIn
                 let base = frame_base(store_text, b's');
                 if !slot_is_ever_read(base, offset, store_bytes, &read_ranges, &read_floors) {
                     mark_nop(&mut infos[k]);
+                    changed = true;
                 }
             }
         }
 
         i = func_end;
     }
+    changed
 }
 
 /// The stores a plain frame-slot load at `load` observes, when they can be

@@ -1962,13 +1962,20 @@ impl X86Codegen {
             .copied()
             .filter(|&r| super::emit::x86_const_fold_base_reg(r))
             .collect();
+        let gap_fma_point_reads = crate::backend::generation::collect_gap_fma_point_reads(
+            func,
+            crate::backend::traits::ArchCodegen::supports_fused_float_mul_add(self),
+            crate::backend::traits::ArchCodegen::fp_contract(self),
+            crate::backend::traits::ArchCodegen::supports_fused_float_mul_sub(self)
+                && std::env::var_os("CCC_NO_FMSUB").is_none(),
+        );
         let (
             reg_assigned,
             cached_liveness,
             caller_save_spans,
             accumulator_assignments,
             ra_eligible,
-        ) = crate::backend::stack_layout::run_regalloc_and_merge_clobbers_ipa(
+        ) = crate::backend::stack_layout::run_regalloc_and_merge_clobbers_ipa_with_point_reads(
             func,
             available_regs,
             caller_saved_regs,
@@ -2017,6 +2024,7 @@ impl X86Codegen {
                 }
                 links
             },
+            gap_fma_point_reads,
             // const_offset_fold_reg_base_ok folds `C(%base)` for every GPR
             // home outside the emitter scratch set: defer the producers.
             fold_base_regs,

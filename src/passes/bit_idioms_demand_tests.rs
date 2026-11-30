@@ -49,6 +49,17 @@ impl P {
     fn mask(&mut self, x: Operand, n: u64) -> Operand {
         self.b(IrBinOp::And, x, self.c(n))
     }
+    fn cast(&mut self, src: Operand, to_ty: IrType) -> Operand {
+        let dest = Value(self.next);
+        self.next += 1;
+        self.code.push(Instruction::Cast {
+            dest,
+            src,
+            from_ty: self.ty,
+            to_ty,
+        });
+        Operand::Value(dest)
+    }
     fn finish(self, root: Operand) -> IrFunction {
         let param = || IrParam {
             ty: self.ty,
@@ -257,7 +268,7 @@ fn eval(f: &IrFunction, x: u64, y: u64) -> u64 {
             _ => f.return_type,
         };
         let width = ty.size() * 8;
-        let mask = full(ty).unwrap();
+        let mask = u64::MAX >> (64 - width);
         let get = |o| match o {
             Operand::Value(v) => values[v.0 as usize],
             _ => const_in_ring(o, width).unwrap(),
@@ -512,10 +523,20 @@ fn count_casts_use_word_width_and_preserve_narrow_result() {
 fn arithmetic_shift_sign_bit_is_demanded() {
     let mut p = P::new(IrType::U32);
     let x = Operand::Value(Value(0));
-    let a = p.mask(x, 255);
+    let a = p.b(IrBinOp::Xor, x, p.c(1 << 31));
     let a = p.b(IrBinOp::AShr, a, p.c(7));
     let root = p.mask(a, 1 << 31);
     check(p.finish(root), false);
+}
+
+#[test]
+fn low_masked_arithmetic_shift_clears_sign_bit() {
+    let mut p = P::new(IrType::U32);
+    let x = Operand::Value(Value(0));
+    let a = p.mask(x, 255);
+    let a = p.b(IrBinOp::AShr, a, p.c(7));
+    let root = p.mask(a, 1 << 31);
+    check(p.finish(root), true);
 }
 
 #[test]
@@ -767,4 +788,45 @@ fn cardinality_and_parity_compositions_use_fresh_definitions_and_edges() {
             }
         }
     }
+}
+
+#[test]
+fn narrow_cast_strips_high_masks_and_folds_constants() {
+    // `(uint8_t)(((x & 0xff) | 0x300) + 1)` drops both the low-byte mask and
+    // the upper-byte `or`, narrowing directly from `x + 1`.
+    let mut p = P::new(IrType::U64);
+    let x = Operand::Value(Value(0));
+    let masked = p.mask(x, 0xff);
+    let ored = p.b(IrBinOp::Or, masked, p.c(0x300));
+    let sum = p.b(IrBinOp::Add, ored, p.c(1));
+    let cast = p.cast(sum, IrType::U8);
+    let mut f = p.finish(cast);
+    f.return_type = IrType::U8;
+    check(f, true);
+
+    // `(uint8_t)((x & 0x300) | 0x42)` collapses all demanded bits to `0x42`.
+    let mut p2 = P::new(IrType::U32);
+    let x2 = Operand::Value(Value(0));
+    let hi = p2.mask(x2, 0x300);
+    let c = p2.b(IrBinOp::Or, hi, p2.c(0x42));
+    let cast2 = p2.cast(c, IrType::U8);
+    let mut f2 = p2.finish(cast2);
+    f2.return_type = IrType::U8;
+    check(f2, true);
+}
+
+#[test]
+fn or_and_xor_demanded_bits_strip_redundant_constants() {
+    let mut p = P::new(IrType::U32);
+    let x = Operand::Value(Value(0));
+    let a = p.b(IrBinOp::Or, x, p.c(0xf0));
+    let b = p.b(IrBinOp::Xor, a, p.c(0xf0));
+    let root = p.mask(b, 0x0f);
+    check(p.finish(root), true);
+
+    let mut p2 = P::new(IrType::U32);
+    let x2 = Operand::Value(Value(0));
+    let a2 = p2.b(IrBinOp::Or, x2, p2.c(0x0f));
+    let root2 = p2.mask(a2, 0x0f);
+    check(p2.finish(root2), true);
 }

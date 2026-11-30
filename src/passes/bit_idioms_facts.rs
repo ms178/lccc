@@ -517,6 +517,60 @@ fn copy(dest: Value, src: Operand) -> Vec<Instruction> {
     vec![Instruction::Copy { dest, src }]
 }
 
+fn fold_known_bitop(
+    inst: &Instruction,
+    cx: &Context<'_>,
+    facts: &Facts,
+) -> Option<Vec<Instruction>> {
+    if facts.0.is_empty() {
+        return None;
+    }
+    let Instruction::BinOp {
+        dest,
+        op: op @ (IrBinOp::And | IrBinOp::Or),
+        lhs,
+        rhs,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !scalar(*ty) {
+        return None;
+    }
+    let w = ty.size() * 8;
+    let mask = u64::MAX >> (64 - w);
+    for (other, c_op) in [(*lhs, *rhs), (*rhs, *lhs)] {
+        if matches!(other, Operand::Const(_)) {
+            continue;
+        }
+        let Some(c) = const_in_ring(c_op, w) else {
+            continue;
+        };
+        let (kz, ko) = cx.known(other, *ty, facts, 8);
+        match op {
+            IrBinOp::And => {
+                if c & !kz == 0 {
+                    return Some(copy(*dest, constant(0, *ty)));
+                }
+                if (!c & mask) & !kz == 0 {
+                    return Some(copy(*dest, other));
+                }
+            }
+            IrBinOp::Or => {
+                if (c & mask) & !ko == 0 {
+                    return Some(copy(*dest, other));
+                }
+                if (!c & mask) & !ko == 0 {
+                    return Some(copy(*dest, constant(mask, *ty)));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn fold(
     inst: &Instruction,
     cx: &Context<'_>,
@@ -579,6 +633,9 @@ fn fold(
         return Some(replacement);
     }
     if let Some(replacement) = logic::fold(inst, cx, fresh) {
+        return Some(replacement);
+    }
+    if let Some(replacement) = fold_known_bitop(inst, cx, facts) {
         return Some(replacement);
     }
     let dest = inst.dest()?;

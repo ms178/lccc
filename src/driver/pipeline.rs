@@ -4384,7 +4384,7 @@ impl Driver {
         );
         for func in &mut module.functions {
             if !func.is_declaration {
-                crate::passes::loop_invert::invert_loops_with(func, loop_invert_cfg);
+                crate::passes::loop_invert::invert_and_fold_guards_with(func, loop_invert_cfg);
             }
         }
 

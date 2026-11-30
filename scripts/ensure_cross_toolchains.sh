@@ -168,6 +168,145 @@ archive_name() {  # archive_name <package> -> basename, or empty
         | sed -e "s/^'//" -e "s/'$//" -e 's|.*/||'
 }
 
+cross_as_root() {
+    if [[ ${LCCC_CROSS_APT_NO_SUDO:-0} == 1 || ${EUID:-$(id -u)} -eq 0 ]]; then
+        "$@"
+    elif have sudo && sudo -n true 2>/dev/null; then
+        sudo -n "$@"
+    else
+        return 125
+    fi
+}
+
+cross_apt_update() {
+    local out rc=0
+    local update_opts=(
+        -o Acquire::http::Timeout=15
+        -o Acquire::https::Timeout=15
+        -o Acquire::Retries=3
+        -o Acquire::Languages=none
+    )
+    if out=$(cross_as_root apt-get "${update_opts[@]}" update 2>&1); then
+        rc=0
+    else
+        rc=$?
+        if (( rc == 125 )); then
+            local apt_state="$work/apt"
+            mkdir -p "$apt_state/lists/partial" "$apt_state/cache/archives/partial"
+            local rootless_opts=(
+                -o "Dir::State::lists=$apt_state/lists"
+                -o "Dir::Cache=$apt_state/cache"
+                -o "Dir::Cache::archives=$apt_state/cache/archives"
+                -o "Dir::Cache::pkgcache=$apt_state/cache/pkgcache.bin"
+                -o "Dir::Cache::srcpkgcache=$apt_state/cache/srcpkgcache.bin"
+            )
+            if [[ -z ${cross_rootless_apt_set:-} ]]; then
+                apt_opts+=("${rootless_opts[@]}")
+                cross_rootless_apt_set=1
+            fi
+            rc=0
+            out=$(apt-get "${rootless_opts[@]}" "${update_opts[@]}" \
+                -o APT::Update::Post-Invoke= \
+                -o APT::Update::Post-Invoke-Success= \
+                update 2>&1) || rc=$?
+        fi
+    fi
+    if (( rc != 0 )); then
+        printf '%s\n' "$out" | tail -n 10 >&2
+        return 1
+    fi
+    if [[ $out == *"Failed to fetch"* || $out == *"Some index files failed"* ]]; then
+        printf '%s\n' "$out" | grep -E '^(Err:|W: Failed|E:)' | tail -n 10 >&2 || true
+        return 1
+    fi
+    return 0
+}
+
+cross_archive_ready() {
+    local p=$1 dl_dir=$2 name=${pkg_archive["$1"]:-}
+    [[ -n $name && -s $dl_dir/$name ]]
+}
+
+fetch_cross_archives() {
+    local p name dl_dir dl_log attempt max_refresh=3
+    local retry_delay=${LCCC_CROSS_APT_RETRY_DELAY:-10}
+    local still_missing=() retry_fetch=()
+
+    for p in "${pkgs[@]}"; do
+        name=$(archive_name "$p")
+        pkg_archive["$p"]=$name
+        if [[ -n $deb_cache && -n $name && -s $deb_cache/$name ]]; then
+            pkg_was_cached["$p"]=1
+            cached=$((cached + 1))
+        else
+            to_fetch+=("$p")
+        fi
+    done
+
+    dl_dir=${deb_cache:-$work}
+    dl_log="$work/apt-download.log"
+    if ((${#to_fetch[@]} > 0)); then
+        ( cd "$dl_dir" && timeout 180 apt-get "${apt_opts[@]}" download "${to_fetch[@]}" ) >"$dl_log" 2>&1 || true
+        still_missing=()
+        for p in "${to_fetch[@]}"; do
+            cross_archive_ready "$p" "$dl_dir" || still_missing+=("$p")
+        done
+        if ((${#still_missing[@]} > 0)); then
+            # A cached oracle bundle skips `apt-get update`, leaving the runner's
+            # baked-in apt lists stale when Ubuntu rotates packages (404 on the old
+            # .deb URI). Refreshing the index and re-resolving `--print-uris` picks
+            # up the current archive filename instead of retrying the stale 404.
+            for (( attempt = 1; attempt <= max_refresh; attempt++ )); do
+                echo "[cross] refreshing apt index for ${#still_missing[@]} missing package(s): ${still_missing[*]} (attempt $attempt/$max_refresh)" >&2
+                cross_apt_update || true
+                retry_fetch=()
+                for p in "${still_missing[@]}"; do
+                    name=$(archive_name "$p")
+                    pkg_archive["$p"]=$name
+                    cross_archive_ready "$p" "$dl_dir" || retry_fetch+=("$p")
+                done
+                if ((${#retry_fetch[@]} > 0)); then
+                    ( cd "$dl_dir" && timeout 180 apt-get "${apt_opts[@]}" download "${retry_fetch[@]}" ) >"$dl_log" 2>&1 || true
+                    for p in "${retry_fetch[@]}"; do
+                        cross_archive_ready "$p" "$dl_dir" && continue
+                        ( cd "$dl_dir" && timeout 45 apt-get "${apt_opts[@]}" download "$p" ) >>"$dl_log" 2>&1 || true
+                    done
+                fi
+                still_missing=()
+                for p in "${to_fetch[@]}"; do
+                    cross_archive_ready "$p" "$dl_dir" || still_missing+=("$p")
+                done
+                if ((${#still_missing[@]} == 0)); then
+                    break
+                fi
+                if (( attempt < max_refresh && retry_delay > 0 )); then
+                    sleep $(( attempt * retry_delay ))
+                fi
+            done
+        fi
+        if ((${#still_missing[@]} > 0)) && [[ -s $dl_log ]]; then
+            tail -n 20 "$dl_log" >&2
+        fi
+    fi
+
+    for p in "${pkgs[@]}"; do
+        name=${pkg_archive["$p"]:-}
+        if [[ -n $deb_cache && -n $name && -s $deb_cache/$name ]]; then
+            [[ -n ${pkg_was_cached["$p"]:-} ]] || fetched=$((fetched + 1))
+            ln "$deb_cache/$name" "$work/$name" 2>/dev/null \
+                || cp "$deb_cache/$name" "$work/$name" 2>/dev/null \
+                || missing+=("$p")
+        elif [[ -z $deb_cache && -n $name && -s $work/$name ]]; then
+            fetched=$((fetched + 1))
+        elif timeout 45 apt-get "${apt_opts[@]}" download "$p" >>"$dl_log" 2>&1; then
+            fetched=$((fetched + 1))
+        else
+            missing+=("$p")
+        fi
+    done
+    rm -f "$dl_log"
+}
+
 echo "[cross] provisioning ${#pkgs[@]} packages into $work (cache: $deb_cache)"
 missing=()
 cached=0
@@ -175,40 +314,8 @@ fetched=0
 [[ -n $deb_cache ]] && { mkdir -p "$deb_cache" 2>/dev/null || deb_cache=""; }
 to_fetch=()
 declare -A pkg_archive=()
-for p in "${pkgs[@]}"; do
-    name=$(archive_name "$p")
-    pkg_archive["$p"]=$name
-    if [[ -n $deb_cache && -n $name && -s $deb_cache/$name ]]; then
-        cached=$((cached + 1))
-    else
-        to_fetch+=("$p")
-    fi
-done
-if ((${#to_fetch[@]} > 0)); then
-    dl_dir=${deb_cache:-$work}
-    if ! ( cd "$dl_dir" && timeout 180 apt-get "${apt_opts[@]}" download "${to_fetch[@]}" >/dev/null 2>&1 ); then
-        for p in "${to_fetch[@]}"; do
-            name=${pkg_archive["$p"]:-}
-            [[ -n $name && -s $dl_dir/$name ]] && continue
-            ( cd "$dl_dir" && timeout 45 apt-get "${apt_opts[@]}" download "$p" >/dev/null 2>&1 ) || true
-        done
-    fi
-fi
-for p in "${pkgs[@]}"; do
-    name=${pkg_archive["$p"]:-}
-    if [[ -n $deb_cache && -n $name && -s $deb_cache/$name ]]; then
-        if [[ " ${to_fetch[*]} " == *" $p "* ]]; then
-            fetched=$((fetched + 1))
-        fi
-        ln "$deb_cache/$name" "$work/$name" 2>/dev/null \
-            || cp "$deb_cache/$name" "$work/$name" 2>/dev/null \
-            || missing+=("$p")
-    elif [[ -z $deb_cache && -n $name && -s $work/$name ]]; then
-        fetched=$((fetched + 1))
-    else
-        timeout 45 apt-get "${apt_opts[@]}" download "$p" >/dev/null 2>&1 || missing+=("$p")
-    fi
-done
+declare -A pkg_was_cached=()
+fetch_cross_archives
 echo "[cross] archives: $cached reused, $fetched fetched"
 if ((${#missing[@]})); then
     echo "[cross] WARNING: could not download: ${missing[*]}" >&2

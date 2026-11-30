@@ -327,6 +327,47 @@ pub fn run_regalloc_and_merge_clobbers_ipa(
     ipa_regs: Vec<PhysReg>,
     ipa_used: &mut Vec<PhysReg>,
 ) -> RegallocMergeResult {
+    run_regalloc_and_merge_clobbers_ipa_with_point_reads(
+        func,
+        available_regs,
+        caller_saved_regs,
+        asm_clobbered_regs,
+        reg_assignments,
+        used_callee_saved,
+        allow_inline_asm_regalloc,
+        never_materialized,
+        call_arg_regs,
+        indirect_target_regs,
+        folded_index_uses,
+        FxHashMap::default(),
+        fold_base_regs,
+        ra_config,
+        phi_chain_out,
+        ipa_regs,
+        ipa_used,
+    )
+}
+
+#[expect(clippy::too_many_arguments)]
+pub fn run_regalloc_and_merge_clobbers_ipa_with_point_reads(
+    func: &IrFunction,
+    available_regs: Vec<PhysReg>,
+    caller_saved_regs: Vec<PhysReg>,
+    asm_clobbered_regs: &[PhysReg],
+    reg_assignments: &mut FxHashMap<u32, PhysReg>,
+    used_callee_saved: &mut Vec<PhysReg>,
+    allow_inline_asm_regalloc: bool,
+    never_materialized: Option<crate::common::fx_hash::FxHashSet<u32>>,
+    call_arg_regs: Vec<PhysReg>,
+    indirect_target_regs: Vec<PhysReg>,
+    folded_index_uses: crate::common::fx_hash::FxHashMap<u32, Vec<u32>>,
+    hidden_point_reads: crate::common::fx_hash::FxHashMap<(usize, usize), Vec<u32>>,
+    fold_base_regs: Vec<PhysReg>,
+    ra_config: &Arc<RaConfig>,
+    phi_chain_out: &mut FxHashMap<u32, u32>,
+    ipa_regs: Vec<PhysReg>,
+    ipa_used: &mut Vec<PhysReg>,
+) -> RegallocMergeResult {
     // `phi_chain_out` receives the allocator's blessed same-value classes
     // (see RegAllocResult::phi_chain); targets whose emitters are not
     // alias-aware pass an ignored scratch map and keep the pre-alias
@@ -626,6 +667,7 @@ pub fn run_regalloc_and_merge_clobbers_ipa(
         xmm_regs,
         never_materialized: never_materialized.unwrap_or_default(),
         folded_index_uses,
+        hidden_point_reads,
         fold_base_regs,
         fold_readmit: FxHashSet::default(),
         reg_hints,

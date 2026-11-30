@@ -802,7 +802,7 @@ impl Lowerer {
                 Some(fields),
                 is_packed,
                 pragma_pack,
-                _,
+                struct_aligned,
                 reverse_sso,
                 _,
                 _,
@@ -815,6 +815,15 @@ impl Lowerer {
                     {
                         return Some(layout.clone());
                     }
+                } else if let Some(layout) = self.types.get_anon_record_layout((
+                    fields.as_ptr() as usize,
+                    false,
+                    *is_packed,
+                    *pragma_pack,
+                    *struct_aligned,
+                    reverse_sso.is_some_and(|v| v),
+                )) {
+                    return Some(layout);
                 }
                 let max_field_align = if *is_packed { Some(1) } else { *pragma_pack };
                 Some(Rc::new(self.compute_struct_union_layout_packed(
@@ -836,7 +845,15 @@ impl Lowerer {
                         layouts.get(tag.as_str()).cloned()
                     })
             }
-            TypeSpecifier::Union(tag, Some(fields), is_packed, pragma_pack, _, reverse_sso, _) => {
+            TypeSpecifier::Union(
+                tag,
+                Some(fields),
+                is_packed,
+                pragma_pack,
+                struct_aligned,
+                reverse_sso,
+                _,
+            ) => {
                 if let Some(tag) = tag {
                     let layouts = self.types.borrow_struct_layouts();
                     if let Some(layout) = layouts
@@ -845,6 +862,15 @@ impl Lowerer {
                     {
                         return Some(layout.clone());
                     }
+                } else if let Some(layout) = self.types.get_anon_record_layout((
+                    fields.as_ptr() as usize,
+                    true,
+                    *is_packed,
+                    *pragma_pack,
+                    *struct_aligned,
+                    reverse_sso.is_some_and(|v| v),
+                )) {
+                    return Some(layout);
                 }
                 let max_field_align = if *is_packed { Some(1) } else { *pragma_pack };
                 Some(Rc::new(self.compute_struct_union_layout_packed(

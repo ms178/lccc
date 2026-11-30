@@ -676,7 +676,11 @@ impl X86Codegen {
                     self.state.reg_cache.invalidate_acc();
                     self.store_xmm_to(dest, "xmm0", to_ty);
                 } else {
-                    // U8/U16/U32: already zero-extended in %rax by the load.
+                    // U8/U16/U32: zero-extend into %rax so a sign-extended
+                    // narrow value in the source register (e.g. (double)
+                    // (unsigned short)(short)-9) does not convert as negative
+                    // or huge in %eax/%rax.
+                    self.emit_zero_extend_to_rax(ft);
                     self.emit_cvt_si2fp_from_rax(ft, to_f64, "xmm0");
                     self.store_xmm_to(dest, "xmm0", to_ty);
                 }

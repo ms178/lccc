@@ -615,6 +615,15 @@ impl Lowerer {
                 rhs,
                 _,
             ) => {
+                // Operands sema typed as plain integers or reals are neither
+                // vectors nor complex, so skip walking deep expression trees.
+                let plain = |e: &Expr| {
+                    self.lookup_sema_expr_type(e)
+                        .is_some_and(|t| t.is_integer() || t.is_floating())
+                };
+                if plain(lhs) && plain(rhs) {
+                    return self.get_expr_ctype(expr).unwrap_or(CType::Int);
+                }
                 let lt = self.expr_ctype(lhs);
                 let rt = self.expr_ctype(rhs);
                 // GCC vector extensions: if either operand is a vector, result is that vector type

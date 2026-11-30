@@ -20,7 +20,7 @@ use super::flag_peepholes::flags_dead_after;
 use super::helpers::{HIGH_BYTE_NAMES, get_dest_reg, has_implicit_reg_usage, writes_family};
 use super::liveness::{DeadWriteRefresh, FileLiveness};
 use super::relay_and_lea::{
-    RbpRoles, is_relayable_family, is_writable_family_gpr, plain_gp_operand, provably_dead_lv,
+    RbpRoles, dead_single_write_lv, is_relayable_family, is_writable_family_gpr, plain_gp_operand,
     split_two_operands,
 };
 use crate::common::fx_hash::FxHashMap;
@@ -263,7 +263,7 @@ pub(super) fn eliminate_dead_flag_writes(store: &LineStore, infos: &mut [LineInf
         }
         // Guard 3: the destination family dies here.
         upkeep.before_query(&mut lv, store, infos, i, fam);
-        if !provably_dead_lv(&lv, store, infos, i, fam, &[i]) {
+        if !dead_single_write_lv(&lv, store, infos, i, fam) {
             i += 1;
             continue;
         }
@@ -329,7 +329,7 @@ pub(super) fn eliminate_dead_pure_writes(store: &LineStore, infos: &mut [LineInf
         // it is dead exactly when the family dies, which the proof covers, but
         // the proof scans from the NEXT line, so the self-read is already past.
         upkeep.before_query(&mut lv, store, infos, i, fam);
-        if provably_dead_lv(&lv, store, infos, i, fam, &[i]) {
+        if dead_single_write_lv(&lv, store, infos, i, fam) {
             upkeep.delete(&mut lv, store, infos, i);
             rbp_roles.edited(&lv, store, infos, i);
             changed = true;
@@ -3938,5 +3938,75 @@ mod lazy_label_ref_tests {
         cache.mark_nop(&store, &mut infos[1], 1);
         cache.replace_line(&mut store, &mut infos[1], 1, "xorl %eax, %eax".into());
         assert!(cache.refs.is_none());
+    }
+}
+
+#[cfg(test)]
+mod callee_saved_dead_write_tests {
+    use super::super::super::peephole_optimize;
+    use super::super::liveness::FileLiveness;
+    use super::*;
+
+    #[test]
+    fn dead_writes_preserves_callee_saved_writes_before_ret_and_across_self_move() {
+        let asm = concat!(
+            "foo:\n",
+            ".cfi_startproc\n",
+            "    movl $7, %ebx\n",
+            "    movq %rbx, %rbx\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        );
+        let store = LineStore::new(asm.to_string());
+        let infos: Vec<_> = (0..store.len())
+            .map(|i| classify_line(store.get(i)))
+            .collect();
+        let lv = FileLiveness::new(&store, &infos);
+        assert!(
+            !dead_single_write_lv(&lv, &store, &infos, 2, 3),
+            "callee-saved write must not be deemed dead across movq %rbx, %rbx + ret"
+        );
+
+        let out = peephole_optimize(asm.to_string());
+        assert!(
+            out.contains("movl $7, %ebx"),
+            "standalone write to callee-saved %ebx before ret must survive:\n{out}"
+        );
+    }
+
+    #[test]
+    fn dead_writes_retires_caller_saved_only_when_not_referenced_by_self_move() {
+        let with_self_move = concat!(
+            "bar:\n",
+            ".cfi_startproc\n",
+            "    movl $7, %r9d\n",
+            "    movq %r9, %r9\n",
+            "    movq %r9, %rax\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        );
+        let store = LineStore::new(with_self_move.to_string());
+        let infos: Vec<_> = (0..store.len())
+            .map(|i| classify_line(store.get(i)))
+            .collect();
+        let lv = FileLiveness::new(&store, &infos);
+        assert!(
+            !dead_single_write_lv(&lv, &store, &infos, 2, 9),
+            "SelfMove mention must keep caller-saved write live"
+        );
+
+        let dead_caller_saved = concat!(
+            "baz:\n",
+            ".cfi_startproc\n",
+            "    movl $7, %r9d\n",
+            "    xorl %eax, %eax\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        );
+        let out = peephole_optimize(dead_caller_saved.to_string());
+        assert!(
+            !out.contains("movl $7, %r9d"),
+            "truly dead caller-saved write should still be eliminated:\n{out}"
+        );
     }
 }

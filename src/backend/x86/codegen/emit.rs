@@ -5927,13 +5927,37 @@ impl X86Codegen {
         self.note_inplace_compute(dest_phys, dest_value_id);
     }
 
+    /// Canonicalize a subword value in `reg` to 32 bits before a right shift
+    /// (`LShr` zero-extends from 8/16 bits; `AShr` sign-extends from 8/16 bits)
+    /// so dirty upper bits from narrow arithmetic/left shifts cannot bleed into
+    /// the shifted result.
+    pub(super) fn emit_subword_rshift_extend(&mut self, reg: PhysReg, ty: IrType, op: IrBinOp) {
+        let mnem = match (op, ty) {
+            (IrBinOp::AShr, IrType::I8 | IrType::U8) => "movsbl",
+            (IrBinOp::AShr, IrType::I16 | IrType::U16) => "movswl",
+            (IrBinOp::LShr, IrType::I8 | IrType::U8) => "movzbl",
+            (IrBinOp::LShr, IrType::I16 | IrType::U16) => "movzwl",
+            _ => return,
+        };
+        let src = typed_phys_reg_name(reg, ty);
+        let dst32 = match reg.0 {
+            0 => "eax",
+            7 => "ecx",
+            _ => phys_reg_name_32(reg),
+        };
+        self.state
+            .emit_fmt(format_args!("    {} %{}, %{}", mnem, src, dst32));
+    }
+
     /// Register-direct path for shift operations.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_shift_reg_direct(
         &mut self,
         op: IrBinOp,
         lhs: &Operand,
         rhs: &Operand,
         dest_phys: PhysReg,
+        ty: IrType,
         use_32bit: bool,
         is_unsigned: bool,
         dest_value_id: u32,
@@ -5941,9 +5965,12 @@ impl X86Codegen {
         let dest_name = phys_reg_name(dest_phys);
         let dest_name_32 = phys_reg_name_32(dest_phys);
         let (mnem32, mnem64) = shift_mnemonic(op);
+        let subword_rshift = matches!(op, IrBinOp::LShr | IrBinOp::AShr)
+            && matches!(ty, IrType::I8 | IrType::U8 | IrType::I16 | IrType::U16);
+        let shift_32bit = use_32bit || subword_rshift;
 
         if let Some(imm) = Self::const_as_imm32(rhs) {
-            if self.rorx_masked_shifts.contains(&dest_value_id) {
+            if !subword_rshift && self.rorx_masked_shifts.contains(&dest_value_id) {
                 let direct_src = match lhs {
                     Operand::Value(v) => self.reg_assignments.get(&v.0).copied().filter(|r| {
                         !is_xmm_reg(*r)
@@ -5974,13 +6001,18 @@ impl X86Codegen {
                 }
             }
             self.operand_to_callee_reg(lhs, dest_phys);
-            if use_32bit {
+            if subword_rshift {
+                self.emit_subword_rshift_extend(dest_phys, ty, op);
+            }
+            if shift_32bit {
                 let shift_amount = (imm as u32) & 31;
                 self.state.emit_fmt(format_args!(
                     "    {} ${}, %{}",
                     mnem32, shift_amount, dest_name_32
                 ));
-                if !is_unsigned && matches!(op, IrBinOp::Shl | IrBinOp::AShr) {
+                if (!is_unsigned && matches!(op, IrBinOp::Shl | IrBinOp::AShr))
+                    || (subword_rshift && op == IrBinOp::AShr)
+                {
                     self.emit_sext32_for_value(dest_name_32, dest_name, false, dest_value_id);
                 }
             } else {
@@ -6004,7 +6036,11 @@ impl X86Codegen {
             let (xmnem32, xmnem64) = shiftx_mnemonic(op);
             let gpr_home = |r: Option<PhysReg>| r.filter(|r| !is_xmm_reg(*r));
             let count_home = gpr_home(self.operand_reg(rhs));
-            let lhs_home = gpr_home(self.operand_reg(lhs));
+            let lhs_home = if subword_rshift {
+                None
+            } else {
+                gpr_home(self.operand_reg(lhs))
+            };
             let saves_move = count_home.is_some() || lhs_home.is_some();
             if self.tune.prefer_shlx(true) || (saves_move && self.tune.shlx_saves_move(true)) {
                 // Count operand: its own home, else staged in %rcx.  Stage
@@ -6017,7 +6053,7 @@ impl X86Codegen {
                         "rcx"
                     }
                 };
-                let count_name = if use_32bit {
+                let count_name = if shift_32bit {
                     match count_name {
                         "rcx" => "ecx".to_string(),
                         _ => phys_reg_name_32(count_home.unwrap()).to_string(),
@@ -6027,7 +6063,7 @@ impl X86Codegen {
                 };
                 let src_name: String = match lhs_home {
                     Some(r) => {
-                        if use_32bit {
+                        if shift_32bit {
                             phys_reg_name_32(r).to_string()
                         } else {
                             phys_reg_name(r).to_string()
@@ -6035,19 +6071,24 @@ impl X86Codegen {
                     }
                     None => {
                         self.operand_to_callee_reg(lhs, dest_phys);
-                        if use_32bit {
+                        if subword_rshift {
+                            self.emit_subword_rshift_extend(dest_phys, ty, op);
+                        }
+                        if shift_32bit {
                             dest_name_32.to_string()
                         } else {
                             dest_name.to_string()
                         }
                     }
                 };
-                if use_32bit {
+                if shift_32bit {
                     self.state.emit_fmt(format_args!(
                         "    {} %{}, %{}, %{}",
                         xmnem32, count_name, src_name, dest_name_32
                     ));
-                    if !is_unsigned && matches!(op, IrBinOp::Shl | IrBinOp::AShr) {
+                    if (!is_unsigned && matches!(op, IrBinOp::Shl | IrBinOp::AShr))
+                        || (subword_rshift && op == IrBinOp::AShr)
+                    {
                         self.emit_sext32_for_value(dest_name_32, dest_name, false, dest_value_id);
                     }
                 } else {
@@ -6062,6 +6103,7 @@ impl X86Codegen {
                     lhs,
                     rhs,
                     dest_phys,
+                    ty,
                     use_32bit,
                     is_unsigned,
                     dest_value_id,
@@ -6073,6 +6115,7 @@ impl X86Codegen {
                 lhs,
                 rhs,
                 dest_phys,
+                ty,
                 use_32bit,
                 is_unsigned,
                 dest_value_id,
@@ -6251,12 +6294,14 @@ impl X86Codegen {
     /// Legacy `shl/shr/sar %cl, %dest` for a variable count: lhs staged in
     /// `dest`, count staged in `%rcx` (order chosen so neither load clobbers
     /// the other's source).
+    #[allow(clippy::too_many_arguments)]
     fn emit_shift_cl_legacy(
         &mut self,
         op: IrBinOp,
         lhs: &Operand,
         rhs: &Operand,
         dest_phys: PhysReg,
+        ty: IrType,
         use_32bit: bool,
         is_unsigned: bool,
         dest_value_id: u32,
@@ -6264,6 +6309,9 @@ impl X86Codegen {
         let dest_name = phys_reg_name(dest_phys);
         let dest_name_32 = phys_reg_name_32(dest_phys);
         let (mnem32, mnem64) = shift_mnemonic(op);
+        let subword_rshift = matches!(op, IrBinOp::LShr | IrBinOp::AShr)
+            && matches!(ty, IrType::I8 | IrType::U8 | IrType::I16 | IrType::U16);
+        let shift_32bit = use_32bit || subword_rshift;
         let rhs_conflicts = self.operand_reg(rhs).is_some_and(|r| r.0 == dest_phys.0);
         if rhs_conflicts {
             self.operand_to_cl(rhs);
@@ -6272,10 +6320,15 @@ impl X86Codegen {
             self.operand_to_callee_reg(lhs, dest_phys);
             self.operand_to_cl(rhs);
         }
-        if use_32bit {
+        if subword_rshift {
+            self.emit_subword_rshift_extend(dest_phys, ty, op);
+        }
+        if shift_32bit {
             self.state
                 .emit_fmt(format_args!("    {} %cl, %{}", mnem32, dest_name_32));
-            if !is_unsigned && matches!(op, IrBinOp::Shl | IrBinOp::AShr) {
+            if (!is_unsigned && matches!(op, IrBinOp::Shl | IrBinOp::AShr))
+                || (subword_rshift && op == IrBinOp::AShr)
+            {
                 self.emit_sext32_for_value(dest_name_32, dest_name, false, dest_value_id);
             }
         } else {
@@ -6286,12 +6339,14 @@ impl X86Codegen {
 
     /// Accumulator-based path: try immediate optimizations first.
     /// Returns true if handled.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn try_emit_acc_immediate(
         &mut self,
         dest: &Value,
         op: IrBinOp,
         lhs: &Operand,
         rhs: &Operand,
+        ty: IrType,
         use_32bit: bool,
         is_unsigned: bool,
     ) -> bool {
@@ -6439,8 +6494,11 @@ impl X86Codegen {
 
         // Immediate shift
         if matches!(op, IrBinOp::Shl | IrBinOp::AShr | IrBinOp::LShr) {
+            let subword_rshift = matches!(op, IrBinOp::LShr | IrBinOp::AShr)
+                && matches!(ty, IrType::I8 | IrType::U8 | IrType::I16 | IrType::U16);
+            let shift_32bit = use_32bit || subword_rshift;
             if let Some(imm) = Self::const_as_imm32(rhs) {
-                if self.rorx_masked_shifts.contains(&dest.0) {
+                if !subword_rshift && self.rorx_masked_shifts.contains(&dest.0) {
                     let src_home = match lhs {
                         Operand::Value(v) => self.reg_assignments.get(&v.0).copied().filter(|&r| {
                             let name = phys_reg_name(r);
@@ -6475,8 +6533,11 @@ impl X86Codegen {
                     }
                 }
                 self.operand_to_rax(lhs);
+                if subword_rshift {
+                    self.emit_subword_rshift_extend(R_RAX, ty, op);
+                }
                 let (mnem32, mnem64) = shift_mnemonic(op);
-                if use_32bit {
+                if shift_32bit {
                     let shift_amount = (imm as u32) & 31;
                     self.state
                         .emit_fmt(format_args!("    {} ${}, %eax", mnem32, shift_amount));
@@ -6487,7 +6548,9 @@ impl X86Codegen {
                     // that demand analysis and stacked onto every explicit
                     // widening Cast of the result (`sarl; cltq; movslq`,
                     // the byte-sum vector-end computation).
-                    if matches!(op, IrBinOp::Shl | IrBinOp::AShr) {
+                    if (use_32bit && matches!(op, IrBinOp::Shl | IrBinOp::AShr))
+                        || (subword_rshift && op == IrBinOp::AShr)
+                    {
                         self.emit_sext32_for_value("eax", "rax", is_unsigned, dest.0);
                     }
                 } else {

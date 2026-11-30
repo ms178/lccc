@@ -1352,7 +1352,20 @@ impl Lowerer {
                 // Logical NOT produces C int (I32 on ILP32, I64 on LP64)
                 crate::common::types::target_int_ir_type()
             }
-            Expr::BinaryOp(op, lhs, rhs, _) => self.get_binop_type(op, lhs, rhs),
+            // Lowering a binary operator asks its type, which walks its left
+            // side: at every level of a sum of n terms, n^2 steps. Keep the
+            // answer per statement/declaration via `forget_statement_memos`.
+            Expr::BinaryOp(op, lhs, rhs, _) => {
+                if self.func_state.is_none() {
+                    return self.get_binop_type(op, lhs, rhs);
+                }
+                if let Some(&ty) = self.binop_ir_types.borrow().get(&expr.id()) {
+                    return ty;
+                }
+                let ty = self.get_binop_type(op, lhs, rhs);
+                self.binop_ir_types.borrow_mut().insert(expr.id(), ty);
+                ty
+            }
             Expr::Assign(lhs, _, _) | Expr::CompoundAssign(_, lhs, _, _) => self.get_expr_type(lhs),
             // The conditional's result is a value of its C composite type —
             // not a storage type — so the arms' C semantics decide it. Using
@@ -1368,7 +1381,12 @@ impl Lowerer {
             Expr::Comma(_, rhs, _) => self.get_expr_type(rhs),
             Expr::PostfixOp(_, inner, _) => self.get_expr_type(inner),
             Expr::AddressOf(_, _) => IrType::Ptr,
-            Expr::Sizeof(_, _) | Expr::Countof(_, _) => {
+            Expr::Sizeof(_, _)
+            | Expr::Countof(_, _)
+            | Expr::Alignof(_, _)
+            | Expr::AlignofExpr(_, _)
+            | Expr::GnuAlignof(_, _)
+            | Expr::GnuAlignofExpr(_, _) => {
                 if is_32bit {
                     IrType::U32
                 } else {
@@ -1668,7 +1686,7 @@ impl Lowerer {
     /// Look up the CType of an expression from sema's pre-computed annotation map.
     /// Returns None if sema did not annotate this expression (e.g., because the
     /// type depends on lowering-specific state like alloca info).
-    fn lookup_sema_expr_type(&self, expr: &Expr) -> Option<CType> {
+    pub(super) fn lookup_sema_expr_type(&self, expr: &Expr) -> Option<CType> {
         self.sema_expr_types.get(&expr.id()).cloned()
     }
 

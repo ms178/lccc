@@ -664,6 +664,12 @@ fn gsf_handle_load(
     // first fused copy load invalidated the source register's mappings for
     // every later load that could have nop'd).
     let mut load_still_writes_reg = true;
+    if infos[i].pinned || infos[i].volatile_access {
+        if is_valid_gp_reg(load_reg) {
+            invalidate_reg_flat(slot_entries, reg_offsets, load_reg);
+        }
+        return false;
+    }
     let mapping = slot_entries
         .iter()
         .rev()
@@ -857,7 +863,7 @@ fn try_pair_fuse_reg_store(
         return false;
     }
     let j = next_non_nop(infos, i + 1, infos.len());
-    if j >= infos.len() {
+    if j >= infos.len() || !all_editable(infos, &[i, j]) {
         return false;
     }
     let LineKind::StoreRbp {
@@ -920,6 +926,9 @@ fn try_pair_fuse_imm_store(
     if j >= infos.len() {
         return false;
     }
+    if !all_editable(infos, &[i, j]) {
+        return false;
+    }
     let LineKind::StoreRbp {
         reg: st_reg,
         offset: st_off,
@@ -977,7 +986,7 @@ fn try_pair_fuse_xmm_store(
         return false;
     }
     let j = next_non_nop(infos, i + 1, infos.len());
-    if j >= infos.len() {
+    if j >= infos.len() || !all_editable(infos, &[i, j]) {
         return false;
     }
     let LineKind::StoreRbp {
@@ -1038,7 +1047,7 @@ fn try_pair_fuse_xmm_relay(
         return false;
     };
     let j = next_non_nop(infos, i + 1, infos.len());
-    if j >= infos.len() {
+    if j >= infos.len() || !all_editable(infos, &[i, j]) {
         return false;
     }
     let LineKind::StoreXmmRbp {
@@ -1113,7 +1122,7 @@ fn try_pair_fuse_gp_to_xmm_relay(
         return false;
     };
     let j = next_non_nop(infos, i + 1, infos.len());
-    if j >= infos.len() {
+    if j >= infos.len() || !all_editable(infos, &[i, j]) {
         return false;
     }
     let LineKind::StoreXmmRbp {

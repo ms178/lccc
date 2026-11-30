@@ -48,7 +48,7 @@
 //!    liveness model.
 
 use super::super::types::*;
-use super::helpers::{is_shift_or_rotate, replace_reg_family};
+use super::helpers::{is_callee_saved_reg, is_shift_or_rotate, replace_reg_family};
 use super::liveness::FileLiveness;
 use super::relay_and_lea::{
     function_range, is_relayable_family, plain_gp_operand, split_two_operands,
@@ -154,13 +154,17 @@ pub(super) fn coalesce_register_copies(store: &mut LineStore, infos: &mut [LineI
                     d_fam == 0
                         || (d_fam == 2
                             && !FileLiveness::returns_in_rax_only(store, infos, fstart, fend))
+                        || is_callee_saved_reg(d_fam)
                 }
                 LineKind::Call | LineKind::JmpIndirect => {
                     matches!(d_fam, 0 | 1 | 2 | 6 | 7 | 8 | 9 | 10)
+                        || (infos[n].kind == LineKind::JmpIndirect && is_callee_saved_reg(d_fam))
                 }
                 LineKind::Jmp => {
                     let target = t.trim_start_matches(|c: char| c != ' ').trim_ascii();
-                    !target.starts_with('.') && matches!(d_fam, 0 | 1 | 2 | 6 | 7 | 8 | 9 | 10)
+                    !target.starts_with('.')
+                        && (matches!(d_fam, 0 | 1 | 2 | 6 | 7 | 8 | 9 | 10)
+                            || is_callee_saved_reg(d_fam))
                 }
                 // An implicit read OR write of the destination family is an
                 // unrenamable hazard: the textual rewrite cannot touch an
@@ -481,6 +485,21 @@ mod tests {
         assert!(
             out.contains("movq %r9, %rsi"),
             "coalescing across syscall is unsound:\n{out}"
+        );
+    }
+
+    #[test]
+    fn callee_saved_dest_is_not_coalesced_across_ret_without_save() {
+        let out = run(concat!(
+            "foo:\n",
+            ".cfi_startproc\n",
+            "    movq %r9, %rbx\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        ));
+        assert!(
+            out.contains("movq %r9, %rbx"),
+            "unpushed callee-saved destination must not be coalesced before ret:\n{out}"
         );
     }
 }

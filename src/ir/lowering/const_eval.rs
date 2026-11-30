@@ -77,6 +77,20 @@ impl Lowerer {
     }
 
     pub(super) fn eval_const_expr(&self, expr: &Expr) -> Option<IrConst> {
+        if matches!(expr, Expr::BinaryOp(..)) && self.func_state.is_some() {
+            if self.not_const_binops.borrow().contains(&expr.id()) {
+                return None;
+            }
+            let value = self.eval_const_expr_unmemoized(expr);
+            if value.is_none() {
+                self.not_const_binops.borrow_mut().insert(expr.id());
+            }
+            return value;
+        }
+        self.eval_const_expr_unmemoized(expr)
+    }
+
+    fn eval_const_expr_unmemoized(&self, expr: &Expr) -> Option<IrConst> {
         // Fast path: consult sema's pre-computed constant values.
         // This avoids re-evaluating expressions that sema already handled.
         // We skip the sema lookup for:
@@ -113,8 +127,13 @@ impl Lowerer {
             }
             return self.lookup_sema_const(expr);
         }
-        if !float_cast && !Self::expr_contains_sizeof(expr) {
-            if let Some(val) = self.lookup_sema_const(expr) {
+        // Check lookup_sema_const BEFORE scanning for sizeof: scanning first
+        // made a sum of n terms take O(n^3) steps.
+        if !float_cast {
+            if let Some(val) = self
+                .lookup_sema_const(expr)
+                .filter(|_| !Self::expr_contains_sizeof(expr))
+            {
                 return Some(val);
             }
         }
@@ -1058,19 +1077,19 @@ impl Lowerer {
             else_e
         };
         let value = self.eval_const_expr(live)?;
-        Some(self.ternary_common_value(then_e, else_e, value))
+        Some(self.ternary_common_value(then_e, else_e, live, value))
     }
 
     /// Fold GNU `a ?: b`, which is `a ? a : b` with `a` evaluated once, so the
     /// condition's own value is the result when it is true.
     fn eval_gnu_conditional_const(&self, cond: &Expr, else_e: &Expr) -> Option<IrConst> {
         let cond_val = self.eval_const_expr(cond)?;
-        let value = if self.const_truth(&cond_val, cond) {
-            cond_val // the condition value is the result
+        let (live, value) = if self.const_truth(&cond_val, cond) {
+            (cond, cond_val) // the condition value is the result
         } else {
-            self.eval_const_expr(else_e)?
+            (else_e, self.eval_const_expr(else_e)?)
         };
-        Some(self.ternary_common_value(cond, else_e, value))
+        Some(self.ternary_common_value(cond, else_e, live, value))
     }
 
     /// Reinterpret a folded conditional's value at the operator's C common type
@@ -1080,17 +1099,52 @@ impl Lowerer {
     /// reinterpreted at its width: folding `1 ? -1 : 1u` to a bare -1 loses the
     /// `unsigned int` value 4294967295, and every enclosing conversion then
     /// sign-extends it instead of zero-extending it.
-    fn ternary_common_value(&self, left: &Expr, right: &Expr, value: IrConst) -> IrConst {
-        match (
-            self.expr_ctype(left),
-            self.expr_ctype(right),
-            value.to_i64(),
-        ) {
-            (left_ct, right_ct, Some(bits)) if left_ct.is_integer() && right_ct.is_integer() => {
-                IrConst::I64(CType::ternary_value_as_i64(&left_ct, &right_ct, bits))
+    fn ternary_common_value(
+        &self,
+        left: &Expr,
+        right: &Expr,
+        live: &Expr,
+        value: IrConst,
+    ) -> IrConst {
+        let left_ct = self.expr_ctype(left);
+        let right_ct = self.expr_ctype(right);
+        if left_ct.is_integer() && right_ct.is_integer() {
+            if let Some(bits) = value.to_i64() {
+                return IrConst::I64(CType::ternary_value_as_i64(&left_ct, &right_ct, bits));
             }
-            _ => value,
+            return value;
         }
+        if (left_ct.is_integer() || left_ct.is_floating())
+            && (right_ct.is_integer() || right_ct.is_floating())
+        {
+            let common_ct = CType::usual_arithmetic_conversion(&left_ct, &right_ct);
+            let live_ct = self.expr_ctype(live);
+            if common_ct.is_floating() && live_ct.is_integer() {
+                let target_ir = IrType::from_ctype(&common_ct);
+                let src_signed = !live_ct.is_unsigned();
+                if let IrConst::I128(v128) = value {
+                    return Self::cast_i128_to_ir_type(v128, target_ir, !src_signed);
+                }
+                if let Some(bits) = value.to_i64().map(|b| b as u64) {
+                    if let Some(c) = self.cast_bits_to_ir_const(bits, src_signed, target_ir) {
+                        return c;
+                    }
+                }
+            }
+            return match common_ct {
+                CType::Double => match value {
+                    IrConst::F32(f) => IrConst::F64(f as f64),
+                    other => other,
+                },
+                CType::LongDouble => match value {
+                    IrConst::F32(f) => IrConst::long_double(f as f64),
+                    IrConst::F64(f) => IrConst::long_double(f),
+                    other => other,
+                },
+                _ => value,
+            };
+        }
+        value
     }
 
     /// Decode one scalar of `ctype` out of an object's byte image.

@@ -10,7 +10,8 @@
 
 use super::live_range::{self, LinearScanAllocator};
 use super::liveness::{
-    LiveInterval, LivenessResult, compute_live_intervals, compute_live_intervals_with_hidden_reads,
+    LiveInterval, LivenessResult, compute_live_intervals,
+    compute_live_intervals_with_hidden_and_point_reads, compute_live_intervals_with_hidden_reads,
     for_each_operand_in_instruction, for_each_operand_in_terminator,
     for_each_value_use_in_instruction,
 };
@@ -1669,6 +1670,10 @@ pub struct RegAllocConfig {
     /// fa[i] stores landing on fa[seed] on aarch64 -O0/-O2; sqlite
     /// `wherePathSolver` indexing `aLoop[]` with a pointer on x86-64).
     pub folded_index_uses: FxHashMap<u32, Vec<u32>>,
+    /// Exact `(block_idx, inst_idx)` backend-invisible operand reads (e.g.
+    /// gap-FMA multiply operands re-read at the partner Add/Sub without
+    /// extending past that instruction to later uses of the partner's dest).
+    pub hidden_point_reads: FxHashMap<(usize, usize), Vec<u32>>,
     /// Registers in which the backend accepts a constant-offset fold base:
     /// a `GEP base, C` / `base ± C` whose every use is a Load/Store address
     /// is then emitted as `C(%base)` at each access and never materialised
@@ -4746,12 +4751,19 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
     // liveness dataflow, so every interval and hole-aware segment derived
     // below already covers them on every CFG path.
     let no_hidden_reads = FxHashMap::default();
+    let no_point_reads = FxHashMap::default();
     let hidden_reads = if config.ra_config.no_folded_index_liveness {
         &no_hidden_reads
     } else {
         &config.folded_index_uses
     };
-    let mut liveness = compute_live_intervals_with_hidden_reads(func, hidden_reads);
+    let point_reads = if config.ra_config.no_folded_index_liveness {
+        &no_point_reads
+    } else {
+        &config.hidden_point_reads
+    };
+    let mut liveness =
+        compute_live_intervals_with_hidden_and_point_reads(func, hidden_reads, point_reads);
     // DivRem pair tails are physically born at their head's dual-store;
     // extend their intervals before ANY interval map is derived. Without
     // this, homes/slots in the head..tail window get double-assigned.
@@ -11573,6 +11585,21 @@ fn collect_x86_reduction_vector_values(func: &IrFunction) -> FxHashSet<u32> {
                                 | O::VecExtractLaneI32x8
                                 | O::VecExtractLaneI16x8
                                 | O::VecExtractLaneI16x16
+                                // FP vector sub/div/xor families: `try_emit_bitwise_lane_const`,
+                                // `emit_sse_binary_128`, and `emit_avx_binary_256` resolve homed
+                                // operands and confine scratch to xmm0/xmm1 (ymm0/ymm1).
+                                | O::VecXorF64x2
+                                | O::VecSubF64x2
+                                | O::VecDivF64x2
+                                | O::VecXorF32x4
+                                | O::VecSubF32x4
+                                | O::VecDivF32x4
+                                | O::VecXorF64x4
+                                | O::VecSubF64x4
+                                | O::VecDivF64x4
+                                | O::VecXorF32x8
+                                | O::VecSubF32x8
+                                | O::VecDivF32x8
                         ) =>
                 {
                     if std::env::var("CCC_DEBUG_VECWEB").is_ok() {
@@ -18635,6 +18662,7 @@ mod phi_coalesce_tests {
             xmm_regs: Vec::new(),
             never_materialized: FxHashSet::default(),
             folded_index_uses: folded,
+            hidden_point_reads: FxHashMap::default(),
             fold_base_regs: Vec::new(),
             fold_readmit: FxHashSet::default(),
             reg_hints: FxHashMap::default(),
@@ -18748,6 +18776,7 @@ mod phi_coalesce_tests {
             xmm_regs: Vec::new(),
             never_materialized: FxHashSet::default(),
             folded_index_uses: FxHashMap::default(),
+            hidden_point_reads: FxHashMap::default(),
             fold_base_regs: Vec::new(),
             fold_readmit: FxHashSet::default(),
             reg_hints: FxHashMap::default(),
@@ -19728,6 +19757,7 @@ mod allocation_kernel_tests {
             xmm_regs: Vec::new(),
             never_materialized: FxHashSet::default(),
             folded_index_uses: FxHashMap::default(),
+            hidden_point_reads: FxHashMap::default(),
             fold_base_regs: Vec::new(),
             fold_readmit: FxHashSet::default(),
             reg_hints: FxHashMap::default(),
@@ -22731,6 +22761,7 @@ mod call_sequence_policy_tests {
             xmm_regs: Vec::new(),
             never_materialized: FxHashSet::default(),
             folded_index_uses: FxHashMap::default(),
+            hidden_point_reads: FxHashMap::default(),
             fold_base_regs: Vec::new(),
             fold_readmit: FxHashSet::default(),
             reg_hints: FxHashMap::default(),
@@ -22913,6 +22944,7 @@ mod fold_defer_tests {
             xmm_regs: Vec::new(),
             never_materialized: FxHashSet::default(),
             folded_index_uses: FxHashMap::default(),
+            hidden_point_reads: FxHashMap::default(),
             fold_base_regs,
             fold_readmit: FxHashSet::default(),
             reg_hints: FxHashMap::default(),
@@ -23434,6 +23466,7 @@ mod wide_hazard_tests {
             xmm_regs: Vec::new(),
             never_materialized: FxHashSet::default(),
             folded_index_uses: FxHashMap::default(),
+            hidden_point_reads: FxHashMap::default(),
             fold_base_regs: vec![PhysReg(11)], // %r11 excluded
             fold_readmit: FxHashSet::default(),
             reg_hints: FxHashMap::default(),

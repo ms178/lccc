@@ -1252,6 +1252,7 @@ fn cancel_highbit_double_xor_at(store: &LineStore, infos: &mut [LineInfo], i: us
     }
     let second = next(first + 1);
     if second < len
+        && all_editable(infos, &[first, second])
         && undoes(infos[second].trimmed(store.get(second)))
         && flags_dead_after(store, infos, second + 1)
     {
@@ -3540,7 +3541,11 @@ pub(super) fn eliminate_dead_sign_extensions(
                                         }
                                     }
 
-                                    if reg_safe {
+                                    if reg_safe
+                                        && all_editable(infos, &[i, j])
+                                        && !infos[i].volatile_access
+                                        && !infos[j].volatile_access
+                                    {
                                         // Replace: NOP the movslq, replace movq with movl
                                         mark_nop(&mut infos[i]);
                                         let new_movl = format!("    movl {}, %eax", src);
@@ -3727,6 +3732,99 @@ fn source_family_mentions(t: &str, fam: RegId) -> usize {
 // emits them, while the whole-function dead-register check keeps the rewrite
 // sound across CFG edges.
 
+fn try_fold_single_base_lea(
+    store: &mut LineStore,
+    infos: &mut [LineInfo],
+    dead: &mut LazyDeadness,
+    i: usize,
+    len: usize,
+    producer_is_leal: bool,
+    dst_family: u8,
+) -> Option<usize> {
+    let lea = infos[i].trimmed(store.get(i));
+    let (addr_text, dst_text) = lea[5..].rsplit_once(',')?;
+    let addr_text = addr_text.trim_ascii();
+    let dst_text = dst_text.trim_ascii();
+    let open = addr_text.find('(')?;
+    let close = addr_text.rfind(')')?;
+    let base = addr_text[open + 1..close].trim_ascii();
+    if !base.starts_with('%') {
+        return None;
+    }
+    let base_family = register_family_fast(base);
+    if base_family == REG_NONE || base_family > REG_GP_MAX {
+        return None;
+    }
+    let mut j = i + 1;
+    while j < len && infos[j].is_nop() {
+        j += 1;
+    }
+    if j >= len || infos[j].is_barrier() {
+        return None;
+    }
+    let next = infos[j].trimmed(store.get(j));
+    // `leaq d(%B), %T; lea{q,l} d2(%T, %T, s), %D` is
+    // `lea{q,l} d*(1+s)+d2(%B, %B, s), %D` (see
+    // `compose_self_scaled_lea`); the double mention rules the
+    // one-slot splice below out, so compose it here.
+    if let Some(composed) = compose_self_scaled_lea(
+        next,
+        producer_is_leal,
+        dst_family,
+        base,
+        base_family,
+        &addr_text[..open],
+    ) {
+        let redefines = composed
+            .rsplit_once(',')
+            .is_some_and(|(_, d)| register_family_fast(d.trim_ascii()) == dst_family);
+        if all_editable(infos, &[i, j])
+            && !infos[i].volatile_access
+            && !infos[j].volatile_access
+            && (redefines || dead.dead_after(store, infos, j, dst_family, &[i, j]))
+        {
+            mark_nop(&mut infos[i]);
+            replace_line(store, &mut infos[j], j, format!("    {composed}"));
+            dead.invalidate_span(store, infos, i, j);
+            return Some(j + 1);
+        }
+    }
+    if producer_is_leal {
+        return None;
+    }
+    // A consumer that full-width-redefines the LEA destination kills its
+    // value here (`movq (%rdx), %rdx`), admitting even `base == dst`.
+    let consumer_redefines_dst =
+        fam_written_only_as_dest(next, dst_family) && source_family_mentions(next, dst_family) == 1;
+    if dst_family == base_family && !consumer_redefines_dst {
+        return None;
+    }
+    // Compose, never splice text: `8(%rdx)` after `leaq 2(%r9),%rdx`
+    // is `10(%r9)`. See `splice_lea_into_mem_operand`.
+    let replacement = splice_lea_into_mem_operand(next, dst_text, addr_text)?;
+    if !consumer_redefines_dst && !dead.dead_after(store, infos, j, dst_family, &[i, j]) {
+        return None;
+    }
+    // SOUNDNESS: the LEA dest must be FULLY absorbed by the address
+    // replacement unless the consumer redefines it as its fresh dest.
+    let residue_ok = if consumer_redefines_dst {
+        fam_written_only_as_dest(&replacement, dst_family)
+    } else {
+        !line_refs_gp_family(&replacement, dst_family)
+    };
+    if !residue_ok
+        || !all_editable(infos, &[i, j])
+        || infos[i].volatile_access
+        || infos[j].volatile_access
+    {
+        return None;
+    }
+    mark_nop(&mut infos[i]);
+    replace_line(store, &mut infos[j], j, format!("    {replacement}"));
+    dead.invalidate_span(store, infos, i, j);
+    Some(j + 1)
+}
+
 pub(super) fn fold_lea_into_memory_op(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
     let len = store.len();
     let mut changed = false;
@@ -3784,111 +3882,20 @@ pub(super) fn fold_lea_into_memory_op(store: &mut LineStore, infos: &mut [LineIn
         // paid a dead LEA + a register round-trip. Fold it to
         // `movzbl disp(%base),%edi` when the temporary is provably dead.
         if fields.len() == 1 {
-            let base = fields[0];
-            if !base.starts_with('%') {
-                i += 1;
-                continue;
-            }
-            let base_family = register_family_fast(base);
-            if base_family == REG_NONE || base_family > REG_GP_MAX {
-                i += 1;
-                continue;
-            }
-            let mut j = i + 1;
-            while j < len && infos[j].is_nop() {
-                j += 1;
-            }
-            if j >= len || infos[j].is_barrier() {
-                i += 1;
-                continue;
-            }
-            let next = infos[j].trimmed(store.get(j));
-            // `leaq d(%B), %T; lea{q,l} d2(%T, %T, s), %D` is
-            // `lea{q,l} d*(1+s)+d2(%B, %B, s), %D` (see
-            // `compose_self_scaled_lea`); the double mention rules the
-            // one-slot splice below out, so compose it here.
-            if let Some(composed) = compose_self_scaled_lea(
-                next,
+            if let Some(next_i) = try_fold_single_base_lea(
+                store,
+                infos,
+                &mut dead,
+                i,
+                len,
                 producer_is_leal,
                 dst_family,
-                base,
-                base_family,
-                &addr_text[..open],
             ) {
-                let redefines = composed
-                    .rsplit_once(',')
-                    .is_some_and(|(_, d)| register_family_fast(d.trim_ascii()) == dst_family);
-                if redefines || dead.dead_after(store, infos, j, dst_family, &[i, j]) {
-                    mark_nop(&mut infos[i]);
-                    replace_line(store, &mut infos[j], j, format!("    {composed}"));
-                    dead.invalidate_span(store, infos, i, j);
-                    changed = true;
-                    i = j + 1;
-                    continue;
-                }
-            }
-            if producer_is_leal {
-                i += 1;
-                continue;
-            }
-            // A consumer that full-width-redefines the LEA destination kills
-            // its value here (`movq (%rdx), %rdx`): the LEA result has no
-            // other reader, the composed address reads the PRE-LEA base, and
-            // later uses of the family see the consumer's fresh value. That
-            // path even admits base == dst (`leaq 8(%rdx), %rdx; movq
-            // (%rdx), %rdx` -> `movq 8(%rdx), %rdx`): the address's %rdx is
-            // the pre-LEA value by construction. Without the redefinition the
-            // old discipline stands: dst must differ from base and die after
-            // the consumer.
-            // The redefining path splices ONE `%T` slot; a second source
-            // mention (`leaq (%T,%T,4), %T`) would keep reading the stale
-            // pre-LEA register: `leaq -3(%rdi), %r10; leaq (%r10,%r10,4),
-            // %r10` became `leaq -3(%rdi, %r10, 4), %r10`.
-            let consumer_redefines_dst = fam_written_only_as_dest(next, dst_family)
-                && source_family_mentions(next, dst_family) == 1;
-            if dst_family == base_family && !consumer_redefines_dst {
-                i += 1;
-                continue;
-            }
-            // Compose, never splice text: `8(%rdx)` after `leaq 2(%r9),%rdx`
-            // is `10(%r9)`. See `splice_lea_into_mem_operand`.
-            let Some(replacement) = splice_lea_into_mem_operand(next, dst_text, addr_text) else {
-                i += 1;
-                continue;
-            };
-            // The address was already computed by the LEA; dropping it is valid
-            // only if the destination register is dead after the memory op —
-            // or the memory op itself redefines the destination (its write
-            // kills the LEA value, so nothing after can want it).
-            if !consumer_redefines_dst && !dead.dead_after(store, infos, j, dst_family, &[i, j]) {
-                i += 1;
-                continue;
-            }
-            // SOUNDNESS: the LEA dest must be FULLY absorbed by the address
-            // replacement. If the memory op still references the register
-            // OUTSIDE the replaced operand — e.g. as the store SOURCE in
-            // `leaq 1296(%rsi),%rdx; movq %rdx,(%rdx)` (glibc __tls_init_tp:
-            // pd->robust_head.list = &pd->robust_head, where GVN legally
-            // CSEs both GEPs into one value) — dropping the LEA leaves that
-            // use reading an unwritten register (LK-24 startup SIGSEGV).
-            // The redefining path's residue is different: mentions may remain
-            // inside the composed address (the pre-LEA base/index reads) and
-            // as the consumer's fresh destination — exactly what
-            // `fam_written_only_as_dest` admits.
-            let residue_ok = if consumer_redefines_dst {
-                fam_written_only_as_dest(&replacement, dst_family)
+                changed = true;
+                i = next_i;
             } else {
-                !line_refs_gp_family(&replacement, dst_family)
-            };
-            if !residue_ok {
                 i += 1;
-                continue;
             }
-            mark_nop(&mut infos[i]);
-            replace_line(store, &mut infos[j], j, format!("    {}", replacement));
-            dead.invalidate_span(store, infos, i, j);
-            changed = true;
-            i = j + 1;
             continue;
         }
         if producer_is_leal
@@ -3977,6 +3984,10 @@ pub(super) fn fold_lea_into_memory_op(store: &mut LineStore, infos: &mut [LineIn
                             // folded memory operation. Without this, sqlite3's
                             // opcode/schema-init store sequence wrote struct
                             // fields through an undefined base register.
+                            && all_editable(infos, &[i, j, k])
+                            && !infos[i].volatile_access
+                            && !infos[j].volatile_access
+                            && !infos[k].volatile_access
                             && dead.dead_after(store, infos, k, dst_family, &[i, j])
                             && !line_refs_gp_family(&replacement, tmp_family)
                             && !line_refs_gp_family(&replacement, dst_family)
@@ -4013,7 +4024,11 @@ pub(super) fn fold_lea_into_memory_op(store: &mut LineStore, infos: &mut [LineIn
         } else {
             !line_refs_gp_family(&replacement, dst_family)
         };
-        if !residue_ok {
+        if !residue_ok
+            || !all_editable(infos, &[i, j])
+            || infos[i].volatile_access
+            || infos[j].volatile_access
+        {
             i += 1;
             continue;
         }
@@ -4270,7 +4285,10 @@ pub(super) fn fold_lea_all_uses_in_block(store: &mut LineStore, infos: &mut [Lin
         owned.push(i);
         owned.extend(uses.iter().map(|(u, _)| *u));
         let last_use = uses[uses.len() - 1].0;
-        if !dead.dead_after(store, infos, last_use, dst_family, &owned) {
+        if !all_editable(infos, &owned)
+            || uses.iter().any(|(u, _)| infos[*u].volatile_access)
+            || !dead.dead_after(store, infos, last_use, dst_family, &owned)
+        {
             i += 1;
             continue;
         }
@@ -4365,7 +4383,7 @@ pub(super) fn fold_base_index_addressing(store: &mut LineStore, infos: &mut [Lin
             // whole-function (not window-until-barrier): a read in a LATER
             // basic block is just as unsafe as one in the same block.
             let rax_dead = dead.dead_after(store, infos, k, 0, &[i, j, k]);
-            if rax_dead {
+            if rax_dead && all_editable(infos, &[i, j, k]) && !infos[k].volatile_access {
                 mark_nop(&mut infos[i]); // remove movq %REG, %rax
                 mark_nop(&mut infos[j]); // remove addq %REG_BASE, %rax
                 replace_line(store, &mut infos[k], k, folded);
@@ -4409,7 +4427,11 @@ pub(super) fn fold_base_index_addressing(store: &mut LineStore, infos: &mut [Lin
                         // address (the accumulator is reused constantly).
                         let rax_dead = dead.dead_after(store, infos, m, 0, &[i, j, k, m]);
 
-                        if tmp_dead && rax_dead {
+                        if tmp_dead
+                            && rax_dead
+                            && all_editable(infos, &[i, j, k, m])
+                            && !infos[m].volatile_access
+                        {
                             mark_nop(&mut infos[i]); // remove movq %REG, %rax
                             mark_nop(&mut infos[j]); // remove addq
                             mark_nop(&mut infos[k]); // remove movq %rax, %TMP
@@ -4729,7 +4751,11 @@ pub(super) fn fold_accumulator_alu_store(store: &mut LineStore, infos: &mut [Lin
         // `adler += byte`) would observe the *pre-add* copy, typically the
         // just-loaded byte. Require %eax to be dead or overwritten after the
         // store before folding.
-        if !rax_elidable_after(store, infos, m + 1, len) {
+        if !all_editable(infos, &[i, j, m])
+            || infos[j].volatile_access
+            || infos[m].volatile_access
+            || !rax_elidable_after(store, infos, m + 1, len)
+        {
             i += 1;
             continue;
         }
@@ -4840,6 +4866,7 @@ pub(super) fn eliminate_fp_xmm_roundtrips(store: &mut LineStore, infos: &mut [Li
                             .map(|(_, dst)| dst.trim_ascii())
                             .unwrap_or("");
                         if !dst_xmm.is_empty()
+                            && all_editable(infos, &[i, j])
                             && gp_dead.dead_after(store, infos, j, gpr_family, &[i, j])
                         {
                             // GP-to-XMM MOVQ zeroes bits 127:64. A register
@@ -4903,7 +4930,7 @@ pub(super) fn eliminate_fp_xmm_roundtrips(store: &mut LineStore, infos: &mut [Li
                             } else {
                                 gp_dead.dead_after(store, infos, j, 1 /* rcx */, &[i, j])
                             };
-                            if bridge_dead {
+                            if bridge_dead && all_editable(infos, &[i, j]) {
                                 let load_text = infos[i].trimmed(store.get(i));
                                 let base = if load_text.contains("(%rsp)") {
                                     "rsp"
@@ -4960,6 +4987,10 @@ pub(super) fn eliminate_fp_xmm_roundtrips(store: &mut LineStore, infos: &mut [Li
                                 } else {
                                     "rbp"
                                 };
+                                if !all_editable(infos, &[i, j]) {
+                                    i += 1;
+                                    continue;
+                                }
                                 let new_text =
                                     format!("    movsd {}, {}(%{})", src_xmm, offset, base);
                                 mark_nop(&mut infos[i]);
@@ -5004,7 +5035,7 @@ pub(super) fn eliminate_fp_xmm_roundtrips(store: &mut LineStore, infos: &mut [Li
                         5
                     };
                     let oracle = lv.get_or_insert_with(|| FpLiveness::new(store, infos));
-                    if oracle.slot_dead_after(i, base, offset, 8) {
+                    if !infos[i].pinned && oracle.slot_dead_after(i, base, offset, 8) {
                         mark_nop(&mut infos[i]);
                         oracle.refresh_at(store, infos, i);
                         changed = true;
@@ -5042,7 +5073,10 @@ pub(super) fn eliminate_fp_xmm_roundtrips(store: &mut LineStore, infos: &mut [Li
                         while k < len && infos[k].is_nop() {
                             k += 1;
                         }
-                        if rax_elidable_after(store, infos, k, len) {
+                        if all_editable(infos, &[i, j])
+                            && !infos[i].volatile_access
+                            && rax_elidable_after(store, infos, k, len)
+                        {
                             let new_text = format!("    movsd (%{}), {}", ptr_reg, xmm_str);
                             replace_line(store, &mut infos[i], i, new_text);
                             mark_nop(&mut infos[j]);
@@ -5097,7 +5131,10 @@ pub(super) fn eliminate_fp_xmm_roundtrips(store: &mut LineStore, infos: &mut [Li
                                         while after_j < len && infos[after_j].is_nop() {
                                             after_j += 1;
                                         }
-                                        if rax_elidable_after(store, infos, after_j, len) {
+                                        if all_editable(infos, &[i, j, k, l])
+                                            && !infos[l].volatile_access
+                                            && rax_elidable_after(store, infos, after_j, len)
+                                        {
                                             let new_text = format!("    movsd %xmm0, (%{})", gpr_b);
                                             replace_line(store, &mut infos[i], i, new_text);
                                             mark_nop(&mut infos[j]);
@@ -5257,7 +5294,10 @@ pub(super) fn fold_ptr_deref_through_stack(store: &mut LineStore, infos: &mut [L
                                 let oracle =
                                     lv.get_or_insert_with(|| FpLiveness::new(store, infos));
                                 let base_fam = if base == "rsp" { 4 } else { 5 };
-                                if oracle.slot_dead_after(k, base_fam, offset, 8) {
+                                if all_editable(infos, &[i, j, k])
+                                    && !infos[k].volatile_access
+                                    && oracle.slot_dead_after(k, base_fam, offset, 8)
+                                {
                                     let new_text =
                                         format!("    {}", t.replace(&offset_str, &ptr_mem));
                                     mark_nop(&mut infos[i]);
@@ -5834,6 +5874,7 @@ pub(super) fn fuse_copy_and_operation(store: &mut LineStore, infos: &mut [LineIn
                 if line_j.starts_with(&lea_prefix)
                     && line_j.ends_with(&format!("), %{}", dst_reg_str))
                     && line_j.contains(&format!("(%{})", dst_reg_str))
+                    && all_editable(infos, &[i, j])
                 {
                     let new_text = format!(
                         "    {}",
@@ -5872,7 +5913,10 @@ pub(super) fn fuse_copy_and_operation(store: &mut LineStore, infos: &mut [LineIn
                         .parse::<i128>()
                         .map(|v| if is_neg { -v } else { v })
                         .is_ok_and(|v| v >= i32::MIN as i128 && v <= i32::MAX as i128);
-                    if in_i32 && flags_dead_after(store, infos, j + 1) {
+                    if in_i32
+                        && all_editable(infos, &[i, j])
+                        && flags_dead_after(store, infos, j + 1)
+                    {
                         let new_text =
                             format!("    leaq {}(%{}), %{}", imm_str, src_reg, dst_reg_str);
                         mark_nop(&mut infos[i]);
@@ -6036,7 +6080,10 @@ pub(super) fn eliminate_rcx_address_copy(store: &mut LineStore, infos: &mut [Lin
                         // and `movsd (%rcx), %xmmN` start with "mov"), so the
                         // answer is computed at most once per candidate and
                         // never for a line no fold could use.
-                        let rcx_dead_after_deref = if line_j.starts_with("mov") {
+                        let rcx_dead_after_deref = if all_editable(infos, &[i, j])
+                            && !infos[j].volatile_access
+                            && line_j.starts_with("mov")
+                        {
                             let mut k = j + 1;
                             while k < len && infos[k].is_nop() {
                                 k += 1;
@@ -6432,6 +6479,10 @@ pub(super) fn fuse_movq_ext_truncation(store: &mut LineStore, infos: &mut [LineI
             _ => unreachable!("mov+ext fusion matched unexpected ExtKind"),
         };
 
+        if !all_editable(infos, &[i, j]) || infos[i].volatile_access || infos[j].volatile_access {
+            i += 1;
+            continue;
+        }
         replace_line(store, &mut infos[i], i, new_text);
         mark_nop(&mut infos[j]);
         changed = true;
@@ -6644,7 +6695,12 @@ pub(super) fn fuse_signext_and_move(store: &mut LineStore, infos: &mut [LineInfo
         // default value for x == 2. This previously stayed hidden because the
         // parameter spill reloaded %rax; eliminating that dead spill exposed
         // it.)
-        if !rax_dead {
+        if !rax_dead
+            || !all_editable(infos, &[i, j])
+            || !all_editable(infos, &cmpl_lines)
+            || infos[i].volatile_access
+            || infos[j].volatile_access
+        {
             i += 1;
             continue;
         }
@@ -6707,7 +6763,11 @@ pub(super) fn collapse_extension_chains(store: &mut LineStore, infos: &mut [Line
     let mut changed = false;
     let mut i = 0;
     while i < len {
-        if infos[i].is_nop() || infos[i].is_barrier() {
+        if infos[i].is_nop()
+            || infos[i].is_barrier()
+            || !all_editable(infos, &[i])
+            || infos[i].volatile_access
+        {
             i += 1;
             continue;
         }
@@ -6736,7 +6796,11 @@ pub(super) fn collapse_extension_chains(store: &mut LineStore, infos: &mut [Line
             continue;
         }
         let k = next_non_nop(infos, i + 1, len);
-        if k >= len || infos[k].is_barrier() {
+        if k >= len
+            || infos[k].is_barrier()
+            || !all_editable(infos, &[i, k])
+            || infos[k].volatile_access
+        {
             i += 1;
             continue;
         }
@@ -7041,7 +7105,11 @@ pub(super) fn narrow_signext_into_32bit_copy(
     let mut changed = false;
     let mut i = 0;
     while i < len {
-        if infos[i].is_nop() || infos[i].is_barrier() {
+        if infos[i].is_nop()
+            || infos[i].is_barrier()
+            || !all_editable(infos, &[i])
+            || infos[i].volatile_access
+        {
             i += 1;
             continue;
         }
@@ -7074,7 +7142,11 @@ pub(super) fn narrow_signext_into_32bit_copy(
             continue;
         }
         let j = next_non_nop(infos, i + 1, len);
-        if j >= len || infos[j].is_barrier() {
+        if j >= len
+            || infos[j].is_barrier()
+            || !all_editable(infos, &[i, j])
+            || infos[j].volatile_access
+        {
             i += 1;
             continue;
         }
@@ -8365,6 +8437,10 @@ pub(super) fn collapse_increment_chain(store: &mut LineStore, infos: &mut [LineI
             }
         }
 
+        if !all_editable(infos, &[i, j, k]) {
+            i += 1;
+            continue;
+        }
         // Apply
         let src_32 = REG_NAMES[1][src_family as usize];
         let new_add = format!("    addl ${}, {}", disp, src_32);
@@ -8515,7 +8591,7 @@ pub(super) fn fold_cascaded_shifts(store: &mut LineStore, infos: &mut [LineInfo]
             // window exhaustion proved death, and RMW lines like
             // `addq %rsi, %r11` were accepted as "redefinitions".)
             let tmp_bit = 1u16 << tmp_fam;
-            if live_out[m] & tmp_bit != 0 {
+            if !all_editable(infos, &[i, j, k, m]) || live_out[m] & tmp_bit != 0 {
                 i += 1;
                 continue;
             }
@@ -8815,7 +8891,9 @@ pub(super) fn rotate_loops(store: &mut LineStore, infos: &mut [LineInfo]) -> boo
             // Optimized: skip the self sign-extend in the body, keep movslq to index reg,
             // use source register directly in compare
             if let Some(nop_idx) = nop_body_signext {
-                mark_nop(&mut infos[nop_idx]); // remove redundant movslq %Xd, %X
+                if !infos[nop_idx].pinned {
+                    mark_nop(&mut infos[nop_idx]); // remove redundant movslq %Xd, %X
+                }
             }
             // Emit: movslq %Xd, %Y (for next iter's index)
             let first_setup = store.get(header_instrs[0]).to_string();
@@ -8962,7 +9040,7 @@ pub(super) fn eliminate_redundant_leaq(store: &LineStore, infos: &mut [LineInfo]
             // redundant, and never cache them.
             let src_refs_rax = src_fams.contains(&0);
             if let Some((ref prev_src, _)) = rax_leaq_src {
-                if !src_refs_rax && src == prev_src.as_str() {
+                if !infos[i].pinned && !src_refs_rax && src == prev_src.as_str() {
                     // Cache is valid: no cached src register and no %rax was
                     // written since the cached leaq (any such write cleared it).
                     super::super::types::mark_nop(&mut infos[i]);
@@ -9731,7 +9809,7 @@ pub(super) fn fold_zero_extended_xor_moves(store: &mut LineStore, infos: &mut [L
             }
             q += 1;
         }
-        if !flags_dead {
+        if !flags_dead || !all_editable(infos, &[j, k, m]) {
             i += 1;
             continue;
         }
@@ -9943,7 +10021,7 @@ pub(super) fn fold_rotate_idiom(store: &mut LineStore, infos: &mut [LineInfo]) -
             }
             x += 1;
         }
-        if !fdead {
+        if !fdead || !all_editable(infos, &[i, j, k, m, q, r]) {
             i += 1;
             continue;
         }
@@ -11715,7 +11793,10 @@ pub(super) fn fuse_mov_scalar_fp_into_vex_op(
         let s_operand = s_operand.trim_ascii();
         // S must not read D (the register whose mov we are deleting).
         let d_full = dst_d_full(dst_d);
-        if s_operand.contains(d_full.as_str()) {
+        if s_operand.contains(d_full.as_str())
+            || !all_editable(infos, &[i, j])
+            || infos[j].volatile_access
+        {
             i += 1;
             continue;
         }
@@ -11894,6 +11975,10 @@ pub(super) fn fold_scalar_fp_memory_into_vex_op(
         // loop top of the next iteration) and to legacy destructive
         // consumers in -O0 code (patE.c).
         let d_num: u32 = dst_d[3..].parse().unwrap_or(u32::MAX);
+        if !all_editable(infos, &[i, j]) || infos[i].volatile_access || infos[j].volatile_access {
+            i += 1;
+            continue;
+        }
         let lv_ref = lv.get_or_insert_with(|| FpLiveness::new(store, infos));
         if !lv_ref.deleted_write_regions_dead_after(store, infos, j, d_num, &[i, j]) {
             i += 1;
@@ -12043,6 +12128,10 @@ pub(super) fn fold_broadcast_load_into_broadcast(
             .or_else(|| dst_m.strip_prefix("%ymm"))
             .and_then(|n| n.parse().ok())
             .unwrap_or(u32::MAX);
+        if !all_editable(infos, &[i, j]) || infos[i].volatile_access {
+            i += 1;
+            continue;
+        }
         if !(vex_load && m_num == d_num) {
             let oracle = lv.get_or_insert_with(|| FpLiveness::new(store, infos));
             if !oracle.deleted_write_regions_dead_after(store, infos, j, d_num, &[i, j]) {

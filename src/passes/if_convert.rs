@@ -1442,14 +1442,27 @@ fn body_becomes_branch_free(
         }
     }
     // The current chain may retain the branch whose combine was just
-    // evaluated; every other surviving conditional must be the loop exit or
-    // the profitability proof failed.
-    body.iter().all(|&b| {
-        b == exiting
-            || chain_blocks.contains(&b)
-            || b >= probe.blocks.len()
-            || !matches!(probe.blocks[b].terminator, Terminator::CondBranch { .. })
-    })
+    // evaluated (at most one surviving non-exit conditional branch, for
+    // single-guard conditional-store vectorization); if multiple unrelated
+    // non-exit conditional branches survive in the loop body, the loop is
+    // not straight-line or single-guard and combining short-circuit chains
+    // adds unconditional evaluation overhead on every iteration.
+    let mut surviving_chain_branches = 0usize;
+    for &b in &body {
+        if b == exiting || b >= probe.blocks.len() {
+            continue;
+        }
+        if matches!(probe.blocks[b].terminator, Terminator::CondBranch { .. }) {
+            if !chain_blocks.contains(&b) {
+                return false;
+            }
+            surviving_chain_branches += 1;
+            if surviving_chain_branches > 1 {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Is `op` provably 0 or 1?  Only then is a bitwise `and`/`or` the logical

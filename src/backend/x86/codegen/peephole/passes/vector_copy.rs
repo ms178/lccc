@@ -867,7 +867,6 @@ fn propagate_vector_copies_impl<const EAGER: bool>(
             i += 1;
             continue;
         };
-        let src_fam = VEC_FAMILY_BASE + copy.src;
         let mut j = i + 1;
         while j < len {
             if infos[j].is_nop() || infos[j].kind == LineKind::Empty {
@@ -878,7 +877,6 @@ fn propagate_vector_copies_impl<const EAGER: bool>(
             if is_barrier(&infos[j], &t) {
                 break;
             }
-            let touches_src = mentions_family(t.as_bytes(), src_fam);
             // A write to the copy's DESTINATION ends the range. A true
             // full-def write (`vmulsd %xmmA, %xmmB, %xmmD`) may still be
             // renamed THROUGH — its reads are explicit operands and stay
@@ -924,7 +922,7 @@ fn propagate_vector_copies_impl<const EAGER: bool>(
                 }
             }
             let t_after = infos[j].trimmed(store.get(j));
-            if writes_vec(&t_after, copy.src) || touches_src {
+            if writes_vec(&t_after, copy.src) || has_implicit_vector_effects_line(&t_after) {
                 break;
             }
             j += 1;
@@ -3342,6 +3340,22 @@ mod tests {
         assert!(
             lines.iter().any(|l| l == "shufps $0x00, %xmm0, %xmm0"),
             "the shufps must not be renamed at its own destination write:\n{lines:?}"
+        );
+    }
+
+    #[test]
+    fn propagate_continues_past_readonly_src_use() {
+        let asm = body(
+            "    vmovapd %xmm12, %xmm8\n    vpshufd $0x0E, %xmm12, %xmm9\n    vaddpd %xmm8, %xmm3, %xmm4\n    ret\n",
+        );
+        let mut store = LineStore::new(asm);
+        let mut infos: Vec<_> = (0..store.len())
+            .map(|i| classify_line(store.get(i)))
+            .collect();
+        assert!(propagate_vector_copies(&mut store, &mut infos));
+        assert!(
+            (0..store.len()).any(|i| store.get(i).trim_ascii() == "vaddpd %xmm12, %xmm3, %xmm4"),
+            "copy propagation must cross read-only uses of copy.src"
         );
     }
 

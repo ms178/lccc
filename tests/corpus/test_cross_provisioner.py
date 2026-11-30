@@ -123,6 +123,193 @@ found=$(find_ldconfig)
         self.assertIn("loader_cache_failed=1", block.split("else", 1)[1])
         self.assertNotIn("sudo -n ldconfig", self.text)
 
+    def _run_fetch_probe(self, tmp_path: Path, apt_script: str, extra_setup: str) -> subprocess.CompletedProcess:
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        apt_bin = bindir / "apt-get"
+        apt_bin.write_text("#!/usr/bin/env bash\nset -uo pipefail\n" + apt_script, encoding="utf-8")
+        apt_bin.chmod(0o755)
+        work = tmp_path / "work"
+        cache = tmp_path / "cache"
+        work.mkdir()
+        cache.mkdir()
+        funcs = "\n".join(
+            extract_function(name)
+            for name in (
+                "have",
+                "archive_name",
+                "cross_as_root",
+                "cross_apt_update",
+                "cross_archive_ready",
+                "fetch_cross_archives",
+            )
+        )
+        script = (
+            "set -uo pipefail\n"
+            + funcs
+            + f'''
+work="{work}"
+deb_cache="{cache}"
+apt_opts=()
+pkgs=(qemu-user binutils-aarch64-linux-gnu)
+missing=()
+cached=0
+fetched=0
+to_fetch=()
+declare -A pkg_archive=()
+declare -A pkg_was_cached=()
+export LCCC_CROSS_APT_NO_SUDO=1
+export LCCC_CROSS_APT_RETRY_DELAY=0
+export PATH="{bindir}:$PATH"
+cd "$work"
+{extra_setup}
+fetch_cross_archives
+echo "SUMMARY cached=$cached fetched=$fetched missing=${{missing[*]}}"
+'''
+        )
+        return subprocess.run(["bash", "-c", script], text=True, capture_output=True)
+
+    def test_stale_index_refreshes_and_reresolves_updated_archive(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "updated"
+            log = root / "calls.log"
+            apt_script = f'''
+print_uris=0
+cmd=""
+pkgs=()
+for a in "$@"; do
+    case "$a" in
+        --print-uris) print_uris=1 ;;
+        update|download) cmd="$a" ;;
+        -*) ;;
+        *) pkgs+=("$a") ;;
+    esac
+done
+echo "$cmd $print_uris ${{pkgs[*]}}" >> "{log}"
+if [[ "$cmd" == update ]]; then
+    : > "{state}"
+    exit 0
+fi
+if [[ "$cmd" == download && "$print_uris" == 1 ]]; then
+    for p in "${{pkgs[@]}}"; do
+        if [[ "$p" == binutils-aarch64-linux-gnu ]]; then
+            if [[ -f "{state}" ]]; then
+                echo "'https://example/pool/binutils-aarch64-linux-gnu_2.42-new_amd64.deb' binutils-aarch64-linux-gnu_2.42-new_amd64.deb 123 SHA256:new"
+            else
+                echo "'https://example/pool/binutils-aarch64-linux-gnu_2.42-old_amd64.deb' binutils-aarch64-linux-gnu_2.42-old_amd64.deb 123 SHA256:old"
+            fi
+        else
+            echo "'https://example/pool/${{p}}_1.0_amd64.deb' ${{p}}_1.0_amd64.deb 123 SHA256:ok"
+        fi
+    done
+    exit 0
+fi
+if [[ "$cmd" == download ]]; then
+    rc=0
+    for p in "${{pkgs[@]}}"; do
+        if [[ "$p" == binutils-aarch64-linux-gnu && ! -f "{state}" ]]; then
+            echo "E: Failed to fetch https://example/pool/binutils-aarch64-linux-gnu_2.42-old_amd64.deb  404  Not Found" >&2
+            rc=100
+        elif [[ "$p" == binutils-aarch64-linux-gnu ]]; then
+            echo deb > "binutils-aarch64-linux-gnu_2.42-new_amd64.deb"
+        else
+            echo deb > "${{p}}_1.0_amd64.deb"
+        fi
+    done
+    exit "$rc"
+fi
+exit 1
+'''
+            res = self._run_fetch_probe(root, apt_script, "")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("SUMMARY cached=0 fetched=2 missing=", res.stdout)
+            self.assertTrue((root / "work" / "binutils-aarch64-linux-gnu_2.42-new_amd64.deb").is_file())
+            self.assertTrue((root / "cache" / "binutils-aarch64-linux-gnu_2.42-new_amd64.deb").is_file())
+            calls = log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(sum(1 for c in calls if c.startswith("update ")), 1, calls)
+
+    def test_warm_cache_skips_update_and_download(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "calls.log"
+            apt_script = f'''
+print_uris=0
+cmd=""
+pkgs=()
+for a in "$@"; do
+    case "$a" in
+        --print-uris) print_uris=1 ;;
+        update|download) cmd="$a" ;;
+        -*) ;;
+        *) pkgs+=("$a") ;;
+    esac
+done
+echo "$cmd $print_uris ${{pkgs[*]}}" >> "{log}"
+if [[ "$cmd" == download && "$print_uris" == 1 ]]; then
+    for p in "${{pkgs[@]}}"; do
+        echo "'https://example/pool/${{p}}_1.0_amd64.deb' ${{p}}_1.0_amd64.deb 123 SHA256:ok"
+    done
+    exit 0
+fi
+exit 1
+'''
+            setup = '''
+echo deb > "$deb_cache/qemu-user_1.0_amd64.deb"
+echo deb > "$deb_cache/binutils-aarch64-linux-gnu_1.0_amd64.deb"
+'''
+            res = self._run_fetch_probe(root, apt_script, setup)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("SUMMARY cached=2 fetched=0 missing=", res.stdout)
+            calls = log.read_text(encoding="utf-8").splitlines()
+            self.assertFalse(any(c.startswith("update ") or c.startswith("download 0 ") for c in calls), calls)
+
+    def test_persistent_download_failure_logs_error_and_records_missing(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apt_script = '''
+print_uris=0
+cmd=""
+pkgs=()
+for a in "$@"; do
+    case "$a" in
+        --print-uris) print_uris=1 ;;
+        update|download) cmd="$a" ;;
+        -*) ;;
+        *) pkgs+=("$a") ;;
+    esac
+done
+if [[ "$cmd" == update ]]; then
+    exit 0
+fi
+if [[ "$cmd" == download && "$print_uris" == 1 ]]; then
+    for p in "${pkgs[@]}"; do
+        echo "'https://example/pool/${p}_1.0_amd64.deb' ${p}_1.0_amd64.deb 123 SHA256:ok"
+    done
+    exit 0
+fi
+if [[ "$cmd" == download ]]; then
+    rc=0
+    for p in "${pkgs[@]}"; do
+        if [[ "$p" == binutils-aarch64-linux-gnu ]]; then
+            echo "E: Failed to fetch https://example/pool/binutils-aarch64-linux-gnu_1.0_amd64.deb  503  Service Unavailable" >&2
+            rc=100
+        else
+            echo deb > "${p}_1.0_amd64.deb"
+        fi
+    done
+    exit "$rc"
+fi
+exit 1
+'''
+            res = self._run_fetch_probe(root, apt_script, "")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("SUMMARY cached=0 fetched=1 missing=binutils-aarch64-linux-gnu", res.stdout)
+            self.assertIn("503  Service Unavailable", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

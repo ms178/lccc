@@ -203,11 +203,14 @@ def score_chunk(lines: list, m: dict) -> None:
 
 def function_body_metrics(asm: str) -> dict:
     """Aggregate metrics over function bodies only (between .type @function
-    and the next .type/.size/.section). Bodies are scored per-function so
-    the rbp-as-GPR proof stays function-local."""
+    and the function's .size or next non-rodata section). Inline jump tables
+    switch to `.section .rodata` and back to `.section .text` within one
+    function; those are paused rather than treated as the end of the body,
+    keeping `rbp`-as-GPR tracking function-local across both halves."""
     m = {"insns": 0, "stackmem": 0, "pushes": 0, "moves": 0, "ymm": 0, "fma": 0}
     chunk: list = []
     in_func = False
+    in_text = True
 
     def flush():
         if chunk:
@@ -216,15 +219,36 @@ def function_body_metrics(asm: str) -> dict:
 
     for line in asm.splitlines():
         s = line.strip()
-        if s.startswith(".type") and "@function" in s:
-            flush()
-            in_func = True
+        if s.startswith(".type"):
+            if "@function" in s:
+                flush()
+                in_func = True
+                in_text = True
+            elif in_func:
+                flush()
+                in_func = False
+                in_text = True
             continue
-        if s == ".size" or (s.startswith(".section") and in_func):
+        if s == ".size" or s.startswith((".size ", ".size\t")):
             flush()
             in_func = False
+            in_text = True
             continue
-        if not in_func:
+        if in_func and s.startswith(".section"):
+            sec = s[len(".section"):].strip().split(",")[0].strip()
+            if sec == ".text" or sec.startswith(".text."):
+                in_text = True
+            elif sec.startswith(".rodata"):
+                in_text = False
+            else:
+                flush()
+                in_func = False
+                in_text = True
+            continue
+        if in_func and (s == ".text" or s.startswith((".text ", ".text\t"))):
+            in_text = True
+            continue
+        if not (in_func and in_text):
             continue
         chunk.append(line)
     flush()

@@ -993,8 +993,11 @@ mod tests {
 
     #[test]
     fn imul_two_operand_still_reads_its_destination() {
-        // The two-operand form genuinely reads the destination: the relay
-        // must survive.
+        // The two-operand form genuinely reads the destination: copy propagation
+        // must keep the relay alive (unlike 3-op imul above). Skip
+        // `copy_dying_operand`, which separately commutes the live `%ebx` into
+        // `imull %eax, %ebx`.
+        let _skip = super::super::test_skips::skip_passes(&["copy_dying_operand"]);
         let out = super::super::super::peephole_optimize(
             concat!(
                 "f:\n",
@@ -1008,6 +1011,26 @@ mod tests {
             .to_string(),
         );
         assert!(out.contains("movl %eax, %r9d"), "{out}");
+    }
+
+    #[test]
+    fn imul_two_operand_folds_without_losing_callee_saved_write() {
+        // End-to-end with `copy_dying_operand`: folds cleanly into
+        // `imull %eax, %ebx` and must NOT delete the callee-saved `%rbx`
+        // result before `ret`.
+        let out = super::super::super::peephole_optimize(
+            concat!(
+                "f:\n",
+                ".cfi_startproc\n",
+                "    movl %eax, %r9d\n",
+                "    imull %ebx, %r9d\n",
+                "    movq %r9, %rbx\n",
+                "    ret\n",
+                ".cfi_endproc\n",
+            )
+            .to_string(),
+        );
+        assert!(out.contains("imull %eax, %ebx"), "{out}");
     }
 
     #[test]

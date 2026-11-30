@@ -32,11 +32,19 @@ impl Lowerer {
         // by tests/stress (switch family, every seed, every -O level).
         // `value_ir_type` mirrors lower_arithmetic_binop's exact type
         // computation and is the documented query for such boundaries.
+        // The switch case labels convert to the promoted C type of the
+        // controlling expression (which for e.g. `switch (0)` is `int`,
+        // even though an integer literal's IR value type on LP64 is `I64`).
         let raw_expr_ty = self.value_ir_type(expr);
-        let switch_expr_ty = match raw_expr_ty {
+        let c_ty = self
+            .get_expr_ctype(expr)
+            .map(|ct| IrType::from_ctype(&ct))
+            .filter(|t| t.is_integer())
+            .unwrap_or(raw_expr_ty);
+        let switch_expr_ty = match c_ty {
             IrType::I8 | IrType::U8 | IrType::I16 | IrType::U16 => IrType::I32,
             IrType::Ptr => crate::common::types::target_int_ir_type(),
-            _ => raw_expr_ty,
+            _ => c_ty,
         };
         let val = self.lower_expr(expr);
         let val = if switch_expr_ty != raw_expr_ty {

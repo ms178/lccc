@@ -331,6 +331,88 @@ fn pin_param_abi_reads(store: &LineStore, infos: &mut [LineInfo]) {
     }
 }
 
+/// Pin prologue parameter pre-store copies (`movq %arg_reg, %callee_saved`)
+/// inside functions that contain calls or opaque transfers, provided the
+/// incoming argument register has not already been overwritten in the entry
+/// run. Pure leaf functions have no call clobbers so they need no pin, and
+/// scratch copies written after redefining an ABI register are not pre-stores.
+fn pin_param_prestores(store: &LineStore, infos: &mut [LineInfo]) {
+    let line_count = store.len();
+    let mut i = 0;
+    while i < line_count {
+        if infos[i].cfi != CfiMark::Start {
+            i += 1;
+            continue;
+        }
+        let fn_start = i + 1;
+        let mut fn_end = fn_start;
+        let mut has_call_or_opaque = false;
+        while fn_end < line_count
+            && infos[fn_end].cfi != CfiMark::End
+            && infos[fn_end].cfi != CfiMark::Start
+        {
+            if !infos[fn_end].is_nop() {
+                let kind_triggers = matches!(
+                    infos[fn_end].kind,
+                    LineKind::Call | LineKind::InlineAsm | LineKind::JmpIndirect
+                );
+                let other_transfer =
+                    !matches!(
+                        infos[fn_end].kind,
+                        LineKind::Ret | LineKind::Jmp | LineKind::CondJmp
+                    ) && is_opaque_control_transfer(infos[fn_end].trimmed(store.get(fn_end)));
+                if kind_triggers || other_transfer {
+                    has_call_or_opaque = true;
+                }
+            }
+            fn_end += 1;
+        }
+        if has_call_or_opaque {
+            let mut written_args_mask: u16 = 0;
+            for idx in fn_start..fn_end {
+                if infos[idx].is_nop() {
+                    continue;
+                }
+                if matches!(
+                    infos[idx].kind,
+                    LineKind::Call
+                        | LineKind::Label
+                        | LineKind::Jmp
+                        | LineKind::JmpIndirect
+                        | LineKind::CondJmp
+                        | LineKind::Ret
+                        | LineKind::InlineAsm
+                ) {
+                    break;
+                }
+                let trimmed = infos[idx].trimmed(store.get(idx));
+                if is_opaque_control_transfer(trimmed) {
+                    break;
+                }
+                if let Some((src_fam, dst_fam)) =
+                    helpers::parse_reg_to_reg_movq(&infos[idx], trimmed)
+                {
+                    let src_is_arg = matches!(src_fam, 1 | 2 | 6 | 7 | 8 | 9);
+                    let dst_is_callee = matches!(dst_fam, 3 | 12 | 13 | 14 | 15);
+                    if src_is_arg && dst_is_callee && (written_args_mask & (1u16 << src_fam)) == 0 {
+                        infos[idx].pinned = true;
+                    }
+                }
+                for arg_fam in [1u8, 2, 6, 7, 8, 9] {
+                    if helpers::writes_family(&infos[idx], trimmed, arg_fam) {
+                        written_args_mask |= 1u16 << arg_fam;
+                    }
+                }
+            }
+        }
+        i = if fn_end < line_count && infos[fn_end].cfi == CfiMark::End {
+            fn_end + 1
+        } else {
+            fn_end
+        };
+    }
+}
+
 fn pin_volatile_stack_slots(store: &LineStore, infos: &mut [LineInfo]) {
     let mut volatile_slots: Vec<(u8, i32)> = Vec::new();
     for i in 0..store.len() {
@@ -771,59 +853,7 @@ fn peephole_optimize_inner(
         None
     };
 
-    // Pin parameter pre-store instructions: `movq %arg_reg, %callee_saved_reg`
-    // that appear in the prologue area (before the first function call).
-    // These save function parameters to callee-saved registers and must never
-    // be removed by any peephole pass, since the ABI arg registers get
-    // clobbered by subsequent calls.
-    {
-        let mut in_prologue = false;
-        for idx in 0..line_count {
-            if infos[idx].cfi == CfiMark::Start {
-                in_prologue = true;
-                continue;
-            }
-            let trimmed = infos[idx].trimmed(store.get(idx));
-            if !in_prologue {
-                continue;
-            }
-            if matches!(infos[idx].kind, LineKind::Call) {
-                in_prologue = false;
-                continue;
-            }
-            // A genuine parameter pre-store always appears in the straight-line
-            // entry block, BEFORE any branch/loop. Once we hit a branch (or an
-            // indirect jump), the function body has begun and later
-            // `movq %arg_reg, %callee_saved` copies (e.g. phi copy-backs in the
-            // epilogue) are NOT parameter saves. Stop pinning here — otherwise
-            // such copies get pinned and block legitimate peephole passes,
-            // which can miscompile (see coalesce_phi_register_copies).
-            if matches!(
-                infos[idx].kind,
-                LineKind::Jmp | LineKind::JmpIndirect | LineKind::CondJmp
-            ) {
-                in_prologue = false;
-                continue;
-            }
-            // Pin movq from arg regs to callee-saved regs
-            if trimmed.starts_with("movq %") {
-                let is_param_prestore = (trimmed.contains("%rdi")
-                    || trimmed.contains("%rsi")
-                    || trimmed.contains("%rdx")
-                    || trimmed.contains("%rcx")
-                    || trimmed.contains("%r8")
-                    || trimmed.contains("%r9"))
-                    && (trimmed.ends_with("%rbx")
-                        || trimmed.ends_with("%r12")
-                        || trimmed.ends_with("%r13")
-                        || trimmed.ends_with("%r14")
-                        || trimmed.ends_with("%r15"));
-                if is_param_prestore {
-                    infos[idx].pinned = true;
-                }
-            }
-        }
-    }
+    pin_param_prestores(&store, &mut infos);
 
     // CCC_PEEPHOLE_SKIP=pass1,pass2,... to disable specific sub-passes.
     //
@@ -2013,6 +2043,12 @@ fn peephole_optimize_inner(
             global_changed |=
                 vector_copy::eliminate_unobserved_zeroing_self_moves(&store, &mut infos);
         }
+        if has_vec && !sk("vector_copy_prop") {
+            global_changed |= vector_copy::propagate_vector_copies(&mut store, &mut infos);
+        }
+        if has_vec && !sk("vector_copy_dead") {
+            global_changed |= vector_copy::eliminate_dead_vector_copies(&store, &mut infos);
+        }
         if !sk("spill_deref") {
             global_changed |= spill_deref::fold_spill_deref_roundtrip(&mut store, &mut infos);
         }
@@ -2175,6 +2211,14 @@ fn peephole_optimize_inner(
             if !changed2 {
                 phase2b_pending = false;
                 let mut refed = store_forwarding::global_store_forwarding(&mut store, &mut infos);
+                if refed && has_vec {
+                    if !sk("vector_copy_prop") {
+                        refed |= vector_copy::propagate_vector_copies(&mut store, &mut infos);
+                    }
+                    if !sk("vector_copy_dead") {
+                        refed |= vector_copy::eliminate_dead_vector_copies(&store, &mut infos);
+                    }
+                }
                 if !sk("dead_pure_writes") {
                     refed |= retire_dead_pure_writes(&store, &mut infos, !sk("dead_flag_writes"));
                 }
@@ -2302,6 +2346,16 @@ fn peephole_optimize_inner(
                         changed2,
                         "retarget_fp_load_into_copy",
                         memory_fold::retarget_fp_load_into_copy(&mut store, &mut infos)
+                    );
+                }
+            }
+            if !sk("fma_mem_fold") {
+                if has_vec {
+                    run_tracked!(
+                        ticks2,
+                        changed2,
+                        "fold_fma_memory_operand",
+                        memory_fold::fold_fma_memory_operand(&mut store, &mut infos)
                     );
                 }
             }
@@ -2903,12 +2957,24 @@ fn peephole_optimize_inner(
     // vector spill (`vmovups %ymm2, 48(%rsp); movl 48(%rsp), %r9d`) become
     // register extractions while Phase 5b can still retire the dead spill.
     if !skip_phase5 {
+        let mut dse_vec = false;
         if !sk("vector_lane_reload") {
             let isa = crate::backend::x86::isa::current();
-            vector_lane_reload::run(&mut store, &mut infos, isa.sse41, isa.avx);
+            dse_vec |= vector_lane_reload::run(&mut store, &mut infos, isa.sse41, isa.avx);
         }
-        dead_code::eliminate_never_read_stores(&store, &mut infos);
-        dead_code::eliminate_flow_dead_vector_stores(&store, &mut infos);
+        dse_vec |= dead_code::eliminate_never_read_stores(&store, &mut infos);
+        dse_vec |= dead_code::eliminate_flow_dead_vector_stores(&store, &mut infos);
+        if dse_vec && has_vec {
+            if !sk("fp_load_retarget") {
+                memory_fold::retarget_fp_load_into_copy(&mut store, &mut infos);
+            }
+            if !sk("fma_mem_fold") {
+                memory_fold::fold_fma_memory_operand(&mut store, &mut infos);
+            }
+            if !sk("dead_regs") {
+                dead_code::eliminate_dead_fp_moves(&store, &mut infos);
+            }
+        }
     }
 
     // Select a native mask only from an already-BMI2, low-byte-saturating
@@ -7094,9 +7160,10 @@ mod regression_tests {
             assert!(!out.contains(gone), "{gone}: {out}");
         }
         // The 16 bytes are still stored through %rsi on the fall-through
-        // path, and the branch keeps both returns distinct.
+        // path (now reading %xmm0 directly after post-forwarding copy
+        // propagation), and the branch keeps both returns distinct.
         assert!(out.contains("movdqu %xmm0, %xmm1"), "{out}");
-        assert!(out.contains("movdqu %xmm1, (%rsi)"), "{out}");
+        assert!(out.contains("movdqu %xmm0, (%rsi)"), "{out}");
         assert_eq!(
             out.lines().filter(|l| l.trim_ascii() == "ret").count(),
             2,
@@ -7270,6 +7337,82 @@ mod regression_tests {
         if let Some(copy) = out.find("movq %r9, %rbx") {
             assert!(out[..copy].contains("movslq %edi, %r9"), "{out}");
         }
+    }
+
+    #[test]
+    fn leaf_param_prestore_shape_is_not_pinned_so_scratch_rename_drops_save() {
+        // Pure leaf function: `%rdi` cannot be call-clobbered, so `pin_param_prestores`
+        // must not pin `movq %rdi, %rbx`, letting Phase 6 `scratch_rename` move
+        // `%rbx` into free scratch `%r11` and retire the `pushq`/`popq %rbx` pair.
+        let asm = concat!(
+            "leaf_sum:\n",
+            ".cfi_startproc\n",
+            "    pushq %rbx\n",
+            "    .cfi_def_cfa_offset 16\n",
+            "    .cfi_offset %rbx, -16\n",
+            "    movq %rdi, %rbx\n",
+            "    xorl %eax, %eax\n",
+            ".Lloop:\n",
+            "    addq (%rbx), %rax\n",
+            "    addq $8, %rbx\n",
+            "    decq %rsi\n",
+            "    jne .Lloop\n",
+            "    popq %rbx\n",
+            "    .cfi_def_cfa_offset 8\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        );
+        let store = LineStore::new(asm.to_string());
+        let mut infos: Vec<LineInfo> = (0..store.len())
+            .map(|i| classify_line(store.get(i)))
+            .collect();
+        pin_param_prestores(&store, &mut infos);
+        assert!(
+            !infos.iter().any(|info| info.pinned),
+            "leaf function should not pin any entry move"
+        );
+
+        let out = peephole_optimize(asm.to_string());
+        assert!(!out.contains("pushq %rbx"), "{out}");
+        assert!(!out.contains("popq %rbx"), "{out}");
+    }
+
+    #[test]
+    fn calling_param_prestore_pins_only_live_entry_arg_copies() {
+        let asm = concat!(
+            "caller_fn:\n",
+            ".cfi_startproc\n",
+            "    pushq %rbx\n",
+            "    pushq %r12\n",
+            "    movq %rdi, %rbx\n",
+            "    movslq %esi, %r9\n",
+            "    movq %r9, %r12\n",
+            "    call helper@PLT\n",
+            "    addq %rbx, %rax\n",
+            "    addq %r12, %rax\n",
+            "    popq %r12\n",
+            "    popq %rbx\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        );
+        let store = LineStore::new(asm.to_string());
+        let mut infos: Vec<LineInfo> = (0..store.len())
+            .map(|i| classify_line(store.get(i)))
+            .collect();
+        pin_param_prestores(&store, &mut infos);
+        let find = |needle: &str| {
+            (0..store.len())
+                .find(|&idx| store.get(idx).contains(needle))
+                .unwrap()
+        };
+        assert!(
+            infos[find("movq %rdi, %rbx")].pinned,
+            "genuine incoming arg pre-store before call must be pinned"
+        );
+        assert!(
+            !infos[find("movq %r9, %r12")].pinned,
+            "copy after %r9 was overwritten in entry run must not be pinned"
+        );
     }
 }
 
