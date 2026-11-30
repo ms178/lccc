@@ -20,9 +20,10 @@ use crate::backend::x86::assembler::encoder::learned;
 use crate::backend::x86::assembler::encoder::operand_class::{Code, Evex, evex_of};
 use crate::backend::x86::assembler::encoder::{
     InstructionEncoder as X86InstructionEncoder, check_lock_prefixes, check_movext_register_sizes,
-    gp_id, has_vector_prefix, implied_address, is_reg64, is_size_matched_accumulator,
-    is_string_port, is_vex_xop_encoding, normalize_bare_label, op_decorated, port_behind_index,
-    repeat_prefix, string_op_size, takes_no_data_size_prefix, vec_reg_id,
+    debug_reg_num, gp_id, has_vector_prefix, implied_address, is_reg64,
+    is_size_matched_accumulator, is_string_port, is_vex_xop_encoding, normalize_bare_label,
+    op_decorated, port_behind_index, repeat_prefix, string_op_size, takes_no_data_size_prefix,
+    vec_reg_id,
 };
 use crate::backend::x86::assembler::parser::*;
 
@@ -4012,7 +4013,10 @@ fn translate_x64_reloc(t: u32) -> Result<u32, String> {
 fn i686_unavailable_register(name: &str) -> bool {
     is_reg64(name)
         || name == "rip"
-        || matches!(name, "spl" | "bpl" | "sil" | "dil" | "dr8")
+        || matches!(name, "spl" | "bpl" | "sil" | "dil")
+        // `%dr8`-`%dr15`: debug registers have no LOCK encoding like the
+        // control registers' to be numbered past seven with.
+        || debug_reg_num(name).is_some_and(|number| number >= 8)
         || gp_id(name).is_some_and(|id| id >= 8)
         || vec_reg_id(name).is_some_and(|id| id >= 8)
 }
@@ -5721,6 +5725,96 @@ mod prefix_word_tests {
             ("{vex3} es vaddps (%eax), %xmm1, %xmm2", "26 c4 e1 70 58 10"),
         ] {
             assert_eq!(hex(line), bytes, "{line}");
+        }
+    }
+}
+
+/// `mov` on control, debug and test registers.  The bytes and the refusals
+/// are GNU as 2.47's (`as --32`, and the same under `.code16`).
+#[cfg(test)]
+mod system_register_tests {
+    use super::*;
+
+    fn assemble(line: &str, code16: bool) -> Result<String, String> {
+        let mut encoder = InstructionEncoder::new();
+        encoder.code16 = code16;
+        for item in parse_asm(line)? {
+            if let AsmItem::Instruction(instruction) = item {
+                encoder.encode(&instruction)?;
+            }
+        }
+        Ok(encoder
+            .bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<Vec<_>>()
+            .join(" "))
+    }
+
+    /// Only `%cr0` and `%cr2`-`%cr4` were known; every debug-register row
+    /// was "bad register".  The move has one size, so 16-bit code writes
+    /// the same bytes with no 0x66.
+    #[test]
+    fn every_system_register_encodes_in_either_code_size() {
+        for (line, bytes) in [
+            ("mov %cr0, %eax", "0f 20 c0"),
+            ("mov %cr1, %ecx", "0f 20 c9"),
+            ("mov %cr7, %edi", "0f 20 ff"),
+            ("movl %eax, %cr4", "0f 22 e0"),
+            // `%cr8`-`%cr15` are `%cr0`-`%cr7` behind LOCK outside 64-bit
+            // code.
+            ("mov %cr8, %eax", "f0 0f 20 c0"),
+            ("mov %cr15, %ebx", "f0 0f 20 fb"),
+            ("mov %edx, %cr9", "f0 0f 22 ca"),
+            ("mov %dr0, %eax", "0f 21 c0"),
+            ("mov %db7, %eax", "0f 21 f8"),
+            ("movl %eax, %dr3", "0f 23 d8"),
+            ("mov %esi, %db6", "0f 23 f6"),
+            ("mov %dr6, %esp", "0f 21 f4"),
+            ("mov %tr0, %eax", "0f 24 c0"),
+            ("mov %tr6, %ebx", "0f 24 f3"),
+            ("movl %eax, %tr7", "0f 26 f8"),
+            ("mov %edi, %tr5", "0f 26 ef"),
+        ] {
+            for code16 in [false, true] {
+                assert_eq!(
+                    assemble(line, code16).as_deref(),
+                    Ok(bytes),
+                    "{line} (code16: {code16})"
+                );
+            }
+        }
+    }
+
+    /// `mov %cr0, %ax` was assembled, as the 32-bit move.
+    #[test]
+    fn a_system_register_moves_to_a_32_bit_register_only() {
+        for line in [
+            "mov %cr0, %ax",
+            "movw %cr0, %ax",
+            "mov %ax, %dr0",
+            "mov %tr6, %ax",
+            "mov %cr0, %cr3",
+            "mov %cr0, %dr0",
+            "mov %cr0, (%eax)",
+            "mov $1, %cr0",
+        ] {
+            assert_eq!(
+                assemble(line, false).unwrap_err(),
+                "operand type mismatch for `mov'",
+                "{line}"
+            );
+        }
+        // Debug registers stop at seven here, and so do test registers.
+        for line in ["mov %dr8, %eax", "mov %db15, %eax"] {
+            let refusal = assemble(line, false).unwrap_err();
+            assert!(
+                refusal.starts_with("bad register name"),
+                "{line}: {refusal}"
+            );
+        }
+        for line in ["mov %tr8, %eax", "mov %cr16, %eax", "mov %cr01, %eax"] {
+            assert!(assemble(line, false).is_err(), "{line}");
         }
     }
 }

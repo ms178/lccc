@@ -160,28 +160,44 @@ impl super::InstructionEncoder {
         }
     }
 
-    /// Encode MOV to/from control register: 0F 20 /r (read) or 0F 22 /r (write)
-    pub(super) fn encode_mov_cr(&mut self, ops: &[Operand]) -> Result<(), String> {
-        if ops.len() != 2 {
-            return Err("mov cr requires 2 operands".to_string());
+    /// `mov` between a control, debug or test register and a general one.
+    /// The form that reads the system register is 0F 20 (control), 0F 21
+    /// (debug) or 0F 24 (test) with the system register in the `reg` field;
+    /// the form that writes it is two above.
+    ///
+    /// The general register is 32 bits wide whatever the code's size is --
+    /// there is no other operand size, and no 0x66 in 16-bit code -- and
+    /// GNU as refuses the rest ("operand type mismatch for `mov'"; `mov
+    /// %cr0, %ax` was assembled, as the 32-bit move).  `%cr8`-`%cr15` have
+    /// no bit to be numbered with outside 64-bit code; they are `%cr0`-
+    /// `%cr7` behind a LOCK prefix there, AMD's encoding, which is what GNU
+    /// as writes (`mov %cr8, %eax` = F0 0F 20 C0).
+    pub(super) fn encode_mov_system_register(&mut self, ops: &[Operand]) -> Result<(), String> {
+        let mismatch = || "operand type mismatch for `mov'".to_string();
+        let [Operand::Register(source), Operand::Register(target)] = ops else {
+            return Err(mismatch());
+        };
+        let (system, general, write) =
+            match (system_register(&source.name), system_register(&target.name)) {
+                (Some(system), None) => (system, target, 0),
+                (None, Some(system)) => (system, source, 2),
+                _ => return Err(mismatch()),
+            };
+        if !is_reg32_operand(std::slice::from_ref(&ops[usize::from(write == 0)])) {
+            return Err(mismatch());
         }
-        match (&ops[0], &ops[1]) {
-            (Operand::Register(cr), Operand::Register(gp)) if is_control_reg(&cr.name) => {
-                let cr_num = control_reg_num(&cr.name).ok_or("bad control register")?;
-                let gp_num = reg_num(&gp.name).ok_or("bad register")?;
-                self.bytes.extend_from_slice(&[0x0F, 0x20]);
-                self.bytes.push(self.modrm(3, cr_num, gp_num));
-                Ok(())
-            }
-            (Operand::Register(gp), Operand::Register(cr)) if is_control_reg(&cr.name) => {
-                let cr_num = control_reg_num(&cr.name).ok_or("bad control register")?;
-                let gp_num = reg_num(&gp.name).ok_or("bad register")?;
-                self.bytes.extend_from_slice(&[0x0F, 0x22]);
-                self.bytes.push(self.modrm(3, cr_num, gp_num));
-                Ok(())
-            }
-            _ => Err("unsupported mov cr operands".to_string()),
+        let general_number = reg_num(&general.name).ok_or_else(mismatch)?;
+        let (read, number) = match system {
+            SystemRegister::Control(number) => (0x20, number),
+            SystemRegister::Debug(number) => (0x21, number),
+            SystemRegister::Test(number) => (0x24, number),
+        };
+        if number >= 8 {
+            self.bytes.push(0xF0);
         }
+        self.bytes.extend_from_slice(&[0x0F, read + write]);
+        self.bytes.push(self.modrm(3, number & 7, general_number));
+        Ok(())
     }
 
     /// Load an offset and segment selector from a far pointer in memory.

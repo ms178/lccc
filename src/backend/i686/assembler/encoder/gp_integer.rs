@@ -81,11 +81,14 @@ impl super::InstructionEncoder {
             return Err(format!("mov requires 2 operands, got {}", ops.len()));
         }
 
-        // Check for control register moves
+        // A control, debug or test register: with whatever stands beside
+        // it, a register or not.
+        let system =
+            |op: &Operand| matches!(op, Operand::Register(r) if system_register(&r.name).is_some());
+        if ops.iter().any(system) {
+            return self.encode_mov_system_register(ops);
+        }
         if let (Operand::Register(r1), Operand::Register(r2)) = (&ops[0], &ops[1]) {
-            if is_control_reg(&r1.name) || is_control_reg(&r2.name) {
-                return self.encode_mov_cr(ops);
-            }
             if is_segment_reg(&r1.name) || is_segment_reg(&r2.name) {
                 return self.encode_mov_seg(ops, size);
             }

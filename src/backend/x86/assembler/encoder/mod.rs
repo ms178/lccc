@@ -4548,8 +4548,19 @@ impl InstructionEncoder {
             "leaw" => self.encode_lea(ops, 2),
 
             // Stack ops
-            "pushq" | "pushl" => self.encode_push(ops, 8),
-            "popq" | "popl" => self.encode_pop(ops),
+            "pushq" => self.encode_push(ops, 8),
+            "popq" => self.encode_pop(ops),
+            // There is no 32-bit push, pop or descriptor-table access in
+            // 64-bit code, and GNU as has no `l` form of them there.  Each
+            // was assembled as the 64-bit instruction: `pushl counter`
+            // pushed eight bytes where four were written.  (A `.code32`
+            // stretch goes to the IA-32 encoder and has them.)
+            "pushl" | "popl" | "pushfl" | "popfl" | "sgdtl" | "sidtl" | "lgdtl" | "lidtl" => {
+                Err(format!(
+                    "invalid instruction suffix for `{}'",
+                    &mnemonic[..mnemonic.len() - 1]
+                ))
+            }
             "pushp" => self.encode_pushp(ops, false),
             "popp" => self.encode_pushp(ops, true),
             "push2" => self.encode_push2(ops, false),
@@ -5599,17 +5610,7 @@ impl InstructionEncoder {
                 self.bytes.push(0x9C);
                 Ok(())
             }
-            // pushfl: 32-bit pushf (needs operand-size override prefix in 64-bit mode,
-            // but in .code16gcc/.code32 sections it's the native size)
-            "pushfl" => {
-                self.bytes.push(0x9C);
-                Ok(())
-            }
             "popf" | "popfq" => {
-                self.bytes.push(0x9D);
-                Ok(())
-            }
-            "popfl" => {
                 self.bytes.push(0x9D);
                 Ok(())
             }
@@ -7251,8 +7252,9 @@ impl InstructionEncoder {
             "xrstors64" => self.encode_xsave_family(ops, &[0x0F, 0xC7], 3, true),
 
             // System table instructions
-            "sgdt" | "sidt" | "lgdt" | "lidt" | "sgdtl" | "sidtl" | "lgdtl" | "lidtl" | "sgdtq"
-            | "sidtq" | "lgdtq" | "lidtq" => self.encode_system_table(ops, mnemonic),
+            "sgdt" | "sidt" | "lgdt" | "lidt" | "sgdtq" | "sidtq" | "lgdtq" | "lidtq" => {
+                self.encode_system_table(ops, mnemonic)
+            }
 
             _ if mnemonic.starts_with("set") => {
                 // Handle setXXb forms (e.g., setcb = setc with byte suffix)

@@ -1,0 +1,763 @@
+;;; bare_symbol_moves_1
+.text
+xchgl %eax, counter
+xchgl counter, %eax
+xchgw %ax, counter
+xchgb %al, counter
+xchgl %ebx, counter
+xchg %ecx, counter
+movl %eax, counter
+movl counter, %eax
+movl $1, counter
+movb $1, counter
+movw $1, counter
+leal counter, %eax
+xaddl %eax, counter
+cmpxchgl %ecx, counter
+cmpxchg8b counter
+sete counter
+cmovel counter, %eax
+movzbl counter, %eax
+movsbl counter, %eax
+movzwl counter, %eax
+movss counter, %xmm0
+movss %xmm0, counter
+movsd counter, %xmm0
+movaps counter, %xmm0
+
+;;; bare_symbol_moves_2
+.text
+movups %xmm0, counter
+movd counter, %xmm0
+movq counter, %xmm0
+movq %xmm0, counter
+movq counter, %mm0
+movw %ds, counter
+movw counter, %ds
+bswap %eax
+movntil %eax, counter
+popcntl counter, %eax
+setne counter
+movb %al, counter
+movb counter, %al
+movw %ax, counter
+movw counter, %ax
+movb counter, %bl
+movw counter, %bx
+movl counter, %ebx
+movl %ebx, counter
+movl counter+4, %eax
+movl %eax, counter+4
+movl counter-4, %eax
+xchgl %eax, counter+4
+movsbw counter, %ax
+
+;;; bare_symbol_moves_3
+.text
+movzbw counter, %ax
+movswl counter, %eax
+cmovnel counter, %eax
+cmovaw counter, %ax
+cmovgel counter, %ebx
+seta counter
+setb counter
+setge counter
+setl counter
+setnz counter
+setz counter
+sets counter
+seto counter
+setp counter
+pushw counter
+popw counter
+push counter
+pop counter
+leaw counter, %ax
+lea counter, %eax
+xaddb %al, counter
+cmpxchgb %cl, counter
+movbe counter, %eax
+movbe %eax, counter
+
+;;; bare_symbol_moves_4
+.text
+movbew counter, %ax
+popcntw counter, %ax
+movss counter+4, %xmm1
+movsd %xmm0, counter
+movapd counter, %xmm0
+movaps %xmm0, counter
+movupd counter, %xmm0
+movdqa counter, %xmm0
+movdqa %xmm0, counter
+movdqu counter, %xmm0
+movdqu %xmm0, counter
+movlps counter, %xmm0
+movlps %xmm0, counter
+movhps counter, %xmm0
+movhps %xmm0, counter
+movlpd counter, %xmm0
+movhpd %xmm0, counter
+movntps %xmm0, counter
+movntpd %xmm0, counter
+movntdq %xmm0, counter
+movntq %mm0, counter
+movd %xmm0, counter
+movd counter, %mm0
+movd %mm0, counter
+
+;;; bare_symbol_moves_5
+.text
+movq %mm0, counter
+movntdqa counter, %xmm0
+movddup counter, %xmm0
+movshdup counter, %xmm0
+movsldup counter, %xmm0
+movw %es, counter
+movw counter, %es
+movw %fs, counter
+movw counter, %gs
+movw %ss, counter
+movw %cs, counter
+mov %ds, counter
+mov counter, %ds
+movdir64b counter, %eax
+movdiri %eax, counter
+cmpxchg %ecx, counter
+xadd %eax, counter
+xchg %eax, counter
+xchg counter, %ebx
+xchgb counter, %bl
+xchgw counter, %bx
+mov %eax, counter
+mov counter, %eax
+mov $1, %eax
+
+;;; bare_symbol_moves_6
+.text
+popcnt counter, %eax
+cmove counter, %eax
+cmovne counter, %eax
+movzx counter, %eax
+movsx counter, %eax
+movzb counter, %eax
+movsb counter, %eax
+movzw counter, %eax
+movsw counter, %eax
+
+;;; bare_symbol_prefixed_1
+.text
+lock xchgl %eax, counter
+lock incl counter
+lock decl counter
+lock addl $1, counter
+lock addl %eax, counter
+lock subl %eax, counter
+lock orl $1, counter
+lock andl $-2, counter
+lock xorl %eax, counter
+lock adcl $0, counter
+lock sbbl $0, counter
+lock negl counter
+lock notl counter
+lock btsl $1, counter
+lock btrl %eax, counter
+lock btcl $1, counter
+lock xaddl %eax, counter
+lock cmpxchgl %ecx, counter
+lock cmpxchg8b counter
+lock incb counter
+lock incw counter
+lock xaddb %al, counter
+lock xaddw %ax, counter
+lock cmpxchgb %cl, counter
+
+;;; bare_symbol_prefixed_2
+.text
+lock cmpxchgw %cx, counter
+xacquire lock incl counter
+xrelease lock decl counter
+xrelease movl %eax, counter
+xrelease movb %al, counter
+xrelease movl $0, counter
+rep stosl
+lock incl counter+8
+
+;;; bare_symbol_arithmetic_1
+.text
+addl $1, counter
+addl %eax, counter
+addl counter, %eax
+incl counter
+decl counter
+negl counter
+notl counter
+cmpl $0, counter
+cmpl %eax, counter
+testl $1, counter
+testl %eax, counter
+imull counter, %eax
+imull $3, counter, %eax
+mull counter
+divl counter
+adcl $0, counter
+sbbl %eax, counter
+orl $1, counter
+andl $1, counter
+xorl %eax, counter
+addss counter, %xmm0
+andnl counter, %eax, %ebx
+cmpsl
+incb counter
+
+;;; bare_symbol_arithmetic_2
+.text
+incw counter
+subl $1, counter
+subl counter, %eax
+sbbl counter, %eax
+adcl counter, %eax
+orl counter, %eax
+andl counter, %eax
+xorl counter, %eax
+cmpl counter, %eax
+testb $1, counter
+testw $1, counter
+testb %al, counter
+cmpb $0, counter
+cmpw $0, counter
+cmpb %al, counter
+cmpw %ax, counter
+incl counter+8
+imull counter+4, %eax
+imulw counter, %ax
+imull $300, counter, %eax
+imulw $3, counter, %ax
+imull counter
+imulb counter
+idivl counter
+
+;;; bare_symbol_arithmetic_3
+.text
+divb counter
+mulb counter
+mulw counter
+negb counter
+notw counter
+adcxl counter, %eax
+mulxl counter, %eax, %ebx
+addps counter, %xmm0
+addpd counter, %xmm0
+addsd counter, %xmm0
+subss counter, %xmm0
+mulss counter, %xmm0
+divss counter, %xmm0
+andps counter, %xmm0
+andnps counter, %xmm0
+orps counter, %xmm0
+xorps counter, %xmm0
+xorpd counter, %xmm0
+cmpeqss counter, %xmm0
+cmpltsd counter, %xmm0
+cmpps $1, counter, %xmm0
+addsubpd counter, %xmm0
+incsspd %eax
+test %eax, counter
+
+;;; bare_symbol_arithmetic_4
+.text
+test counter, %eax
+testl counter, %eax
+add %eax, counter
+add counter, %eax
+sub %eax, counter
+and %eax, counter
+or %eax, counter
+xor %eax, counter
+cmp %eax, counter
+adc %eax, counter
+sbb %eax, counter
+imul counter, %eax
+
+;;; bare_symbol_bits_1
+.text
+shll $1, counter
+shll counter
+shrl %cl, counter
+sarl $3, counter
+roll $1, counter
+btl $1, counter
+btsl %eax, counter
+btrl $1, counter
+btcl $1, counter
+bsfl counter, %eax
+bsrl counter, %eax
+shldl $1, %eax, counter
+shrdl %cl, %eax, counter
+crc32l counter, %eax
+lzcntl counter, %eax
+tzcntl counter, %eax
+shll $1, counter+4
+shlb $1, counter
+shlw $1, counter
+shlb counter
+shrb %cl, counter
+shrw %cl, counter
+sarl counter
+sarl %cl, counter
+
+;;; bare_symbol_bits_2
+.text
+rorl $1, counter
+rcll $1, counter
+rcrl $1, counter
+rolb %cl, counter
+rcrw $3, counter
+salb $2, counter
+sall $2, counter
+shldw $1, %ax, counter
+shrdw %cl, %ax, counter
+shldl %cl, %eax, counter
+shrdl $3, %eax, counter
+btw $1, counter
+btl %eax, counter
+btsw %ax, counter
+bsfw counter, %ax
+bsrw counter, %ax
+adoxl counter, %eax
+pdepl counter, %eax, %ebx
+pextl counter, %eax, %ebx
+bextrl %eax, counter, %ebx
+bzhil %eax, counter, %ebx
+blsil counter, %eax
+blsrl counter, %eax
+blsmskl counter, %eax
+
+;;; bare_symbol_bits_3
+.text
+sarxl %eax, counter, %ebx
+shlxl %eax, counter, %ebx
+shrxl %eax, counter, %ebx
+rorxl $3, counter, %eax
+lzcntw counter, %ax
+tzcntw counter, %ax
+crc32b counter, %eax
+crc32w counter, %eax
+shufps $1, counter, %xmm0
+pextrw $1, %xmm0, counter
+pextrb $1, %xmm0, counter
+pextrd $1, %xmm0, counter
+roundss $1, counter, %xmm0
+roundsd $1, counter, %xmm0
+roundps $1, counter, %xmm0
+sha1msg1 counter, %xmm0
+sha256rnds2 %xmm0, counter, %xmm1
+bt %eax, counter
+bts %eax, counter
+btr %eax, counter
+btc %eax, counter
+shld %cl, %eax, counter
+shrd %cl, %eax, counter
+bsf counter, %eax
+
+;;; bare_symbol_bits_4
+.text
+bsr counter, %eax
+lzcnt counter, %eax
+tzcnt counter, %eax
+
+;;; bare_symbol_x87_1
+.text
+fldl counter
+fstpl counter
+flds counter
+fildl counter
+fistpl counter
+fldt counter
+fstpt counter
+fldcw counter
+fnstcw counter
+fnstsw counter
+fxsave counter
+fxrstor counter
+fadds counter
+faddl counter
+fsubs counter
+fsubl counter
+fsubrs counter
+fmuls counter
+fmull counter
+fdivs counter
+fdivl counter
+fdivrl counter
+fcoms counter
+fcoml counter
+
+;;; bare_symbol_x87_2
+.text
+fcomps counter
+fcompl counter
+fsts counter
+fstl counter
+fstps counter
+filds counter
+fild counter
+fildll counter
+fildq counter
+fists counter
+fistl counter
+fistps counter
+fistpll counter
+fistpq counter
+fisttpl counter
+fisttps counter
+fisttpll counter
+fiaddl counter
+fiadds counter
+fisubl counter
+fimull counter
+fidivl counter
+ficoml counter
+ficompl counter
+
+;;; bare_symbol_x87_3
+.text
+fbld counter
+fbstp counter
+fstcw counter
+fstsw counter
+fnstenv counter
+fstenv counter
+fldenv counter
+fnsave counter
+fsave counter
+frstor counter
+fld counter
+fst counter
+fstp counter
+fadd counter
+fmul counter
+fcom counter
+ficom counter
+fist counter
+fistp counter
+fisttp counter
+fxsave counter+8
+
+;;; bare_symbol_sse_1
+.text
+cvtsi2ssl counter, %xmm0
+paddd counter, %xmm0
+prefetcht0 counter
+sqrtss counter, %xmm0
+sqrtsd counter, %xmm0
+minss counter, %xmm0
+maxsd counter, %xmm0
+ucomiss counter, %xmm0
+ucomisd counter, %xmm0
+comiss counter, %xmm0
+comisd counter, %xmm0
+unpcklps counter, %xmm0
+unpckhpd counter, %xmm0
+cvtsi2sdl counter, %xmm0
+cvtsi2ss counter, %xmm0
+cvtss2sd counter, %xmm0
+cvtsd2ss counter, %xmm0
+cvttss2si counter, %eax
+cvttsd2si counter, %eax
+cvtss2si counter, %eax
+cvtsd2si counter, %eax
+cvtdq2ps counter, %xmm0
+cvtps2dq counter, %xmm0
+cvttps2dq counter, %xmm0
+
+;;; bare_symbol_sse_2
+.text
+cvtdq2pd counter, %xmm0
+cvtps2pd counter, %xmm0
+cvtpd2ps counter, %xmm0
+cvtpi2ps counter, %xmm0
+cvtps2pi counter, %mm0
+paddb counter, %xmm0
+paddw counter, %mm0
+paddq counter, %xmm0
+psubd counter, %xmm0
+pmullw counter, %xmm0
+pmuludq counter, %xmm0
+pmaddwd counter, %xmm0
+pand counter, %xmm0
+pandn counter, %xmm0
+por counter, %xmm0
+pxor counter, %xmm0
+pxor counter, %mm0
+pcmpeqb counter, %xmm0
+pcmpgtd counter, %xmm0
+psllw counter, %xmm0
+pslld counter, %xmm0
+psrlq counter, %xmm0
+psrad counter, %xmm0
+punpcklbw counter, %xmm0
+
+;;; bare_symbol_sse_3
+.text
+punpckhdq counter, %xmm0
+punpcklqdq counter, %xmm0
+packsswb counter, %xmm0
+packuswb counter, %xmm0
+pshufd $27, counter, %xmm0
+pshufhw $27, counter, %xmm0
+pshuflw $27, counter, %xmm0
+pshufw $27, counter, %mm0
+pinsrw $1, counter, %xmm0
+pinsrb $1, counter, %xmm0
+pinsrd $1, counter, %xmm0
+extractps $1, %xmm0, counter
+insertps $16, counter, %xmm0
+pshufb counter, %xmm0
+pabsd counter, %xmm0
+phaddd counter, %xmm0
+palignr $4, counter, %xmm0
+pmulld counter, %xmm0
+pminsd counter, %xmm0
+pmaxud counter, %xmm0
+ptest counter, %xmm0
+pmovzxbw counter, %xmm0
+pmovsxdq counter, %xmm0
+pblendw $3, counter, %xmm0
+
+;;; bare_symbol_sse_4
+.text
+blendps $3, counter, %xmm0
+blendvps %xmm0, counter, %xmm1
+pblendvb %xmm0, counter, %xmm1
+dpps $255, counter, %xmm0
+mpsadbw $1, counter, %xmm0
+pcmpestri $1, counter, %xmm0
+pcmpistri $1, counter, %xmm0
+pcmpgtq counter, %xmm0
+lddqu counter, %xmm0
+haddps counter, %xmm0
+aesenc counter, %xmm0
+aesdec counter, %xmm0
+aesimc counter, %xmm0
+aeskeygenassist $1, counter, %xmm0
+pclmulqdq $1, counter, %xmm0
+prefetcht1 counter
+prefetcht2 counter
+prefetchnta counter
+prefetchw counter
+prefetch counter
+ptwritel counter
+
+;;; bare_symbol_system_1
+.text
+lgdt counter
+lidt counter
+sgdt counter
+sidt counter
+lldt counter
+ltr counter
+invlpg counter
+clflush counter
+ldmxcsr counter
+stmxcsr counter
+lcall *counter
+ljmp *counter
+call *counter
+jmp *counter
+lss counter, %esp
+lfs counter, %eax
+lgs counter, %eax
+rdtsc
+verr counter
+verw counter
+lmsw counter
+smsw counter
+sldt counter
+str counter
+
+;;; bare_symbol_system_2
+.text
+enter $8, $0
+xlat
+clflushopt counter
+clwb counter
+cldemote counter
+xsave counter
+xrstor counter
+xsaveopt counter
+xsavec counter
+xsaves counter
+xrstors counter
+rdrand %eax
+rdseed %eax
+invlpg counter+4
+lsl counter, %eax
+lar counter, %eax
+lslw counter, %ax
+larw counter, %ax
+enqcmd counter, %eax
+rdfsbase %eax
+rstorssp counter
+clrssbsy counter
+wrssd %eax, counter
+wrussd %eax, counter
+
+;;; bare_symbol_vex_1
+.text
+vmovups counter, %ymm0
+vaddps counter, %ymm0, %ymm1
+vmovaps counter, %xmm0
+vmovaps %ymm0, counter
+vmovups %ymm0, counter
+vmovdqa counter, %ymm0
+vmovdqu %ymm0, counter
+vmovss counter, %xmm0
+vmovss %xmm0, counter
+vmovsd counter, %xmm0
+vmovd counter, %xmm0
+vmovd %xmm0, counter
+vmovq counter, %xmm0
+vmovq %xmm0, counter
+vaddss counter, %xmm0, %xmm1
+vaddsd counter, %xmm0, %xmm1
+vmulps counter, %ymm0, %ymm1
+vxorps counter, %ymm0, %ymm1
+vpaddd counter, %ymm0, %ymm1
+vpxor counter, %xmm0, %xmm1
+vbroadcastss counter, %ymm0
+vbroadcastsd counter, %ymm0
+vbroadcastf128 counter, %ymm0
+vpbroadcastd counter, %ymm0
+
+;;; bare_symbol_vex_2
+.text
+vinsertf128 $1, counter, %ymm0, %ymm1
+vextractf128 $1, %ymm0, counter
+vperm2f128 $1, counter, %ymm0, %ymm1
+vpermilps $1, counter, %ymm0
+vcvtsi2ssl counter, %xmm0, %xmm1
+vcvtsi2sdl counter, %xmm0, %xmm1
+vcvttss2si counter, %eax
+vsqrtss counter, %xmm0, %xmm1
+vfmadd132ss counter, %xmm0, %xmm1
+vfmadd213sd counter, %xmm0, %xmm1
+vfmadd231ps counter, %ymm0, %ymm1
+vucomiss counter, %xmm0
+vpshufd $27, counter, %ymm0
+vpshufb counter, %ymm0, %ymm1
+vptest counter, %ymm0
+vmaskmovps counter, %ymm0, %ymm1
+vmaskmovps %ymm0, %ymm1, counter
+vldmxcsr counter
+vstmxcsr counter
+vzeroupper
+vcvtph2ps counter, %xmm0
+vcvtps2ph $0, %xmm0, counter
+vpgatherdd %xmm0, counter(,%xmm1,4), %xmm2
+vmovdqa32 counter, %zmm0
+
+;;; bare_symbol_vex_3
+.text
+vmovdqu64 %zmm0, counter
+vmovups counter, %zmm0
+vaddps counter, %zmm0, %zmm1
+vpaddd counter, %zmm0, %zmm1
+vpternlogd $255, counter, %zmm0, %zmm1
+vbroadcastss counter, %zmm0
+vmptrld counter
+vmptrst counter
+vmclear counter
+vmxon counter
+
+;;; bare_symbol_mask
+.text
+kmovw counter, %k1
+kmovw %k1, counter
+kmovb counter, %k1
+kmovd counter, %k1
+kmovq counter, %k1
+
+;;; bare_symbol_refused_1 reject
+.text
+pushl counter
+
+;;; bare_symbol_refused_2 reject
+.text
+popl counter
+
+;;; bare_symbol_refused_3 reject
+.text
+bound %eax, counter
+
+;;; bare_symbol_refused_4 reject
+.text
+movl %cr0, %eax
+
+;;; bare_symbol_refused_5 reject
+.text
+lds counter, %eax
+
+;;; bare_symbol_refused_6 reject
+.text
+les counter, %eax
+
+;;; bare_symbol_refused_7 reject
+.text
+movl counter, %ds
+
+;;; bare_symbol_refused_8 reject
+.text
+arpl %ax, counter
+
+;;; bare_symbol_refused_9 reject
+.text
+lgdtl counter
+
+;;; bare_symbol_refused_10 reject
+.text
+lidtl counter
+
+;;; bare_symbol_refused_11 reject
+.text
+sgdtl counter
+
+;;; bare_symbol_refused_12 reject
+.text
+sidtl counter
+
+;;; bare_symbol_refused_13 reject
+.text
+lgdtw counter
+
+;;; bare_symbol_refused_14 reject
+.text
+lidtw counter
+
+;;; bare_symbol_refused_15 reject
+.text
+invept counter, %eax
+
+;;; bare_symbol_refused_16 reject
+.text
+invvpid counter, %eax
+
+;;; bare_symbol_refused_17 reject
+.text
+invpcid counter, %eax
+
+;;; bare_symbol_refused_18 reject
+.text
+movl %ds, counter
+
+;;; bare_symbol_refused_19 reject
+.text
+pushl %ds
+
+;;; bare_symbol_refused_20 reject
+.text
+boundl %eax, counter
+
+;;; bare_symbol_refused_21 reject
+.text
+boundw %ax, counter
