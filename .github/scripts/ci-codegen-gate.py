@@ -141,6 +141,20 @@ it). Cachegrind, as the benchmark harness builds them: expat_xml_scan
 1,529,625 → 1,428,038 instructions (−6.64 %; GCC 16.2: 1,460,771),
 sqlite_varint 785,589 → 785,588.
 
+Baseline notes (2026-11-30): `--update-baseline` for this branch over main
+at #1216, which re-pinned every workload for its own changes (and made
+`function_body_metrics` read across a data island its own way; that
+implementation is the one kept, and the test of the 2026-11-26 note passes
+on it). Against main's numbers, the two together measure: sqlite_varint 7→6
+pushes / 48→47 moves, hash_table 126→124 insns / 24→22 moves, chacha20_block
+235→233 insns / 12→10 moves; and two the other way, both static only:
+zstd_count 110→114 insns / 5→6 pushes -- `main` takes a sixth callee-saved
+register (`pushq %rbp; subq $8, %rsp` and their undoing, once a run), its
+loops are instruction for instruction what they were; cachegrind 95,697,424
+→ 95,697,438 instructions (GCC 16.2: 88,227,108, Clang 23.1: 95,045,277) --
+and safe_count_guards 220→223 insns / 55→56 moves, the guarded shift of the
+2026-11-26 note again; cachegrind 993,346 → 993,352.
+
 Baseline notes (2026-11-30): `--update-baseline` for 16-byte stack/global/static-
 param alignment propagation and FPO slot congruence packing. Only `chacha20_block`
 changes (all other 10 workloads are identical): `insns` 235→230 (−5), `stackmem`
