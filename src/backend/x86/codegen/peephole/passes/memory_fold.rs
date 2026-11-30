@@ -17,7 +17,7 @@
 
 use super::super::types::*;
 use super::dead_writes::LabelRefs;
-use super::fma_forms::{FmaWidth, parse_scalar_fma};
+use super::fma_forms::{FmaWidth, parse_scalar_fma, xmm_reg};
 use super::fp_liveness::{FpLiveness, has_implicit_vector_effects_line};
 use super::helpers::{
     implicit_read_reg_family, is_read_modify_write, is_rsp_shift_line, src_mentions_family,
@@ -465,11 +465,22 @@ pub(super) fn retarget_fp_load_into_copy(store: &mut LineStore, infos: &mut [Lin
                     copy_op.strip_prefix('v').unwrap_or(copy_op),
                     "movaps" | "movapd" | "movups" | "movupd" | "movdqa" | "movdqu"
                 ) && copy_op.starts_with('v') == vex;
-                if whole {
+                // A scalar load (`[v]movsd`/`[v]movq` or `[v]movss`/`[v]movd`)
+                // zeroes bits [127:64] / [127:32], matching a reg-reg `movq`/`movd`
+                // copy; if VEXness differs, upper [MAXVL:128] of `B` must be dead.
+                let scalar_copy = match load_op {
+                    "movsd" | "vmovsd" | "movq" | "vmovq" => matches!(copy_op, "movq" | "vmovq"),
+                    "movss" | "vmovss" | "movd" | "vmovd" => matches!(copy_op, "movd" | "vmovd"),
+                    _ => false,
+                };
+                if whole || scalar_copy {
                     if let Some((src, dst)) = copy_ops.split_once(',') {
                         let (src, dst) = (src.trim_ascii(), dst.trim_ascii());
                         if xmm_number(src) == Some(a) {
-                            break xmm_number(dst).filter(|&b| b != a).map(|_| (k, dst));
+                            let need_upper_dead = vex != copy_op.starts_with('v');
+                            break xmm_number(dst)
+                                .filter(|&b| b != a)
+                                .map(|b| (k, dst, b, need_upper_dead));
                         }
                     }
                 }
@@ -487,11 +498,14 @@ pub(super) fn retarget_fp_load_into_copy(store: &mut LineStore, infos: &mut [Lin
             }
             gap += 1;
         };
-        let Some((j, b_reg)) = copy else {
+        let Some((j, b_reg, b_num, need_upper_dead)) = copy else {
             continue;
         };
         let lv_ref = lv.get_or_insert_with(|| FpLiveness::new(store, infos));
         if !lv_ref.deleted_write_regions_dead_after(store, infos, j, a, &[i, j]) {
+            continue;
+        }
+        if need_upper_dead && !lv_ref.upper_regions_dead_after(j, b_num) {
             continue;
         }
         let replacement = format!("    {load_op} {mem}, {b_reg}");
@@ -2460,11 +2474,88 @@ pub(super) fn fold_fma_memory_operand(store: &mut LineStore, infos: &mut [LineIn
             i += 1;
             continue;
         };
-        // The loaded register must play exactly one role, and not the
-        // destination: folding one of two reads leaves the other undefined,
-        // and the destination has no memory encoding in any form.
+        // The loaded register must play exactly one role: when it is a read
+        // role (!= dst), fold it directly into operand 0 of the FMA; when it
+        // IS dst and the very next instruction stores that register straight
+        // back to the same `addr` (`load; fma ..., dst; store dst, addr`),
+        // rotate the FMA onto a multiplicand/addend operand that dies at the
+        // FMA and store that register instead — dropping the load completely.
         let roles = fma.roles();
-        if roles.mentions(n8) != 1 || fma.dst() == n8 {
+        if roles.mentions(n8) != 1 {
+            i += 1;
+            continue;
+        }
+        if fma.dst() == n8 {
+            let k = next_non_nop(infos, j + 1, len);
+            if k < len && !infos[k].pinned && !infos[k].volatile_access {
+                let lk = infos[k].trimmed(store.get(k));
+                let store_pair = match width {
+                    "sd" => lk
+                        .strip_prefix("vmovsd ")
+                        .map(|r| ("vmovsd", r))
+                        .or_else(|| lk.strip_prefix("movsd ").map(|r| ("movsd", r))),
+                    "ss" => lk
+                        .strip_prefix("vmovss ")
+                        .map(|r| ("vmovss", r))
+                        .or_else(|| lk.strip_prefix("movss ").map(|r| ("movss", r))),
+                    _ => None,
+                };
+                if let Some((store_op, rest_k)) = store_pair {
+                    if let Some((src_k, addr_k)) = rest_k.rsplit_once(',') {
+                        if xmm_num(src_k.trim_ascii()) == Some(n)
+                            && addr_k.trim_ascii() == addr
+                            && !infos[i].volatile_access
+                        {
+                            let lv_ref = lv.get_or_insert_with(|| FpLiveness::new(store, infos));
+                            if lv_ref.deleted_write_regions_dead_after(
+                                store,
+                                infos,
+                                k,
+                                n,
+                                &[i, j, k],
+                            ) {
+                                // Prefer operand 1 (often the temporary product
+                                // factor) then operand 0.
+                                let cand = [fma.ops[1], fma.ops[0]].into_iter().find_map(|op| {
+                                    let c = xmm_reg(op)?;
+                                    if c < 16
+                                        && c != n8
+                                        && roles.mentions(c) == 1
+                                        && lv_ref.deleted_write_regions_dead_after(
+                                            store,
+                                            infos,
+                                            j,
+                                            u32::from(c),
+                                            &[j],
+                                        )
+                                        && lv_ref.upper_regions_dead_after(j, u32::from(c))
+                                    {
+                                        Some(c)
+                                    } else {
+                                        None
+                                    }
+                                });
+                                if let Some(cand_dst) = cand {
+                                    if let Some(enc) =
+                                        roles.substitute(n8, addr).encode(cand_dst, fma.form)
+                                    {
+                                        let rewritten_fma = format!("    {}", enc.render());
+                                        let rewritten_store =
+                                            format!("    {} %xmm{}, {}", store_op, cand_dst, addr);
+                                        mark_nop(&mut infos[i]);
+                                        replace_line(store, &mut infos[j], j, rewritten_fma);
+                                        replace_line(store, &mut infos[k], k, rewritten_store);
+                                        lv_ref.refresh_at(store, infos, i);
+                                        changed = true;
+                                        i = k + 1;
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             i += 1;
             continue;
         }
@@ -3758,6 +3849,83 @@ mod fma_mem_fold_tests {
              \x20   vaddsd %xmm5, %xmm3, %xmm3\n\
              \x20   ret\n");
         assert!(!changed, "taken path reads the loaded value: {out:?}");
+    }
+
+    #[test]
+    fn folds_load_fma231_store_when_dying_operand_can_carry_result() {
+        let (changed, out) = run("    vmovsd 40(%r10), %xmm8\n\
+             \x20   vfmadd231sd %xmm9, %xmm3, %xmm8\n\
+             \x20   vmovsd %xmm8, 40(%r10)\n\
+             \x20   ret\n");
+        assert!(changed, "load+fma231+store should rotate and drop load");
+        assert_eq!(
+            out,
+            vec![
+                "vfmadd213sd 40(%r10), %xmm9, %xmm3",
+                "vmovsd %xmm3, 40(%r10)",
+                "ret",
+            ],
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn refuses_load_fma231_store_when_multiplicands_stay_live() {
+        let (changed, out) = run("    vmovsd 40(%r10), %xmm8\n\
+             \x20   vfmadd231sd %xmm9, %xmm3, %xmm8\n\
+             \x20   vmovsd %xmm8, 40(%r10)\n\
+             \x20   vaddsd %xmm3, %xmm9, %xmm0\n\
+             \x20   ret\n");
+        assert!(!changed, "both multiplicands are read later: {out:?}");
+    }
+
+    #[test]
+    fn retargets_scalar_load_into_movq_copy() {
+        use super::super::super::types::classify_line;
+        use super::retarget_fp_load_into_copy;
+        use crate::backend::peephole_common::LineStore;
+
+        let asm = "    .type f, @function\n\
+             f:\n\
+             .cfi_startproc\n\
+             \x20   vmovsd 40(%r10), %xmm0\n\
+             \x20   movq %xmm0, %xmm3\n\
+             \x20   vfmadd231sd %xmm8, %xmm9, %xmm3\n\
+             \x20   vmovsd %xmm3, 40(%r10)\n\
+             \x20   # LCCC_RET_XMM 0\n\
+             \x20   ret\n\
+             .cfi_endproc\n\
+             .size f, .-f\n";
+        let mut store = LineStore::new(asm.to_string());
+        let mut infos: Vec<_> = (0..store.len())
+            .map(|i| classify_line(store.get(i)))
+            .collect();
+        assert!(retarget_fp_load_into_copy(&mut store, &mut infos));
+        let (changed, out) = run(&format!(
+            "{}\n",
+            (0..store.len())
+                .filter(|i| !infos[*i].is_nop())
+                .map(|i| store.get(i))
+                .filter(|l| {
+                    let t = l.trim_ascii();
+                    !t.starts_with('.') && !t.starts_with('#') && t != "f:"
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+        assert!(
+            changed,
+            "retargeted load should feed load+fma231+store fold: {out:?}"
+        );
+        assert_eq!(
+            out,
+            vec![
+                "vfmadd213sd 40(%r10), %xmm8, %xmm9",
+                "vmovsd %xmm9, 40(%r10)",
+                "ret",
+            ],
+            "{out:?}"
+        );
     }
 }
 

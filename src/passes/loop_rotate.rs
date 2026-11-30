@@ -1550,6 +1550,12 @@ fn has_guarded_hoist_candidate(func: &IrFunction, cfg: &CfgAnalysis, lp: &Natura
                 Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. } => {
                     (info.is_pure || info.is_const) && !info.is_sret
                 }
+                Instruction::Intrinsic {
+                    op, args, dest_ptr, ..
+                } if super::alias::vec_intrinsic_access(op, args).is_some() => {
+                    let _ = dest_ptr;
+                    true
+                }
                 other => !other.may_write_memory(),
             };
         }
@@ -1584,6 +1590,16 @@ fn has_guarded_hoist_candidate(func: &IrFunction, cfg: &CfgAnalysis, lp: &Natura
                         ty,
                         ..
                     } => memory_is_known && (invariant || stored.contains(ty)),
+                    Instruction::Intrinsic {
+                        dest_ptr: None,
+                        op,
+                        args,
+                        ..
+                    } if super::alias::vec_intrinsic_access(op, args)
+                        .is_some_and(|(is_store, ..)| !is_store) =>
+                    {
+                        memory_is_known && invariant
+                    }
                     Instruction::BinOp { op, .. } => invariant && op.can_trap(),
                     Instruction::Call { info, .. } => invariant && (info.is_pure || info.is_const),
                     _ => false,
@@ -1649,6 +1665,17 @@ impl Guarded {
                         volatile: false,
                         ..
                     } => {
+                        found.loads.insert(dest.0);
+                    }
+                    Instruction::Intrinsic {
+                        dest: Some(dest),
+                        dest_ptr: None,
+                        op,
+                        args,
+                        ..
+                    } if super::alias::vec_intrinsic_access(op, args)
+                        .is_some_and(|(is_store, ..)| !is_store) =>
+                    {
                         found.loads.insert(dest.0);
                     }
                     Instruction::BinOp { dest, op, .. } if op.can_trap() => {
@@ -1899,7 +1926,7 @@ fn loads_hold_no_more(func: &IrFunction, header: BlockId, loads: &[u32]) -> bool
         return false;
     };
     // The loads, wherever they went, and where every value is defined.
-    let mut hoisted: Vec<(IrType, u32)> = Vec::with_capacity(loads.len());
+    let mut hoisted: Vec<([u32; 2], Option<u32>)> = Vec::with_capacity(loads.len());
     let mut defined_in: FxHashMap<u32, usize> = FxHashMap::default();
     for (b, block) in func.blocks.iter().enumerate() {
         for inst in &block.instructions {
@@ -1909,7 +1936,23 @@ fn loads_hold_no_more(func: &IrFunction, header: BlockId, loads: &[u32]) -> bool
             if let Instruction::Load { dest, ptr, ty, .. } = inst
                 && loads.contains(&dest.0)
             {
-                hoisted.push((*ty, ptr.0));
+                hoisted.push((registers_of(*ty), Some(ptr.0)));
+            } else if let Instruction::Intrinsic {
+                dest: Some(dest),
+                dest_ptr: None,
+                op,
+                args,
+                ..
+            } = inst
+                && loads.contains(&dest.0)
+                && let Some((false, _, base, index, _)) =
+                    super::alias::vec_intrinsic_access(op, args)
+            {
+                let ptr = match (base, index) {
+                    (Operand::Value(p), Operand::Const(_)) => Some(p.0),
+                    _ => None,
+                };
+                hoisted.push(([0, 1], ptr));
             }
         }
     }
@@ -1921,10 +1964,13 @@ fn loads_hold_no_more(func: &IrFunction, header: BlockId, loads: &[u32]) -> bool
 
     let mut held = [0i64; 2];
     let mut asked: FxHashSet<u32> = FxHashSet::default();
-    for &(ty, ptr) in &hoisted {
-        for (class, n) in registers_of(ty).into_iter().enumerate() {
+    for &(regs, ptr) in &hoisted {
+        for (class, n) in regs.into_iter().enumerate() {
             held[class] += i64::from(n);
         }
+        let Some(ptr) = ptr else {
+            continue;
+        };
         if !asked.insert(ptr) {
             continue;
         }

@@ -212,6 +212,16 @@ impl LoopInvertConfig {
     }
 }
 
+/// Pipeline entry point: invert top-test loops and fold any remaining
+/// single-predecessor constant entry guards (for live-IV counted loops).
+pub(crate) fn invert_and_fold_guards_with(func: &mut IrFunction, cfg: LoopInvertConfig) -> usize {
+    let mut changes = invert_loops_with(func, cfg);
+    if cfg.enabled {
+        changes += fold_constant_entry_guards(func);
+    }
+    changes
+}
+
 /// The pass itself, parameterised by [`LoopInvertConfig`].
 pub(crate) fn invert_loops_with(func: &mut IrFunction, cfg: LoopInvertConfig) -> usize {
     let debug = cfg.debug;
@@ -1046,6 +1056,295 @@ fn downcount_after_invert(func: &mut IrFunction, plan: &Plan, debug: bool) -> bo
         ));
     }
     true
+}
+
+/// Evaluate single-entry branch guards whose sole predecessor chain defines
+/// every operand of the condition as a compile-time constant.
+///
+/// Running after [`invert_loops_with`] catches counted-loop entry guards
+/// (`for (i = 0; i < N; i++)`) whose induction variable is live in the loop
+/// body (`downcount_after_invert` skips live IVs). Because the header is now
+/// reached only from outside the loop, proving its condition constant collapses
+/// `CondBranch` to an unconditional `Branch` and drops its dead compare.
+pub(crate) fn fold_constant_entry_guards(func: &mut IrFunction) -> usize {
+    use crate::ir::reexports::{IrBinOp, IrUnaryOp};
+    use crate::passes::constant_fold::{
+        eval_binop_const, eval_cast_const, eval_cmp_const, eval_unaryop_const,
+    };
+
+    if func.blocks.len() < 2
+        || func.blocks.iter().any(|b| {
+            matches!(b.terminator, Terminator::IndirectBranch { .. })
+                || b.instructions
+                    .iter()
+                    .any(|i| matches!(i, Instruction::LabelAddr { .. }))
+        })
+    {
+        return 0;
+    }
+
+    type Env = FxHashMap<u32, (IrConst, Option<IrType>)>;
+
+    fn lookup(op: &Operand, env: &Env) -> Option<(IrConst, Option<IrType>)> {
+        match op {
+            Operand::Const(c) => Some((*c, None)),
+            Operand::Value(v) => env.get(&v.0).copied(),
+        }
+    }
+
+    fn step_env(inst: &Instruction, env: &mut Env) {
+        match inst {
+            Instruction::Copy { dest, src } => {
+                if let Some(v) = lookup(src, env) {
+                    env.insert(dest.0, v);
+                } else {
+                    env.remove(&dest.0);
+                }
+            }
+            Instruction::Cast {
+                dest,
+                src,
+                from_ty,
+                to_ty,
+            } if !from_ty.is_float()
+                && !to_ty.is_float()
+                && !from_ty.is_128bit()
+                && !to_ty.is_128bit() =>
+            {
+                if let Some((c, _)) = lookup(src, env)
+                    && let Some(folded) = eval_cast_const(c, *from_ty, *to_ty)
+                {
+                    env.insert(dest.0, (folded, Some(*to_ty)));
+                } else {
+                    env.remove(&dest.0);
+                }
+            }
+            Instruction::BinOp {
+                dest,
+                op,
+                lhs,
+                rhs,
+                ty,
+            } if !ty.is_float() && !ty.is_128bit() => {
+                if let (Some((l, _)), Some((r, _))) = (lookup(lhs, env), lookup(rhs, env))
+                    && let Some(folded) = eval_binop_const(*op, l, r, *ty)
+                {
+                    env.insert(dest.0, (folded, None));
+                } else {
+                    env.remove(&dest.0);
+                }
+            }
+            Instruction::UnaryOp { dest, op, src, ty }
+                if !ty.is_float() && !ty.is_128bit() && *op != IrUnaryOp::IsConstant =>
+            {
+                if let Some((c, cast_ty)) = lookup(src, env)
+                    && let Some(folded) = eval_unaryop_const(*op, c, cast_ty, *ty)
+                {
+                    env.insert(dest.0, (folded, None));
+                } else {
+                    env.remove(&dest.0);
+                }
+            }
+            Instruction::Cmp {
+                dest,
+                op,
+                lhs,
+                rhs,
+                ty,
+            } if !ty.is_float() && !ty.is_128bit() => {
+                if let (Some((l, _)), Some((r, _))) = (lookup(lhs, env), lookup(rhs, env))
+                    && let Some(folded) = eval_cmp_const(*op, l, r, *ty)
+                {
+                    env.insert(dest.0, (folded, None));
+                } else {
+                    env.remove(&dest.0);
+                }
+            }
+            Instruction::Select {
+                dest,
+                cond,
+                true_val,
+                false_val,
+                ty,
+            } if !ty.is_float() && !ty.is_128bit() => {
+                if let Some((c, _)) = lookup(cond, env)
+                    && let Some(n) = c.to_i128()
+                {
+                    let chosen = if n != 0 { true_val } else { false_val };
+                    if let Some(v) = lookup(chosen, env) {
+                        env.insert(dest.0, v);
+                    } else {
+                        env.remove(&dest.0);
+                    }
+                } else {
+                    env.remove(&dest.0);
+                }
+            }
+            Instruction::InlineAsm { outputs, .. } => {
+                for (_, v, _) in outputs {
+                    env.remove(&v.0);
+                }
+            }
+            _ => {
+                if let Some(d) = inst.dest() {
+                    env.remove(&d.0);
+                }
+            }
+        }
+    }
+
+    fn has_asm_goto(block: &crate::ir::instruction::BasicBlock) -> bool {
+        block.instructions.iter().any(|i| {
+            matches!(
+                i,
+                Instruction::InlineAsm { goto_labels, .. } if !goto_labels.is_empty()
+            )
+        })
+    }
+
+    let mut folded = 0;
+    for _round in 0..64 {
+        let cfg = CfgAnalysis::build(func);
+        let mut changed = false;
+        for h in 1..func.blocks.len() {
+            let Terminator::CondBranch {
+                cond,
+                true_label,
+                false_label,
+            } = func.blocks[h].terminator
+            else {
+                continue;
+            };
+            if true_label == false_label {
+                continue;
+            }
+            let preds = cfg.preds.row(h);
+            if preds.len() != 1 {
+                continue;
+            }
+            let p0 = preds[0] as usize;
+            if p0 == h
+                || p0 >= func.blocks.len()
+                || has_asm_goto(&func.blocks[p0])
+                || !matches!(
+                    func.blocks[p0].terminator,
+                    Terminator::Branch(l) if l == func.blocks[h].label
+                )
+            {
+                continue;
+            }
+            let mut ancestors = vec![p0];
+            let mut cur = p0;
+            while ancestors.len() < 4 && cur != 0 {
+                let cpreds = cfg.preds.row(cur);
+                if cpreds.len() != 1 {
+                    break;
+                }
+                let prev = cpreds[0] as usize;
+                if prev == h
+                    || prev >= func.blocks.len()
+                    || ancestors.contains(&prev)
+                    || has_asm_goto(&func.blocks[prev])
+                    || !matches!(
+                        func.blocks[prev].terminator,
+                        Terminator::Branch(l) if l == func.blocks[cur].label
+                    )
+                {
+                    break;
+                }
+                ancestors.push(prev);
+                cur = prev;
+            }
+
+            let mut env: Env = FxHashMap::default();
+            for &bi in ancestors.iter().rev() {
+                for inst in &func.blocks[bi].instructions {
+                    step_env(inst, &mut env);
+                }
+            }
+            for inst in &func.blocks[h].instructions {
+                step_env(inst, &mut env);
+            }
+            let Some((c, _)) = lookup(&cond, &env) else {
+                continue;
+            };
+            let Some(truth) = c.to_i128() else {
+                continue;
+            };
+
+            let target = if truth != 0 { true_label } else { false_label };
+            let pure_h = func.blocks[h].instructions.iter().all(|i| {
+                is_duplicable(i)
+                    && !matches!(
+                        i,
+                        Instruction::BinOp {
+                            op: IrBinOp::SDiv | IrBinOp::SRem | IrBinOp::UDiv | IrBinOp::URem,
+                            ..
+                        }
+                    )
+            });
+            if pure_h {
+                let mut h_defs: FxHashSet<u32> = FxHashSet::default();
+                for inst in &func.blocks[h].instructions {
+                    if let Some(d) = inst.dest() {
+                        h_defs.insert(d.0);
+                    }
+                }
+                let mut escapes = false;
+                if !h_defs.is_empty() {
+                    'scan: for (bi, block) in func.blocks.iter().enumerate() {
+                        if bi == h {
+                            continue;
+                        }
+                        for inst in &block.instructions {
+                            inst.for_each_used_value(|v| {
+                                if h_defs.contains(&v) {
+                                    escapes = true;
+                                }
+                            });
+                            if escapes {
+                                break 'scan;
+                            }
+                        }
+                        terminator_uses(&block.terminator, &mut |v| {
+                            if h_defs.contains(&v) {
+                                escapes = true;
+                            }
+                        });
+                        if escapes {
+                            break 'scan;
+                        }
+                    }
+                }
+                if !escapes {
+                    func.blocks[h].clear_insts();
+                }
+            }
+            func.blocks[h].terminator = Terminator::Branch(target);
+            let target_has_phi = func.blocks.iter().any(|b| {
+                b.label == target
+                    && b.instructions
+                        .iter()
+                        .any(|i| matches!(i, Instruction::Phi { .. }))
+            });
+            if func.blocks[h].instructions.is_empty()
+                && target != func.blocks[h].label
+                && !target_has_phi
+            {
+                func.blocks[p0].terminator = Terminator::Branch(target);
+                func.blocks.remove(h);
+                folded += 1;
+                changed = true;
+                break;
+            }
+            folded += 1;
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+    folded
 }
 
 fn set_dest(inst: &mut Instruction, new: Value) {
@@ -2070,5 +2369,154 @@ mod tests {
         };
         assert_eq!(invert_loops_with(&mut f, LoopInvertConfig::testing()), 1);
         assert!(guard_sub(&f).is_none());
+    }
+
+    #[test]
+    fn folds_constant_entry_guard_and_drops_empty_trampoline() {
+        let ty = IrType::I32;
+        let mut f = func_of(vec![
+            blk(
+                0,
+                vec![
+                    Instruction::Copy {
+                        dest: Value(IV),
+                        src: Operand::Const(IrConst::I32(0)),
+                    },
+                    Instruction::Copy {
+                        dest: Value(N),
+                        src: Operand::Const(IrConst::I32(10)),
+                    },
+                ],
+                br(1),
+            ),
+            blk(
+                1,
+                vec![Instruction::Cmp {
+                    dest: Value(10),
+                    op: IrCmpOp::Slt,
+                    lhs: Operand::Value(Value(IV)),
+                    rhs: Operand::Value(Value(N)),
+                    ty,
+                }],
+                cond(10, 2, 4),
+            ),
+            blk(2, vec![add1(IV, IV)], br(3)),
+            blk(
+                3,
+                vec![Instruction::Cmp {
+                    dest: Value(11),
+                    op: IrCmpOp::Slt,
+                    lhs: Operand::Value(Value(IV)),
+                    rhs: Operand::Value(Value(N)),
+                    ty,
+                }],
+                cond(11, 2, 4),
+            ),
+            blk(4, vec![], ret()),
+        ]);
+        assert!(invert_and_fold_guards_with(&mut f, LoopInvertConfig::testing()) >= 1);
+        assert!(matches!(
+            f.blocks[0].terminator,
+            Terminator::Branch(BlockId(2))
+        ));
+        assert!(!f.blocks.iter().any(|b| b.label == BlockId(1)));
+    }
+
+    #[test]
+    fn constant_entry_guard_keeps_escaping_or_phi_trampoline_intact() {
+        let ty = IrType::I32;
+        // Case 1: header def escapes to exit block -> instructions stay, branch folds.
+        let mut esc = func_of(vec![
+            blk(
+                0,
+                vec![Instruction::Copy {
+                    dest: Value(IV),
+                    src: Operand::Const(IrConst::I32(0)),
+                }],
+                br(1),
+            ),
+            blk(
+                1,
+                vec![
+                    Instruction::Copy {
+                        dest: Value(12),
+                        src: Operand::Const(IrConst::I32(7)),
+                    },
+                    Instruction::Cmp {
+                        dest: Value(10),
+                        op: IrCmpOp::Slt,
+                        lhs: Operand::Value(Value(IV)),
+                        rhs: Operand::Const(IrConst::I32(4)),
+                        ty,
+                    },
+                ],
+                cond(10, 2, 3),
+            ),
+            blk(2, vec![], br(3)),
+            blk(
+                3,
+                vec![],
+                Terminator::Return(Some(Operand::Value(Value(12)))),
+            ),
+        ]);
+        assert_eq!(fold_constant_entry_guards(&mut esc), 1);
+        assert!(matches!(
+            esc.blocks[1].terminator,
+            Terminator::Branch(BlockId(2))
+        ));
+        assert!(!esc.blocks[1].instructions.is_empty());
+
+        // Case 2: target block carries a Phi referencing block 1 -> do not unlink block 1.
+        let mut phi_f = func_of(vec![
+            blk(
+                0,
+                vec![Instruction::Copy {
+                    dest: Value(IV),
+                    src: Operand::Const(IrConst::I32(0)),
+                }],
+                br(1),
+            ),
+            blk(
+                1,
+                vec![Instruction::Cmp {
+                    dest: Value(10),
+                    op: IrCmpOp::Slt,
+                    lhs: Operand::Value(Value(IV)),
+                    rhs: Operand::Const(IrConst::I32(4)),
+                    ty,
+                }],
+                cond(10, 2, 3),
+            ),
+            blk(
+                2,
+                vec![Instruction::Phi {
+                    dest: Value(13),
+                    ty,
+                    incoming: vec![(Operand::Const(IrConst::I32(1)), BlockId(1))],
+                }],
+                br(3),
+            ),
+            blk(
+                3,
+                vec![],
+                Terminator::Return(Some(Operand::Value(Value(13)))),
+            ),
+        ]);
+        assert_eq!(fold_constant_entry_guards(&mut phi_f), 1);
+        assert!(matches!(
+            phi_f.blocks[1].terminator,
+            Terminator::Branch(BlockId(2))
+        ));
+        assert!(phi_f.blocks.iter().any(|b| b.label == BlockId(1)));
+    }
+
+    #[test]
+    fn non_constant_entry_guard_is_not_folded() {
+        let mut f = counted_loop();
+        assert_eq!(fold_constant_entry_guards(&mut f), 0);
+        assert!(matches!(
+            f.blocks[1].terminator,
+            Terminator::CondBranch { .. }
+        ));
     }
 }

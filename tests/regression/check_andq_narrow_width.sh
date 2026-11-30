@@ -69,13 +69,22 @@ for fn in f127 f128 f254; do
         exit 1
     }
 done
-# 0x100 is not a byte-range proof, even though it is a valid positive imm32.
+# An earlier demanded-bits fold can prove `(unsigned char)(x & 256) == 0`
+# outright (`xorl %eax, %eax`, matching GCC/Clang); if an `andq`/`andl`
+# producer survives to assembly, 0x100 is not a byte-range proof and MUST
+# keep `movzbl`.
 on256=$(body "$work/on.s" f256)
-grep -q 'movzbl' <<<"$on256" || {
-    echo "f256: byte re-extension was deleted without a byte-range proof" >&2
+if grep -qE 'and[ql][[:space:]]' <<<"$on256"; then
+    grep -q 'movzbl' <<<"$on256" || {
+        echo "f256: byte re-extension was deleted without a byte-range proof" >&2
+        echo "$on256" >&2
+        exit 1
+    }
+elif ! grep -qE 'xorl[[:space:]]+%eax,[[:space:]]*%eax' <<<"$on256"; then
+    echo "f256: expected constant-zero fold or movzbl-guarded AND" >&2
     echo "$on256" >&2
     exit 1
-}
+fi
 
 for opt in -O0 -O1 -O2 -O3 -Os; do
     "$GCC" "$opt" "$work/probe.c" -o "$work/ref"

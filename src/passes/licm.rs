@@ -779,6 +779,35 @@ fn analyze_loop_memory(
                         has_calls = true;
                     }
                 }
+                // Modeled register-dest `VecLoad*`/`VecStore*` intrinsics
+                // (`writes_memory_via_args` with a known `(base, index, disp)`
+                // address): loads read only and stores write only through
+                // their modeled address, never acting as a call barrier.
+                Instruction::Intrinsic { op, args, .. }
+                    if alias::vec_intrinsic_access(op, args).is_some() =>
+                {
+                    if let Some((true, _, base, index, _)) = alias::vec_intrinsic_access(op, args) {
+                        let mut record_ptr = |v: Value| {
+                            stored_allocas.insert(v.0);
+                            if let Some(&gbase) = value_to_base_global.get(&v.0) {
+                                stored_global_bases.insert(gbase);
+                            } else if global_addr_values.contains(&v.0) {
+                                stored_global_bases.insert(v.0);
+                            } else if !alloca_info.alloca_values.contains(&v.0)
+                                && !value_to_base_alloca.contains_key(&v.0)
+                            {
+                                has_unknown_derived_stores = true;
+                            }
+                        };
+                        match base {
+                            Operand::Value(v) => record_ptr(*v),
+                            Operand::Const(_) => match index {
+                                Operand::Value(iv) => record_ptr(*iv),
+                                Operand::Const(_) => has_unknown_derived_stores = true,
+                            },
+                        }
+                    }
+                }
                 // Vec128 intrinsics write their result through dest_ptr.
                 // Track this as a store so that reads from the same alloca
                 // (by other intrinsics or loads) are not incorrectly hoisted.
@@ -886,6 +915,7 @@ fn analyze_loop_memory(
 struct LoopAliasInfo {
     forms: FxHashMap<u32, alias::LinForm>,
     stores: Vec<(alias::LinForm, i64)>,
+    vec_loads: FxHashMap<u32, (alias::LinForm, i64)>,
     complete: bool,
 }
 
@@ -913,6 +943,7 @@ fn build_loop_alias_info(func: &IrFunction, natural_loop: &NaturalLoop) -> LoopA
     let mut pointer_values = FxHashSet::default();
     let mut store_specs = Vec::new();
     let mut vec_store_specs = Vec::new();
+    let mut vec_load_specs = Vec::new();
     let mut complete = true;
     for &block_idx in &natural_loop.body {
         for inst in &func.blocks[block_idx].instructions {
@@ -925,13 +956,19 @@ fn build_loop_alias_info(func: &IrFunction, natural_loop: &NaturalLoop) -> LoopA
                     store_specs.push((*ptr, ty.size() as i64));
                 }
                 Instruction::Intrinsic {
-                    op, args, dest_ptr, ..
+                    dest,
+                    op,
+                    args,
+                    dest_ptr,
+                    ..
                 } => {
                     if let Some((is_store, bytes, base, index, disp)) =
                         alias::vec_intrinsic_access(op, args)
                     {
                         if is_store {
                             vec_store_specs.push((*base, *index, disp, bytes));
+                        } else if let Some(d) = dest {
+                            vec_load_specs.push((d.0, *base, *index, disp, bytes));
                         }
                     } else if dest_ptr.is_some() || inst.may_write_memory() || orders_memory(inst) {
                         complete = false;
@@ -976,6 +1013,14 @@ fn build_loop_alias_info(func: &IrFunction, natural_loop: &NaturalLoop) -> LoopA
         };
         stores.push((form, size));
     }
+    let mut vec_loads = FxHashMap::default();
+    for (dest_id, base, index, disp, size) in vec_load_specs {
+        if let Some(form) =
+            alias::resolve_vec_addr_in_frame(func, &defs, &frames, 0, &base, &index, disp)
+        {
+            vec_loads.insert(dest_id, (form, size));
+        }
+    }
     if std::env::var_os("CCC_DEBUG_LICM_ALIAS").is_some() {
         lccc::cli::stderr_line(format_args!(
             "[LICM-ALIAS] fn={} header={} forms={:?} stores={:?} complete={}",
@@ -985,6 +1030,7 @@ fn build_loop_alias_info(func: &IrFunction, natural_loop: &NaturalLoop) -> LoopA
     LoopAliasInfo {
         forms,
         stores,
+        vec_loads,
         complete,
     }
 }
@@ -2253,6 +2299,66 @@ fn hoist_loop_invariants_with(
                     } else {
                         false
                     }
+                } else if let Instruction::Intrinsic {
+                    dest_ptr: None,
+                    op,
+                    args,
+                    ..
+                } = inst
+                    && let Some((false, bytes, base, index, disp)) =
+                        alias::vec_intrinsic_access(op, args)
+                {
+                    let op_invariant = |opnd: &Operand| match opnd {
+                        Operand::Const(_) => true,
+                        Operand::Value(v) => {
+                            !loop_defined.contains(&v.0) || invariant.contains(&v.0)
+                        }
+                    };
+                    let must_execute = natural_loop
+                        .body
+                        .iter()
+                        .all(|&b| dominates_block(idom, block_idx, b));
+                    let bounded_base = match (base, index) {
+                        (Operand::Value(ptr), Operand::Const(idx_c)) => {
+                            let off_add = idx_c.to_i64().and_then(|c| c.checked_add(disp));
+                            off_add.is_some_and(|delta| {
+                                safe_addresses.get(&ptr.0).is_some_and(|&(_, size, off)| {
+                                    off.checked_add(delta).is_some_and(|start| {
+                                        start >= 0
+                                            && start
+                                                .checked_add(bytes)
+                                                .is_some_and(|end| end <= size as i64)
+                                    })
+                                }) || safe_alloca_addresses.get(&ptr.0).is_some_and(
+                                    |&(size, off)| {
+                                        off.checked_add(delta).is_some_and(|start| {
+                                            start >= 0
+                                                && start
+                                                    .checked_add(bytes)
+                                                    .is_some_and(|end| end <= size)
+                                        })
+                                    },
+                                )
+                            })
+                        }
+                        _ => false,
+                    };
+                    let dedicated_or_root = preheader_is_dedicated
+                        || (bounded_base
+                            && matches!(base, Operand::Value(ptr) if root_global_addr_values.contains(&ptr.0) || alloca_info.alloca_values.contains(&ptr.0)));
+                    args.iter().all(op_invariant)
+                        && ((must_execute && !may_not_reach(&func.blocks[block_idx], inst_idx))
+                            || bounded_base)
+                        && dedicated_or_root
+                        && std::env::var_os("CCC_NO_LICM_ALIAS").is_none()
+                        && !loop_mem.has_calls
+                        && alias_info.complete
+                        && (alias_info.stores.is_empty()
+                            || alias_info.vec_loads.get(&dest.0).is_some_and(|(vf, vsz)| {
+                                alias_info.stores.iter().all(|(sf, ssz)| {
+                                    alias::forms_disjoint(vf, *vsz, sf, *ssz, true)
+                                })
+                            }))
                 } else {
                     false
                 };
@@ -4401,5 +4507,111 @@ mod tests {
     fn a_load_through_an_address_without_a_form_stays_next_to_a_store() {
         let func = hoisted(loop_reading_a_joined_pointer(true));
         assert_eq!(block_loading(&func), 3);
+    }
+
+    #[test]
+    fn vec_store_to_unknown_pointer_and_global_blocks_global_load_hoist() {
+        use crate::ir::intrinsics::IntrinsicOp;
+
+        let make_func = |store_to_global: bool| {
+            let mut func = IrFunction::new("vec_store_alias".into(), IrType::I32, vec![], false);
+            func.blocks = vec![
+                BasicBlock {
+                    label: BlockId(0),
+                    instructions: vec![
+                        Instruction::ParamRef {
+                            dest: Value(0),
+                            param_idx: 0,
+                            ty: IrType::Ptr,
+                        },
+                        Instruction::GlobalAddr {
+                            dest: Value(1),
+                            name: "g_buf".into(),
+                        },
+                        Instruction::Copy {
+                            dest: Value(2),
+                            src: Operand::Const(IrConst::I64(0)),
+                        },
+                    ],
+                    terminator: Terminator::Branch(BlockId(1)),
+                    source_spans: vec![],
+                    source_inline_ids: vec![],
+                },
+                BasicBlock {
+                    label: BlockId(1),
+                    instructions: vec![],
+                    terminator: Terminator::Branch(BlockId(2)),
+                    source_spans: vec![],
+                    source_inline_ids: vec![],
+                },
+                BasicBlock {
+                    label: BlockId(2),
+                    instructions: vec![
+                        Instruction::Load {
+                            dest: Value(3),
+                            ptr: Value(1),
+                            ty: IrType::I32,
+                            volatile: false,
+                            seg_override: AddressSpace::Default,
+                        },
+                        Instruction::Intrinsic {
+                            dest: None,
+                            op: IntrinsicOp::VecStoreI32x4,
+                            dest_ptr: None,
+                            args: vec![
+                                Operand::Const(IrConst::I64(0)),
+                                Operand::Value(if store_to_global { Value(1) } else { Value(0) }),
+                                Operand::Const(IrConst::I64(0)),
+                                Operand::Const(IrConst::I64(0)),
+                            ],
+                        },
+                        Instruction::BinOp {
+                            dest: Value(4),
+                            op: IrBinOp::Add,
+                            lhs: Operand::Value(Value(2)),
+                            rhs: Operand::Const(IrConst::I64(1)),
+                            ty: IrType::I64,
+                        },
+                        Instruction::Copy {
+                            dest: Value(2),
+                            src: Operand::Value(Value(4)),
+                        },
+                        Instruction::Cmp {
+                            dest: Value(5),
+                            op: IrCmpOp::Slt,
+                            lhs: Operand::Value(Value(4)),
+                            rhs: Operand::Const(IrConst::I64(4)),
+                            ty: IrType::I64,
+                        },
+                    ],
+                    terminator: Terminator::CondBranch {
+                        cond: Operand::Value(Value(5)),
+                        true_label: BlockId(2),
+                        false_label: BlockId(3),
+                    },
+                    source_spans: vec![],
+                    source_inline_ids: vec![],
+                },
+                BasicBlock {
+                    label: BlockId(3),
+                    instructions: vec![],
+                    terminator: Terminator::Return(Some(Operand::Value(Value(3)))),
+                    source_spans: vec![],
+                    source_inline_ids: vec![],
+                },
+            ];
+            func.next_value_id = 6;
+            func.next_label = 4;
+            func
+        };
+
+        for store_to_global in [false, true] {
+            let func = hoisted(make_func(store_to_global));
+            assert_eq!(
+                block_loading(&func),
+                2,
+                "VecStore* (store_to_global={store_to_global}) must prevent hoisting Load from global"
+            );
+        }
     }
 }

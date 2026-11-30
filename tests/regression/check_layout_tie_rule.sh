@@ -47,18 +47,14 @@
 # THE FIXTURE
 # -----------
 # A tie only appears after the full -O2 pipeline has inlined and folded a real
-# program, and exact ties have become rare: over the 86 benchmark programs and
-# the 1,220-file regression corpus the pipeline reaches four, all on cold paths
-# (chacha20_block's and fp_memfold_stencil5's `main`, two regression files),
-# where both arms execute the same transfers. A cold tie proves nothing, so the
-# fixture is the one hot tie the rule was measured on: `expat_xml_scan`, whose
-# name-character arm and loop latch share a successor, compiled with
-# `CCC_DISABLE_PASSES=jump_thread`. The late `jump_thread` threads its UTF-8
-# width phi (27 -> 34 blocks), which resolves the tie; switching it off
-# restores the shape without touching the layout code under test, which runs
-# unchanged on whatever CFG it is given. Measured on this configuration the
-# rule removes 575,581 of 96,973,245 executed taken transfers in the program
-# (-0.59 %; 621.05M -> 620.48M Ir) with output identical to GCC's.
+# program, and exact ties have become rare. A cold tie proves nothing (both
+# arms execute the same transfers), so the fixture is a hot loop tie:
+# `tests/regression/switch_cases_cover_selector.c` (`get_src`, drawn from
+# Linux `atom_get_src_int`), whose full-coverage switch join yields an exact
+# layout tie under default `-O2` with no passes disabled (`126 ins + 6 br = 132`
+# for both arms, identical `jmp` count, and a 27.8% reduction in dynamic taken
+# transfers across the 256-iteration driver loop: `738` vs `1022`) with output
+# identical to GCC's.
 # There is deliberately no fall-back candidate: if the fixture stops tying,
 # clause 1 fails rather than the gate drifting onto a cold tie. Find a new hot
 # tie by running `CCC_DEBUG_CHAIN=1` over the corpus (a `[LAYOUT]` line with
@@ -86,10 +82,10 @@ bad() { printf 'FAIL: %s\n' "$*" >&2; fail=1; }
 command -v valgrind >/dev/null 2>&1 ||
     { printf 'check_layout_tie_rule: valgrind is required to measure taken transfers\n' >&2; exit 1; }
 programs=$root/tests/benchmark/programs
-SRC=${LAYOUT_TIE_SRC:-$programs/expat_xml_scan.c}
-read -r -a fixture_env <<<"${LAYOUT_TIE_ENV-CCC_DISABLE_PASSES=jump_thread}"
+SRC=${LAYOUT_TIE_SRC:-$root/tests/regression/switch_cases_cover_selector.c}
+read -r -a fixture_env <<<"${LAYOUT_TIE_ENV-}"
 lccc() { # lccc [VAR=value...] <compiler> <args>: run under the fixture's environment
-    env "${fixture_env[@]}" "$@"
+    env ${fixture_env[@]+"${fixture_env[@]}"} "$@"
 }
 
 tie_sites() { # tie_sites <src>: sites where chain_count == orig_count

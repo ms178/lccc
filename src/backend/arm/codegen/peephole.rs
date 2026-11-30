@@ -2877,7 +2877,17 @@ fn reuse_stack_loads_within_blocks(lines: &mut [String], kinds: &mut [LineKind],
             | LineKind::StorePairSp
             | LineKind::LoadPairSp
             | LineKind::LoadsbReg => cached.clear(),
-            LineKind::StoreSp { offset, .. } => cached.retain(|(off, _, _, _)| *off != offset),
+            LineKind::StoreSp {
+                offset, is_word, ..
+            } => {
+                let lo = offset;
+                let hi = lo + if is_word { 4 } else { 8 };
+                cached.retain(|&(off, word, _, _)| {
+                    let hi2 = off + if word { 4 } else { 8 };
+                    hi2 <= lo || off >= hi
+                });
+            }
+            _ if a64_writes_sp(&lines[i]) => cached.clear(),
             _ => {}
         }
 
@@ -3540,9 +3550,7 @@ fn eliminate_repeated_slot_loads(lines: &mut [String], kinds: &mut [LineKind], n
     // inside a `sub sp` staging window the same raw offset names a different
     // byte, and forwarding across that boundary would alias call arguments
     // with frame slots (see sp_displacements).
-    let Some(disps) = sp_displacements(lines, kinds, n) else {
-        return false;
-    };
+    let disps = sp_displacements(lines, kinds, n);
     let mut cached: FxHashMap<(i64, bool), u8> = FxHashMap::default();
     let mut changed = false;
     for i in 0..n {
@@ -3560,8 +3568,12 @@ fn eliminate_repeated_slot_loads(lines: &mut [String], kinds: &mut [LineKind], n
             LineKind::StoreSp {
                 offset, is_word, ..
             } => {
+                let Some(disp) = disps[i] else {
+                    cached.clear();
+                    continue;
+                };
                 // Invalidate entries overlapping the stored range.
-                let lo = offset as i64 + disps[i];
+                let lo = offset as i64 + disp;
                 let hi = lo + if is_word { 4 } else { 8 };
                 cached.retain(|&(off, word), _| {
                     let (l2, h2) = (off, off + if word { 4 } else { 8 });
@@ -3574,7 +3586,11 @@ fn eliminate_repeated_slot_loads(lines: &mut [String], kinds: &mut [LineKind], n
                 offset,
                 is_word,
             } => {
-                let key = (offset as i64 + disps[i], is_word);
+                let Some(disp) = disps[i] else {
+                    cached.clear();
+                    continue;
+                };
+                let key = (offset as i64 + disp, is_word);
                 if let Some(&prev) = cached.get(&key) {
                     if prev == reg {
                         kinds[i] = LineKind::Nop;
@@ -3610,8 +3626,15 @@ fn eliminate_repeated_slot_loads(lines: &mut [String], kinds: &mut [LineKind], n
             _ => {}
         }
         let t = lines[i].trim();
-        // Stores through untracked bases may hit the frame: drop everything.
-        if t.starts_with("st") {
+        // Stores and atomic RMWs through untracked bases may hit the frame: drop everything.
+        if t.starts_with("st")
+            || t.starts_with("cas")
+            || t.starts_with("swp")
+            || t.starts_with("ldadd")
+            || t.starts_with("ldclr")
+            || t.starts_with("ldeor")
+            || t.starts_with("ldset")
+        {
             cached.clear();
             continue;
         }
@@ -3712,6 +3735,12 @@ fn forward_fp_slot_loads(lines: &mut [String], kinds: &mut [LineKind], n: usize)
         }
 
         let t = lines[i].trim().to_string();
+        if a64_writes_sp(&t) {
+            slot_src.clear();
+            base_off.clear();
+            i += 1;
+            continue;
+        }
 
         // Track sp-derived base registers: `add xN, sp, #off`, `mov xN, sp`.
         if let Some(rest) = t.strip_prefix("add ") {
@@ -3841,8 +3870,16 @@ fn forward_fp_slot_loads(lines: &mut [String], kinds: &mut [LineKind], n: usize)
         }
 
         match kinds[i] {
-            // Untracked store forms may write anywhere: drop all state.
-            LineKind::MemOther | LineKind::StorePairSp if t.starts_with("st") => {
+            // Untracked store / atomic RMW forms may write anywhere: drop all state.
+            LineKind::MemOther | LineKind::StorePairSp | LineKind::Other
+                if t.starts_with("st")
+                    || t.starts_with("cas")
+                    || t.starts_with("swp")
+                    || t.starts_with("ldadd")
+                    || t.starts_with("ldclr")
+                    || t.starts_with("ldeor")
+                    || t.starts_with("ldset") =>
+            {
                 slot_src.clear();
                 base_off.clear();
             }
@@ -3878,9 +3915,7 @@ fn eliminate_adjacent_store_load(lines: &mut [String], kinds: &mut [LineKind], n
     // Pair store→load by FRAME BYTE (raw offset + sp displacement): the
     // outgoing-args staging window reuses raw offsets for different bytes
     // (see sp_displacements).
-    let Some(disps) = sp_displacements(lines, kinds, n) else {
-        return false;
-    };
+    let disps = sp_displacements(lines, kinds, n);
     let mut changed = false;
     let mut i = 0;
     while i + 1 < n {
@@ -3890,55 +3925,67 @@ fn eliminate_adjacent_store_load(lines: &mut [String], kinds: &mut [LineKind], n
             is_word: store_word,
         } = kinds[i]
         {
+            let Some(disp_i) = disps[i] else {
+                i += 1;
+                continue;
+            };
             // Look ahead for the matching load (skip Nops)
             let mut j = i + 1;
             while j < n && kinds[j] == LineKind::Nop {
                 j += 1;
             }
             if j < n {
-                match kinds[j] {
-                    LineKind::LoadSp {
-                        reg: load_reg,
-                        offset: load_off,
-                        is_word: load_word,
-                    } if store_off as i64 + disps[i] == load_off as i64 + disps[j]
-                        && store_word == load_word =>
-                    {
-                        if store_reg == load_reg {
-                            // Same register: eliminate the load entirely
-                            kinds[j] = LineKind::Nop;
-                            changed = true;
-                        } else {
-                            // Different register: replace load with mov
-                            let reg_fmt = if store_word { wreg_name } else { xreg_name };
-                            lines[j] =
-                                format!("    mov {}, {}", reg_fmt(load_reg), reg_fmt(store_reg));
-                            kinds[j] = LineKind::Move {
+                if let Some(disp_j) = disps[j] {
+                    match kinds[j] {
+                        LineKind::LoadSp {
+                            reg: load_reg,
+                            offset: load_off,
+                            is_word: load_word,
+                        } if store_off as i64 + disp_i == load_off as i64 + disp_j
+                            && store_word == load_word =>
+                        {
+                            if store_reg == load_reg {
+                                // Same register: eliminate the load entirely
+                                kinds[j] = LineKind::Nop;
+                                changed = true;
+                            } else {
+                                // Different register: replace load with mov
+                                let reg_fmt = if store_word { wreg_name } else { xreg_name };
+                                lines[j] = format!(
+                                    "    mov {}, {}",
+                                    reg_fmt(load_reg),
+                                    reg_fmt(store_reg)
+                                );
+                                kinds[j] = LineKind::Move {
+                                    dst: load_reg,
+                                    src: store_reg,
+                                    is_32bit: store_word,
+                                };
+                                changed = true;
+                            }
+                        }
+                        // str wN, [sp, #off] followed by ldrsw xM, [sp, #off]
+                        // The value was just stored as a word; sign-extending load can be replaced
+                        // with sxtw xM, wN (or eliminated if same reg).
+                        LineKind::LoadswSp {
+                            reg: load_reg,
+                            offset: load_off,
+                        } if store_off as i64 + disp_i == load_off as i64 + disp_j
+                            && store_word =>
+                        {
+                            lines[j] = format!(
+                                "    sxtw {}, {}",
+                                xreg_name(load_reg),
+                                wreg_name(store_reg)
+                            );
+                            kinds[j] = LineKind::Sxtw {
                                 dst: load_reg,
                                 src: store_reg,
-                                is_32bit: store_word,
                             };
                             changed = true;
                         }
+                        _ => {}
                     }
-                    // str wN, [sp, #off] followed by ldrsw xM, [sp, #off]
-                    // The value was just stored as a word; sign-extending load can be replaced
-                    // with sxtw xM, wN (or eliminated if same reg).
-                    LineKind::LoadswSp {
-                        reg: load_reg,
-                        offset: load_off,
-                    } if store_off as i64 + disps[i] == load_off as i64 + disps[j]
-                        && store_word =>
-                    {
-                        lines[j] =
-                            format!("    sxtw {}, {}", xreg_name(load_reg), wreg_name(store_reg));
-                        kinds[j] = LineKind::Sxtw {
-                            dst: load_reg,
-                            src: store_reg,
-                        };
-                        changed = true;
-                    }
-                    _ => {}
                 }
             }
         }
@@ -7138,68 +7185,233 @@ fn global_dead_store_elimination(lines: &[String], kinds: &mut [LineKind], n: us
     changed
 }
 
-/// Entry-sp-relative displacement of sp at each line index (`disps[i]` is the
-/// displacement in effect FOR line i's own accesses). `None` when the region
-/// contains an sp write that cannot be modelled statically (register-indirect
-/// adjustment) — slot-offset passes must then stay conservative.
-///
-/// Call argument staging (`sub sp, sp, #N` / `add sp, sp, #N` around the
-/// outgoing-args area) and writeback push/pop pairs (`stp x9, x10,
-/// [sp, #-16]!` ... `ldp x9, x10, [sp], #16`) move sp mid-function. Passes
-/// that match slot offsets textually ("same [sp, #off]") would otherwise pair
-/// accesses that resolve to DIFFERENT addresses across such an adjustment —
-/// the aggregate_dse_soundness / alu_peepholes >8-argument call staging wrote
-/// argument spills to frame slots and then read them through the shifted sp
-/// while a deleted "duplicate" store had actually targeted a different byte.
-/// Displacement resets at `.cfi_startproc` (every emitted function prologue).
-fn sp_displacements(lines: &[String], kinds: &[LineKind], n: usize) -> Option<Vec<i64>> {
-    let mut disps = vec![0i64; n];
-    let mut disp: i64 = 0;
-    for i in 0..n {
-        let t = lines[i].trim();
-        if kinds[i] == LineKind::Nop {
-            // Eliminated lines do not execute in the final program: their sp
-            // effect is gone (their text lingers for the printer's skip).
-            disps[i] = disp;
-            continue;
-        }
-        if kinds[i] == LineKind::Directive && t.contains(".cfi_startproc") {
-            disp = 0;
-        }
-        disps[i] = disp;
-        // Apply line i's sp effect for subsequent lines.
-        if let Some(body) = t.strip_prefix("stp ").or_else(|| t.strip_prefix("ldp ")) {
-            if let Some(bracket) = body.find('[') {
-                let addr = &body[bracket..];
-                if addr.starts_with("[sp") {
-                    if let Some(rest) = addr.strip_prefix("[sp, #") {
-                        if let Some(stripped) = rest.strip_suffix("]!") {
-                            // Pre-index writeback: sp += offset before access.
-                            let off: i64 = stripped.parse().ok()?;
-                            disp += -off;
-                            continue;
+fn parse_a64_imm(raw: &str) -> Option<i64> {
+    let s = raw.split("//").next().unwrap_or(raw).trim();
+    if let Some(hex) = s.strip_prefix("-0x").or_else(|| s.strip_prefix("-0X")) {
+        i64::from_str_radix(hex, 16).ok().and_then(i64::checked_neg)
+    } else if let Some(hex) = s
+        .strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .or_else(|| s.strip_prefix("+0x"))
+        .or_else(|| s.strip_prefix("+0X"))
+    {
+        i64::from_str_radix(hex, 16).ok()
+    } else {
+        s.parse::<i64>().ok()
+    }
+}
+
+/// Model `line`'s effect on `sp` relative to function entry (`disp = cur_sp - entry_sp`).
+/// Returns `Some((access_disp, next_disp))` when `sp` stays statically known, or
+/// `None` if `line` writes `sp` in an unmodelled way (e.g. `mov sp, x29`,
+/// `sub sp, sp, x17`, dynamic alloca, or inline asm).
+fn step_sp_disp(line: &str, disp: i64) -> Option<(i64, i64)> {
+    let t = line.trim();
+    if t == OPAQUE_LINE || t.contains('\n') {
+        return None;
+    }
+    if let Some(open) = t.find('[') {
+        let addr = &t[open..];
+        if addr.starts_with("[sp") {
+            if let Some(rest) = addr.strip_prefix("[sp, #") {
+                if let Some(close) = rest.find(']') {
+                    let after = rest[close + 1..].trim_start();
+                    if after.starts_with('!') {
+                        let tail = after[1..].split("//").next().unwrap_or("").trim();
+                        if !tail.is_empty() {
+                            return None;
                         }
-                    }
-                    if let Some(rest) = addr.strip_prefix("[sp], #") {
-                        // Post-index writeback: sp += offset after access.
-                        let end = rest.find(']')?;
-                        let off: i64 = rest[..end].parse().ok()?;
-                        disp -= off;
-                        continue;
+                        let off = parse_a64_imm(&rest[..close])?;
+                        let new_disp = disp.checked_add(off)?;
+                        return Some((new_disp, new_disp));
                     }
                 }
             }
-        }
-        if (t.starts_with("sub ") || t.starts_with("add ")) && t.contains("sp, sp, #") {
-            let off: i64 = t.rsplit('#').next()?.parse().ok()?;
-            if t.starts_with("sub ") {
-                disp += off;
-            } else {
-                disp -= off;
+            if let Some(rest) = addr.strip_prefix("[sp], #") {
+                let off = parse_a64_imm(rest)?;
+                let new_disp = disp.checked_add(off)?;
+                return Some((disp, new_disp));
             }
         }
     }
-    Some(disps)
+    if let Some(rest) = t.strip_prefix("sub ").or_else(|| t.strip_prefix("add ")) {
+        let is_sub = t.starts_with("sub ");
+        let body = rest.split("//").next().unwrap_or(rest).trim();
+        let parts: Vec<&str> = body.split(',').map(str::trim).collect();
+        if (parts.len() == 3 || parts.len() == 4) && parts[0] == "sp" && parts[1] == "sp" {
+            if let Some(imm_s) = parts[2].strip_prefix('#') {
+                let imm = parse_a64_imm(imm_s)?;
+                let shift = if parts.len() == 4 {
+                    if let Some(sh_s) = parts[3].strip_prefix("lsl").map(str::trim) {
+                        let sh_imm = sh_s.strip_prefix('#').and_then(parse_a64_imm)?;
+                        if sh_imm == 0 || sh_imm == 12 {
+                            sh_imm as u32
+                        } else {
+                            return None;
+                        }
+                    } else {
+                        return None;
+                    }
+                } else {
+                    0
+                };
+                let mag = imm.checked_shl(shift)?;
+                let delta = if is_sub { mag.checked_neg()? } else { mag };
+                let new_disp = disp.checked_add(delta)?;
+                return Some((disp, new_disp));
+            }
+        }
+    }
+    if a64_writes_sp(t) {
+        return None;
+    }
+    Some((disp, disp))
+}
+
+/// Entry-sp-relative displacement (`cur_sp - entry_sp`) at each line index
+/// (`disps[i] = Some(d)` is the displacement in effect FOR line `i`'s own
+/// accesses). So an instruction referencing `[sp, #N]` reads/writes entry-sp
+/// byte `N + d`. `None` indicates lines that were not reached from function
+/// entry or belong to a function with unmodellable/conflicting `sp` writes.
+///
+/// Call argument staging (`sub sp, sp, #N` / `add sp, sp, #N` around the
+/// outgoing-args area) lowers `sp` (`disp -= N`), so `[sp, #0]` after `sub sp,
+/// sp, #16` resolves to `-16` rather than aliasing `[sp, #16]` (`+16`) before
+/// the adjustment, while `[sp, #32]` after `sub sp, sp, #16` resolves to `+16`.
+/// Writeback push/pop pairs (`stp`/`str [sp, #-16]!`, `ldp`/`ldr [sp], #16`)
+/// adjust `disp` accordingly, and CFG propagation tracks each function's
+/// blocks independently so early-return epilogues cannot desynchronize later
+/// blocks.
+fn sp_displacements(lines: &[String], kinds: &[LineKind], n: usize) -> Vec<Option<i64>> {
+    let mut disps = vec![None; n];
+    if n == 0 {
+        return disps;
+    }
+
+    let has_cfi = (0..n)
+        .any(|i| kinds[i] == LineKind::Directive && lines[i].trim().contains(".cfi_startproc"));
+    let mut funcs: Vec<(usize, usize)> = Vec::new();
+    if has_cfi {
+        let mut start = None;
+        for i in 0..n {
+            let t = lines[i].trim();
+            if kinds[i] == LineKind::Directive && t.contains(".cfi_startproc") {
+                if let Some(s) = start.replace(i) {
+                    funcs.push((s, i));
+                }
+            } else if kinds[i] == LineKind::Directive && t.contains(".cfi_endproc") {
+                if let Some(s) = start.take() {
+                    funcs.push((s, i + 1));
+                }
+            }
+        }
+        if let Some(s) = start {
+            funcs.push((s, n));
+        }
+    } else {
+        let is_fn_label = |i: usize| {
+            kinds[i] == LineKind::Label
+                && label_name(&lines[i]).is_some_and(|name| {
+                    !name.starts_with('.') && !name.bytes().all(|b| b.is_ascii_digit())
+                })
+        };
+        let mut cur_start = 0usize;
+        let mut saw_any = false;
+        for i in 0..n {
+            if is_fn_label(i) {
+                if i > cur_start && saw_any {
+                    funcs.push((cur_start, i));
+                }
+                cur_start = i;
+                saw_any = true;
+            } else if !matches!(kinds[i], LineKind::Nop | LineKind::Directive) {
+                saw_any = true;
+            }
+        }
+        if cur_start < n && saw_any {
+            funcs.push((cur_start, n));
+        }
+    }
+
+    for (f_start, f_end) in funcs {
+        let mut labels: FxHashMap<&str, usize> = FxHashMap::default();
+        for k in f_start..f_end {
+            if kinds[k] == LineKind::Label {
+                if let Some(name) = label_name(&lines[k]) {
+                    labels.insert(name, k);
+                }
+            }
+        }
+        let mut entry_disp: Vec<Option<i64>> = vec![None; f_end - f_start];
+        let mut worklist: Vec<(usize, i64)> = vec![(f_start, 0)];
+        let mut poison = false;
+
+        'walk: while let Some((mut k, mut cur_disp)) = worklist.pop() {
+            while k < f_end {
+                if matches!(kinds[k], LineKind::Nop | LineKind::Directive) {
+                    k += 1;
+                    continue;
+                }
+                if let Some(prev) = entry_disp[k - f_start] {
+                    if prev != cur_disp {
+                        poison = true;
+                        break 'walk;
+                    }
+                    break;
+                }
+                entry_disp[k - f_start] = Some(cur_disp);
+                if kinds[k] == LineKind::Label {
+                    disps[k] = Some(cur_disp);
+                    k += 1;
+                    continue;
+                }
+                let Some((line_disp, next_disp)) = step_sp_disp(&lines[k], cur_disp) else {
+                    poison = true;
+                    break 'walk;
+                };
+                disps[k] = Some(line_disp);
+                cur_disp = next_disp;
+
+                match kinds[k] {
+                    LineKind::Ret => break,
+                    LineKind::Branch => {
+                        let bt = lines[k].trim();
+                        if bt.starts_with("br ") {
+                            poison = true;
+                            break 'walk;
+                        }
+                        if let Some(tgt) = branch_target(&lines[k]) {
+                            if let Some(&t_idx) = labels.get(tgt) {
+                                worklist.push((t_idx, cur_disp));
+                            } else {
+                                poison = true;
+                                break 'walk;
+                            }
+                        }
+                        break;
+                    }
+                    LineKind::CondBranch | LineKind::CmpBranch => {
+                        if let Some(tgt) = range_limited_branch_target(&lines[k], kinds[k]) {
+                            if let Some(&t_idx) = labels.get(tgt) {
+                                worklist.push((t_idx, cur_disp));
+                            } else if tgt.starts_with('.') {
+                                poison = true;
+                                break 'walk;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                k += 1;
+            }
+        }
+
+        if poison {
+            disps[f_start..f_end].fill(None);
+        }
+    }
+
+    disps
 }
 
 /// How an instruction that names a `[sp, ...]` slot touches it.
@@ -7274,9 +7486,20 @@ fn gdse_one_function(lines: &[String], kinds: &mut [LineKind], start: usize, end
     // Offsets are resolved through the shared sp-displacement model: a
     // `[sp, #N]` access inside an `sub sp` staging window reads frame byte
     // N + disp, not N (see sp_displacements for the miscompile history).
-    let Some(disps) = sp_displacements(lines, kinds, end) else {
+    // Note: pass `start..end` slice if no function boundary precedes `start`,
+    // or full `[0..end]` because `sp_displacements` splits functions internally.
+    let disps = sp_displacements(lines, kinds, end);
+    if (start..end).any(|i| {
+        kinds[i] != LineKind::Nop
+            && kinds[i] != LineKind::Directive
+            && disps[i].is_none()
+            && (matches!(
+                kinds[i],
+                LineKind::LoadSp { .. } | LineKind::LoadswSp { .. } | LineKind::StoreSp { .. }
+            ) || lines[i].contains("[sp"))
+    }) {
         return false;
-    };
+    }
 
     // Phase 1: Collect all (offset, size) byte ranges that are loaded from,
     // in ENTRY-sp-relative frame coordinates (raw offset + current sp disp).
@@ -7288,7 +7511,9 @@ fn gdse_one_function(lines: &[String], kinds: &mut [LineKind], start: usize, end
         if kinds[i] == LineKind::Nop {
             continue;
         }
-        let sp_disp = disps[i];
+        let Some(sp_disp) = disps[i] else {
+            continue;
+        };
         let push_load = |off: i64, size: i32, out: &mut Vec<(i32, i32)>| {
             if let Ok(off) = i32::try_from(off) {
                 out.push((off, size));
@@ -7341,7 +7566,9 @@ fn gdse_one_function(lines: &[String], kinds: &mut [LineKind], start: usize, end
         if kinds[i] == LineKind::Nop {
             continue;
         }
-        let sp_disp = disps[i];
+        let Some(sp_disp) = disps[i] else {
+            continue;
+        };
         if let LineKind::StoreSp {
             offset, is_word, ..
         } = kinds[i]
@@ -7947,10 +8174,8 @@ fn eliminate_overwritten_stores(lines: &[String], kinds: &mut [LineKind], n: usi
     // reuses small offsets for call arguments, and a write there must never
     // retire an entry-frame store at the same raw offset (see
     // sp_displacements for the miscompile history). Unmodellable sp writes
-    // disable the pass for the whole file.
-    let Some(disps) = sp_displacements(lines, kinds, n) else {
-        return false;
-    };
+    // disable affected functions via `None` displacements.
+    let disps = sp_displacements(lines, kinds, n);
     let mut changed = false;
     for i in 0..n {
         let LineKind::StoreSp {
@@ -7961,8 +8186,11 @@ fn eliminate_overwritten_stores(lines: &[String], kinds: &mut [LineKind], n: usi
         else {
             continue;
         };
+        let Some(disp_i) = disps[i] else {
+            continue;
+        };
         let size_i = if word_i { 4u32 } else { 8 };
-        let eff_i = off_i as i64 + disps[i];
+        let eff_i = off_i as i64 + disp_i;
         let mut j = i + 1;
         let mut steps = 0;
         while j < n && steps < 40 {
@@ -7980,8 +8208,11 @@ fn eliminate_overwritten_stores(lines: &[String], kinds: &mut [LineKind], n: usi
                     is_word: word_j,
                     ..
                 } => {
+                    let Some(disp_j) = disps[j] else {
+                        break;
+                    };
                     let size_j = if word_j { 4u32 } else { 8 };
-                    let eff_j = off_j as i64 + disps[j];
+                    let eff_j = off_j as i64 + disp_j;
                     if eff_j == eff_i && size_j >= size_i {
                         // Fully overwritten with no intervening read.
                         kinds[i] = LineKind::Nop;
@@ -7998,8 +8229,11 @@ fn eliminate_overwritten_stores(lines: &[String], kinds: &mut [LineKind], n: usi
                     is_word: word_j,
                     ..
                 } => {
+                    let Some(disp_j) = disps[j] else {
+                        break;
+                    };
                     let size_j = if word_j { 4u32 } else { 8 };
-                    let eff_j = off_j as i64 + disps[j];
+                    let eff_j = off_j as i64 + disp_j;
                     if eff_j < eff_i + size_i as i64 && eff_i < eff_j + size_j as i64 {
                         break; // reads our slot (or overlaps it)
                     }
@@ -8007,20 +8241,27 @@ fn eliminate_overwritten_stores(lines: &[String], kinds: &mut [LineKind], n: usi
                     continue;
                 }
                 LineKind::LoadswSp { offset: off_j, .. } => {
-                    let eff_j = off_j as i64 + disps[j];
+                    let Some(disp_j) = disps[j] else {
+                        break;
+                    };
+                    let eff_j = off_j as i64 + disp_j;
                     if eff_j < eff_i + size_i as i64 && eff_i < eff_j + 4 {
                         break;
                     }
                     j += 1;
                     continue;
                 }
-                // Straight-line, non-memory instructions are transparent.
+                // Straight-line, non-memory instructions are transparent
+                // unless they mutate sp in an unmodellable way.
                 LineKind::Move { .. }
                 | LineKind::MoveImm { .. }
                 | LineKind::MoveWide { .. }
                 | LineKind::Sxtw { .. }
                 | LineKind::Compare
                 | LineKind::Alu => {
+                    if disps[j].is_none() {
+                        break;
+                    }
                     j += 1;
                     continue;
                 }
@@ -9212,9 +9453,7 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
     // outgoing-arg slots (920501-8.c: f=5 became p=15). Effective offsets
     // distinguish them, fixing the miscompile while still allowing
     // threading inside a single SP region.
-    let Some(disps) = sp_displacements(lines, kinds, n) else {
-        return false;
-    };
+    let disps = sp_displacements(lines, kinds, n);
     let mut changed = false;
     let mut i = 0;
     while i < n {
@@ -9229,7 +9468,11 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
                 continue;
             }
         };
-        let eff_store = offset as i64 + disps[i];
+        let Some(disp_i) = disps[i] else {
+            i += 1;
+            continue;
+        };
+        let eff_store = offset as i64 + disp_i;
 
         // Collect same-effective-offset, width-compatible reloads in the window.
         // (is_word == false is the 64-bit x-form.)
@@ -9241,7 +9484,7 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
             // (We also rely on effective matching, but breaking keeps the
             // window tight and matches the original pass's call/branch barriers.)
             let t_j = lines[j].trim_start();
-            if (t_j.starts_with("sub ") || t_j.starts_with("add ")) && t_j.contains("sp, sp, #") {
+            if a64_writes_sp(t_j) {
                 break;
             }
             match kinds[j] {
@@ -9252,7 +9495,10 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
                     reg: d,
                     ..
                 } => {
-                    let eff = o as i64 + disps[j];
+                    let Some(disp_j) = disps[j] else {
+                        break;
+                    };
+                    let eff = o as i64 + disp_j;
                     if eff == eff_store {
                         if d >= 18 {
                             other_refs += 1;
@@ -9268,7 +9514,10 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
                 LineKind::LoadswSp {
                     offset: o, reg: d, ..
                 } => {
-                    let eff = o as i64 + disps[j];
+                    let Some(disp_j) = disps[j] else {
+                        break;
+                    };
+                    let eff = o as i64 + disp_j;
                     if eff == eff_store {
                         if d >= 18 {
                             other_refs += 1;
@@ -9280,7 +9529,10 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
                     }
                 }
                 LineKind::StoreSp { offset: o, .. } => {
-                    let eff = o as i64 + disps[j];
+                    let Some(disp_j) = disps[j] else {
+                        break;
+                    };
+                    let eff = o as i64 + disp_j;
                     if eff == eff_store {
                         break;
                     }
@@ -9300,37 +9552,38 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
                 | LineKind::LoadsbReg => break,
                 LineKind::MemOther | LineKind::Other => {
                     let t = lines[j].trim_start();
-                    let mut stored_overlap = false;
-                    for k in sp_offsets_in_line(t) {
-                        let eff_k = k as i64 + disps[j];
-                        if (eff_k - eff_store).abs() < 8 && eff_k != eff_store {
+                    let offs = sp_offsets_in_line(t);
+                    if !offs.is_empty() {
+                        let Some(disp_j) = disps[j] else {
+                            break;
+                        };
+                        let mut stored_overlap = false;
+                        for &k in &offs {
+                            let eff_k = k as i64 + disp_j;
+                            if (eff_k - eff_store).abs() < 8 && eff_k != eff_store {
+                                other_refs += 1;
+                            }
+                            if eff_k == eff_store {
+                                stored_overlap = stored_overlap
+                                    || t.starts_with("str ")
+                                    || t.starts_with("stur ")
+                                    || t.starts_with("stp ");
+                            }
+                        }
+                        if offs.iter().any(|&k| k as i64 + disp_j == eff_store) {
                             other_refs += 1;
                         }
-                        if eff_k == eff_store {
-                            stored_overlap = stored_overlap
-                                || t.starts_with("str ")
-                                || t.starts_with("stur ")
-                                || t.starts_with("stp ");
-                        }
-                    }
-                    // Unclassified exact-offset reference in effective space
-                    let mut has_exact = false;
-                    for k in sp_offsets_in_line(t) {
-                        if k as i64 + disps[j] == eff_store {
-                            has_exact = true;
+                        if stored_overlap {
                             break;
                         }
                     }
-                    if has_exact {
-                        other_refs += 1;
-                    }
-                    if stored_overlap {
-                        break;
-                    }
-                    if t.starts_with("str")
-                        || t.starts_with("stur")
-                        || t.starts_with("stp")
-                        || t.starts_with("stl")
+                    if t.starts_with("st")
+                        || t.starts_with("cas")
+                        || t.starts_with("swp")
+                        || t.starts_with("ldadd")
+                        || t.starts_with("ldclr")
+                        || t.starts_with("ldeor")
+                        || t.starts_with("ldset")
                     {
                         break;
                     }
@@ -9373,13 +9626,25 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
         // Overlap-range textual census in effective space (exact tokens miss
         // byte-lane stores like `strb w0, [sp, #offset+3]`).
         let mut total_refs = 0usize;
+        let mut disp_unknown = false;
         for k in func_start..func_end {
-            for o in sp_offsets_in_line(&lines[k]) {
-                let eff = o as i64 + disps[k];
-                if (eff - eff_store).abs() < 8 {
-                    total_refs += 1;
+            let offs = sp_offsets_in_line(&lines[k]);
+            if !offs.is_empty() {
+                let Some(disp_k) = disps[k] else {
+                    disp_unknown = true;
+                    break;
+                };
+                for o in offs {
+                    let eff = o as i64 + disp_k;
+                    if (eff - eff_store).abs() < 8 {
+                        total_refs += 1;
+                    }
                 }
             }
+        }
+        if disp_unknown {
+            i += 1;
+            continue;
         }
         // 1 (the store) + all reloads must account for every reference.
         if total_refs != 1 + reloads.len() {
@@ -15410,5 +15675,157 @@ mod sign_bit_tests {
         );
         assert!(out.contains("add w0, w0, w1, lsr #31"), "{out}");
         assert!(!out.contains("cmp") && !out.contains("cinc"), "{out}");
+    }
+
+    #[test]
+    fn sp_displacements_sign_writeback_cfg_and_poison() {
+        let raw = concat!(
+            "f:\n",
+            ".cfi_startproc\n",
+            "    stp x29, x30, [sp, #-32]!\n",
+            "    cbz w0, .Lfast\n",
+            "    sub sp, sp, #16\n",
+            "    str x1, [sp, #0]\n",
+            "    add sp, sp, #16\n",
+            "    ldp x29, x30, [sp], #32\n",
+            "    ret\n",
+            ".Lfast:\n",
+            "    str x2, [sp, #16]\n",
+            "    ldp x29, x30, [sp], #32\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+            "g:\n",
+            ".cfi_startproc\n",
+            "    sub sp, sp, #16\n",
+            "    mov sp, x29\n",
+            "    str x0, [sp, #0]\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        );
+        let lines: Vec<String> = raw.lines().map(str::to_string).collect();
+        let kinds: Vec<LineKind> = lines.iter().map(|l| classify_line(l)).collect();
+        let disps = sp_displacements(&lines, &kinds, lines.len());
+
+        let idx = |pat: &str| lines.iter().position(|l| l.contains(pat)).unwrap();
+        // Pre-index stp moves sp by -32 before its access.
+        assert_eq!(disps[idx("stp x29, x30")], Some(-32));
+        // Inside sub sp, sp, #16 window, sp is -48.
+        assert_eq!(disps[idx("str x1, [sp, #0]")], Some(-48));
+        // Early epilogue post-index ldp reads at -32, then restores to 0 before ret,
+        // without corrupting `.Lfast` which is branched to from `cbz` at -32!
+        assert_eq!(disps[idx("ldp x29, x30")], Some(-32));
+        assert_eq!(disps[idx("str x2, [sp, #16]")], Some(-32));
+        // Second function uses unmodellable `mov sp, x29` -> whole function poisoned.
+        assert_eq!(disps[idx("str x0, [sp, #0]")], None);
+    }
+
+    #[test]
+    fn sp_passes_preserve_frame_slots_across_sp_adjustments() {
+        // `psabi_byref_interop` regression: after `sub sp, sp, #32`, `str x0, [sp, #16]`
+        // writes `entry - 16`; after `sub sp, sp, #16`, `str x1, [sp, #0]` writes `entry - 48`.
+        // The previously inverted `sub` sign (`+32` and `+48`) mapped both to `+48` and
+        // caused `eliminate_overwritten_stores` to drop `str x0, [sp, #16]`.
+        let raw = concat!(
+            "caller:\n",
+            ".cfi_startproc\n",
+            "    sub sp, sp, #32\n",
+            "    str x0, [sp, #16]\n",
+            "    sub sp, sp, #16\n",
+            "    str x1, [sp, #0]\n",
+            "    add sp, sp, #16\n",
+            "    ldr x0, [sp, #16]\n",
+            "    add sp, sp, #32\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        );
+        let out = peephole_optimize(raw.to_string());
+        assert!(
+            out.contains("str x0, [sp, #16]"),
+            "dropped frame store:\n{out}"
+        );
+        assert!(
+            out.contains("str x1, [sp, #0]"),
+            "dropped arg store:\n{out}"
+        );
+    }
+
+    #[test]
+    fn sp_passes_respect_overlap_and_sp_writes() {
+        // reuse_stack_loads_within_blocks must invalidate overlapping store (w at +20 inside x at +16)
+        // and must invalidate cached loads across `sub sp, sp, #16`.
+        let mut lines1: Vec<String> = concat!(
+            "f:\n",
+            ".cfi_startproc\n",
+            "    ldr x1, [sp, #16]\n",
+            "    str w0, [sp, #20]\n",
+            "    ldr x2, [sp, #16]\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        )
+        .lines()
+        .map(str::to_string)
+        .collect();
+        let mut kinds1: Vec<LineKind> = lines1.iter().map(|l| classify_line(l)).collect();
+        let n1 = lines1.len();
+        assert!(!reuse_stack_loads_within_blocks(
+            &mut lines1,
+            &mut kinds1,
+            n1
+        ));
+
+        let mut lines2: Vec<String> = concat!(
+            "f:\n",
+            ".cfi_startproc\n",
+            "    ldr x1, [sp, #16]\n",
+            "    sub sp, sp, #16\n",
+            "    ldr x2, [sp, #16]\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        )
+        .lines()
+        .map(str::to_string)
+        .collect();
+        let mut kinds2: Vec<LineKind> = lines2.iter().map(|l| classify_line(l)).collect();
+        let n2 = lines2.len();
+        assert!(!reuse_stack_loads_within_blocks(
+            &mut lines2,
+            &mut kinds2,
+            n2
+        ));
+        assert!(!eliminate_repeated_slot_loads(&mut lines2, &mut kinds2, n2));
+
+        // forward_fp_slot_loads must clear on `sub sp, sp, #16` and on atomic RMW.
+        let mut lines3: Vec<String> = concat!(
+            "f:\n",
+            ".cfi_startproc\n",
+            "    str d0, [sp, #16]\n",
+            "    sub sp, sp, #16\n",
+            "    ldr x1, [sp, #16]\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        )
+        .lines()
+        .map(str::to_string)
+        .collect();
+        let mut kinds3: Vec<LineKind> = lines3.iter().map(|l| classify_line(l)).collect();
+        let n3 = lines3.len();
+        assert!(!forward_fp_slot_loads(&mut lines3, &mut kinds3, n3));
+
+        let mut lines4: Vec<String> = concat!(
+            "f:\n",
+            ".cfi_startproc\n",
+            "    str d0, [sp, #16]\n",
+            "    ldadd x2, x3, [x4]\n",
+            "    ldr x1, [sp, #16]\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        )
+        .lines()
+        .map(str::to_string)
+        .collect();
+        let mut kinds4: Vec<LineKind> = lines4.iter().map(|l| classify_line(l)).collect();
+        let n4 = lines4.len();
+        assert!(!forward_fp_slot_loads(&mut lines4, &mut kinds4, n4));
+        assert!(!eliminate_repeated_slot_loads(&mut lines4, &mut kinds4, n4));
     }
 }

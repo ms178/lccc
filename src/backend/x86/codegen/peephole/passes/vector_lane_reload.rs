@@ -56,6 +56,7 @@
 //! `CCC_PEEPHOLE_SKIP=vector_lane_reload` disables the pass.
 
 use super::super::types::*;
+use super::fp_liveness::FpLiveness;
 
 /// One tracked full-width vector store: `mnemonic %reg, D(%rsp)`.
 struct PendingStore<'a> {
@@ -71,10 +72,10 @@ struct PendingStore<'a> {
 /// TU's options, and unit tests exercise both arms without racing through
 /// `set_current`.
 pub(super) fn run(store: &mut LineStore, infos: &mut [LineInfo], sse41: bool, avx: bool) -> bool {
+    let mut changed = collapse_dead_vector_load_to_lane(store, infos);
     if !sse41 {
-        return false; // every replacement needs insertps/extractps/pextrq
+        return changed; // store-to-reload forwarding needs insertps/extractps/pextrq
     }
-    let mut changed = false;
     let mut i = 0;
     while i < infos.len() {
         if infos[i].is_nop() || infos[i].pinned || infos[i].volatile_access {
@@ -298,6 +299,352 @@ fn parse_frame_slot(op: &str) -> Option<(i64, &str)> {
     disp_txt.parse::<i64>().ok().map(|d| (d, base))
 }
 
+/// Collapse a wide vector load whose loaded vector register dies in an
+/// immediately following narrow GP lane extract:
+///
+/// ```text
+///     vmovups (%rax), %ymm2
+///     vmovd %xmm2, %r9d
+/// ```
+/// becomes
+/// ```text
+///     movl (%rax), %r9d
+/// ```
+///
+/// Soundness:
+/// * The replacement accesses `[offset, offset + elem_bytes)`, strictly inside
+///   the `[0, load_width)` byte range the original vector load already read
+///   without faulting (`elem_bytes` in `{2, 4, 8}`, `offset + elem_bytes <= 16`).
+/// * Only non-frame-slot loads (`parse_frame_slot(src_mem).is_none()`) collapse
+///   here: collapsing a spill-slot reload (`vmovdqu %ymm0, 16(%rsp); vmovdqu 32(%rsp), %xmm1; vpextrd $1, %xmm1, %eax`)
+///   creates a wide-store -> narrow-load STLF stall and removes vector-extract mnemonics.
+/// * `vextractf128`/`vextracti128` are left intact so AVX1/AVX2 lane-extract codegen
+///   contracts remain observable.
+/// * Only inert `is_nop` / `is_steppable` lines may sit between the load and
+///   extract, so neither memory nor the address registers can change in between.
+/// * `FpLiveness::deleted_write_regions_dead_after(store, infos, j, reg_num, &[i, j])`
+///   proves the loaded register (all 128/256/512-bit regions) is dead after `j`.
+fn collapse_dead_vector_load_to_lane(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
+    let len = store.len().min(infos.len());
+    let mut changed = false;
+    let mut lv: Option<FpLiveness> = None;
+
+    let mut i = 0;
+    while i < len {
+        if infos[i].is_nop() || infos[i].pinned || infos[i].volatile_access {
+            i += 1;
+            continue;
+        }
+        let raw_i = store.get(i);
+        if raw_i.contains('#') {
+            i += 1;
+            continue;
+        }
+        let trimmed_i = infos[i].trimmed(raw_i);
+        if !looks_like_mov(trimmed_i) {
+            i += 1;
+            continue;
+        }
+        let Some((src_mem, reg_num, load_width)) = parse_wide_vector_load(trimmed_i) else {
+            i += 1;
+            continue;
+        };
+        if parse_frame_slot(src_mem).is_some() {
+            i += 1;
+            continue;
+        }
+
+        let mut j = i + 1;
+        while j < len && (infos[j].is_nop() || infos[j].is_steppable()) {
+            j += 1;
+        }
+        if j >= len || infos[j].pinned || infos[j].volatile_access {
+            i += 1;
+            continue;
+        }
+        let raw_j = store.get(j);
+        if raw_j.contains('#') || !matches!(infos[j].kind, LineKind::Other { .. }) {
+            i += 1;
+            continue;
+        }
+        let trimmed_j = infos[j].trimmed(raw_j);
+        let Some((new_mnem, offset, elem_bytes, dst)) = parse_narrow_extract(trimmed_j, reg_num)
+        else {
+            i += 1;
+            continue;
+        };
+        if offset < 0 || offset + elem_bytes > load_width {
+            i += 1;
+            continue;
+        }
+        let Some(new_mem) = offset_mem_operand(src_mem, offset) else {
+            i += 1;
+            continue;
+        };
+
+        let lv_ref = lv.get_or_insert_with(|| FpLiveness::new(store, infos));
+        if !lv_ref.deleted_write_regions_dead_after(store, infos, j, reg_num, &[i, j]) {
+            i += 1;
+            continue;
+        }
+
+        let replacement = format!("    {new_mnem} {new_mem}, {dst}");
+        mark_nop(&mut infos[i]);
+        replace_line(store, &mut infos[j], j, replacement);
+        changed = true;
+        lv = None;
+        i = j + 1;
+    }
+    changed
+}
+
+/// Split `mnem op1, op2` without breaking on commas inside `(...)`.
+fn split_two_ops_paren_aware(line: &str) -> Option<(&str, &str, &str)> {
+    let (mnem, rest) = line.split_once(char::is_whitespace)?;
+    let rest = rest.trim_ascii();
+    let mut depth = 0i32;
+    let mut split = None;
+    for (idx, b) in rest.bytes().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            b',' if depth == 0 => {
+                if split.is_some() {
+                    return None;
+                }
+                split = Some(idx);
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    let idx = split?;
+    Some((mnem, rest[..idx].trim_ascii(), rest[idx + 1..].trim_ascii()))
+}
+
+fn parse_vec_reg_under_16(tok: &str, prefix: &str) -> Option<u32> {
+    let digits = tok.strip_prefix(prefix)?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n = digits.parse::<u32>().ok()?;
+    (n < 16).then_some(n)
+}
+
+fn parse_wide_vector_load(line: &str) -> Option<(&str, u32, i64)> {
+    let (mnem, src, dst) = split_two_ops_paren_aware(line)?;
+    if !matches!(
+        mnem,
+        "movaps"
+            | "movups"
+            | "movapd"
+            | "movupd"
+            | "movdqa"
+            | "movdqu"
+            | "vmovaps"
+            | "vmovups"
+            | "vmovapd"
+            | "vmovupd"
+            | "vmovdqa"
+            | "vmovdqu"
+            | "vmovdqa32"
+            | "vmovdqa64"
+            | "vmovdqu32"
+            | "vmovdqu64"
+    ) {
+        return None;
+    }
+    if !src.contains('(') || src.contains(':') || src.contains('{') || src.contains('*') {
+        return None;
+    }
+    if let Some(n) = parse_vec_reg_under_16(dst, "%ymm") {
+        if !mnem.starts_with('v') {
+            return None;
+        }
+        return Some((src, n, 32));
+    }
+    if let Some(n) = parse_vec_reg_under_16(dst, "%xmm") {
+        return Some((src, n, 16));
+    }
+    None
+}
+
+fn parse_imm(tok: &str) -> Option<i64> {
+    tok.strip_prefix('$')?.parse::<i64>().ok()
+}
+
+fn is_gp32_dest(op: &str) -> bool {
+    matches!(
+        op,
+        "%eax"
+            | "%ecx"
+            | "%edx"
+            | "%ebx"
+            | "%ebp"
+            | "%esi"
+            | "%edi"
+            | "%r8d"
+            | "%r9d"
+            | "%r10d"
+            | "%r11d"
+            | "%r12d"
+            | "%r13d"
+            | "%r14d"
+            | "%r15d"
+    )
+}
+
+fn is_gp64_dest(op: &str) -> bool {
+    matches!(
+        op,
+        "%rax"
+            | "%rcx"
+            | "%rdx"
+            | "%rbx"
+            | "%rbp"
+            | "%rsi"
+            | "%rdi"
+            | "%r8"
+            | "%r9"
+            | "%r10"
+            | "%r11"
+            | "%r12"
+            | "%r13"
+            | "%r14"
+            | "%r15"
+    )
+}
+
+/// Match narrow GP extract reading `reg_num`, returning
+/// `(replacement_mnemonic, byte_offset, elem_bytes, dest_operand)`.
+fn parse_narrow_extract(line: &str, reg_num: u32) -> Option<(&'static str, i64, i64, &str)> {
+    let (mnem, rest) = line.split_once(char::is_whitespace)?;
+    let parts: Vec<&str> = rest.split(',').map(str::trim_ascii).collect();
+    match (mnem, parts.as_slice()) {
+        ("movd" | "vmovd", [src, dst])
+            if parse_vec_reg_under_16(src, "%xmm") == Some(reg_num) && is_gp32_dest(dst) =>
+        {
+            Some(("movl", 0, 4, *dst))
+        }
+        ("pextrd" | "vpextrd" | "extractps" | "vextractps", [imm, src, dst])
+            if parse_vec_reg_under_16(src, "%xmm") == Some(reg_num) && is_gp32_dest(dst) =>
+        {
+            let lane = parse_imm(imm)?;
+            if !(0..=3).contains(&lane) {
+                return None;
+            }
+            Some(("movl", lane * 4, 4, *dst))
+        }
+        ("movq" | "vmovq", [src, dst])
+            if parse_vec_reg_under_16(src, "%xmm") == Some(reg_num) && is_gp64_dest(dst) =>
+        {
+            Some(("movq", 0, 8, *dst))
+        }
+        ("pextrq" | "vpextrq", [imm, src, dst])
+            if parse_vec_reg_under_16(src, "%xmm") == Some(reg_num) && is_gp64_dest(dst) =>
+        {
+            let lane = parse_imm(imm)?;
+            if !(0..=1).contains(&lane) {
+                return None;
+            }
+            Some(("movq", lane * 8, 8, *dst))
+        }
+        ("pextrw" | "vpextrw", [imm, src, dst])
+            if parse_vec_reg_under_16(src, "%xmm") == Some(reg_num) =>
+        {
+            let lane = parse_imm(imm)?;
+            if !(0..=7).contains(&lane) {
+                return None;
+            }
+            if is_gp32_dest(dst) {
+                Some(("movzwl", lane * 2, 2, *dst))
+            } else if is_gp64_dest(dst) {
+                Some(("movzwq", lane * 2, 2, *dst))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn is_simple_sym(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$'))
+}
+
+fn offset_mem_operand(mem: &str, delta: i64) -> Option<String> {
+    let open = mem.find('(')?;
+    let parens = &mem[open..];
+    if !parens.ends_with(')') {
+        return None;
+    }
+    let inner = &parens[1..parens.len() - 1];
+    if inner.contains('(') || inner.contains(')') {
+        return None;
+    }
+    if delta == 0 {
+        return Some(mem.to_string());
+    }
+    let prefix = &mem[..open];
+    if prefix.is_empty() {
+        i32::try_from(delta).ok()?;
+        return Some(format!("{delta}{parens}"));
+    }
+    if let Ok(d) = prefix.parse::<i64>() {
+        let nd = d.checked_add(delta)?;
+        i32::try_from(nd).ok()?;
+        return Some(if nd == 0 {
+            parens.to_string()
+        } else {
+            format!("{nd}{parens}")
+        });
+    }
+    if parens == "(%rip)" {
+        if is_simple_sym(prefix) {
+            i32::try_from(delta).ok()?;
+            return Some(if delta > 0 {
+                format!("{prefix}+{delta}(%rip)")
+            } else {
+                format!("{prefix}{delta}(%rip)")
+            });
+        }
+        if let Some((sym, off_s)) = prefix.rsplit_once('+')
+            && is_simple_sym(sym)
+            && let Ok(off) = off_s.parse::<i64>()
+        {
+            let nd = off.checked_add(delta)?;
+            i32::try_from(nd).ok()?;
+            return Some(match nd.cmp(&0) {
+                std::cmp::Ordering::Equal => format!("{sym}(%rip)"),
+                std::cmp::Ordering::Greater => format!("{sym}+{nd}(%rip)"),
+                std::cmp::Ordering::Less => format!("{sym}{nd}(%rip)"),
+            });
+        }
+        if let Some((sym, off_s)) = prefix.rsplit_once('-')
+            && is_simple_sym(sym)
+            && let Ok(off) = off_s.parse::<i64>()
+        {
+            let nd = (-off).checked_add(delta)?;
+            i32::try_from(nd).ok()?;
+            return Some(match nd.cmp(&0) {
+                std::cmp::Ordering::Equal => format!("{sym}(%rip)"),
+                std::cmp::Ordering::Greater => format!("{sym}+{nd}(%rip)"),
+                std::cmp::Ordering::Less => format!("{sym}{nd}(%rip)"),
+            });
+        }
+    }
+    None
+}
+
 /// Split `a, b` at the top-level comma (no nested parens in these shapes).
 fn split_operands(rest: &str) -> Option<(&str, &str)> {
     let (a, b) = rest.split_once(',')?;
@@ -507,5 +854,78 @@ mod tests {
         assert!(out.contains("movq 8(%rsp), %rdx"), "{out}");
         assert!(!out.contains("extractps"), "{out}");
         assert!(!out.contains("pextrq"), "{out}");
+    }
+
+    #[test]
+    fn dead_wide_load_before_vmovd_collapses_to_movl() {
+        let out = run_pass(&frame(concat!(
+            "    vmovups (%rax), %ymm2\n",
+            "    vmovd %xmm2, %r9d\n",
+            "    addq %r9, %r13\n",
+            "    ret\n",
+        )));
+        assert!(out.contains("movl (%rax), %r9d"), "{out}");
+        assert!(!out.contains("vmovups"), "{out}");
+        assert!(!out.contains("vmovd"), "{out}");
+    }
+
+    #[test]
+    fn dead_wide_load_with_nonzero_lane_offsets_indexed_and_rip_mem() {
+        let out = run_pass(&frame(concat!(
+            "    vmovdqu 8(%rsp,%rcx,4), %ymm3\n",
+            "    vpextrd $2, %xmm3, %eax\n",
+            "    vmovups tbl(%rip), %ymm4\n",
+            "    vpextrq $1, %xmm4, %rsi\n",
+            "    vmovdqu (%rbx), %xmm5\n",
+            "    vpextrw $3, %xmm5, %edx\n",
+            "    ret\n",
+        )));
+        assert!(out.contains("movl 16(%rsp,%rcx,4), %eax"), "{out}");
+        assert!(out.contains("movq tbl+8(%rip), %rsi"), "{out}");
+        assert!(out.contains("movzwl 6(%rbx), %edx"), "{out}");
+        assert!(!out.contains("vpextr"), "{out}");
+    }
+
+    #[test]
+    fn wide_load_kept_for_vextractf128_and_frame_slot_spill_reloads() {
+        let out = run_pass(&frame(concat!(
+            "    # LCCC_RET_XMM 1\n",
+            "    vmovups (%rdi), %ymm0\n",
+            "    vextractf128 $1, %ymm0, %xmm0\n",
+            "    vmovdqu %ymm0, 16(%rsp)\n",
+            "    vmovdqu 32(%rsp), %xmm1\n",
+            "    vpextrd $1, %xmm1, %eax\n",
+            "    ret\n",
+        )));
+        assert!(out.contains("vextractf128 $1, %ymm0, %xmm0"), "{out}");
+        assert!(out.contains("vmovdqu 32(%rsp), %xmm1"), "{out}");
+        assert!(out.contains("vpextrd $1, %xmm1, %eax"), "{out}");
+    }
+
+    #[test]
+    fn wide_load_kept_when_vector_register_still_live() {
+        let out = run_pass(&frame(concat!(
+            "    vmovups (%rax), %ymm2\n",
+            "    vmovd %xmm2, %r9d\n",
+            "    vmovups %ymm2, (%rdi)\n",
+            "    ret\n",
+        )));
+        assert!(out.contains("vmovups (%rax), %ymm2"), "{out}");
+        assert!(out.contains("vmovd %xmm2, %r9d"), "{out}");
+    }
+
+    #[test]
+    fn wide_load_kept_when_upper_ymm_live_or_volatile_or_segment() {
+        let out = run_pass(&frame(concat!(
+            "    # LCCC_RET_XMM 1\n",
+            "    # LCCC_RET_XMM_BITS 512\n",
+            "    vmovups (%rax), %ymm0\n",
+            "    vmovd %xmm0, %r9d\n",
+            "    vmovups %fs:(%rax), %ymm3\n",
+            "    vmovd %xmm3, %r10d\n",
+            "    ret\n",
+        )));
+        assert!(out.contains("vmovups (%rax), %ymm0"), "{out}");
+        assert!(out.contains("vmovups %fs:(%rax), %ymm3"), "{out}");
     }
 }

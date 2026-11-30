@@ -391,6 +391,11 @@ pub struct TypeContext {
     /// Counter for anonymous struct/union CType keys generated from &self contexts.
     /// Uses Cell for interior mutability since type_spec_to_ctype takes &self.
     anon_ctype_counter: std::cell::Cell<u32>,
+    /// Cache of anonymous struct/union CTypes keyed by
+    /// `(fields_ptr, is_union, is_packed, pragma_pack, struct_aligned, reverse_sso)`.
+    /// Prevents O(D^2) re-computation of deeply nested anonymous record layouts.
+    anon_record_ctypes:
+        RefCell<FxHashMap<(usize, bool, bool, Option<usize>, Option<usize>, bool), CType>>,
     /// Counter for shadowing record definitions; see `next_struct_variant_id`.
     struct_variant_counter: std::cell::Cell<u64>,
     /// Folded scalar and member values of C23 `(constexpr T){...}` compound literals,
@@ -437,6 +442,7 @@ impl TypeContext {
             body_record_layouts: RefCell::new(FxHashMap::default()),
             track_body_record_layouts: std::cell::Cell::new(false),
             anon_ctype_counter: std::cell::Cell::new(0),
+            anon_record_ctypes: RefCell::new(FxHashMap::default()),
             struct_variant_counter: std::cell::Cell::new(0),
             constexpr_compound_literals: FxHashMap::default(),
         };
@@ -715,6 +721,46 @@ impl TypeContext {
         let id = self.anon_ctype_counter.get();
         self.anon_ctype_counter.set(id + 1);
         id
+    }
+
+    pub fn clear_anon_record_cache(&self) {
+        self.anon_record_ctypes.borrow_mut().clear();
+    }
+
+    pub fn get_anon_record_ctype(
+        &self,
+        key: (usize, bool, bool, Option<usize>, Option<usize>, bool),
+    ) -> Option<CType> {
+        let cached = self.anon_record_ctypes.borrow().get(&key).cloned()?;
+        let layout_key = match &cached {
+            CType::Struct(k) | CType::Union(k) => k.as_ref(),
+            _ => return None,
+        };
+        if self.struct_layouts.borrow().contains_key(layout_key) {
+            Some(cached)
+        } else {
+            None
+        }
+    }
+
+    pub fn get_anon_record_layout(
+        &self,
+        key: (usize, bool, bool, Option<usize>, Option<usize>, bool),
+    ) -> Option<RcLayout> {
+        let cached = self.anon_record_ctypes.borrow().get(&key).cloned()?;
+        let layout_key = match &cached {
+            CType::Struct(k) | CType::Union(k) => k.as_ref(),
+            _ => return None,
+        };
+        self.struct_layouts.borrow().get(layout_key).cloned()
+    }
+
+    pub fn insert_anon_record_ctype(
+        &self,
+        key: (usize, bool, bool, Option<usize>, Option<usize>, bool),
+        ctype: CType,
+    ) {
+        self.anon_record_ctypes.borrow_mut().insert(key, ctype);
     }
 
     /// Next id for a *shadowing* record definition: a `struct S { ... }` inside

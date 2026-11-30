@@ -1390,3 +1390,84 @@ fn a_select_on_a_decided_condition_is_its_arm() {
         assert_eq!(arm(&b), None, "{ty:?}");
     }
 }
+
+#[test]
+fn known_bitop_folds_under_branch_facts() {
+    for ty in [IrType::U32, IrType::I32, IrType::U64, IrType::I64] {
+        let w = ty.size() * 8;
+        let mask = u64::MAX >> (64 - w);
+
+        // `x & 0x0f` when bits `0..4` are known zero -> `0`.
+        let mut b = Builder::new(ty);
+        b.bin(IrBinOp::And, v(0), b.c(0x0f));
+        let facts = Facts(vec![(v(0), w, 0x0f, 0)]);
+        b.context_view(
+            |cx, f| {
+                let res = fold(b.insts.last().unwrap(), cx, f, Value(b.next));
+                assert!(
+                    matches!(
+                        res.as_deref(),
+                        Some([Instruction::Copy { dest: Value(3), src }]) if *src == constant(0, ty)
+                    ),
+                    "{ty:?}: {res:?}"
+                );
+                assert!(fold(b.insts.last().unwrap(), cx, &Facts(vec![]), Value(b.next)).is_none());
+            },
+            &facts,
+        );
+
+        // `x & 0x0f` when all upper bits `!0x0f & mask` are known zero -> `x`.
+        let mut b2 = Builder::new(ty);
+        b2.bin(IrBinOp::And, v(0), b2.c(0x0f));
+        let facts2 = Facts(vec![(v(0), w, mask & !0x0f, 0)]);
+        b2.context_view(
+            |cx, f| {
+                let res = fold(b2.insts.last().unwrap(), cx, f, Value(b2.next));
+                assert!(
+                    matches!(
+                        res.as_deref(),
+                        Some([Instruction::Copy { dest: Value(3), src }]) if *src == v(0)
+                    ),
+                    "{ty:?}: {res:?}"
+                );
+            },
+            &facts2,
+        );
+
+        // `x | 0x0f` when bits `0..4` are known one -> `x`.
+        let mut b3 = Builder::new(ty);
+        b3.bin(IrBinOp::Or, v(0), b3.c(0x0f));
+        let facts3 = Facts(vec![(v(0), w, 0, 0x0f)]);
+        b3.context_view(
+            |cx, f| {
+                let res = fold(b3.insts.last().unwrap(), cx, f, Value(b3.next));
+                assert!(
+                    matches!(
+                        res.as_deref(),
+                        Some([Instruction::Copy { dest: Value(3), src }]) if *src == v(0)
+                    ),
+                    "{ty:?}: {res:?}"
+                );
+            },
+            &facts3,
+        );
+
+        // `x | 0x0f` when all upper bits `!0x0f & mask` are known one -> all ones.
+        let mut b4 = Builder::new(ty);
+        b4.bin(IrBinOp::Or, v(0), b4.c(0x0f));
+        let facts4 = Facts(vec![(v(0), w, 0, mask & !0x0f)]);
+        b4.context_view(
+            |cx, f| {
+                let res = fold(b4.insts.last().unwrap(), cx, f, Value(b4.next));
+                assert!(
+                    matches!(
+                        res.as_deref(),
+                        Some([Instruction::Copy { dest: Value(3), src }]) if *src == constant(mask, ty)
+                    ),
+                    "{ty:?}: {res:?}"
+                );
+            },
+            &facts4,
+        );
+    }
+}

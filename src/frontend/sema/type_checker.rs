@@ -1430,6 +1430,18 @@ impl<'a> ExprTypeChecker<'a> {
     ) -> CType {
         use crate::common::types::{StructField, StructLayout};
 
+        let anon_key = (
+            fields.as_ptr() as usize,
+            is_union,
+            is_packed,
+            pragma_pack,
+            struct_aligned,
+            reverse_sso,
+        );
+        if let Some(cached) = self.types.get_anon_record_ctype(anon_key) {
+            return cached;
+        }
+
         let struct_fields: Vec<StructField> = fields
             .iter()
             .filter_map(|f| {
@@ -1509,11 +1521,14 @@ impl<'a> ExprTypeChecker<'a> {
         let key = format!("__anon_struct_{}", id);
         self.types
             .insert_struct_layout_scoped_from_ref(&key, layout);
-        if is_union {
+        let result = if is_union {
             CType::Union(key.into())
         } else {
             CType::Struct(key.into())
-        }
+        };
+        self.types
+            .insert_anon_record_ctype(anon_key, result.clone());
+        result
     }
 
     /// Get the CType for a struct field declaration, accounting for derived declarators.

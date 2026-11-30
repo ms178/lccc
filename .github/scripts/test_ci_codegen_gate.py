@@ -162,6 +162,25 @@ class InstructionCountTests(unittest.TestCase):
         # The column-0 GPR write still proves rbp is not the frame pointer.
         self.assertEqual(m["stackmem"], 0)
 
+    def test_inline_rodata_jump_table_keeps_trailing_body_and_rbp_proof(self):
+        # A mid-function jump table emits `.section .rodata` and resumes with
+        # `.section .text,"ax",@progbits`; instructions after `.section .text`
+        # still belong to the same function and share its rbp-as-GPR proof.
+        asm = func_asm(
+            "\tmovq %rdi, %rbp\n"
+            "\tjmp *(%rax)\n"
+            "\t.section .rodata\n"
+            ".Ljt_0:\n"
+            "\t.quad .L1\n"
+            "\t.section .text,\"ax\",@progbits\n"
+            ".L1:\n"
+            "\tmovq 8(%rbp), %rax\n"
+            "\tret\n"
+        ) + "\t.section .note.GNU-stack,\"\",@progbits\n"
+        m = gate.function_body_metrics(asm)
+        self.assertEqual(m["insns"], 4)
+        self.assertEqual(m["stackmem"], 0)
+
 
 class BaselinePublicationTests(unittest.TestCase):
     def test_incomplete_refresh_preserves_baseline(self):

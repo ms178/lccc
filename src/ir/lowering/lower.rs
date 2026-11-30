@@ -1106,6 +1106,7 @@ impl Lowerer {
         // __attribute__((ext_vector_type(N))), then refresh any struct/union
         // layouts whose fields depend on those typedefs.
         self.apply_vector_typedefs(tu);
+        self.types.clear_anon_record_cache();
 
         // Pre-pass: register struct/union layouts from all declarations and function
         // definitions so that function signature registration (below) can compute

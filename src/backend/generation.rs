@@ -1268,6 +1268,8 @@ fn addr_producer_guard_operands(inst: &Instruction) -> Vec<u32> {
     }
 }
 
+const ADDR_FOLD_MAX_USES: u32 = 4;
+
 fn adjacent_addr_producers(
     func: &IrFunction,
     use_counts: &[u32],
@@ -1280,9 +1282,8 @@ fn adjacent_addr_producers(
             let Some(dest) = insts[i].dest() else {
                 continue;
             };
-            if !candidates.contains(&dest.0)
-                || use_counts.get(dest.0 as usize).copied().unwrap_or(0) != 1
-            {
+            let want_uses = use_counts.get(dest.0 as usize).copied().unwrap_or(0);
+            if !candidates.contains(&dest.0) || !(1..=ADDR_FOLD_MAX_USES).contains(&want_uses) {
                 continue;
             }
             // Pure address producers only: the window skip must be
@@ -1292,25 +1293,45 @@ fn adjacent_addr_producers(
             }
             let guards = addr_producer_guard_operands(&insts[i]);
             let end = (i + 1 + ADDR_FOLD_WINDOW).min(insts.len());
-            'window: for j in (i + 1)..end {
-                let mid = &insts[j];
-                // The consuming access: single-use is already established,
-                // so this is the producer's only consumer.
-                if matches!(
-                    mid,
-                    Instruction::Load { ptr, .. } | Instruction::Store { ptr, .. } if ptr.0 == dest.0
-                ) {
-                    adjacent.insert(dest.0);
-                    break 'window;
-                }
-                if !window_transparent_for_addr_fold(mid) {
-                    break 'window;
-                }
-                // Redefinition of a producer operand: the base/offset value
-                // at the access would differ from the one at the producer.
-                if let Some(d) = mid.dest() {
-                    if guards.contains(&d.0) || d.0 == dest.0 {
-                        break 'window;
+            let mut seen_uses = 0u32;
+            'window: for mid in &insts[(i + 1)..end] {
+                // Foldable memory consumers of `dest` inside the window:
+                // all `want_uses` uses in the function must appear here as
+                // Load/Store pointers before any guard/dest redefinition.
+                match mid {
+                    Instruction::Load { ptr, .. } if ptr.0 == dest.0 => {
+                        seen_uses += 1;
+                        if seen_uses == want_uses {
+                            adjacent.insert(dest.0);
+                            break 'window;
+                        }
+                        if let Some(d) = mid.dest() {
+                            if guards.contains(&d.0) || d.0 == dest.0 {
+                                break 'window;
+                            }
+                        }
+                    }
+                    Instruction::Store { val, ptr, .. } if ptr.0 == dest.0 => {
+                        if matches!(val, Operand::Value(v) if v.0 == dest.0) {
+                            break 'window;
+                        }
+                        seen_uses += 1;
+                        if seen_uses == want_uses {
+                            adjacent.insert(dest.0);
+                            break 'window;
+                        }
+                    }
+                    _ => {
+                        if !window_transparent_for_addr_fold(mid) {
+                            break 'window;
+                        }
+                        // Redefinition of a producer operand: the base/offset value
+                        // at the access would differ from the one at the producer.
+                        if let Some(d) = mid.dest() {
+                            if guards.contains(&d.0) || d.0 == dest.0 {
+                                break 'window;
+                            }
+                        }
                     }
                 }
             }
@@ -5077,6 +5098,87 @@ fn detect_gap_fma_fusions(
     out
 }
 
+fn collect_accumulator_dests(func: &IrFunction) -> FxHashSet<u32> {
+    let mut accs: FxHashSet<u32> = func.loop_promoted_f64_values.iter().map(|v| v.0).collect();
+    let mut copy_edges: Vec<(u32, u32)> = Vec::new(); // (dest, src)
+    let mut copy_def_count: FxHashMap<u32, u32> = FxHashMap::default();
+    for b in &func.blocks {
+        for inst in &b.instructions {
+            match inst {
+                Instruction::Phi { dest, .. } => {
+                    accs.insert(dest.0);
+                }
+                Instruction::Copy { dest, src } => {
+                    if let Operand::Value(sv) = src {
+                        copy_edges.push((dest.0, sv.0));
+                    }
+                    let c = copy_def_count.entry(dest.0).or_insert(0);
+                    *c += 1;
+                    if *c == 2 {
+                        accs.insert(dest.0);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // Reverse closure over the (small) copy-edge list instead of
+    // re-walking every instruction per round: O(rounds * edges).
+    loop {
+        let mut grew = false;
+        for &(d, src) in &copy_edges {
+            if accs.contains(&d) && accs.insert(src) {
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    accs
+}
+
+/// Hidden operand reads at the partner instruction of `detect_gap_fma_fusions`:
+/// the multiply operands are consumed at `add_idx` rather than `mul_idx`, so
+/// liveness must keep them alive across the intervening gap instructions
+/// without extending past `add_idx` to `add_dest`'s later uses.
+pub(crate) fn collect_gap_fma_point_reads(
+    func: &IrFunction,
+    fuse_float: bool,
+    fp_contract: crate::common::fp_contract::FpContract,
+    fuse_float_sub: bool,
+) -> FxHashMap<(usize, usize), Vec<u32>> {
+    let mut out: FxHashMap<(usize, usize), Vec<u32>> = FxHashMap::default();
+    if !fuse_float || env_flag_set("CCC_NO_GAP_FMA") {
+        return out;
+    }
+    let use_counts = count_value_uses(func);
+    let accumulator_dests = collect_accumulator_dests(func);
+    for (bi, block) in func.blocks.iter().enumerate() {
+        for &(mul_idx, add_idx, _) in &detect_gap_fma_fusions(
+            block,
+            &use_counts,
+            fuse_float,
+            &accumulator_dests,
+            fp_contract,
+            &func.fp_expr_tags,
+            fuse_float_sub,
+        ) {
+            if let Instruction::BinOp { lhs, rhs, .. } = &block.instructions[mul_idx] {
+                let entry = out.entry((bi, add_idx)).or_default();
+                for op in [lhs, rhs] {
+                    if let Operand::Value(v) = op {
+                        if !entry.contains(&v.0) {
+                            entry.push(v.0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The GPR ALU-fusion width domain: scalar 32/64-bit integers.  Shared
 /// by the middle-end fold prediction (bit_idioms' andn defer) and the
 /// backend detectors below so the criteria exist in exactly one place
@@ -6822,45 +6924,7 @@ fn generate_function_body(
     // serial chain). The reverse closure is a fixpoint over Copy edges;
     // it terminates because each round strictly grows a set bounded by
     // the number of distinct value ids in the function.
-    let accumulator_dests: FxHashSet<u32> = {
-        let mut accs: FxHashSet<u32> = func.loop_promoted_f64_values.iter().map(|v| v.0).collect();
-        let mut copy_edges: Vec<(u32, u32)> = Vec::new(); // (dest, src)
-        let mut copy_def_count: FxHashMap<u32, u32> = FxHashMap::default();
-        for b in &func.blocks {
-            for inst in &b.instructions {
-                match inst {
-                    Instruction::Phi { dest, .. } => {
-                        accs.insert(dest.0);
-                    }
-                    Instruction::Copy { dest, src } => {
-                        if let Operand::Value(sv) = src {
-                            copy_edges.push((dest.0, sv.0));
-                        }
-                        let c = copy_def_count.entry(dest.0).or_insert(0);
-                        *c += 1;
-                        if *c == 2 {
-                            accs.insert(dest.0);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        // Reverse closure over the (small) copy-edge list instead of
-        // re-walking every instruction per round: O(rounds * edges).
-        loop {
-            let mut grew = false;
-            for &(d, src) in &copy_edges {
-                if accs.contains(&d) && accs.insert(src) {
-                    grew = true;
-                }
-            }
-            if !grew {
-                break;
-            }
-        }
-        accs
-    };
+    let accumulator_dests = collect_accumulator_dests(func);
 
     let stab = analyze_base_stability(func);
     let gep_fold_map = build_gep_fold_map(func, &value_use_counts, &stab);
@@ -11437,5 +11501,70 @@ mod shifted_operand_fusion_tests {
         // A logical partner keeps its fusion whatever the claims say.
         let x = pair(IrBinOp::Or, v(2), v(10));
         assert!(shifted_operand_fusions(&x, &c, &claims(None, &incr, &mul)).contains(&1));
+    }
+
+    #[test]
+    fn adjacent_addr_producers_accepts_same_block_load_store_rmw_multi_use() {
+        use crate::ir::reexports::{BasicBlock, BlockId, IrFunction, Terminator};
+        let mut func = IrFunction::new("rmw".to_string(), IrType::Void, vec![], false);
+        // Value(10) is multi-def (Phi-style base across two blocks)
+        let b0 = BasicBlock {
+            label: BlockId(0),
+            instructions: vec![Instruction::Copy {
+                dest: Value(10),
+                src: Operand::Const(IrConst::I64(0)),
+            }],
+            terminator: Terminator::Branch(BlockId(1)),
+            source_spans: vec![],
+            source_inline_ids: Vec::new(),
+        };
+        let b1 = BasicBlock {
+            label: BlockId(1),
+            instructions: vec![
+                Instruction::Copy {
+                    dest: Value(10),
+                    src: v(10),
+                },
+                Instruction::GetElementPtr {
+                    dest: Value(20),
+                    base: Value(10),
+                    offset: Operand::Const(IrConst::I64(40)),
+                    ty: IrType::Ptr,
+                },
+                Instruction::Load {
+                    dest: Value(21),
+                    ptr: Value(20),
+                    ty: IrType::F64,
+                    volatile: false,
+                    seg_override: AddressSpace::Default,
+                },
+                Instruction::BinOp {
+                    dest: Value(22),
+                    op: IrBinOp::Add,
+                    lhs: v(21),
+                    rhs: Operand::Const(IrConst::F64(1.0)),
+                    ty: IrType::F64,
+                },
+                Instruction::Store {
+                    val: v(22),
+                    ptr: Value(20),
+                    ty: IrType::F64,
+                    volatile: false,
+                    seg_override: AddressSpace::Default,
+                },
+            ],
+            terminator: Terminator::Return(None),
+            source_spans: vec![],
+            source_inline_ids: Vec::new(),
+        };
+        func.blocks = vec![b0, b1];
+        func.next_value_id = 23;
+        let use_counts = count_value_uses(&func);
+        let stab = analyze_base_stability(&func);
+        let map = build_gep_fold_map(&func, &use_counts, &stab);
+        assert!(
+            map.contains_key(&20),
+            "2-use GEP feeding Load+Store in same block window must fold even with multi-def base"
+        );
     }
 }

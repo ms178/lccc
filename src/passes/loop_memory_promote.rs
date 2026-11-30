@@ -792,19 +792,31 @@ pub(crate) fn resolve_lin_form(
                 iv_sym = Some((dest.0, stride / iv_stride, iv_c0));
                 break;
             }
-            let (iv_id, ratio, iv_c0) = iv_sym?;
             let mut f = resolve_lin_form(
                 func, defs, lp_body, def_block, multi_def, cur_header, init_v, fuel,
             )?;
             if f.march != 0 {
                 return None;
             }
-            f.konst = f.konst.checked_sub(ratio.checked_mul(iv_c0)?)?;
-            match f.syms.iter_mut().find(|s| s.0 == iv_id) {
-                Some(s) => s.1 = s.1.checked_add(ratio)?,
-                None => f.syms.push((iv_id, ratio)),
+            if let Some((iv_id, ratio, iv_c0)) = iv_sym {
+                f.konst = f.konst.checked_sub(ratio.checked_mul(iv_c0)?)?;
+                match f.syms.iter_mut().find(|s| s.0 == iv_id) {
+                    Some(s) => s.1 = s.1.checked_add(ratio)?,
+                    None => f.syms.push((iv_id, ratio)),
+                }
+            } else if stride != 0 {
+                // Under `-fwrapv` (or in a pointer-only outer loop), no exact
+                // integer counter pairs with this outer `Ptr` phi. Pointer
+                // arithmetic is still exact, so represent the outer trip step
+                // symbolically on `v.0` with coefficient `stride`: inner-loop
+                // accesses rooted at the same outer pointer share `(v.0, stride)`.
+                match f.syms.iter_mut().find(|s| s.0 == v.0) {
+                    Some(s) => s.1 = s.1.checked_add(stride)?,
+                    None => f.syms.push((v.0, stride)),
+                }
             }
             f.syms.sort_unstable_by_key(|s| s.0);
+            f.syms.retain(|s| s.1 != 0);
             Some(f)
         }
         _ => opaque(),
@@ -1383,6 +1395,80 @@ fn retarget_exit_edge(term: &mut Terminator, exit: BlockId, to: BlockId) -> bool
     hit
 }
 
+type LoopLoadsMap = FxHashMap<u32, Vec<(usize, usize, Value, IrType, AddressSpace)>>;
+type LoopStoresMap = FxHashMap<u32, Vec<(usize, usize, Operand, IrType, AddressSpace)>>;
+
+fn collect_loop_mem_accesses(
+    func: &IrFunction,
+    defs: &FxHashMap<u32, &Instruction>,
+    lf: &super::alias::LoopFrames,
+    li: usize,
+    lp: &loop_analysis::NaturalLoop,
+) -> Option<(
+    LoopLoadsMap,
+    LoopStoresMap,
+    Vec<(super::alias::LinForm, i64)>,
+)> {
+    let mut loads: LoopLoadsMap = FxHashMap::default();
+    let mut stores: LoopStoresMap = FxHashMap::default();
+    let mut vec_accesses: Vec<(super::alias::LinForm, i64)> = Vec::new();
+    for &bi in &lp.body {
+        for (ii, inst) in func.blocks[bi].instructions.iter().enumerate() {
+            match inst {
+                // Volatile accesses are observable side effects: promoting
+                // them to a register preheader load + epilogue store
+                // collapses N observable accesses into 2 (C11 5.1.2.3).
+                Instruction::Load { volatile: true, .. }
+                | Instruction::Store { volatile: true, .. } => return None,
+                Instruction::Load {
+                    dest,
+                    ptr,
+                    ty,
+                    seg_override,
+                    ..
+                } => loads
+                    .entry(ptr.0)
+                    .or_default()
+                    .push((bi, ii, *dest, *ty, *seg_override)),
+                Instruction::Store {
+                    val,
+                    ptr,
+                    ty,
+                    seg_override,
+                    ..
+                } => {
+                    stores
+                        .entry(ptr.0)
+                        .or_default()
+                        .push((bi, ii, val.clone(), *ty, *seg_override))
+                }
+                Instruction::Intrinsic {
+                    op, args, dest_ptr, ..
+                } => {
+                    if let Some((_is_store, bytes, base, index, disp)) =
+                        super::alias::vec_intrinsic_access(op, args)
+                    {
+                        let form = super::alias::resolve_vec_addr_in_frame(
+                            func, defs, lf, li as u32, base, index, disp,
+                        )?;
+                        vec_accesses.push((form, bytes));
+                    } else if !(dest_ptr.is_none()
+                        && op.is_pure()
+                        && !op.may_read_memory()
+                        && !op.writes_memory_via_args()
+                        && !inst.may_write_memory())
+                    {
+                        return None;
+                    }
+                }
+                other if inst_may_clobber_unknown(other) => return None,
+                _ => {}
+            }
+        }
+    }
+    Some((loads, stores, vec_accesses))
+}
+
 fn find_promotion(func: &IrFunction, safe_globals: &UnexposedGlobals) -> Option<PromotePlan> {
     let cfg = CfgAnalysis::build(func);
     let loops = loop_analysis::merge_loops_by_header(loop_analysis::find_natural_loops(
@@ -1396,6 +1482,15 @@ fn find_promotion(func: &IrFunction, safe_globals: &UnexposedGlobals) -> Option<
     }
 
     let (defs, def_block, multi_def) = collect_defs(func);
+    let lf = super::alias::LoopFrames {
+        def_block,
+        frames: loops
+            .iter()
+            .map(|lp| (lp.header, lp.body.clone()))
+            .collect(),
+        block_frame: vec![super::alias::NO_FRAME; func.blocks.len()],
+        multi_def,
+    };
     let paths = pointer_paths(&defs);
     let volatile_roots: FxHashSet<u64> = func
         .blocks
@@ -1412,7 +1507,7 @@ fn find_promotion(func: &IrFunction, safe_globals: &UnexposedGlobals) -> Option<
         })
         .collect();
 
-    for lp in &loops {
+    for (li, lp) in loops.iter().enumerate() {
         let Some(LoopShape {
             preheader,
             latch,
@@ -1429,52 +1524,11 @@ fn find_promotion(func: &IrFunction, safe_globals: &UnexposedGlobals) -> Option<
             continue;
         }
 
-        let mut loads: FxHashMap<u32, Vec<(usize, usize, Value, IrType, AddressSpace)>> =
-            FxHashMap::default();
-        let mut stores: FxHashMap<u32, Vec<(usize, usize, Operand, IrType, AddressSpace)>> =
-            FxHashMap::default();
-        let mut has_unknown_mem = false;
-        for &bi in &lp.body {
-            for (ii, inst) in func.blocks[bi].instructions.iter().enumerate() {
-                match inst {
-                    // Volatile accesses are observable side effects: promoting
-                    // them to a register preheader load + epilogue store
-                    // collapses N observable accesses into 2 (C11 5.1.2.3).
-                    Instruction::Load { volatile: true, .. }
-                    | Instruction::Store { volatile: true, .. } => {
-                        has_unknown_mem = true;
-                    }
-                    Instruction::Load {
-                        dest,
-                        ptr,
-                        ty,
-                        seg_override,
-                        ..
-                    } => loads
-                        .entry(ptr.0)
-                        .or_default()
-                        .push((bi, ii, *dest, *ty, *seg_override)),
-                    Instruction::Store {
-                        val,
-                        ptr,
-                        ty,
-                        seg_override,
-                        ..
-                    } => stores.entry(ptr.0).or_default().push((
-                        bi,
-                        ii,
-                        val.clone(),
-                        *ty,
-                        *seg_override,
-                    )),
-                    other if inst_may_clobber_unknown(other) => has_unknown_mem = true,
-                    _ => {}
-                }
-            }
-        }
-        if has_unknown_mem {
+        let Some((loads, stores, vec_accesses)) =
+            collect_loop_mem_accesses(func, &defs, &lf, li, lp)
+        else {
             continue;
-        }
+        };
 
         for (&ptr_id, load_list) in &loads {
             let Some(store_list) = stores.get(&ptr_id) else {
@@ -1527,7 +1581,11 @@ fn find_promotion(func: &IrFunction, safe_globals: &UnexposedGlobals) -> Option<
             {
                 continue;
             }
-            if def_block.get(&ptr_id).is_some_and(|b| lp.body.contains(b)) {
+            if lf
+                .def_block
+                .get(&ptr_id)
+                .is_some_and(|b| lp.body.contains(b))
+            {
                 continue;
             }
             let ptr = Value(ptr_id);
@@ -1611,8 +1669,16 @@ fn find_promotion(func: &IrFunction, safe_globals: &UnexposedGlobals) -> Option<
                 }
                 !disjoint(&paths, ptr, load_ty, other, other_ty)
                     && !affine_disjoint(
-                        func, &defs, &lp.body, &def_block, &multi_def, lp.header, ptr, load_ty,
-                        other, other_ty,
+                        func,
+                        &defs,
+                        &lp.body,
+                        &lf.def_block,
+                        &lf.multi_def,
+                        lp.header,
+                        ptr,
+                        load_ty,
+                        other,
+                        other_ty,
                     )
             };
             for (&other_ptr, other_stores) in &stores {
@@ -1636,6 +1702,22 @@ fn find_promotion(func: &IrFunction, safe_globals: &UnexposedGlobals) -> Option<
                     if may_alias(Value(other_ptr), *other_ty) {
                         alias = true;
                     }
+                }
+            }
+            if !alias && !vec_accesses.is_empty() {
+                if let (Some(cand_form), Some(cand_sz)) = (
+                    super::alias::resolve_in_frame(func, &defs, &lf, li as u32, ptr),
+                    byte_size(load_ty),
+                ) && cand_form.march == 0
+                {
+                    for (vform, vsz) in &vec_accesses {
+                        if !super::alias::forms_disjoint(&cand_form, cand_sz, vform, *vsz, true) {
+                            alias = true;
+                            break;
+                        }
+                    }
+                } else {
+                    alias = true;
                 }
             }
             if alias {

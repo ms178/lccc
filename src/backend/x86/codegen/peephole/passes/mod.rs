@@ -2043,6 +2043,12 @@ fn peephole_optimize_inner(
             global_changed |=
                 vector_copy::eliminate_unobserved_zeroing_self_moves(&store, &mut infos);
         }
+        if has_vec && !sk("vector_copy_prop") {
+            global_changed |= vector_copy::propagate_vector_copies(&mut store, &mut infos);
+        }
+        if has_vec && !sk("vector_copy_dead") {
+            global_changed |= vector_copy::eliminate_dead_vector_copies(&store, &mut infos);
+        }
         if !sk("spill_deref") {
             global_changed |= spill_deref::fold_spill_deref_roundtrip(&mut store, &mut infos);
         }
@@ -2205,6 +2211,14 @@ fn peephole_optimize_inner(
             if !changed2 {
                 phase2b_pending = false;
                 let mut refed = store_forwarding::global_store_forwarding(&mut store, &mut infos);
+                if refed && has_vec {
+                    if !sk("vector_copy_prop") {
+                        refed |= vector_copy::propagate_vector_copies(&mut store, &mut infos);
+                    }
+                    if !sk("vector_copy_dead") {
+                        refed |= vector_copy::eliminate_dead_vector_copies(&store, &mut infos);
+                    }
+                }
                 if !sk("dead_pure_writes") {
                     refed |= retire_dead_pure_writes(&store, &mut infos, !sk("dead_flag_writes"));
                 }
@@ -2332,6 +2346,16 @@ fn peephole_optimize_inner(
                         changed2,
                         "retarget_fp_load_into_copy",
                         memory_fold::retarget_fp_load_into_copy(&mut store, &mut infos)
+                    );
+                }
+            }
+            if !sk("fma_mem_fold") {
+                if has_vec {
+                    run_tracked!(
+                        ticks2,
+                        changed2,
+                        "fold_fma_memory_operand",
+                        memory_fold::fold_fma_memory_operand(&mut store, &mut infos)
                     );
                 }
             }
@@ -2933,12 +2957,24 @@ fn peephole_optimize_inner(
     // vector spill (`vmovups %ymm2, 48(%rsp); movl 48(%rsp), %r9d`) become
     // register extractions while Phase 5b can still retire the dead spill.
     if !skip_phase5 {
+        let mut dse_vec = false;
         if !sk("vector_lane_reload") {
             let isa = crate::backend::x86::isa::current();
-            vector_lane_reload::run(&mut store, &mut infos, isa.sse41, isa.avx);
+            dse_vec |= vector_lane_reload::run(&mut store, &mut infos, isa.sse41, isa.avx);
         }
-        dead_code::eliminate_never_read_stores(&store, &mut infos);
-        dead_code::eliminate_flow_dead_vector_stores(&store, &mut infos);
+        dse_vec |= dead_code::eliminate_never_read_stores(&store, &mut infos);
+        dse_vec |= dead_code::eliminate_flow_dead_vector_stores(&store, &mut infos);
+        if dse_vec && has_vec {
+            if !sk("fp_load_retarget") {
+                memory_fold::retarget_fp_load_into_copy(&mut store, &mut infos);
+            }
+            if !sk("fma_mem_fold") {
+                memory_fold::fold_fma_memory_operand(&mut store, &mut infos);
+            }
+            if !sk("dead_regs") {
+                dead_code::eliminate_dead_fp_moves(&store, &mut infos);
+            }
+        }
     }
 
     // Select a native mask only from an already-BMI2, low-byte-saturating
@@ -7124,9 +7160,10 @@ mod regression_tests {
             assert!(!out.contains(gone), "{gone}: {out}");
         }
         // The 16 bytes are still stored through %rsi on the fall-through
-        // path, and the branch keeps both returns distinct.
+        // path (now reading %xmm0 directly after post-forwarding copy
+        // propagation), and the branch keeps both returns distinct.
         assert!(out.contains("movdqu %xmm0, %xmm1"), "{out}");
-        assert!(out.contains("movdqu %xmm1, (%rsi)"), "{out}");
+        assert!(out.contains("movdqu %xmm0, (%rsi)"), "{out}");
         assert_eq!(
             out.lines().filter(|l| l.trim_ascii() == "ret").count(),
             2,

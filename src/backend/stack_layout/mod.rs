@@ -53,7 +53,8 @@ pub use inline_asm::{
 pub use regalloc_helpers::{
     ParamAllocaIndex, filter_available_regs, leaves_through_nonlocal_goto,
     run_regalloc_and_merge_clobbers, run_regalloc_and_merge_clobbers_ex,
-    run_regalloc_and_merge_clobbers_ipa, x86_vector_param_loads,
+    run_regalloc_and_merge_clobbers_ipa, run_regalloc_and_merge_clobbers_ipa_with_point_reads,
+    x86_vector_param_loads,
 };
 pub use slot_census::{build_slot_census, emit_slot_census, slot_census_enabled};
 

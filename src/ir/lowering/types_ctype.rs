@@ -410,6 +410,22 @@ impl Lowerer {
             // If so, skip re-computing and re-inserting (which would corrupt the
             // scope undo-log with a redundant shadow entry).
             // Only skip when the existing layout has fields (not a forward-declaration stub).
+            let anon_key = if name.is_none() {
+                let key = (
+                    fs.as_ptr() as usize,
+                    is_union,
+                    is_packed,
+                    pragma_pack,
+                    struct_aligned,
+                    reverse_sso,
+                );
+                if let Some(cached) = self.types.get_anon_record_ctype(key) {
+                    return cached;
+                }
+                Some(key)
+            } else {
+                None
+            };
             if let Some(tag) = name {
                 let cache_key = format!("{}.{}", prefix, tag);
                 if let Some(existing) = self.types.borrow_struct_layouts().get(&cache_key) {
@@ -504,12 +520,16 @@ impl Lowerer {
             };
             self.types
                 .insert_struct_layout_scoped_from_ref(&key, layout);
-            self.types.invalidate_ctype_cache_scoped_from_ref(&key);
             let result = wrap(key.clone());
-            self.types
-                .ctype_cache
-                .borrow_mut()
-                .insert(key, result.clone());
+            if let Some(akey) = anon_key {
+                self.types.insert_anon_record_ctype(akey, result.clone());
+            } else {
+                self.types.invalidate_ctype_cache_scoped_from_ref(&key);
+                self.types
+                    .ctype_cache
+                    .borrow_mut()
+                    .insert(key, result.clone());
+            }
             result
         } else if let Some(tag) = name {
             // If the tag is already an anonymous struct/union key (e.g. from

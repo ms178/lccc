@@ -1301,41 +1301,44 @@ impl SemanticAnalyzer {
     /// is invalid (function returns, parameters, struct/union fields,
     /// type names, typedefs, or nested inside pointer/array/vector/typeof types).
     fn check_no_nested_auto_type(&self, ts: &TypeSpecifier, span: Span) {
-        match ts {
-            TypeSpecifier::AutoType => {
-                self.diagnostics
-                    .borrow_mut()
-                    .error("invalid use of 'auto'".to_string(), span);
-            }
-            TypeSpecifier::Pointer(inner, _)
-            | TypeSpecifier::Array(inner, _)
-            | TypeSpecifier::Vector(inner, _)
-            | TypeSpecifier::TypeofType(inner, _) => {
-                self.check_no_nested_auto_type(inner, span);
-            }
-            TypeSpecifier::FunctionPointer(ret, params, ..)
-            | TypeSpecifier::BareFunction(ret, params, ..) => {
-                self.check_no_nested_auto_type(ret, span);
-                for p in params {
-                    self.check_no_nested_auto_type(&p.type_spec, span);
+        let mut stack = vec![ts];
+        while let Some(cur) = stack.pop() {
+            match cur {
+                TypeSpecifier::AutoType => {
+                    self.diagnostics
+                        .borrow_mut()
+                        .error("invalid use of 'auto'".to_string(), span);
                 }
-            }
-            TypeSpecifier::Struct(_, Some(fields), ..)
-            | TypeSpecifier::Union(_, Some(fields), ..) => {
-                for f in fields {
-                    self.check_no_nested_auto_type(&f.type_spec, span);
-                    for d in &f.derived {
-                        if let DerivedDeclarator::Function(params, ..)
-                        | DerivedDeclarator::FunctionPointer(params, ..) = d
-                        {
-                            for p in params {
-                                self.check_no_nested_auto_type(&p.type_spec, span);
+                TypeSpecifier::Pointer(inner, _)
+                | TypeSpecifier::Array(inner, _)
+                | TypeSpecifier::Vector(inner, _)
+                | TypeSpecifier::TypeofType(inner, _) => {
+                    stack.push(inner);
+                }
+                TypeSpecifier::FunctionPointer(ret, params, ..)
+                | TypeSpecifier::BareFunction(ret, params, ..) => {
+                    for p in params.iter().rev() {
+                        stack.push(&p.type_spec);
+                    }
+                    stack.push(ret);
+                }
+                TypeSpecifier::Struct(_, Some(fields), ..)
+                | TypeSpecifier::Union(_, Some(fields), ..) => {
+                    for f in fields.iter().rev() {
+                        for d in f.derived.iter().rev() {
+                            if let DerivedDeclarator::Function(params, ..)
+                            | DerivedDeclarator::FunctionPointer(params, ..) = d
+                            {
+                                for p in params.iter().rev() {
+                                    stack.push(&p.type_spec);
+                                }
                             }
                         }
+                        stack.push(&f.type_spec);
                     }
                 }
+                _ => {}
             }
-            _ => {}
         }
     }
 
@@ -1634,30 +1637,34 @@ impl SemanticAnalyzer {
     /// The members of every struct/union defined in the type specifier,
     /// reported at the declaration (members carry no span of their own).
     fn check_void_members(&self, ts: &TypeSpecifier, span: Span) {
-        match ts {
-            TypeSpecifier::Struct(_, Some(fields), ..)
-            | TypeSpecifier::Union(_, Some(fields), .., _) => {
-                let is_union = matches!(ts, TypeSpecifier::Union(..));
-                self.check_counted_by_members(fields, is_union, span);
-                for f in fields {
-                    if let Some(name) = f.name.as_deref() {
-                        self.report_void_declarator(
-                            &f.type_spec,
-                            &f.derived,
-                            Some(name),
-                            VoidRole::Member,
-                            span,
-                        );
+        let mut stack = vec![ts];
+        while let Some(cur) = stack.pop() {
+            match cur {
+                TypeSpecifier::Struct(_, Some(fields), ..)
+                | TypeSpecifier::Union(_, Some(fields), .., _) => {
+                    let is_union = matches!(cur, TypeSpecifier::Union(..));
+                    self.check_counted_by_members(fields, is_union, span);
+                    for f in fields {
+                        if let Some(name) = f.name.as_deref() {
+                            self.report_void_declarator(
+                                &f.type_spec,
+                                &f.derived,
+                                Some(name),
+                                VoidRole::Member,
+                                span,
+                            );
+                        }
+                        self.check_void_derived_params(&f.derived, span);
                     }
-                    self.check_void_derived_params(&f.derived, span);
-                    self.check_void_members(&f.type_spec, span);
-                    self.check_no_nested_auto_type(&f.type_spec, span);
+                    for f in fields.iter().rev() {
+                        stack.push(&f.type_spec);
+                    }
                 }
+                TypeSpecifier::Pointer(inner, _)
+                | TypeSpecifier::Array(inner, _)
+                | TypeSpecifier::TypeofType(inner, _) => stack.push(inner),
+                _ => {}
             }
-            TypeSpecifier::Pointer(inner, _)
-            | TypeSpecifier::Array(inner, _)
-            | TypeSpecifier::TypeofType(inner, _) => self.check_void_members(inner, span),
-            _ => {}
         }
     }
 
@@ -3190,87 +3197,97 @@ impl SemanticAnalyzer {
     /// within structs (e.g., `struct { enum { A, B } mode; }`) have their
     /// constants registered in the enclosing scope, matching GCC/Clang behavior.
     fn collect_enum_constants_from_type_spec(&mut self, ts: &TypeSpecifier, span: Span) {
-        match ts {
-            TypeSpecifier::Enum(name, Some(variants), is_packed, underlying, definition_span) => {
-                let fixed =
-                    self.enum_fixed_type(name.as_deref(), underlying.as_deref(), true, span);
-                let enum_type = self.process_enum_variants(name, variants, *is_packed, fixed);
-                if let Some(tag) = name
-                    && self
-                        .result
-                        .type_context
-                        .record_tag_definition(tag, *definition_span)
-                {
-                    let compatible = self.c23
+        let mut stack = vec![ts];
+        while let Some(cur) = stack.pop() {
+            match cur {
+                TypeSpecifier::Enum(
+                    name,
+                    Some(variants),
+                    is_packed,
+                    underlying,
+                    definition_span,
+                ) => {
+                    let fixed =
+                        self.enum_fixed_type(name.as_deref(), underlying.as_deref(), true, span);
+                    let enum_type = self.process_enum_variants(name, variants, *is_packed, fixed);
+                    if let Some(tag) = name
+                        && self
+                            .result
+                            .type_context
+                            .record_tag_definition(tag, *definition_span)
+                    {
+                        let compatible = self.c23
+                            && self
+                                .result
+                                .type_context
+                                .enum_type_in_current_scope(tag)
+                                .is_some_and(|previous| previous == &enum_type);
+                        if !compatible {
+                            self.diagnostics
+                                .borrow_mut()
+                                .error(format!("redefinition of 'enum {tag}'"), *definition_span);
+                        }
+                    }
+                    // Register EVERY completed named body -- packed or not -- for
+                    // all subsequent body-less references: a reference resolves
+                    // through `TypeContext::enum_types`, so it gets the same values
+                    // and fixed type, and therefore the same compatible integer type
+                    // (C11 6.7.2.2p4), as the definition (a reference to a
+                    // non-packed enum once carried no values and reported `unsigned
+                    // int` for `enum md_submodule_id`, whose first enumerator is -1,
+                    // rejecting the kernel's `kstrtoint(buf, 10, &submodule->id)` in
+                    // drivers/md/md.c). The tag map is scoped so a nested
+                    // same-spelling enum does not leak past its C tag scope.
+                    if let Some(tag) = name {
+                        self.result
+                            .type_context
+                            .insert_enum_type_scoped(tag.clone(), enum_type);
+                    }
+                }
+                // C23 `enum E : T;` declares the tag, complete with its fixed type.
+                TypeSpecifier::Enum(Some(tag), None, is_packed, Some(underlying), _) => {
+                    let fixed = self.enum_fixed_type(Some(tag), Some(underlying), false, span);
+                    if fixed.is_some()
                         && self
                             .result
                             .type_context
                             .enum_type_in_current_scope(tag)
-                            .is_some_and(|previous| previous == &enum_type);
-                    if !compatible {
-                        self.diagnostics
-                            .borrow_mut()
-                            .error(format!("redefinition of 'enum {tag}'"), *definition_span);
+                            .is_none()
+                    {
+                        self.result.type_context.insert_enum_type_scoped(
+                            tag.clone(),
+                            crate::common::types::EnumType {
+                                identity: self.result.type_context.enum_identity(
+                                    Some(tag),
+                                    None,
+                                    true,
+                                ),
+                                name: Some(tag.clone()),
+                                variants: Vec::new(),
+                                is_packed: *is_packed,
+                                fixed: fixed.map(Box::new),
+                            },
+                        );
                     }
                 }
-                // Register EVERY completed named body -- packed or not -- for
-                // all subsequent body-less references: a reference resolves
-                // through `TypeContext::enum_types`, so it gets the same values
-                // and fixed type, and therefore the same compatible integer type
-                // (C11 6.7.2.2p4), as the definition (a reference to a
-                // non-packed enum once carried no values and reported `unsigned
-                // int` for `enum md_submodule_id`, whose first enumerator is -1,
-                // rejecting the kernel's `kstrtoint(buf, 10, &submodule->id)` in
-                // drivers/md/md.c). The tag map is scoped so a nested
-                // same-spelling enum does not leak past its C tag scope.
-                if let Some(tag) = name {
-                    self.result
-                        .type_context
-                        .insert_enum_type_scoped(tag.clone(), enum_type);
+                TypeSpecifier::Struct(_, Some(fields), ..)
+                | TypeSpecifier::Union(_, Some(fields), .., _) => {
+                    for field in fields.iter().rev() {
+                        stack.push(&field.type_spec);
+                    }
                 }
-            }
-            // C23 `enum E : T;` declares the tag, complete with its fixed type.
-            TypeSpecifier::Enum(Some(tag), None, is_packed, Some(underlying), _) => {
-                let fixed = self.enum_fixed_type(Some(tag), Some(underlying), false, span);
-                if fixed.is_some()
-                    && self
-                        .result
-                        .type_context
-                        .enum_type_in_current_scope(tag)
-                        .is_none()
-                {
-                    self.result.type_context.insert_enum_type_scoped(
-                        tag.clone(),
-                        crate::common::types::EnumType {
-                            identity: self
-                                .result
-                                .type_context
-                                .enum_identity(Some(tag), None, true),
-                            name: Some(tag.clone()),
-                            variants: Vec::new(),
-                            is_packed: *is_packed,
-                            fixed: fixed.map(Box::new),
-                        },
-                    );
+                TypeSpecifier::Array(inner, _)
+                | TypeSpecifier::Pointer(inner, _)
+                | TypeSpecifier::TypeofType(inner, _)
+                | TypeSpecifier::Vector(inner, _)
+                | TypeSpecifier::ExtVector(inner, _) => {
+                    stack.push(inner);
                 }
-            }
-            TypeSpecifier::Struct(_, Some(fields), ..)
-            | TypeSpecifier::Union(_, Some(fields), .., _) => {
-                for field in fields {
-                    self.collect_enum_constants_from_type_spec(&field.type_spec, span);
+                TypeSpecifier::Typeof(inner_expr, _) => {
+                    self.analyze_unevaluated(inner_expr);
                 }
+                _ => {}
             }
-            TypeSpecifier::Array(inner, _)
-            | TypeSpecifier::Pointer(inner, _)
-            | TypeSpecifier::TypeofType(inner, _)
-            | TypeSpecifier::Vector(inner, _)
-            | TypeSpecifier::ExtVector(inner, _) => {
-                self.collect_enum_constants_from_type_spec(inner, span);
-            }
-            TypeSpecifier::Typeof(inner_expr, _) => {
-                self.analyze_unevaluated(inner_expr);
-            }
-            _ => {}
         }
     }
 
