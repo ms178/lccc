@@ -1044,6 +1044,17 @@ impl X86Codegen {
                 | IntrinsicOp::LoaduPs256
                 | IntrinsicOp::LoaduPd256
         );
+        let load_aligned16 = !raw_ptr
+            && args.len() >= 2
+            && self.vec_access_is_aligned16(
+                &args[0],
+                &args[1],
+                if args.len() >= 3 {
+                    Self::vec_disp_arg(args, 2)
+                } else {
+                    0
+                },
+            );
         let (mnemonic, width): (&'static str, u32) = match op {
             IntrinsicOp::VecLoadF64x4 => ("vmovupd", 32),
             IntrinsicOp::VecLoadF32x8 => ("vmovups", 32),
@@ -1058,15 +1069,19 @@ impl X86Codegen {
             IntrinsicOp::VecLoadI64x4 => ("vmovdqu", 32),
             // The 128-bit twins (VEX.128 forms are alignment-free, hence the
             // avx2 gate — see the doc comment above).
-            IntrinsicOp::VecLoadF64x2 if self.vex128() => ("vmovupd", 16),
-            IntrinsicOp::VecLoadF32x4 if self.vex128() => ("vmovups", 16),
+            IntrinsicOp::VecLoadF64x2 if self.vex128() => {
+                (if load_aligned16 { "vmovapd" } else { "vmovupd" }, 16)
+            }
+            IntrinsicOp::VecLoadF32x4 if self.vex128() => {
+                (if load_aligned16 { "vmovaps" } else { "vmovups" }, 16)
+            }
             IntrinsicOp::VecLoadI32x4
             | IntrinsicOp::VecLoadI64x2
             | IntrinsicOp::VecLoadI16x8
             | IntrinsicOp::VecLoadI8x16
                 if self.vex128() =>
             {
-                ("vmovdqu", 16)
+                (if load_aligned16 { "vmovdqa" } else { "vmovdqu" }, 16)
             }
             // User-facing raw-pointer loads. `Load256` keeps its aligned
             // mnemonic: the alignment requirement is the LOAD's, and a
@@ -3146,6 +3161,33 @@ impl X86Codegen {
         "xmm0"
     }
 
+    fn vec128_mov_mnemonic(&self, aligned16: bool, kind: u8) -> &'static str {
+        match (self.vex128(), aligned16, kind) {
+            (true, true, 0) => "vmovdqa",
+            (true, false, 0) => "vmovdqu",
+            (false, true, 0) => "movdqa",
+            (false, false, 0) => "movdqu",
+            (true, true, 1) => "vmovaps",
+            (true, false, 1) => "vmovups",
+            (false, true, 1) => "movaps",
+            (false, false, 1) => "movups",
+            (true, true, _) => "vmovapd",
+            (true, false, _) => "vmovupd",
+            (false, true, _) => "movapd",
+            (false, false, _) => "movupd",
+        }
+    }
+
+    fn vec128_store_dst_aligned16(&self, args: &[Operand], dest_ptr: &Option<Value>) -> bool {
+        if args.len() >= 3 {
+            self.vec_access_is_aligned16(&args[1], &args[2], Self::vec_disp_arg(args, 3))
+        } else if let Some(ptr) = dest_ptr {
+            self.ptr_is_aligned16(&Operand::Value(*ptr), 0)
+        } else {
+            false
+        }
+    }
+
     fn emit_vec_store_addr(
         &mut self,
         args: &[Operand],
@@ -4965,6 +5007,9 @@ impl X86Codegen {
             }
             IntrinsicOp::Setzero128 | IntrinsicOp::SetzeroPs128 => {
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
+                    if self.remat_zero_allocas.contains(&dptr.0) {
+                        return;
+                    }
                     self.state.emit(
                         if matches!(op, IntrinsicOp::SetzeroPs128) || !self.isa.simd {
                             "    xorps %xmm0, %xmm0"
@@ -5408,35 +5453,43 @@ impl X86Codegen {
                     // AVX->SSE state transition (~70 cycles on Intel). VEX-128
                     // zeroes the upper bits by definition, so no transition can
                     // occur. See scripts/check_avx_sse_transitions.py.
+                    let b_a16 = self.ptr_is_aligned16(&args[1], 0);
+                    let c_a16 = self.ptr_is_aligned16(&Operand::Value(*c_ptr), 0);
                     if self.isa.fma {
+                        let c_mov = if c_a16 { "vmovapd" } else { "vmovupd" };
                         self.state
                             .emit_fmt(format_args!("    vmovsd (%{}), %xmm1", a_name)); // xmm1 = A scalar
                         self.state.emit("    vunpcklpd %xmm1, %xmm1, %xmm1"); // xmm1 = {A, A}
                         self.state
-                            .emit_fmt(format_args!("    vmovupd (%{}), %xmm0", c_name)); // xmm0 = {C[j], C[j+1]}
+                            .emit_fmt(format_args!("    {} (%{}), %xmm0", c_mov, c_name)); // xmm0 = {C[j], C[j+1]}
                         self.state
                             .emit_fmt(format_args!("    vfmadd231pd (%{}), %xmm1, %xmm0", b_name));
                         self.state
-                            .emit_fmt(format_args!("    vmovupd %xmm0, (%{})", c_name)); // store back
+                            .emit_fmt(format_args!("    {} %xmm0, (%{})", c_mov, c_name)); // store back
                     } else {
                         // Legacy SSE2 (`-mno-avx` / `-march=x86-64`): separate
                         // mulpd + addpd (two roundings, i.e. exactly the
                         // scalar semantics under the default
-                        // -ffp-contract=off).  B and C are loaded with
-                        // `movupd` because neither 2×F64 row slice has a
-                        // proven 16-byte alignment and the memory operand of
-                        // `mulpd`/`addpd m128` faults on misalignment.
+                        // -ffp-contract=off).  Aligned operands use movapd /
+                        // direct `addpd m128`; unaligned fall back to movupd.
+                        let b_mov = if b_a16 { "movapd" } else { "movupd" };
+                        let c_mov = if c_a16 { "movapd" } else { "movupd" };
                         self.state
                             .emit_fmt(format_args!("    movsd (%{}), %xmm1", a_name));
                         self.state.emit("    unpcklpd %xmm1, %xmm1");
                         self.state
-                            .emit_fmt(format_args!("    movupd (%{}), %xmm0", b_name));
+                            .emit_fmt(format_args!("    {} (%{}), %xmm0", b_mov, b_name));
                         self.state.emit("    mulpd %xmm1, %xmm0");
+                        if c_a16 {
+                            self.state
+                                .emit_fmt(format_args!("    addpd (%{}), %xmm0", c_name));
+                        } else {
+                            self.state
+                                .emit_fmt(format_args!("    movupd (%{}), %xmm1", c_name));
+                            self.state.emit("    addpd %xmm1, %xmm0");
+                        }
                         self.state
-                            .emit_fmt(format_args!("    movupd (%{}), %xmm1", c_name));
-                        self.state.emit("    addpd %xmm1, %xmm0");
-                        self.state
-                            .emit_fmt(format_args!("    movupd %xmm0, (%{})", c_name));
+                            .emit_fmt(format_args!("    {} %xmm0, (%{})", c_mov, c_name));
                     }
 
                     self.state.reg_cache.invalidate_all();
@@ -5479,6 +5532,8 @@ impl X86Codegen {
                         self.value_to_reg(c_ptr, "rax");
                         "rax"
                     };
+                    let b_a16 = self.ptr_is_aligned16(&args[0], 0);
+                    let c_a16 = self.ptr_is_aligned16(&Operand::Value(*c_ptr), 0);
                     if fused {
                         self.state
                             .emit_fmt(format_args!("    vmovupd (%{}), %ymm0", c_name));
@@ -5490,46 +5545,49 @@ impl X86Codegen {
                         // Two-rounding form: two 2-lane mul+add pairs per
                         // group.  The broadcast factor {A, A} lives in the
                         // low half of %xmm1 (BroadcastLoadF64) and must
-                        // survive both halves and every iteration; the
-                        // product needs a register (%xmm0) and so does the C
-                        // addend, because no packed SSE2 arithmetic reads an
-                        // unaligned memory operand and neither slice is
-                        // provably 16-byte aligned.  The third register is
-                        // %xmm2, which the allocator withholds from any
-                        // function containing this intrinsic
-                        // (regalloc_helpers `clobbers_xmm2`, the same
-                        // contract as VecMulI64x2 / Pblendvb128).
-                        //
-                        // With AVX the same arithmetic is emitted in VEX.128,
-                        // exactly like the fused branch above: a legacy
-                        // instruction next to a dirty upper half costs an
-                        // AVX->SSE transition, and `-mavx`-without-AVX2
-                        // profiles reach this branch while still being able
-                        // to emit VEX.
-                        let v = if self.isa.avx { "v" } else { "" };
-                        for half in [0u32, 16] {
-                            self.state.emit_fmt(format_args!(
-                                "    {v}movupd {}(%{}), %xmm0",
-                                half, b_name
-                            ));
-                            if self.isa.avx {
-                                self.state.emit("    vmulpd %xmm1, %xmm0, %xmm0");
-                            } else {
+                        // survive both halves and every iteration.
+                        if self.isa.avx {
+                            let c_mov = if c_a16 { "vmovapd" } else { "vmovupd" };
+                            for half in [0u32, 16] {
+                                self.state.emit_fmt(format_args!(
+                                    "    vmulpd {}(%{}), %xmm1, %xmm0",
+                                    half, b_name
+                                ));
+                                self.state.emit_fmt(format_args!(
+                                    "    vaddpd {}(%{}), %xmm0, %xmm0",
+                                    half, c_name
+                                ));
+                                self.state.emit_fmt(format_args!(
+                                    "    {} %xmm0, {}(%{})",
+                                    c_mov, half, c_name
+                                ));
+                            }
+                        } else {
+                            let b_mov = if b_a16 { "movapd" } else { "movupd" };
+                            let c_mov = if c_a16 { "movapd" } else { "movupd" };
+                            for half in [0u32, 16] {
+                                self.state.emit_fmt(format_args!(
+                                    "    {} {}(%{}), %xmm0",
+                                    b_mov, half, b_name
+                                ));
                                 self.state.emit("    mulpd %xmm1, %xmm0");
+                                if c_a16 {
+                                    self.state.emit_fmt(format_args!(
+                                        "    addpd {}(%{}), %xmm0",
+                                        half, c_name
+                                    ));
+                                } else {
+                                    self.state.emit_fmt(format_args!(
+                                        "    movupd {}(%{}), %xmm2",
+                                        half, c_name
+                                    ));
+                                    self.state.emit("    addpd %xmm2, %xmm0");
+                                }
+                                self.state.emit_fmt(format_args!(
+                                    "    {} %xmm0, {}(%{})",
+                                    c_mov, half, c_name
+                                ));
                             }
-                            self.state.emit_fmt(format_args!(
-                                "    {v}movupd {}(%{}), %xmm2",
-                                half, c_name
-                            ));
-                            if self.isa.avx {
-                                self.state.emit("    vaddpd %xmm2, %xmm0, %xmm0");
-                            } else {
-                                self.state.emit("    addpd %xmm2, %xmm0");
-                            }
-                            self.state.emit_fmt(format_args!(
-                                "    {v}movupd %xmm0, {}(%{})",
-                                half, c_name
-                            ));
                         }
                     }
                     self.state.reg_cache.invalidate_all();
@@ -6056,21 +6114,18 @@ impl X86Codegen {
                 }
             }
             IntrinsicOp::VecLoadI64x2 => {
-                // Load two I64 lanes (movdqu). Same addressing as VecLoadF64x2.
-                // An optional third argument is a constant displacement
-                // (vec_interleave interleave slices), folded into the SIB
-                // operand.
-                // A homed destination loads straight into its home: the FP
-                // twin (VecLoadF64x2) has always done this, while the integer
-                // form staged through %xmm0 and paid a `movdqa` per load.
-                let mem = self.vec_mem_operand(&args[0], &args[1], Self::vec_disp_arg(args, 2));
+                // Load two I64 lanes (movdqu/movdqa). Same addressing as VecLoadF64x2.
+                let disp = Self::vec_disp_arg(args, 2);
+                let aligned16 = self.vec_access_is_aligned16(&args[0], &args[1], disp);
+                let mov_mnem = self.vec128_mov_mnemonic(aligned16, 0);
+                let mem = self.vec_mem_operand(&args[0], &args[1], disp);
                 let mut loaded_home = false;
                 if let Some(d) = dest {
                     if let Some(&reg) = self.reg_assignments.get(&d.0) {
                         if is_xmm_reg(reg) {
                             let name = phys_reg_name(reg);
                             self.state
-                                .emit_fmt(format_args!("    movdqu {}, %{}", mem, name));
+                                .emit_fmt(format_args!("    {} {}, %{}", mov_mnem, mem, name));
                             self.state.vector_values.insert(d.0);
                             self.state.vec_claim_live_reg(d.0, name);
                             self.state.vec_last_store_val = Some(d.0);
@@ -6082,7 +6137,7 @@ impl X86Codegen {
                 }
                 if !loaded_home {
                     self.state
-                        .emit_fmt(format_args!("    movdqu {}, %xmm0", mem));
+                        .emit_fmt(format_args!("    {} {}, %xmm0", mov_mnem, mem));
                 }
                 if let Some(d) = dest {
                     self.state.vector_values.insert(d.0);
@@ -6096,6 +6151,8 @@ impl X86Codegen {
                 // An optional third argument is a stencil-tap displacement.
                 // An XMM-homed destination loads directly into its home.
                 let disp = Self::vec_disp_arg(args, 2);
+                let aligned16 = self.vec_access_is_aligned16(&args[0], &args[1], disp);
+                let mov_mnem = self.vec128_mov_mnemonic(aligned16, 2);
                 let mem = self.vec_mem_operand(&args[0], &args[1], disp);
                 let mut loaded_home = false;
                 if let Some(d) = dest {
@@ -6103,7 +6160,7 @@ impl X86Codegen {
                         if is_xmm_reg(reg) {
                             let name = phys_reg_name(reg);
                             self.state
-                                .emit_fmt(format_args!("    movupd {}, %{}", mem, name));
+                                .emit_fmt(format_args!("    {} {}, %{}", mov_mnem, mem, name));
                             self.state.vector_values.insert(d.0);
                             self.state.vec_claim_live_reg(d.0, name);
                             self.state.vec_last_store_val = Some(d.0);
@@ -6115,7 +6172,7 @@ impl X86Codegen {
                 }
                 if !loaded_home {
                     self.state
-                        .emit_fmt(format_args!("    movupd {}, %xmm0", mem));
+                        .emit_fmt(format_args!("    {} {}, %xmm0", mov_mnem, mem));
                 }
                 if let Some(d) = dest {
                     self.state.vector_values.insert(d.0);
@@ -6260,17 +6317,17 @@ impl X86Codegen {
                 // An optional third argument is a constant displacement
                 // (vec_interleave interleave slices), folded into the SIB
                 // operand.
-                // A homed destination loads straight into its home (same
-                // pattern as VecLoadF64x2/VecLoadI64x2): staging through
-                // %xmm0 cost a `movdqa` per load in every integer SSE loop.
-                let mem = self.vec_mem_operand(&args[0], &args[1], Self::vec_disp_arg(args, 2));
+                let disp = Self::vec_disp_arg(args, 2);
+                let aligned16 = self.vec_access_is_aligned16(&args[0], &args[1], disp);
+                let mov_mnem = self.vec128_mov_mnemonic(aligned16, 0);
+                let mem = self.vec_mem_operand(&args[0], &args[1], disp);
                 let mut loaded_home = false;
                 if let Some(d) = dest {
                     if let Some(&reg) = self.reg_assignments.get(&d.0) {
                         if is_xmm_reg(reg) {
                             let name = phys_reg_name(reg);
                             self.state
-                                .emit_fmt(format_args!("    movdqu {}, %{}", mem, name));
+                                .emit_fmt(format_args!("    {} {}, %{}", mov_mnem, mem, name));
                             self.state.vector_values.insert(d.0);
                             self.state.vec_claim_live_reg(d.0, name);
                             self.state.vec_last_store_val = Some(d.0);
@@ -6282,7 +6339,7 @@ impl X86Codegen {
                 }
                 if !loaded_home {
                     self.state
-                        .emit_fmt(format_args!("    movdqu {}, %xmm0", mem));
+                        .emit_fmt(format_args!("    {} {}, %xmm0", mov_mnem, mem));
                 }
                 if let Some(d) = dest {
                     self.state.vector_values.insert(d.0);
@@ -6867,9 +6924,11 @@ impl X86Codegen {
                 }
             }
             IntrinsicOp::VecLoadI16x8 | IntrinsicOp::VecLoadI8x16 => {
-                // 8×I16 / 16×I8 lanes (movdqu xmm) — byte/halfword copy
+                // 8×I16 / 16×I8 lanes (movdqu/movdqa xmm) — byte/halfword copy
                 // chains. Same home-direct discipline as VecLoadI64x2.
                 let disp = Self::vec_disp_arg(args, 2);
+                let aligned16 = self.vec_access_is_aligned16(&args[0], &args[1], disp);
+                let mov_mnem = self.vec128_mov_mnemonic(aligned16, 0);
                 let mem = self.vec_mem_operand(&args[0], &args[1], disp);
                 let mut loaded_home = false;
                 if let Some(d) = dest {
@@ -6877,7 +6936,7 @@ impl X86Codegen {
                         if is_xmm_reg(reg) {
                             let name = phys_reg_name(reg);
                             self.state
-                                .emit_fmt(format_args!("    movdqu {}, %{}", mem, name));
+                                .emit_fmt(format_args!("    {} {}, %{}", mov_mnem, mem, name));
                             self.state.vector_values.insert(d.0);
                             self.state.vec_claim_live_reg(d.0, name);
                             self.state.vec_last_store_val = Some(d.0);
@@ -6889,7 +6948,7 @@ impl X86Codegen {
                 }
                 if !loaded_home {
                     self.state
-                        .emit_fmt(format_args!("    movdqu {}, %xmm0", mem));
+                        .emit_fmt(format_args!("    {} {}, %xmm0", mov_mnem, mem));
                 }
                 if let Some(d) = dest {
                     self.state.vector_values.insert(d.0);
@@ -6899,8 +6958,9 @@ impl X86Codegen {
                 }
             }
             IntrinsicOp::VecStoreI16x8 | IntrinsicOp::VecStoreI8x16 => {
-                // Register-home source: store straight from the assigned XMM
-                // register (mirrors VecStoreI32x4).
+                let dst_aligned16 = self.vec128_store_dst_aligned16(args, dest_ptr);
+                let store_mnem = self.vec128_mov_mnemonic(dst_aligned16, 0);
+                let reload_mnem = self.vec128_mov_mnemonic(false, 0);
                 let src = self.vec_store_source_128(&args[0]);
                 if src != "xmm0" {
                     if let Operand::Value(v) = &args[0] {
@@ -6908,19 +6968,10 @@ impl X86Codegen {
                             self.state.pending_vec_store = None;
                         }
                     }
-                    // Scratch-only, same reasoning as the canonical path
-                    // below: this stores to memory from a register the value
-                    // already occupies, so no allocator claim is disturbed.
                     self.state.invalidate_vec_scratch_peephole();
-                    self.emit_vec_store_addr(args, dest_ptr, "movdqu", src);
+                    self.emit_vec_store_addr(args, dest_ptr, store_mnem, src);
                     return;
                 }
-                // Is the source in `%xmm0` ITSELF? Both records must name that
-                // register, not merely the same value: `last_store_val` alone
-                // survives the eviction of an allocator bank, and this arm
-                // stores the hard-coded `%xmm0`. A DEFERRED value sits in
-                // `%xmm0` with no `*_last_store_*` record at all, which is the
-                // same fact recorded elsewhere.
                 let in_reg = matches!(&args[0], Operand::Value(v)
                     if self.state.vec_holds_staging_reg(v.0, false));
                 if !in_reg {
@@ -6929,7 +6980,8 @@ impl X86Codegen {
                         if let Some(addr) = self.state.resolve_slot_addr(v.0) {
                             if let crate::backend::state::SlotAddr::Direct(slot) = addr {
                                 self.state.emit_fmt(format_args!(
-                                    "    movdqu {}, %xmm0",
+                                    "    {} {}, %xmm0",
+                                    reload_mnem,
                                     self.slot_ref(slot.0)
                                 ));
                             }
@@ -6940,13 +6992,8 @@ impl X86Codegen {
                         self.state.pending_vec_store = None;
                     }
                 }
-                // Scratch-only: this is a store to MEMORY. `vec_mem_operand`
-                // and `emit_vec_store_addr` may write GPR addressing scratch
-                // (`%rax`/`%rcx`), never a vector bank, so every allocator
-                // claim still holds. A full wipe sent each later read of an
-                // unrelated live value back to its stack slot.
                 self.state.invalidate_vec_scratch_peephole();
-                self.emit_vec_store_addr(args, dest_ptr, "movdqu", "xmm0");
+                self.emit_vec_store_addr(args, dest_ptr, store_mnem, "xmm0");
             }
             IntrinsicOp::VecAndI8x16 | IntrinsicOp::VecAndI16x8 => {
                 if let Some(d) = dest {
@@ -9273,8 +9320,9 @@ impl X86Codegen {
                 }
             }
             IntrinsicOp::VecStoreI32x4 => {
-                // Register-home source: store straight from the assigned XMM
-                // register (mirrors the FP stores; see VecStoreI32x8).
+                let dst_aligned16 = self.vec128_store_dst_aligned16(args, dest_ptr);
+                let store_mnem = self.vec128_mov_mnemonic(dst_aligned16, 0);
+                let reload_mnem = self.vec128_mov_mnemonic(false, 0);
                 let src = self.vec_store_source_128(&args[0]);
                 if src != "xmm0" {
                     if let Operand::Value(v) = &args[0] {
@@ -9282,20 +9330,10 @@ impl X86Codegen {
                             self.state.pending_vec_store = None;
                         }
                     }
-                    // Scratch-only, same reasoning as the canonical path
-                    // below: this stores to memory from a register the value
-                    // already occupies, so no allocator claim is disturbed.
                     self.state.invalidate_vec_scratch_peephole();
-                    self.emit_vec_store_addr(args, dest_ptr, "movdqu", src);
+                    self.emit_vec_store_addr(args, dest_ptr, store_mnem, src);
                     return;
                 }
-                // Peek register residency BEFORE invalidating the peephole.
-                // Is the source in `%xmm0` ITSELF? Both records must name that
-                // register, not merely the same value: `last_store_val` alone
-                // survives the eviction of an allocator bank, and this arm
-                // stores the hard-coded `%xmm0`. A DEFERRED value sits in
-                // `%xmm0` with no `*_last_store_*` record at all, which is the
-                // same fact recorded elsewhere.
                 let in_reg = matches!(&args[0], Operand::Value(v)
                     if self.state.vec_holds_staging_reg(v.0, false));
                 if !in_reg {
@@ -9304,7 +9342,8 @@ impl X86Codegen {
                         if let Some(addr) = self.state.resolve_slot_addr(v.0) {
                             if let crate::backend::state::SlotAddr::Direct(slot) = addr {
                                 self.state.emit_fmt(format_args!(
-                                    "    movdqu {}, %xmm0",
+                                    "    {} {}, %xmm0",
+                                    reload_mnem,
                                     self.slot_ref(slot.0)
                                 ));
                             }
@@ -9315,13 +9354,8 @@ impl X86Codegen {
                         self.state.pending_vec_store = None;
                     }
                 }
-                // Scratch-only: this is a store to MEMORY. `vec_mem_operand`
-                // and `emit_vec_store_addr` may write GPR addressing scratch
-                // (`%rax`/`%rcx`), never a vector bank, so every allocator
-                // claim still holds. A full wipe sent each later read of an
-                // unrelated live value back to its stack slot.
                 self.state.invalidate_vec_scratch_peephole();
-                self.emit_vec_store_addr(args, dest_ptr, "movdqu", "xmm0");
+                self.emit_vec_store_addr(args, dest_ptr, store_mnem, "xmm0");
             }
             IntrinsicOp::VecStoreI32x8
             | IntrinsicOp::VecStoreI8x32
@@ -9619,6 +9653,9 @@ impl X86Codegen {
                 self.emit_vec_store_addr(args, dest_ptr, "vmovups", "ymm0");
             }
             IntrinsicOp::VecStoreF32x4 => {
+                let dst_aligned16 = self.vec128_store_dst_aligned16(args, dest_ptr);
+                let store_mnem = self.vec128_mov_mnemonic(dst_aligned16, 1);
+                let reload_mnem = self.vec128_mov_mnemonic(false, 1);
                 let src = self.vec_store_source_128(&args[0]);
                 if src != "xmm0" {
                     if let Operand::Value(v) = &args[0] {
@@ -9626,20 +9663,10 @@ impl X86Codegen {
                             self.state.pending_vec_store = None;
                         }
                     }
-                    // Scratch-peephole only: a store to memory writes no
-                    // allocator bank, so every claim on a homed register still
-                    // holds. Retiring them all forced each later read of an
-                    // unrelated live value back to its stack slot.
                     self.state.invalidate_vec_scratch_peephole();
-                    self.emit_vec_store_addr(args, dest_ptr, "movups", src);
+                    self.emit_vec_store_addr(args, dest_ptr, store_mnem, src);
                     return;
                 }
-                // Is the source in `%xmm0` ITSELF? Both records must name that
-                // register, not merely the same value: `last_store_val` alone
-                // survives the eviction of an allocator bank, and this arm
-                // stores the hard-coded `%xmm0`. A DEFERRED value sits in
-                // `%xmm0` with no `*_last_store_*` record at all, which is the
-                // same fact recorded elsewhere.
                 let in_reg = matches!(&args[0], Operand::Value(v)
                     if self.state.vec_holds_staging_reg(v.0, false));
                 if !in_reg {
@@ -9648,7 +9675,8 @@ impl X86Codegen {
                         if let Some(addr) = self.state.resolve_slot_addr(v.0) {
                             if let crate::backend::state::SlotAddr::Direct(slot) = addr {
                                 self.state.emit_fmt(format_args!(
-                                    "    movups {}, %xmm0",
+                                    "    {} {}, %xmm0",
+                                    reload_mnem,
                                     self.slot_ref(slot.0)
                                 ));
                             }
@@ -9659,12 +9687,8 @@ impl X86Codegen {
                         self.state.pending_vec_store = None;
                     }
                 }
-                // Scratch-only, exactly like the register-home path above:
-                // `emit_vec_store_addr` may emit address arithmetic into
-                // `%rax`, but neither it nor `vec_mem_operand` writes a vector
-                // bank, so every allocator claim still holds.
                 self.state.invalidate_vec_scratch_peephole();
-                self.emit_vec_store_addr(args, dest_ptr, "movups", "xmm0");
+                self.emit_vec_store_addr(args, dest_ptr, store_mnem, "xmm0");
             }
             IntrinsicOp::VecStoreF64x4 => {
                 let src = self.vec_store_source_256(&args[0]);
@@ -9712,6 +9736,9 @@ impl X86Codegen {
                 self.emit_vec_store_addr(args, dest_ptr, "vmovupd", "ymm0");
             }
             IntrinsicOp::VecStoreF64x2 => {
+                let dst_aligned16 = self.vec128_store_dst_aligned16(args, dest_ptr);
+                let store_mnem = self.vec128_mov_mnemonic(dst_aligned16, 2);
+                let reload_mnem = self.vec128_mov_mnemonic(false, 2);
                 let src = self.vec_store_source_128(&args[0]);
                 if src != "xmm0" {
                     if let Operand::Value(v) = &args[0] {
@@ -9719,20 +9746,10 @@ impl X86Codegen {
                             self.state.pending_vec_store = None;
                         }
                     }
-                    // Scratch-peephole only: a store to memory writes no
-                    // allocator bank, so every claim on a homed register still
-                    // holds. Retiring them all forced each later read of an
-                    // unrelated live value back to its stack slot.
                     self.state.invalidate_vec_scratch_peephole();
-                    self.emit_vec_store_addr(args, dest_ptr, "movupd", src);
+                    self.emit_vec_store_addr(args, dest_ptr, store_mnem, src);
                     return;
                 }
-                // Is the source in `%xmm0` ITSELF? Both records must name that
-                // register, not merely the same value: `last_store_val` alone
-                // survives the eviction of an allocator bank, and this arm
-                // stores the hard-coded `%xmm0`. A DEFERRED value sits in
-                // `%xmm0` with no `*_last_store_*` record at all, which is the
-                // same fact recorded elsewhere.
                 let in_reg = matches!(&args[0], Operand::Value(v)
                     if self.state.vec_holds_staging_reg(v.0, false));
                 if !in_reg {
@@ -9741,7 +9758,8 @@ impl X86Codegen {
                         if let Some(addr) = self.state.resolve_slot_addr(v.0) {
                             if let crate::backend::state::SlotAddr::Direct(slot) = addr {
                                 self.state.emit_fmt(format_args!(
-                                    "    movupd {}, %xmm0",
+                                    "    {} {}, %xmm0",
+                                    reload_mnem,
                                     self.slot_ref(slot.0)
                                 ));
                             }
@@ -9752,12 +9770,8 @@ impl X86Codegen {
                         self.state.pending_vec_store = None;
                     }
                 }
-                // Scratch-only, exactly like the register-home path above:
-                // `emit_vec_store_addr` may emit address arithmetic into
-                // `%rax`, but neither it nor `vec_mem_operand` writes a vector
-                // bank, so every allocator claim still holds.
                 self.state.invalidate_vec_scratch_peephole();
-                self.emit_vec_store_addr(args, dest_ptr, "movupd", "xmm0");
+                self.emit_vec_store_addr(args, dest_ptr, store_mnem, "xmm0");
             }
             IntrinsicOp::StrictRecipMulAddF64x4 | IntrinsicOp::StrictRecipMulAddPackedF64x4 => {
                 // Strict computed-expression reduction, four elements at a
@@ -10133,6 +10147,8 @@ impl X86Codegen {
                 // name — no `%ymm0` staging move (OP-05a stencils).
                 let is8 = matches!(op, IntrinsicOp::VecLoadF32x8);
                 let disp = Self::vec_disp_arg(args, 2);
+                let aligned16 = !is8 && self.vec_access_is_aligned16(&args[0], &args[1], disp);
+                let f32_load_mnem = self.vec128_mov_mnemonic(aligned16, 1);
                 let mem = self.vec_mem_operand(&args[0], &args[1], disp);
                 let mut loaded_home = false;
                 if let Some(d) = dest {
@@ -10145,8 +10161,10 @@ impl X86Codegen {
                                     .emit_fmt(format_args!("    vmovups {}, %{}", mem, name));
                             } else {
                                 let n128 = phys_reg_name(reg);
-                                self.state
-                                    .emit_fmt(format_args!("    movups {}, %{}", mem, n128));
+                                self.state.emit_fmt(format_args!(
+                                    "    {} {}, %{}",
+                                    f32_load_mnem, mem, n128
+                                ));
                             }
                             self.state.vector_values.insert(d.0);
                             self.state.vec_claim_live_reg(d.0, name);
@@ -10166,7 +10184,7 @@ impl X86Codegen {
                             .emit_fmt(format_args!("    vmovups {}, %ymm0", mem));
                     } else {
                         self.state
-                            .emit_fmt(format_args!("    movups {}, %xmm0", mem));
+                            .emit_fmt(format_args!("    {} {}, %xmm0", f32_load_mnem, mem));
                     }
                 }
                 if let Some(d) = dest {
@@ -11640,23 +11658,41 @@ impl X86Codegen {
             if let Some(addr) = self.state.resolve_slot_addr(dest_ptr.0) {
                 if let SlotAddr::Direct(slot) = addr {
                     if !deferred {
-                        self.state
-                            .emit_fmt(format_args!("    movdqu %xmm0, {}", self.slot_ref(slot.0)));
+                        let mov = if self.ptr_is_aligned16(&Operand::Value(*dest_ptr), 0) {
+                            "vmovdqa"
+                        } else {
+                            "vmovdqu"
+                        };
+                        self.state.emit_fmt(format_args!(
+                            "    {} %xmm0, {}",
+                            mov,
+                            self.slot_ref(slot.0)
+                        ));
                     } else {
                         self.state.pending_vec_store = Some((dest_ptr.0, "xmm0", false));
                     }
                     self.state.sse_last_store_slot = Some(slot.0);
                 } else if !deferred {
+                    let mov = if self.ptr_is_aligned16(&Operand::Value(*dest_ptr), 0) {
+                        "vmovdqa"
+                    } else {
+                        "vmovdqu"
+                    };
                     self.value_to_reg(dest_ptr, "rax");
                     self.state
-                        .emit_fmt(format_args!("    movdqu %xmm0, (%rax)"));
+                        .emit_fmt(format_args!("    {} %xmm0, (%rax)", mov));
                 } else {
                     self.state.pending_vec_store = Some((dest_ptr.0, "xmm0", false));
                 }
             } else if !deferred {
+                let mov = if self.ptr_is_aligned16(&Operand::Value(*dest_ptr), 0) {
+                    "vmovdqa"
+                } else {
+                    "vmovdqu"
+                };
                 self.value_to_reg(dest_ptr, "rax");
                 self.state
-                    .emit_fmt(format_args!("    movdqu %xmm0, (%rax)"));
+                    .emit_fmt(format_args!("    {} %xmm0, (%rax)", mov));
             } else {
                 self.state.pending_vec_store = Some((dest_ptr.0, "xmm0", false));
             }

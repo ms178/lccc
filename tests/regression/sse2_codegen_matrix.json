@@ -4,49 +4,49 @@
  ],
  "counts": {
   "addpd": {
-   "O2": 24
+   "O2": 16
   },
   "addps": {
-   "O2": 19
+   "O2": 16
   },
   "addsd": {
-   "O2": 30
+   "O2": 17
   },
   "addss": {
-   "O2": 22
+   "O2": 17
   },
   "andnpd": {
-   "O2": 30
+   "O2": 17
   },
   "andnps": {
-   "O2": 22
+   "O2": 17
   },
   "andpd": {
-   "O2": 30
+   "O2": 17
   },
   "andps": {
-   "O2": 22
+   "O2": 16
   },
   "cmpeqpd": {
-   "O2": 30
+   "O2": 17
   },
   "cmpeqps": {
-   "O2": 21
+   "O2": 17
   },
   "cmpgtpd": {
-   "O2": 46
+   "O2": 16
   },
   "cmpgtps": {
-   "O2": 38
+   "O2": 16
   },
   "cmpltpd": {
-   "O2": 30
+   "O2": 17
   },
   "cmpltps": {
-   "O2": 21
+   "O2": 17
   },
   "cvtdq2pd": {
-   "O2": 20
+   "O2": 14
   },
   "cvtdq2ps": {
    "O2": 14
@@ -64,13 +64,13 @@
    "O2": 14
   },
   "cvtsi2sd": {
-   "O2": 20
+   "O2": 14
   },
   "cvtsi2ss": {
    "O2": 13
   },
   "cvtss2sd": {
-   "O2": 20
+   "O2": 14
   },
   "cvttpd2dq": {
    "O2": 14
@@ -82,383 +82,383 @@
    "O2": 16
   },
   "divpd": {
-   "O2": 48
+   "O2": 16
   },
   "divps": {
-   "O2": 39
+   "O2": 16
   },
   "divsd": {
-   "O2": 30
-  },
-  "divss": {
-   "O2": 22
-  },
-  "matmul_ikj": {
-   "O2": 67
-  },
-  "maxpd": {
-   "O2": 48
-  },
-  "maxps": {
-   "O2": 39
-  },
-  "maxsd": {
-   "O2": 30
-  },
-  "minpd": {
-   "O2": 48
-  },
-  "minps": {
-   "O2": 39
-  },
-  "minsd": {
-   "O2": 30
-  },
-  "movapd": {
-   "O2": 21
-  },
-  "movdqa": {
    "O2": 17
   },
+  "divss": {
+   "O2": 17
+  },
+  "matmul_ikj": {
+   "O2": 39
+  },
+  "maxpd": {
+   "O2": 16
+  },
+  "maxps": {
+   "O2": 16
+  },
+  "maxsd": {
+   "O2": 17
+  },
+  "minpd": {
+   "O2": 16
+  },
+  "minps": {
+   "O2": 16
+  },
+  "minsd": {
+   "O2": 17
+  },
+  "movapd": {
+   "O2": 13
+  },
+  "movdqa": {
+   "O2": 13
+  },
   "movmskpd": {
-   "O2": 51
+   "O2": 23
   },
   "mulpd": {
-   "O2": 24
+   "O2": 16
   },
   "mulps": {
-   "O2": 19
+   "O2": 16
   },
   "mulsd": {
-   "O2": 30
+   "O2": 17
   },
   "mulss": {
-   "O2": 22
+   "O2": 17
   },
   "orpd": {
-   "O2": 30
+   "O2": 17
   },
   "orps": {
-   "O2": 22
+   "O2": 16
   },
   "packssdw": {
-   "O2": 22
+   "O2": 17
   },
   "packsswb": {
-   "O2": 22
+   "O2": 16
   },
   "packuswb": {
-   "O2": 22
+   "O2": 17
   },
   "paddb": {
-   "O2": 22
+   "O2": 16
   },
   "paddd": {
-   "O2": 22
+   "O2": 16
   },
   "paddq": {
-   "O2": 22
+   "O2": 16
   },
   "paddsb": {
-   "O2": 22
+   "O2": 16
   },
   "paddsw": {
-   "O2": 22
+   "O2": 17
   },
   "paddusb": {
-   "O2": 22
+   "O2": 17
   },
   "paddusw": {
-   "O2": 22
+   "O2": 17
   },
   "paddw": {
-   "O2": 22
+   "O2": 16
   },
   "pand": {
-   "O2": 22
+   "O2": 16
   },
   "pandn": {
-   "O2": 22
+   "O2": 16
   },
   "pavgb": {
-   "O2": 22
+   "O2": 16
   },
   "pavgw": {
-   "O2": 22
+   "O2": 17
   },
   "pcmpeqb": {
-   "O2": 22
+   "O2": 16
   },
   "pcmpeqd": {
-   "O2": 22
+   "O2": 16
   },
   "pcmpeqw": {
-   "O2": 22
+   "O2": 16
   },
   "pcmpgtb": {
-   "O2": 22
+   "O2": 17
   },
   "pcmpgtd": {
-   "O2": 22
+   "O2": 17
   },
   "pcmpgtw": {
-   "O2": 22
+   "O2": 17
   },
   "pmaddwd": {
-   "O2": 22
+   "O2": 17
   },
   "pmaxub": {
-   "O2": 22
+   "O2": 16
   },
   "pminsw": {
-   "O2": 22
+   "O2": 16
   },
   "pmulhuw": {
-   "O2": 22
+   "O2": 16
   },
   "pmulhw": {
-   "O2": 22
+   "O2": 17
   },
   "pmullw": {
-   "O2": 22
+   "O2": 16
   },
   "pmuludq": {
-   "O2": 22
+   "O2": 17
   },
   "por": {
-   "O2": 22
+   "O2": 16
   },
   "psadbw": {
-   "O2": 22
+   "O2": 17
   },
   "pshufd": {
-   "O2": 20
+   "O2": 14
   },
   "pshufhw": {
-   "O2": 20
+   "O2": 14
   },
   "pshuflw": {
-   "O2": 20
+   "O2": 14
   },
   "pslld": {
-   "O2": 20
+   "O2": 14
   },
   "pslldq": {
-   "O2": 20
+   "O2": 14
   },
   "psllq": {
-   "O2": 20
+   "O2": 14
   },
   "psllw": {
-   "O2": 20
+   "O2": 14
   },
   "psrad": {
-   "O2": 20
+   "O2": 14
   },
   "psraw": {
-   "O2": 20
+   "O2": 14
   },
   "psrld": {
-   "O2": 20
+   "O2": 14
   },
   "psrldq": {
-   "O2": 20
+   "O2": 14
   },
   "psrlq": {
-   "O2": 20
+   "O2": 14
   },
   "psrlw": {
-   "O2": 20
+   "O2": 14
   },
   "psubb": {
-   "O2": 22
+   "O2": 16
   },
   "psubd": {
-   "O2": 22
+   "O2": 16
   },
   "psubq": {
-   "O2": 22
+   "O2": 16
   },
   "psubsb": {
-   "O2": 22
+   "O2": 17
   },
   "psubsw": {
-   "O2": 22
+   "O2": 17
   },
   "psubusb": {
-   "O2": 22
+   "O2": 17
   },
   "psubusw": {
-   "O2": 22
+   "O2": 16
   },
   "psubw": {
-   "O2": 22
+   "O2": 16
   },
   "punpckhbw": {
-   "O2": 22
+   "O2": 17
   },
   "punpckhdq": {
-   "O2": 22
+   "O2": 17
   },
   "punpckhqdq": {
-   "O2": 22
+   "O2": 17
   },
   "punpckhwd": {
-   "O2": 22
+   "O2": 17
   },
   "punpcklbw": {
-   "O2": 22
+   "O2": 16
   },
   "punpckldq": {
-   "O2": 22
+   "O2": 17
   },
   "punpcklqdq": {
-   "O2": 22
+   "O2": 17
   },
   "punpcklwd": {
-   "O2": 22
+   "O2": 17
   },
   "pxor": {
-   "O2": 22
+   "O2": 16
   },
   "shufpd": {
-   "O2": 30
+   "O2": 17
   },
   "shufps": {
-   "O2": 21
+   "O2": 17
   },
   "sqrtpd": {
-   "O2": 40
+   "O2": 14
   },
   "sqrtps": {
-   "O2": 34
+   "O2": 14
   },
   "sqrtsd": {
-   "O2": 26
+   "O2": 14
   },
   "sqrtss": {
-   "O2": 20
+   "O2": 14
   },
   "subpd": {
-   "O2": 24
+   "O2": 16
   },
   "subps": {
-   "O2": 19
+   "O2": 16
   },
   "subsd": {
-   "O2": 30
+   "O2": 17
   },
   "subss": {
-   "O2": 22
+   "O2": 17
   },
   "unpckhpd": {
-   "O2": 48
+   "O2": 17
   },
   "unpckhps": {
-   "O2": 40
+   "O2": 17
   },
   "unpcklpd": {
-   "O2": 48
+   "O2": 17
   },
   "unpcklps": {
-   "O2": 40
+   "O2": 17
   },
   "xorpd": {
-   "O2": 30
+   "O2": 17
   },
   "xorps": {
-   "O2": 22
+   "O2": 16
   }
  },
  "debt": {
   "addpd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 24
+    "lccc": 16
    }
   },
   "addps": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 19
+    "lccc": 16
    }
   },
   "addsd": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 30
+    "lccc": 17
    }
   },
   "addss": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "andnpd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 30
+    "lccc": 17
    }
   },
   "andnps": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "andpd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 30
+    "lccc": 17
    }
   },
   "andps": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "cmpeqpd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 30
+    "lccc": 17
    }
   },
   "cmpeqps": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 21
+    "lccc": 17
    }
   },
   "cmpgtpd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 46
+    "lccc": 16
    }
   },
   "cmpgtps": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 38
+    "lccc": 16
    }
   },
   "cmpltpd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 30
+    "lccc": 17
    }
   },
   "cmpltps": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 21
+    "lccc": 17
    }
   },
   "cvtdq2pd": {
    "O2": {
     "best_oracle": 10,
-    "lccc": 20
+    "lccc": 14
    }
   },
   "cvtdq2ps": {
@@ -494,7 +494,7 @@
   "cvtsi2sd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 20
+    "lccc": 14
    }
   },
   "cvtsi2ss": {
@@ -506,7 +506,7 @@
   "cvtss2sd": {
    "O2": {
     "best_oracle": 10,
-    "lccc": 20
+    "lccc": 14
    }
   },
   "cvttpd2dq": {
@@ -530,577 +530,577 @@
   "divpd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 48
+    "lccc": 16
    }
   },
   "divps": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 39
+    "lccc": 16
    }
   },
   "divsd": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 30
+    "lccc": 17
    }
   },
   "divss": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "matmul_ikj": {
    "O2": {
     "best_oracle": 16,
-    "lccc": 67
+    "lccc": 39
    }
   },
   "maxpd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 48
+    "lccc": 16
    }
   },
   "maxps": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 39
+    "lccc": 16
    }
   },
   "maxsd": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 30
+    "lccc": 17
    }
   },
   "minpd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 48
+    "lccc": 16
    }
   },
   "minps": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 39
+    "lccc": 16
    }
   },
   "minsd": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 30
+    "lccc": 17
    }
   },
   "movapd": {
    "O2": {
     "best_oracle": 8,
-    "lccc": 21
+    "lccc": 13
    }
   },
   "movdqa": {
    "O2": {
     "best_oracle": 8,
-    "lccc": 17
+    "lccc": 13
    }
   },
   "movmskpd": {
    "O2": {
     "best_oracle": 15,
-    "lccc": 51
+    "lccc": 23
    }
   },
   "mulpd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 24
+    "lccc": 16
    }
   },
   "mulps": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 19
+    "lccc": 16
    }
   },
   "mulsd": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 30
+    "lccc": 17
    }
   },
   "mulss": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "orpd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 30
+    "lccc": 17
    }
   },
   "orps": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "packssdw": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "packsswb": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "packuswb": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "paddb": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "paddd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "paddq": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "paddsb": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "paddsw": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "paddusb": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "paddusw": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "paddw": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "pand": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "pandn": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "pavgb": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "pavgw": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "pcmpeqb": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "pcmpeqd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "pcmpeqw": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "pcmpgtb": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "pcmpgtd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "pcmpgtw": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "pmaddwd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "pmaxub": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "pminsw": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "pmulhuw": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "pmulhw": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "pmullw": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "pmuludq": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "por": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "psadbw": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "pshufd": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 20
+    "lccc": 14
    }
   },
   "pshufhw": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 20
+    "lccc": 14
    }
   },
   "pshuflw": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 20
+    "lccc": 14
    }
   },
   "pslld": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 20
+    "lccc": 14
    }
   },
   "pslldq": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 20
+    "lccc": 14
    }
   },
   "psllq": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 20
+    "lccc": 14
    }
   },
   "psllw": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 20
+    "lccc": 14
    }
   },
   "psrad": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 20
+    "lccc": 14
    }
   },
   "psraw": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 20
+    "lccc": 14
    }
   },
   "psrld": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 20
+    "lccc": 14
    }
   },
   "psrldq": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 20
+    "lccc": 14
    }
   },
   "psrlq": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 20
+    "lccc": 14
    }
   },
   "psrlw": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 20
+    "lccc": 14
    }
   },
   "psubb": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "psubd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "psubq": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "psubsb": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "psubsw": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "psubusb": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "psubusw": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "psubw": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "punpckhbw": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "punpckhdq": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "punpckhqdq": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "punpckhwd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "punpcklbw": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "punpckldq": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "punpcklqdq": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "punpcklwd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "pxor": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   },
   "shufpd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 30
+    "lccc": 17
    }
   },
   "shufps": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 21
+    "lccc": 17
    }
   },
   "sqrtpd": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 40
+    "lccc": 14
    }
   },
   "sqrtps": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 34
+    "lccc": 14
    }
   },
   "sqrtsd": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 26
+    "lccc": 14
    }
   },
   "sqrtss": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 20
+    "lccc": 14
    }
   },
   "subpd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 24
+    "lccc": 16
    }
   },
   "subps": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 19
+    "lccc": 16
    }
   },
   "subsd": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 30
+    "lccc": 17
    }
   },
   "subss": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 22
+    "lccc": 17
    }
   },
   "unpckhpd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 48
+    "lccc": 17
    }
   },
   "unpckhps": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 40
+    "lccc": 17
    }
   },
   "unpcklpd": {
    "O2": {
     "best_oracle": 11,
-    "lccc": 48
+    "lccc": 17
    }
   },
   "unpcklps": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 40
+    "lccc": 17
    }
   },
   "xorpd": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 30
+    "lccc": 17
    }
   },
   "xorps": {
    "O2": {
     "best_oracle": 12,
-    "lccc": 22
+    "lccc": 16
    }
   }
  },
@@ -1109,16 +1109,13 @@
    "O2": [
     "addl",
     "addpd",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
-    "movdqu",
-    "movupd",
+    "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
@@ -1131,8 +1128,6 @@
     "jle",
     "leal",
     "leaq",
-    "movdqa",
-    "movdqu",
     "movups",
     "ret",
     "xorl"
@@ -1141,7 +1136,6 @@
   "addsd": {
    "O2": [
     "addl",
-    "addq",
     "addsd",
     "cmpl",
     "jg",
@@ -1149,16 +1143,14 @@
     "leal",
     "leaq",
     "movdqu",
-    "movupd",
+    "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "addss": {
    "O2": [
     "addl",
-    "addq",
     "addss",
     "cmpl",
     "jg",
@@ -1168,31 +1160,12 @@
     "movdqu",
     "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "andnpd": {
    "O2": [
     "addl",
-    "addq",
-    "andnpd",
-    "cmpl",
-    "jg",
-    "jle",
-    "leal",
-    "leaq",
-    "movdqu",
-    "movupd",
-    "ret",
-    "subq",
-    "xorl"
-   ]
-  },
-  "andnps": {
-   "O2": [
-    "addl",
-    "addq",
     "andnps",
     "cmpl",
     "jg",
@@ -1202,31 +1175,27 @@
     "movdqu",
     "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
-  "andpd": {
+  "andnps": {
    "O2": [
     "addl",
-    "addq",
-    "andpd",
+    "andnps",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
-    "movupd",
+    "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
-  "andps": {
+  "andpd": {
    "O2": [
     "addl",
-    "addq",
     "andps",
     "cmpl",
     "jg",
@@ -1236,14 +1205,26 @@
     "movdqu",
     "movups",
     "ret",
-    "subq",
+    "xorl"
+   ]
+  },
+  "andps": {
+   "O2": [
+    "addl",
+    "cmpl",
+    "jg",
+    "jle",
+    "leal",
+    "leaq",
+    "movups",
+    "pand",
+    "ret",
     "xorl"
    ]
   },
   "cmpeqpd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "cmppd",
     "jg",
@@ -1251,16 +1232,14 @@
     "leal",
     "leaq",
     "movdqu",
-    "movupd",
+    "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "cmpeqps": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "cmpps",
     "jg",
@@ -1270,54 +1249,40 @@
     "movdqu",
     "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "cmpgtpd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "cmppd",
     "jg",
     "jle",
     "leal",
     "leaq",
-    "movdqu",
-    "movq",
-    "movupd",
-    "popq",
-    "pushq",
+    "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "cmpgtps": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "cmpps",
     "jg",
     "jle",
     "leal",
     "leaq",
-    "movdqu",
-    "movq",
     "movups",
-    "popq",
-    "pushq",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "cmpltpd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "cmppd",
     "jg",
@@ -1325,16 +1290,14 @@
     "leal",
     "leaq",
     "movdqu",
-    "movupd",
+    "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "cmpltps": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "cmpps",
     "jg",
@@ -1344,14 +1307,12 @@
     "movdqu",
     "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "cvtdq2pd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "cvtdq2pd",
     "jg",
@@ -1359,9 +1320,8 @@
     "leal",
     "leaq",
     "movdqu",
-    "movupd",
+    "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
@@ -1375,6 +1335,7 @@
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "ret",
     "xorl"
    ]
@@ -1389,6 +1350,7 @@
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "ret",
     "xorl"
    ]
@@ -1403,6 +1365,7 @@
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "ret",
     "xorl"
    ]
@@ -1418,6 +1381,7 @@
     "leaq",
     "movd",
     "movdqu",
+    "movups",
     "pshufd",
     "ret",
     "xorl"
@@ -1433,6 +1397,7 @@
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "ret",
     "xorl"
    ]
@@ -1440,19 +1405,16 @@
   "cvtsi2sd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "cvtsi2sd",
     "jg",
     "jle",
     "leal",
     "leaq",
-    "movdqu",
     "movslq",
-    "movupd",
+    "movups",
     "pxor",
     "ret",
-    "subq",
     "xorl"
    ]
   },
@@ -1465,7 +1427,7 @@
     "jle",
     "leal",
     "leaq",
-    "movdqu",
+    "movups",
     "ret",
     "xorl",
     "xorps"
@@ -1474,7 +1436,6 @@
   "cvtss2sd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "cvtps2pd",
     "jg",
@@ -1482,9 +1443,8 @@
     "leal",
     "leaq",
     "movdqu",
-    "movupd",
+    "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
@@ -1498,6 +1458,7 @@
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "ret",
     "xorl"
    ]
@@ -1512,6 +1473,7 @@
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "ret",
     "xorl"
    ]
@@ -1527,6 +1489,7 @@
     "leaq",
     "movd",
     "movdqu",
+    "movups",
     "pshufd",
     "ret",
     "xorl"
@@ -1535,47 +1498,34 @@
   "divpd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "divpd",
     "jg",
     "jle",
     "leal",
     "leaq",
-    "movdqu",
-    "movq",
-    "movupd",
-    "popq",
-    "pushq",
+    "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "divps": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "divps",
     "jg",
     "jle",
     "leal",
     "leaq",
-    "movdqu",
-    "movq",
     "movups",
-    "popq",
-    "pushq",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "divsd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "divsd",
     "jg",
@@ -1583,16 +1533,14 @@
     "leal",
     "leaq",
     "movdqu",
-    "movupd",
+    "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "divss": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "divss",
     "jg",
@@ -1602,7 +1550,6 @@
     "movdqu",
     "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
@@ -1610,71 +1557,51 @@
    "O2": [
     "addpd",
     "addq",
-    "addsd",
     "cmpq",
-    "jge",
     "jl",
-    "jmp",
-    "leal",
     "leaq",
+    "movaps",
+    "movlhps",
     "movq",
     "movsd",
-    "movslq",
-    "movupd",
     "mulpd",
-    "mulsd",
     "popq",
     "pushq",
     "ret",
-    "shlq",
-    "unpcklpd",
     "xorl"
    ]
   },
   "maxpd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "maxpd",
-    "movdqu",
-    "movq",
-    "movupd",
-    "popq",
-    "pushq",
+    "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "maxps": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "maxps",
-    "movdqu",
-    "movq",
     "movups",
-    "popq",
-    "pushq",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "maxsd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
@@ -1682,56 +1609,42 @@
     "leaq",
     "maxsd",
     "movdqu",
-    "movupd",
+    "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "minpd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "minpd",
-    "movdqu",
-    "movq",
-    "movupd",
-    "popq",
-    "pushq",
+    "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "minps": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "minps",
-    "movdqu",
-    "movq",
     "movups",
-    "popq",
-    "pushq",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "minsd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
@@ -1739,25 +1652,21 @@
     "leaq",
     "minsd",
     "movdqu",
-    "movupd",
+    "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "movapd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
-    "movdqu",
-    "movupd",
+    "movups",
     "ret",
-    "subq",
     "xorl"
    ]
   },
@@ -1770,6 +1679,7 @@
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "ret",
     "xorl"
    ]
@@ -1777,7 +1687,6 @@
   "movmskpd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "cmppd",
     "jg",
@@ -1785,32 +1694,26 @@
     "leal",
     "leaq",
     "movd",
+    "movdqa",
     "movdqu",
     "movmskpd",
-    "movq",
-    "movupd",
-    "popq",
+    "movups",
     "pshufd",
-    "pushq",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "mulpd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
-    "movdqu",
-    "movupd",
+    "movups",
     "mulpd",
     "ret",
-    "subq",
     "xorl"
    ]
   },
@@ -1822,8 +1725,6 @@
     "jle",
     "leal",
     "leaq",
-    "movdqa",
-    "movdqu",
     "movups",
     "mulps",
     "ret",
@@ -1833,24 +1734,21 @@
   "mulsd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
-    "movupd",
+    "movups",
     "mulsd",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "mulss": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
@@ -1860,31 +1758,12 @@
     "movups",
     "mulss",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "orpd": {
    "O2": [
     "addl",
-    "addq",
-    "cmpl",
-    "jg",
-    "jle",
-    "leal",
-    "leaq",
-    "movdqu",
-    "movupd",
-    "orpd",
-    "ret",
-    "subq",
-    "xorl"
-   ]
-  },
-  "orps": {
-   "O2": [
-    "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
@@ -1894,991 +1773,944 @@
     "movups",
     "orps",
     "ret",
-    "subq",
+    "xorl"
+   ]
+  },
+  "orps": {
+   "O2": [
+    "addl",
+    "cmpl",
+    "jg",
+    "jle",
+    "leal",
+    "leaq",
+    "movups",
+    "por",
+    "ret",
     "xorl"
    ]
   },
   "packssdw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "packssdw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "packsswb": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "packsswb",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "packuswb": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "packuswb",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "paddb": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "paddb",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "paddd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "paddd",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "paddq": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "paddq",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "paddsb": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "paddsb",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "paddsw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "paddsw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "paddusb": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "paddusb",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "paddusw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "paddusw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "paddw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "paddw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pand": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pand",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pandn": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pandn",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pavgb": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pavgb",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pavgw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pavgw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pcmpeqb": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pcmpeqb",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pcmpeqd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pcmpeqd",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pcmpeqw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pcmpeqw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pcmpgtb": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
+    "movdqa",
     "movdqu",
+    "movups",
     "pcmpgtb",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pcmpgtd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
+    "movdqa",
     "movdqu",
+    "movups",
     "pcmpgtd",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pcmpgtw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
+    "movdqa",
     "movdqu",
+    "movups",
     "pcmpgtw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pmaddwd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pmaddwd",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pmaxub": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pmaxub",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pminsw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pminsw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pmulhuw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pmulhuw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pmulhw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pmulhw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pmullw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pmullw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pmuludq": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pmuludq",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "por": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "por",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "psadbw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "psadbw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pshufd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pshufd",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pshufhw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pshufhw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pshuflw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pshuflw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pslld": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pslld",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pslldq": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pslldq",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "psllq": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "psllq",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "psllw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "psllw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "psrad": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "psrad",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "psraw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "psraw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "psrld": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "psrld",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "psrldq": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "psrldq",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "psrlq": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "psrlq",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "psrlw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "psrlw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "psubb": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "psubb",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "psubd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "psubd",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "psubq": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "psubq",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "psubsb": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "psubsb",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "psubsw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "psubsw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "psubusb": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "psubusb",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "psubusw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "psubusw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "psubw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "psubw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "punpckhbw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "punpckhbw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "punpckhdq": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "punpckhdq",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "punpckhqdq": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "punpckhqdq",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "punpckhwd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "punpckhwd",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "punpcklbw": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "punpcklbw",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "punpckldq": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "punpckldq",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "punpcklqdq": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "punpcklqdq",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "punpcklwd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "punpcklwd",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "pxor": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
+    "movups",
     "pxor",
     "ret",
-    "subq",
     "xorl"
    ]
   },
   "shufpd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
-    "movupd",
+    "movups",
     "ret",
     "shufpd",
-    "subq",
     "xorl"
    ]
   },
   "shufps": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
@@ -2888,98 +2720,76 @@
     "movups",
     "ret",
     "shufps",
-    "subq",
     "xorl"
    ]
   },
   "sqrtpd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
-    "movdqu",
-    "movq",
-    "movupd",
-    "popq",
-    "pushq",
+    "movups",
     "ret",
     "sqrtpd",
-    "subq",
     "xorl"
    ]
   },
   "sqrtps": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
-    "movdqu",
-    "movq",
     "movups",
-    "popq",
-    "pushq",
     "ret",
     "sqrtps",
-    "subq",
     "xorl"
    ]
   },
   "sqrtsd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
-    "movdqu",
-    "movupd",
+    "movups",
     "ret",
     "sqrtsd",
-    "subq",
     "xorl"
    ]
   },
   "sqrtss": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
-    "movdqu",
     "movups",
     "ret",
     "sqrtss",
-    "subq",
     "xorl"
    ]
   },
   "subpd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
-    "movdqu",
-    "movupd",
+    "movups",
     "ret",
     "subpd",
-    "subq",
     "xorl"
    ]
   },
@@ -2991,8 +2801,6 @@
     "jle",
     "leal",
     "leaq",
-    "movdqa",
-    "movdqu",
     "movups",
     "ret",
     "subps",
@@ -3002,16 +2810,14 @@
   "subsd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
-    "movupd",
+    "movups",
     "ret",
-    "subq",
     "subsd",
     "xorl"
    ]
@@ -3019,7 +2825,6 @@
   "subss": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
@@ -3028,7 +2833,6 @@
     "movdqu",
     "movups",
     "ret",
-    "subq",
     "subss",
     "xorl"
    ]
@@ -3036,19 +2840,14 @@
   "unpckhpd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
-    "movq",
-    "movupd",
-    "popq",
-    "pushq",
+    "movups",
     "ret",
-    "subq",
     "unpckhpd",
     "xorl"
    ]
@@ -3056,19 +2855,14 @@
   "unpckhps": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
-    "movq",
     "movups",
-    "popq",
-    "pushq",
     "ret",
-    "subq",
     "unpckhps",
     "xorl"
    ]
@@ -3076,39 +2870,29 @@
   "unpcklpd": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
-    "movq",
-    "movupd",
-    "popq",
-    "pushq",
+    "movlhps",
+    "movups",
     "ret",
-    "subq",
-    "unpcklpd",
     "xorl"
    ]
   },
   "unpcklps": {
    "O2": [
     "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
     "leal",
     "leaq",
     "movdqu",
-    "movq",
     "movups",
-    "popq",
-    "pushq",
     "ret",
-    "subq",
     "unpcklps",
     "xorl"
    ]
@@ -3116,24 +2900,6 @@
   "xorpd": {
    "O2": [
     "addl",
-    "addq",
-    "cmpl",
-    "jg",
-    "jle",
-    "leal",
-    "leaq",
-    "movdqu",
-    "movupd",
-    "ret",
-    "subq",
-    "xorl",
-    "xorpd"
-   ]
-  },
-  "xorps": {
-   "O2": [
-    "addl",
-    "addq",
     "cmpl",
     "jg",
     "jle",
@@ -3142,9 +2908,22 @@
     "movdqu",
     "movups",
     "ret",
-    "subq",
     "xorl",
     "xorps"
+   ]
+  },
+  "xorps": {
+   "O2": [
+    "addl",
+    "cmpl",
+    "jg",
+    "jle",
+    "leal",
+    "leaq",
+    "movups",
+    "pxor",
+    "ret",
+    "xorl"
    ]
   }
  },

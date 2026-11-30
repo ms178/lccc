@@ -157,7 +157,7 @@ if no_map_mul != no_map_input or no_map_input != no_map_result:
 # x86-64-v3, FMA is still legal for the 128-bit map, so accept either one packed
 # FMA or the unfused multiply+add pair; `-ffp-contract=off` is pinned below.
 sse_affine = body(sse, "affine_f64")
-if not re.search(r"movupd", sse_affine):
+if not re.search(r"mov[au]pd", sse_affine):
     raise SystemExit("affine_f64 SSE path: missing 128-bit packed load/store")
 if not (re.search(r"vfmadd[0-9]*pd", sse_affine)
         or (re.search(r"mulpd", sse_affine) and re.search(r"addpd", sse_affine))):

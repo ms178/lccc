@@ -351,6 +351,13 @@ pub struct CodegenState {
     pub alloca_types: FxHashMap<u32, IrType>,
     /// Alloca values that need runtime alignment > 16 bytes.
     pub alloca_alignments: FxHashMap<u32, usize>,
+    /// Module-wide size-optimization flag (`-Os`/`-Oz`).
+    pub optimize_size: bool,
+    /// Module-wide globals whose addresses are guaranteed 16-byte aligned.
+    pub aligned16_globals: FxHashSet<String>,
+    /// Module-wide static non-escaped functions whose pointer parameter `param_idx`
+    /// is guaranteed 16-byte aligned across every call site.
+    pub aligned16_static_params: FxHashMap<String, FxHashSet<usize>>,
     /// Values that are 128-bit integers (need 16-byte copy).
     pub i128_values: FxHashSet<u32>,
     /// Values that are 64-bit types on 32-bit targets (F64, I64/U64).
@@ -1038,6 +1045,9 @@ impl CodegenState {
             volatile_alloca_values: FxHashSet::default(),
             alloca_types: FxHashMap::default(),
             alloca_alignments: FxHashMap::default(),
+            optimize_size: false,
+            aligned16_globals: FxHashSet::default(),
+            aligned16_static_params: FxHashMap::default(),
             i128_values: FxHashSet::default(),
             wide_values: FxHashSet::default(),
             vector_values: FxHashSet::default(),
