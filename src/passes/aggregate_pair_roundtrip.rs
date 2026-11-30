@@ -372,6 +372,14 @@ pub(crate) fn run_with_symbol_facts(
             } else {
                 0
             };
+        // Last, and only when nothing else matched: every rewrite above
+        // reads the two-store shape, and a pair that has a reader to hand
+        // its carrier to is dead after that and goes with the purge.
+        let round = if round == 0 && value_lane_extracts {
+            merge_carrier_half_stores(func)
+        } else {
+            round
+        };
         if round == 0 {
             break;
         }
@@ -1843,6 +1851,227 @@ fn carrier_half_stores(
     carrier_in_xmm.then_some((lo_i, hi_i, lo_x))
 }
 
+/// Write a call's `%xmm0` result to memory with the one 16-byte store it
+/// is, where the lowering wrote its two halves.
+///
+/// `*p = gw(a);` and, in a loop, `a = gw(a);` -- with `gw` returning a
+/// `struct { __m128 v; }`, or any 16 bytes of classes `[Sse, SseUp]` that are
+/// assigned as an aggregate -- reach this pass as
+///
+/// ```text
+///   %x  = call gw(...)              ; the result is %xmm0
+///   %lo = cast %x -> I64            ; store %lo -> q
+///   %sh = lshr %x, 64
+///   %hi = cast %sh -> I64           ; store %hi -> q + 8
+/// ```
+///
+/// with no 16-byte reader in the block for `collapse_carrier_reloads` to
+/// hand `%x` to.  The code generator then homed `%xmm0`, read the home back
+/// eight bytes at a time through `%rax` and stored those:
+///
+/// ```text
+///   movups %xmm0, 16(%rsp)
+///   movq 16(%rsp), %rax ; movq %rax, (%rbx)
+///   movq 24(%rsp), %rax ; movq %rax, 8(%rbx)
+/// ```
+///
+/// five instructions and a slot for `movdqu %xmm0, (%rbx)`, and whoever
+/// loads the 16 bytes of `q` next reads two 8-byte stores, which no
+/// processor forwards.
+///
+/// The pair becomes one `VecStoreI64x2 %x -> q` (an unaligned 16-byte
+/// store: the two scalar stores asked no alignment of `q` either), standing
+/// where the later of the two stood.  It writes the same sixteen bytes; the
+/// only change is that the earlier half arrives later, so nothing between
+/// the two stores may read or write memory -- the lines between them are
+/// the casts, the shift and the address arithmetic of the pair itself, and
+/// anything else declines.  Both halves must come from ONE carrier that is a
+/// call's `[Sse, SseUp]` result (`ret_is_vector128`), which is what puts the
+/// value in a vector register for the store to read
+/// (`carrier_half_stores` has the same requirement, for the same reason).
+///
+/// Returns the number of pairs merged.
+fn merge_carrier_half_stores(func: &mut IrFunction) -> usize {
+    let mut total = 0;
+    let mut feeders: Vec<Value> = Vec::new();
+    while let Some((block, lo_i, hi_i, q, carrier)) = find_carrier_half_store_pair(func) {
+        let (first, last) = (lo_i.min(hi_i), lo_i.max(hi_i));
+        let block = &mut func.blocks[block];
+        for at in [lo_i, hi_i] {
+            if let Instruction::Store {
+                val: Operand::Value(half),
+                ptr,
+                ..
+            } = &block.instructions[at]
+            {
+                feeders.extend([*half, *ptr]);
+            }
+        }
+        block.instructions[last] = Instruction::Intrinsic {
+            dest: None,
+            op: crate::ir::intrinsics::IntrinsicOp::VecStoreI64x2,
+            dest_ptr: Some(q),
+            args: vec![
+                Operand::Value(carrier),
+                Operand::Value(q),
+                Operand::Const(IrConst::I64(0)),
+            ],
+        };
+        block.remove_inst(first);
+        total += 1;
+    }
+    drop_unused_feeders(func, feeders);
+    total
+}
+
+/// Delete what only fed the two stores a merge replaced: the truncations,
+/// the shift under the high one and the address of the high half -- each
+/// only when nothing reads it any more, and nothing but these three kinds
+/// of instruction.
+///
+/// Not tidiness.  `%q + 8` left behind is a mention of the object that is
+/// not a whole-vector access, and whole-vector accesses only are what lets
+/// `vec_ssa` take the object out of memory; it runs next, before any
+/// dead-code pass, so the accumulator of `for (...) a = gw(a);` stayed a
+/// load and a store around every call for an instruction nobody executes.
+fn drop_unused_feeders(func: &mut IrFunction, mut feeders: Vec<Value>) {
+    while let Some(value) = feeders.pop() {
+        let mut read = false;
+        let mut defs: Vec<(usize, usize)> = Vec::new();
+        for (bi, block) in func.blocks.iter().enumerate() {
+            for (ii, inst) in block.instructions.iter().enumerate() {
+                inst.for_each_used_value(|v| read |= v == value.0);
+                if inst.dest() == Some(value) {
+                    defs.push((bi, ii));
+                }
+            }
+            block
+                .terminator
+                .for_each_used_value(|v| read |= v == value.0);
+        }
+        let [(bi, ii)] = defs[..] else { continue };
+        if read {
+            continue;
+        }
+        let operands: Vec<Operand> = match &func.blocks[bi].instructions[ii] {
+            Instruction::Cast { src, .. } => vec![*src],
+            Instruction::BinOp {
+                op: IrBinOp::LShr | IrBinOp::Add,
+                lhs,
+                rhs,
+                ..
+            } => vec![*lhs, *rhs],
+            Instruction::GetElementPtr { base, offset, .. } => {
+                vec![Operand::Value(*base), *offset]
+            }
+            _ => continue,
+        };
+        func.blocks[bi].remove_inst(ii);
+        feeders.extend(operands.into_iter().filter_map(|op| match op {
+            Operand::Value(v) => Some(v),
+            Operand::Const(_) => None,
+        }));
+    }
+}
+
+/// Register arithmetic on integers and addresses.  It reads no memory and
+/// writes none, it cannot fault (no division) and it cannot raise a
+/// floating-point exception (no floating operand or result), so moving a
+/// store from one side of it to the other changes no execution -- not even
+/// one that ends in a signal handler looking at the stored bytes.
+///
+/// That is what may stand between the two halves of a pair: the pair's own
+/// shift, truncation and second address always do, and an index scaled for
+/// the address (`t[i] = gw(a)`) or a counter may.
+fn is_silent_integer_arithmetic(inst: &Instruction) -> bool {
+    match inst {
+        Instruction::GetElementPtr { .. } => true,
+        Instruction::Copy { .. } => true,
+        Instruction::Cast { from_ty, to_ty, .. } => !from_ty.is_float() && !to_ty.is_float(),
+        Instruction::BinOp { op, ty, .. } => !op.can_trap() && !ty.is_float(),
+        _ => false,
+    }
+}
+
+/// One pair for [`merge_carrier_half_stores`]: `(block, low store, high
+/// store, address of the low half, carrier)`.
+fn find_carrier_half_store_pair(func: &IrFunction) -> Option<(usize, usize, usize, Value, Value)> {
+    // One walk decides for nearly every function: without a call that
+    // returns in `%xmm0` and a truncation of a 128-bit value there is no
+    // pair, and nothing below (whose proofs look definitions up by scanning)
+    // is asked.
+    let mut truncations: FxHashSet<u32> = FxHashSet::default();
+    let mut vector_call = false;
+    for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
+        match inst {
+            Instruction::Cast {
+                dest,
+                from_ty: IrType::I128,
+                to_ty: IrType::I64,
+                ..
+            } => {
+                truncations.insert(dest.0);
+            }
+            Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. } => {
+                vector_call |= info.ret_is_vector128;
+            }
+            _ => {}
+        }
+    }
+    if !vector_call || truncations.is_empty() {
+        return None;
+    }
+    let multi_def = super::gvn::find_multi_def_values(func);
+    for (bi, block) in func.blocks.iter().enumerate() {
+        for (lo_i, inst) in block.instructions.iter().enumerate() {
+            // The low half names its address: the candidate `q`.
+            let Instruction::Store {
+                val: Operand::Value(sv),
+                ptr: q,
+                ty: IrType::I64,
+                seg_override: AddressSpace::Default,
+                volatile: false,
+            } = inst
+            else {
+                continue;
+            };
+            if !truncations.contains(&sv.0) || multi_def.contains(&q.0) {
+                continue;
+            }
+            let Some(Instruction::Cast {
+                src: Operand::Value(x),
+                from_ty: IrType::I128,
+                to_ty: IrType::I64,
+                ..
+            }) = unique_def(func, *sv)
+            else {
+                continue;
+            };
+            // Both stores of `q` and `q + 8`, the LAST of each in the block,
+            // of one `ret_is_vector128` carrier ...
+            let Some((lo, hi, carrier)) =
+                carrier_half_stores(func, block, block.instructions.len(), *q, 0, &multi_def)
+            else {
+                continue;
+            };
+            // ... of which this store is the low one,
+            if lo != lo_i || carrier != *x {
+                continue;
+            }
+            // ... with nothing in between that an execution could tell the
+            // order of the earlier store against.
+            let (first, last) = (lo.min(hi), lo.max(hi));
+            if block.instructions[first + 1..last]
+                .iter()
+                .all(is_silent_integer_arithmetic)
+            {
+                return Some((bi, lo, hi, *q, carrier));
+            }
+        }
+    }
+    None
+}
+
 /// Whether an instruction of `block` between the first of the two matched
 /// stores `lo_i`/`hi_i` and the reader at `reader` moves memory, the two
 /// stores themselves excepted: any other store, call, fence, atomic or
@@ -3069,6 +3298,45 @@ mod tests {
         }
     }
 
+    /// `run` on a split of carrier `%5` into the staging home `%6` whose
+    /// READER must go on reading memory.  One rewrite is left, and it is not
+    /// the reader's: the two half stores become the one 16-byte store of the
+    /// carrier (`merge_carrier_half_stores`) -- the same sixteen bytes,
+    /// written once, and the reader forwards from one store instead of
+    /// stalling on two.
+    fn assert_only_the_staging_halves_merge(f: &mut IrFunction) {
+        assert_eq!(run(f), 1, "one rewrite, the merge of the half stores");
+        let whole = (
+            Operand::Value(Value(5)),
+            Operand::Value(Value(6)),
+            Operand::Const(IrConst::I64(0)),
+        );
+        let stores: Vec<_> = f.blocks[0]
+            .instructions
+            .iter()
+            .filter_map(|i| match i {
+                Instruction::Intrinsic {
+                    dest: None,
+                    op: crate::ir::intrinsics::IntrinsicOp::VecStoreI64x2,
+                    dest_ptr: Some(_),
+                    args,
+                } => Some((args[0], args[1], args[2])),
+                _ => None,
+            })
+            .collect();
+        assert!(stores.contains(&whole), "{stores:?}");
+        assert!(
+            !f.blocks[0].instructions.iter().any(|i| matches!(
+                i,
+                Instruction::Store {
+                    ptr: Value(6 | 10),
+                    ..
+                }
+            )),
+            "the two half stores are gone"
+        );
+    }
+
     /// carrier %5 (I128 vector128 call return), staging alloca %6,
     /// reload %11; `Return %11`.
     fn carrier_split(insts_before_load: &mut Vec<Instruction>) -> IrFunction {
@@ -3146,7 +3414,7 @@ mod tests {
         // A store through an unrelated pointer may alias the staging home's
         // observers; the window scan must refuse to forward across it.
         let mut f = carrier_split(&mut vec![store_const(2)]);
-        assert_eq!(run(&mut f), 0);
+        assert_only_the_staging_halves_merge(&mut f);
         assert!(f.blocks[0].instructions.iter().any(|i| matches!(
             i,
             Instruction::Intrinsic {
@@ -3191,6 +3459,255 @@ mod tests {
         let mut g = carrier_split(&mut Vec::new());
         g.blocks[0].instructions[1] = cast(5, 2, IrType::U64, IrType::I128);
         assert_eq!(run(&mut g), 0, "non-call carriers must fail closed");
+    }
+
+    // ── Carrier halves stored where no vector reads them ─────────────────────
+    //
+    // `*p = gw(a);`: the two halves of the call's `%xmm0` go to `p` and
+    // `p + 8`, and nothing in the block loads the 16 bytes back.
+
+    /// carrier %5 stored through the pointer parameter %2: low half first
+    /// unless `high_first`, with `between` standing between the two stores.
+    fn carrier_stored(high_first: bool, between: Vec<Instruction>) -> IrFunction {
+        let low = vec![cast(7, 5, IrType::I128, IrType::I64), store(7, 2)];
+        let high = vec![
+            bin(
+                IrBinOp::LShr,
+                8,
+                5,
+                Operand::Const(IrConst::I64(64)),
+                IrType::I128,
+            ),
+            cast(9, 8, IrType::I128, IrType::I64),
+            gep(10, 2, 8),
+            store(9, 10),
+        ];
+        let mut insts = vec![param_ref(2, 0), vec128_call(5, 2)];
+        let (first, second) = if high_first { (high, low) } else { (low, high) };
+        insts.extend(first);
+        insts.extend(between);
+        insts.extend(second);
+        func_with(insts)
+    }
+
+    /// The whole-vector stores of `f`, as `(payload, pointer, offset)`.
+    fn vector_stores(f: &IrFunction) -> Vec<(Operand, Operand, Operand)> {
+        f.blocks[0]
+            .instructions
+            .iter()
+            .filter_map(|i| match i {
+                Instruction::Intrinsic {
+                    dest: None,
+                    op: crate::ir::intrinsics::IntrinsicOp::VecStoreI64x2,
+                    dest_ptr: Some(_),
+                    args,
+                } => Some((args[0], args[1], args[2])),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn scalar_stores(f: &IrFunction) -> usize {
+        f.blocks[0]
+            .instructions
+            .iter()
+            .filter(|i| matches!(i, Instruction::Store { .. }))
+            .count()
+    }
+
+    #[test]
+    fn the_two_halves_of_a_carrier_are_stored_as_the_vector_they_are() {
+        for high_first in [false, true] {
+            let mut f = carrier_stored(high_first, Vec::new());
+            assert_eq!(run(&mut f), 1, "high_first={high_first}");
+            assert_eq!(
+                vector_stores(&f),
+                [(
+                    Operand::Value(Value(5)),
+                    Operand::Value(Value(2)),
+                    Operand::Const(IrConst::I64(0))
+                )],
+                "one 16-byte store of the carrier at the low half's address"
+            );
+            assert_eq!(scalar_stores(&f), 0, "both half stores are gone");
+            // ... and so is what only fed them.  The call and the store are
+            // all that is left: the object has whole-vector accesses only.
+            let insts = &f.blocks[0].instructions;
+            assert!(
+                matches!(
+                    insts.as_slice(),
+                    [
+                        Instruction::ParamRef { .. },
+                        Instruction::Call { .. },
+                        Instruction::Intrinsic { dest: None, .. }
+                    ]
+                ),
+                "{insts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_feeder_of_a_merged_pair_that_something_else_reads_stays() {
+        // The high word is returned as well, and the high half is written
+        // again through its address: the truncation, the shift under it and
+        // the address keep their readers; only the low truncation goes.
+        let mut f = carrier_stored(false, Vec::new());
+        f.blocks[0].instructions.push(store_const(10));
+        f.blocks[0].terminator = Terminator::Return(Some(Operand::Value(Value(9))));
+        assert_eq!(run(&mut f), 1);
+        let defined: Vec<u32> = f.blocks[0]
+            .instructions
+            .iter()
+            .filter_map(|i| i.dest().map(|d| d.0))
+            .collect();
+        for kept in [8, 9, 10] {
+            assert!(defined.contains(&kept), "%{kept} has a reader: {defined:?}");
+        }
+        assert!(
+            !defined.contains(&7),
+            "the low truncation fed the store only"
+        );
+        assert_eq!(vector_stores(&f).len(), 1);
+        assert_eq!(scalar_stores(&f), 1, "the later write of the high half");
+        assert!(
+            matches!(
+                f.blocks[0].instructions.last(),
+                Some(Instruction::Store { ptr: Value(10), .. })
+            ),
+            "... which still comes after the vector store"
+        );
+    }
+
+    #[test]
+    fn a_carrier_stored_on_a_target_without_value_forms_keeps_its_halves() {
+        let mut f = carrier_stored(false, Vec::new());
+        assert_eq!(
+            run_with_symbol_facts(&mut f, &ModuleSymbolFacts::default(), false),
+            0
+        );
+        assert_eq!(scalar_stores(&f), 2);
+        assert!(vector_stores(&f).is_empty());
+    }
+
+    #[test]
+    fn halves_with_memory_traffic_between_them_stay_two_stores() {
+        // The earlier half would arrive later: a load in between would read
+        // the bytes it was to overwrite, a store or a call could be reordered
+        // with it.
+        let reads = load(40, 2);
+        let writes = store_const(2);
+        let calls = vec128_call(41, 2);
+        for between in [reads, writes, calls] {
+            for high_first in [false, true] {
+                let mut f = carrier_stored(high_first, vec![between.clone()]);
+                run(&mut f);
+                assert!(
+                    vector_stores(&f).is_empty(),
+                    "merged across {between:?} (high_first={high_first})"
+                );
+                assert!(scalar_stores(&f) >= 2);
+            }
+        }
+    }
+
+    #[test]
+    fn only_arithmetic_that_cannot_trap_may_stand_between_the_halves() {
+        // The merged store stands where the later half stood.  A division
+        // between the two can trap with the earlier half already written;
+        // an addition cannot do anything anybody observes.
+        for (op, ty, merges) in [
+            (IrBinOp::Add, IrType::I64, true),
+            (IrBinOp::Mul, IrType::I64, true),
+            (IrBinOp::Shl, IrType::I64, true),
+            (IrBinOp::SDiv, IrType::I64, false),
+            (IrBinOp::UDiv, IrType::I64, false),
+            (IrBinOp::SRem, IrType::I64, false),
+            (IrBinOp::URem, IrType::I64, false),
+            // An inexact or overflowing sum raises a flag, and with the
+            // exception unmasked a signal.
+            (IrBinOp::Add, IrType::F64, false),
+            (IrBinOp::Mul, IrType::F32, false),
+        ] {
+            for high_first in [false, true] {
+                let between = vec![bin(op, 40, 2, Operand::Value(Value(2)), ty)];
+                let mut f = carrier_stored(high_first, between);
+                // `%40` has a reader, so it is not swept as a dead feeder.
+                f.blocks[0].terminator = Terminator::Return(Some(Operand::Value(Value(40))));
+                run(&mut f);
+                assert_eq!(
+                    vector_stores(&f).len(),
+                    usize::from(merges),
+                    "{op:?} {ty:?} between the halves (high_first={high_first})"
+                );
+                assert_eq!(scalar_stores(&f), if merges { 0 } else { 2 });
+            }
+        }
+        // A conversion from or to a floating type raises `invalid` for a
+        // value out of range; one between integers raises nothing.
+        for (from_ty, to_ty, merges) in [
+            (IrType::I64, IrType::I32, true),
+            (IrType::I64, IrType::F64, false),
+            (IrType::F64, IrType::I64, false),
+        ] {
+            let mut f = carrier_stored(false, vec![cast(40, 2, from_ty, to_ty)]);
+            f.blocks[0].terminator = Terminator::Return(Some(Operand::Value(Value(40))));
+            run(&mut f);
+            assert_eq!(
+                vector_stores(&f).len(),
+                usize::from(merges),
+                "cast {from_ty:?} -> {to_ty:?} between the halves"
+            );
+        }
+    }
+
+    #[test]
+    fn halves_of_another_carrier_or_another_kind_of_value_stay_two_stores() {
+        // The high half comes from a second call's result.
+        let mut f = carrier_stored(false, Vec::new());
+        f.blocks[0].instructions.insert(2, vec128_call(25, 2));
+        for inst in &mut f.blocks[0].instructions {
+            if let Instruction::BinOp {
+                dest: Value(8),
+                lhs,
+                ..
+            } = inst
+            {
+                *lhs = Operand::Value(Value(25));
+            }
+        }
+        assert_eq!(run(&mut f), 0);
+        assert!(vector_stores(&f).is_empty());
+
+        // The carrier is no `%xmm0` result: an `__int128` in a register pair.
+        let mut g = carrier_stored(false, Vec::new());
+        for inst in &mut g.blocks[0].instructions {
+            if let Instruction::Call { info, .. } = inst {
+                info.ret_is_vector128 = false;
+            }
+        }
+        assert_eq!(run(&mut g), 0);
+        assert!(vector_stores(&g).is_empty());
+
+        // The two stores are not eight bytes apart.
+        let mut h = carrier_stored(false, Vec::new());
+        for inst in &mut h.blocks[0].instructions {
+            if let Instruction::GetElementPtr { offset, .. } = inst {
+                *offset = Operand::Const(IrConst::I64(16));
+            }
+        }
+        assert_eq!(run(&mut h), 0);
+        assert!(vector_stores(&h).is_empty());
+    }
+
+    #[test]
+    fn a_carrier_that_a_vector_reads_back_is_handed_over_not_stored() {
+        // The reload collapses first; the staging stores are purged, and
+        // nothing is left to merge.
+        let mut f = carrier_split(&mut Vec::new());
+        assert_eq!(run(&mut f), 1);
+        assert!(vector_stores(&f).is_empty());
+        assert_eq!(scalar_stores(&f), 0);
     }
 
     // ── Carrier to call argument ────────────────────────────────────────────
@@ -3271,11 +3788,11 @@ mod tests {
         // The call reads the temporary's bytes at the call: a store in
         // between may have changed them.
         let mut f = carrier_split_then(vec![store_const(2)], vec_arg_call(&[6]));
-        assert_eq!(run(&mut f), 0);
+        assert_only_the_staging_halves_merge(&mut f);
         assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
         // ... and so may another call.
         let mut f = carrier_split_then(vec![vec128_call(40, 2)], vec_arg_call(&[6]));
-        assert_eq!(run(&mut f), 0);
+        assert_only_the_staging_halves_merge(&mut f);
         assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
     }
 
@@ -3287,7 +3804,7 @@ mod tests {
             Vec::new(),
             vec_arg_call(&[30, 30, 30, 30, 30, 30, 30, 30, 6]),
         );
-        assert_eq!(run(&mut f), 0);
+        assert_only_the_staging_halves_merge(&mut f);
         assert_eq!(outer_call_args(&f)[8], Operand::Value(Value(6)));
 
         // A plain pointer argument: the callee receives the address.
@@ -3298,7 +3815,7 @@ mod tests {
             info.struct_arg_classes = vec![Vec::new()];
         }
         let mut f = carrier_split_then(Vec::new(), plain);
-        assert_eq!(run(&mut f), 0);
+        assert_only_the_staging_halves_merge(&mut f);
         assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
 
         // Win64 passes the vector by reference.
@@ -3307,7 +3824,7 @@ mod tests {
             info.calling_convention = crate::common::types::CallingConvention::MicrosoftX64;
         }
         let mut f = carrier_split_then(Vec::new(), ms);
-        assert_eq!(run(&mut f), 0);
+        assert_only_the_staging_halves_merge(&mut f);
         assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
     }
 
@@ -3508,7 +4025,7 @@ mod tests {
     fn an_argument_that_names_half_of_the_temporary_declines() {
         // `%t + 8` names the high half and eight bytes beyond the object.
         let mut f = carrier_split_then(Vec::new(), vec_arg_call(&[10]));
-        assert_eq!(run(&mut f), 0);
+        assert_only_the_staging_halves_merge(&mut f);
         assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(10))]);
     }
 
@@ -3520,7 +4037,14 @@ mod tests {
                 args[1] = Operand::Const(IrConst::I64(8));
             }
         }
-        assert_eq!(run(&mut f), 0);
+        assert_only_the_staging_halves_merge(&mut f);
+        assert!(
+            matches!(
+                f.blocks[0].terminator,
+                Terminator::Return(Some(Operand::Value(Value(11))))
+            ),
+            "the reload is not the carrier: it reads eight bytes further on"
+        );
     }
 
     // ── Whole-vector round-trip forwarding ──────────────────────────────
@@ -4545,7 +5069,14 @@ mod tests {
             volatile: false,
         });
         f.blocks[0].terminator = Terminator::Return(Some(Operand::Value(Value(11))));
-        assert_eq!(run(&mut f), 0, "a scalar store use fails closed");
+        assert_only_the_staging_halves_merge(&mut f);
+        assert!(
+            matches!(
+                f.blocks[0].terminator,
+                Terminator::Return(Some(Operand::Value(Value(11))))
+            ),
+            "a scalar store use fails closed: the reload is not the carrier"
+        );
     }
 
     #[test]
@@ -4566,7 +5097,17 @@ mod tests {
             ],
         });
         f.blocks[0].terminator = Terminator::Return(None);
-        assert_eq!(run(&mut f), 0, "a pointer-position use fails closed");
+        assert_only_the_staging_halves_merge(&mut f);
+        assert!(
+            f.blocks[0].instructions.iter().any(|i| matches!(
+                i,
+                Instruction::Intrinsic {
+                    dest_ptr: Some(Value(11)),
+                    ..
+                }
+            )),
+            "a pointer-position use fails closed: it still reads the reload"
+        );
     }
 
     #[test]
@@ -4582,7 +5123,18 @@ mod tests {
             args: vec![Operand::Value(Value(11)), Operand::Const(IrConst::I64(0))],
         });
         f.blocks[0].terminator = Terminator::Return(Some(Operand::Value(Value(21))));
-        assert_eq!(run(&mut f), 0, "a load-pointer use fails closed");
+        assert_only_the_staging_halves_merge(&mut f);
+        assert!(
+            f.blocks[0].instructions.iter().any(|i| matches!(
+                i,
+                Instruction::Intrinsic {
+                    dest: Some(Value(21)),
+                    args,
+                    ..
+                } if args[0] == Operand::Value(Value(11))
+            )),
+            "a load-pointer use fails closed: it still reads the reload"
+        );
     }
 
     #[test]
@@ -4596,29 +5148,46 @@ mod tests {
             true_label: exit,
             false_label: exit,
         };
-        assert_eq!(run(&mut f), 0, "a branch-condition use fails closed");
+        assert_only_the_staging_halves_merge(&mut f);
+        assert!(
+            matches!(
+                f.blocks[0].terminator,
+                Terminator::CondBranch {
+                    cond: Operand::Value(Value(11)),
+                    ..
+                }
+            ),
+            "a branch-condition use fails closed: it still reads the reload"
+        );
     }
 
     #[test]
-    fn an_escaping_staging_home_keeps_its_stores() {
-        // The home's address is returned alongside: the stores stay even
-        // though the reload itself still collapses.
+    fn an_escaping_staging_home_keeps_its_bytes() {
+        // The home's address is returned alongside: its sixteen bytes are
+        // still written even though the reload itself collapses -- by the
+        // one vector store the two half stores merge into.
         let mut f = carrier_split(&mut Vec::new());
         f.blocks[0].instructions.push(store_ptr(6, 2));
-        assert_eq!(run(&mut f), 1, "the reload itself still collapses");
-        let stores = f.blocks[0]
-            .instructions
-            .iter()
-            .filter(|i| {
-                matches!(
-                    i,
-                    Instruction::Store {
-                        ty: IrType::I64,
-                        ..
-                    }
-                )
-            })
-            .count();
-        assert_eq!(stores, 2, "an escaped home's stores must survive");
+        assert_eq!(
+            run(&mut f),
+            2,
+            "the reload collapses, and the two half stores merge"
+        );
+        assert!(
+            matches!(
+                f.blocks[0].terminator,
+                Terminator::Return(Some(Operand::Value(Value(5))))
+            ),
+            "the reload itself still collapses"
+        );
+        assert_eq!(
+            vector_stores(&f),
+            [(
+                Operand::Value(Value(5)),
+                Operand::Value(Value(6)),
+                Operand::Const(IrConst::I64(0))
+            )],
+            "an escaped home's bytes must survive"
+        );
     }
 }
