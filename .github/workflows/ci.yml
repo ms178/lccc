@@ -2147,25 +2147,6 @@ jobs:
         tar -xzf lccc-fast.tar.gz
         test "$(cat target/ci-build.commit)" = "$(git rev-parse HEAD)"
         sha256sum -c target/ci-build.sha256
-    - name: Verify the dual-layout spill veto end to end
-      # The veto predicate is unit-tested; this step is what proves the layout
-      # it rejects is measurably worse.  It compares executed instruction counts
-      # (deterministic under QEMU TCG) for the shipped arm and the chain-forced
-      # arm and requires the shipped one never to retire more.  Mirrors
-      # ci_local.sh's `layout-spill-veto` gate, which
-      # scripts/check_ci_gate_parity.py checks.
-      run: |
-        set -Eeuo pipefail
-        log="$RUNNER_TEMP/layout-spill-veto.log"
-        if bash tests/regression/check_layout_spill_veto.sh >"$log" 2>&1; then
-          cat "$log"
-        else
-          rc=$?
-          cat "$log"
-          python3 scripts/ci_annotate_log.py --title "Layout spill veto" --tail 80 "$log"
-          exit "$rc"
-        fi
-
     # The x86 ISA tables are generated from GCC 16.2, so they can only stay true
     # if something re-measures the oracle and fails on drift.  These are those
     # alarms: `--check` re-renders the whole table (every CPU x mode x negatable
@@ -3163,6 +3144,25 @@ jobs:
           rc=$?
           cat "$log"
           python3 scripts/ci_annotate_log.py --title "Layout tie rule" --tail 80 "$log"
+          exit "$rc"
+        fi
+
+    - name: Verify the dual-layout spill veto end to end
+      # The veto predicate is unit-tested; this step is what proves the layout
+      # it rejects is measurably worse.  It compares executed instruction counts
+      # (deterministic under QEMU TCG) for the shipped arm and the chain-forced
+      # arm and requires the shipped one never to retire more.  Mirrors
+      # ci_local.sh's `layout-spill-veto` gate, which
+      # scripts/check_ci_gate_parity.py checks.
+      run: |
+        set -Eeuo pipefail
+        log="$RUNNER_TEMP/layout-spill-veto.log"
+        if bash tests/regression/check_layout_spill_veto.sh >"$log" 2>&1; then
+          cat "$log"
+        else
+          rc=$?
+          cat "$log"
+          python3 scripts/ci_annotate_log.py --title "Layout spill veto" --tail 80 "$log"
           exit "$rc"
         fi
 
