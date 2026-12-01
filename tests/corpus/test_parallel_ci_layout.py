@@ -43,7 +43,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Lanes that restore the artifact instead of compiling their own compiler.
 CONSUMERS = {
-    'corpus', 'unit', 'backend', 'maskfacts-oracles',
+    'corpus', 'unit', 'maskfacts-oracles',
+    'backend-a', 'backend-b', 'backend-c', 'backend-d', 'backend-e',
     'frontend-a', 'frontend-b', 'frontend-c',
     'codegen-a', 'codegen-b',
     'backend-contracts-a', 'backend-contracts-b',
@@ -193,7 +194,7 @@ class ParallelLayout(unittest.TestCase):
                     validate(changed, self.benchmark)
 
     def test_consumer_without_producer_rejected(self):
-        for lane in ('codegen-a', 'frontend-b', 'frontend-c', 'backend'):
+        for lane in ('codegen-a', 'frontend-b', 'frontend-c', 'backend-a', 'backend-e'):
             with self.subTest(lane=lane):
                 changed = deepcopy(self.workflow)
                 changed['jobs'][lane]['needs'] = []

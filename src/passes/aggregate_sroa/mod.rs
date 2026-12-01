@@ -98,7 +98,7 @@ pub(crate) fn run(module: &mut IrModule) -> usize {
         if f.is_declaration || f.blocks.is_empty() {
             continue;
         }
-        let mut fn_changes = lower_non_alloca_scalar_memcpy(f);
+        let mut fn_changes = lower_scalar_memcpy(f);
         total += fn_changes;
         for _ in 0..6 {
             let n = run_function(f);
@@ -188,9 +188,47 @@ fn scalar_memcpy_root(
     result
 }
 
-/// Replace small non-alloca memcpy operations with one scalar load and store.
-/// This avoids materializing tiny copies as calls/spill-backed temporaries,
-/// while deliberately leaving alloca-backed copies to the richer SROA forms.
+/// Decide whether a scalar-width memcpy is rewritten to one typed load/store.
+///
+/// `d` and `s` are the allocation roots of the destination and source
+/// (`None` = the root walk could not prove one). The rule, in order:
+///
+/// * Source is an alloca: never. Copy-out and alloca-to-alloca copies belong
+///   to the SROA forms, which key on the `Memcpy` itself.
+/// * Destination is a volatile alloca: never. The rewritten `Store` is
+///   non-volatile, and form 4 likewise refuses volatile objects.
+/// * Destination is an alloca: only a *partial* copy (`size` strictly below
+///   the object size). A whole-object copy-in is form 5's; rewriting it here
+///   would only trade its precise expansion for a weaker one. A partial copy
+///   is the case the other forms cannot touch: form 4 treats any `Memcpy`
+///   still naming the object as a reason to refuse it, so `memcpy(&s.f, p, 8)`
+///   pins a whole struct to the stack (measured on brotli's bit reader).
+/// * Otherwise both roots must be known and non-alloca: the original rule.
+///
+/// The source is allowed to be unknown in the copy-in case: an 8-byte copy
+/// from any pointer is one scalar load, whatever its provenance.
+///
+/// `objects` maps each alloca to `(size_in_bytes, is_volatile)`.
+fn scalar_memcpy_lowerable(
+    d: Option<u32>,
+    s: Option<u32>,
+    size: usize,
+    objects: &FxHashMap<u32, (usize, bool)>,
+) -> bool {
+    let object_of = |v: Option<u32>| v.and_then(|v| objects.get(&v).copied());
+    if object_of(s).is_some() {
+        return false;
+    }
+    if let Some((object_size, volatile)) = object_of(d) {
+        return !volatile && size < object_size;
+    }
+    d.is_some() && s.is_some()
+}
+
+/// Replace small memcpy operations with one typed scalar load and store, where
+/// `scalar_memcpy_lowerable` admits them. This avoids materializing tiny copies
+/// as calls or spill-backed temporaries. Whole-object copies and copies out of
+/// an alloca are left to the SROA forms, which key on the `Memcpy` itself.
 ///
 /// Alignment: `memcpy` permits arbitrarily aligned operands, and the typed
 /// scalar `Load`/`Store` pair emitted here preserves exactly that contract
@@ -200,14 +238,23 @@ fn scalar_memcpy_root(
 /// identically to aligned ones (see its codegen README).  Overlap is not a
 /// concern: overlapping `memcpy` objects are undefined behaviour in C, so
 /// the load-then-store order is as sound as the call it replaces.
-fn lower_non_alloca_scalar_memcpy(func: &mut IrFunction) -> usize {
+fn lower_scalar_memcpy(func: &mut IrFunction) -> usize {
     let mut allocas = FxHashSet::default();
+    let mut objects: FxHashMap<u32, (usize, bool)> = FxHashMap::default();
     let mut defs = FxHashMap::default();
     let mut next = scan_max_value_id(func).saturating_add(1);
     for block in &func.blocks {
         for inst in &block.instructions {
-            if let Instruction::Alloca { dest, .. } = inst {
+            if let Instruction::Alloca {
+                dest,
+                size,
+                volatile,
+                semantic_volatile,
+                ..
+            } = inst
+            {
                 allocas.insert(dest.0);
+                objects.insert(dest.0, (*size, *volatile || *semantic_volatile));
             }
             if let Some(dest) = inst.dest() {
                 defs.insert(dest.0, inst.clone());
@@ -244,16 +291,15 @@ fn lower_non_alloca_scalar_memcpy(func: &mut IrFunction) -> usize {
                             &allocas,
                             &mut FxHashSet::default(),
                             &mut root_memo,
-                        )?;
+                        );
                         let s = scalar_memcpy_root(
                             src.0,
                             &defs,
                             &allocas,
                             &mut FxHashSet::default(),
                             &mut root_memo,
-                        )?;
-                        (!allocas.contains(&d) && !allocas.contains(&s))
-                            .then_some((*dest, *src, ty))
+                        );
+                        scalar_memcpy_lowerable(d, s, *size, &objects).then_some((*dest, *src, ty))
                     })
                 }
                 _ => None,
@@ -1572,7 +1618,7 @@ mod scalar_memcpy_tests {
             source_spans: Vec::new(),
             source_inline_ids: Vec::new(),
         });
-        assert_eq!(lower_non_alloca_scalar_memcpy(&mut func), 1);
+        assert_eq!(lower_scalar_memcpy(&mut func), 1);
         let instructions = &func.blocks[0].instructions;
         assert!(matches!(
             instructions[3],
@@ -1623,7 +1669,7 @@ mod scalar_memcpy_tests {
             source_spans: vec![crate::common::source::Span::dummy(); 4],
             source_inline_ids: vec![5, 5, 7, 7],
         });
-        assert_eq!(lower_non_alloca_scalar_memcpy(&mut func), 1);
+        assert_eq!(lower_scalar_memcpy(&mut func), 1);
         let b = &func.blocks[0];
         assert_eq!(b.instructions.len(), 5);
         assert_eq!(b.source_inline_ids, vec![5, 5, 7, 7, 7]);
@@ -1675,7 +1721,7 @@ mod scalar_memcpy_tests {
             source_spans: Vec::new(),
             source_inline_ids: Vec::new(),
         });
-        assert_eq!(lower_non_alloca_scalar_memcpy(&mut func), 1);
+        assert_eq!(lower_scalar_memcpy(&mut func), 1);
     }
 
     #[test]
@@ -1683,7 +1729,7 @@ mod scalar_memcpy_tests {
         // memcpy at odd offsets from both roots: the scalar pair must
         // carry the full 8-byte width (backend scalar accesses are
         // misalignment-tolerant; see the contract on
-        // `lower_non_alloca_scalar_memcpy`).
+        // `lower_scalar_memcpy`).
         let mut func = IrFunction::new("unaligned_copy".to_string(), IrType::Void, vec![], false);
         func.blocks.push(BasicBlock {
             label: BlockId(0),
@@ -1720,7 +1766,7 @@ mod scalar_memcpy_tests {
             source_spans: Vec::new(),
             source_inline_ids: Vec::new(),
         });
-        assert_eq!(lower_non_alloca_scalar_memcpy(&mut func), 1);
+        assert_eq!(lower_scalar_memcpy(&mut func), 1);
         let instructions = &func.blocks[0].instructions;
         assert!(matches!(
             instructions[4],
@@ -1773,7 +1819,7 @@ mod scalar_memcpy_tests {
             source_spans: Vec::new(),
             source_inline_ids: Vec::new(),
         });
-        assert_eq!(lower_non_alloca_scalar_memcpy(&mut func), 0);
+        assert_eq!(lower_scalar_memcpy(&mut func), 0);
         assert!(matches!(
             func.blocks[0].instructions[3],
             Instruction::Memcpy { .. }
@@ -1808,11 +1854,252 @@ mod scalar_memcpy_tests {
             source_spans: Vec::new(),
             source_inline_ids: Vec::new(),
         });
-        assert_eq!(lower_non_alloca_scalar_memcpy(&mut func), 0);
+        assert_eq!(lower_scalar_memcpy(&mut func), 0);
         assert!(matches!(
             func.blocks[0].instructions[2],
             Instruction::Memcpy { .. }
         ));
+    }
+
+    /// Build a one-block function from `instructions` and run the rewrite.
+    fn run_lowering(instructions: Vec<Instruction>) -> (IrFunction, usize) {
+        let mut func = IrFunction::new("probe".to_string(), IrType::Void, vec![], false);
+        func.blocks.push(BasicBlock {
+            label: BlockId(0),
+            instructions,
+            terminator: Terminator::Return(None),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        });
+        let changed = lower_scalar_memcpy(&mut func);
+        (func, changed)
+    }
+
+    fn alloca_obj(dest: u32, size: usize, volatile: bool) -> Instruction {
+        Instruction::Alloca {
+            dest: Value(dest),
+            ty: IrType::I64,
+            size,
+            align: 8,
+            volatile,
+            semantic_volatile: false,
+        }
+    }
+
+    fn param_ptr(dest: u32) -> Instruction {
+        Instruction::ParamRef {
+            dest: Value(dest),
+            param_idx: 0,
+            ty: IrType::Ptr,
+        }
+    }
+
+    #[test]
+    fn partial_copy_in_from_unknown_pointer_is_lowered() {
+        // `memcpy(&obj.field, p.next, 4)` where `p.next` is loaded from memory:
+        // the source has no provable root, but a partial copy into an alloca is
+        // still one scalar load/store. Left as a memcpy it pins the object.
+        let (func, changed) = run_lowering(vec![
+            alloca_obj(0, 16, false),
+            Instruction::GlobalAddr {
+                dest: Value(1),
+                name: "slot".to_string(),
+            },
+            Instruction::Load {
+                dest: Value(2),
+                ptr: Value(1),
+                ty: IrType::Ptr,
+                seg_override: crate::common::types::AddressSpace::Default,
+                volatile: false,
+            },
+            Instruction::Memcpy {
+                dest: Value(0),
+                src: Value(2),
+                size: 4,
+            },
+        ]);
+        assert_eq!(changed, 1);
+        assert!(matches!(
+            func.blocks[0].instructions[3],
+            Instruction::Load {
+                ptr: Value(2),
+                ty: IrType::I32,
+                ..
+            }
+        ));
+        assert!(matches!(
+            func.blocks[0].instructions[4],
+            Instruction::Store {
+                ptr: Value(0),
+                ty: IrType::I32,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn partial_copy_in_from_parameter_is_lowered() {
+        // The bit-reader shape: `memcpy(&br.val_, buf, 8)` into a 32-byte
+        // object. This partial copy is what kept the struct in memory.
+        let (func, changed) = run_lowering(vec![
+            alloca_obj(0, 32, false),
+            param_ptr(1),
+            Instruction::Memcpy {
+                dest: Value(0),
+                src: Value(1),
+                size: 8,
+            },
+        ]);
+        assert_eq!(changed, 1);
+        assert!(matches!(
+            func.blocks[0].instructions[2],
+            Instruction::Load {
+                ty: IrType::I64,
+                ..
+            }
+        ));
+        assert!(matches!(
+            func.blocks[0].instructions[3],
+            Instruction::Store {
+                ty: IrType::I64,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn whole_object_copy_in_stays_with_form_five() {
+        // size == object size: form 5 expands this copy at its own program
+        // point, so the memcpy must survive to reach it.
+        let (func, changed) = run_lowering(vec![
+            alloca_obj(0, 8, false),
+            param_ptr(1),
+            Instruction::Memcpy {
+                dest: Value(0),
+                src: Value(1),
+                size: 8,
+            },
+        ]);
+        assert_eq!(changed, 0);
+        assert!(matches!(
+            func.blocks[0].instructions[2],
+            Instruction::Memcpy { .. }
+        ));
+    }
+
+    #[test]
+    fn volatile_alloca_partial_copy_is_never_lowered() {
+        // A non-volatile Store here would silently drop the object's volatile
+        // semantics; form 4 refuses volatile objects for the same reason.
+        let (func, changed) = run_lowering(vec![
+            alloca_obj(0, 16, true),
+            param_ptr(1),
+            Instruction::Memcpy {
+                dest: Value(0),
+                src: Value(1),
+                size: 4,
+            },
+        ]);
+        assert_eq!(changed, 0);
+        assert!(matches!(
+            func.blocks[0].instructions[2],
+            Instruction::Memcpy { .. }
+        ));
+    }
+
+    #[test]
+    fn copy_out_partial_from_alloca_is_left_to_sroa() {
+        // Source is an alloca: the copy-out forms key on this Memcpy.
+        let (func, changed) = run_lowering(vec![
+            alloca_obj(0, 16, false),
+            param_ptr(1),
+            Instruction::Memcpy {
+                dest: Value(1),
+                src: Value(0),
+                size: 4,
+            },
+        ]);
+        assert_eq!(changed, 0);
+        assert!(matches!(
+            func.blocks[0].instructions[2],
+            Instruction::Memcpy { .. }
+        ));
+    }
+
+    #[test]
+    fn alloca_to_alloca_partial_copy_is_left_to_sroa() {
+        let (func, changed) = run_lowering(vec![
+            alloca_obj(0, 16, false),
+            alloca_obj(1, 16, false),
+            Instruction::Memcpy {
+                dest: Value(0),
+                src: Value(1),
+                size: 8,
+            },
+        ]);
+        assert_eq!(changed, 0);
+        assert!(matches!(
+            func.blocks[0].instructions[2],
+            Instruction::Memcpy { .. }
+        ));
+    }
+
+    #[test]
+    fn unknown_destination_with_known_source_is_not_lowered() {
+        // The original rule needs BOTH roots proven non-alloca; a destination
+        // loaded from memory keeps the memcpy.
+        let (func, changed) = run_lowering(vec![
+            Instruction::GlobalAddr {
+                dest: Value(0),
+                name: "slot".to_string(),
+            },
+            Instruction::Load {
+                dest: Value(1),
+                ptr: Value(0),
+                ty: IrType::Ptr,
+                seg_override: crate::common::types::AddressSpace::Default,
+                volatile: false,
+            },
+            param_ptr(2),
+            Instruction::Memcpy {
+                dest: Value(1),
+                src: Value(2),
+                size: 8,
+            },
+        ]);
+        assert_eq!(changed, 0);
+        assert!(matches!(
+            func.blocks[0].instructions[3],
+            Instruction::Memcpy { .. }
+        ));
+    }
+
+    #[test]
+    fn scalar_memcpy_lowerable_truth_table() {
+        let objects: FxHashMap<u32, (usize, bool)> =
+            [(1, (16, false)), (2, (16, true))].into_iter().collect();
+        // (dest root, src root, size, expected)
+        let cases: [(Option<u32>, Option<u32>, usize, bool); 12] = [
+            (Some(1), Some(9), 4, true),   // partial copy-in, known source
+            (Some(1), None, 4, true),      // partial copy-in, unknown source
+            (Some(1), None, 16, false),    // whole object: form 5's
+            (Some(1), Some(9), 16, false), // whole object: form 5's
+            (Some(2), Some(9), 4, false),  // volatile destination
+            (Some(2), None, 4, false),     // volatile destination
+            (Some(9), Some(1), 4, false),  // copy-out from alloca
+            (None, Some(1), 4, false),     // copy-out, unknown destination
+            (Some(1), Some(1), 4, false),  // alloca to itself
+            (Some(9), Some(8), 4, true),   // original rule: both non-alloca
+            (Some(9), None, 4, false),     // original rule: source unknown
+            (None, None, 4, false),        // nothing provable
+        ];
+        for (d, s, size, want) in cases {
+            assert_eq!(
+                scalar_memcpy_lowerable(d, s, size, &objects),
+                want,
+                "d={d:?} s={s:?} size={size}"
+            );
+        }
     }
 }
 

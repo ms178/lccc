@@ -502,5 +502,101 @@ class PlanBookkeepingTest(TempTree):
         self.assertNotIn("mode", merged)
 
 
+PRODUCER_WORKFLOW = textwrap.dedent("""\
+    name: Test
+    on: push
+    jobs:
+      build:
+        name: Build
+        runs-on: ubuntu-24.04
+        steps:
+        - name: Checkout
+          uses: actions/checkout@v7
+      lane:
+        name: Contracts
+        needs: [build]
+        runs-on: ubuntu-24.04
+        steps:
+        - name: Checkout
+          uses: actions/checkout@v7
+        - name: Verify exact compiler build
+          run: |
+            test -x target/fastbuild/lccc
+        - name: Cache the oracle
+          uses: actions/cache@v6
+          with:
+            path: ~/.cache/oracle
+            key: oracle-v1
+        - name: Locate the oracle
+          id: oracle
+          run: |
+            echo "bin=/opt/oracle" >> "$GITHUB_OUTPUT"
+        - name: Install the tool
+          run: bash scripts/install_tool.sh
+        - name: Gate one
+          run: python3 scripts/gate_one.py
+        - name: Gate two
+          run: python3 scripts/gate_two.py "${{ steps.oracle.outputs.bin }}"
+        - name: Gate three
+          run: python3 scripts/gate_three.py
+      consumer:
+        needs: [lane]
+        runs-on: ubuntu-24.04
+        steps:
+        - name: Require every lane
+          run: true
+    """)
+
+
+class ProducerPinningTest(TempTree):
+    """A step whose output another step reads, or a setup step, travels with the preamble.
+
+    Pinning is what makes a split safe for `steps.<id>.outputs` references: a
+    producer left in one shard hands every other shard an empty output (the
+    failure measured in run 46668151051).  The producer and the cache restore
+    directly before it must appear, identically, in every shard, and must not
+    be counted as gates or planned.
+    """
+
+    def test_producer_and_its_cache_restore_are_pinned_into_every_shard(self) -> None:
+        workflow, plan = self.workflow(PRODUCER_WORKFLOW), self.plan()
+        cost_file = costs(("python3 scripts/gate_one.py", 9.0),
+                          ("python3 scripts/gate_two.py", 6.0),
+                          ("python3 scripts/gate_three.py", 3.0))
+        self.assertEqual(split.split_steps(steps_args(workflow, plan, cost_file)), 0)
+
+        document = _yaml(workflow.read_text())
+        def steps_of(job: str) -> list[dict]:
+            return document["jobs"][job]["steps"]
+
+        def preamble(job: str) -> list[dict]:
+            steps = steps_of(job)
+            return steps[:next(i for i, s in enumerate(steps)
+                               if s["name"].startswith(("Gate", "Surface")))]
+
+        self.assertEqual(preamble("lane-a"), preamble("lane-b"))
+        self.assertEqual([s["name"] for s in preamble("lane-a")],
+                         ["Checkout", "Verify exact compiler build",
+                          "Cache the oracle", "Locate the oracle",
+                          "Install the tool"])
+        self.assertEqual(preamble("lane-a")[3].get("id"), "oracle")
+
+        gates = [s["name"] for job in ("lane-a", "lane-b") for s in steps_of(job)
+                 if s["name"].startswith("Gate")]
+        self.assertEqual(sorted(gates), ["Gate one", "Gate three", "Gate two"])
+
+        record = json.loads(plan.read_text())
+        planned = sorted(step["name"] for spec in record["lanes"].values()
+                         for step in spec["steps"])
+        self.assertEqual(planned, ["Gate one", "Gate three", "Gate two"])
+
+    def test_no_producer_means_no_pinning(self) -> None:
+        # The ordinary fixture reads no step output, so nothing moves.
+        pinned, rest = split.pin_producers([["    - name: Gate one\\n",
+                                             "      run: python3 gate_one.py\\n"]])
+        self.assertEqual(pinned, [])
+        self.assertEqual(len(rest), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
