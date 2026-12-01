@@ -5327,6 +5327,22 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
             phi_backedges.push((dest.0, src.0));
         }
     }
+    let fold_bases: FxHashSet<u32> = if !config.fold_base_regs.is_empty() {
+        let links = crate::backend::generation::collect_gep_fold_base_links(func);
+        let mut set: FxHashSet<u32> = fold_use_transfer.keys().copied().collect();
+        for base in links.keys().copied() {
+            set.insert(base);
+        }
+        let members: Vec<u32> = set.iter().copied().collect();
+        for m in members {
+            if let Some(&leader) = coalesce_member_of.get(&m) {
+                set.insert(leader);
+            }
+        }
+        set
+    } else {
+        FxHashSet::default()
+    };
     let build_gpr_ranges = |intervals: &[LiveInterval]| {
         let (mut ranges, range_meta) = live_range::build_live_ranges_with_config_and_meta(
             intervals,
@@ -5335,6 +5351,11 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
             &config.ra_config,
             Some(&all_fold_transfer),
         );
+        for range in &mut ranges {
+            if fold_bases.contains(&range.value_id) {
+                range.prefer_fold_base = true;
+            }
+        }
         apply_physical_reg_hints(&mut ranges, &config.reg_hints, &config.reg_prefs);
         bump_folded_index_priority(
             &mut ranges,
@@ -5536,6 +5557,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
         config.available_regs.clone(),
         &config.ra_config,
     );
+    allocator.fold_base_regs = config.fold_base_regs.clone();
     // Reuse an already-touched register before opening a fresh one: on this
     // pool each fresh callee-saved register costs a push/pop pair per call,
     // while rotation's false-dependency avoidance is moot under renaming
@@ -5565,6 +5587,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
         if !spare.is_empty() {
             let mut optional_allocator =
                 LinearScanAllocator::new_with_config(optional, spare, &config.ra_config);
+            optional_allocator.fold_base_regs = config.fold_base_regs.clone();
             optional_allocator.run();
             phase1_assigned_optional = optional_allocator.assignments.len();
             assignments.extend(optional_allocator.assignments);
@@ -5672,6 +5695,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                         config.caller_saved_regs.clone(),
                         &config.ra_config,
                     );
+                    caller_allocator.fold_base_regs = config.fold_base_regs.clone();
                     caller_allocator.run();
                     for (vid, reg) in caller_allocator.assignments {
                         assignments.insert(vid, reg);
@@ -5757,6 +5781,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                         no_arg_no_indirect_pool,
                         &config.ra_config,
                     );
+                    alloc.fold_base_regs = config.fold_base_regs.clone();
                     alloc.run();
                     for (vid, reg) in &alloc.assignments {
                         assignments.insert(*vid, *reg);
@@ -5792,6 +5817,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                         no_indirect_pool,
                         &config.ra_config,
                     );
+                    alloc.fold_base_regs = config.fold_base_regs.clone();
                     alloc.run_with_seed(&seeded);
                     for (vid, reg) in &alloc.assignments {
                         assignments.insert(*vid, *reg);
@@ -5894,6 +5920,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                         let ranges = build_gpr_ranges(&ivs);
                         let mut alloc =
                             LinearScanAllocator::new_with_config(ranges, pool, &config.ra_config);
+                        alloc.fold_base_regs = config.fold_base_regs.clone();
                         alloc.run_with_seed(&seeded);
                         for (vid, reg) in &alloc.assignments {
                             assignments.insert(*vid, *reg);
@@ -5954,6 +5981,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                     };
                     let mut alloc =
                         LinearScanAllocator::new_with_config(ranges, w4_pool, &config.ra_config);
+                    alloc.fold_base_regs = config.fold_base_regs.clone();
                     // Parameter webs wait for Phase 2p, which can only use a
                     // register no temporary occupies during the parameter's
                     // (usually whole-function) range. Rotation spreads short
@@ -6350,6 +6378,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
             let ranges = build_gpr_ranges(&intervals);
             let mut alloc =
                 LinearScanAllocator::new_with_config(ranges, pool.clone(), &config.ra_config);
+            alloc.fold_base_regs = config.fold_base_regs.clone();
             alloc.run_with_seed(&seeded);
             if config.ra_config.debug_ra_intervals {
                 lccc::cli::stderr_line(format_args!(
@@ -6385,11 +6414,21 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                 })
             };
             let unused = |reg: PhysReg| !assignments.values().any(|r| *r == reg);
-            let home = pool
-                .iter()
-                .copied()
-                .find(|&reg| unused(reg))
-                .or_else(|| pool.iter().copied().find(|&reg| !occupied(reg)));
+            let is_fold_base = fold_bases.contains(&iv.value_id);
+            let home = if is_fold_base {
+                pool.iter()
+                    .copied()
+                    .find(|&reg| config.fold_base_regs.contains(&reg) && unused(reg))
+                    .or_else(|| {
+                        pool.iter()
+                            .copied()
+                            .find(|&reg| config.fold_base_regs.contains(&reg) && !occupied(reg))
+                    })
+            } else {
+                None
+            }
+            .or_else(|| pool.iter().copied().find(|&reg| unused(reg)))
+            .or_else(|| pool.iter().copied().find(|&reg| !occupied(reg)));
             if let Some(reg) = home {
                 assignments.insert(iv.value_id, reg);
                 caller_used_regs_set.insert(reg.0);
@@ -6418,11 +6457,23 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                 })
                 .collect();
             let unused = |reg: PhysReg| !assignments.values().any(|r| *r == reg);
-            let home = allowed
-                .iter()
-                .copied()
-                .find(|&reg| unused(reg))
-                .or_else(|| allowed.iter().copied().find(|&reg| !occupied(reg)));
+            let is_fold_base = fold_bases.contains(&iv.value_id);
+            let home = if is_fold_base {
+                allowed
+                    .iter()
+                    .copied()
+                    .find(|&reg| config.fold_base_regs.contains(&reg) && unused(reg))
+                    .or_else(|| {
+                        allowed
+                            .iter()
+                            .copied()
+                            .find(|&reg| config.fold_base_regs.contains(&reg) && !occupied(reg))
+                    })
+            } else {
+                None
+            }
+            .or_else(|| allowed.iter().copied().find(|&reg| unused(reg)))
+            .or_else(|| allowed.iter().copied().find(|&reg| !occupied(reg)));
             if let Some(reg) = home {
                 assignments.insert(iv.value_id, reg);
                 caller_used_regs_set.insert(reg.0);
@@ -6474,6 +6525,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                     free_callee,
                     &config.ra_config,
                 );
+                spill_allocator.fold_base_regs = config.fold_base_regs.clone();
                 spill_allocator.phase2c_span_over_local = true;
                 // No `prefer_touched` here (measured, RA-CALLEE-STICKY):
                 // this scan cannot evict, so which overflow interval spills
@@ -23021,6 +23073,65 @@ mod fold_defer_tests {
         let mut cfg = config(Vec::new());
         let r = allocate_registers_with_fold_rounds(&f, &mut cfg);
         assert!(r.fold_deferred.is_empty() && cfg.fold_readmit.is_empty());
+    }
+
+    #[test]
+    fn transient_fold_base_avoids_non_fold_caller_saved_reg() {
+        // Non-foldable PhysReg(10) sits before foldable PhysReg(11) across
+        // Phase 2c, Phase 2p, Phase 1, and Phase 2 caller-saved pools. When
+        // the addresses are readmitted (so allocators see the fold links
+        // directly), the base must pick PhysReg(11).
+        let f = two_field_loads();
+        let mut cfg = config(vec![PhysReg(11)]);
+        cfg.available_regs = vec![PhysReg(10), PhysReg(11)];
+        cfg.fold_readmit = [1, 2].into_iter().collect();
+        let r = allocate_registers(&f, &cfg);
+        assert_eq!(r.assignments.get(&0), Some(&PhysReg(11)));
+
+        let mut cfg_p2p = config(vec![PhysReg(11)]);
+        cfg_p2p.available_regs = Vec::new();
+        // Phase 2 fills Value(3), Value(4) into PhysReg(12)/PhysReg(13) first,
+        // leaving both PhysReg(10) and PhysReg(11) free when Phase 2p runs
+        // on ParamRef base Value(0): Phase 2p must still choose PhysReg(11).
+        cfg_p2p.caller_saved_regs = vec![PhysReg(12), PhysReg(13), PhysReg(10), PhysReg(11)];
+        cfg_p2p.param_volatile_pool = vec![PhysReg(10), PhysReg(11)];
+        let r_p2p = allocate_registers(&f, &cfg_p2p);
+        assert_eq!(r_p2p.assignments.get(&0), Some(&PhysReg(11)));
+
+        // Non-parameter loaded base (`Value(1) = *ParamRef(0)`) exercises
+        // Phase 2 `W4` and `caller_allocator`.
+        let mut f_nonparam = two_field_loads();
+        let ld_base = Instruction::Load {
+            dest: Value(6),
+            ptr: Value(0),
+            ty: IrType::Ptr,
+            seg_override: AddressSpace::Default,
+            volatile: false,
+        };
+        f_nonparam.blocks[0].instructions.insert(1, ld_base);
+        for inst in &mut f_nonparam.blocks[0].instructions[2..] {
+            if let Instruction::GetElementPtr { base, .. } = inst {
+                *base = Value(6);
+            }
+        }
+        f_nonparam.next_value_id = 7;
+
+        let mut cfg2 = config(vec![PhysReg(11)]);
+        cfg2.available_regs = Vec::new();
+        cfg2.caller_saved_regs = vec![PhysReg(10), PhysReg(11)];
+        cfg2.call_arg_regs = vec![PhysReg(1)];
+        cfg2.leaf_caller_saved_homes = true;
+        cfg2.fold_readmit = [1, 2].into_iter().collect();
+        let r2 = allocate_registers(&f_nonparam, &cfg2);
+        assert_eq!(r2.assignments.get(&6), Some(&PhysReg(11)));
+
+        let mut cfg3 = config(vec![PhysReg(11)]);
+        cfg3.available_regs = Vec::new();
+        cfg3.caller_saved_regs = vec![PhysReg(10), PhysReg(11)];
+        cfg3.leaf_caller_saved_homes = true;
+        cfg3.fold_readmit = [1, 2].into_iter().collect();
+        let r3 = allocate_registers(&f_nonparam, &cfg3);
+        assert_eq!(r3.assignments.get(&6), Some(&PhysReg(11)));
     }
 }
 

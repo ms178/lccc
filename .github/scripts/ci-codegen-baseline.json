@@ -64,10 +64,10 @@
     "fma": 0
   },
   "chacha20_block": {
-    "insns": 235,
-    "stackmem": 33,
+    "insns": 230,
+    "stackmem": 32,
     "pushes": 4,
-    "moves": 12,
+    "moves": 13,
     "ymm": 0,
     "fma": 0
   },

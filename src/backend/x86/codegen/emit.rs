@@ -1378,6 +1378,14 @@ pub struct X86Codegen {
     /// Diagnostic/profitability mask from CCC_MI_DISABLE_KINDS. Each bit
     /// disables one IR instruction family without disabling whole functions.
     pub(super) machinst_disabled_kinds: u32,
+    /// Value IDs of pointers proven 16-byte aligned in the current function.
+    pub(super) aligned16_values: FxHashSet<u32>,
+    /// Value IDs of integer offsets/indices proven 0 mod 16 in the current function.
+    pub(super) mod16_values: FxHashSet<u32>,
+    /// Single-def zero-initialized allocas whose only reads are destructive
+    /// `cvtsi2ss`/`cvtsi2sd` scalar-insert operations and can rematerialize zero
+    /// directly in `%xmm0`.
+    pub(super) remat_zero_allocas: FxHashSet<u32>,
 }
 
 /// Mature codegen canonicalizes signed I32 definitions used at pointer width.
@@ -1537,6 +1545,33 @@ impl X86Codegen {
     #[inline]
     pub(super) fn vex128(&self) -> bool {
         self.avx_enabled
+    }
+
+    #[inline]
+    pub(super) fn ptr_is_aligned16(&self, ptr: &Operand, disp: i64) -> bool {
+        disp.rem_euclid(16) == 0
+            && matches!(ptr, Operand::Value(v) if self.aligned16_values.contains(&v.0))
+    }
+
+    #[inline]
+    pub(super) fn vec_access_is_aligned16(
+        &self,
+        base: &Operand,
+        offset: &Operand,
+        disp: i64,
+    ) -> bool {
+        let Operand::Value(bv) = base else {
+            return false;
+        };
+        if !self.aligned16_values.contains(&bv.0) {
+            return false;
+        }
+        match offset {
+            Operand::Const(c) => c
+                .to_i64()
+                .is_some_and(|k| disp.checked_add(k).is_some_and(|s| s.rem_euclid(16) == 0)),
+            Operand::Value(ov) => self.mod16_values.contains(&ov.0) && disp.rem_euclid(16) == 0,
+        }
     }
 
     /// IPA-RA keep mask for a call at program point `pp`: the families
@@ -1773,6 +1808,9 @@ impl X86Codegen {
             machinst_enabled,
             machinst_function_enabled: false,
             machinst_disabled_kinds,
+            aligned16_values: FxHashSet::default(),
+            mod16_values: FxHashSet::default(),
+            remat_zero_allocas: FxHashSet::default(),
         }
     }
 

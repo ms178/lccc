@@ -2294,24 +2294,44 @@ impl X86Codegen {
             }
             // cvtsi2ss/cvtsi2sd (a, i): convert i into xmm0 holding a
             CvtSi2Ss128 | CvtSi2Sd128 => {
-                let inst = if matches!(op, CvtSi2Ss128) {
-                    "cvtsi2ss"
+                let is_ss = matches!(op, CvtSi2Ss128);
+                let inst = if is_ss { "cvtsi2ss" } else { "cvtsi2sd" };
+                if matches!(&args[0], Operand::Value(v) if self.remat_zero_allocas.contains(&v.0)) {
+                    self.flush_pending_vec_store_impl();
+                    self.state.emit(if self.vex128() {
+                        "    vxorps %xmm0, %xmm0, %xmm0"
+                    } else if is_ss {
+                        "    xorps %xmm0, %xmm0"
+                    } else {
+                        "    pxor %xmm0, %xmm0"
+                    });
+                    self.state.vec_evict_bank("xmm0");
+                    self.state.sse_last_store_reg = false;
                 } else {
-                    "cvtsi2sd"
-                };
-                self.sse_load_arg(&args[0], "xmm0");
+                    self.sse_load_arg(&args[0], "xmm0");
+                }
                 self.operand_to_reg(&args[1], "rax");
                 self.state
                     .emit_fmt(format_args!("    {} %eax, %xmm0", inst));
                 self.sse_store_dest(dest_ptr, "xmm0");
             }
             CvtSi2Ss64_128 | CvtSi2Sd64_128 => {
-                let inst = if matches!(op, CvtSi2Ss64_128) {
-                    "cvtsi2ss"
+                let is_ss = matches!(op, CvtSi2Ss64_128);
+                let inst = if is_ss { "cvtsi2ss" } else { "cvtsi2sd" };
+                if matches!(&args[0], Operand::Value(v) if self.remat_zero_allocas.contains(&v.0)) {
+                    self.flush_pending_vec_store_impl();
+                    self.state.emit(if self.vex128() {
+                        "    vxorps %xmm0, %xmm0, %xmm0"
+                    } else if is_ss {
+                        "    xorps %xmm0, %xmm0"
+                    } else {
+                        "    pxor %xmm0, %xmm0"
+                    });
+                    self.state.vec_evict_bank("xmm0");
+                    self.state.sse_last_store_reg = false;
                 } else {
-                    "cvtsi2sd"
-                };
-                self.sse_load_arg(&args[0], "xmm0");
+                    self.sse_load_arg(&args[0], "xmm0");
+                }
                 self.operand_to_reg(&args[1], "rax");
                 self.state
                     .emit_fmt(format_args!("    {} %rax, %xmm0", inst));

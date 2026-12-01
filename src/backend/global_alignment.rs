@@ -218,6 +218,533 @@ fn enqueue_wide_addresses(inst: &Instruction, pending: &mut Vec<Operand>) {
     }
 }
 
+/// Globals in `module` whose addresses are statically guaranteed 16-byte aligned.
+pub(crate) fn aligned16_globals(
+    module: &IrModule,
+    ptr_dir: PtrDirective,
+    optimize_size: bool,
+    state: &super::state::CodegenState,
+) -> FxHashSet<String> {
+    let alignment = DataAlignment::new(module, ptr_dir, optimize_size);
+    let mut out = FxHashSet::default();
+    for g in &module.globals {
+        if g.is_extern
+            || g.is_weak
+            || g.is_common
+            || g.is_thread_local
+            || state.needs_got_for_addr(&g.name)
+        {
+            continue;
+        }
+        if alignment.effective(g) >= 16 {
+            out.insert(g.name.clone());
+        }
+    }
+    out
+}
+
+/// Propagate 16-byte pointer alignment and mod-16 integer offsets through `func`.
+/// Handles both SSA (`Phi`) and post-`phi_eliminate` multi-def (`Copy`) IR.
+pub(crate) fn compute_ptr_alignment_16(
+    func: &IrFunction,
+    aligned16_allocas: &FxHashSet<u32>,
+    aligned16_globals: &FxHashSet<String>,
+    aligned16_params: Option<&FxHashSet<usize>>,
+) -> (FxHashSet<u32>, FxHashSet<u32>) {
+    let mut defs: FxHashMap<u32, Vec<&Instruction>> = FxHashMap::default();
+    let mut unsafe_vals: FxHashSet<u32> = FxHashSet::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Instruction::InlineAsm { outputs, .. } = inst {
+                for (_, val, _) in outputs {
+                    unsafe_vals.insert(val.0);
+                }
+                continue;
+            }
+            if let Some(dest) = inst.dest() {
+                defs.entry(dest.0).or_default().push(inst);
+            }
+        }
+    }
+    for bad in &unsafe_vals {
+        defs.remove(bad);
+    }
+
+    let op_mod16 = |op: &Operand, mod16: &FxHashSet<u32>| -> bool {
+        match op {
+            Operand::Const(c) => c.to_i64().is_some_and(|k| k.rem_euclid(16) == 0),
+            Operand::Value(v) => mod16.contains(&v.0),
+        }
+    };
+    let op_aligned16 = |op: &Operand, aligned16: &FxHashSet<u32>| -> bool {
+        match op {
+            Operand::Const(_) => false,
+            Operand::Value(v) => aligned16.contains(&v.0),
+        }
+    };
+
+    let mut mod16: FxHashSet<u32> = defs.keys().copied().collect();
+    let mut aligned16: FxHashSet<u32> = defs.keys().copied().collect();
+
+    loop {
+        let mut changed = false;
+        let cur_mod16 = mod16.clone();
+        let cur_aligned16 = aligned16.clone();
+
+        mod16.retain(|&vid| {
+            let Some(insts) = defs.get(&vid) else {
+                return false;
+            };
+            let ok = insts.iter().all(|inst| match inst {
+                Instruction::Copy { src, .. } => op_mod16(src, &cur_mod16),
+                Instruction::Cast {
+                    src,
+                    from_ty,
+                    to_ty,
+                    ..
+                } => from_ty.is_integer() && to_ty.is_integer() && op_mod16(src, &cur_mod16),
+                Instruction::BinOp {
+                    op, lhs, rhs, ty, ..
+                } if ty.is_integer() => match op {
+                    IrBinOp::Add | IrBinOp::Sub | IrBinOp::Or | IrBinOp::Xor => {
+                        op_mod16(lhs, &cur_mod16) && op_mod16(rhs, &cur_mod16)
+                    }
+                    IrBinOp::Mul => op_mod16(lhs, &cur_mod16) || op_mod16(rhs, &cur_mod16),
+                    IrBinOp::Shl => {
+                        op_mod16(lhs, &cur_mod16)
+                            || matches!(
+                                rhs,
+                                Operand::Const(c)
+                                    if c.to_i64().is_some_and(|s| s >= 4 && s < (ty.size() as i64) * 8)
+                            )
+                    }
+                    IrBinOp::And => op_mod16(lhs, &cur_mod16) || op_mod16(rhs, &cur_mod16),
+                    _ => false,
+                },
+                Instruction::Select {
+                    true_val,
+                    false_val,
+                    ty,
+                    ..
+                } if ty.is_integer() => {
+                    op_mod16(true_val, &cur_mod16) && op_mod16(false_val, &cur_mod16)
+                }
+                Instruction::Phi { incoming, ty, .. }
+                    if ty.is_integer() && !incoming.is_empty() =>
+                {
+                    incoming.iter().all(|(op, _)| op_mod16(op, &cur_mod16))
+                }
+                _ => false,
+            });
+            if !ok {
+                changed = true;
+            }
+            ok
+        });
+
+        aligned16.retain(|&vid| {
+            let Some(insts) = defs.get(&vid) else {
+                return false;
+            };
+            let ok = insts.iter().all(|inst| match inst {
+                Instruction::Alloca { dest, .. } => aligned16_allocas.contains(&dest.0),
+                Instruction::GlobalAddr { name, .. } => aligned16_globals.contains(name),
+                Instruction::ParamRef {
+                    param_idx,
+                    ty: IrType::Ptr,
+                    ..
+                } => aligned16_params.is_some_and(|s| s.contains(param_idx)),
+                Instruction::Copy { src, .. } => op_aligned16(src, &cur_aligned16),
+                Instruction::Cast {
+                    src,
+                    from_ty,
+                    to_ty,
+                    ..
+                } => {
+                    matches!(from_ty, IrType::Ptr | IrType::I64 | IrType::U64)
+                        && matches!(to_ty, IrType::Ptr | IrType::I64 | IrType::U64)
+                        && op_aligned16(src, &cur_aligned16)
+                }
+                Instruction::GetElementPtr { base, offset, .. } => {
+                    cur_aligned16.contains(&base.0) && cur_mod16_op(offset, &cur_mod16)
+                }
+                Instruction::BinOp {
+                    op: op @ (IrBinOp::Add | IrBinOp::Sub),
+                    lhs,
+                    rhs,
+                    ty,
+                    ..
+                } if matches!(ty, IrType::Ptr | IrType::I64 | IrType::U64) => {
+                    (op_aligned16(lhs, &cur_aligned16) && op_mod16(rhs, &cur_mod16))
+                        || (matches!(op, IrBinOp::Add)
+                            && op_aligned16(rhs, &cur_aligned16)
+                            && op_mod16(lhs, &cur_mod16))
+                }
+                Instruction::BinOp {
+                    op: IrBinOp::And,
+                    lhs,
+                    rhs,
+                    ty,
+                    ..
+                } if matches!(ty, IrType::Ptr | IrType::I64 | IrType::U64) => {
+                    op_mod16(lhs, &cur_mod16) || op_mod16(rhs, &cur_mod16)
+                }
+                Instruction::Select {
+                    true_val,
+                    false_val,
+                    ..
+                } => {
+                    op_aligned16(true_val, &cur_aligned16)
+                        && op_aligned16(false_val, &cur_aligned16)
+                }
+                Instruction::Phi { incoming, .. } if !incoming.is_empty() => incoming
+                    .iter()
+                    .all(|(op, _)| op_aligned16(op, &cur_aligned16)),
+                _ => false,
+            });
+            if !ok {
+                changed = true;
+            }
+            ok
+        });
+
+        if !changed {
+            break;
+        }
+    }
+
+    // Groundedness check: ensure every surviving value is reachable from a
+    // constant / leaf alignment source rather than an isolated dead cycle.
+    let mut grounded_mod16: FxHashSet<u32> = FxHashSet::default();
+    let mut grounded_aligned16: FxHashSet<u32> = FxHashSet::default();
+    loop {
+        let mut changed = false;
+        for &vid in &mod16 {
+            if grounded_mod16.contains(&vid) {
+                continue;
+            }
+            let insts = &defs[&vid];
+            let has_ground = insts.iter().any(|inst| match inst {
+                Instruction::Copy { src, .. } | Instruction::Cast { src, .. } => {
+                    op_mod16(src, &grounded_mod16)
+                }
+                Instruction::BinOp {
+                    op: IrBinOp::Shl,
+                    lhs,
+                    rhs,
+                    ..
+                } => {
+                    op_mod16(lhs, &grounded_mod16)
+                        || matches!(rhs, Operand::Const(c) if c.to_i64().is_some_and(|s| s >= 4))
+                }
+                Instruction::BinOp {
+                    op: IrBinOp::Mul | IrBinOp::And,
+                    lhs,
+                    rhs,
+                    ..
+                } => op_mod16(lhs, &grounded_mod16) || op_mod16(rhs, &grounded_mod16),
+                Instruction::BinOp { lhs, rhs, .. } => {
+                    op_mod16(lhs, &grounded_mod16) && op_mod16(rhs, &grounded_mod16)
+                }
+                Instruction::Select {
+                    true_val,
+                    false_val,
+                    ..
+                } => op_mod16(true_val, &grounded_mod16) || op_mod16(false_val, &grounded_mod16),
+                Instruction::Phi { incoming, .. } => {
+                    incoming.iter().any(|(op, _)| op_mod16(op, &grounded_mod16))
+                }
+                _ => false,
+            });
+            if has_ground {
+                grounded_mod16.insert(vid);
+                changed = true;
+            }
+        }
+        for &vid in &aligned16 {
+            if grounded_aligned16.contains(&vid) {
+                continue;
+            }
+            let insts = &defs[&vid];
+            let has_ground = insts.iter().any(|inst| match inst {
+                Instruction::Alloca { .. }
+                | Instruction::GlobalAddr { .. }
+                | Instruction::ParamRef { .. } => true,
+                Instruction::Copy { src, .. } | Instruction::Cast { src, .. } => {
+                    op_aligned16(src, &grounded_aligned16)
+                }
+                Instruction::GetElementPtr { base, .. } => grounded_aligned16.contains(&base.0),
+                Instruction::BinOp {
+                    op: IrBinOp::Add | IrBinOp::Sub,
+                    lhs,
+                    rhs,
+                    ..
+                } => {
+                    op_aligned16(lhs, &grounded_aligned16) || op_aligned16(rhs, &grounded_aligned16)
+                }
+                Instruction::BinOp {
+                    op: IrBinOp::And,
+                    lhs,
+                    rhs,
+                    ..
+                } => op_mod16(lhs, &grounded_mod16) || op_mod16(rhs, &grounded_mod16),
+                Instruction::Select {
+                    true_val,
+                    false_val,
+                    ..
+                } => {
+                    op_aligned16(true_val, &grounded_aligned16)
+                        || op_aligned16(false_val, &grounded_aligned16)
+                }
+                Instruction::Phi { incoming, .. } => incoming
+                    .iter()
+                    .any(|(op, _)| op_aligned16(op, &grounded_aligned16)),
+                _ => false,
+            });
+            if has_ground {
+                grounded_aligned16.insert(vid);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    (grounded_aligned16, grounded_mod16)
+}
+
+#[inline]
+fn cur_mod16_op(op: &Operand, mod16: &FxHashSet<u32>) -> bool {
+    match op {
+        Operand::Const(c) => c.to_i64().is_some_and(|k| k.rem_euclid(16) == 0),
+        Operand::Value(v) => mod16.contains(&v.0),
+    }
+}
+
+/// For internal-linkage, non-address-taken functions in `module`, find pointer
+/// parameters whose arguments are 16-byte aligned at every direct call site.
+pub(crate) fn compute_aligned16_static_params(
+    module: &IrModule,
+    aligned16_globals: &FxHashSet<String>,
+    optimize_size: bool,
+) -> FxHashMap<String, FxHashSet<usize>> {
+    if crate::common::types::target_is_32bit() {
+        return FxHashMap::default();
+    }
+
+    let mut escaped: FxHashSet<String> = FxHashSet::default();
+    escaped.extend(module.externally_visible_symbols.iter().cloned());
+    escaped.extend(module.constructors.iter().cloned());
+    escaped.extend(module.destructors.iter().cloned());
+    for (alias, target, _) in &module.aliases {
+        escaped.insert(alias.clone());
+        escaped.insert(target.clone());
+    }
+    for (sym, resolver, _, _) in &module.ifuncs {
+        escaped.insert(sym.clone());
+        escaped.insert(resolver.clone());
+    }
+    for (sym, _) in &module.symver_directives {
+        escaped.insert(sym.clone());
+    }
+    for g in &module.globals {
+        g.init.for_each_ref(&mut |name| {
+            escaped.insert(name.to_string());
+        });
+    }
+    for f in &module.functions {
+        if !f.is_static
+            || f.is_declaration
+            || f.is_weak
+            || f.is_used
+            || f.is_naked
+            || f.is_variadic
+            || f.uses_sret
+            || f.is_gnu_inline_def
+            || f.calling_convention != crate::common::types::CallingConvention::Default
+        {
+            escaped.insert(f.name.clone());
+        }
+        for block in &f.blocks {
+            for inst in &block.instructions {
+                match inst {
+                    Instruction::GlobalAddr { name, .. } => {
+                        escaped.insert(name.clone());
+                    }
+                    Instruction::InlineAsm {
+                        template,
+                        input_symbols,
+                        ..
+                    } => {
+                        for sym in input_symbols.iter().flatten() {
+                            let base = sym.split('+').next().unwrap_or(sym);
+                            escaped.insert(base.to_string());
+                        }
+                        for cand in &module.functions {
+                            if template.contains(&cand.name) {
+                                escaped.insert(cand.name.clone());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if !module.toplevel_asm.is_empty() {
+        for asm_str in &module.toplevel_asm {
+            for f in &module.functions {
+                if asm_str.contains(&f.name) {
+                    escaped.insert(f.name.clone());
+                }
+            }
+        }
+    }
+
+    let mut func_by_name: FxHashMap<&str, usize> = FxHashMap::default();
+    for (i, f) in module.functions.iter().enumerate() {
+        if !f.is_declaration {
+            func_by_name.insert(&f.name, i);
+        }
+    }
+
+    // Collect direct calls to candidate functions and verify ABI compatibility.
+    let mut call_sites: Vec<Vec<(usize, &CallInfo)>> = vec![Vec::new(); module.functions.len()];
+    for (caller_idx, caller) in module.functions.iter().enumerate() {
+        if caller.is_declaration {
+            continue;
+        }
+        for block in &caller.blocks {
+            for inst in &block.instructions {
+                if let Instruction::Call { func: callee, info } = inst {
+                    if let Some(&ci) = func_by_name.get(callee.as_str()) {
+                        let cf = &module.functions[ci];
+                        if info.is_variadic
+                            || info.is_sret
+                            || info.calling_convention != cf.calling_convention
+                            || info.args.len() != cf.params.len()
+                        {
+                            escaped.insert(cf.name.clone());
+                        } else {
+                            call_sites[ci].push((caller_idx, info));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Per-function local allocas guaranteed 16B aligned by slot_assignment.
+    let func_allocas: Vec<FxHashSet<u32>> = module
+        .functions
+        .iter()
+        .map(|f| {
+            let has_dyn_alloca = f.blocks.iter().any(|b| {
+                b.instructions.iter().any(|i| {
+                    matches!(
+                        i,
+                        Instruction::DynAlloca { .. } | Instruction::StackRestore { .. }
+                    )
+                })
+            });
+            if f.is_naked
+                || has_dyn_alloca
+                || f.calling_convention != crate::common::types::CallingConvention::Default
+            {
+                return FxHashSet::default();
+            }
+            let param_set: FxHashSet<u32> = f.param_alloca_values.iter().map(|v| v.0).collect();
+            let mut set = FxHashSet::default();
+            for block in &f.blocks {
+                for inst in &block.instructions {
+                    if let Instruction::Alloca {
+                        dest, size, align, ..
+                    } = inst
+                    {
+                        let is_param = param_set.contains(&dest.0);
+                        if !is_param
+                            && *size <= i32::MAX as usize
+                            && ((*align >= 16 && align.is_power_of_two())
+                                || (*size >= 16 && !optimize_size))
+                        {
+                            set.insert(dest.0);
+                        }
+                    }
+                }
+            }
+            set
+        })
+        .collect();
+
+    let mut candidate_params: Vec<FxHashSet<usize>> = module
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            if escaped.contains(&f.name) || call_sites[i].is_empty() {
+                return FxHashSet::default();
+            }
+            f.params
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.ty == IrType::Ptr && p.struct_size.is_none())
+                .map(|(pi, _)| pi)
+                .collect()
+        })
+        .collect();
+
+    // Optimistic fixpoint: drop any param not proven 16B aligned at all call sites.
+    loop {
+        let mut func_aligned_vals: Vec<FxHashSet<u32>> = Vec::with_capacity(module.functions.len());
+        for (i, f) in module.functions.iter().enumerate() {
+            if f.is_declaration {
+                func_aligned_vals.push(FxHashSet::default());
+                continue;
+            }
+            let (a16, _) = compute_ptr_alignment_16(
+                f,
+                &func_allocas[i],
+                aligned16_globals,
+                Some(&candidate_params[i]),
+            );
+            func_aligned_vals.push(a16);
+        }
+
+        let mut changed = false;
+        for (ci, sites) in call_sites.iter().enumerate() {
+            if candidate_params[ci].is_empty() {
+                continue;
+            }
+            let before = candidate_params[ci].len();
+            candidate_params[ci].retain(|&pi| {
+                sites.iter().all(|(caller_idx, info)| {
+                    info.arg_types.get(pi) == Some(&IrType::Ptr)
+                        && info.struct_arg_sizes.get(pi).copied().flatten().is_none()
+                        && matches!(
+                            info.args.get(pi),
+                            Some(Operand::Value(v)) if func_aligned_vals[*caller_idx].contains(&v.0)
+                        )
+                })
+            });
+            if candidate_params[ci].len() != before {
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut result = FxHashMap::default();
+    for (i, f) in module.functions.iter().enumerate() {
+        if !candidate_params[i].is_empty() {
+            result.insert(f.name.clone(), std::mem::take(&mut candidate_params[i]));
+        }
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -618,5 +1145,172 @@ mod tests {
         global.size = 8;
         global.align = 8;
         assert_eq!(policy.effective(&global), 8);
+    }
+
+    #[test]
+    fn compute_ptr_alignment_16_propagates_gep_and_rejects_ungrounded_cycles() {
+        let mut func = IrFunction::new("f".into(), IrType::Void, vec![], false);
+        func.blocks.push(BasicBlock {
+            label: BlockId(0),
+            source_spans: vec![],
+            source_inline_ids: Vec::new(),
+            instructions: vec![
+                Instruction::Alloca {
+                    dest: Value(1),
+                    ty: IrType::U64,
+                    size: 64,
+                    align: 16,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::GlobalAddr {
+                    dest: Value(2),
+                    name: "aligned_buf".into(),
+                },
+                Instruction::BinOp {
+                    dest: Value(3),
+                    op: IrBinOp::Shl,
+                    lhs: Operand::Value(Value(99)),
+                    rhs: Operand::Const(IrConst::I64(4)),
+                    ty: IrType::I64,
+                },
+                Instruction::GetElementPtr {
+                    dest: Value(4),
+                    base: Value(1),
+                    offset: Operand::Value(Value(3)),
+                    ty: IrType::Ptr,
+                },
+                Instruction::GetElementPtr {
+                    dest: Value(5),
+                    base: Value(2),
+                    offset: Operand::Const(IrConst::I64(4)),
+                    ty: IrType::Ptr,
+                },
+                // Self-referencing phi cycle with no ground must not pass groundedness.
+                Instruction::Phi {
+                    dest: Value(6),
+                    ty: IrType::I64,
+                    incoming: vec![(Operand::Value(Value(6)), BlockId(0))],
+                },
+                Instruction::BinOp {
+                    dest: Value(7),
+                    op: IrBinOp::And,
+                    lhs: Operand::Value(Value(99)),
+                    rhs: Operand::Value(Value(6)),
+                    ty: IrType::I64,
+                },
+            ],
+            terminator: Terminator::Return(None),
+        });
+        let allocas: FxHashSet<u32> = [1].into_iter().collect();
+        let globals: FxHashSet<String> = ["aligned_buf".to_string()].into_iter().collect();
+        let (a16, m16) = compute_ptr_alignment_16(&func, &allocas, &globals, None);
+        assert!(a16.contains(&1));
+        assert!(a16.contains(&2));
+        assert!(m16.contains(&3));
+        assert!(a16.contains(&4));
+        assert!(!a16.contains(&5));
+        assert!(!m16.contains(&6));
+        assert!(!a16.contains(&7));
+    }
+
+    #[test]
+    fn compute_aligned16_static_params_proves_call_site_alignment_and_rejects_escaped() {
+        use crate::ir::reexports::IrParam;
+        let ptr_param = || IrParam {
+            ty: IrType::Ptr,
+            noalias: false,
+            struct_size: None,
+            struct_align: None,
+            param_align: None,
+            struct_eightbyte_classes: vec![],
+            is_f128_sse: false,
+            fp_agg_class: None,
+        };
+        let mut module = IrModule::new();
+        module.globals.push(IrGlobal {
+            name: "g16".into(),
+            ty: IrType::I32,
+            size: 64,
+            align: 4,
+            init: GlobalInit::Zero,
+            is_static: true,
+            is_extern: false,
+            is_common: false,
+            section: None,
+            is_weak: false,
+            visibility: None,
+            has_explicit_align: false,
+            is_const: false,
+            is_used: false,
+            is_retain: false,
+            is_nocommon: false,
+            is_thread_local: false,
+        });
+
+        let mut helper = IrFunction::new(
+            "helper".into(),
+            IrType::Void,
+            vec![ptr_param(), ptr_param()],
+            false,
+        );
+        helper.is_static = true;
+        helper.blocks.push(BasicBlock {
+            label: BlockId(0),
+            source_spans: vec![],
+            source_inline_ids: Vec::new(),
+            instructions: vec![],
+            terminator: Terminator::Return(None),
+        });
+
+        let mut caller = IrFunction::new("caller".into(), IrType::Void, vec![], false);
+        caller.blocks.push(BasicBlock {
+            label: BlockId(0),
+            source_spans: vec![],
+            source_inline_ids: Vec::new(),
+            instructions: vec![
+                Instruction::Alloca {
+                    dest: Value(1),
+                    ty: IrType::I32,
+                    size: 32,
+                    align: 4,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::GlobalAddr {
+                    dest: Value(2),
+                    name: "g16".into(),
+                },
+                Instruction::GetElementPtr {
+                    dest: Value(3),
+                    base: Value(2),
+                    offset: Operand::Const(IrConst::I64(4)),
+                    ty: IrType::Ptr,
+                },
+                call(
+                    "helper",
+                    vec![Operand::Value(Value(1)), Operand::Value(Value(3))],
+                ),
+            ],
+            terminator: Terminator::Return(None),
+        });
+
+        module.functions.push(helper);
+        module.functions.push(caller);
+        let globals: FxHashSet<String> = ["g16".to_string()].into_iter().collect();
+        let params = compute_aligned16_static_params(&module, &globals, false);
+        let helper_params = params.get("helper").expect("param 0 should be proven");
+        assert!(helper_params.contains(&0));
+        assert!(!helper_params.contains(&1));
+
+        // Taking helper's address invalidates static param alignment.
+        module.functions[1].blocks[0]
+            .instructions
+            .push(Instruction::GlobalAddr {
+                dest: Value(4),
+                name: "helper".into(),
+            });
+        let escaped_params = compute_aligned16_static_params(&module, &globals, false);
+        assert!(!escaped_params.contains_key("helper"));
     }
 }

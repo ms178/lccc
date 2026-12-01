@@ -408,11 +408,7 @@ pub(super) fn classify_instructions(
         && !state.disable_regalloc
         && alloca_sharing::enabled()
         && !alloca_sharing::has_irregular_control(func);
-    let param_allocas: FxHashSet<u32> = if share_slots {
-        func.param_alloca_values.iter().map(|v| v.0).collect()
-    } else {
-        FxHashSet::default()
-    };
+    let all_param_allocas: FxHashSet<u32> = func.param_alloca_values.iter().map(|v| v.0).collect();
 
     if func.ssp.stack_guard_alloca.is_some() {
         classify_ssp_allocas(
@@ -447,6 +443,7 @@ pub(super) fn classify_instructions(
                 if *semantic_volatile {
                     state.volatile_alloca_values.insert(dest.0);
                 }
+                let is_param_alloca = all_param_allocas.contains(&dest.0);
                 classify_alloca(
                     state,
                     dest,
@@ -455,6 +452,7 @@ pub(super) fn classify_instructions(
                     *align,
                     *semantic_volatile,
                     false,
+                    is_param_alloca,
                     ctx,
                     assign_slot,
                     non_local_space,
@@ -462,7 +460,7 @@ pub(super) fn classify_instructions(
                     block_space,
                     max_block_local_space,
                     defer_giant,
-                    (share_slots && !param_allocas.contains(&dest.0)).then_some(&mut shared),
+                    (share_slots && !is_param_alloca).then_some(&mut shared),
                 );
             } else if let Instruction::InlineAsm {
                 outputs,
@@ -731,6 +729,7 @@ fn classify_ssp_allocas(
                 if *semantic_volatile {
                     state.volatile_alloca_values.insert(dest.0);
                 }
+                let is_param_alloca = param_set.contains(&dest.0);
                 classify_alloca(
                     state,
                     dest,
@@ -739,6 +738,7 @@ fn classify_ssp_allocas(
                     *align,
                     *semantic_volatile,
                     is_buffer,
+                    is_param_alloca,
                     ctx,
                     assign_slot,
                     non_local_space,
@@ -746,7 +746,7 @@ fn classify_ssp_allocas(
                     block_space,
                     max_block_local_space,
                     defer_giant,
-                    (share_slots && !param_set.contains(&dest.0)).then_some(&mut shared),
+                    (share_slots && !is_param_alloca).then_some(&mut shared),
                 );
             }
         }
@@ -767,6 +767,7 @@ fn classify_alloca(
     align: usize,
     semantic_volatile: bool,
     pin_near_canary: bool,
+    is_param_alloca: bool,
     ctx: &StackLayoutContext,
     assign_slot: &impl Fn(i64, i64, i64) -> (i64, i64),
     non_local_space: &mut i64,
@@ -785,7 +786,22 @@ fn classify_alloca(
     // Re-raising it here from `IrParam` undid that proof for every
     // 32-byte `vector_size` parameter the SIMD lowering did not take whole:
     // a per-access `leaq; addq $31; andq $-32` realign for each lane.
-    let effective_align = align;
+    //
+    // Non-parameter local objects of >= 16 bytes on 64-bit targets (outside
+    // size builds) get at least 16-byte stack alignment so SSE/VEX vector
+    // accesses on local buffers (e.g. ChaCha state / stack arrays) can use
+    // aligned loads/stores and fold into arithmetic instructions.
+    let effective_align = if !is_param_alloca
+        && size >= 16
+        && size <= i32::MAX as usize
+        && align < 16
+        && !crate::common::types::target_is_32bit()
+        && !state.optimize_size
+    {
+        16
+    } else {
+        align
+    };
     let extra = if effective_align > 16 {
         effective_align - 1
     } else {
@@ -850,7 +866,7 @@ fn classify_alloca(
     // exists -- and in a function with a dynamic alloca, which moves `%rsp`
     // behind the allocator's back. Ordinary frames never reach this branch.
     if size > i32::MAX as usize {
-        defer_giant.push((dest.0, raw_size + extra as i64, align as i64));
+        defer_giant.push((dest.0, raw_size + extra as i64, effective_align as i64));
         return;
     }
 
@@ -872,7 +888,7 @@ fn classify_alloca(
     if effective_align <= 16 && !semantic_volatile && !pin_near_canary && !use_block_in_loop {
         if let Some(&use_block) = ctx.coalescable_allocas.single_block.get(&dest.0) {
             let alloca_size = raw_size + extra as i64;
-            let alloca_align = align as i64;
+            let alloca_align = effective_align as i64;
             let bs = block_space.entry(use_block).or_insert(0);
             let before = *bs;
             let (_, new_space) = assign_slot(*bs, alloca_size, alloca_align);
@@ -900,11 +916,15 @@ fn classify_alloca(
         shared.push(SharedCandidate {
             id: dest.0,
             size: raw_size + extra as i64,
-            align: align as i64,
+            align: effective_align as i64,
         });
         return;
     }
-    let (slot, new_space) = assign_slot(*non_local_space, raw_size + extra as i64, align as i64);
+    let (slot, new_space) = assign_slot(
+        *non_local_space,
+        raw_size + extra as i64,
+        effective_align as i64,
+    );
     state.value_locations.insert(dest.0, StackSlot(slot));
     *non_local_space = new_space;
 }

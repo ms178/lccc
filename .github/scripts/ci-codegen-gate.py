@@ -87,6 +87,17 @@ through `%rax` instead of clobbering its dead source. Static size is the
 wrong metric for a hot-path/cold-path split, same charter as the stencil5
 and chacha20 notes above.
 
+Baseline notes (2026-11-30): `--update-baseline` for 16-byte stack/global/static-
+param alignment propagation and FPO slot congruence packing. Only `chacha20_block`
+changes (all other 10 workloads are identical): `insns` 235→230 (−5), `stackmem`
+33→32 (−1), `pushes` 4→4, `moves` 12→13 (+1). Static-parameter alignment
+propagation lets `chacha20_core` fold four `movups` loads directly into
+`paddd [disp](%rsi), %xmm*`, while compacting FPO `>= 16B` slot alignment
+shrinks `chacha20_core` (`subq $104`→`$88`) and `main` (`subq $232`→`$200`).
+Compacting `main` places `test_out` at `0(%rsp)`, turning `leaq 8(%rsp), %rdi`
+(not matched by `moves`) into the shorter `movq %rsp, %rdi` (counted by
+`moves` because `"(" not in line`).
+
 Usage:
     python3 ci-codegen-gate.py --lccc target/fastbuild/lccc
     python3 ci-codegen-gate.py --lccc ... --update-baseline

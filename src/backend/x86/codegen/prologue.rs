@@ -8,6 +8,7 @@ use crate::backend::call_abi::{ParamClass, classify_params};
 use crate::backend::generation::{ParamAllocaIndex, calculate_stack_space_common};
 use crate::backend::liveness::{
     LiveInterval, for_each_operand_in_instruction, for_each_operand_in_terminator,
+    for_each_value_use_in_instruction,
 };
 use crate::backend::regalloc::PhysReg;
 use crate::backend::state::StackSlot;
@@ -630,6 +631,9 @@ enum CaptureDst {
 
 impl X86Codegen {
     pub(super) fn calculate_stack_space_impl(&mut self, func: &IrFunction) -> i64 {
+        self.aligned16_values.clear();
+        self.mod16_values.clear();
+        self.remat_zero_allocas.clear();
         self.masked_guard_splats = collect_masked_guard_splats(func);
         self.masked_guard_zero_splats = collect_zero_splats(func, &self.masked_guard_splats);
         // ms178 debug: dump IR per function
@@ -2772,19 +2776,7 @@ impl X86Codegen {
                 } else {
                     (alloc_size + 7) & !7
                 };
-                let mut new_space =
-                    ((space + alloc + effective_align - 1) / effective_align) * effective_align;
-                // FPO: the virtual frame base (rsp + frame_size) is entry %rsp,
-                // which is ≡ 8 (mod 16) because the caller's CALL pushed the return
-                // address. A slot assigned here at offset ≡ 0 (mod A) therefore
-                // lands at ≡ 8 (mod 16) — misaligned for any A >= 16. Shifting the
-                // slot by 8 makes the final address (entry_rsp + offset) ≡
-                // (8 + A-8) = 0 (mod A), exactly right for every power-of-two
-                // alignment >= 16 (16, 32, 64, ...). (rbp mode is unaffected:
-                // %rbp = entry_rsp - 8 is already 16-aligned.)
-                if fpo && effective_align >= 16 {
-                    new_space += 8;
-                }
+                let new_space = fpo_align_new_space(space, alloc, effective_align, fpo);
                 (-new_space, new_space)
             },
             &reg_assigned,
@@ -3712,6 +3704,55 @@ impl X86Codegen {
             }
         }
         self.emit_apply_args_capture();
+        self.populate_alignment_and_zero_remat(func);
+    }
+
+    fn populate_alignment_and_zero_remat(&mut self, func: &IrFunction) {
+        if !func.is_naked && !crate::common::types::target_is_32bit() && !self.state.has_dyn_alloca
+        {
+            let param_allocas: FxHashSet<u32> =
+                func.param_alloca_values.iter().map(|v| v.0).collect();
+            let mut aligned16_allocas = FxHashSet::default();
+            for block in &func.blocks {
+                for inst in &block.instructions {
+                    if let Instruction::Alloca { dest, .. } = inst {
+                        if param_allocas.contains(&dest.0) {
+                            continue;
+                        }
+                        let is_aligned = match self.state.resolve_slot_addr(dest.0) {
+                            Some(crate::backend::state::SlotAddr::Direct(slot)) => {
+                                slot.0 < 0
+                                    && if self.state.out.use_rsp_addressing {
+                                        self.state.out.rsp_frame_size > 0
+                                            && slot.0.rem_euclid(16) == 8
+                                    } else {
+                                        slot.0.rem_euclid(16) == 0
+                                    }
+                            }
+                            Some(crate::backend::state::SlotAddr::OverAligned(_, align)) => {
+                                align >= 16 && align.is_power_of_two()
+                            }
+                            _ => false,
+                        };
+                        if is_aligned {
+                            aligned16_allocas.insert(dest.0);
+                        }
+                    }
+                }
+            }
+            let (a16, m16) = crate::backend::global_alignment::compute_ptr_alignment_16(
+                func,
+                &aligned16_allocas,
+                &self.state.aligned16_globals,
+                self.state.aligned16_static_params.get(&func.name),
+            );
+            self.aligned16_values = a16;
+            self.mod16_values = m16;
+        }
+        if !func.is_naked {
+            self.remat_zero_allocas =
+                collect_remat_zero_allocas(func, &self.state.volatile_alloca_values);
+        }
     }
 
     /// Preserve source-level volatile semantics through the late text
@@ -5431,6 +5472,167 @@ fn fpo_frame_size(raw_space: i64, has_calls: bool) -> i64 {
     ((raw_space + 7) & !15) + 8
 }
 
+#[inline]
+fn fpo_align_new_space(space: i64, alloc: i64, effective_align: i64, fpo: bool) -> i64 {
+    // FPO: the virtual frame base (rsp + frame_size) is entry %rsp,
+    // which is ≡ 8 (mod 16) because the caller's CALL pushed the return
+    // address. A slot assigned here at offset ≡ 0 (mod A) therefore
+    // lands at ≡ 8 (mod 16) — misaligned for any A >= 16. Aligning
+    // `new_space - 8` up to `effective_align` and adding 8 back
+    // finds the smallest `new_space >= space + alloc` with
+    // `new_space ≡ 8 (mod effective_align)` so `(entry_rsp - new_space)
+    // ≡ 0 (mod effective_align)` for every power-of-two A >= 16
+    // without wasting an extra A-byte gap when `space + alloc`
+    // already satisfies that congruence. (rbp mode is unaffected:
+    // %rbp = entry_rsp - 8 is already 16-aligned.)
+    if fpo && effective_align >= 16 {
+        let min_end = space + alloc;
+        let adj = (min_end - 8).max(0);
+        ((adj + effective_align - 1) / effective_align) * effective_align + 8
+    } else {
+        ((space + alloc + effective_align - 1) / effective_align) * effective_align
+    }
+}
+
+/// Collect non-volatile, non-parameter allocas (size <= 16) whose sole write
+/// in `func` is a parameterless `Setzero128` / `SetzeroPs128` and whose only
+/// remaining uses are as the vector base operand (`args[0]`) of destructive
+/// `cvtsi2ss` / `cvtsi2sd` instructions. Rematerializing zero directly into
+/// `%xmm0` avoids keeping a hoisted spill slot and reloading it in loops.
+fn collect_remat_zero_allocas(
+    func: &IrFunction,
+    volatile_allocas: &FxHashSet<u32>,
+) -> FxHashSet<u32> {
+    let param_allocas: FxHashSet<u32> = func.param_alloca_values.iter().map(|v| v.0).collect();
+    let mut candidate_allocas: FxHashSet<u32> = FxHashSet::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Instruction::Alloca {
+                dest,
+                size,
+                volatile,
+                ..
+            } = inst
+            {
+                if !*volatile
+                    && *size <= 16
+                    && !param_allocas.contains(&dest.0)
+                    && !volatile_allocas.contains(&dest.0)
+                {
+                    candidate_allocas.insert(dest.0);
+                }
+            }
+        }
+    }
+    if candidate_allocas.is_empty() {
+        return candidate_allocas;
+    }
+
+    let mut zero_defs: FxHashMap<u32, usize> = FxHashMap::default();
+    let mut zero_dest_vals: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut cvt_reads: FxHashMap<u32, usize> = FxHashMap::default();
+    let mut poisoned: FxHashSet<u32> = FxHashSet::default();
+    let mut all_used_vals: FxHashSet<u32> = FxHashSet::default();
+
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            match inst {
+                Instruction::Alloca { dest, .. } if candidate_allocas.contains(&dest.0) => {}
+                Instruction::Intrinsic {
+                    dest,
+                    dest_ptr: Some(d),
+                    op: IntrinsicOp::Setzero128 | IntrinsicOp::SetzeroPs128,
+                    args,
+                } if args.is_empty() && candidate_allocas.contains(&d.0) => {
+                    *zero_defs.entry(d.0).or_insert(0) += 1;
+                    if let Some(dv) = dest {
+                        if dv.0 == d.0 {
+                            poisoned.insert(d.0);
+                        } else {
+                            zero_dest_vals.insert(d.0, dv.0);
+                        }
+                    }
+                }
+                Instruction::Intrinsic {
+                    dest,
+                    dest_ptr,
+                    op:
+                        IntrinsicOp::CvtSi2Ss128
+                        | IntrinsicOp::CvtSi2Sd128
+                        | IntrinsicOp::CvtSi2Ss64_128
+                        | IntrinsicOp::CvtSi2Sd64_128,
+                    args,
+                } => {
+                    if let Some(d) = dest {
+                        if candidate_allocas.contains(&d.0) {
+                            poisoned.insert(d.0);
+                        }
+                    }
+                    if let Some(dp) = dest_ptr {
+                        if candidate_allocas.contains(&dp.0) {
+                            poisoned.insert(dp.0);
+                        }
+                        all_used_vals.insert(dp.0);
+                    }
+                    for (idx, arg) in args.iter().enumerate() {
+                        if let Operand::Value(v) = arg {
+                            all_used_vals.insert(v.0);
+                            if candidate_allocas.contains(&v.0) {
+                                if idx == 0 {
+                                    *cvt_reads.entry(v.0).or_insert(0) += 1;
+                                } else {
+                                    poisoned.insert(v.0);
+                                }
+                            }
+                        }
+                    }
+                }
+                other => {
+                    if let Some(d) = other.dest() {
+                        if candidate_allocas.contains(&d.0) {
+                            poisoned.insert(d.0);
+                        }
+                    }
+                    for_each_operand_in_instruction(other, |op| {
+                        if let Operand::Value(v) = op {
+                            all_used_vals.insert(v.0);
+                            if candidate_allocas.contains(&v.0) {
+                                poisoned.insert(v.0);
+                            }
+                        }
+                    });
+                    for_each_value_use_in_instruction(other, |v| {
+                        all_used_vals.insert(v.0);
+                        if candidate_allocas.contains(&v.0) {
+                            poisoned.insert(v.0);
+                        }
+                    });
+                }
+            }
+        }
+        for_each_operand_in_terminator(&block.terminator, |op| {
+            if let Operand::Value(v) = op {
+                all_used_vals.insert(v.0);
+                if candidate_allocas.contains(&v.0) {
+                    poisoned.insert(v.0);
+                }
+            }
+        });
+    }
+
+    candidate_allocas
+        .into_iter()
+        .filter(|v| {
+            !poisoned.contains(v)
+                && zero_defs.get(v).copied() == Some(1)
+                && zero_dest_vals
+                    .get(v)
+                    .is_none_or(|dv| !all_used_vals.contains(dv))
+                && cvt_reads.get(v).copied().unwrap_or(0) >= 1
+        })
+        .collect()
+}
+
 /// A function containing a PERF-41 strict-reciprocal op keeps its contracted
 /// SSE2 two-packet spelling under AVX-only (tests/regression/
 /// check_strict_computed_recip_codegen.sh). Such a function must not carry the
@@ -6359,5 +6561,99 @@ mod xmm128_traffic_tests {
             collect_i128_block_copies(&as_address),
             [4].into_iter().collect::<FxHashSet<u32>>()
         );
+    }
+
+    #[test]
+    fn collect_remat_zero_allocas_selects_only_clean_cvtsi2_readers() {
+        use crate::ir::reexports::{BasicBlock, BlockId};
+        let mut func = IrFunction::new("f".into(), IrType::Void, vec![], false);
+        func.blocks.push(BasicBlock {
+            label: BlockId(0),
+            source_spans: vec![],
+            source_inline_ids: Vec::new(),
+            instructions: vec![
+                // Clean zero alloca feeding CvtSi2Ss128
+                Instruction::Alloca {
+                    dest: Value(1),
+                    ty: IrType::F32,
+                    size: 16,
+                    align: 16,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::Intrinsic {
+                    dest: Some(Value(10)),
+                    op: IntrinsicOp::SetzeroPs128,
+                    dest_ptr: Some(Value(1)),
+                    args: vec![],
+                },
+                Instruction::Alloca {
+                    dest: Value(2),
+                    ty: IrType::F32,
+                    size: 16,
+                    align: 16,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::Intrinsic {
+                    dest: None,
+                    op: IntrinsicOp::CvtSi2Ss128,
+                    dest_ptr: Some(Value(2)),
+                    args: vec![
+                        Operand::Value(Value(1)),
+                        Operand::Const(crate::ir::reexports::IrConst::I32(7)),
+                    ],
+                },
+                // Disqualified: also read by Punpcklbw128 (must remain hoisted!)
+                Instruction::Alloca {
+                    dest: Value(3),
+                    ty: IrType::I128,
+                    size: 16,
+                    align: 16,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::Intrinsic {
+                    dest: None,
+                    op: IntrinsicOp::Setzero128,
+                    dest_ptr: Some(Value(3)),
+                    args: vec![],
+                },
+                Instruction::Intrinsic {
+                    dest: None,
+                    op: IntrinsicOp::CvtSi2Sd128,
+                    dest_ptr: Some(Value(2)),
+                    args: vec![
+                        Operand::Value(Value(3)),
+                        Operand::Const(crate::ir::reexports::IrConst::I32(9)),
+                    ],
+                },
+                Instruction::Intrinsic {
+                    dest: None,
+                    op: IntrinsicOp::Punpcklbw128,
+                    dest_ptr: Some(Value(2)),
+                    args: vec![Operand::Value(Value(3)), Operand::Value(Value(2))],
+                },
+            ],
+            terminator: Terminator::Return(None),
+        });
+        let remat = super::collect_remat_zero_allocas(&func, &FxHashSet::default());
+        assert!(remat.contains(&1));
+        assert!(!remat.contains(&3));
+    }
+
+    #[test]
+    fn fpo_slot_alignment_congruence() {
+        // Entry %rsp is 8 mod 16, so FPO slots with align >= 16 must satisfy
+        // new_space ≡ 8 (mod align) without wasting a 16-byte gap when space +
+        // alloc already ends at 8 mod align.
+        assert_eq!(super::fpo_align_new_space(0, 16, 16, true), 24);
+        assert_eq!(super::fpo_align_new_space(8, 16, 16, true), 24);
+        assert_eq!(super::fpo_align_new_space(24, 16, 16, true), 40);
+        assert_eq!(super::fpo_align_new_space(24, 64, 16, true), 88);
+        assert_eq!(super::fpo_align_new_space(88, 64, 16, true), 152);
+        assert_eq!(super::fpo_align_new_space(0, 32, 32, true), 40);
+        assert_eq!(super::fpo_align_new_space(0, 16, 16, false), 16);
+        assert_eq!(super::fpo_align_new_space(24, 16, 16, false), 48);
     }
 }

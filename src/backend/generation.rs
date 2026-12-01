@@ -5414,6 +5414,16 @@ pub fn generate_module(
         optimize_size,
         &referenced_symbols,
     );
+    cg.state().optimize_size = optimize_size;
+    let aligned_globals =
+        super::global_alignment::aligned16_globals(module, ptr_dir, optimize_size, cg.state_ref());
+    let aligned_static_params = super::global_alignment::compute_aligned16_static_params(
+        module,
+        &aligned_globals,
+        optimize_size,
+    );
+    cg.state().aligned16_globals = aligned_globals;
+    cg.state().aligned16_static_params = aligned_static_params;
 
     // Top-level asm("...") (e.g. musl `_start`). Switch to .text first so
     // labels/code land in the correct section.

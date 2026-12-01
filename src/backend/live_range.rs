@@ -237,6 +237,11 @@ pub struct LiveRange {
     /// density-style spill weight: a value with a huge envelope but a tiny
     /// live coverage barely occupies the register.
     pub occupancy_len: u32,
+    /// True when this range (or a coalesced member) is a base of one or more
+    /// constant-offset GEP folds: prefer registers in
+    /// `LinearScanAllocator::fold_base_regs` (avoiding scratch-excluded regs
+    /// such as `%r11`/`%rdx` on x86-64) when one is free.
+    pub prefer_fold_base: bool,
 }
 
 impl LiveRange {
@@ -272,6 +277,7 @@ impl LiveRange {
             span_marked: false,
             cost_boost: 1,
             occupancy_len: 0,
+            prefer_fold_base: false,
         }
     }
 
@@ -1415,6 +1421,9 @@ pub struct LinearScanAllocator {
     /// non-loop-spanning temporaries whose spill cost is at least 4x lower
     /// (keeping the span-pressure valve intact).
     pub phase2c_span_over_local: bool,
+    /// Registers that can serve as constant-offset fold bases (`RegAllocConfig::fold_base_regs`).
+    /// Ranges with `prefer_fold_base` try these before falling back to other pool regs.
+    pub fold_base_regs: Vec<PhysReg>,
 }
 
 impl LinearScanAllocator {
@@ -1456,6 +1465,7 @@ impl LinearScanAllocator {
             total_spans,
             free_slot_victims: false,
             phase2c_span_over_local: false,
+            fold_base_regs: Vec::new(),
         }
     }
 
@@ -1530,22 +1540,65 @@ impl LinearScanAllocator {
     ///    sharing, exactly like the fat `free_until <= start` test it
     ///    generalizes.
     pub fn find_free_register(&mut self, range: &LiveRange) -> Option<PhysReg> {
+        let prefer_fold = range.prefer_fold_base && !self.fold_base_regs.is_empty();
+        let fold_ok = |reg: PhysReg| !prefer_fold || self.fold_base_regs.contains(&reg);
+
         if let Some(hint) = range.reg_hint {
-            if self.is_allocatable_reg(hint) && self.register_compatible(hint, range) {
+            if fold_ok(hint)
+                && self.is_allocatable_reg(hint)
+                && self.register_compatible(hint, range)
+            {
                 return Some(hint);
             }
         } else if let Some(producer) = range.follow_value {
             if let Some(&hint) = self.assignments.get(&producer) {
-                if self.is_allocatable_reg(hint) && self.register_compatible(hint, range) {
+                if fold_ok(hint)
+                    && self.is_allocatable_reg(hint)
+                    && self.register_compatible(hint, range)
+                {
                     return Some(hint);
                 }
             }
         } else if let Some(pref) = range.reg_pref {
-            if self.is_allocatable_reg(pref) && self.register_compatible(pref, range) {
+            if fold_ok(pref)
+                && self.is_allocatable_reg(pref)
+                && self.register_compatible(pref, range)
+            {
                 return Some(pref);
             }
         }
 
+        if let Some(reg) = self.find_free_register_in_pool(range, prefer_fold) {
+            return Some(reg);
+        }
+        if prefer_fold {
+            // Every fold-compatible register in the pool was busy; fall back
+            // to non-fold hint/follow/pref or any free register.
+            if let Some(hint) = range.reg_hint {
+                if self.is_allocatable_reg(hint) && self.register_compatible(hint, range) {
+                    return Some(hint);
+                }
+            } else if let Some(producer) = range.follow_value {
+                if let Some(&hint) = self.assignments.get(&producer) {
+                    if self.is_allocatable_reg(hint) && self.register_compatible(hint, range) {
+                        return Some(hint);
+                    }
+                }
+            } else if let Some(pref) = range.reg_pref {
+                if self.is_allocatable_reg(pref) && self.register_compatible(pref, range) {
+                    return Some(pref);
+                }
+            }
+            return self.find_free_register_in_pool(range, false);
+        }
+        None
+    }
+
+    fn find_free_register_in_pool(
+        &mut self,
+        range: &LiveRange,
+        require_fold_base: bool,
+    ) -> Option<PhysReg> {
         let n = self.available_regs.len();
         if n == 0 {
             return None;
@@ -1560,6 +1613,9 @@ impl LinearScanAllocator {
             for offset in 0..n {
                 let idx = (start + offset) % n;
                 let reg = self.available_regs[idx];
+                if require_fold_base && !self.fold_base_regs.contains(&reg) {
+                    continue;
+                }
                 let touched = self.reg_free_until.get(&reg).is_some_and(|&u| u > 0);
                 let free = if self.segment_mode {
                     self.register_free_for_segments(reg, range)
@@ -1576,6 +1632,9 @@ impl LinearScanAllocator {
         for offset in 0..n {
             let idx = (start + offset) % n;
             let reg = self.available_regs[idx];
+            if require_fold_base && !self.fold_base_regs.contains(&reg) {
+                continue;
+            }
             if self.segment_mode {
                 if self.register_free_for_segments(reg, range) {
                     self.next_reg_idx = idx + 1;
@@ -5074,6 +5133,7 @@ mod tests {
             span_marked: false,
             cost_boost: 1,
             occupancy_len: 0,
+            prefer_fold_base: false,
         };
         r.set_uses(uses);
         r
@@ -6152,5 +6212,25 @@ mod tests {
         alloc.run();
         assert_eq!(alloc.assignments.get(&1), Some(&PhysReg(6)));
         assert!(!alloc.assignments.contains_key(&2));
+    }
+
+    #[test]
+    fn prefer_fold_base_prefers_fold_pool_and_falls_back_when_busy() {
+        // Non-fold reg PhysReg(10) (%r11 on x86) sits ahead of fold-capable
+        // PhysReg(11) (%r10) in available_regs and is also requested as reg_pref:
+        // a fold-base range must still pick PhysReg(11) while free, and fall
+        // back to PhysReg(10) only once PhysReg(11) is occupied.
+        let mut r1 = lr(1, 0, 20, vec![0, 20], 10);
+        r1.prefer_fold_base = true;
+        r1.reg_pref = Some(PhysReg(10));
+
+        let mut r2 = lr(2, 2, 18, vec![2, 18], 10);
+        r2.prefer_fold_base = true;
+
+        let mut alloc = LinearScanAllocator::new(vec![r1, r2], vec![PhysReg(10), PhysReg(11)]);
+        alloc.fold_base_regs = vec![PhysReg(11)];
+        alloc.run();
+        assert_eq!(alloc.assignments.get(&1), Some(&PhysReg(11)));
+        assert_eq!(alloc.assignments.get(&2), Some(&PhysReg(10)));
     }
 }

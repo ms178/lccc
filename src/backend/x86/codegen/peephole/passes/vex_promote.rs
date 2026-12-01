@@ -257,12 +257,19 @@ fn rewrite_line(line: &str, allowed: u32) -> Option<String> {
         lookup(mnemonic)
     }?;
     let dst = *ops.last().unwrap();
-    // Rule 2: an XMM destination whose YMM alias is read on any
+    // Rule 2 & 3: an XMM destination whose YMM alias is read on any
     // control-flow-reachable later line must keep the upper-half-preserving
-    // legacy encoding.
-    if let Some(n) = xmm_index(dst) {
-        if allowed & (1 << n) == 0 {
-            return None;
+    // legacy encoding. Read-only compares only set EFLAGS and never write
+    // either register operand, so both halves of every %xmm/%ymm stay intact.
+    let reads_only = matches!(
+        mnemonic,
+        "ptest" | "ucomiss" | "ucomisd" | "comiss" | "comisd"
+    );
+    if !reads_only {
+        if let Some(n) = xmm_index(dst) {
+            if allowed & (1 << n) == 0 {
+                return None;
+            }
         }
     }
     // Reject anything unusual defensively (masking syntax, x87 operands).
@@ -480,16 +487,40 @@ fn allowed_masks(body: &[&str]) -> Vec<u32> {
         }
         let (mut reads, mut writes) = super::fp_liveness::upper_vector_access_line(text);
         let (mn, operand) = control_instruction(text);
-        if matches!(
+        let is_call = matches!(
             mn,
             "call" | "callq" | "callw" | "calll" | "lcall" | "lcallq" | "lcallw" | "lcalll"
-        ) || is_far_jump(mn)
+        );
+        if is_call {
+            // When the emitter published `# LCCC_CALL_FP <v>` for this call,
+            // only `%xmm0..%xmm(v-1)` carry FP/vector arguments (including
+            // `__m256`/`__m512`); higher upper halves cannot be observed by
+            // the callee. Calls without the marker (handwritten asm, tests,
+            // libcalls) keep the conservative `0xffff` read mask.
+            reads = 0xffff;
+            for line_after in body.iter().skip(i + 1) {
+                let mk = line_after.trim_ascii();
+                if mk.is_empty() {
+                    continue;
+                }
+                if let Some(rest) = mk.strip_prefix("# LCCC_CALL_FP ") {
+                    if let Ok(v) = rest.trim_ascii().parse::<u32>() {
+                        if v <= 8 {
+                            reads = (1u32 << v) - 1;
+                        }
+                    }
+                    break;
+                }
+                if mk.starts_with('#') {
+                    continue;
+                }
+                break;
+            }
+            writes = 0;
+        } else if is_far_jump(mn)
             || mn.starts_with('j') && (operand.starts_with('*') || !labels.contains_key(operand))
         {
             // A target outside this model may observe ANY upper register.
-            // Calls consume arguments BEFORE the ABI clobbers caller-saved
-            // registers. A textual absence of YMM operands proves nothing
-            // about the external callee (including a typed __m256 witness).
             // Reaching all local lines alone is not a proof about that target.
             reads = 0xffff;
             writes = 0;
@@ -1283,5 +1314,65 @@ g:
         let (out, n) = run(src);
         assert_eq!(n, 1, "{out}");
         assert!(out.contains("\tvmovss (%rdi), %xmm1\n"));
+    }
+
+    #[test]
+    fn readonly_compares_promote_even_with_live_ymm_upper() {
+        // Read-only compares write only EFLAGS and never modify their
+        // operands' upper halves, so they promote even when %ymm0's upper half
+        // is observed later, while value-writing scalar ops stay legacy.
+        let src = "\
+g:
+\taddsd %xmm1, %xmm0
+\tucomisd %xmm2, %xmm0
+\tcomisd %xmm3, %xmm0
+\tucomiss %xmm4, %xmm0
+\tcomiss %xmm5, %xmm0
+\tptest %xmm6, %xmm0
+\tvaddpd %ymm2, %ymm0, %ymm0
+\tret
+";
+        let (out, n) = run(src);
+        assert_eq!(n, 5, "{out}");
+        assert!(out.contains("\taddsd %xmm1, %xmm0\n"), "{out}");
+        assert!(out.contains("\tvucomisd %xmm2, %xmm0\n"), "{out}");
+        assert!(out.contains("\tvcomisd %xmm3, %xmm0\n"), "{out}");
+        assert!(out.contains("\tvucomiss %xmm4, %xmm0\n"), "{out}");
+        assert!(out.contains("\tvcomiss %xmm5, %xmm0\n"), "{out}");
+        assert!(out.contains("\tvptest %xmm6, %xmm0\n"), "{out}");
+    }
+
+    #[test]
+    fn call_fp_marker_controls_observed_upper_registers() {
+        let base = |markers: &str| {
+            format!(
+                "\
+g:
+\t# LCCC_VEX_LEGAL 1
+\taddsd %xmm3, %xmm0
+\taddsd %xmm4, %xmm1
+\tcall helper@PLT
+{markers}\tret
+"
+            )
+        };
+        // With `# LCCC_CALL_FP 1` past sibling markers, only %ymm0 is observed:
+        // %xmm0 stays legacy, %xmm1 promotes to vaddsd.
+        let (out1, n1) = run(&base(
+            "\t# LCCC_VA_CALL\n\t# LCCC_CALL_ARGS 2\n\t# LCCC_CHAIN_CALL\n\t# LCCC_CALL_FP 1\n",
+        ));
+        assert_eq!(n1, 1, "{out1}");
+        assert!(out1.contains("\taddsd %xmm3, %xmm0\n"), "{out1}");
+        assert!(out1.contains("\tvaddsd %xmm4, %xmm1, %xmm1\n"), "{out1}");
+
+        // With `# LCCC_CALL_FP 0`, neither is observed: both promote.
+        let (out0, n0) = run(&base("\t# LCCC_CALL_ARGS 1\n\t# LCCC_CALL_FP 0\n"));
+        assert_eq!(n0, 2, "{out0}");
+        assert!(out0.contains("\tvaddsd %xmm3, %xmm0, %xmm0\n"), "{out0}");
+        assert!(out0.contains("\tvaddsd %xmm4, %xmm1, %xmm1\n"), "{out0}");
+
+        // Without `# LCCC_CALL_FP`, stay fail-closed (0xffff reads).
+        let (out_unmarked, n_unmarked) = run(&base(""));
+        assert_eq!(n_unmarked, 0, "{out_unmarked}");
     }
 }
