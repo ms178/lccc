@@ -434,15 +434,17 @@ pub(super) fn run_function(
     for &(_, _, src) in &plan.memcpy_src {
         skip.insert(src);
     }
-    // Rule 5b: a whole-object memset is expanded, not refused. A constant
-    // library memset (`super::const_memset`) whose pointer resolves to a
-    // local object at offset 0 with `len == alloca size`, whose result is
-    // unused and which no earlier form claimed writes precisely the bytes the
-    // fields own; it is rewritten at its own program point into one constant
-    // store per field. Every other memset naming a local object (partial,
-    // offset, result used, claimed) refuses that object, exactly as the
-    // parent's escape set would have.
-    let mut memset_of: FxHashMap<u32, Vec<(usize, usize, u8)>> = FxHashMap::default();
+    // Rule 5b: a memset that starts at the object's first byte is expanded,
+    // not refused. A constant library memset (`super::const_memset`) whose
+    // pointer resolves to a local object at offset 0 with `0 < len <= alloca
+    // size`, whose result is unused and which no earlier form claimed writes
+    // exactly the bytes `[0, len)`. Each field that lies wholly inside that
+    // range is rewritten, at the memset's own program point, into one
+    // constant store; a field the range only partly covers refuses the
+    // object, as does any memset with a nonzero offset, a used result, or a
+    // claim by an earlier form. Bytes the fields do not own have no observer
+    // unless a copy-out exists, and then carriers tile them (see above).
+    let mut memset_of: FxHashMap<u32, Vec<(usize, usize, u8, i64)>> = FxHashMap::default();
     let mut memset_pos: FxHashSet<(usize, usize)> = FxHashSet::default();
     if !scan.memset.is_empty() {
         let mut used: FxHashSet<u32> = FxHashSet::default();
@@ -461,13 +463,17 @@ pub(super) fn run_function(
             if !is_alloca(root) {
                 continue;
             }
+            let fits = scan
+                .alloca_size
+                .get(&root)
+                .is_some_and(|&object| len > 0 && len <= object);
             let whole = cst
                 && off == 0
-                && scan.alloca_size.get(&root) == Some(&len)
+                && fits
                 && result.is_none_or(|r| !used.contains(&r.0))
                 && !planned_pos.contains(&(bi, ii));
             if whole {
-                memset_of.entry(root).or_default().push((bi, ii, byte));
+                memset_of.entry(root).or_default().push((bi, ii, byte, len));
                 memset_pos.insert((bi, ii));
             } else {
                 skip.insert(root);
@@ -478,7 +484,7 @@ pub(super) fn run_function(
     let mut cand: FxHashMap<u32, Candidate> = FxHashMap::default();
     for (bi, block) in func.blocks.iter().enumerate() {
         for (ii, inst) in block.instructions.iter().enumerate() {
-            // An accepted whole-object memset (rule 5b) is rewritten with its
+            // An accepted memset (rule 5b) is rewritten with its
             // object; its only value operand is that object's address.
             if memset_pos.contains(&(bi, ii)) {
                 continue;
@@ -812,12 +818,14 @@ pub(super) fn run_function(
         }
         // Rule 5b: every field (carriers included) needs the exact constant a
         // whole-object memset leaves in it; refuse the object otherwise.
-        let memsets: &[(usize, usize, u8)] = memset_of.get(&root).map_or(&[], Vec::as_slice);
-        if memsets.iter().any(|&(bi, ii, byte)| {
+        let memsets: &[(usize, usize, u8, i64)] = memset_of.get(&root).map_or(&[], Vec::as_slice);
+        // A field the memset starts inside must be wholly inside it, and must
+        // take a splat; a field past the end is untouched by that memset.
+        if memsets.iter().any(|&(bi, ii, byte, len)| {
             rewrote.contains(&(bi, ii))
-                || fields
-                    .iter()
-                    .any(|&(_, ty, _)| memset_splat(ty, byte).is_none())
+                || fields.iter().any(|&(off, ty, w)| {
+                    off < len && (off + w > len || memset_splat(ty, byte).is_none())
+                })
         }) {
             if dbg_on() {
                 lccc::cli::stderr_line(format_args!(
@@ -1007,12 +1015,14 @@ pub(super) fn run_function(
             rewrote.insert((bi, ii));
         }
 
-        // Rule 5b: each whole-object memset becomes one constant store per
-        // field at its own program point (same stable-anchor rule as the
-        // copy-in above). The bytes between fields have no observer unless a
-        // copy-out exists, and then carriers tile them and are stored too.
-        for &(bi, ii, byte) in memsets {
+        // Rule 5b: each memset becomes one constant store per field it covers,
+        // at its own program point (same stable-anchor rule as the copy-in
+        // above). Fields past its end are not written by it.
+        for &(bi, ii, byte, len) in memsets {
             for &(off, ty, _w) in &fields {
+                if off >= len {
+                    continue;
+                }
                 let (Some(&field), Some(val)) = (field_id.get(&off), memset_splat(ty, byte)) else {
                     continue;
                 };
@@ -2094,14 +2104,62 @@ mod memset_tests {
         );
     }
 
-    /// A memset of part of the object writes bytes no field owns as a whole:
-    /// the object keeps its memory and the call survives.
+    /// A memset over a strict prefix of the object that covers whole fields
+    /// is expanded: the covered field gets one constant store, the field past
+    /// the end is never written, and the object is split as usual.
     #[test]
-    fn partial_memset_refuses_the_split() {
+    fn partial_memset_over_whole_fields_becomes_constant_stores() {
         let insts = run(vec![
             alloca(1, 16),
             param(10, 0),
             memset(None, 1, 0, 8, true),
+            gep(3, 1, 8),
+            load(4, 1, IrType::I64),
+            load(5, 3, IrType::I64),
+            store(4, 10, IrType::I64),
+            store(5, 10, IrType::I64),
+        ]);
+        assert!(!has_memset(&insts) && !kept(&insts, 16), "{insts:?}");
+        // The zeroed field reaches the copy-out as the constant 0, and the
+        // untouched field is still read from its own storage.
+        assert!(
+            insts.iter().any(|i| matches!(
+                i,
+                Instruction::Store {
+                    val: Operand::Const(IrConst::I64(0)),
+                    ..
+                }
+            )),
+            "{insts:?}"
+        );
+    }
+
+    /// A memset whose range ends inside a field cannot be expressed per
+    /// field: the field would be only partly zeroed. The object stays and the
+    /// call survives.
+    #[test]
+    fn partial_memset_ending_inside_a_field_refuses_the_split() {
+        let insts = run(vec![
+            alloca(1, 16),
+            param(10, 0),
+            memset(None, 1, 0, 4, true),
+            gep(3, 1, 8),
+            load(4, 1, IrType::I64),
+            load(5, 3, IrType::I64),
+            store(4, 10, IrType::I64),
+            store(5, 10, IrType::I64),
+        ]);
+        assert!(has_memset(&insts) && kept(&insts, 16), "{insts:?}");
+    }
+
+    /// A zero-length memset writes nothing and is not an expansion candidate.
+    /// Refusing keeps the call, which is the conservative answer.
+    #[test]
+    fn zero_length_memset_refuses_the_split() {
+        let insts = run(vec![
+            alloca(1, 16),
+            param(10, 0),
+            memset(None, 1, 0, 0, true),
             gep(3, 1, 8),
             load(4, 1, IrType::I64),
             load(5, 3, IrType::I64),
