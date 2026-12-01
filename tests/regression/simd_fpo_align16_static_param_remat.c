@@ -10,6 +10,10 @@ static uint32_t g_key[16] = {
     9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u
 };
 
+static uint64_t g_key64[8] = {
+    11ULL, 22ULL, 33ULL, 44ULL, 55ULL, 66ULL, 77ULL, 88ULL
+};
+
 __attribute__((noinline))
 static void vec_add_aligned(uint32_t *dst, const uint32_t *src) {
     for (int i = 0; i < 16; i += 4) {
@@ -38,6 +42,20 @@ static void vec_loop_aligned(uint32_t * __restrict dst, const uint32_t * __restr
 __attribute__((noinline))
 static void vec_loop_mixed(uint32_t * __restrict dst, const uint32_t * __restrict src) {
     for (int i = 0; i < 16; i++) {
+        dst[i] += src[i];
+    }
+}
+
+__attribute__((noinline))
+static void vec_loop_i64_aligned(uint64_t * __restrict dst, const uint64_t * __restrict src) {
+    for (int i = 0; i < 8; i++) {
+        dst[i] += src[i];
+    }
+}
+
+__attribute__((noinline))
+static void vec_loop_i64_mixed(uint64_t * __restrict dst, const uint64_t * __restrict src) {
+    for (int i = 0; i < 8; i++) {
         dst[i] += src[i];
     }
 }
@@ -110,9 +128,27 @@ int main(void) {
     vec_loop_mixed(local_a, local_b);
     vec_loop_mixed(local_a, (const uint32_t *)(const void *)unaligned_wrap.raw);
 
+    uint64_t local64_a[8];
+    uint64_t local64_b[8];
+    uint64_t local64_odd[9];
+    for (int i = 0; i < 8; i++) {
+        local64_a[i] = (uint64_t)(i + 5);
+        local64_b[i] = (uint64_t)(i * 13 + 1);
+        local64_odd[i + 1] = (uint64_t)(i + 200);
+    }
+    local64_odd[0] = 999ULL;
+    vec_loop_i64_aligned(local64_a, local64_b);
+    vec_loop_i64_aligned(local64_a, g_key64);
+    vec_loop_i64_mixed(local64_a, local64_b);
+    vec_loop_i64_mixed(local64_odd + 1, g_key64);
+
     uint32_t sum = 0;
     for (int i = 0; i < 16; i++) {
         sum = sum * 131u + local_a[i];
+    }
+    for (int i = 0; i < 8; i++) {
+        sum = sum * 131u + (uint32_t)local64_a[i];
+        sum = sum * 131u + (uint32_t)local64_odd[i + 1];
     }
     sum += vla_caller(5);
 

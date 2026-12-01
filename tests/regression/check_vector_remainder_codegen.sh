@@ -252,16 +252,41 @@ body = match.group(1)
 detail = body[:1500].replace("%", "%25").replace("\n", "%0A")
 # (A vector store is written `movups`: the same sixteen bytes stored, one
 # prefix byte less.)
-stores = re.findall(r"\bmov(?:dqu|ups) %xmm\d+, (-?\d*)\(%r\w+,%r\w+\)", body)
+stores = re.findall(r"\bmov(?:dq[au]|[au]ps) %xmm\d+, (-?\d*)\(%r\w+,%r\w+\)", body)
 if sorted(stores, key=lambda d: int(d or 0)) != ["", "16"]:
     print(f"::error title=vector fill shape::no 16-byte store pair --- {detail}", file=sys.stderr)
-    raise SystemExit("init_head: fill was not vectorized into a movdqu store pair")
+    raise SystemExit("init_head: fill was not vectorized into a movdqu/movdqa store pair")
 if re.search(r"\bmovl \$65535, ", body):
     # 32768 is a multiple of the 8-element step: the scalar loop is dead.
     print(f"::error title=vector fill shape::dead scalar remainder kept --- {detail}",
           file=sys.stderr)
     raise SystemExit("init_head: scalar remainder survived an exact-multiple fill")
 PY4
+
+printf '%s\n' \
+    'unsigned long long head64[32768];' \
+    'void init_head64(const unsigned long long * __restrict src) {' \
+    '    for (unsigned i = 0; i < 32768; i++) head64[i] = src[i] + 1ULL;' \
+    '}' \
+    'void copy_u64_unaligned(unsigned long long * __restrict dst, const unsigned long long * __restrict src) {' \
+    '    for (unsigned i = 0; i < 32768; i++) dst[i] = src[i] + 1ULL;' \
+    '}' \
+    > "$tmp/vec64-shape.c"
+"$CCC" -O2 -S "$tmp/vec64-shape.c" -o "$tmp/vec64-shape.s"
+python3 - "$tmp/vec64-shape.s" <<'PY5'
+import re
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+for fn, expected in [("init_head64", r"\bmov(?:dqa|aps)\s+%xmm\d+,\s*[^#\n]*\(%r"),
+                     ("copy_u64_unaligned", r"\bmov(?:dqu|ups)\s+%xmm\d+,\s*[^#\n]*\(%r")]:
+    m = re.search(rf"(?ms)^{fn}:\n(.*?)^\.size {fn},", text)
+    if not m:
+        raise SystemExit(f"{fn}: missing assembly body")
+    body = m.group(1)
+    if not re.search(expected, body):
+        raise SystemExit(f"{fn}: expected VecStoreI64x2 pattern {expected} not found in:\n{body}")
+PY5
 
 python3 - "$tmp/matmul.s" "$tmp/reduction.s" "$dir/lib" <<'PY'
 import re

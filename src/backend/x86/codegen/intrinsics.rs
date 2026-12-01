@@ -6565,6 +6565,9 @@ impl X86Codegen {
                 }
             }
             IntrinsicOp::VecStoreI64x2 => {
+                let dst_aligned16 = self.vec128_store_dst_aligned16(args, dest_ptr);
+                let store_mnem = self.vec128_mov_mnemonic(dst_aligned16, 0);
+                let reload_mnem = self.vec128_mov_mnemonic(false, 0);
                 // Register-home source: store straight from the assigned XMM
                 // register (mirrors VecStoreI32x4). The old form hardcoded
                 // %xmm0 — correct only for deferred-slot chains; with an
@@ -6582,7 +6585,7 @@ impl X86Codegen {
                     // below: this stores to memory from a register the value
                     // already occupies, so no allocator claim is disturbed.
                     self.state.invalidate_vec_scratch_peephole();
-                    self.emit_vec_store_addr(args, dest_ptr, "movdqu", src);
+                    self.emit_vec_store_addr(args, dest_ptr, store_mnem, src);
                     return;
                 }
                 // Is the source in `%xmm0` ITSELF? Both records must name that
@@ -6599,7 +6602,7 @@ impl X86Codegen {
                         if let Some(addr) = self.state.resolve_slot_addr(v.0) {
                             if let crate::backend::state::SlotAddr::Direct(slot) = addr {
                                 self.state.emit_fmt(format_args!(
-                                    "    movdqu {}, %xmm0",
+                                    "    {reload_mnem} {}, %xmm0",
                                     self.slot_ref(slot.0)
                                 ));
                             }
@@ -6616,7 +6619,7 @@ impl X86Codegen {
                 // claim still holds. A full wipe sent each later read of an
                 // unrelated live value back to its stack slot.
                 self.state.invalidate_vec_scratch_peephole();
-                self.emit_vec_store_addr(args, dest_ptr, "movdqu", "xmm0");
+                self.emit_vec_store_addr(args, dest_ptr, store_mnem, "xmm0");
             }
             IntrinsicOp::VecBroadcastI64x2 => {
                 // All-ones splat: one self-compare instead of the staged
