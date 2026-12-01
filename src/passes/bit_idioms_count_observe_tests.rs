@@ -751,16 +751,23 @@ fn clz_threshold_and_exact_shift_folds_match_all_byte_values() {
                     IrCmpOp::Ule | IrCmpOp::Sle | IrCmpOp::Ugt | IrCmpOp::Sgt
                 )
             {
-                assert!(folded.is_none(), "tautological bound handled by comparison()");
+                assert!(
+                    folded.is_none(),
+                    "tautological bound handled by comparison()"
+                );
                 continue;
             }
-            let Some([Instruction::Cmp {
-                op: got_op,
-                lhs: got_lhs,
-                rhs: got_rhs,
-                ty: IrType::U8,
-                ..
-            }]) = folded.as_deref()
+            let Some(
+                [
+                    Instruction::Cmp {
+                        op: got_op,
+                        lhs: got_lhs,
+                        rhs: got_rhs,
+                        ty: IrType::U8,
+                        ..
+                    },
+                ],
+            ) = folded.as_deref()
             else {
                 panic!("expected Clz threshold fold for {pred:?} {k}");
             };

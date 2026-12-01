@@ -1020,32 +1020,42 @@ fn emit_two_val_lookup(
         );
         b
     } else {
-        let bit_lo = fresh(next_vid);
-        push_inst(
-            block,
-            tracked,
-            span,
-            Instruction::BinOp {
-                dest: bit_lo,
-                op: IrBinOp::BitTest,
-                lhs: Operand::Const(IrConst::I32(lo32 as i32)),
-                rhs: idx,
-                ty: IrType::U32,
-            },
-        );
-        let bit_hi = fresh(next_vid);
-        push_inst(
-            block,
-            tracked,
-            span,
-            Instruction::BinOp {
-                dest: bit_hi,
-                op: IrBinOp::BitTest,
-                lhs: Operand::Const(IrConst::I32(hi32 as i32)),
-                rhs: idx,
-                ty: IrType::U32,
-            },
-        );
+        let lo_op = if lo32 == 0 {
+            Operand::Const(IrConst::I32(0))
+        } else {
+            let bit_lo = fresh(next_vid);
+            push_inst(
+                block,
+                tracked,
+                span,
+                Instruction::BinOp {
+                    dest: bit_lo,
+                    op: IrBinOp::BitTest,
+                    lhs: Operand::Const(IrConst::I32(lo32 as i32)),
+                    rhs: idx,
+                    ty: IrType::U32,
+                },
+            );
+            Operand::Value(bit_lo)
+        };
+        let hi_op = if hi32 == 0 {
+            Operand::Const(IrConst::I32(0))
+        } else {
+            let bit_hi = fresh(next_vid);
+            push_inst(
+                block,
+                tracked,
+                span,
+                Instruction::BinOp {
+                    dest: bit_hi,
+                    op: IrBinOp::BitTest,
+                    lhs: Operand::Const(IrConst::I32(hi32 as i32)),
+                    rhs: idx,
+                    ty: IrType::U32,
+                },
+            );
+            Operand::Value(bit_hi)
+        };
         let in_lo32 = fresh(next_vid);
         let c32 = Operand::Const(make_typed_const(32, idx_ty));
         push_inst(
@@ -1068,8 +1078,8 @@ fn emit_two_val_lookup(
             Instruction::Select {
                 dest: merged,
                 cond: Operand::Value(in_lo32),
-                true_val: Operand::Value(bit_lo),
-                false_val: Operand::Value(bit_hi),
+                true_val: lo_op,
+                false_val: hi_op,
                 ty: IrType::U32,
             },
         );

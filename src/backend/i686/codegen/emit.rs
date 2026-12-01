@@ -2489,8 +2489,12 @@ impl I686Codegen {
         rhs: &Operand,
     ) -> bool {
         if !self.sse2_scalar_enabled {
-            let Operand::Value(lv) = lhs else { return false };
-            let Operand::Value(rv) = rhs else { return false };
+            let Operand::Value(lv) = lhs else {
+                return false;
+            };
+            let Operand::Value(rv) = rhs else {
+                return false;
+            };
             if self.state.is_alloca(lv.0)
                 || self.state.is_alloca(rv.0)
                 || self.reg_assignments.contains_key(&lv.0)
@@ -2536,6 +2540,18 @@ impl I686Codegen {
             Operand::Const(IrConst::F32(f)) => f.to_bits() == 0,
             _ => false,
         };
+        let lhs_uses_eax = matches!(lhs, Operand::Const(_)) && !is_pos_zero(lhs);
+        let rhs_in_eax = matches!(
+            rhs,
+            Operand::Value(v) if self.reg_assignments.get(&v.0).copied() == Some(PhysReg(6))
+        );
+        // When materializing a non-zero `lhs` constant clobbers `%eax`, stage
+        // an `%eax`-homed `rhs` into `%xmm1` first so `lhs` cannot overwrite it.
+        let mut rhs_preloaded_xmm1 = false;
+        if lhs_uses_eax && rhs_in_eax {
+            self.state.emit("    movd %eax, %xmm1");
+            rhs_preloaded_xmm1 = true;
+        }
         match lhs {
             _ if is_pos_zero(lhs) => self.state.emit("    xorps %xmm0, %xmm0"),
             Operand::Value(v) => {
@@ -2553,26 +2569,30 @@ impl I686Codegen {
                 self.state.reg_cache.invalidate_acc();
             }
         }
-        match rhs {
-            _ if is_pos_zero(rhs) => {
-                self.state.emit("    xorps %xmm1, %xmm1");
-                emit!(self.state, "    {}ss %xmm1, %xmm0", mnemonic);
-            }
-            Operand::Value(v) => {
-                if let Some(phys) = self.reg_assignments.get(&v.0).copied() {
-                    let reg = phys_reg_name(phys);
-                    emit!(self.state, "    movd %{}, %xmm1", reg);
+        if rhs_preloaded_xmm1 {
+            emit!(self.state, "    {}ss %xmm1, %xmm0", mnemonic);
+        } else {
+            match rhs {
+                _ if is_pos_zero(rhs) => {
+                    self.state.emit("    xorps %xmm1, %xmm1");
                     emit!(self.state, "    {}ss %xmm1, %xmm0", mnemonic);
-                } else if let Some(slot) = self.state.get_slot(v.0) {
-                    let sr = self.slot_ref(slot);
-                    emit!(self.state, "    {}ss {}, %xmm0", mnemonic, sr);
                 }
-            }
-            _ => {
-                self.operand_to_eax(rhs);
-                self.state.emit("    movd %eax, %xmm1");
-                emit!(self.state, "    {}ss %xmm1, %xmm0", mnemonic);
-                self.state.reg_cache.invalidate_acc();
+                Operand::Value(v) => {
+                    if let Some(phys) = self.reg_assignments.get(&v.0).copied() {
+                        let reg = phys_reg_name(phys);
+                        emit!(self.state, "    movd %{}, %xmm1", reg);
+                        emit!(self.state, "    {}ss %xmm1, %xmm0", mnemonic);
+                    } else if let Some(slot) = self.state.get_slot(v.0) {
+                        let sr = self.slot_ref(slot);
+                        emit!(self.state, "    {}ss {}, %xmm0", mnemonic, sr);
+                    }
+                }
+                _ => {
+                    self.operand_to_eax(rhs);
+                    self.state.emit("    movd %eax, %xmm1");
+                    emit!(self.state, "    {}ss %xmm1, %xmm0", mnemonic);
+                    self.state.reg_cache.invalidate_acc();
+                }
             }
         }
         if let Some(phys) = self.dest_reg(dest) {

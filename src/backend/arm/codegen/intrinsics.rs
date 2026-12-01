@@ -1335,18 +1335,24 @@ impl ArmCodegen {
                 } else {
                     "4s"
                 };
+                let direct = self.assigned_vector_reg(d.0).filter(|r| r != &a && r != &b);
+                let out = direct.as_deref().unwrap_or("v2");
                 if matches!(op, IntrinsicOp::VecMaxF32x4 | IntrinsicOp::VecMaxF64x2) {
                     self.state.emit_fmt(format_args!(
-                        "    fcmgt v2.{suffix}, {a}.{suffix}, {b}.{suffix}"
+                        "    fcmgt {out}.{suffix}, {a}.{suffix}, {b}.{suffix}"
                     ));
                 } else {
                     self.state.emit_fmt(format_args!(
-                        "    fcmgt v2.{suffix}, {b}.{suffix}, {a}.{suffix}"
+                        "    fcmgt {out}.{suffix}, {b}.{suffix}, {a}.{suffix}"
                     ));
                 }
                 self.state
-                    .emit_fmt(format_args!("    bsl v2.16b, {a}.16b, {b}.16b"));
-                self.store_vector_value_128(d, "q2");
+                    .emit_fmt(format_args!("    bsl {out}.16b, {a}.16b, {b}.16b"));
+                if direct.is_some() {
+                    self.state.vector_values.insert(d.0);
+                } else {
+                    self.store_vector_value_128(d, "q2");
+                }
             }
             return true;
         }
@@ -1389,6 +1395,8 @@ impl ArmCodegen {
             IntrinsicOp::VecMaxI8x16 => Some(("smax", "16b")),
             IntrinsicOp::VecMinI16x8 => Some(("smin", "8h")),
             IntrinsicOp::VecMaxI16x8 => Some(("smax", "8h")),
+            IntrinsicOp::VecMinU16x8 => Some(("umin", "8h")),
+            IntrinsicOp::VecMaxU16x8 => Some(("umax", "8h")),
             IntrinsicOp::VecSmaxI32x4 => Some(("smax", "4s")),
             IntrinsicOp::VecSminI32x4 => Some(("smin", "4s")),
             IntrinsicOp::VecMinU32x4 => Some(("umin", "4s")),
@@ -1533,12 +1541,20 @@ impl ArmCodegen {
             let f_val = self.load_vector_value_128(&args[0], "q0");
             let t_val = self.load_vector_value_128(&args[1], "q1");
             let mask = self.load_vector_value_128(&args[2], "q2");
+            let direct = self
+                .assigned_vector_reg(d.0)
+                .filter(|r| r != &f_val && r != &t_val);
+            let out = direct.as_deref().unwrap_or("v2");
             self.state.emit_fmt(format_args!(
-                "    sshr v2.{suffix}, {mask}.{suffix}, #{shift}"
+                "    sshr {out}.{suffix}, {mask}.{suffix}, #{shift}"
             ));
             self.state
-                .emit_fmt(format_args!("    bsl v2.16b, {t_val}.16b, {f_val}.16b"));
-            self.store_vector_value_128(d, "q2");
+                .emit_fmt(format_args!("    bsl {out}.16b, {t_val}.16b, {f_val}.16b"));
+            if direct.is_some() {
+                self.state.vector_values.insert(d.0);
+            } else {
+                self.store_vector_value_128(d, "q2");
+            }
         }
         true
     }
@@ -1701,17 +1717,32 @@ impl ArmCodegen {
                         .emit_fmt(format_args!("    mov {out}.16b, {a}.16b"));
                 }
             }
-            0x44 => self.state.emit_fmt(format_args!("    dup {out}.2d, {a}.d[0]")),
-            0xEE => self.state.emit_fmt(format_args!("    dup {out}.2d, {a}.d[1]")),
+            0x44 => self
+                .state
+                .emit_fmt(format_args!("    dup {out}.2d, {a}.d[0]")),
+            0xEE => self
+                .state
+                .emit_fmt(format_args!("    dup {out}.2d, {a}.d[1]")),
+            0x39 => self
+                .state
+                .emit_fmt(format_args!("    ext {out}.16b, {a}.16b, {a}.16b, #4")),
             0x4E => self
                 .state
                 .emit_fmt(format_args!("    ext {out}.16b, {a}.16b, {a}.16b, #8")),
+            0x93 => self
+                .state
+                .emit_fmt(format_args!("    ext {out}.16b, {a}.16b, {a}.16b, #12")),
+            0x88 => self
+                .state
+                .emit_fmt(format_args!("    uzp1 {out}.4s, {a}.4s, {a}.4s")),
+            0xDD => self
+                .state
+                .emit_fmt(format_args!("    uzp2 {out}.4s, {a}.4s, {a}.4s")),
             0xB1 => self
                 .state
                 .emit_fmt(format_args!("    rev64 {out}.4s, {a}.4s")),
             0x1B => {
-                self.state
-                    .emit_fmt(format_args!("    rev64 v0.4s, {a}.4s"));
+                self.state.emit_fmt(format_args!("    rev64 v0.4s, {a}.4s"));
                 self.state
                     .emit_fmt(format_args!("    ext {out}.16b, v0.16b, v0.16b, #8"));
             }
@@ -2179,8 +2210,10 @@ mod neon_128_vector_intrinsics_tests {
             (IntrinsicOp::VecMaxU8x16, "umax v19.16b, v16.16b, v17.16b"),
             (IntrinsicOp::VecMinI16x8, "smin v19.8h, v16.8h, v17.8h"),
             (IntrinsicOp::VecMaxI16x8, "smax v19.8h, v16.8h, v17.8h"),
-            (IntrinsicOp::VecMinF32x4, "bsl v2.16b, v16.16b, v17.16b"),
-            (IntrinsicOp::VecMaxF64x2, "bsl v2.16b, v16.16b, v17.16b"),
+            (IntrinsicOp::VecMinU16x8, "umin v19.8h, v16.8h, v17.8h"),
+            (IntrinsicOp::VecMaxU16x8, "umax v19.8h, v16.8h, v17.8h"),
+            (IntrinsicOp::VecMinF32x4, "bsl v19.16b, v16.16b, v17.16b"),
+            (IntrinsicOp::VecMaxF64x2, "bsl v19.16b, v16.16b, v17.16b"),
             (IntrinsicOp::VecSadbwU8x16, "uaddlp v19.2d, v0.4s"),
         ] {
             let text = emit_reg_vec(op, &[v0.clone(), v1.clone()], 43);
@@ -2189,6 +2222,12 @@ mod neon_128_vector_intrinsics_tests {
                 "{op:?} missing `{expected}`:\n{text}"
             );
         }
+        // Aliasing FP min/max (dest == v16) must fall back to scratch v2.
+        let alias_min = emit_reg_vec(IntrinsicOp::VecMinF32x4, &[v0.clone(), v1.clone()], 40);
+        assert!(
+            alias_min.contains("bsl v2.16b, v16.16b, v17.16b"),
+            "aliasing VecMinF32x4 must use scratch v2:\n{alias_min}"
+        );
 
         // Compares across all 6 predicates + destination-aliases-input safety.
         for pred in [0i32, 1, 2, 4, 5, 6] {
@@ -2206,20 +2245,19 @@ mod neon_128_vector_intrinsics_tests {
         }
 
         // Blendv across all widths, including destination aliasing true_val (v17) and mask (v18).
-        for (op, expected_sshr) in [
-            (IntrinsicOp::VecBlendvI8x16, "sshr v2.16b, v18.16b, #7"),
-            (IntrinsicOp::VecBlendvI16x8, "sshr v2.16b, v18.16b, #7"),
-            (IntrinsicOp::VecBlendvI32x4, "sshr v2.4s, v18.4s, #31"),
-            (IntrinsicOp::VecBlendvF32x4, "sshr v2.4s, v18.4s, #31"),
-            (IntrinsicOp::VecBlendvF64x2, "sshr v2.2d, v18.2d, #63"),
+        for (op, suffix, shift) in [
+            (IntrinsicOp::VecBlendvI8x16, "16b", 7),
+            (IntrinsicOp::VecBlendvI16x8, "16b", 7),
+            (IntrinsicOp::VecBlendvI32x4, "4s", 31),
+            (IntrinsicOp::VecBlendvF32x4, "4s", 31),
+            (IntrinsicOp::VecBlendvF64x2, "2d", 63),
         ] {
-            for dest_phys in [40u8, 41, 42, 43] {
+            for (dest_phys, dst_reg) in [(40u8, "v2"), (41, "v2"), (42, "v18"), (43, "v19")] {
                 let text = emit_reg_vec(op, &[v0.clone(), v1.clone(), v2.clone()], dest_phys);
-                assert!(text.contains(expected_sshr), "{op:?}:\n{text}");
-                assert!(
-                    text.contains("bsl v2.16b, v17.16b, v16.16b"),
-                    "{op:?}:\n{text}"
-                );
+                let expected_sshr = format!("sshr {dst_reg}.{suffix}, v18.{suffix}, #{shift}");
+                let expected_bsl = format!("bsl {dst_reg}.16b, v17.16b, v16.16b");
+                assert!(text.contains(&expected_sshr), "{op:?}:\n{text}");
+                assert!(text.contains(&expected_bsl), "{op:?}:\n{text}");
             }
         }
 
@@ -2237,11 +2275,15 @@ mod neon_128_vector_intrinsics_tests {
         }
         for (imm, needle) in [
             (0x1B, "ext v16.16b, v0.16b, v0.16b, #8"),
+            (0x39, "ext v16.16b, v16.16b, v16.16b, #4"),
             (0x4E, "ext v16.16b, v16.16b, v16.16b, #8"),
+            (0x93, "ext v16.16b, v16.16b, v16.16b, #12"),
+            (0x88, "uzp1 v16.4s, v16.4s, v16.4s"),
+            (0xDD, "uzp2 v16.4s, v16.4s, v16.4s"),
             (0xB1, "rev64 v16.4s, v16.4s"),
             (0xEE, "dup v16.2d, v16.d[1]"),
             (0x55, "dup v16.4s, v16.s[1]"),
-            (0x39, "mov v0.s[0], v16.s[1]"),
+            (0x27, "mov v0.s[0], v16.s[3]"),
         ] {
             let shuf = emit_reg_vec(
                 IntrinsicOp::VecShufdI32x4,

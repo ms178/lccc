@@ -115,9 +115,11 @@ impl RiscvCodegen {
                 {
                     Some("zero")
                 }
-                Operand::Value(v) if !self.state.is_alloca(v.0) => {
-                    self.reg_assignments.get(&v.0).copied().map(callee_saved_name)
-                }
+                Operand::Value(v) if !self.state.is_alloca(v.0) => self
+                    .reg_assignments
+                    .get(&v.0)
+                    .copied()
+                    .map(callee_saved_name),
                 _ => None,
             };
             if let Some(src_name) = direct_src {
@@ -168,8 +170,10 @@ impl RiscvCodegen {
         let store_instr = Self::store_for_type(ty);
         let base_name = callee_saved_name(base_phys);
         if Self::fits_imm12(offset) {
-            self.state
-                .emit_fmt(format_args!("    {} {}, {}({})", store_instr, src_reg, offset, base_name));
+            self.state.emit_fmt(format_args!(
+                "    {} {}, {}({})",
+                store_instr, src_reg, offset, base_name
+            ));
         } else {
             self.state.emit_fmt(format_args!("    li t6, {}", offset));
             self.state

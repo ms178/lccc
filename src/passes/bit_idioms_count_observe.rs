@@ -243,8 +243,7 @@ fn fold_exact_shift_zero_cmp(inst: &Instruction, cx: &Context<'_>) -> Option<Vec
     }
     let matches_dir = (*shift_op == IrBinOp::LShr
         && matches!(kind, IrUnaryOp::Ctz | IrUnaryOp::CtzNonZero))
-        || (*shift_op == IrBinOp::Shl
-            && matches!(kind, IrUnaryOp::Clz | IrUnaryOp::ClzNonZero));
+        || (*shift_op == IrBinOp::Shl && matches!(kind, IrUnaryOp::Clz | IrUnaryOp::ClzNonZero));
     if !matches_dir {
         return None;
     }

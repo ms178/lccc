@@ -1669,6 +1669,34 @@ fn scalar_andn_available(target: crate::backend::Target, x86_bmi1: bool) -> bool
         && crate::backend::generation::andn_fusion_env_enabled()
 }
 
+/// Resolve per-function x86-64 BMI2 availability using the same
+/// `fold_target_features` semantics as `X86Codegen::set_function_target_features`
+/// so `target("arch=x86-64")` in a `-march=x86-64-v3` TU never degrades to a
+/// software BZHI fallback while `target("bmi2")` / `target("arch=haswell")` in
+/// a baseline TU can synthesize native `bzhi`.
+fn function_has_x86_bmi2(
+    target: crate::backend::Target,
+    base_bmi2: bool,
+    features: &[String],
+) -> bool {
+    if target != crate::backend::Target::X86_64 {
+        return false;
+    }
+    if features.is_empty() {
+        return base_bmi2;
+    }
+    let tu = crate::common::x86_features::effective().raw();
+    let base = crate::backend::x86::isa::with_feature(
+        tu,
+        crate::common::x86_features::X86Feature::Bmi2,
+        base_bmi2,
+    );
+    let set = crate::common::x86_features::EffectiveFeatures::from_raw(
+        crate::backend::x86::isa::fold_target_features(base, features),
+    );
+    set.contains(crate::common::x86_features::X86Feature::Bmi2)
+}
+
 fn apply_m16_size_policy(disabled: &mut String, code16gcc: bool, opt_level: u32) {
     if !code16gcc || opt_level < 4 {
         return;
@@ -3597,6 +3625,8 @@ pub(crate) fn run_passes(
                 timed_pass!(
                     "bit_idioms",
                     run_on_visited(module, &dirty, &mut changed, |func| {
+                        let fn_bmi2 =
+                            function_has_x86_bmi2(target, has_bmi2, &func.target_features);
                         bit_idioms::recognize_function_with_bmi2(
                             func,
                             enable_bit_reverse,
@@ -3605,7 +3635,7 @@ pub(crate) fn run_passes(
                             has_scalar_andn,
                             native_bswap,
                             false,
-                            has_bmi2,
+                            fn_bmi2,
                         )
                     })
                 )
@@ -3931,6 +3961,7 @@ pub(crate) fn run_passes(
             let n = timed_pass!(
                 "bit_idioms_post_ifconv",
                 run_on_visited(module, &dirty, &mut changed, |func| {
+                    let fn_bmi2 = function_has_x86_bmi2(target, has_bmi2, &func.target_features);
                     bit_idioms::recognize_function_with_bmi2(
                         func,
                         enable_bit_reverse,
@@ -3939,7 +3970,7 @@ pub(crate) fn run_passes(
                         has_scalar_andn,
                         native_bswap,
                         true,
-                        has_bmi2,
+                        fn_bmi2,
                     )
                 })
             );

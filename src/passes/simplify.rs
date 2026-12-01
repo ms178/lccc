@@ -572,7 +572,121 @@ fn simplify_function_with_config(func: &mut IrFunction, fill_use_counts: bool) -
             }
         }
     }
+    total += factor_select_const_gep(func);
     total
+}
+
+/// Factor a shared constant byte offset out of a pointer `Select`:
+///   `Select(c, GEP(base_t, Const(k)), GEP(base_f, Const(k)))`
+///   -> `base = Select(c, base_t, base_f); GEP(base, Const(k))`
+/// when both input GEPs have the exact same constant non-zero offset and type
+/// and are single-use (only read by this `Select`). Eliminates one address
+/// calculation on every ISA and exposes the trailing constant-offset GEP
+/// directly to each backend's load/store offset folding.
+fn factor_select_const_gep(func: &mut IrFunction) -> usize {
+    let max_id = func.max_value_id() as usize;
+    let uses = value_use_counts(func, max_id + 1);
+    let mut def_counts = vec![0u8; max_id + 1];
+    let mut gep_defs: Vec<Option<(Value, IrConst, IrType)>> = vec![None; max_id + 1];
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Some(d) = inst.dest()
+                && (d.0 as usize) < def_counts.len()
+            {
+                def_counts[d.0 as usize] = def_counts[d.0 as usize].saturating_add(1);
+            }
+            if let Instruction::GetElementPtr {
+                dest,
+                base,
+                offset: Operand::Const(c),
+                ty,
+            } = inst
+                && (dest.0 as usize) < gep_defs.len()
+                && c.to_i64().is_some_and(|off| off != 0)
+            {
+                gep_defs[dest.0 as usize] = Some((*base, *c, *ty));
+            }
+        }
+    }
+    let mut rewrites = 0usize;
+    let mut next_vid = func.sound_next_value_id();
+    for block in &mut func.blocks {
+        let mut idx = 0usize;
+        while idx < block.instructions.len() {
+            let matched = match &block.instructions[idx] {
+                Instruction::Select {
+                    dest,
+                    cond,
+                    true_val: Operand::Value(tv),
+                    false_val: Operand::Value(fv),
+                    ty: IrType::Ptr,
+                } if tv != fv
+                    && uses.get(tv.0 as usize).copied() == Some(1)
+                    && uses.get(fv.0 as usize).copied() == Some(1)
+                    && def_counts.get(tv.0 as usize).copied() == Some(1)
+                    && def_counts.get(fv.0 as usize).copied() == Some(1) =>
+                {
+                    match (
+                        gep_defs.get(tv.0 as usize).and_then(|d| *d),
+                        gep_defs.get(fv.0 as usize).and_then(|d| *d),
+                    ) {
+                        (Some((bt, ct, tyt)), Some((bf, cf, tyf)))
+                            if ct.to_i64() == cf.to_i64() && tyt == tyf =>
+                        {
+                            Some((*dest, *cond, bt, bf, ct, tyt))
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some((dest, cond, bt, bf, offset_c, gep_ty)) = matched {
+                if bt == bf {
+                    block.instructions[idx] = Instruction::GetElementPtr {
+                        dest,
+                        base: bt,
+                        offset: Operand::Const(offset_c),
+                        ty: gep_ty,
+                    };
+                    rewrites += 1;
+                    idx += 1;
+                } else {
+                    let sel_base = Value(next_vid);
+                    next_vid = next_vid.saturating_add(1);
+                    let span = block
+                        .source_spans
+                        .get(idx)
+                        .copied()
+                        .unwrap_or_else(crate::common::source::Span::dummy);
+                    block.instructions[idx] = Instruction::GetElementPtr {
+                        dest,
+                        base: sel_base,
+                        offset: Operand::Const(offset_c),
+                        ty: gep_ty,
+                    };
+                    block.insert_insts(
+                        idx,
+                        std::iter::once(Instruction::Select {
+                            dest: sel_base,
+                            cond,
+                            true_val: Operand::Value(bt),
+                            false_val: Operand::Value(bf),
+                            ty: IrType::Ptr,
+                        }),
+                        span,
+                    );
+                    rewrites += 1;
+                    idx += 2;
+                }
+            } else {
+                idx += 1;
+            }
+        }
+    }
+    if rewrites > 0 {
+        func.next_value_id = func.next_value_id.max(next_vid);
+    }
+    rewrites
 }
 
 /// The truth value `v` stands for, read through what keeps one: `Some(b)`
@@ -1129,8 +1243,20 @@ pub(crate) fn remove_redundant_bitop_guards(func: &mut IrFunction) -> usize {
                         &unary_defs,
                     )
                     .or_else(|| {
+                        // Keep explicit `x != 0 ? x : 0` and `x > 0u ? x : 0u`
+                        // identity selects owned by `ring_identities` (which
+                        // honors `CCC_NO_RING_IDENTITIES`), while still peeling
+                        // 64-bit ILP32 non-zero guards around compound bit-op
+                        // expressions such as `x ? (64 - clzll(x)) : 0`.
+                        let zero_cond = if eff_cond != *cond
+                            && peel_int_cast_chain(*true_val, &cast_defs, true) == eff_cond
+                        {
+                            cond
+                        } else {
+                            &eff_cond
+                        };
                         zero_value_replacement(
-                            &eff_cond,
+                            zero_cond,
                             true_val,
                             false_val,
                             *ty,
@@ -1240,6 +1366,7 @@ pub(crate) fn remove_redundant_bitop_guards(func: &mut IrFunction) -> usize {
     if !simplify_skip("cmp") {
         changes += rewrite_iabs_range_cmps(func);
     }
+    changes += factor_select_const_gep(func);
     changes
 }
 
@@ -3236,9 +3363,9 @@ fn try_simplify_with_types(
             ) {
                 return Some(replacement);
             }
-            if let Some(t) =
-                clz_ctz_zero_guard_replacement(&eff_cond, true_val, false_val, cast_defs, unary_defs)
-            {
+            if let Some(t) = clz_ctz_zero_guard_replacement(
+                &eff_cond, true_val, false_val, cast_defs, unary_defs,
+            ) {
                 return Some(Instruction::Copy {
                     dest: *dest,
                     src: t,
@@ -8507,12 +8634,42 @@ mod tests {
             ty: IrType::U64,
         });
         for (op, lhs, rhs, should_fold) in [
-            (IrCmpOp::Ne, Operand::Value(Value(1)), Operand::Const(IrConst::I64(0)), true),
-            (IrCmpOp::Ne, Operand::Const(IrConst::I64(0)), Operand::Value(Value(1)), true),
-            (IrCmpOp::Ugt, Operand::Value(Value(1)), Operand::Const(IrConst::I64(0)), true),
-            (IrCmpOp::Ult, Operand::Const(IrConst::I64(0)), Operand::Value(Value(1)), true),
-            (IrCmpOp::Eq, Operand::Value(Value(1)), Operand::Const(IrConst::I64(0)), false),
-            (IrCmpOp::Ne, Operand::Value(Value(1)), Operand::Const(IrConst::I64(1)), false),
+            (
+                IrCmpOp::Ne,
+                Operand::Value(Value(1)),
+                Operand::Const(IrConst::I64(0)),
+                true,
+            ),
+            (
+                IrCmpOp::Ne,
+                Operand::Const(IrConst::I64(0)),
+                Operand::Value(Value(1)),
+                true,
+            ),
+            (
+                IrCmpOp::Ugt,
+                Operand::Value(Value(1)),
+                Operand::Const(IrConst::I64(0)),
+                true,
+            ),
+            (
+                IrCmpOp::Ult,
+                Operand::Const(IrConst::I64(0)),
+                Operand::Value(Value(1)),
+                true,
+            ),
+            (
+                IrCmpOp::Eq,
+                Operand::Value(Value(1)),
+                Operand::Const(IrConst::I64(0)),
+                false,
+            ),
+            (
+                IrCmpOp::Ne,
+                Operand::Value(Value(1)),
+                Operand::Const(IrConst::I64(1)),
+                false,
+            ),
         ] {
             let mut cmp_defs: Vec<Option<CmpDef>> = vec![None; 8];
             cmp_defs[5] = Some(CmpDef {
@@ -8535,6 +8692,67 @@ mod tests {
                 "case ({op:?}, {lhs:?}, {rhs:?}) got {got:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_factor_select_const_gep_shared_offset() {
+        let mut func = IrFunction::new("pick_elem".into(), IrType::I32, vec![], false);
+        func.blocks.push(BasicBlock {
+            label: BlockId(0),
+            instructions: vec![
+                Instruction::GetElementPtr {
+                    dest: Value(4),
+                    base: Value(1),
+                    offset: Operand::Const(IrConst::I64(8)),
+                    ty: IrType::I8,
+                },
+                Instruction::GetElementPtr {
+                    dest: Value(5),
+                    base: Value(2),
+                    offset: Operand::Const(IrConst::I64(8)),
+                    ty: IrType::I8,
+                },
+                Instruction::Select {
+                    dest: Value(6),
+                    cond: Operand::Value(Value(3)),
+                    true_val: Operand::Value(Value(4)),
+                    false_val: Operand::Value(Value(5)),
+                    ty: IrType::Ptr,
+                },
+                Instruction::Load {
+                    dest: Value(7),
+                    ptr: Value(6),
+                    ty: IrType::I32,
+                    seg_override: crate::common::types::AddressSpace::Default,
+                    volatile: false,
+                },
+            ],
+            terminator: Terminator::Return(Some(Operand::Value(Value(7)))),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        });
+        func.next_value_id = 8;
+        assert_eq!(factor_select_const_gep(&mut func), 1);
+        let insts = &func.blocks[0].instructions;
+        assert!(matches!(
+            insts[2],
+            Instruction::Select {
+                dest: Value(8),
+                true_val: Operand::Value(Value(1)),
+                false_val: Operand::Value(Value(2)),
+                ty: IrType::Ptr,
+                ..
+            }
+        ));
+        assert!(matches!(
+            insts[3],
+            Instruction::GetElementPtr {
+                dest: Value(6),
+                base: Value(8),
+                offset: Operand::Const(IrConst::I64(8)),
+                ty: IrType::I8,
+            }
+        ));
     }
 
     #[test]

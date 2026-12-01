@@ -365,12 +365,15 @@ fn collect_referenced_local_labels(lines: &[String]) -> Option<std::collections:
         let bytes = t.as_bytes();
         let mut pos = 0;
         while pos + 2 <= bytes.len() {
+            // Note: `$` is an AT&T immediate prefix (e.g. `movq $.LBB, %rax`
+            // from non-PIC computed goto `&&label`), so a leading `$` MUST
+            // start a local-label reference rather than suppress it.
             if bytes[pos] == b'.'
                 && bytes[pos + 1] == b'L'
                 && (pos == 0
                     || !(bytes[pos - 1].is_ascii_alphanumeric()
                         || bytes[pos - 1] == b'_'
-                        || bytes[pos - 1] == b'$'))
+                        || bytes[pos - 1] == b'.'))
             {
                 let start = pos;
                 pos += 2;
@@ -604,8 +607,32 @@ pub(super) fn eliminate_redundant_zero_extend(asm: &mut String) -> bool {
         }
 
         // Assembler directives (.p2align, .size, .cfi_*, .quad, ...) and
-        // comment lines define no registers and cannot be removed.
+        // comment lines define no registers and cannot be removed. Function
+        // and section boundary directives reset fallthrough/register facts so
+        // nothing can leak across functions or sections.
         if t.starts_with('.') || t.starts_with('#') {
+            if matches!(
+                t.split_whitespace().next().unwrap_or(""),
+                ".cfi_startproc"
+                    | ".cfi_endproc"
+                    | ".section"
+                    | ".text"
+                    | ".data"
+                    | ".rodata"
+                    | ".bss"
+                    | ".globl"
+                    | ".global"
+                    | ".type"
+            ) {
+                prev_was_cond_branch = false;
+                upper32_zero.fill(false);
+                is_byte.fill(false);
+                is_16.fill(false);
+                sext32.fill(false);
+                sext8.fill(false);
+                sext16.fill(false);
+                wide_preload.fill(false);
+            }
             continue;
         }
         prev_was_cond_branch = is_cond_branch_line(t);
@@ -2849,6 +2876,34 @@ foo:
         assert!(
             out.contains("movzbl %r9b, %eax"),
             "referenced branch target must clear facts:\n{out}"
+        );
+    }
+
+    #[test]
+    fn immediate_local_label_addr_ref_and_section_directive_clear_facts() {
+        let asm = "\
+foo:
+    movq $.LBB_indirect, %rax
+    movzbl (%rdi), %r9d
+    cmpb $60, %r9b
+    je .LBB_taken
+.LBB_indirect:
+    movzbl %r9b, %r11d
+    je .LBB_taken
+.cfi_endproc
+.LBB_next_fn:
+    movzbl %r9b, %ecx
+.LBB_taken:
+    ret
+";
+        let out = run_maybe(asm);
+        assert!(
+            out.contains("movzbl %r9b, %r11d"),
+            "label referenced via AT&T immediate $.LBB_indirect must clear facts:\n{out}"
+        );
+        assert!(
+            out.contains("movzbl %r9b, %ecx"),
+            "label after .cfi_endproc must not inherit facts from preceding branch:\n{out}"
         );
     }
 }

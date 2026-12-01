@@ -542,8 +542,43 @@ impl I686Codegen {
     /// Add/Sub/And/Or/Xor/Mul. Returns false (caller falls back to the i128
     /// path) for shapes it cannot express: `mull` has no immediate form, so
     /// a constant RHS multiplies through %ecx.
+    /// Load 64-bit `lhs` into `%eax:%edx` and shift/rotate count `rhs` into
+    /// `%ecx` without clobbering either operand when one is register-homed in
+    /// the other's target register (`%ecx` vs `%eax`/`%edx`).
+    fn stage_i64_pair_and_ecx(&mut self, lhs: &Operand, rhs: &Operand) {
+        let lhs_in_ecx = matches!(
+            lhs,
+            Operand::Value(v)
+                if self.state.get_slot(v.0).is_none()
+                    && self.reg_assignments.get(&v.0).copied()
+                        == Some(crate::backend::regalloc::PhysReg(4))
+        );
+        if !lhs_in_ecx {
+            self.operand_to_ecx(rhs);
+            self.emit_load_acc_pair(lhs);
+            return;
+        }
+        let rhs_reg = match rhs {
+            Operand::Value(v) if self.state.get_slot(v.0).is_none() => {
+                self.reg_assignments.get(&v.0).copied()
+            }
+            _ => None,
+        };
+        if let Some(phys) = rhs_reg
+            && matches!(phys.0, 5 | 6)
+        {
+            let rname = super::emit::phys_reg_name(phys);
+            emit!(self.state, "    pushl %{}", rname);
+            self.emit_load_acc_pair(lhs);
+            self.state.emit("    popl %ecx");
+        } else {
+            self.emit_load_acc_pair(lhs);
+            self.operand_to_ecx(rhs);
+        }
+    }
+
     /// i64 shift/rotate helpers (i686): stage variable shift counts directly
-    /// into `%ecx` BEFORE loading `%eax:%edx`, avoiding 8-byte stack staging.
+    /// into `%ecx` and 64-bit value into `%eax:%edx`, avoiding 8-byte stack staging.
     pub(super) fn emit_i64_rotate(
         &mut self,
         dest: &Value,
@@ -576,8 +611,7 @@ impl I686Codegen {
         }
         let label_id = self.state.next_label_id();
         let noswap = format!(".Lrot64_noswap_{}", label_id);
-        self.operand_to_ecx(rhs);
-        self.emit_load_acc_pair(lhs);
+        self.stage_i64_pair_and_ecx(lhs, rhs);
         self.state.emit("    testb $32, %cl");
         emit!(self.state, "    je {}", noswap);
         self.state.emit("    xchgl %eax, %edx");
@@ -607,8 +641,7 @@ impl I686Codegen {
         }
         let label_id = self.state.next_label_id();
         let done = format!(".Lshift64_fast_{}", label_id);
-        self.operand_to_ecx(rhs);
-        self.emit_load_acc_pair(lhs);
+        self.stage_i64_pair_and_ecx(lhs, rhs);
         match op {
             IrBinOp::Shl => {
                 self.state.emit("    shldl %cl, %eax, %edx");

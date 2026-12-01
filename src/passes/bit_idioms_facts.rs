@@ -193,11 +193,7 @@ impl Context<'_> {
                         };
                         let both_zero = a.0 & b.0 & mask;
                         let tz = (!both_zero).trailing_zeros();
-                        let low_zero = if tz >= 64 {
-                            u64::MAX
-                        } else {
-                            (1u64 << tz) - 1
-                        } & mask;
+                        let low_zero = if tz >= 64 { u64::MAX } else { (1u64 << tz) - 1 } & mask;
                         (upper_zero | low_zero, 0)
                     }
                     _ => (0, 0),
@@ -1193,11 +1189,7 @@ pub(super) fn diff_branch_disabled() -> bool {
 /// Synthesize BMI2 `Bzhi(x, count)` for `x & ((1 << count) - 1)` and
 /// `x & ~(-1 << count)` when `(count & 0xFF)` is provably `< width` (so
 /// `BZHI`'s 8-bit saturating index agrees bit-for-bit with the shift mask).
-fn fold_bzhi_mask(
-    inst: &Instruction,
-    cx: &Context<'_>,
-    facts: &Facts,
-) -> Option<Vec<Instruction>> {
+fn fold_bzhi_mask(inst: &Instruction, cx: &Context<'_>, facts: &Facts) -> Option<Vec<Instruction>> {
     let Instruction::BinOp {
         dest,
         op: IrBinOp::And,
@@ -1290,10 +1282,7 @@ fn fold_bzhi_mask(
         {
             continue;
         }
-        let count_ty = cx
-            .def(*count)
-            .and_then(|d| d.result_type())
-            .unwrap_or(*ty);
+        let count_ty = cx.def(*count).and_then(|d| d.result_type()).unwrap_or(*ty);
         if !scalar(count_ty) {
             continue;
         }

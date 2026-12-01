@@ -400,7 +400,8 @@ pub(crate) fn unroll_loops(func: &mut IrFunction, phase: UnrollPhase) -> usize {
     let mut candidates: Vec<UnrollCandidate> = loops
         .iter()
         .filter(|lp| {
-            !loop_is_arx(lp, func) && !is_vectorizer_remainder_loop(func, lp, &cfg, &vec_blocks)
+            !loop_is_arx(lp, func)
+                && !is_vectorizer_remainder_loop(func, lp, &cfg, &vec_blocks, &all_headers)
         })
         .filter_map(|lp| analyze_loop(func, lp, &cfg, &all_headers))
         .collect();
@@ -465,6 +466,7 @@ fn is_vectorizer_remainder_loop(
     lp: &loop_analysis::NaturalLoop,
     cfg: &CfgAnalysis,
     vec_blocks: &FxHashSet<usize>,
+    all_headers: &FxHashSet<usize>,
 ) -> bool {
     if vec_blocks.is_empty() || lp.body.iter().any(|b| vec_blocks.contains(b)) {
         return false;
@@ -494,6 +496,11 @@ fn is_vectorizer_remainder_loop(
             }
             if vec_blocks.contains(&cur) {
                 return true;
+            }
+            // Do not cross an unrelated intervening scalar loop header: a
+            // vectorizer remainder immediately follows the vector loop/epilogue.
+            if cur != lp.header && all_headers.contains(&cur) {
+                continue;
             }
             for &p in cfg.preds.row(cur) {
                 let pi = p as usize;
@@ -9134,8 +9141,15 @@ mod tests {
             &cfg.idom,
         ));
         let vec_blocks = collect_vector_intrinsic_blocks(&func, &loops);
+        let all_headers: FxHashSet<usize> = loops.iter().map(|l| l.header).collect();
         assert!(vec_blocks.contains(&1));
         let rem_lp = loops.iter().find(|lp| lp.header == 3).expect("rem loop");
-        assert!(is_vectorizer_remainder_loop(&func, rem_lp, &cfg, &vec_blocks));
+        assert!(is_vectorizer_remainder_loop(
+            &func,
+            rem_lp,
+            &cfg,
+            &vec_blocks,
+            &all_headers
+        ));
     }
 }

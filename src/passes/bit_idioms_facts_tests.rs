@@ -1538,10 +1538,13 @@ fn bzhi_synthesized_only_for_bounded_single_use_masks_when_bmi2_enabled() {
     let mut f_ok = make_brotli_func(IrType::U64, 15);
     assert_eq!(run_with_bmi2(&mut f_ok, true), 1);
     assert!(
-        f_ok.blocks[0]
-            .instructions
-            .iter()
-            .any(|i| matches!(i, Instruction::BinOp { op: IrBinOp::Bzhi, .. })),
+        f_ok.blocks[0].instructions.iter().any(|i| matches!(
+            i,
+            Instruction::BinOp {
+                op: IrBinOp::Bzhi,
+                ..
+            }
+        )),
         "expected Bzhi in {:?}",
         f_ok.blocks[0].instructions
     );
@@ -1581,10 +1584,11 @@ fn bzhi_synthesized_only_for_bounded_single_use_masks_when_bmi2_enabled() {
     }];
     f_not.next_value_id = b.next;
     assert_eq!(run_with_bmi2(&mut f_not, true), 1);
-    assert!(
-        f_not.blocks[0]
-            .instructions
-            .iter()
-            .any(|i| matches!(i, Instruction::BinOp { op: IrBinOp::Bzhi, .. }))
-    );
+    assert!(f_not.blocks[0].instructions.iter().any(|i| matches!(
+        i,
+        Instruction::BinOp {
+            op: IrBinOp::Bzhi,
+            ..
+        }
+    )));
 }

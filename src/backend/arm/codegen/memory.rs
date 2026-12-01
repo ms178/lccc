@@ -637,8 +637,10 @@ impl ArmCodegen {
             _ => ("str", "stur", 8),
         };
         if offset == 0 {
-            self.state
-                .emit_fmt(format_args!("    {} {}, [{}]", scaled_mnem, src_reg, base_name));
+            self.state.emit_fmt(format_args!(
+                "    {} {}, [{}]",
+                scaled_mnem, src_reg, base_name
+            ));
         } else if offset > 0 && offset % scale == 0 && offset / scale <= 4095 {
             self.state.emit_fmt(format_args!(
                 "    {} {}, [{}, #{}]",
@@ -675,9 +677,12 @@ impl ArmCodegen {
     ) {
         let base_name = callee_saved_name(base_phys);
         let (scaled_mnem, unscaled_mnem, scale, wide): (&str, &str, i64, bool) = match ty {
-            IrType::I8 => ("ldrsb", "ldursb", 1, false),
+            // Signed sub-64-bit loads must sign-extend into the 64-bit `x`
+            // destination (matching `arm_parse_load`); writing `w` would zero
+            // bits 32..63 and break 64-bit consumers of narrow signed values.
+            IrType::I8 => ("ldrsb", "ldursb", 1, true),
             IrType::U8 => ("ldrb", "ldurb", 1, false),
-            IrType::I16 => ("ldrsh", "ldursh", 2, false),
+            IrType::I16 => ("ldrsh", "ldursh", 2, true),
             IrType::U16 => ("ldrh", "ldurh", 2, false),
             IrType::I32 => ("ldrsw", "ldursw", 4, true),
             IrType::U32 | IrType::F32 | IrType::D32 => ("ldr", "ldur", 4, false),
@@ -695,8 +700,10 @@ impl ArmCodegen {
             None => "w0",
         };
         if offset == 0 {
-            self.state
-                .emit_fmt(format_args!("    {} {}, [{}]", scaled_mnem, dst_name, base_name));
+            self.state.emit_fmt(format_args!(
+                "    {} {}, [{}]",
+                scaled_mnem, dst_name, base_name
+            ));
         } else if offset > 0 && offset % scale == 0 && offset / scale <= 4095 {
             self.state.emit_fmt(format_args!(
                 "    {} {}, [{}, #{}]",
