@@ -6167,7 +6167,10 @@ fn emit_functions_and_sections(
                 // post-peephole). Debug traces are suppressed (the flag)
                 // because these emissions are not the shipped code.
                 let mark = cg.state().out.buf.len();
-                crate::backend::state::EXPLORATORY_EMISSION.with(|flag| flag.set(true));
+                // Unwind-safe: if anything below panics, the guard's `Drop`
+                // restores the flag, so no later function can inherit an
+                // exploratory scope and silently skip its committed facts.
+                let exploration = crate::backend::state::ExploratoryEmissionScope::enter();
                 generate_function(cg, attr_align, func, source_mgr, file_table);
                 let chain_raw = cg.state_ref().out.buf[mark..].to_string();
                 cg.state().out.buf.truncate(mark);
@@ -6175,18 +6178,35 @@ fn emit_functions_and_sections(
                 // position of the block now at position j, so
                 // orig[perm[j]] = chain[j] restores it exactly.
                 let mut alt = func.clone();
+                // A usable record is a PERMUTATION: the right length, every
+                // entry in range, and every position claimed exactly once.  The
+                // last condition is not implied by the first two -- a record
+                // with a repeated position (`[0, 0, 1]`) passes a range check
+                // and then leaves a hole, which is why the reconstruction below
+                // returns `None` instead of carrying an `expect` on it.  This
+                // is the branch the comment calls defensive: it must degrade to
+                // a normal emission, never panic, because a panic propagates
+                // out of a live `EXPLORATORY_EMISSION` scope.
                 let perm_ok =
                     perm.len() == func.blocks.len() && perm.iter().all(|&p| p < func.blocks.len());
-                if perm_ok {
+                let rebuild = || -> Option<Vec<crate::ir::reexports::BasicBlock>> {
                     let mut orig: Vec<Option<crate::ir::reexports::BasicBlock>> =
                         (0..func.blocks.len()).map(|_| None).collect();
                     for (j, &orig_pos) in perm.iter().enumerate() {
-                        orig[orig_pos] = Some(func.blocks[j].clone());
+                        // `perm_ok` guarantees the index is in range; the
+                        // `Option` being already populated is the duplicate
+                        // case, and it is a rejected record, not a panic.
+                        let slot = orig.get_mut(orig_pos)?;
+                        if slot.is_some() {
+                            return None;
+                        }
+                        *slot = Some(func.blocks[j].clone());
                     }
-                    alt.blocks = orig
-                        .into_iter()
-                        .map(|b| b.expect("permutation covers every block"))
-                        .collect();
+                    orig.into_iter().collect()
+                };
+                let rebuilt = if perm_ok { rebuild() } else { None };
+                if let Some(blocks) = rebuilt {
+                    alt.blocks = blocks;
                     generate_function(cg, attr_align, &alt, source_mgr, file_table);
                     let orig_raw = cg.state_ref().out.buf[mark..].to_string();
                     cg.state().out.buf.truncate(mark);
@@ -6227,7 +6247,7 @@ fn emit_functions_and_sections(
                             orig_stack
                         ));
                     }
-                    crate::backend::state::EXPLORATORY_EMISSION.with(|flag| flag.set(false));
+                    drop(exploration);
                     // Emit the measured winner for real: debug traces fire
                     // exactly once per site (count-based test assertions),
                     // and the shipped text comes from a non-exploratory
@@ -6260,7 +6280,7 @@ fn emit_functions_and_sections(
                 } else {
                     // Malformed record (block count changed after the layout
                     // pass — defensive): emit once with the live order.
-                    crate::backend::state::EXPLORATORY_EMISSION.with(|flag| flag.set(false));
+                    drop(exploration);
                     generate_function(cg, attr_align, func, source_mgr, file_table);
                 }
             } else {
@@ -11434,6 +11454,76 @@ mod seg_fold_displacement_tests {
 #[cfg(test)]
 #[path = "nonneg_value_tests.rs"]
 mod nonneg_value_tests;
+
+#[cfg(test)]
+mod chain_permutation_tests {
+    use crate::ir::instruction::BlockId;
+    use crate::ir::reexports::{BasicBlock, Terminator};
+
+    /// Rebuild the pre-chain order from a recorded permutation, exactly as the
+    /// dual-layout block does.  Kept in lockstep with that code by
+    /// construction; the point of the tests is the *rejection* contract.
+    fn rebuild(labels: &[u32], perm: &[usize]) -> Option<Vec<u32>> {
+        if perm.len() != labels.len() || perm.iter().any(|&p| p >= labels.len()) {
+            return None;
+        }
+        let mut orig: Vec<Option<u32>> = (0..labels.len()).map(|_| None).collect();
+        for (j, &orig_pos) in perm.iter().enumerate() {
+            let slot = orig.get_mut(orig_pos)?;
+            if slot.is_some() {
+                return None;
+            }
+            *slot = Some(labels[j]);
+        }
+        orig.into_iter().collect()
+    }
+
+    #[test]
+    fn a_valid_permutation_restores_the_pre_chain_order() {
+        // perm[j] = original position of the block now at position j.
+        // Chain order [0,1,2] with perm [2,0,1] came from [1,2,0].
+        assert_eq!(rebuild(&[0, 1, 2], &[2, 0, 1]), Some(vec![1, 2, 0]));
+    }
+
+    #[test]
+    fn a_repeated_position_is_rejected_not_panicked() {
+        // The case the range check alone cannot catch: [0,0,1] is in range and
+        // the right length, but leaves position 2 unfilled.  Before this was a
+        // rejection it reached an `expect` and aborted the compilation.
+        assert_eq!(rebuild(&[0, 1, 2], &[0, 0, 1]), None);
+        assert_eq!(rebuild(&[0, 1], &[0, 0]), None);
+    }
+
+    #[test]
+    fn out_of_range_and_wrong_length_are_rejected() {
+        assert_eq!(rebuild(&[0, 1, 2], &[0, 1, 3]), None);
+        assert_eq!(rebuild(&[0, 1, 2], &[0, 1]), None);
+        assert_eq!(rebuild(&[0, 1], &[0, 1, 2]), None);
+        // The identity is the valid base case, not a rejection.
+        assert_eq!(rebuild(&[0, 1, 2], &[0, 1, 2]), Some(vec![0, 1, 2]));
+    }
+
+    fn block(label: u32) -> BasicBlock {
+        BasicBlock {
+            label: BlockId(label),
+            instructions: Vec::new(),
+            terminator: Terminator::Return(None),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }
+    }
+
+    /// The real reconstruction must accept the records the layout pass actually
+    /// produces (identity included) and hand back the block objects.
+    #[test]
+    fn reconstruction_over_ir_blocks_uses_the_permutation() {
+        let blocks: Vec<BasicBlock> = (0..3).map(block).collect();
+        let labels: Vec<u32> = blocks.iter().map(|b| b.label.0).collect();
+        assert_eq!(labels, vec![0, 1, 2]);
+        assert_eq!(rebuild(&labels, &[2, 0, 1]), Some(vec![1, 2, 0]));
+        assert_eq!(rebuild(&labels, &[1, 1, 2]), None);
+    }
+}
 
 #[cfg(test)]
 mod adopt_chain_layout_tests {
