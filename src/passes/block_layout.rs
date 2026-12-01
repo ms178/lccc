@@ -1043,14 +1043,66 @@ pub(crate) fn clear_chain_candidates() {
 /// make the selection more conservative (keep the pre-chain order), never
 /// change what the code computes.
 pub(crate) fn count_stack_operands(region: &str) -> usize {
-    const PATTERNS: [&str; 8] = [
-        "(%rsp", "(%rbp", "(%esp", "(%ebp", "[sp,", "[x29,", "(sp)", "(s0)",
-    ];
     region
         .lines()
         .filter(|l| is_instruction_line(l))
-        .filter(|l| PATTERNS.iter().any(|p| l.contains(p)))
+        .filter(|l| mentions_frame_register(l))
         .count()
+}
+
+/// Whether one instruction line reads or writes memory through the frame
+/// register.
+///
+/// Per-architecture spellings.  x86-64/i686 bracket the frame register with
+/// parentheses and put the displacement in front (`-8(%rbp)`, `16(%esp)`), so
+/// the `(` anchors the match.  RISC-V always writes the trailing parentheses
+/// with an immediate (`0(sp)`, `24(sp)`); a bare `(sp)` is not a legal operand
+/// spelling, so the RISC-V patterns have no false-positive surface.  AArch64 is
+/// the one ISA whose frame syntax is neither: it is `[base, #imm]`, and the
+/// immediate is *omitted* for a zero offset and for the writeback forms --
+/// `ldp x29, x30, [sp], #48` (post-index) and `stp x29, x30, [sp, #-48]!`
+/// (pre-index).  Matching only the comma spelling therefore scored every
+/// zero-offset and post-index access as free: measured on `spill2.c`, `ldp x29,
+/// x30, [sp], #48` is a frame access that counted 0.  The `[`-anchored prefix
+/// covers all three AArch64 forms with one pattern.  `[x29` is matched on its
+/// own account because `ldp x29, x30, [sp, #16]` shows the frame-pointer
+/// register read from the stack, not merely used as a base.
+///
+/// The match is anchored on the *whole* register name: the characters after the
+/// prefix must close it (`)`/`]`) or start the next operand part (`,`).  A bare
+/// prefix test would also accept `(%rbp2)` -- no such register is emitted today,
+/// but the precise form is what keeps the two directions of error separable.
+///
+/// A false positive is harmless by construction: this count only feeds the
+/// keep/revert veto, where a higher count on the chain side can only make the
+/// selection *more* conservative (keep the pre-chain order).  A false negative
+/// is the direction that must not happen, because it licenses a layout the
+/// spill evidence does not support -- which is exactly why the zero-offset and
+/// writeback forms are matched rather than only the indexed ones.
+fn mentions_frame_register(line: &str) -> bool {
+    // Base-register prefixes, and the characters that legitimately follow a
+    // complete register name in that ISA's addressing syntax.
+    const BASED: [(&str, [char; 2]); 6] = [
+        ("(%rsp", [')', ',']),
+        ("(%rbp", [')', ',']),
+        ("(%esp", [')', ',']),
+        ("(%ebp", [')', ',']),
+        // AArch64: `[sp]`, `[sp, #16]`, `[sp], #48`, `[x29]`, `[x29, #-8]!`.
+        ("[sp", [']', ',']),
+        ("[x29", [']', ',']),
+    ];
+    // RISC-V's addressing syntax always closes the parentheses around the base
+    // register, so these two are complete spellings on their own.
+    const EXACT: [&str; 2] = ["(sp)", "(s0)"];
+    EXACT.iter().any(|p| line.contains(p))
+        || BASED.iter().any(|(prefix, follow)| {
+            line.match_indices(prefix).any(|(at, _)| {
+                line[at + prefix.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| follow.contains(&c))
+            })
+        })
 }
 
 /// Extra cold-arm/prologue slots are not extra per-iteration spill traffic.
@@ -1110,9 +1162,14 @@ pub(crate) fn masked_layout_hot_stack_operands(region: &str, func: &IrFunction) 
     saw_hot_label.then_some(count)
 }
 
-/// A line is an instruction when it is non-empty, is not a directive
-/// (leading `.`), not a comment (`#`), not a label (trailing `:`), and not a
-/// cfi marker — the same test [`count_instruction_lines`] uses.
+/// A line is an instruction when it is non-empty, is not a directive (leading
+/// `.`), not a comment (`#` or `//`), and not a label (trailing `:`).
+///
+/// The single definition both halves of the dual-layout metric use -- the line
+/// count and the stack-operand count.  `.cfi_*` rows need no separate test:
+/// they are directives and start with `.`, so the directive rule already
+/// excludes them (and the `//` form exists because comment syntax the backend
+/// writes into text must never be priced as code).
 fn is_instruction_line(line: &str) -> bool {
     let t = line.trim();
     !t.is_empty()
@@ -1120,7 +1177,6 @@ fn is_instruction_line(line: &str) -> bool {
         && !t.starts_with('#')
         && !t.starts_with("//")
         && !t.ends_with(':')
-        && !t.contains(".cfi_")
 }
 
 /// How often a block at loop nesting `depth` runs, as the layout estimates it:
@@ -1256,22 +1312,16 @@ pub(crate) fn layout_branch_cost(func: &IrFunction) -> u64 {
     cost
 }
 
-/// Count instruction lines in an emitted-text region: the arch-neutral
-/// metric for the dual-layout selection. A line is an instruction when it
-/// is non-empty, is not a directive (leading `.`), not a comment (`#`),
-/// not a label (trailing `:`), and not a cfi marker.
+/// Count instruction lines in an emitted-text region: the arch-neutral metric
+/// for the dual-layout selection.
+///
+/// One definition of "instruction", shared with [`count_stack_operands`]: two
+/// copies of this rule is how the two halves of one metric drift apart.  (The
+/// rule used to mention `cfi_` a second time without the leading dot -- dead
+/// text, since every line carrying `cfi_` begins with `.` and the directive
+/// test below rejects it first.)
 pub(crate) fn count_instruction_lines(region: &str) -> usize {
-    region
-        .lines()
-        .filter(|l| {
-            let t = l.trim();
-            !t.is_empty()
-                && !t.starts_with('.')
-                && !t.starts_with('#')
-                && !t.starts_with("cfi_")
-                && !t.ends_with(':')
-        })
-        .count()
+    region.lines().filter(|l| is_instruction_line(l)).count()
 }
 
 /// Every block's successors by position, and how many of them its terminator
@@ -2010,6 +2060,88 @@ mod chain_tests {
             vec![0, 6, 3, 1, 5, 2],
             "the chain did reorder"
         );
+    }
+
+    /// count_stack_operands: the spill veto must see every frame access the
+    /// emitters actually spell, on every in-scope ISA.  Each expectation is
+    /// taken from real emitter output, not invented: the AArch64 vectors are
+    /// verbatim lines from `lccc-arm -O2 -S` on `spill2.c`, the i686/RISC-V/x86
+    /// lines from the corresponding targets on the same source.
+    #[test]
+    fn count_stack_operands_matches_every_arch_spelling() {
+        // AArch64: indexed, pre-index writeback (`!`), post-index writeback
+        // (immediate AFTER the bracket), and zero-offset forms.
+        let aarch64 = "\tstp x29, x30, [sp, #-64]!\n\
+             \tstp x19, x20, [sp, #16]\n\
+             \tldr x23, [x29]\n\
+             \tldp x19, x20, [sp]\n\
+             \tldp x29, x30, [sp], #64\n";
+        assert_eq!(
+            count_stack_operands(aarch64),
+            5,
+            "post-index `[sp],` and zero-offset `[sp]`/`[x29]` are frame accesses"
+        );
+        // RISC-V: always `imm(sp)` / `imm(s0)`.
+        let riscv = "\tsd ra, 24(sp)\n\tld s1, 0(sp)\n\tld a0, 0(s0)\n\taddi sp, sp, 32\n";
+        assert_eq!(
+            count_stack_operands(riscv),
+            3,
+            "the sp-adjust is not a load/store"
+        );
+        // i686 / x86-64: parenthesised base with the displacement in front.
+        let i686 = "\tmovl $0, 16(%esp)\n\tmovl 52(%ebp), %ecx\n\tleal (%ebx), %eax\n";
+        assert_eq!(
+            count_stack_operands(i686),
+            2,
+            "(%ebx) is not a frame register"
+        );
+        let x86 = "\tmovq %rax, -8(%rbp)\n\tmovq (%rsp), %rdx\n\tmovq (%rsp,%rcx,8), %rdx\n";
+        assert_eq!(count_stack_operands(x86), 3);
+        // Directives, labels, comments and CFI rows are not instructions, so a
+        // `.cfi_def_cfa_offset` naming a frame register must not be counted.
+        let non_instructions = ".cfi_def_cfa_offset 40\n.LBB1:\n\t# (%rbp) in a comment\n\n\tret\n";
+        assert_eq!(count_stack_operands(non_instructions), 0);
+        // A register whose *name* merely starts with a frame spelling must not
+        // be counted: `(%rbp2)`/`[spx` are not operands this compiler emits.
+        assert_eq!(count_stack_operands("\tmovq (%rbp2), %rax\n"), 0);
+    }
+
+    /// The AArch64 zero-offset/writeback forms are the reason the metric
+    /// exists: a function whose chain order spills must not score as if it did
+    /// not.  Regression guard for the miscount in `count_stack_operands`.
+    #[test]
+    fn count_stack_operands_counts_aarch64_writeback_frame_saves() {
+        let region = "f:\n\tstp x29, x30, [sp, #-48]!\n\tstp x19, x20, [sp, #16]\n\
+             \tstr x21, [sp, #32]\n\tldp x19, x20, [sp, #16]\n\tldr x21, [sp, #32]\n\
+             \tldp x29, x30, [sp], #48\n\tret\n";
+        assert_eq!(count_stack_operands(region), 6);
+    }
+
+    /// The two halves of the dual-layout metric must agree on what a code line
+    /// is.  They were two hand-written copies of the rule, and one of them had
+    /// grown a dead `.cfi_` special case the other never had; a line the count
+    /// prices as code but the spill count skips (or the reverse) is exactly how
+    /// the two terms of the metric stop describing the same emitted text.
+    #[test]
+    fn both_metric_halves_agree_on_what_an_instruction_is() {
+        let text = ".text\n\
+             .cfi_startproc\n\
+             .LBB0_1:\n\
+             \tpushq %rbx\n\
+             \t.cfi_def_cfa_offset 16\n\
+             \t# a comment\n\
+             \t// another comment\n\
+             \n\
+             \tmovq -8(%rbp), %rax\n\
+             \tret\n\
+             .size f, .-f\n";
+        // Only the push, the load and the ret are code.
+        assert_eq!(count_instruction_lines(text), 3);
+        // The spill scan sees the same three lines as code, and finds the one
+        // frame access among them.
+        let per_line: usize = text.lines().filter(|l| is_instruction_line(l)).count();
+        assert_eq!(per_line, 3);
+        assert_eq!(count_stack_operands(text), 1, "only the %rbp load");
     }
 
     /// count_instruction_lines: the arch-neutral metric must skip labels,

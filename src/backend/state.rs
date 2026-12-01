@@ -273,6 +273,39 @@ thread_local! {
         const { std::cell::Cell::new(false) };
 }
 
+/// An active exploratory-emission scope, as a drop guard.
+///
+/// The dual-layout block sets the flag, emits, and clears it. Clearing it at
+/// the end of the happy path is not enough: a panic raised anywhere inside an
+/// emission would unwind straight past the clear and leave the flag set for the
+/// rest of the process -- every later function would then be treated as
+/// exploratory, which suppresses its committed side effects (summary, keep
+/// records, debug homes) *silently*. The guard makes the reset an unwind-time
+/// action, so the invariant "the flag is only ever set within a scope that
+/// restores it" holds on both exits.
+///
+/// The saved value is kept rather than assumed `false`: the guard nests
+/// correctly if it is ever called from inside another exploratory scope, and
+/// it restores the exact previous state.
+pub(crate) struct ExploratoryEmissionScope {
+    previous: bool,
+}
+
+impl ExploratoryEmissionScope {
+    /// Enter an exploratory scope on the calling thread.
+    #[must_use]
+    pub(crate) fn enter() -> Self {
+        let previous = EXPLORATORY_EMISSION.with(|flag| flag.replace(true));
+        Self { previous }
+    }
+}
+
+impl Drop for ExploratoryEmissionScope {
+    fn drop(&mut self) {
+        EXPLORATORY_EMISSION.with(|flag| flag.set(self.previous));
+    }
+}
+
 /// A VLFOLD-elided vector load awaiting its consumer.
 /// See `CodegenState::pending_vec_memfold` for the width contract.
 #[derive(Clone, Debug)]

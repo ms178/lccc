@@ -1289,7 +1289,7 @@
     "backend-d": {
       "group": "backend",
       "mode": "steps",
-      "predicted_gate_seconds": 593.75,
+      "predicted_gate_seconds": 594.75,
       "shards": 5,
       "steps": [
         {
@@ -1339,6 +1339,10 @@
         {
           "measured_s": 1.0,
           "name": "Verify the dual-layout tie rule end to end"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Verify the dual-layout spill veto end to end"
         },
         {
           "measured_s": 62.0,

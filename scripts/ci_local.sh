@@ -2848,6 +2848,12 @@ gate "int-const-hoist-loop" fast \
 gate "layout-tie-rule" fast \
     env CCC=target/fastbuild/lccc bash tests/regression/check_layout_tie_rule.sh
 
+# The dual-layout spill veto: the fixture still reaches a stack-vetoed site, the
+# shipped layout retires no more instructions under a deterministic QEMU count
+# than the forced chain order, and both arms agree on the result.
+gate "layout-spill-veto" fast \
+    env CCC=target/fastbuild/lccc bash tests/regression/check_layout_spill_veto.sh
+
 # T4/T7: mutation self-tests for the C reducer and the punning fuzzer's model.
 gate "c-reduce-selftest" fast \
     python3 -m unittest discover -s tests/fuzz -p test_c_reduce.py
