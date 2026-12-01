@@ -3036,6 +3036,28 @@ fn peephole_optimize_inner(
         }
         retire_dead_pure_writes(&store, &mut infos, !sk("dead_flag_writes"));
     }
+    // Phase 4f: the copies still standing in front of an instruction that
+    // writes over them.  Every pass that removes such a copy together with
+    // others has had its turn by now -- the copy propagation of phase 2, the
+    // producer and chain renames of 3c and 3d, the load bridges, and last
+    // the reuse along a single-predecessor path just above, which deletes a
+    // copy back of what the register still holds -- so what is left is a
+    // copy and nothing else, and the instruction works where the value
+    // already is (see `relay_and_lea::CopyCoalescing::Converged`).
+    //
+    // One round.  A second one finds a copy whose source was written by a
+    // later copy that the first round coalesced away: five instructions in
+    // one of 1622 sources, for a second solve of the liveness in every
+    // function the first round changed (0.18% of the compile of the
+    // largest of them, where the first round is 0.38%).
+    if !skip_phase1 && !sk("copy_in_place") {
+        let relayed = relay_and_lea::fold_copy_into_constant_multiple(&mut store, &mut infos);
+        let coalesced = relay_and_lea::coalesce_leftover_copies(&mut store, &mut infos);
+        if (relayed || coalesced) && !sk("dead_regs") {
+            self_zext::eliminate_redundant_self_zext(&mut store, &mut infos);
+            dead_code::eliminate_dead_reg_moves(&store, &mut infos);
+        }
+    }
     phase_mark!(peephole_total, "phase5");
     phase_mark!(peephole_total, "phase4b");
     // Phase 5: Tail call optimization.

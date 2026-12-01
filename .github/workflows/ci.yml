@@ -3316,6 +3316,17 @@ jobs:
         # sift loop; with the early position of the threader off every pin
         # has to break, and with the set fold off every bit test.
         python3 tests/regression/check_boolean_merge_threads.py --lccc target/fastbuild/lccc --gcc gcc-16
+        # A copy made only to be written over is not made: what the copy
+        # propagation, the renames and the load bridges leave of
+        # `mov %S, %D; op ..., %D` is taken at the end of the x86-64
+        # peephole, where the instruction works in the register the value
+        # is in (`p[-a]` in three instructions, an FNV step in four, a
+        # 128-bit multiple by a constant in five).  Held: the fixture's
+        # output in 13 configurations against GCC 16.2's, six functions no
+        # longer than today and than GCC's, an index scaled by its address
+        # and not by a shift; with the leftover coalescing off every pin
+        # has to break, and with the scale fold off the scaled pair.
+        python3 tests/regression/check_in_place_copies.py --lccc target/fastbuild/lccc --gcc gcc-16
         # AUD-RATCHET-1: the audit census (scripts/audit_census.py) is the
         # only place the audit's site counts are measurable; the ratchet is
         # what stops them growing back.  Runs in ci_local.sh too.

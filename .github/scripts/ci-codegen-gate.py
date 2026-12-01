@@ -166,6 +166,18 @@ Compacting `main` places `test_out` at `0(%rsp)`, turning `leaq 8(%rsp), %rdi`
 (not matched by `moves`) into the shorter `movq %rsp, %rdi` (counted by
 `moves` because `"(" not in line`).
 
+Baseline notes (2026-11-30, second): `--update-baseline` for the leftover
+copies of the x86-64 peephole's phase 4f (`mov %S, %D; op ..., %D` with `%S`
+not read again: the instruction works where the value is), which runs once
+behind every pass that removes such a copy with others. zlib_ng_adler32
+195→190 insns / 38→33 moves (five constant multiples read the copy's source:
+`imull $c, %S, %D`), zstd_count 114→113 insns / 20→19 moves (the difference
+of two words and its trailing-zero count, in the register the word was
+loaded into), sqlite_varint 348→347 insns / 47→46 moves. Nothing the other
+way in any workload. Cachegrind, as the benchmark harness builds them:
+zstd_count 95,697,430 → 93,600,282 instructions (−2.19 %; GCC 16.2:
+88,227,100), zlib_ng_adler32 357,176,155 → 357,139,866.
+
 Usage:
     python3 ci-codegen-gate.py --lccc target/fastbuild/lccc
     python3 ci-codegen-gate.py --lccc ... --update-baseline

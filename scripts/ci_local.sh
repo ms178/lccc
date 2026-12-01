@@ -3959,6 +3959,15 @@ gate "switch-table-liveness" fast \
 gate "boolean-merge-threads" fast \
     python3 tests/regression/check_boolean_merge_threads.py --lccc target/fastbuild/lccc --gcc gcc-16
 
+# A copy made only to be written over is not made: the leftovers of
+# `mov %S, %D; op ..., %D` are coalesced at the end of the x86-64 peephole.
+# The fixture's output in 13 configurations against GCC 16.2's, six
+# functions no longer than today and than GCC's, an index scaled by its
+# address; the leftover coalescing off and the scale fold off are the
+# negative controls.
+gate "in-place-copies" fast \
+    python3 tests/regression/check_in_place_copies.py --lccc target/fastbuild/lccc --gcc gcc-16
+
 # Indexed SIB fold with a scratch-homed index (S13): the x86-64 fold decider
 # must accept %rdx/%r11-homed SIB operands. Structural fold assertion on
 # sqlite_put_varint plus a shrunk-corpus gcc differential — the golden-gate

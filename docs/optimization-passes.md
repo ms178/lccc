@@ -471,6 +471,32 @@ passes; the backend peepholes are documented per backend
   [x86-isa-permissions-and-simd-abi.md](x86-isa-permissions-and-simd-abi.md)
   §2.3.
 
+- **Leftover copies in place** (x86-64, phase 4f; `relay_and_lea.rs`:
+  `coalesce_leftover_copies`, `fold_copy_into_constant_multiple`) — x86
+  computes `d = a op b` in place of an operand, so an operand is staged
+  first (`mov %S, %D; op ..., %D`). The copy goes wherever `%S` is not read
+  again, and most of them go in passes that take the copy with others: the
+  copy propagation, the producer and chain renames (3c, 3d), the load
+  bridges, the reuse along a single-predecessor path (4e). This runs once
+  behind all of those and takes what is left: the consumer and the reads
+  behind it move onto `%S`. Beside the consumers of the phase-1 pass
+  (`coalesce_copy_into_rmw`) it takes the multiply, negation and complement,
+  and its window renames a function of the value onto itself (`tzcnt %D,
+  %D`, `movslq`), and an address formed of the value. A multiply by a
+  constant reads the copy's source (`imul $c, %S, %D`). Inside the local
+  fixpoint the same rules pre-empt the passes above: 19 of 1674 regression
+  sources grew; behind them none does. Measured against the commit before:
+  1674 regression sources 936,882 -> 935,111 instructions (409 sources
+  shorter, none longer), the 40 benchmark programs 15,223 -> 15,142 (30
+  shorter); `zstd_count` 95,697,430 -> 93,600,282 instructions executed
+  (GCC 16.2: 88,227,100). The same change makes two older folds stronger:
+  `fold_memory_operands` asks the function's liveness when the scan of the
+  block cannot say the loaded register is dead, and
+  `fold_scaled_index_temp_into_mem` folds the shift of an index into a
+  memory operand that has a base beside it (`shlq $3, %rsi; movq
+  (%rdi,%rsi), %rax`). Gate: `tests/regression/check_in_place_copies.py`.
+  Disable: `CCC_PEEPHOLE_SKIP=copy_in_place`.
+
 - **Store forwarding of 32-byte slots** (x86-64, `global_store_forwarding`)
   — a store from `%ymm0`..`%ymm15` maps its slot to the register, and a
   32-byte reload of the slot is the 256-bit register move of the load's own

@@ -8,10 +8,10 @@
     "fma": 0
   },
   "zlib_ng_adler32": {
-    "insns": 195,
+    "insns": 190,
     "stackmem": 0,
     "pushes": 6,
-    "moves": 38,
+    "moves": 33,
     "ymm": 0,
     "fma": 0
   },
@@ -24,10 +24,10 @@
     "fma": 0
   },
   "sqlite_varint": {
-    "insns": 348,
+    "insns": 347,
     "stackmem": 10,
     "pushes": 6,
-    "moves": 47,
+    "moves": 46,
     "ymm": 0,
     "fma": 0
   },
@@ -48,10 +48,10 @@
     "fma": 0
   },
   "zstd_count": {
-    "insns": 114,
+    "insns": 113,
     "stackmem": 0,
     "pushes": 6,
-    "moves": 20,
+    "moves": 19,
     "ymm": 0,
     "fma": 0
   },
