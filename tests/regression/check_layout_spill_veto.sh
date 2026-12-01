@@ -268,14 +268,23 @@ try:
         # wrong, which is a bug in this gate and must not be skipped.  Report
         # enough to diagnose it from the CI annotation alone: the first few
         # addresses on each side, and the raw head of the log.
-        print(f"measurement incomplete: {missing} of {len(executed)} blocks unmapped", file=sys.stderr)
-        print(f"  executed (first 3): {[hex(a) for a in executed[:3]]}", file=sys.stderr)
-        print(f"  block keys (first 3): {[hex(a) for a in list(blocks)[:3]]}", file=sys.stderr)
+        # One line, prefixed with the word the annotation filter selects on:
+        # this is the only channel that survives into the check run, and a
+        # diagnostic that nobody sees is not a diagnostic.
+        head = []
         with open(log, "r", errors="replace") as stream:
             for i, line in enumerate(stream):
-                if i >= 8:
+                if i >= 6:
                     break
-                print("  log| " + line.rstrip()[:120], file=sys.stderr)
+                head.append(line.rstrip()[:110])
+        print(
+            "FAIL: measurement incomplete: "
+            f"{missing} of {len(executed)} blocks unmapped; "
+            f"executed={[hex(a) for a in executed[:3]]}; "
+            f"keys={[hex(a) for a in list(blocks)[:3]]}; "
+            "log=" + " | ".join(head),
+            file=sys.stderr,
+        )
         sys.exit(1)
     print(total)
 finally:
