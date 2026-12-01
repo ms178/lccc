@@ -757,6 +757,16 @@ struct Rewrite {
 }
 
 /// Can store `t` ever overlap load address `l` (any iteration pair)?
+fn roots_disjoint(a: &Option<Root>, b: &Option<Root>) -> bool {
+    match (a, b) {
+        (Some(Root::Global(x)), Some(Root::Global(y))) => x != y,
+        (Some(Root::Alloca(x)), Some(Root::Alloca(y))) => x != y,
+        (Some(Root::Global(_)), Some(Root::Alloca(_)))
+        | (Some(Root::Alloca(_)), Some(Root::Global(_))) => true,
+        _ => false,
+    }
+}
+
 /// Conservative: `true` unless disjointness is proven.
 fn may_overlap(t: &MemOp, l: &Lin, l_size: usize) -> bool {
     let Some(tl) = &t.lin else { return true };
@@ -854,7 +864,7 @@ fn plan_load_to_load(
     if body_insts > 40 || existing_phis > 4 || predcom_budget == 0 {
         return;
     }
-    let phase1_lins: Vec<Linear> = out.iter().map(|rw| rw.lin0.clone()).collect();
+    let phase1_lins: Vec<Lin> = out.iter().map(|rw| rw.lin0.clone()).collect();
     let max_add = (*remaining_phis)
         .min(predcom_budget)
         .min(MAX_LOAD_FWD_PER_LOOP);
