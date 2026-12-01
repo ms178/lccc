@@ -584,6 +584,22 @@ fn simplify_function_with_config(func: &mut IrFunction, fill_use_counts: bool) -
 /// calculation on every ISA and exposes the trailing constant-offset GEP
 /// directly to each backend's load/store offset folding.
 fn factor_select_const_gep(func: &mut IrFunction) -> usize {
+    let has_ptr_select = func.blocks.iter().any(|b| {
+        b.instructions.iter().any(|inst| {
+            matches!(
+                inst,
+                Instruction::Select {
+                    ty: IrType::Ptr,
+                    true_val: Operand::Value(_),
+                    false_val: Operand::Value(_),
+                    ..
+                }
+            )
+        })
+    });
+    if !has_ptr_select {
+        return 0;
+    }
     let max_id = func.max_value_id() as usize;
     let uses = value_use_counts(func, max_id + 1);
     let mut def_counts = vec![0u8; max_id + 1];

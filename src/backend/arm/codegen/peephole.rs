@@ -8362,6 +8362,7 @@ fn sink_loop_carried_stores(lines: &mut [String], kinds: &mut [LineKind], n: usi
     let mut sunk_slot: Vec<bool> = vec![false; n];
     // (store slot, store text, backedge slot, backedge sub_idx)
     let mut edits: Vec<(usize, String, usize, usize)> = Vec::new();
+    let mut func_escaped_cache: FxHashMap<usize, bool> = FxHashMap::default();
 
     for &(h, j) in &regions {
         // Function-wide stack-escape guard: an sp-derived pointer materialized
@@ -8376,23 +8377,20 @@ fn sink_loop_carried_stores(lines: &mut [String], kinds: &mut [LineKind], n: usi
             }
             k
         };
-        let func_end_slot = {
-            let mut k = v[j].0 + 1;
-            while k < n && !is_function_boundary(&lines[k]) {
-                k += 1;
+        let func_escaped = if let Some(&cached) = func_escaped_cache.get(&func_start_slot) {
+            cached
+        } else {
+            let mut func_end_slot = v[j].0 + 1;
+            while func_end_slot < n && !is_function_boundary(&lines[func_end_slot]) {
+                func_end_slot += 1;
             }
-            k
+            let escaped = (func_start_slot..func_end_slot).any(|slot_idx| {
+                kinds[slot_idx] != LineKind::Nop
+                    && sp_byte_ranges_in_line(&lines[slot_idx]).is_none()
+            });
+            func_escaped_cache.insert(func_start_slot, escaped);
+            escaped
         };
-        let mut func_escaped = false;
-        for slot_idx in func_start_slot..func_end_slot {
-            if kinds[slot_idx] == LineKind::Nop {
-                continue;
-            }
-            if sp_byte_ranges_in_line(&lines[slot_idx]).is_none() {
-                func_escaped = true;
-                break;
-            }
-        }
         if func_escaped {
             continue;
         }
@@ -8620,6 +8618,31 @@ fn sp_slot_token(offset: i32) -> String {
     format!("[sp, #{}]", offset)
 }
 
+/// True when `code` mentions the identifier token `sp` outside any `[...]`
+/// memory operand, without allocating.
+fn has_sp_outside_brackets(code: &str) -> bool {
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let bytes = code.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'[' => depth += 1,
+            b']' => depth = depth.saturating_sub(1),
+            b's' if depth == 0 && i + 1 < bytes.len() && bytes[i + 1] == b'p' => {
+                let prev_ident = i > 0 && is_ident(bytes[i - 1]);
+                let next_ident = i + 2 < bytes.len() && is_ident(bytes[i + 2]);
+                if !prev_ident && !next_ident {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Byte ranges `(raw_sp_offset, byte_len)` accessed on `[sp, ...]` by one
 /// trimmed assembly sub-line, or `None` if the sub-line escapes `sp`/`x29` into
 /// a general-purpose register, uses `x29` outside prologue/epilogue bookkeeping,
@@ -8637,11 +8660,16 @@ fn sp_byte_ranges_in_subline(sub: &str) -> Option<Vec<(i32, i32)>> {
     if code.is_empty() || code.starts_with('.') || code.ends_with(':') {
         return Some(Vec::new());
     }
+    let has_sp_substr = code.contains("sp");
+    let has_29_substr = code.contains("29");
+    if !has_sp_substr && !has_29_substr {
+        return Some(Vec::new());
+    }
 
     // Frame-pointer (`x29`/`w29`) guard: standard prologues emit `mov x29, sp`
     // and save/restore `x29` in `[sp, ...]`, which is harmless iff nothing else
     // reads or derives an address from `x29`/`w29`.
-    if line_mentions_reg(code, 29) {
+    if has_29_substr && line_mentions_reg(code, 29) {
         let fp_bookkeeping = code == "mov x29, sp"
             || code == "mov sp, x29"
             || ((code.starts_with("stp ")
@@ -8653,28 +8681,11 @@ fn sp_byte_ranges_in_subline(sub: &str) -> Option<Vec<(i32, i32)>> {
             return None;
         }
     }
-
-    // Strip bracketed `[...]` memory operands to check for non-memory `sp` tokens.
-    let mut outside = String::with_capacity(code.len());
-    let mut depth = 0usize;
-    for ch in code.chars() {
-        match ch {
-            '[' => {
-                depth += 1;
-                outside.push(' ');
-            }
-            ']' => {
-                depth = depth.saturating_sub(1);
-                outside.push(' ');
-            }
-            _ if depth == 0 => outside.push(ch),
-            _ => {}
-        }
+    if !has_sp_substr {
+        return Some(Vec::new());
     }
-    let mentions_sp_outside = outside
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .any(|tok| tok == "sp");
-    if mentions_sp_outside {
+
+    if has_sp_outside_brackets(code) {
         let safe_sp_update = code == "mov x29, sp"
             || code == "mov sp, x29"
             || code
@@ -9620,6 +9631,9 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
     // threading inside a single SP region.
     let disps = sp_displacements(lines, kinds, n);
     let mut changed = false;
+    let mut cur_func_start = 0usize;
+    let mut cur_func_end = 0usize;
+    let mut cur_func_sp: Option<Vec<FuncSpLine>> = None;
     let mut i = 0;
     while i < n {
         let (s_reg, offset, s_word) = match kinds[i] {
@@ -9632,6 +9646,23 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
                 i += 1;
                 continue;
             }
+        };
+        if i >= cur_func_end {
+            let mut fs = i;
+            while fs > 0 && !is_function_boundary(&lines[fs]) {
+                fs -= 1;
+            }
+            let mut fe = i + 1;
+            while fe < n && !is_function_boundary(&lines[fe]) {
+                fe += 1;
+            }
+            cur_func_start = fs;
+            cur_func_end = fe;
+            cur_func_sp = analyze_func_sp_accesses(lines, kinds, &disps, fs, fe);
+        }
+        let Some(ref func_sp) = cur_func_sp else {
+            i = cur_func_end;
+            continue;
         };
         let Some(disp_i) = disps[i] else {
             i += 1;
@@ -9784,53 +9815,22 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
             continue;
         }
 
-        // Function extent + textual census. The offset must have no reference
-        // beyond this store and the reloads rewritten here, and no instruction
-        // in the function may escape `sp`/`x29` into a pointer register.
-        let func_start = {
-            let mut k = i;
-            while k > 0 && !is_function_boundary(&lines[k]) {
-                k -= 1;
-            }
-            k
-        };
-        let func_end = {
-            let mut k = i + 1;
-            while k < n && !is_function_boundary(&lines[k]) {
-                k += 1;
-            }
-            k
-        };
         // Overlap-range textual census in effective space (covers `[sp]` #0,
         // byte-lane accesses, 16B `ldr q`/`str q`, and 16B/32B `ldp`/`stp`),
-        // plus whole-function stack-escape rejection.
+        // using the precomputed per-function SP access table.
         let mut total_refs = 0usize;
-        let mut disp_unknown = false;
-        for k in func_start..func_end {
-            if kinds[k] == LineKind::Nop {
+        for entry in func_sp {
+            if matches!(
+                kinds[entry.idx],
+                LineKind::Nop | LineKind::Move { .. } | LineKind::Sxtw { .. }
+            ) {
                 continue;
             }
-            let Some(ranges) = sp_byte_ranges_in_line(&lines[k]) else {
-                disp_unknown = true;
-                break;
-            };
-            if !ranges.is_empty() {
-                let Some(disp_k) = disps[k] else {
-                    disp_unknown = true;
-                    break;
-                };
-                for (ro, rsz) in ranges {
-                    let eff_lo = ro as i64 + disp_k;
-                    let eff_hi = eff_lo + rsz as i64;
-                    if eff_lo < eff_store + s_bytes && eff_store < eff_hi {
-                        total_refs += 1;
-                    }
+            for &(eff_lo, eff_hi) in &entry.ranges {
+                if eff_lo < eff_store + s_bytes && eff_store < eff_hi {
+                    total_refs += 1;
                 }
             }
-        }
-        if disp_unknown {
-            i += 1;
-            continue;
         }
         // 1 (the store) + all reloads must account for every reference.
         if total_refs != 1 + reloads.len() {
@@ -9861,7 +9861,7 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
                     continue 'cand;
                 }
             }
-            for k in func_start..func_end {
+            for k in cur_func_start..cur_func_end {
                 if kinds[k] == LineKind::Nop
                     || k == i
                     || reloads.iter().any(|&(idx, _, _)| idx == k)
@@ -9884,6 +9884,46 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
         i += 1;
     }
     changed
+}
+
+struct FuncSpLine {
+    idx: usize,
+    ranges: Vec<(i64, i64)>,
+}
+
+/// Scan `func_start..func_end` once for `thread_spill_slots`: returns `None` if
+/// any line escapes `sp`/`x29` or has an unmodeled `[sp, ...]` access or
+/// unknown SP displacement, otherwise the list of lines with non-empty
+/// effective `(eff_lo, eff_hi)` stack byte ranges.
+fn analyze_func_sp_accesses(
+    lines: &[String],
+    kinds: &[LineKind],
+    disps: &[Option<i64>],
+    func_start: usize,
+    func_end: usize,
+) -> Option<Vec<FuncSpLine>> {
+    let mut sp_lines = Vec::new();
+    for k in func_start..func_end {
+        if kinds[k] == LineKind::Nop {
+            continue;
+        }
+        let ranges = sp_byte_ranges_in_line(&lines[k])?;
+        if !ranges.is_empty() {
+            let disp_k = disps[k]?;
+            let eff_ranges = ranges
+                .into_iter()
+                .map(|(ro, rsz)| {
+                    let eff_lo = ro as i64 + disp_k;
+                    (eff_lo, eff_lo + rsz as i64)
+                })
+                .collect();
+            sp_lines.push(FuncSpLine {
+                idx: k,
+                ranges: eff_ranges,
+            });
+        }
+    }
+    Some(sp_lines)
 }
 
 fn apply_spill_thread_rewrite(
