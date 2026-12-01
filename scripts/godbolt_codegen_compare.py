@@ -100,6 +100,18 @@ import codegen_oracle as co  # noqa: E402
 import godbolt  # noqa: E402
 
 DEFAULT_ORACLES = ("gcc16.2", "clang", "icc", "icx")
+ARCH_DEFAULT_ORACLES: dict[str, tuple[str, ...]] = {
+    "x86": DEFAULT_ORACLES,
+    "i686": DEFAULT_ORACLES,
+    "aarch64": ("arm64gcc", "armv8clang"),
+    "riscv64": ("rv64gcc", "rv64clang"),
+}
+ARCH_DEFAULT_FLAGS: dict[str, str] = {
+    "x86": "-O2 -march=x86-64-v3",
+    "i686": "-m32 -O2",
+    "aarch64": "-O2",
+    "riscv64": "-O2",
+}
 
 # ICC Classic's vocabulary. Keys are ``-march=`` values accepted by GCC/Clang
 # but not (or not with the same codegen) by ICC 2021.10.
@@ -121,6 +133,24 @@ ICC_MARCH_FALLBACK = {
 ICC_REFUSED_MARCH = {"native"}
 
 _MARCH = re.compile(r"-march=(\S+)")
+_M32 = re.compile(r"(?<!\S)-m32(?!\S)")
+
+
+def normalize_arch(arch: str | None, flags: str) -> str:
+    """Resolve CLI ``--arch`` (or infer ``i686`` from ``-m32``) to canonical target key."""
+    if arch is None:
+        return "i686" if _M32.search(flags) else "x86"
+    return "riscv64" if arch == "riscv" else arch
+
+
+def _is_icx_compiler(name: str, local_refs: dict[str, str] | None = None) -> bool:
+    if local_refs and name in local_refs:
+        exe_name = Path(local_refs[name]).name.lower()
+        return name.lower().startswith("icx") or exe_name.startswith("icx")
+    if name in godbolt.LOCAL_ORACLES:
+        return False
+    cid = godbolt.resolve_compiler(name)
+    return name.lower().startswith("icx") or cid.startswith("cicx")
 
 
 @dataclass
@@ -137,26 +167,41 @@ class FlagPlan:
 
 def translate_flags(flags: str, compilers: list[str], *,
                     icc_march: str | None = None,
-                    strict: bool = False) -> FlagPlan:
-    """Resolve ``-march=`` per compiler. Every other flag is vendor-neutral."""
+                    strict: bool = False,
+                    local_refs: dict[str, str] | None = None) -> FlagPlan:
+    """Resolve ``-march=`` and ``-m32`` per compiler. Every other flag is vendor-neutral."""
     plan = FlagPlan(flags, {c: flags for c in compilers})
     if strict:
         plan.notes.append("--strict-flags: verbatim for every compiler")
         return plan
+    if _M32.search(flags):
+        i386_inc = Path("/usr/include/i386-linux-gnu")
+        for comp in compilers:
+            if not _is_icx_compiler(comp, local_refs):
+                continue
+            replacement = "--target=i686-unknown-linux-gnu"
+            if local_refs and comp in local_refs and i386_inc.is_dir():
+                replacement += f" -isystem {i386_inc}"
+            plan.per_compiler[comp] = _M32.sub(replacement, plan.for_compiler(comp))
+            plan.notes.append(
+                f"{comp}: -m32 -> {replacement} "
+                "(Intel oneAPI ICX spells 32-bit IA-32 via --target=)")
     match = _MARCH.search(flags)
     if not match or "icc" not in compilers:
         return plan
-    march = match.group(1)
+    cur_icc = plan.for_compiler("icc")
     if icc_march:
-        plan.per_compiler["icc"] = _MARCH.sub(f"-march={icc_march}", flags)
-        plan.notes.append(f"icc: -march={march} -> -march={icc_march} (--icc-march)")
-    elif march in ICC_REFUSED_MARCH:
-        plan.per_compiler["icc"] = re.sub(r"\s*-march=\S+", "", flags)
+        plan.per_compiler["icc"] = _MARCH.sub(f"-march={icc_march}", cur_icc)
+        plan.notes.append(f"icc: -march={march := match.group(1)} -> -march={icc_march} (--icc-march)")
+        return plan
+    march = match.group(1)
+    if march in ICC_REFUSED_MARCH:
+        plan.per_compiler["icc"] = re.sub(r"\s*-march=\S+", "", cur_icc)
         plan.notes.append(
             f"icc: -march={march} dropped (no off-host meaning); ICC row is a "
             "LOWER BOUND at its default ISA")
     elif march in ICC_MARCH_FALLBACK:
-        plan.per_compiler["icc"] = _MARCH.sub(f"-march={ICC_MARCH_FALLBACK[march]}", flags)
+        plan.per_compiler["icc"] = _MARCH.sub(f"-march={ICC_MARCH_FALLBACK[march]}", cur_icc)
         plan.notes.append(
             f"icc: -march={march} -> -march={ICC_MARCH_FALLBACK[march]} "
             "(same ISA level, ICC's name for it)")
@@ -275,11 +320,14 @@ def _ce_runtime(compiler: str, source: str, flags: str) -> tuple[float | None, s
 
 def compare_file(path: Path, *, local: str, oracles: list[str], plan: FlagPlan,
                  function: str | None, artifact_dir: Path | None,
-                 mode: str, min_instructions: int = 1) -> list[Row]:
+                 mode: str, min_instructions: int = 1,
+                 arch: str = "x86",
+                 local_refs: dict[str, str] | None = None) -> list[Row]:
     text = path.read_text(errors="replace")
     asm: dict[str, list[str]] = {}
     errs: dict[str, str] = {}
     runtime: dict[str, float] = {}
+    stats_arch = "x86" if arch == "i686" else ("riscv64" if arch == "riscv" else arch)
 
     if mode == "runtime":
         for name in oracles:
@@ -296,7 +344,9 @@ def compare_file(path: Path, *, local: str, oracles: list[str], plan: FlagPlan,
         asm["lccc"], errs["lccc"] = lines, err
     native_oracles: dict[str, dict[str, Any]] = {}
     for name in oracles:
-        if name in godbolt.LOCAL_ORACLES:
+        if local_refs and name in local_refs:
+            lines, err = _local_lines(local_refs[name], path, plan.for_compiler(name))
+        elif name in godbolt.LOCAL_ORACLES:
             try:
                 metadata, lines = godbolt.oracle_assembly(name, path, plan.for_compiler(name))
                 native_oracles[name] = metadata
@@ -334,7 +384,7 @@ def compare_file(path: Path, *, local: str, oracles: list[str], plan: FlagPlan,
             for fn, body in bodies.get(name, {}).items():
                 if fn in targets:
                     continue
-                if co._stats(body, "x86").instructions >= min_instructions:
+                if co._stats(body, stats_arch).instructions >= min_instructions:
                     targets.append(fn)
     compiler_errors = {name: error for name, error in errs.items() if error}
     if not targets:
@@ -343,7 +393,6 @@ def compare_file(path: Path, *, local: str, oracles: list[str], plan: FlagPlan,
                     compiler_errors=dict(compiler_errors), native_oracles=dict(native_oracles))]
 
     rows: list[Row] = []
-    arch = "x86"
     for fn in targets:
         stats: dict[str, co.AsmStats] = {}
         row_errs: dict[str, str] = {}
@@ -355,7 +404,7 @@ def compare_file(path: Path, *, local: str, oracles: list[str], plan: FlagPlan,
             if body is None:
                 row_errs[name] = f"function '{fn}' not emitted (inlined/removed)"
                 continue
-            stats[name] = co._stats(body, arch)
+            stats[name] = co._stats(body, stats_arch)
         rows.append(Row(path.name, fn, stats, row_errs, dict(runtime),
                         dict(compiler_errors), dict(native_oracles)))
     return rows
@@ -432,14 +481,29 @@ def summarize(rows: list[Row], compilers: list[str], mode: str) -> dict[str, Any
     }
 
 
+def _default_local_compiler(arch: str, flags: str) -> str:
+    if arch == "aarch64":
+        return str(REPO_ROOT / "target/fastbuild/lccc-arm")
+    if arch == "riscv64":
+        return str(REPO_ROOT / "target/fastbuild/lccc-riscv")
+    if arch == "i686" and not _M32.search(flags):
+        return str(REPO_ROOT / "target/fastbuild/lccc-i686")
+    return str(REPO_ROOT / "target/fastbuild/lccc")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("sources", nargs="+", type=Path)
-    parser.add_argument("--local", default=str(REPO_ROOT / "target/fastbuild/lccc"),
+    parser.add_argument("--arch", choices=("x86", "i686", "aarch64", "riscv", "riscv64"),
+                        default=None,
+                        help="target architecture (default: i686 when -m32 is in --flags, else x86)")
+    parser.add_argument("--local", default=None,
                         help="local LCCC executable, or 'none' for oracles only")
-    parser.add_argument("--oracles", default=",".join(DEFAULT_ORACLES))
-    parser.add_argument("--flags", default="-O2 -march=x86-64-v3")
+    parser.add_argument("--oracles", default=None)
+    parser.add_argument("--local-ref", action="append", default=[], metavar="LABEL=EXECUTABLE",
+                        help="compare against a local compiler binary without network; repeatable")
+    parser.add_argument("--flags", default=None)
     parser.add_argument("--local-flags", help="flags for LCCC when they must differ")
     parser.add_argument("--function", help="restrict to one function")
     parser.add_argument("--mode", choices=("static", "runtime"), default="static",
@@ -466,18 +530,47 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode == "runtime" and (args.function or args.fail_on_behind is not None):
         parser.error("remote program timings cannot rank functions or gate host LCCC performance")
 
-    oracles = [o for o in (x.strip() for x in args.oracles.split(",")) if o]
-    if args.mode == "runtime" and any(name in godbolt.LOCAL_ORACLES for name in oracles):
+    local_refs: dict[str, str] = {}
+    for spec in args.local_ref:
+        if "=" not in spec:
+            parser.error(f"invalid --local-ref {spec!r} (expected LABEL=EXECUTABLE)")
+        label, exe = spec.split("=", 1)
+        label, exe = label.strip(), exe.strip()
+        if not label or not exe:
+            parser.error(f"invalid --local-ref {spec!r} (expected LABEL=EXECUTABLE)")
+        local_refs[label] = exe
+
+    prelim_arch = normalize_arch(args.arch, args.flags or "")
+    effective_flags = args.flags if args.flags is not None else ARCH_DEFAULT_FLAGS[prelim_arch]
+    resolved_arch = normalize_arch(args.arch, effective_flags)
+
+    if args.oracles is not None:
+        oracles = [o for o in (x.strip() for x in args.oracles.split(",")) if o]
+        for label in local_refs:
+            if label not in oracles:
+                oracles.append(label)
+    elif local_refs and args.offline:
+        oracles = list(local_refs.keys())
+    else:
+        oracles = list(ARCH_DEFAULT_ORACLES[resolved_arch])
+        for label in local_refs:
+            if label not in oracles:
+                oracles.append(label)
+
+    if args.mode == "runtime" and (
+        local_refs or any(name in godbolt.LOCAL_ORACLES for name in oracles)
+    ):
         parser.error("runtime mode uses CE executors; use the native benchmark runner for local oracles")
-    local = "" if args.local in ("", "none") else args.local
+    raw_local = args.local if args.local is not None else _default_local_compiler(resolved_arch, effective_flags)
+    local = "" if raw_local in ("", "none") else raw_local
     if args.mode == "runtime":
         local = ""
     if local and not Path(local).exists():
         print(f"error: local compiler not found: {local}", file=sys.stderr)
         return 2
 
-    plan = translate_flags(args.flags, oracles, icc_march=args.icc_march,
-                           strict=args.strict_flags)
+    plan = translate_flags(effective_flags, oracles, icc_march=args.icc_march,
+                           strict=args.strict_flags, local_refs=local_refs)
     if args.local_flags:
         plan.per_compiler["lccc"] = args.local_flags
     for note in plan.notes:
@@ -492,7 +585,9 @@ def main(argv: list[str] | None = None) -> int:
         return compare_file(path, local=local, oracles=oracles, plan=plan,
                             function=args.function, artifact_dir=args.artifact_dir,
                             mode=args.mode,
-                            min_instructions=args.min_instructions)
+                            min_instructions=args.min_instructions,
+                            arch=resolved_arch,
+                            local_refs=local_refs)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         futures = {pool.submit(work, p): p for p in args.sources}
@@ -558,8 +653,9 @@ def main(argv: list[str] | None = None) -> int:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps({
             "tool": "godbolt_codegen_compare",
+            "arch": resolved_arch,
             "mode": args.mode,
-            "flags": {"requested": args.flags, "per_compiler": plan.per_compiler,
+            "flags": {"requested": effective_flags, "per_compiler": plan.per_compiler,
                       "translation_notes": plan.notes},
             "oracles": oracles,
             "local": local,

@@ -93,8 +93,8 @@ pub enum IrBinOp {
     /// Typed I32/U32/I64/U64 only.  Evaluating in a wider container and
     /// truncating to W is exact: for `W <= k < container` the container
     /// result `x & ((1 << k) - 1)` keeps every one of x's low W bits, and for
-    /// larger k both forms return x.  Only the x86-64 frontend creates it,
-    /// from the BMI2 builtins when BMI2 is enabled; no pass synthesizes it.
+    /// larger k both forms return x.  Created only on x86-64 when BMI2 is
+    /// enabled (by the BMI2 builtins and by `bit_idioms` when `(n & 0xFF) < W`).
     Bzhi,
     /// Set one bit: `BitSet(x, n)` is `x | (1 << (n mod W))`, W the width of
     /// the operation's IR type -- x86 `bts`, AArch64 `mov`+`lsl`+`orr` (there
@@ -271,15 +271,12 @@ pub fn bit_op_within_bits(value: u128, index: u128, bits: u32, mode: BitMode) ->
     }
 }
 
-/// The non-x86-64 backends' arm for [`IrBinOp::Bzhi`]: only the x86-64
-/// frontend creates it (from the BMI2 builtins) and no pass synthesizes it,
-/// so reaching another backend is a broken invariant, not an input error.
-/// One shared site keeps the invariant and its message in one place.
+/// The non-x86-64 backends' arm for [`IrBinOp::Bzhi`]: only created on x86-64
+/// when BMI2 is enabled (from the BMI2 builtins and `bit_idioms`), so reaching
+/// another backend is a broken invariant, not an input error.
 #[cold]
 pub fn bzhi_outside_x86_64() -> ! {
-    unreachable!(
-        "Bzhi is created only by the x86-64 frontend (BMI2 builtins); no pass synthesizes it"
-    )
+    unreachable!("Bzhi is created only on x86-64 when BMI2 is enabled")
 }
 
 impl IrBinOp {

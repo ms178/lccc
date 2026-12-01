@@ -921,10 +921,21 @@ impl X86Codegen {
                 ));
             }
         }
-        self.state
-            .emit_fmt(format_args!("    {} %xmm1, %xmm0, %xmm0", orp));
-        if let Some(d) = dest {
-            self.store_xmm0_fp_dest(d, ty);
+        let direct_xmm = dest
+            .and_then(|d| self.reg_assignments.get(&d.0).copied().map(|r| (d, r)))
+            .filter(|&(_, r)| is_xmm_reg(r));
+        if let Some((d, dreg)) = direct_xmm {
+            let dname = phys_reg_name(dreg);
+            self.state
+                .emit_fmt(format_args!("    {} %xmm1, %xmm0, %{}", orp, dname));
+            self.note_inplace_compute(dreg, d.0);
+            self.state.direct_fp_result = (dname == "xmm0").then_some(d.0);
+        } else {
+            self.state
+                .emit_fmt(format_args!("    {} %xmm1, %xmm0, %xmm0", orp));
+            if let Some(d) = dest {
+                self.store_xmm0_fp_dest(d, ty);
+            }
         }
         self.state.reg_cache.invalidate_acc();
     }

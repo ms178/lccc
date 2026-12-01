@@ -352,6 +352,95 @@ fn r_reg_width(n: &str) -> u8 {
 }
 
 /// Eliminate redundant zero-extension moves. Returns true if any changed.
+fn collect_referenced_local_labels(lines: &[String]) -> Option<std::collections::HashSet<String>> {
+    let mut refs = std::collections::HashSet::new();
+    for line in lines {
+        let t = line.trim_ascii();
+        if t == "#APP" {
+            return None;
+        }
+        if t.is_empty() || t.ends_with(':') {
+            continue;
+        }
+        let bytes = t.as_bytes();
+        let mut pos = 0;
+        while pos + 2 <= bytes.len() {
+            // Note: `$` is an AT&T immediate prefix (e.g. `movq $.LBB, %rax`
+            // from non-PIC computed goto `&&label`), so a leading `$` MUST
+            // start a local-label reference rather than suppress it.
+            if bytes[pos] == b'.'
+                && bytes[pos + 1] == b'L'
+                && (pos == 0
+                    || !(bytes[pos - 1].is_ascii_alphanumeric()
+                        || bytes[pos - 1] == b'_'
+                        || bytes[pos - 1] == b'.'))
+            {
+                let start = pos;
+                pos += 2;
+                while pos < bytes.len()
+                    && (bytes[pos].is_ascii_alphanumeric()
+                        || bytes[pos] == b'_'
+                        || bytes[pos] == b'.'
+                        || bytes[pos] == b'$')
+                {
+                    pos += 1;
+                }
+                refs.insert(t[start..pos].to_string());
+            } else {
+                pos += 1;
+            }
+        }
+    }
+    Some(refs)
+}
+
+fn is_cond_branch_op(op: &str) -> bool {
+    matches!(
+        op,
+        "je" | "jne"
+            | "jz"
+            | "jnz"
+            | "jl"
+            | "jle"
+            | "jg"
+            | "jge"
+            | "jb"
+            | "jbe"
+            | "ja"
+            | "jae"
+            | "jc"
+            | "jnc"
+            | "js"
+            | "jns"
+            | "jo"
+            | "jno"
+            | "jp"
+            | "jnp"
+            | "jpe"
+            | "jpo"
+            | "jrcxz"
+            | "jecxz"
+    )
+}
+
+fn is_cond_branch_line(t: &str) -> bool {
+    let op = t.split_whitespace().next().unwrap_or("");
+    is_cond_branch_op(op)
+}
+
+fn is_fallthrough_only_local_label(
+    t: &str,
+    ref_labels: &Option<std::collections::HashSet<String>>,
+) -> bool {
+    let Some(refs) = ref_labels else {
+        return false;
+    };
+    let Some(lbl) = t.strip_suffix(':') else {
+        return false;
+    };
+    lbl.starts_with(".L") && !lbl.bytes().any(|b| b.is_ascii_whitespace()) && !refs.contains(lbl)
+}
+
 pub(super) fn eliminate_redundant_zero_extend(asm: &mut String) -> bool {
     // No size budget: the pass is one forward scan with O(line) work per line
     // (the only lookahead, the profitability check of the `movq` -> `movl`
@@ -361,6 +450,7 @@ pub(super) fn eliminate_redundant_zero_extend(asm: &mut String) -> bool {
     // huf_decompress) for no measurable compile-time gain.
     // CCC_NO_REDUNDANT_EXT=1 still disables it for bisection.
     let mut lines: Vec<String> = asm.lines().map(|s| s.to_string()).collect();
+    let ref_labels = collect_referenced_local_labels(&lines);
     let mut keep = vec![true; lines.len()];
     let mut changed = false;
 
@@ -442,6 +532,7 @@ pub(super) fn eliminate_redundant_zero_extend(asm: &mut String) -> bool {
     //     (`.byte` encodings, `%0`-substituted operands the pattern match
     //     never sees).
     let mut in_asm = false;
+    let mut prev_was_cond_branch = false;
 
     for i in 0..lines.len() {
         let line = &lines[i];
@@ -452,6 +543,7 @@ pub(super) fn eliminate_redundant_zero_extend(asm: &mut String) -> bool {
 
         if t == "#APP" {
             in_asm = true;
+            prev_was_cond_branch = false;
             upper32_zero = vec![false; GP_FAMILIES];
             is_byte = vec![false; GP_FAMILIES];
             is_16 = vec![false; GP_FAMILIES];
@@ -463,6 +555,7 @@ pub(super) fn eliminate_redundant_zero_extend(asm: &mut String) -> bool {
         }
         if t == "#NO_APP" {
             in_asm = false;
+            prev_was_cond_branch = false;
             upper32_zero = vec![false; GP_FAMILIES];
             is_byte = vec![false; GP_FAMILIES];
             is_16 = vec![false; GP_FAMILIES];
@@ -500,21 +593,49 @@ pub(super) fn eliminate_redundant_zero_extend(asm: &mut String) -> bool {
         // Real directives do not end in ':', so testing for the label form
         // first is exact rather than merely conservative.
         if t.ends_with(':') {
-            upper32_zero = vec![false; GP_FAMILIES];
-            is_byte = vec![false; GP_FAMILIES];
-            is_16 = vec![false; GP_FAMILIES];
-            sext32 = vec![false; GP_FAMILIES];
-            sext8 = vec![false; GP_FAMILIES];
-            sext16 = vec![false; GP_FAMILIES];
-            wide_preload = vec![false; GP_FAMILIES];
+            if !(prev_was_cond_branch && is_fallthrough_only_local_label(t, &ref_labels)) {
+                prev_was_cond_branch = false;
+                upper32_zero.fill(false);
+                is_byte.fill(false);
+                is_16.fill(false);
+                sext32.fill(false);
+                sext8.fill(false);
+                sext16.fill(false);
+                wide_preload.fill(false);
+            }
             continue;
         }
 
-        // Assembler directives (.p2align, .size, .cfi_*, .quad, ...) define no
-        // registers and cannot be removed.
-        if t.starts_with('.') {
+        // Assembler directives (.p2align, .size, .cfi_*, .quad, ...) and
+        // comment lines define no registers and cannot be removed. Function
+        // and section boundary directives reset fallthrough/register facts so
+        // nothing can leak across functions or sections.
+        if t.starts_with('.') || t.starts_with('#') {
+            if matches!(
+                t.split_whitespace().next().unwrap_or(""),
+                ".cfi_startproc"
+                    | ".cfi_endproc"
+                    | ".section"
+                    | ".text"
+                    | ".data"
+                    | ".rodata"
+                    | ".bss"
+                    | ".globl"
+                    | ".global"
+                    | ".type"
+            ) {
+                prev_was_cond_branch = false;
+                upper32_zero.fill(false);
+                is_byte.fill(false);
+                is_16.fill(false);
+                sext32.fill(false);
+                sext8.fill(false);
+                sext16.fill(false);
+                wide_preload.fill(false);
+            }
             continue;
         }
+        prev_was_cond_branch = is_cond_branch_line(t);
 
         use crate::backend::peephole_common::pfx;
         // One packed load serves every mnemonic probe in this iteration.
@@ -1365,8 +1486,37 @@ fn update_facts(t: &str, facts: &mut ExtFacts<'_>) {
     // families conservatively: losing one extension/copy-narrowing across a
     // call is harmless; trusting stale upper-32-zero state across a call can
     // miscompile a later 64-bit copy.
-    if op == "call" || op == "callq" {
+    if matches!(
+        op,
+        "call" | "callq" | "jmp" | "jmpq" | "ret" | "retq" | "ud2"
+    ) {
         facts.clear_all();
+        return;
+    }
+    if is_cond_branch_op(op)
+        || matches!(
+            op,
+            "cmpb"
+                | "cmpw"
+                | "cmpl"
+                | "cmpq"
+                | "testb"
+                | "testw"
+                | "testl"
+                | "testq"
+                | "ucomiss"
+                | "ucomisd"
+                | "comiss"
+                | "comisd"
+                | "vucomiss"
+                | "vucomisd"
+                | "vcomiss"
+                | "vcomisd"
+                | "btw"
+                | "btl"
+                | "btq"
+        )
+    {
         return;
     }
 
@@ -1423,9 +1573,21 @@ fn update_facts(t: &str, facts: &mut ExtFacts<'_>) {
         }
         return;
     }
-    // movl / xorl: zero-extends to 32 bits, but NOT necessarily a byte or
-    // 16-bit value.
+    // movl / xorl: zero-extends to 32 bits, and a register-to-register `movl`
+    // also preserves `is_byte` / `is_16` from its 32-bit source.
     if op == "movl" || op == "xorl" {
+        if op == "movl"
+            && let Some((src, dst)) = split_two_operands(t)
+            && let (Some(src_r), Some(dst_r)) = (src.strip_prefix('%'), dst.strip_prefix('%'))
+            && let (Some(sf), Some(df)) = (family_of_reg(src_r), family_of_reg(dst_r))
+        {
+            let src_byte = facts.is_byte[sf as usize];
+            let src_16 = facts.is_16[sf as usize];
+            facts.set_zero_extended(df, 32, ext16_enabled());
+            facts.is_byte[df as usize] = src_byte;
+            facts.is_16[df as usize] = ext16_enabled() && src_16;
+            return;
+        }
         match classify_dst(t) {
             DstKind::Reg(df) => facts.set_zero_extended(df, 32, ext16_enabled()),
             DstKind::Store => {}
@@ -2683,5 +2845,65 @@ mod tests {
                 "{mnemonic}: asm was:\n{out}"
             );
         }
+    }
+
+    #[test]
+    fn unreferenced_fallthrough_label_keeps_byte_fact_while_branch_target_clears() {
+        let asm = "\
+foo:
+    movzbl (%rdi), %r9d
+    cmpb $60, %r9b
+    je .LBB_taken
+.LBB_fallthrough:
+    movzbl %r9b, %r11d
+    jmp .LBB_done
+.LBB_dead_after_jmp:
+    movzbl %r9b, %ecx
+.LBB_taken:
+    movzbl %r9b, %eax
+.LBB_done:
+    ret
+";
+        let out = run(asm);
+        assert!(
+            out.contains("movl %r9d, %r11d"),
+            "fallthrough block should narrow cross-reg movzbl to movl:\n{out}"
+        );
+        assert!(
+            out.contains("movzbl %r9b, %ecx"),
+            "block after unconditional jmp must not inherit facts:\n{out}"
+        );
+        assert!(
+            out.contains("movzbl %r9b, %eax"),
+            "referenced branch target must clear facts:\n{out}"
+        );
+    }
+
+    #[test]
+    fn immediate_local_label_addr_ref_and_section_directive_clear_facts() {
+        let asm = "\
+foo:
+    movq $.LBB_indirect, %rax
+    movzbl (%rdi), %r9d
+    cmpb $60, %r9b
+    je .LBB_taken
+.LBB_indirect:
+    movzbl %r9b, %r11d
+    je .LBB_taken
+.cfi_endproc
+.LBB_next_fn:
+    movzbl %r9b, %ecx
+.LBB_taken:
+    ret
+";
+        let out = run_maybe(asm);
+        assert!(
+            out.contains("movzbl %r9b, %r11d"),
+            "label referenced via AT&T immediate $.LBB_indirect must clear facts:\n{out}"
+        );
+        assert!(
+            out.contains("movzbl %r9b, %ecx"),
+            "label after .cfi_endproc must not inherit facts from preceding branch:\n{out}"
+        );
     }
 }

@@ -192,52 +192,95 @@ if [[ "$MOLD_PREFER" == cache ]] &&
     mold_build_receipt="digest-pinned release cache v$MOLD_VER (x86 ELF targets probed on install)"
 else
     mold_install=$mold_source
+    mold_mode_receipt="features=$MOLD_FEATURES; target-cpu=native"
     if ! restore_cached "$mold_install" bin/mold; then
-        need_cargo
-        need cc
         TARBALL="$SRC/mold-$MOLD_VER.tar.gz"
         [ -f "$TARBALL" ] || { note "mold  : fetching mold $MOLD_VER"; \
             curl -fsSL -o "$TARBALL" "https://github.com/rui314/mold/archive/refs/tags/v$MOLD_VER.tar.gz"; }
         MT="$SRC/mold-$MOLD_VER"
         rm -rf "$MT"; tar -xzf "$TARBALL" -C "$SRC"
-        ( cd "$MT"
-          RUSTFLAGS='-C target-cpu=native' \
-          cargo build --release --locked -j "$JOBS" -p mold-cli \
-                --no-default-features --features "$MOLD_FEATURES"
-          PREFIX="$PREFIX/$mold_install" ./install-mold.sh
-          strip "$PREFIX/$mold_install/bin/mold" 2>/dev/null || true )
+        if [ -f "$MT/CMakeLists.txt" ] && [ ! -f "$MT/Cargo.toml" ]; then
+            need cmake cc c++
+            ( cd "$MT"
+              cmake -S . -B build \
+                    -DCMAKE_BUILD_TYPE=Release \
+                    -DMOLD_TARGETS="X86_64;I386" \
+                    -DMOLD_USE_MIMALLOC=OFF \
+                    -DCMAKE_INSTALL_PREFIX="$PREFIX/$mold_install"
+              cmake --build build -j "$JOBS"
+              cmake --install build
+              strip "$PREFIX/$mold_install/bin/mold" 2>/dev/null || true )
+            mold_mode_receipt="cmake MOLD_TARGETS=X86_64;I386; MOLD_USE_MIMALLOC=OFF"
+        else
+            need_cargo
+            need cc
+            ( cd "$MT"
+              RUSTFLAGS='-C target-cpu=native' \
+              cargo build --release --locked -j "$JOBS" -p mold-cli \
+                    --no-default-features --features "$MOLD_FEATURES"
+              PREFIX="$PREFIX/$mold_install" ./install-mold.sh
+              strip "$PREFIX/$mold_install/bin/mold" 2>/dev/null || true )
+        fi
         rm -rf "$MT"
         oracle_require_version "$PREFIX/$mold_install/bin/mold" "$MOLD_VER"
         cache_prefix "$mold_install"
     fi
-    mold_build_receipt="native source v$MOLD_VER; features=$MOLD_FEATURES; target-cpu=native"
+    mold_build_receipt="native source v$MOLD_VER; $mold_mode_receipt"
 fi
 mold_bin="$PREFIX/$mold_install/bin/mold"
 oracle_require_version "$mold_bin" "$MOLD_VER"
 note "mold  : $("$mold_bin" --version) ($mold_build_receipt)"
 
-# ── LLVM lld 23.1.x (apt.llvm.org release build) ───────────────────────────
+# ── LLVM lld 23.1.x (pre-installed / rootless slice / apt.llvm.org) ────────
+lld_line=${LLD_MINOR_PIN//./\\.}
+lld_matches_pin() {
+    local cand=$1 b
+    [ -n "$cand" ] && [ -x "$cand" ] || return 1
+    b=$("$cand" --version 2>/dev/null | head -1) || return 1
+    [[ $b =~ ^((Debian|Ubuntu)[[:blank:]]+)?LLD[[:blank:]]+$lld_line\.[0-9]+($|[[:space:]]) ]]
+}
+
 if [[ -n ${LLD_BIN:-} && ( $LLD_BIN != /* || ! -x $LLD_BIN ) ]]; then
     note "lld   : LLD_BIN must be an absolute executable path ($LLD_BIN)"
     exit 1
 fi
+if [[ -z ${LLD_BIN:-} ]]; then
+    for cand in \
+        "/usr/bin/ld.lld-$LLD_MAJOR" \
+        "$(command -v "ld.lld-$LLD_MAJOR" 2>/dev/null || true)" \
+        "$(command -v ld.lld 2>/dev/null || true)" \
+        "$HOME/.cache/lccc/agent-toolchains/bin/ld.lld" \
+        /var/tmp/llvm-"$LLD_MINOR_PIN"*/bin/ld.lld; do
+        if lld_matches_pin "$cand"; then
+            LLD_BIN=$(CDPATH= cd -- "$(dirname "$cand")" && pwd)/$(basename "$cand")
+            break
+        fi
+    done
+fi
 LLD_BIN=${LLD_BIN:-/usr/bin/ld.lld-$LLD_MAJOR}
 if [ ! -x "$LLD_BIN" ]; then
-    codename=$( . /etc/os-release && echo "${VERSION_CODENAME:-}" )
-    [ -n "$codename" ] || { note "lld   : cannot determine distro codename"; exit 1; }
-    note "lld   : installing lld-$LLD_MAJOR from apt.llvm.org ($codename)"
-    sudo install -d -m 0755 /etc/apt/keyrings
-    curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
-        | sudo tee /etc/apt/keyrings/apt.llvm.org.asc >/dev/null
-    echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/$codename/ llvm-toolchain-$codename-$LLD_MAJOR main" \
-        | sudo tee /etc/apt/sources.list.d/llvm-$LLD_MAJOR.list >/dev/null
-    sudo apt-get update -qq -o Dir::Etc::sourcelist=sources.list.d/llvm-$LLD_MAJOR.list \
-        -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 >/dev/null
-    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "lld-$LLD_MAJOR" >/dev/null
+    if [ -f "$REPO/scripts/restore_llvm_oracle_slice.py" ] &&
+       { [ "$(id -u)" != 0 ] && ! sudo -n true 2>/dev/null; }; then
+        lld_slice="$PREFIX/llvm-${LLD_MINOR_PIN}.6"
+        note "lld   : restoring rootless LLVM ${LLD_MINOR_PIN}.6 oracle slice into $lld_slice"
+        python3 "$REPO/scripts/restore_llvm_oracle_slice.py" --prefix "$lld_slice"
+        LLD_BIN="$lld_slice/bin/ld.lld"
+    else
+        codename=$( . /etc/os-release && echo "${VERSION_CODENAME:-}" )
+        [ -n "$codename" ] || { note "lld   : cannot determine distro codename"; exit 1; }
+        note "lld   : installing lld-$LLD_MAJOR from apt.llvm.org ($codename)"
+        sudo install -d -m 0755 /etc/apt/keyrings
+        curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo tee /etc/apt/keyrings/apt.llvm.org.asc >/dev/null
+        echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/$codename/ llvm-toolchain-$codename-$LLD_MAJOR main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-$LLD_MAJOR.list >/dev/null
+        sudo apt-get update -qq -o Dir::Etc::sourcelist=sources.list.d/llvm-$LLD_MAJOR.list \
+            -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 >/dev/null
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "lld-$LLD_MAJOR" >/dev/null
+    fi
 fi
 lld_banner=$("$LLD_BIN" --version)
 lld_banner=${lld_banner%%$'\n'*}
-lld_line=${LLD_MINOR_PIN//./\\.}
 if [[ ! $lld_banner =~ ^((Debian|Ubuntu)[[:blank:]]+)?LLD[[:blank:]]+$lld_line\.[0-9]+($|[[:space:]]) ]]; then
     note "lld   : version pin violated (want $LLD_MINOR_PIN.*): $lld_banner"
     exit 1
@@ -256,7 +299,11 @@ else
     ( cd "$WT"
       REV="$(git rev-parse --short HEAD)"
       note "wild  : building HEAD = $REV"
-      RUSTFLAGS='-C target-cpu=native' cargo build --release --locked -j "$JOBS"
+      if grep -q 'name = "wild-linker"' wild/Cargo.toml Cargo.toml 2>/dev/null; then
+          RUSTFLAGS='-C target-cpu=native' cargo build --release --locked -j "$JOBS" -p wild-linker --bin wild
+      else
+          RUSTFLAGS='-C target-cpu=native' cargo build --release --locked -j "$JOBS"
+      fi
       mkdir -p "$PREFIX/wild-git/bin" && install -s target/release/wild "$PREFIX/wild-git/bin/wild"
       echo "$REV" > "$PREFIX/wild-git/REVISION" )
     rm -rf "$WT"

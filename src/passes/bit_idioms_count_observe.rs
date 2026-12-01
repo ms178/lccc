@@ -176,6 +176,168 @@ pub(super) fn branch(cond: Operand, cx: &Context<'_>, facts: &Facts, depth: u8) 
     }
 }
 
+fn is_private_scan_chain(cx: &Context<'_>, mut cursor: Operand) -> bool {
+    for _ in 0..8 {
+        if !matches!(cursor, Operand::Value(v) if cx.uses.get(v.0 as usize) == Some(&1)) {
+            return false;
+        }
+        match cx.def(cursor) {
+            Some(Instruction::Copy { src, .. }) | Some(Instruction::Cast { src, .. }) => {
+                cursor = *src
+            }
+            Some(Instruction::UnaryOp { .. }) => return true,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// `(x >> ctz(x)) == 0 / != 0` and `(x << clz(x)) == 0 / != 0` reduce to
+/// `x == 0 / != 0`: for any nonzero `x`, the shifted-to-boundary set bit
+/// remains 1 so the result is nonzero; for `x == 0`, shifting zero yields zero.
+fn fold_exact_shift_zero_cmp(inst: &Instruction, cx: &Context<'_>) -> Option<Vec<Instruction>> {
+    let Instruction::Cmp {
+        dest,
+        op,
+        lhs,
+        rhs,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !scalar(*ty) || !matches!(op, IrCmpOp::Eq | IrCmpOp::Ne) {
+        return None;
+    }
+    let width = ty.size() * 8;
+    let val = if const_in_ring(*rhs, width) == Some(0) {
+        *lhs
+    } else if const_in_ring(*lhs, width) == Some(0) {
+        *rhs
+    } else {
+        return None;
+    };
+    let Operand::Value(sv) = val else {
+        return None;
+    };
+    if cx.uses.get(sv.0 as usize) != Some(&1) {
+        return None;
+    }
+    let Instruction::BinOp {
+        op: shift_op @ (IrBinOp::LShr | IrBinOp::Shl),
+        lhs: x,
+        rhs: cnt,
+        ty: word,
+        ..
+    } = cx.def(val)?
+    else {
+        return None;
+    };
+    if word != ty || !is_private_scan_chain(cx, *cnt) {
+        return None;
+    }
+    let cnt_bits = cx.def(*cnt)?.result_type()?.size() * 8;
+    let (kind, src, scan_word) = scan(cx, *cnt, cnt_bits, 8)?;
+    if src != *x || scan_word != *word {
+        return None;
+    }
+    let matches_dir = (*shift_op == IrBinOp::LShr
+        && matches!(kind, IrUnaryOp::Ctz | IrUnaryOp::CtzNonZero))
+        || (*shift_op == IrBinOp::Shl && matches!(kind, IrUnaryOp::Clz | IrUnaryOp::ClzNonZero));
+    if !matches_dir {
+        return None;
+    }
+    Some(vec![Instruction::Cmp {
+        dest: *dest,
+        op: *op,
+        lhs: *x,
+        rhs: constant(0, *word),
+        ty: *word,
+    }])
+}
+
+/// Ordered constant threshold on `clz(src)`:
+/// `clz(src) >= m` (for `1 <= m < width`) holds iff the top `m` bits of `src`
+/// are zero, i.e. `src <_u (1 << (width - m))` (and `m == width` iff `src == 0`).
+/// Total `Clz` holds unconditionally; `ClzNonZero` requires a known-1 bit on `src`.
+fn fold_clz_threshold_cmp(
+    inst: &Instruction,
+    cx: &Context<'_>,
+    facts: &Facts,
+) -> Option<Vec<Instruction>> {
+    let Instruction::Cmp {
+        dest,
+        op,
+        lhs,
+        rhs,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !scalar(*ty) || matches!(op, IrCmpOp::Eq | IrCmpOp::Ne) {
+        return None;
+    }
+    let ty_bits = ty.size() * 8;
+    for (value, k_op, cmp_op) in [(*lhs, *rhs, *op), (*rhs, *lhs, op.swapped())] {
+        let Some(k) = const_in_ring(k_op, ty_bits) else {
+            continue;
+        };
+        if matches!(
+            cmp_op,
+            IrCmpOp::Slt | IrCmpOp::Sle | IrCmpOp::Sgt | IrCmpOp::Sge
+        ) && (k >> (ty_bits - 1)) != 0
+        {
+            continue;
+        }
+        if !is_private_scan_chain(cx, value) {
+            continue;
+        }
+        let Some((kind, src, word)) = scan(cx, value, ty_bits, 8) else {
+            continue;
+        };
+        if !matches!(kind, IrUnaryOp::Clz | IrUnaryOp::ClzNonZero) {
+            continue;
+        }
+        if kind == IrUnaryOp::ClzNonZero && cx.known(src, word, facts, 8).1 == 0 {
+            continue;
+        }
+        let width = word.size() * 8;
+        let (m, invert) = match cmp_op {
+            IrCmpOp::Uge | IrCmpOp::Sge => (k, false),
+            IrCmpOp::Ugt | IrCmpOp::Sgt => match k.checked_add(1) {
+                Some(v) => (v, false),
+                None => continue,
+            },
+            IrCmpOp::Ult | IrCmpOp::Slt => (k, true),
+            IrCmpOp::Ule | IrCmpOp::Sle => match k.checked_add(1) {
+                Some(v) => (v, true),
+                None => continue,
+            },
+            _ => continue,
+        };
+        if m == 0 || m > width as u64 {
+            continue;
+        }
+        let (new_op, bound) = if m == width as u64 {
+            (if invert { IrCmpOp::Ne } else { IrCmpOp::Eq }, 0)
+        } else {
+            (
+                if invert { IrCmpOp::Uge } else { IrCmpOp::Ult },
+                1u64 << (width - m as usize),
+            )
+        };
+        return Some(vec![Instruction::Cmp {
+            dest: *dest,
+            op: new_op,
+            lhs: src,
+            rhs: constant(bound, word),
+            ty: word,
+        }]);
+    }
+    None
+}
+
 // Bridge the frontend's input-word / I32-result distinction for exact
 // zero/full observations. The existing same-width observation normalizer
 // cannot express this type-changing comparison. Only private scan/cast/copy
@@ -208,24 +370,7 @@ pub(super) fn fold(inst: &Instruction, cx: &Context<'_>) -> Option<Vec<Instructi
             IrUnaryOp::Clz | IrUnaryOp::Ctz if k == width as u64 => 0,
             _ => continue,
         };
-        let mut cursor = value;
-        let mut private = false;
-        for _ in 0..8 {
-            if !matches!(cursor, Operand::Value(v) if cx.uses.get(v.0 as usize)==Some(&1)) {
-                break;
-            }
-            match cx.def(cursor) {
-                Some(Instruction::Copy { src, .. }) | Some(Instruction::Cast { src, .. }) => {
-                    cursor = *src
-                }
-                Some(Instruction::UnaryOp { .. }) => {
-                    private = true;
-                    break;
-                }
-                _ => break,
-            }
-        }
-        if private {
+        if is_private_scan_chain(cx, value) {
             return Some(vec![Instruction::Cmp {
                 dest: *dest,
                 op: *op,
@@ -235,7 +380,15 @@ pub(super) fn fold(inst: &Instruction, cx: &Context<'_>) -> Option<Vec<Instructi
             }]);
         }
     }
-    None
+    fold_exact_shift_zero_cmp(inst, cx)
+}
+
+pub(super) fn fold_with_facts(
+    inst: &Instruction,
+    cx: &Context<'_>,
+    facts: &Facts,
+) -> Option<Vec<Instruction>> {
+    fold(inst, cx).or_else(|| fold_clz_threshold_cmp(inst, cx, facts))
 }
 
 #[cfg(test)]

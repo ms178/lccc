@@ -152,6 +152,41 @@ class ComparisonContracts(unittest.TestCase):
         self.assertEqual(row.best_name, 'clang')
         self.assertIsNone(row.lccc_runtime_over_best)
 
+    def test_m32_flag_translates_to_i686_target_for_icx_only(self):
+        plan = cmp.translate_flags('-m32 -O2', ['gcc16.2', 'clang', 'icc', 'icx', 'icx2026.2'])
+        self.assertEqual(plan.for_compiler('gcc16.2'), '-m32 -O2')
+        self.assertEqual(plan.for_compiler('clang'), '-m32 -O2')
+        self.assertEqual(plan.for_compiler('icc'), '-m32 -O2')
+        self.assertEqual(plan.for_compiler('icx'), '--target=i686-unknown-linux-gnu -O2')
+        self.assertEqual(plan.for_compiler('icx2026.2'), '-m32 -O2')
+        self.assertTrue(any('icx: -m32 -> --target=i686-unknown-linux-gnu' in n for n in plan.notes))
+
+        strict = cmp.translate_flags('-m32 -O2', ['icx'], strict=True)
+        self.assertEqual(strict.for_compiler('icx'), '-m32 -O2')
+
+    def test_arch_selection_and_local_ref_offline_dispatch(self):
+        self.assertEqual(cmp.normalize_arch(None, '-m32 -O2'), 'i686')
+        self.assertEqual(cmp.normalize_arch(None, '-O2'), 'x86')
+        self.assertEqual(cmp.normalize_arch('riscv', '-O2'), 'riscv64')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'k.c'
+            report = Path(tmp) / 'arm.json'
+            src.write_text('int f(int x) { return x + 1; }\n')
+            with patch.object(cmp, '_local_lines', return_value=(['f:', '  add w0, w0, #1', '  ret'], '')) as loc, \
+                 patch.object(cmp, '_remote_lines') as rem, \
+                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                status = cmp.main([str(src), '--arch', 'aarch64', '--local', 'none',
+                                   '--offline', '--local-ref', 'armgcc=/bin/true',
+                                   '--json', str(report)])
+            self.assertEqual(status, 0)
+            loc.assert_called_once()
+            rem.assert_not_called()
+            data = json.loads(report.read_text())
+            self.assertEqual(data['arch'], 'aarch64')
+            self.assertEqual(data['flags']['requested'], '-O2')
+            self.assertEqual(data['rows'][0]['stats']['armgcc']['instructions'], 2)
+
 
 if __name__ == '__main__':
     unittest.main()

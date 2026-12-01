@@ -700,3 +700,132 @@ fn an_exact_count_reads_the_structure_of_its_operand() {
         None,
     );
 }
+
+#[test]
+fn clz_threshold_and_exact_shift_folds_match_all_byte_values() {
+    let preds = [
+        IrCmpOp::Ult,
+        IrCmpOp::Ule,
+        IrCmpOp::Ugt,
+        IrCmpOp::Uge,
+        IrCmpOp::Slt,
+        IrCmpOp::Sle,
+        IrCmpOp::Sgt,
+        IrCmpOp::Sge,
+    ];
+    // 1. Exhaustive 8-bit truth table for `clz(x) <pred> k` (`k in 1..=8`).
+    for pred in preds {
+        for k in 1..=8u64 {
+            let mut defs = vec![None; 8];
+            defs[1] = Some(Instruction::UnaryOp {
+                dest: Value(1),
+                op: IrUnaryOp::Clz,
+                src: v(0),
+                ty: IrType::U8,
+            });
+            defs[2] = Some(Instruction::Cast {
+                dest: Value(2),
+                src: v(1),
+                from_ty: IrType::U8,
+                to_ty: IrType::I32,
+            });
+            let uses = [1u32; 8];
+            let cx = Context {
+                defs: &defs,
+                uses: &uses,
+                visits: std::cell::Cell::new(512),
+                disable_logic: false,
+                wrap_signed_overflow: true,
+            };
+            let cmp_inst = Instruction::Cmp {
+                dest: Value(3),
+                op: pred,
+                lhs: v(2),
+                rhs: constant(k, IrType::I32),
+                ty: IrType::I32,
+            };
+            let folded = fold_with_facts(&cmp_inst, &cx, &Facts(vec![]));
+            if k == 8
+                && matches!(
+                    pred,
+                    IrCmpOp::Ule | IrCmpOp::Sle | IrCmpOp::Ugt | IrCmpOp::Sgt
+                )
+            {
+                assert!(
+                    folded.is_none(),
+                    "tautological bound handled by comparison()"
+                );
+                continue;
+            }
+            let Some(
+                [
+                    Instruction::Cmp {
+                        op: got_op,
+                        lhs: got_lhs,
+                        rhs: got_rhs,
+                        ty: IrType::U8,
+                        ..
+                    },
+                ],
+            ) = folded.as_deref()
+            else {
+                panic!("expected Clz threshold fold for {pred:?} {k}");
+            };
+            assert_eq!(*got_lhs, v(0));
+            let bound = const_in_ring(*got_rhs, 8).expect("const bound");
+            for x in 0..256u64 {
+                let clz_x = actual(IrUnaryOp::Clz, x, 8);
+                let want = compare(pred, clz_x, k, 32);
+                let got = compare(*got_op, x, bound, 8);
+                assert_eq!(got, want, "pred={pred:?} k={k} x={x:#x}");
+            }
+        }
+    }
+
+    // 2. `(x >> ctz(x)) != 0` -> `x != 0` and `(x << clz(x)) == 0` -> `x == 0`.
+    for (shift_op, scan_op, cmp_op) in [
+        (IrBinOp::LShr, IrUnaryOp::CtzNonZero, IrCmpOp::Ne),
+        (IrBinOp::Shl, IrUnaryOp::Clz, IrCmpOp::Eq),
+    ] {
+        let mut defs = vec![None; 8];
+        defs[1] = Some(Instruction::UnaryOp {
+            dest: Value(1),
+            op: scan_op,
+            src: v(0),
+            ty: IrType::U32,
+        });
+        defs[2] = Some(Instruction::BinOp {
+            dest: Value(2),
+            op: shift_op,
+            lhs: v(0),
+            rhs: v(1),
+            ty: IrType::U32,
+        });
+        let uses = [2, 1, 1, 0, 0, 0, 0, 0];
+        let cx = Context {
+            defs: &defs,
+            uses: &uses,
+            visits: std::cell::Cell::new(512),
+            disable_logic: false,
+            wrap_signed_overflow: true,
+        };
+        let inst = Instruction::Cmp {
+            dest: Value(3),
+            op: cmp_op,
+            lhs: v(2),
+            rhs: constant(0, IrType::U32),
+            ty: IrType::U32,
+        };
+        let out = fold(&inst, &cx).expect("exact shift zero cmp fold");
+        assert!(matches!(
+            out.as_slice(),
+            [Instruction::Cmp {
+                op,
+                lhs,
+                rhs,
+                ty: IrType::U32,
+                ..
+            }] if *op == cmp_op && *lhs == v(0) && *rhs == constant(0, IrType::U32)
+        ));
+    }
+}

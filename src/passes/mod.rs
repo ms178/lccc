@@ -1669,6 +1669,34 @@ fn scalar_andn_available(target: crate::backend::Target, x86_bmi1: bool) -> bool
         && crate::backend::generation::andn_fusion_env_enabled()
 }
 
+/// Resolve per-function x86-64 BMI2 availability using the same
+/// `fold_target_features` semantics as `X86Codegen::set_function_target_features`
+/// so `target("arch=x86-64")` in a `-march=x86-64-v3` TU never degrades to a
+/// software BZHI fallback while `target("bmi2")` / `target("arch=haswell")` in
+/// a baseline TU can synthesize native `bzhi`.
+fn function_has_x86_bmi2(
+    target: crate::backend::Target,
+    base_bmi2: bool,
+    features: &[String],
+) -> bool {
+    if target != crate::backend::Target::X86_64 {
+        return false;
+    }
+    if features.is_empty() {
+        return base_bmi2;
+    }
+    let tu = crate::common::x86_features::effective().raw();
+    let base = crate::backend::x86::isa::with_feature(
+        tu,
+        crate::common::x86_features::X86Feature::Bmi2,
+        base_bmi2,
+    );
+    let set = crate::common::x86_features::EffectiveFeatures::from_raw(
+        crate::backend::x86::isa::fold_target_features(base, features),
+    );
+    set.contains(crate::common::x86_features::X86Feature::Bmi2)
+}
+
 fn apply_m16_size_policy(disabled: &mut String, code16gcc: bool, opt_level: u32) {
     if !code16gcc || opt_level < 4 {
         return;
@@ -1705,15 +1733,14 @@ pub(crate) use crate::backend::x86::isa::X86Isa;
 /// Widest rotate (in bits) `target` can lower to a single native instruction
 /// sequence, or 0 when the target should keep the portable shift/or triple.
 ///
-/// Every backend has a rotate lowering, but i686 sends I64/U64 arithmetic
-/// through its paired-register path (`emit_i128_binop`) instead of the 32-bit
-/// ALU path that owns `rol`/`ror`, so only its 32-bit form is wired.
+/// Every backend lowers rotates up to 64 bits natively (i686 lowers 64-bit
+/// rotates via paired `shldl`/`shrdl` and `xchgl` on `%eax:%edx`).
 fn target_rotate_bits(target: crate::backend::Target) -> u32 {
     match target {
         crate::backend::Target::X86_64
+        | crate::backend::Target::I686
         | crate::backend::Target::Aarch64
         | crate::backend::Target::Riscv64 => 64,
-        crate::backend::Target::I686 => 32,
     }
 }
 
@@ -1910,6 +1937,7 @@ pub(crate) fn run_passes(
     x86_avx: bool,
     x86_fma: bool,
     x86_bmi1: bool,
+    x86_bmi2: bool,
     x86_avx512vl: bool,
     vectorize: VectorizePolicy,
     ra_config: &crate::backend::regalloc::RaConfig,
@@ -2047,6 +2075,7 @@ pub(crate) fn run_passes(
     // never observe a different capability value than its sibling (or a
     // re-read environment variable mid-pipeline).
     let has_scalar_andn = scalar_andn_available(target, x86_bmi1);
+    let has_bmi2 = target == crate::backend::Target::X86_64 && x86_bmi2;
     // FMA3 ISA availability for the vectorizer's VecFma/VecMadd contraction
     // (see vectorize::set_x86_fma_enabled). AArch64 fmla is baseline ISA and
     // ignores this.
@@ -3596,7 +3625,9 @@ pub(crate) fn run_passes(
                 timed_pass!(
                     "bit_idioms",
                     run_on_visited(module, &dirty, &mut changed, |func| {
-                        bit_idioms::recognize_function(
+                        let fn_bmi2 =
+                            function_has_x86_bmi2(target, has_bmi2, &func.target_features);
+                        bit_idioms::recognize_function_with_bmi2(
                             func,
                             enable_bit_reverse,
                             max_rotate_bits,
@@ -3604,6 +3635,7 @@ pub(crate) fn run_passes(
                             has_scalar_andn,
                             native_bswap,
                             false,
+                            fn_bmi2,
                         )
                     })
                 )
@@ -3929,7 +3961,8 @@ pub(crate) fn run_passes(
             let n = timed_pass!(
                 "bit_idioms_post_ifconv",
                 run_on_visited(module, &dirty, &mut changed, |func| {
-                    bit_idioms::recognize_function(
+                    let fn_bmi2 = function_has_x86_bmi2(target, has_bmi2, &func.target_features);
+                    bit_idioms::recognize_function_with_bmi2(
                         func,
                         enable_bit_reverse,
                         max_rotate_bits,
@@ -3937,6 +3970,7 @@ pub(crate) fn run_passes(
                         has_scalar_andn,
                         native_bswap,
                         true,
+                        fn_bmi2,
                     )
                 })
             );
@@ -5939,6 +5973,7 @@ mod signed_wrap_policy_tests {
             FpContract::Off,
             true,
             X86Isa::default(),
+            false,
             false,
             false,
             false,

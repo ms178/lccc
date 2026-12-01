@@ -8,18 +8,18 @@
     "fma": 0
   },
   "zlib_ng_adler32": {
-    "insns": 190,
+    "insns": 188,
     "stackmem": 0,
     "pushes": 6,
-    "moves": 33,
+    "moves": 32,
     "ymm": 0,
     "fma": 0
   },
   "expat_xml_scan": {
-    "insns": 194,
+    "insns": 193,
     "stackmem": 8,
     "pushes": 6,
-    "moves": 15,
+    "moves": 16,
     "ymm": 0,
     "fma": 0
   },
@@ -64,10 +64,10 @@
     "fma": 0
   },
   "chacha20_block": {
-    "insns": 230,
+    "insns": 228,
     "stackmem": 32,
     "pushes": 4,
-    "moves": 13,
+    "moves": 11,
     "ymm": 0,
     "fma": 0
   },

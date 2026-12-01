@@ -2936,48 +2936,7 @@ fn reuse_stack_loads_within_blocks(lines: &mut [String], kinds: &mut [LineKind],
                         // that read with stale contents. Audited adoption of
                         // levkropp f958b6a fix (e) (strlen_bench segfault on
                         // his tree; same pass order hazard exists here).
-                        let xn = xreg_name(load_reg);
-                        let wn = wreg_name(load_reg);
-                        let mut load_dead_after = false;
-                        let mut k = j + 1;
-                        while k < n {
-                            if kinds[k] == LineKind::Nop {
-                                k += 1;
-                                continue;
-                            }
-                            let t = &lines[k];
-                            let mentions = t
-                                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                                .any(|tok| tok == xn || tok == wn);
-                            if mentions {
-                                // A pure overwrite ends the hazard; anything
-                                // else reads the (soon deleted) register.
-                                load_dead_after = match kinds[k] {
-                                    LineKind::Move { dst, src, .. } => {
-                                        dst == load_reg && src != load_reg
-                                    }
-                                    LineKind::MoveImm { dst } | LineKind::MoveWide { dst } => {
-                                        dst == load_reg
-                                    }
-                                    LineKind::LoadSp { reg, .. }
-                                    | LineKind::LoadswSp { reg, .. } => reg == load_reg,
-                                    _ => false,
-                                };
-                                break;
-                            }
-                            match kinds[k] {
-                                LineKind::Label
-                                | LineKind::Branch
-                                | LineKind::CondBranch
-                                | LineKind::CmpBranch
-                                | LineKind::Call
-                                | LineKind::Ret
-                                | LineKind::Directive => break,
-                                _ => {}
-                            }
-                            k += 1;
-                        }
-                        if !load_dead_after {
+                        if !load_reg_is_dead_after(lines, kinds, j + 1, load_reg) {
                             i += 1;
                             continue;
                         }
@@ -3013,6 +2972,48 @@ fn reuse_stack_loads_within_blocks(lines: &mut [String], kinds: &mut [LineKind],
         i += 1;
     }
     changed
+}
+
+/// True when `load_reg` (`xN`/`wN`) is provably overwritten before any read on
+/// the straight-line block starting at `start`.
+fn load_reg_is_dead_after(
+    lines: &[String],
+    kinds: &[LineKind],
+    start: usize,
+    load_reg: u8,
+) -> bool {
+    let xn = xreg_name(load_reg);
+    let wn = wreg_name(load_reg);
+    let mut k = start;
+    while k < lines.len() {
+        if kinds[k] == LineKind::Nop {
+            k += 1;
+            continue;
+        }
+        let mentions = lines[k]
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|tok| tok == xn || tok == wn);
+        if mentions {
+            return match kinds[k] {
+                LineKind::Move { dst, src, .. } => dst == load_reg && src != load_reg,
+                LineKind::MoveImm { dst } | LineKind::MoveWide { dst } => dst == load_reg,
+                LineKind::LoadSp { reg, .. } | LineKind::LoadswSp { reg, .. } => reg == load_reg,
+                _ => false,
+            };
+        }
+        match kinds[k] {
+            LineKind::Label
+            | LineKind::Branch
+            | LineKind::CondBranch
+            | LineKind::CmpBranch
+            | LineKind::Call
+            | LineKind::Ret
+            | LineKind::Directive => return false,
+            _ => {}
+        }
+        k += 1;
+    }
+    false
 }
 
 /// Return the GP register written by instruction classes whose first operand
@@ -8361,28 +8362,53 @@ fn sink_loop_carried_stores(lines: &mut [String], kinds: &mut [LineKind], n: usi
     let mut sunk_slot: Vec<bool> = vec![false; n];
     // (store slot, store text, backedge slot, backedge sub_idx)
     let mut edits: Vec<(usize, String, usize, usize)> = Vec::new();
+    let mut func_escaped_cache: FxHashMap<usize, bool> = FxHashMap::default();
 
     for &(h, j) in &regions {
-        // Region-level hazards: calls, returns, branches to unknown labels, or
-        // an escaped/materialised stack address.  The latter can read a slot
-        // through a derived base (`add x10, sp, #280; ldp ..., [x10]`), which
-        // is invisible to an exact `[sp,#280]` textual census.  Sinking the
-        // stores that initialise such an object past the loop made struct_copy
-        // consume stale zeros.  A precise region alias graph is possible, but
-        // until then any sp-derived pointer makes store sinking ineligible.
+        // Function-wide stack-escape guard: an sp-derived pointer materialized
+        // in the preheader BEFORE `h` (e.g. LICM-hoisted `add x10, sp, #280`)
+        // can read or write the slot inside `h..=j` via `[x10]` without any
+        // textual `[sp, #280]` token inside the loop.  Check the entire
+        // enclosing function for unmodeled/escaped `sp` or `x29` uses.
+        let func_start_slot = {
+            let mut k = v[h].0;
+            while k > 0 && !is_function_boundary(&lines[k]) {
+                k -= 1;
+            }
+            k
+        };
+        let func_escaped = if let Some(&cached) = func_escaped_cache.get(&func_start_slot) {
+            cached
+        } else {
+            let mut func_end_slot = v[j].0 + 1;
+            while func_end_slot < n && !is_function_boundary(&lines[func_end_slot]) {
+                func_end_slot += 1;
+            }
+            let escaped = (func_start_slot..func_end_slot).any(|slot_idx| {
+                kinds[slot_idx] != LineKind::Nop
+                    && sp_byte_ranges_in_line(&lines[slot_idx]).is_none()
+            });
+            func_escaped_cache.insert(func_start_slot, escaped);
+            escaped
+        };
+        if func_escaped {
+            continue;
+        }
+
+        // Region-level hazards: calls, returns, computed jumps, SP adjustments,
+        // or branches to unknown labels.
         let mut region_bad = false;
         for p in h..=j {
             let t = &v[p].2;
-            let materializes_sp = t
-                .strip_prefix("mov ")
-                .and_then(|ops| ops.split_once(", "))
-                .is_some_and(|(_, src)| src.trim() == "sp")
-                || t.strip_prefix("add ")
-                    .or_else(|| t.strip_prefix("sub "))
-                    .and_then(|ops| ops.split_once(", "))
-                    .and_then(|(_, rest)| rest.split_once(", "))
-                    .is_some_and(|(base, _)| base.trim() == "sp");
-            if materializes_sp || t.starts_with("bl ") || t.starts_with("blr ") || t == "ret" {
+            if a64_writes_sp(t)
+                || t.contains("]!")
+                || t.contains("], #")
+                || t.starts_with("bl ")
+                || t.starts_with("blr ")
+                || t.starts_with("br ")
+                || t == "ret"
+                || sp_byte_ranges_in_subline(t).is_none()
+            {
                 region_bad = true;
                 break;
             }
@@ -8439,27 +8465,35 @@ fn sink_loop_carried_stores(lines: &mut [String], kinds: &mut [LineKind], n: usi
             let Some((num, off)) = parse_sp_store_any(text) else {
                 continue;
             };
+            let Some(store_ranges) = sp_byte_ranges_in_subline(text) else {
+                continue;
+            };
+            let Some(&(_, store_sz)) = store_ranges.first() else {
+                continue;
+            };
             let debug = std::env::var("CCC_SINK_DEBUG").is_ok();
-            let slot_ref = format!("[sp, #{}]", off);
             let mut bad = false;
-            // (a) Nothing else in the region references this slot.
+            // (a) Nothing else in the region overlaps `[off, off + store_sz)`
+            // (covers `[sp]` zero-offset, byte/halfword sub-slot accesses,
+            // 16B `ldr q`/`str q`, and 16B/32B `ldp`/`stp` spans).
             for p in h..=j {
                 if p == k {
                     continue;
                 }
                 let t = &v[p].2;
-                if t.contains(&slot_ref) {
+                let Some(ranges) = sp_byte_ranges_in_subline(t) else {
                     bad = true;
                     break;
-                }
-                // Pair ops cover a range: stp/ldp at base M spans M..M+16.
-                if t.starts_with("stp ") || t.starts_with("ldp ") {
-                    if let Some(base) = extract_sp_offset(t) {
-                        if base <= off && off < base + 16 {
-                            bad = true;
-                            break;
-                        }
-                    }
+                };
+                if ranges.iter().any(|&(ro, rsz)| {
+                    let off64 = off as i64;
+                    let ro64 = ro as i64;
+                    let rsz64 = rsz as i64;
+                    let ssz64 = store_sz as i64;
+                    off64 < ro64 + rsz64 && ro64 < off64 + ssz64
+                }) {
+                    bad = true;
+                    break;
                 }
             }
             if bad && debug {
@@ -8584,30 +8618,172 @@ fn sp_slot_token(offset: i32) -> String {
     format!("[sp, #{}]", offset)
 }
 
-/// All `[sp, #k]` slot offsets referenced by a line (any width or opcode).
-fn sp_offsets_in_line(line: &str) -> Vec<i32> {
-    let mut out = Vec::new();
-    let b = line.as_bytes();
+/// True when `code` mentions the identifier token `sp` outside any `[...]`
+/// memory operand, without allocating.
+fn has_sp_outside_brackets(code: &str) -> bool {
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let bytes = code.as_bytes();
+    let mut depth = 0usize;
     let mut i = 0;
-    while i + 6 <= b.len() {
-        if &b[i..i + 5] == b"[sp, " {
-            let mut j = i + 5;
-            if j < b.len() && b[j] == b'#' {
-                j += 1;
-                let mut end = j;
-                while end < b.len() && (b[end].is_ascii_digit() || b[end] == b'-') {
-                    end += 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'[' => depth += 1,
+            b']' => depth = depth.saturating_sub(1),
+            b's' if depth == 0 && i + 1 < bytes.len() && bytes[i + 1] == b'p' => {
+                let prev_ident = i > 0 && is_ident(bytes[i - 1]);
+                let next_ident = i + 2 < bytes.len() && is_ident(bytes[i + 2]);
+                if !prev_ident && !next_ident {
+                    return true;
                 }
-                if let Ok(k) = line[j..end].parse::<i32>() {
-                    out.push(k);
-                }
-                i = end;
-                continue;
             }
+            _ => {}
         }
         i += 1;
     }
-    out
+    false
+}
+
+/// Byte ranges `(raw_sp_offset, byte_len)` accessed on `[sp, ...]` by one
+/// trimmed assembly sub-line, or `None` if the sub-line escapes `sp`/`x29` into
+/// a general-purpose register, uses `x29` outside prologue/epilogue bookkeeping,
+/// accesses `[sp, ...]` with a register/unmodeled offset or unsized opcode, or
+/// enters inline assembly.
+fn sp_byte_ranges_in_subline(sub: &str) -> Option<Vec<(i32, i32)>> {
+    let trimmed = sub.trim();
+    if trimmed.is_empty() || trimmed.starts_with('.') || trimmed.ends_with(':') {
+        return Some(Vec::new());
+    }
+    if trimmed.starts_with("//APP") || trimmed.starts_with("#APP") {
+        return None;
+    }
+    let code = trimmed.split("//").next().unwrap_or(trimmed).trim();
+    if code.is_empty() || code.starts_with('.') || code.ends_with(':') {
+        return Some(Vec::new());
+    }
+    let has_sp_substr = code.contains("sp");
+    let has_29_substr = code.contains("29");
+    if !has_sp_substr && !has_29_substr {
+        return Some(Vec::new());
+    }
+
+    // Frame-pointer (`x29`/`w29`) guard: standard prologues emit `mov x29, sp`
+    // and save/restore `x29` in `[sp, ...]`, which is harmless iff nothing else
+    // reads or derives an address from `x29`/`w29`.
+    if has_29_substr && line_mentions_reg(code, 29) {
+        let fp_bookkeeping = code == "mov x29, sp"
+            || code == "mov sp, x29"
+            || ((code.starts_with("stp ")
+                || code.starts_with("ldp ")
+                || code.starts_with("str ")
+                || code.starts_with("ldr "))
+                && code.contains("[sp"));
+        if !fp_bookkeeping {
+            return None;
+        }
+    }
+    if !has_sp_substr {
+        return Some(Vec::new());
+    }
+
+    if has_sp_outside_brackets(code) {
+        let safe_sp_update = code == "mov x29, sp"
+            || code == "mov sp, x29"
+            || code
+                .strip_prefix("add ")
+                .or_else(|| code.strip_prefix("sub "))
+                .and_then(|ops| ops.split_once(','))
+                .and_then(|(dst, rest)| {
+                    let (base, imm) = rest.split_once(',')?;
+                    Some(dst.trim() == "sp" && base.trim() == "sp" && imm.trim().starts_with('#'))
+                })
+                .unwrap_or(false);
+        if !safe_sp_update {
+            return None;
+        }
+    }
+
+    // Inspect every bracketed `[...]` operand for `sp`.
+    let mut out = Vec::new();
+    let mut rest_scan = code;
+    while let Some(open) = rest_scan.find('[') {
+        let after_open = &rest_scan[open + 1..];
+        let close = after_open.find(']')?;
+        let inside = after_open[..close].trim();
+        rest_scan = &after_open[close + 1..];
+
+        let has_sp = inside
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|tok| tok == "sp");
+        if !has_sp {
+            continue;
+        }
+        let raw_off = if inside == "sp" {
+            0i32
+        } else if let Some(off_str) = inside.strip_prefix("sp,") {
+            let off_str = off_str.trim().strip_prefix('#')?;
+            off_str.parse::<i32>().ok()?
+        } else {
+            return None;
+        };
+
+        let mut words = code.split_whitespace();
+        let mnem = words.next()?;
+        let op0 = words.next().unwrap_or("").trim_end_matches(',');
+        let reg_sz = match op0.as_bytes().first().copied() {
+            Some(b'q') => 16,
+            Some(b'x' | b'd') => 8,
+            Some(b'w' | b's') => 4,
+            Some(b'h') => 2,
+            Some(b'b') => 1,
+            _ => 0,
+        };
+        let access_sz = match mnem {
+            "ldr" | "ldur" | "str" | "stur" | "stlr" | "ldar" if reg_sz > 0 => reg_sz,
+            "ldp" | "ldnp" | "stp" | "stnp" if reg_sz >= 4 => 2 * reg_sz,
+            "ldpsw" => 8,
+            "ldrsw" | "ldursw" => 4,
+            "ldrh" | "ldurh" | "ldrsh" | "ldursh" | "strh" | "sturh" | "stlrh" | "ldarh" => 2,
+            "ldrb" | "ldurb" | "ldrsb" | "ldursb" | "strb" | "sturb" | "stlrb" | "ldarb" => 1,
+            _ => return None,
+        };
+        let after_bracket = after_open[close + 1..].trim_start();
+        let has_preindex = after_bracket.starts_with('!');
+        let has_postindex = if let Some(post) = after_bracket.strip_prefix(',') {
+            let imm = post.trim().strip_prefix('#')?;
+            let _ = imm.parse::<i32>().ok()?;
+            true
+        } else {
+            false
+        };
+        if has_preindex || has_postindex {
+            out.push((0, access_sz));
+            if raw_off != 0 {
+                out.push((raw_off, access_sz));
+            }
+        } else {
+            out.push((raw_off, access_sz));
+        }
+    }
+    Some(out)
+}
+
+/// Multi-line slot wrapper around [`sp_byte_ranges_in_subline`].
+fn sp_byte_ranges_in_line(line: &str) -> Option<Vec<(i32, i32)>> {
+    let mut out = Vec::new();
+    for sub in line.split('\n') {
+        let mut sub_ranges = sp_byte_ranges_in_subline(sub)?;
+        out.append(&mut sub_ranges);
+    }
+    Some(out)
+}
+
+/// All raw `[sp]` / `[sp, #k]` slot offsets referenced by a line.
+fn sp_offsets_in_line(line: &str) -> Vec<i32> {
+    sp_byte_ranges_in_line(line)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(off, _)| off)
+        .collect()
 }
 
 // ── Definition retargeting into the copy that consumes it ───────────────────
@@ -9455,6 +9631,9 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
     // threading inside a single SP region.
     let disps = sp_displacements(lines, kinds, n);
     let mut changed = false;
+    let mut cur_func_start = 0usize;
+    let mut cur_func_end = 0usize;
+    let mut cur_func_sp: Option<Vec<FuncSpLine>> = None;
     let mut i = 0;
     while i < n {
         let (s_reg, offset, s_word) = match kinds[i] {
@@ -9468,11 +9647,29 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
                 continue;
             }
         };
+        if i >= cur_func_end {
+            let mut fs = i;
+            while fs > 0 && !is_function_boundary(&lines[fs]) {
+                fs -= 1;
+            }
+            let mut fe = i + 1;
+            while fe < n && !is_function_boundary(&lines[fe]) {
+                fe += 1;
+            }
+            cur_func_start = fs;
+            cur_func_end = fe;
+            cur_func_sp = analyze_func_sp_accesses(lines, kinds, &disps, fs, fe);
+        }
+        let Some(ref func_sp) = cur_func_sp else {
+            i = cur_func_end;
+            continue;
+        };
         let Some(disp_i) = disps[i] else {
             i += 1;
             continue;
         };
         let eff_store = offset as i64 + disp_i;
+        let s_bytes: i64 = if s_word { 4 } else { 8 };
 
         // Collect same-effective-offset, width-compatible reloads in the window.
         // (is_word == false is the 64-bit x-form.)
@@ -9480,6 +9677,10 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
         let mut j = i + 1;
         let mut other_refs = 0usize; // slot refs in the window we do NOT rewrite
         while j < n {
+            if kinds[j] == LineKind::Nop {
+                j += 1;
+                continue;
+            }
             // SP adjustment changes effective meaning — window ends here.
             // (We also rely on effective matching, but breaking keeps the
             // window tight and matches the original pass's call/branch barriers.)
@@ -9499,6 +9700,7 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
                         break;
                     };
                     let eff = o as i64 + disp_j;
+                    let l_bytes: i64 = if w { 4 } else { 8 };
                     if eff == eff_store {
                         if d >= 18 {
                             other_refs += 1;
@@ -9507,7 +9709,7 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
                         } else {
                             other_refs += 1;
                         }
-                    } else if (eff - eff_store).abs() < 8 {
+                    } else if eff < eff_store + s_bytes && eff_store < eff + l_bytes {
                         other_refs += 1;
                     }
                 }
@@ -9524,19 +9726,24 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
                         } else {
                             reloads.push((j, true, true));
                         }
-                    } else if (eff - eff_store).abs() < 8 {
+                    } else if eff < eff_store + s_bytes && eff_store < eff + 4 {
                         other_refs += 1;
                     }
                 }
-                LineKind::StoreSp { offset: o, .. } => {
+                LineKind::StoreSp {
+                    offset: o,
+                    is_word: w,
+                    ..
+                } => {
                     let Some(disp_j) = disps[j] else {
                         break;
                     };
                     let eff = o as i64 + disp_j;
+                    let w_bytes: i64 = if w { 4 } else { 8 };
                     if eff == eff_store {
                         break;
                     }
-                    if (eff - eff_store).abs() < 8 {
+                    if eff < eff_store + s_bytes && eff_store < eff + w_bytes {
                         other_refs += 1;
                         break;
                     }
@@ -9552,26 +9759,27 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
                 | LineKind::LoadsbReg => break,
                 LineKind::MemOther | LineKind::Other => {
                     let t = lines[j].trim_start();
-                    let offs = sp_offsets_in_line(t);
-                    if !offs.is_empty() {
+                    let Some(ranges) = sp_byte_ranges_in_line(t) else {
+                        other_refs += 1;
+                        break;
+                    };
+                    if !ranges.is_empty() {
                         let Some(disp_j) = disps[j] else {
                             break;
                         };
                         let mut stored_overlap = false;
-                        for &k in &offs {
-                            let eff_k = k as i64 + disp_j;
-                            if (eff_k - eff_store).abs() < 8 && eff_k != eff_store {
+                        for &(ro, rsz) in &ranges {
+                            let eff_lo = ro as i64 + disp_j;
+                            let eff_hi = eff_lo + rsz as i64;
+                            if eff_lo < eff_store + s_bytes && eff_store < eff_hi {
                                 other_refs += 1;
-                            }
-                            if eff_k == eff_store {
                                 stored_overlap = stored_overlap
-                                    || t.starts_with("str ")
-                                    || t.starts_with("stur ")
-                                    || t.starts_with("stp ");
+                                    || t.starts_with("str")
+                                    || t.starts_with("stur")
+                                    || t.starts_with("stp")
+                                    || t.starts_with("stnp")
+                                    || t.starts_with("stl");
                             }
-                        }
-                        if offs.iter().any(|&k| k as i64 + disp_j == eff_store) {
-                            other_refs += 1;
                         }
                         if stored_overlap {
                             break;
@@ -9607,44 +9815,22 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
             continue;
         }
 
-        // Function extent + textual census. The offset must have no reference
-        // beyond this store and the reloads rewritten here.
-        let func_start = {
-            let mut k = i;
-            while k > 0 && !is_function_boundary(&lines[k]) {
-                k -= 1;
-            }
-            k
-        };
-        let func_end = {
-            let mut k = i + 1;
-            while k < n && !is_function_boundary(&lines[k]) {
-                k += 1;
-            }
-            k
-        };
-        // Overlap-range textual census in effective space (exact tokens miss
-        // byte-lane stores like `strb w0, [sp, #offset+3]`).
+        // Overlap-range textual census in effective space (covers `[sp]` #0,
+        // byte-lane accesses, 16B `ldr q`/`str q`, and 16B/32B `ldp`/`stp`),
+        // using the precomputed per-function SP access table.
         let mut total_refs = 0usize;
-        let mut disp_unknown = false;
-        for k in func_start..func_end {
-            let offs = sp_offsets_in_line(&lines[k]);
-            if !offs.is_empty() {
-                let Some(disp_k) = disps[k] else {
-                    disp_unknown = true;
-                    break;
-                };
-                for o in offs {
-                    let eff = o as i64 + disp_k;
-                    if (eff - eff_store).abs() < 8 {
-                        total_refs += 1;
-                    }
+        for entry in func_sp {
+            if matches!(
+                kinds[entry.idx],
+                LineKind::Nop | LineKind::Move { .. } | LineKind::Sxtw { .. }
+            ) {
+                continue;
+            }
+            for &(eff_lo, eff_hi) in &entry.ranges {
+                if eff_lo < eff_store + s_bytes && eff_store < eff_hi {
+                    total_refs += 1;
                 }
             }
-        }
-        if disp_unknown {
-            i += 1;
-            continue;
         }
         // 1 (the store) + all reloads must account for every reference.
         if total_refs != 1 + reloads.len() {
@@ -9668,15 +9854,18 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
                 continue;
             }
             for k in (i + 1)..=last {
-                if reloads.iter().any(|&(idx, _, _)| idx == k) {
+                if kinds[k] == LineKind::Nop || reloads.iter().any(|&(idx, _, _)| idx == k) {
                     continue;
                 }
                 if line_mentions_reg(&lines[k], cand) {
                     continue 'cand;
                 }
             }
-            for k in func_start..func_end {
-                if k == i || reloads.iter().any(|&(idx, _, _)| idx == k) {
+            for k in cur_func_start..cur_func_end {
+                if kinds[k] == LineKind::Nop
+                    || k == i
+                    || reloads.iter().any(|&(idx, _, _)| idx == k)
+                {
                     continue;
                 }
                 if line_mentions_reg(&lines[k], cand) {
@@ -9690,57 +9879,108 @@ fn thread_spill_slots(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
             i += 1;
             continue;
         };
-        let rx = xreg_name(r);
-        let rw = wreg_name(r);
-        let sx = xreg_name(s_reg);
-        let sw = wreg_name(s_reg);
-
-        // Replace the store with a move into the scratch when the slot has no
-        // other reader; otherwise keep the store and put the move in front of
-        // it (the slot stays intact for its other readers).
-        if all_covered {
-            lines[i] = if s_word {
-                format!("    mov {}, {}", rw, sw)
-            } else {
-                format!("    mov {}, {}", rx, sx)
-            };
-            kinds[i] = LineKind::Move {
-                dst: r,
-                src: s_reg,
-                is_32bit: s_word,
-            };
-        }
-        for &(idx, w, is_sw) in &reloads {
-            let dst_reg = match kinds[idx] {
-                LineKind::LoadSp { reg, .. } => reg,
-                LineKind::LoadswSp { reg, .. } => reg,
-                _ => continue,
-            };
-            let dx = xreg_name(dst_reg);
-            let dw = wreg_name(dst_reg);
-            let new_line = match (is_sw, w) {
-                (true, _) => format!("    sxtw {}, {}", dx, rw),
-                (false, false) => format!("    mov {}, {}", dx, rx),
-                (false, true) => format!("    mov {}, {}", dw, rw),
-            };
-            lines[idx] = new_line;
-            kinds[idx] = if is_sw {
-                LineKind::Sxtw {
-                    dst: dst_reg,
-                    src: r,
-                }
-            } else {
-                LineKind::Move {
-                    dst: dst_reg,
-                    src: r,
-                    is_32bit: w,
-                }
-            };
-        }
+        apply_spill_thread_rewrite(lines, kinds, i, r, s_reg, s_word, all_covered, &reloads);
         changed = true;
         i += 1;
     }
     changed
+}
+
+struct FuncSpLine {
+    idx: usize,
+    ranges: Vec<(i64, i64)>,
+}
+
+/// Scan `func_start..func_end` once for `thread_spill_slots`: returns `None` if
+/// any line escapes `sp`/`x29` or has an unmodeled `[sp, ...]` access or
+/// unknown SP displacement, otherwise the list of lines with non-empty
+/// effective `(eff_lo, eff_hi)` stack byte ranges.
+fn analyze_func_sp_accesses(
+    lines: &[String],
+    kinds: &[LineKind],
+    disps: &[Option<i64>],
+    func_start: usize,
+    func_end: usize,
+) -> Option<Vec<FuncSpLine>> {
+    let mut sp_lines = Vec::new();
+    for k in func_start..func_end {
+        if kinds[k] == LineKind::Nop {
+            continue;
+        }
+        let ranges = sp_byte_ranges_in_line(&lines[k])?;
+        if !ranges.is_empty() {
+            let disp_k = disps[k]?;
+            let eff_ranges = ranges
+                .into_iter()
+                .map(|(ro, rsz)| {
+                    let eff_lo = ro as i64 + disp_k;
+                    (eff_lo, eff_lo + rsz as i64)
+                })
+                .collect();
+            sp_lines.push(FuncSpLine {
+                idx: k,
+                ranges: eff_ranges,
+            });
+        }
+    }
+    Some(sp_lines)
+}
+
+fn apply_spill_thread_rewrite(
+    lines: &mut [String],
+    kinds: &mut [LineKind],
+    store_idx: usize,
+    scratch: u8,
+    s_reg: u8,
+    s_word: bool,
+    all_covered: bool,
+    reloads: &[(usize, bool, bool)],
+) {
+    let rx = xreg_name(scratch);
+    let rw = wreg_name(scratch);
+    let sx = xreg_name(s_reg);
+    let sw = wreg_name(s_reg);
+
+    // Replace the store with a move into the scratch when the slot has no
+    // other reader; otherwise keep the store and put the move in front of
+    // it (the slot stays intact for its other readers).
+    if all_covered {
+        lines[store_idx] = if s_word {
+            format!("    mov {}, {}", rw, sw)
+        } else {
+            format!("    mov {}, {}", rx, sx)
+        };
+        kinds[store_idx] = LineKind::Move {
+            dst: scratch,
+            src: s_reg,
+            is_32bit: s_word,
+        };
+    }
+    for &(idx, w, is_sw) in reloads {
+        let dst_reg = match kinds[idx] {
+            LineKind::LoadSp { reg, .. } | LineKind::LoadswSp { reg, .. } => reg,
+            _ => continue,
+        };
+        let dx = xreg_name(dst_reg);
+        let dw = wreg_name(dst_reg);
+        lines[idx] = match (is_sw, w) {
+            (true, _) => format!("    sxtw {}, {}", dx, rw),
+            (false, false) => format!("    mov {}, {}", dx, rx),
+            (false, true) => format!("    mov {}, {}", dw, rw),
+        };
+        kinds[idx] = if is_sw {
+            LineKind::Sxtw {
+                dst: dst_reg,
+                src: scratch,
+            }
+        } else {
+            LineKind::Move {
+                dst: dst_reg,
+                src: scratch,
+                is_32bit: w,
+            }
+        };
+    }
 }
 
 // ── Pass 7: adrp+add rematerialisation CSE ──────────────────────────────────
@@ -13663,6 +13903,125 @@ f:
         let mut kinds: Vec<LineKind> = lines.iter().map(|l| classify_line(l)).collect();
         let n = lines.len();
         assert!(!sink_loop_carried_stores(&mut lines, &mut kinds, n));
+    }
+
+    #[test]
+    fn test_sink_blocked_by_preheader_sp_escape() {
+        // LICM-hoisted stack address in the preheader (`add x10, sp, #280`)
+        // aliases `[sp, #280]` inside the loop through `[x10]` with zero
+        // textual `sp` mentions inside `.Lbody..b.le`.
+        let input = "\
+f:
+    stp x29, x30, [sp, #-304]!
+    mov x29, sp
+    add x10, sp, #280
+    mov x20, #0
+.Lbody:
+    add x0, x20, #1
+    str x0, [sp, #280]
+    ldr x1, [x10]
+    add x20, x20, #1
+    cmp w20, w21
+    b.le .Lbody
+    ret
+";
+        let mut lines: Vec<String> = input.lines().map(String::from).collect();
+        let mut kinds: Vec<LineKind> = lines.iter().map(|l| classify_line(l)).collect();
+        let n = lines.len();
+        assert!(!sink_loop_carried_stores(&mut lines, &mut kinds, n));
+    }
+
+    #[test]
+    fn test_sink_blocked_by_16b_vector_overlap() {
+        // `ldr q0, [sp, #16]` reads bytes [16..32), overlapping `str x0, [sp, #24]`.
+        let input = "\
+f:
+    mov x20, #0
+.Lbody:
+    add x0, x20, #1
+    str x0, [sp, #24]
+    ldr q0, [sp, #16]
+    mov x20, x0
+    cmp w20, w21
+    b.le .Lbody
+    ret
+";
+        let mut lines: Vec<String> = input.lines().map(String::from).collect();
+        let mut kinds: Vec<LineKind> = lines.iter().map(|l| classify_line(l)).collect();
+        let n = lines.len();
+        assert!(!sink_loop_carried_stores(&mut lines, &mut kinds, n));
+    }
+
+    #[test]
+    fn test_spill_thread_blocked_by_escaped_stack_array() {
+        // Regression for glibc_memcmp.c on AArch64: `add x0, sp, #16` passes a
+        // stack buffer to a callee, so `str x1, [sp, #24]` initializes an
+        // escaped array element and must never be replaced with a scratch move.
+        let input = "\
+main:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    mov x1, #42
+    str x1, [sp, #24]
+    mov x1, #99
+    ldr x0, [sp, #24]
+    mov x8, x0
+    add x0, sp, #16
+    bl inspect_buf
+    mov x0, x8
+    ldp x29, x30, [sp], #64
+    ret
+";
+        let mut lines: Vec<String> = input.lines().map(String::from).collect();
+        let mut kinds: Vec<LineKind> = lines.iter().map(|l| classify_line(l)).collect();
+        let n = lines.len();
+        assert!(!thread_spill_slots(&mut lines, &mut kinds, n));
+        assert!(lines.iter().any(|l| l.trim() == "str x1, [sp, #24]"));
+    }
+
+    #[test]
+    fn test_spill_thread_blocked_by_16b_pair_or_q_overlap_and_zero_offset() {
+        // `ldp x3, x4, [sp, #16]` reads [16..32), covering `str x1, [sp, #24]`.
+        let input_pair = "\
+f:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x1, [sp, #24]
+    mov x1, #0
+    ldr x0, [sp, #24]
+    bl step
+    ldp x3, x4, [sp, #16]
+    add x0, x0, x4
+    ldp x29, x30, [sp], #48
+    ret
+";
+        let mut lines: Vec<String> = input_pair.lines().map(String::from).collect();
+        let mut kinds: Vec<LineKind> = lines.iter().map(|l| classify_line(l)).collect();
+        let n = lines.len();
+        assert!(!thread_spill_slots(&mut lines, &mut kinds, n));
+
+        // Zero-offset `[sp]` reader after `sub sp, sp, #32`: `str x1, [sp, #0]`
+        // followed later by `ldr x3, [sp]` must count the `[sp]` reader.
+        let input_zero = "\
+g:
+    sub sp, sp, #32
+    str x1, [sp, #0]
+    mov x1, #0
+    ldr x0, [sp, #0]
+    cbz x0, .Ldone
+    ldr x3, [sp]
+    add x0, x0, x3
+.Ldone:
+    add sp, sp, #32
+    ret
+";
+        let mut lines2: Vec<String> = input_zero.lines().map(String::from).collect();
+        let mut kinds2: Vec<LineKind> = lines2.iter().map(|l| classify_line(l)).collect();
+        let n2 = lines2.len();
+        assert!(!thread_spill_slots(&mut lines2, &mut kinds2, n2));
+
+        // Register post-index `[sp], x3` makes SP adjustments unmodelable.
+        assert!(sp_byte_ranges_in_line("    ldr x2, [sp], x3").is_none());
     }
 
     // ── eliminate_dead_pre_ret_moves ──────────────────────────────────────

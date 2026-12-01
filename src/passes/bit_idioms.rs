@@ -2932,6 +2932,29 @@ pub(crate) fn recognize_function(
     native_bswap: bool,
     predicate_folds: bool,
 ) -> usize {
+    recognize_function_with_bmi2(
+        func,
+        enable_bit_reverse,
+        max_rotate_bits,
+        min_rotate_bits,
+        has_scalar_andn,
+        native_bswap,
+        predicate_folds,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn recognize_function_with_bmi2(
+    func: &mut IrFunction,
+    enable_bit_reverse: bool,
+    max_rotate_bits: u32,
+    min_rotate_bits: u32,
+    has_scalar_andn: bool,
+    native_bswap: bool,
+    predicate_folds: bool,
+    has_bmi2: bool,
+) -> usize {
     let pre_changes = canonicalize_narrow_crc_casts(func);
     // Difference-branch canonicalization runs BEFORE the def/use snapshot
     // below: its appended `Cmp Ne(a, b)` adds reads of `a` and `b` that a
@@ -3916,7 +3939,7 @@ pub(crate) fn recognize_function(
             *definition = None;
         }
     }
-    changes + observe::run(func, &defs) + demand::run(func) + facts::run(func)
+    changes + observe::run(func, &defs) + demand::run(func) + facts::run_with_bmi2(func, has_bmi2)
 }
 
 #[cfg(test)]

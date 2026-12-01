@@ -495,12 +495,7 @@ impl ArmCodegen {
                                     .emit_fmt(format_args!("    {} {}, [x9]", store_instr, zr));
                             }
                             SlotAddr::Reg(reg) => {
-                                self.emit_reg_to_addr(reg);
-                                if offset != 0 {
-                                    self.emit_add_offset_to_addr_reg_impl(offset);
-                                }
-                                self.state
-                                    .emit_fmt(format_args!("    {} {}, [x9]", store_instr, zr));
+                                self.emit_gp_reg_base_store(zr, reg, offset, ty);
                             }
                         }
                         return;
@@ -574,6 +569,23 @@ impl ArmCodegen {
                 }
             }
         }
+        if let Operand::Value(v) = val
+            && !self.state.is_alloca(v.0)
+            && let Some(&vp) = self.reg_assignments.get(&v.0)
+            && !is_arm_fp_phys(vp)
+            && let Some(SlotAddr::Reg(base_reg)) = self.state.resolve_slot_addr(base.0)
+        {
+            let vreg = if matches!(
+                ty,
+                IrType::I64 | IrType::U64 | IrType::Ptr | IrType::F64 | IrType::D64
+            ) {
+                callee_saved_name(vp)
+            } else {
+                callee_saved_name_32(vp)
+            };
+            self.emit_gp_reg_base_store(vreg, base_reg, offset, ty);
+            return;
+        }
         self.operand_to_x0(val);
         let addr = self.state.resolve_slot_addr(base.0);
         if let Some(addr) = addr {
@@ -603,16 +615,115 @@ impl ArmCodegen {
                         .emit_fmt(format_args!("    {} {}, [x9]", store_instr, reg));
                 }
                 SlotAddr::Reg(addr) => {
-                    self.state.emit("    mov x1, x0");
-                    self.emit_reg_to_addr(addr);
-                    if offset != 0 {
-                        self.emit_add_offset_to_addr_reg_impl(offset);
-                    }
-                    let reg = Self::reg_for_type("x1", ty);
-                    self.state
-                        .emit_fmt(format_args!("    {} {}, [x9]", store_instr, reg));
+                    let reg = Self::reg_for_type("x0", ty);
+                    self.emit_gp_reg_base_store(reg, addr, offset, ty);
                 }
             }
+        }
+    }
+
+    fn emit_gp_reg_base_store(
+        &mut self,
+        src_reg: &str,
+        base_phys: crate::backend::regalloc::PhysReg,
+        offset: i64,
+        ty: IrType,
+    ) {
+        let base_name = callee_saved_name(base_phys);
+        let (scaled_mnem, unscaled_mnem, scale): (&str, &str, i64) = match ty {
+            IrType::I8 | IrType::U8 => ("strb", "sturb", 1),
+            IrType::I16 | IrType::U16 => ("strh", "sturh", 2),
+            IrType::I32 | IrType::U32 | IrType::F32 | IrType::D32 => ("str", "stur", 4),
+            _ => ("str", "stur", 8),
+        };
+        if offset == 0 {
+            self.state.emit_fmt(format_args!(
+                "    {} {}, [{}]",
+                scaled_mnem, src_reg, base_name
+            ));
+        } else if offset > 0 && offset % scale == 0 && offset / scale <= 4095 {
+            self.state.emit_fmt(format_args!(
+                "    {} {}, [{}, #{}]",
+                scaled_mnem, src_reg, base_name, offset
+            ));
+        } else if (-256..=255).contains(&offset) {
+            self.state.emit_fmt(format_args!(
+                "    {} {}, [{}, #{}]",
+                unscaled_mnem, src_reg, base_name, offset
+            ));
+        } else {
+            let staged = if src_reg == "x0" {
+                self.state.emit("    mov x1, x0");
+                "x1"
+            } else if src_reg == "w0" {
+                self.state.emit("    mov w1, w0");
+                "w1"
+            } else {
+                src_reg
+            };
+            self.emit_reg_to_addr(base_phys);
+            self.emit_add_offset_to_addr_reg_impl(offset);
+            self.state
+                .emit_fmt(format_args!("    {} {}, [x9]", scaled_mnem, staged));
+        }
+    }
+
+    fn emit_gp_reg_base_load(
+        &mut self,
+        dest: &Value,
+        base_phys: crate::backend::regalloc::PhysReg,
+        offset: i64,
+        ty: IrType,
+    ) {
+        let base_name = callee_saved_name(base_phys);
+        let (scaled_mnem, unscaled_mnem, scale, wide): (&str, &str, i64, bool) = match ty {
+            // Signed sub-64-bit loads must sign-extend into the 64-bit `x`
+            // destination (matching `arm_parse_load`); writing `w` would zero
+            // bits 32..63 and break 64-bit consumers of narrow signed values.
+            IrType::I8 => ("ldrsb", "ldursb", 1, true),
+            IrType::U8 => ("ldrb", "ldurb", 1, false),
+            IrType::I16 => ("ldrsh", "ldursh", 2, true),
+            IrType::U16 => ("ldrh", "ldurh", 2, false),
+            IrType::I32 => ("ldrsw", "ldursw", 4, true),
+            IrType::U32 | IrType::F32 | IrType::D32 => ("ldr", "ldur", 4, false),
+            _ => ("ldr", "ldur", 8, true),
+        };
+        let direct_gp = self
+            .reg_assignments
+            .get(&dest.0)
+            .copied()
+            .filter(|r| !is_arm_fp_phys(*r));
+        let dst_name = match direct_gp {
+            Some(dp) if wide => callee_saved_name(dp),
+            Some(dp) => callee_saved_name_32(dp),
+            None if wide => "x0",
+            None => "w0",
+        };
+        if offset == 0 {
+            self.state.emit_fmt(format_args!(
+                "    {} {}, [{}]",
+                scaled_mnem, dst_name, base_name
+            ));
+        } else if offset > 0 && offset % scale == 0 && offset / scale <= 4095 {
+            self.state.emit_fmt(format_args!(
+                "    {} {}, [{}, #{}]",
+                scaled_mnem, dst_name, base_name, offset
+            ));
+        } else if (-256..=255).contains(&offset) {
+            self.state.emit_fmt(format_args!(
+                "    {} {}, [{}, #{}]",
+                unscaled_mnem, dst_name, base_name, offset
+            ));
+        } else {
+            self.emit_reg_to_addr(base_phys);
+            self.emit_add_offset_to_addr_reg_impl(offset);
+            self.state
+                .emit_fmt(format_args!("    {} {}, [x9]", scaled_mnem, dst_name));
+        }
+        if direct_gp.is_some() {
+            self.state.reg_cache.invalidate_acc();
+        } else {
+            self.store_x0_to(dest);
         }
     }
 
@@ -680,12 +791,8 @@ impl ArmCodegen {
                     self.state.emit_fmt(format_args!("    {} {}, [x9]", i, d));
                 }
                 SlotAddr::Reg(reg) => {
-                    self.emit_reg_to_addr(reg);
-                    if offset != 0 {
-                        self.emit_add_offset_to_addr_reg_impl(offset);
-                    }
-                    let (i, d) = Self::arm_parse_load(load_instr);
-                    self.state.emit_fmt(format_args!("    {} {}, [x9]", i, d));
+                    self.emit_gp_reg_base_load(dest, reg, offset, ty);
+                    return;
                 }
             }
             self.store_x0_to(dest);

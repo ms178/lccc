@@ -128,7 +128,7 @@ impl SwitchDefinitions {
 
 /// Run the register bit-packed switch LUT pass across one function.
 pub(crate) fn run_function(func: &mut IrFunction, is_32bit: bool) -> usize {
-    if func.blocks.len() < 4 {
+    if func.blocks.len() < 2 {
         return 0;
     }
     let word_bits: u64 = if is_32bit { 32 } else { 64 };
@@ -279,7 +279,7 @@ fn analyze_switch(
     } else {
         ((max_c as i128) - (min_c as i128)).checked_add(1)? as u128
     };
-    if span_u128 == 0 || span_u128 > word_bits as u128 {
+    if span_u128 == 0 || span_u128 > 64 {
         return None;
     }
     let span = span_u128 as u64;
@@ -587,7 +587,7 @@ fn try_collect_join_phi(
 
 fn choose_encoding(table: &[i64], def_val: i64, word_bits: u64) -> Option<LutEncoding> {
     let span = table.len() as u64;
-    if span == 0 || span > word_bits {
+    if span == 0 || span > 64 {
         return None;
     }
 
@@ -914,8 +914,8 @@ fn apply_plan(func: &mut IrFunction, plan: SwitchPlan, is_32bit: bool, next_vid:
                 v1,
                 def_val,
             } => emit_two_val_lookup(
-                block, tracked, span, is_32bit, word_ty, res_ty, in_range, idx, mask, v0, v1,
-                def_val, next_vid,
+                block, tracked, span, is_32bit, word_ty, idx_ty, res_ty, plan.span, in_range, idx,
+                mask, v0, v1, def_val, next_vid,
             ),
             LutEncoding::Packed {
                 packed,
@@ -963,7 +963,9 @@ fn emit_two_val_lookup(
     span: Span,
     is_32bit: bool,
     word_ty: IrType,
+    idx_ty: IrType,
     res_ty: IrType,
+    table_span: u64,
     in_range: Value,
     idx: Operand,
     mask: u64,
@@ -997,19 +999,92 @@ fn emit_two_val_lookup(
     // general simplify pass that recognizes shift+AND as BitTest. Like a
     // shift count, `idx` may be narrower than the mask: every backend consumes
     // it modulo the mask width, so extending it cannot change the selected bit.
-    let bit = fresh(next_vid);
-    push_inst(
-        block,
-        tracked,
-        span,
-        Instruction::BinOp {
-            dest: bit,
-            op: IrBinOp::BitTest,
-            lhs: make_word_const(mask, is_32bit),
-            rhs: idx,
-            ty: word_ty,
-        },
-    );
+    // On ILP32 with `33 <= table_span <= 64`, split into low/high 32-bit masks
+    // (collapsing to a single 32-bit BitTest when `lo32 == hi32`, e.g. ASCII
+    // case-insensitive sets where `'a' - 'A' == 32`).
+    let lo32 = mask as u32;
+    let hi32 = (mask >> 32) as u32;
+    let bit = if !is_32bit || table_span <= 32 || lo32 == hi32 {
+        let b = fresh(next_vid);
+        push_inst(
+            block,
+            tracked,
+            span,
+            Instruction::BinOp {
+                dest: b,
+                op: IrBinOp::BitTest,
+                lhs: make_word_const(mask, is_32bit),
+                rhs: idx,
+                ty: word_ty,
+            },
+        );
+        b
+    } else {
+        let lo_op = if lo32 == 0 {
+            Operand::Const(IrConst::I32(0))
+        } else {
+            let bit_lo = fresh(next_vid);
+            push_inst(
+                block,
+                tracked,
+                span,
+                Instruction::BinOp {
+                    dest: bit_lo,
+                    op: IrBinOp::BitTest,
+                    lhs: Operand::Const(IrConst::I32(lo32 as i32)),
+                    rhs: idx,
+                    ty: IrType::U32,
+                },
+            );
+            Operand::Value(bit_lo)
+        };
+        let hi_op = if hi32 == 0 {
+            Operand::Const(IrConst::I32(0))
+        } else {
+            let bit_hi = fresh(next_vid);
+            push_inst(
+                block,
+                tracked,
+                span,
+                Instruction::BinOp {
+                    dest: bit_hi,
+                    op: IrBinOp::BitTest,
+                    lhs: Operand::Const(IrConst::I32(hi32 as i32)),
+                    rhs: idx,
+                    ty: IrType::U32,
+                },
+            );
+            Operand::Value(bit_hi)
+        };
+        let in_lo32 = fresh(next_vid);
+        let c32 = Operand::Const(make_typed_const(32, idx_ty));
+        push_inst(
+            block,
+            tracked,
+            span,
+            Instruction::Cmp {
+                dest: in_lo32,
+                op: IrCmpOp::Ult,
+                lhs: idx,
+                rhs: c32,
+                ty: idx_ty,
+            },
+        );
+        let merged = fresh(next_vid);
+        push_inst(
+            block,
+            tracked,
+            span,
+            Instruction::Select {
+                dest: merged,
+                cond: Operand::Value(in_lo32),
+                true_val: lo_op,
+                false_val: hi_op,
+                ty: IrType::U32,
+            },
+        );
+        merged
+    };
     if v0 == 0 && v1 == 1 && def_val == 0 {
         let casted = if word_ty == res_ty {
             bit
@@ -1669,5 +1744,98 @@ mod tests {
     #[test]
     fn packed_ilp32_uses_total_unclamped_lookup() {
         assert_packed_total_lookup(11, true);
+    }
+
+    #[test]
+    fn three_block_vowel_classifier_folds_on_lp64_and_ilp32() {
+        for is_32bit in [false, true] {
+            let mut func = IrFunction::new("is_vowel".into(), IrType::I32, vec![], false);
+            func.blocks = vec![
+                BasicBlock {
+                    label: BlockId(0),
+                    instructions: vec![Instruction::Copy {
+                        dest: Value(0),
+                        src: Operand::Const(IrConst::I32(0)),
+                    }],
+                    terminator: Terminator::Switch {
+                        val: Operand::Value(Value(0)),
+                        cases: vec![
+                            (b'A' as i64, BlockId(1)),
+                            (b'E' as i64, BlockId(1)),
+                            (b'I' as i64, BlockId(1)),
+                            (b'O' as i64, BlockId(1)),
+                            (b'U' as i64, BlockId(1)),
+                            (b'a' as i64, BlockId(1)),
+                            (b'e' as i64, BlockId(1)),
+                            (b'i' as i64, BlockId(1)),
+                            (b'o' as i64, BlockId(1)),
+                            (b'u' as i64, BlockId(1)),
+                        ],
+                        default: BlockId(2),
+                        ty: IrType::I32,
+                    },
+                    source_spans: Vec::new(),
+                    source_inline_ids: Vec::new(),
+                },
+                block(1, Terminator::Return(Some(Operand::Const(IrConst::I32(1))))),
+                block(2, Terminator::Return(Some(Operand::Const(IrConst::I32(0))))),
+            ];
+            assert_eq!(run_function(&mut func, is_32bit), 1);
+            // Symmetric case-insensitive mask (lo32 == hi32 == 0x00208222) uses
+            // a single BitTest even on ILP32.
+            let bittests = func.blocks[0]
+                .instructions
+                .iter()
+                .filter(|i| {
+                    matches!(
+                        i,
+                        Instruction::BinOp {
+                            op: IrBinOp::BitTest,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            assert_eq!(bittests, 1, "is_32bit={is_32bit}: {:#?}", func.blocks[0]);
+        }
+    }
+
+    #[test]
+    fn asymmetric_wide_twoval_splits_into_two_bittests_on_ilp32() {
+        let mut func = IrFunction::new("wide_pred".into(), IrType::I32, vec![], false);
+        func.blocks = vec![
+            BasicBlock {
+                label: BlockId(0),
+                instructions: vec![Instruction::Copy {
+                    dest: Value(0),
+                    src: Operand::Const(IrConst::I32(0)),
+                }],
+                terminator: Terminator::Switch {
+                    val: Operand::Value(Value(0)),
+                    cases: vec![(10, BlockId(1)), (12, BlockId(1)), (55, BlockId(1))],
+                    default: BlockId(2),
+                    ty: IrType::I32,
+                },
+                source_spans: Vec::new(),
+                source_inline_ids: Vec::new(),
+            },
+            block(1, Terminator::Return(Some(Operand::Const(IrConst::I32(1))))),
+            block(2, Terminator::Return(Some(Operand::Const(IrConst::I32(0))))),
+        ];
+        assert_eq!(run_function(&mut func, true), 1);
+        let bittests = func.blocks[0]
+            .instructions
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i,
+                    Instruction::BinOp {
+                        op: IrBinOp::BitTest,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(bittests, 2, "{:#?}", func.blocks[0]);
     }
 }

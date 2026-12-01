@@ -996,8 +996,10 @@ impl ArmCodegen {
             }
 
             // Register-based vector operations (NEON 128-bit).
-            // Two-wide F64 (2×.2d) and four-wide I32 (4×.4s) for reductions.
-            IntrinsicOp::VecLoadF64x2
+            // All 128-bit lane widths share the full Q-register load/zero/store.
+            IntrinsicOp::VecLoadI8x16
+            | IntrinsicOp::VecLoadI16x8
+            | IntrinsicOp::VecLoadF64x2
             | IntrinsicOp::VecLoadF32x4
             | IntrinsicOp::VecLoadI32x4
             | IntrinsicOp::VecLoadI64x2 => {
@@ -1029,54 +1031,9 @@ impl ArmCodegen {
                 }
             }
 
-            IntrinsicOp::VecAddF64x2
-            | IntrinsicOp::VecMulF64x2
-            | IntrinsicOp::VecAddF32x4
-            | IntrinsicOp::VecMulF32x4
-            | IntrinsicOp::VecAddI32x4
-            | IntrinsicOp::VecSmaxI32x4
-            | IntrinsicOp::VecMinU32x4
-            | IntrinsicOp::VecMaxU32x4
-            | IntrinsicOp::VecSminI32x4
-            | IntrinsicOp::VecSubF64x2
-            | IntrinsicOp::VecDivF64x2
-            | IntrinsicOp::VecSubF32x4
-            | IntrinsicOp::VecDivF32x4
-            | IntrinsicOp::VecMulI32x4 => {
-                if let Some(d) = dest {
-                    let a = self.load_vector_value_128(&args[0], "q0");
-                    let b = self.load_vector_value_128(&args[1], "q1");
-                    let (mnemonic, suffix) = match op {
-                        IntrinsicOp::VecAddF64x2 => ("fadd", "2d"),
-                        IntrinsicOp::VecMulF64x2 => ("fmul", "2d"),
-                        IntrinsicOp::VecSubF64x2 => ("fsub", "2d"),
-                        IntrinsicOp::VecDivF64x2 => ("fdiv", "2d"),
-                        IntrinsicOp::VecAddF32x4 => ("fadd", "4s"),
-                        IntrinsicOp::VecMulF32x4 => ("fmul", "4s"),
-                        IntrinsicOp::VecSubF32x4 => ("fsub", "4s"),
-                        IntrinsicOp::VecDivF32x4 => ("fdiv", "4s"),
-                        IntrinsicOp::VecAddI32x4 => ("add", "4s"),
-                        IntrinsicOp::VecSmaxI32x4 => ("smax", "4s"),
-                        IntrinsicOp::VecSminI32x4 => ("smin", "4s"),
-                        IntrinsicOp::VecMinU32x4 => ("umin", "4s"),
-                        IntrinsicOp::VecMaxU32x4 => ("umax", "4s"),
-                        _ => ("mul", "4s"),
-                    };
-                    if let Some(name) = self.assigned_vector_reg(d.0) {
-                        self.state.vector_values.insert(d.0);
-                        self.state.emit_fmt(format_args!(
-                            "    {} {}.{}, {}.{}, {}.{}",
-                            mnemonic, name, suffix, a, suffix, b, suffix
-                        ));
-                    } else {
-                        self.state.emit_fmt(format_args!(
-                            "    {} v0.{}, {}.{}, {}.{}",
-                            mnemonic, suffix, a, suffix, b, suffix
-                        ));
-                        self.store_vector_value_128(d, "q0");
-                    }
-                }
-            }
+            op if self.try_emit_neon128_binop_or_minmax(dest, op, args) => {}
+            op if self.try_emit_neon128_cmp_or_blend(dest, op, args) => {}
+            op if self.try_emit_neon128_shift_or_lane(dest, op, args) => {}
 
             // Packed fused multiply-add, args = [a, b, acc] (see
             // `IntrinsicOp::VecFmaF64x2`): NEON's accumulating `fmla`/`fmls`
@@ -1122,14 +1079,22 @@ impl ArmCodegen {
                 }
             }
 
-            IntrinsicOp::VecBroadcastI32x4 => {
+            IntrinsicOp::VecBroadcastI8x16
+            | IntrinsicOp::VecBroadcastI16x8
+            | IntrinsicOp::VecBroadcastI32x4 => {
                 if let Some(d) = dest {
+                    let suffix = match op {
+                        IntrinsicOp::VecBroadcastI8x16 => "16b",
+                        IntrinsicOp::VecBroadcastI16x8 => "8h",
+                        _ => "4s",
+                    };
                     self.operand_to_x0(&args[0]);
                     if let Some(name) = self.assigned_vector_reg(d.0) {
                         self.state.vector_values.insert(d.0);
-                        self.state.emit_fmt(format_args!("    dup {}.4s, w0", name));
+                        self.state
+                            .emit_fmt(format_args!("    dup {}.{suffix}, w0", name));
                     } else {
-                        self.state.emit("    dup v0.4s, w0");
+                        self.state.emit_fmt(format_args!("    dup v0.{suffix}, w0"));
                         self.store_vector_value_128(d, "q0");
                     }
                 }
@@ -1188,7 +1153,9 @@ impl ArmCodegen {
                 }
             }
 
-            IntrinsicOp::VecStoreF64x2
+            IntrinsicOp::VecStoreI8x16
+            | IntrinsicOp::VecStoreI16x8
+            | IntrinsicOp::VecStoreF64x2
             | IntrinsicOp::VecStoreF32x4
             | IntrinsicOp::VecStoreI32x4
             | IntrinsicOp::VecStoreI64x2 => {
@@ -1344,6 +1311,467 @@ impl ArmCodegen {
                 let _ = unhandled;
                 self.emit_unreachable()
             }
+        }
+    }
+
+    fn try_emit_neon128_binop_or_minmax(
+        &mut self,
+        dest: &Option<Value>,
+        op: &IntrinsicOp,
+        args: &[Operand],
+    ) -> bool {
+        if matches!(
+            op,
+            IntrinsicOp::VecMinF32x4
+                | IntrinsicOp::VecMaxF32x4
+                | IntrinsicOp::VecMinF64x2
+                | IntrinsicOp::VecMaxF64x2
+        ) {
+            if let Some(d) = dest {
+                let a = self.load_vector_value_128(&args[0], "q0");
+                let b = self.load_vector_value_128(&args[1], "q1");
+                let suffix = if matches!(op, IntrinsicOp::VecMinF64x2 | IntrinsicOp::VecMaxF64x2) {
+                    "2d"
+                } else {
+                    "4s"
+                };
+                let direct = self.assigned_vector_reg(d.0).filter(|r| r != &a && r != &b);
+                let out = direct.as_deref().unwrap_or("v2");
+                if matches!(op, IntrinsicOp::VecMaxF32x4 | IntrinsicOp::VecMaxF64x2) {
+                    self.state.emit_fmt(format_args!(
+                        "    fcmgt {out}.{suffix}, {a}.{suffix}, {b}.{suffix}"
+                    ));
+                } else {
+                    self.state.emit_fmt(format_args!(
+                        "    fcmgt {out}.{suffix}, {b}.{suffix}, {a}.{suffix}"
+                    ));
+                }
+                self.state
+                    .emit_fmt(format_args!("    bsl {out}.16b, {a}.16b, {b}.16b"));
+                if direct.is_some() {
+                    self.state.vector_values.insert(d.0);
+                } else {
+                    self.store_vector_value_128(d, "q2");
+                }
+            }
+            return true;
+        }
+        let Some((mnemonic, suffix)) = (match op {
+            IntrinsicOp::VecAddF64x2 => Some(("fadd", "2d")),
+            IntrinsicOp::VecMulF64x2 => Some(("fmul", "2d")),
+            IntrinsicOp::VecSubF64x2 => Some(("fsub", "2d")),
+            IntrinsicOp::VecDivF64x2 => Some(("fdiv", "2d")),
+            IntrinsicOp::VecAddF32x4 => Some(("fadd", "4s")),
+            IntrinsicOp::VecMulF32x4 => Some(("fmul", "4s")),
+            IntrinsicOp::VecSubF32x4 => Some(("fsub", "4s")),
+            IntrinsicOp::VecDivF32x4 => Some(("fdiv", "4s")),
+            IntrinsicOp::VecAddI8x16 => Some(("add", "16b")),
+            IntrinsicOp::VecAddI16x8 => Some(("add", "8h")),
+            IntrinsicOp::VecAddI32x4 => Some(("add", "4s")),
+            IntrinsicOp::VecSubI8x16 => Some(("sub", "16b")),
+            IntrinsicOp::VecSubI16x8 => Some(("sub", "8h")),
+            IntrinsicOp::VecSubI32x4 => Some(("sub", "4s")),
+            IntrinsicOp::VecSubI64x2 => Some(("sub", "2d")),
+            IntrinsicOp::VecMulI16x8 => Some(("mul", "8h")),
+            IntrinsicOp::VecMulI32x4 => Some(("mul", "4s")),
+            IntrinsicOp::VecSubSatU16x8 => Some(("uqsub", "8h")),
+            IntrinsicOp::VecAndI8x16
+            | IntrinsicOp::VecAndI16x8
+            | IntrinsicOp::VecAndI32x4
+            | IntrinsicOp::VecAndI64x2 => Some(("and", "16b")),
+            IntrinsicOp::VecOrI8x16
+            | IntrinsicOp::VecOrI16x8
+            | IntrinsicOp::VecOrI32x4
+            | IntrinsicOp::VecOrI64x2 => Some(("orr", "16b")),
+            IntrinsicOp::VecXorI8x16
+            | IntrinsicOp::VecXorI16x8
+            | IntrinsicOp::VecXorI32x4
+            | IntrinsicOp::VecXorI64x2
+            | IntrinsicOp::VecXorF32x4
+            | IntrinsicOp::VecXorF64x2 => Some(("eor", "16b")),
+            IntrinsicOp::VecMinU8x16 => Some(("umin", "16b")),
+            IntrinsicOp::VecMaxU8x16 => Some(("umax", "16b")),
+            IntrinsicOp::VecMinI8x16 => Some(("smin", "16b")),
+            IntrinsicOp::VecMaxI8x16 => Some(("smax", "16b")),
+            IntrinsicOp::VecMinI16x8 => Some(("smin", "8h")),
+            IntrinsicOp::VecMaxI16x8 => Some(("smax", "8h")),
+            IntrinsicOp::VecMinU16x8 => Some(("umin", "8h")),
+            IntrinsicOp::VecMaxU16x8 => Some(("umax", "8h")),
+            IntrinsicOp::VecSmaxI32x4 => Some(("smax", "4s")),
+            IntrinsicOp::VecSminI32x4 => Some(("smin", "4s")),
+            IntrinsicOp::VecMinU32x4 => Some(("umin", "4s")),
+            IntrinsicOp::VecMaxU32x4 => Some(("umax", "4s")),
+            _ => None,
+        }) else {
+            return false;
+        };
+        if let Some(d) = dest {
+            let a = self.load_vector_value_128(&args[0], "q0");
+            let b = self.load_vector_value_128(&args[1], "q1");
+            if let Some(name) = self.assigned_vector_reg(d.0) {
+                self.state.vector_values.insert(d.0);
+                self.state.emit_fmt(format_args!(
+                    "    {} {}.{}, {}.{}, {}.{}",
+                    mnemonic, name, suffix, a, suffix, b, suffix
+                ));
+            } else {
+                self.state.emit_fmt(format_args!(
+                    "    {} v0.{}, {}.{}, {}.{}",
+                    mnemonic, suffix, a, suffix, b, suffix
+                ));
+                self.store_vector_value_128(d, "q0");
+            }
+        }
+        true
+    }
+
+    fn try_emit_neon128_cmp_or_blend(
+        &mut self,
+        dest: &Option<Value>,
+        op: &IntrinsicOp,
+        args: &[Operand],
+    ) -> bool {
+        if let Some(suffix) = match op {
+            IntrinsicOp::VecCmpI8x16 => Some("16b"),
+            IntrinsicOp::VecCmpI16x8 => Some("8h"),
+            IntrinsicOp::VecCmpI32x4 => Some("4s"),
+            IntrinsicOp::VecCmpI64x2 => Some("2d"),
+            _ => None,
+        } {
+            if let Some(d) = dest {
+                let a = self.load_vector_value_128(&args[0], "q0");
+                let b = self.load_vector_value_128(&args[1], "q1");
+                let pred = match args.get(2) {
+                    Some(Operand::Const(c)) => c.to_i64().unwrap_or(0),
+                    _ => 0,
+                };
+                let out = self
+                    .assigned_vector_reg(d.0)
+                    .unwrap_or_else(|| "v0".to_string());
+                match pred {
+                    0 => self.state.emit_fmt(format_args!(
+                        "    cmeq {out}.{suffix}, {a}.{suffix}, {b}.{suffix}"
+                    )),
+                    1 => self.state.emit_fmt(format_args!(
+                        "    cmgt {out}.{suffix}, {b}.{suffix}, {a}.{suffix}"
+                    )),
+                    2 => self.state.emit_fmt(format_args!(
+                        "    cmge {out}.{suffix}, {b}.{suffix}, {a}.{suffix}"
+                    )),
+                    4 => {
+                        self.state.emit_fmt(format_args!(
+                            "    cmeq {out}.{suffix}, {a}.{suffix}, {b}.{suffix}"
+                        ));
+                        self.state
+                            .emit_fmt(format_args!("    mvn {out}.16b, {out}.16b"));
+                    }
+                    5 => self.state.emit_fmt(format_args!(
+                        "    cmhi {out}.{suffix}, {b}.{suffix}, {a}.{suffix}"
+                    )),
+                    6 => self.state.emit_fmt(format_args!(
+                        "    cmhs {out}.{suffix}, {b}.{suffix}, {a}.{suffix}"
+                    )),
+                    _ => self.emit_unreachable(),
+                }
+                if self.assigned_vector_reg(d.0).is_some() {
+                    self.state.vector_values.insert(d.0);
+                } else {
+                    self.store_vector_value_128(d, "q0");
+                }
+            }
+            return true;
+        }
+        if matches!(op, IntrinsicOp::VecCmpF32x4 | IntrinsicOp::VecCmpF64x2) {
+            if let Some(d) = dest {
+                let a = self.load_vector_value_128(&args[0], "q0");
+                let b = self.load_vector_value_128(&args[1], "q1");
+                let pred = match args.get(2) {
+                    Some(Operand::Const(c)) => c.to_i64().unwrap_or(0),
+                    _ => 0,
+                };
+                let suffix = if *op == IntrinsicOp::VecCmpF64x2 {
+                    "2d"
+                } else {
+                    "4s"
+                };
+                let out = self
+                    .assigned_vector_reg(d.0)
+                    .unwrap_or_else(|| "v0".to_string());
+                match pred {
+                    0 => self.state.emit_fmt(format_args!(
+                        "    fcmeq {out}.{suffix}, {a}.{suffix}, {b}.{suffix}"
+                    )),
+                    1 => self.state.emit_fmt(format_args!(
+                        "    fcmgt {out}.{suffix}, {b}.{suffix}, {a}.{suffix}"
+                    )),
+                    2 => self.state.emit_fmt(format_args!(
+                        "    fcmge {out}.{suffix}, {b}.{suffix}, {a}.{suffix}"
+                    )),
+                    4 | 5 | 6 => {
+                        let (cm, lhs, rhs) = match pred {
+                            4 => ("fcmeq", &a, &b),
+                            5 => ("fcmgt", &b, &a),
+                            _ => ("fcmge", &b, &a),
+                        };
+                        self.state.emit_fmt(format_args!(
+                            "    {cm} {out}.{suffix}, {lhs}.{suffix}, {rhs}.{suffix}"
+                        ));
+                        self.state
+                            .emit_fmt(format_args!("    mvn {out}.16b, {out}.16b"));
+                    }
+                    _ => self.emit_unreachable(),
+                }
+                if self.assigned_vector_reg(d.0).is_some() {
+                    self.state.vector_values.insert(d.0);
+                } else {
+                    self.store_vector_value_128(d, "q0");
+                }
+            }
+            return true;
+        }
+        let Some((suffix, shift)) = (match op {
+            IntrinsicOp::VecBlendvI8x16 | IntrinsicOp::VecBlendvI16x8 => Some(("16b", 7)),
+            IntrinsicOp::VecBlendvI32x4 | IntrinsicOp::VecBlendvF32x4 => Some(("4s", 31)),
+            IntrinsicOp::VecBlendvF64x2 => Some(("2d", 63)),
+            _ => None,
+        }) else {
+            return false;
+        };
+        if let Some(d) = dest {
+            let f_val = self.load_vector_value_128(&args[0], "q0");
+            let t_val = self.load_vector_value_128(&args[1], "q1");
+            let mask = self.load_vector_value_128(&args[2], "q2");
+            let direct = self
+                .assigned_vector_reg(d.0)
+                .filter(|r| r != &f_val && r != &t_val);
+            let out = direct.as_deref().unwrap_or("v2");
+            self.state.emit_fmt(format_args!(
+                "    sshr {out}.{suffix}, {mask}.{suffix}, #{shift}"
+            ));
+            self.state
+                .emit_fmt(format_args!("    bsl {out}.16b, {t_val}.16b, {f_val}.16b"));
+            if direct.is_some() {
+                self.state.vector_values.insert(d.0);
+            } else {
+                self.store_vector_value_128(d, "q2");
+            }
+        }
+        true
+    }
+
+    fn try_emit_neon128_shift_or_lane(
+        &mut self,
+        dest: &Option<Value>,
+        op: &IntrinsicOp,
+        args: &[Operand],
+    ) -> bool {
+        if let Some((mnem, suffix, lane_bits)) = match op {
+            IntrinsicOp::VecShlI16x8 => Some(("shl", "8h", 16)),
+            IntrinsicOp::VecShlI32x4 => Some(("shl", "4s", 32)),
+            IntrinsicOp::VecShlI64x2 => Some(("shl", "2d", 64)),
+            IntrinsicOp::VecLShrI16x8 => Some(("ushr", "8h", 16)),
+            IntrinsicOp::VecLShrI32x4 => Some(("ushr", "4s", 32)),
+            IntrinsicOp::VecLShrI64x2 => Some(("ushr", "2d", 64)),
+            IntrinsicOp::VecAShrI16x8 => Some(("sshr", "8h", 16)),
+            IntrinsicOp::VecAShrI32x4 => Some(("sshr", "4s", 32)),
+            _ => None,
+        } {
+            if let Some(d) = dest {
+                let a = self.load_vector_value_128(&args[0], "q0");
+                let shift = match args.get(1) {
+                    Some(Operand::Const(c)) => c.to_i64().unwrap_or(0),
+                    _ => 0,
+                };
+                let out = self
+                    .assigned_vector_reg(d.0)
+                    .unwrap_or_else(|| "v0".to_string());
+                if shift <= 0 {
+                    if out != a {
+                        self.state
+                            .emit_fmt(format_args!("    mov {out}.16b, {a}.16b"));
+                    }
+                } else if shift >= lane_bits {
+                    if mnem == "sshr" {
+                        let max_s = lane_bits - 1;
+                        self.state.emit_fmt(format_args!(
+                            "    sshr {out}.{suffix}, {a}.{suffix}, #{max_s}"
+                        ));
+                    } else {
+                        self.state
+                            .emit_fmt(format_args!("    eor {out}.16b, {out}.16b, {out}.16b"));
+                    }
+                } else {
+                    self.state.emit_fmt(format_args!(
+                        "    {mnem} {out}.{suffix}, {a}.{suffix}, #{shift}"
+                    ));
+                }
+                if self.assigned_vector_reg(d.0).is_some() {
+                    self.state.vector_values.insert(d.0);
+                } else {
+                    self.store_vector_value_128(d, "q0");
+                }
+            }
+            return true;
+        }
+        match op {
+            IntrinsicOp::VecSadbwU8x16 => {
+                if let Some(d) = dest {
+                    let a = self.load_vector_value_128(&args[0], "q0");
+                    let b = self.load_vector_value_128(&args[1], "q1");
+                    let out = self
+                        .assigned_vector_reg(d.0)
+                        .unwrap_or_else(|| "v0".to_string());
+                    self.state
+                        .emit_fmt(format_args!("    uabd v0.16b, {a}.16b, {b}.16b"));
+                    self.state.emit("    uaddlp v0.8h, v0.16b");
+                    self.state.emit("    uaddlp v0.4s, v0.8h");
+                    self.state
+                        .emit_fmt(format_args!("    uaddlp {out}.2d, v0.4s"));
+                    if self.assigned_vector_reg(d.0).is_some() {
+                        self.state.vector_values.insert(d.0);
+                    } else {
+                        self.store_vector_value_128(d, "q0");
+                    }
+                }
+                true
+            }
+            IntrinsicOp::VecShufdI32x4 => {
+                if let Some(d) = dest {
+                    let a = self.load_vector_value_128(&args[0], "q1");
+                    let imm = match args.get(1) {
+                        Some(Operand::Const(c)) => (c.to_i64().unwrap_or(0) & 0xFF) as u8,
+                        _ => 0,
+                    };
+                    self.emit_neon128_pshufd(d, &a, imm);
+                }
+                true
+            }
+            IntrinsicOp::VecExtractLaneI32x4 => {
+                if let Some(d) = dest {
+                    let a = self.load_vector_value_128(&args[0], "q0");
+                    let lane = match args.get(1) {
+                        Some(Operand::Const(c)) => c.to_i64().unwrap_or(0) & 3,
+                        _ => 0,
+                    };
+                    self.state
+                        .emit_fmt(format_args!("    mov w0, {a}.s[{lane}]"));
+                    self.store_x0_to(d);
+                }
+                true
+            }
+            IntrinsicOp::VecExtractLaneI64x2 => {
+                if let Some(d) = dest {
+                    let a = self.load_vector_value_128(&args[0], "q0");
+                    let lane = match args.get(1) {
+                        Some(Operand::Const(c)) => c.to_i64().unwrap_or(0) & 1,
+                        _ => 0,
+                    };
+                    self.state
+                        .emit_fmt(format_args!("    mov x0, {a}.d[{lane}]"));
+                    self.store_x0_to(d);
+                }
+                true
+            }
+            IntrinsicOp::VecExtractLaneF32x4 => {
+                if let Some(d) = dest {
+                    let a = self.load_vector_value_128(&args[0], "q1");
+                    let lane = match args.get(1) {
+                        Some(Operand::Const(c)) => c.to_i64().unwrap_or(0) & 3,
+                        _ => 0,
+                    };
+                    self.state
+                        .emit_fmt(format_args!("    mov v0.s[0], {a}.s[{lane}]"));
+                    self.store_float_reg(d, IrType::F32, "s0");
+                }
+                true
+            }
+            IntrinsicOp::VecExtractLaneF64x2 => {
+                if let Some(d) = dest {
+                    let a = self.load_vector_value_128(&args[0], "q1");
+                    let lane = match args.get(1) {
+                        Some(Operand::Const(c)) => c.to_i64().unwrap_or(0) & 1,
+                        _ => 0,
+                    };
+                    self.state
+                        .emit_fmt(format_args!("    mov v0.d[0], {a}.d[{lane}]"));
+                    self.store_float_reg(d, IrType::F64, "d0");
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn emit_neon128_pshufd(&mut self, d: &Value, a: &str, imm: u8) {
+        let reg_dst = self.assigned_vector_reg(d.0);
+        let out = reg_dst.as_deref().unwrap_or("v0");
+        match imm {
+            0x00 | 0x55 | 0xAA | 0xFF => {
+                let lane = imm & 3;
+                self.state
+                    .emit_fmt(format_args!("    dup {out}.4s, {a}.s[{lane}]"));
+            }
+            0xE4 => {
+                if out != a {
+                    self.state
+                        .emit_fmt(format_args!("    mov {out}.16b, {a}.16b"));
+                }
+            }
+            0x44 => self
+                .state
+                .emit_fmt(format_args!("    dup {out}.2d, {a}.d[0]")),
+            0xEE => self
+                .state
+                .emit_fmt(format_args!("    dup {out}.2d, {a}.d[1]")),
+            0x39 => self
+                .state
+                .emit_fmt(format_args!("    ext {out}.16b, {a}.16b, {a}.16b, #4")),
+            0x4E => self
+                .state
+                .emit_fmt(format_args!("    ext {out}.16b, {a}.16b, {a}.16b, #8")),
+            0x93 => self
+                .state
+                .emit_fmt(format_args!("    ext {out}.16b, {a}.16b, {a}.16b, #12")),
+            0x88 => self
+                .state
+                .emit_fmt(format_args!("    uzp1 {out}.4s, {a}.4s, {a}.4s")),
+            0xDD => self
+                .state
+                .emit_fmt(format_args!("    uzp2 {out}.4s, {a}.4s, {a}.4s")),
+            0xB1 => self
+                .state
+                .emit_fmt(format_args!("    rev64 {out}.4s, {a}.4s")),
+            0x1B => {
+                self.state.emit_fmt(format_args!("    rev64 v0.4s, {a}.4s"));
+                self.state
+                    .emit_fmt(format_args!("    ext {out}.16b, v0.16b, v0.16b, #8"));
+            }
+            0x50 => self
+                .state
+                .emit_fmt(format_args!("    zip1 {out}.4s, {a}.4s, {a}.4s")),
+            0xFA => self
+                .state
+                .emit_fmt(format_args!("    zip2 {out}.4s, {a}.4s, {a}.4s")),
+            0xA0 => self
+                .state
+                .emit_fmt(format_args!("    trn1 {out}.4s, {a}.4s, {a}.4s")),
+            0xF5 => self
+                .state
+                .emit_fmt(format_args!("    trn2 {out}.4s, {a}.4s, {a}.4s")),
+            _ => {
+                for lane in 0..4 {
+                    let src_lane = (imm >> (2 * lane)) & 3;
+                    self.state
+                        .emit_fmt(format_args!("    mov v0.s[{lane}], {a}.s[{src_lane}]"));
+                }
+                self.store_vector_value_128(d, "q0");
+                return;
+            }
+        }
+        if reg_dst.is_some() {
+            self.state.vector_values.insert(d.0);
+        } else {
+            self.store_vector_value_128(d, "q0");
         }
     }
 
@@ -1733,5 +2161,136 @@ mod neon_fused_multiply_add_tests {
                 "mov v17.16b, v0.16b",
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod neon_128_vector_intrinsics_tests {
+    use super::*;
+    use crate::backend::regalloc::PhysReg;
+    use crate::ir::reexports::IrConst;
+
+    fn emit_reg_vec(op: IntrinsicOp, args: &[Operand], dest_phys: u8) -> String {
+        let mut cg = ArmCodegen::new();
+        for id in [0u32, 1, 2] {
+            cg.reg_assignments.insert(id, PhysReg(40 + id as u8)); // v16, v17, v18
+        }
+        cg.reg_assignments.insert(3, PhysReg(dest_phys));
+        cg.emit_intrinsic_arm(&Some(Value(3)), &op, &None, args);
+        let text = cg.state.out.buf.clone();
+        assert!(
+            !text.contains("brk"),
+            "{op:?} unexpectedly emitted brk:\n{text}"
+        );
+        crate::backend::arm::assembler::assemble_bytes(&format!(".text\n{text}"), None)
+            .unwrap_or_else(|e| panic!("{op:?} failed AArch64 assembly ({e}):\n{text}"));
+        text
+    }
+
+    #[test]
+    fn all_128bit_neon_map_and_simd_ops_encode_cleanly_without_brk() {
+        let v0 = Operand::Value(Value(0));
+        let v1 = Operand::Value(Value(1));
+        let v2 = Operand::Value(Value(2));
+        for (op, expected) in [
+            (IntrinsicOp::VecAddI8x16, "add v19.16b, v16.16b, v17.16b"),
+            (IntrinsicOp::VecAddI16x8, "add v19.8h, v16.8h, v17.8h"),
+            (IntrinsicOp::VecAddI64x2, "add v19.2d, v16.2d, v17.2d"),
+            (IntrinsicOp::VecSubI8x16, "sub v19.16b, v16.16b, v17.16b"),
+            (IntrinsicOp::VecSubI16x8, "sub v19.8h, v16.8h, v17.8h"),
+            (IntrinsicOp::VecSubI32x4, "sub v19.4s, v16.4s, v17.4s"),
+            (IntrinsicOp::VecSubI64x2, "sub v19.2d, v16.2d, v17.2d"),
+            (IntrinsicOp::VecMulI16x8, "mul v19.8h, v16.8h, v17.8h"),
+            (IntrinsicOp::VecSubSatU16x8, "uqsub v19.8h, v16.8h, v17.8h"),
+            (IntrinsicOp::VecAndI8x16, "and v19.16b, v16.16b, v17.16b"),
+            (IntrinsicOp::VecOrI16x8, "orr v19.16b, v16.16b, v17.16b"),
+            (IntrinsicOp::VecXorI32x4, "eor v19.16b, v16.16b, v17.16b"),
+            (IntrinsicOp::VecXorF64x2, "eor v19.16b, v16.16b, v17.16b"),
+            (IntrinsicOp::VecMinU8x16, "umin v19.16b, v16.16b, v17.16b"),
+            (IntrinsicOp::VecMaxU8x16, "umax v19.16b, v16.16b, v17.16b"),
+            (IntrinsicOp::VecMinI16x8, "smin v19.8h, v16.8h, v17.8h"),
+            (IntrinsicOp::VecMaxI16x8, "smax v19.8h, v16.8h, v17.8h"),
+            (IntrinsicOp::VecMinU16x8, "umin v19.8h, v16.8h, v17.8h"),
+            (IntrinsicOp::VecMaxU16x8, "umax v19.8h, v16.8h, v17.8h"),
+            (IntrinsicOp::VecMinF32x4, "bsl v19.16b, v16.16b, v17.16b"),
+            (IntrinsicOp::VecMaxF64x2, "bsl v19.16b, v16.16b, v17.16b"),
+            (IntrinsicOp::VecSadbwU8x16, "uaddlp v19.2d, v0.4s"),
+        ] {
+            let text = emit_reg_vec(op, &[v0.clone(), v1.clone()], 43);
+            assert!(
+                text.contains(expected),
+                "{op:?} missing `{expected}`:\n{text}"
+            );
+        }
+        // Aliasing FP min/max (dest == v16) must fall back to scratch v2.
+        let alias_min = emit_reg_vec(IntrinsicOp::VecMinF32x4, &[v0.clone(), v1.clone()], 40);
+        assert!(
+            alias_min.contains("bsl v2.16b, v16.16b, v17.16b"),
+            "aliasing VecMinF32x4 must use scratch v2:\n{alias_min}"
+        );
+
+        // Compares across all 6 predicates + destination-aliases-input safety.
+        for pred in [0i32, 1, 2, 4, 5, 6] {
+            let c = Operand::Const(IrConst::I32(pred));
+            for op in [
+                IntrinsicOp::VecCmpI8x16,
+                IntrinsicOp::VecCmpI16x8,
+                IntrinsicOp::VecCmpI32x4,
+                IntrinsicOp::VecCmpI64x2,
+                IntrinsicOp::VecCmpF32x4,
+                IntrinsicOp::VecCmpF64x2,
+            ] {
+                let _ = emit_reg_vec(op, &[v0.clone(), v1.clone(), c.clone()], 40);
+            }
+        }
+
+        // Blendv across all widths, including destination aliasing true_val (v17) and mask (v18).
+        for (op, suffix, shift) in [
+            (IntrinsicOp::VecBlendvI8x16, "16b", 7),
+            (IntrinsicOp::VecBlendvI16x8, "16b", 7),
+            (IntrinsicOp::VecBlendvI32x4, "4s", 31),
+            (IntrinsicOp::VecBlendvF32x4, "4s", 31),
+            (IntrinsicOp::VecBlendvF64x2, "2d", 63),
+        ] {
+            for (dest_phys, dst_reg) in [(40u8, "v2"), (41, "v2"), (42, "v18"), (43, "v19")] {
+                let text = emit_reg_vec(op, &[v0.clone(), v1.clone(), v2.clone()], dest_phys);
+                let expected_sshr = format!("sshr {dst_reg}.{suffix}, v18.{suffix}, #{shift}");
+                let expected_bsl = format!("bsl {dst_reg}.16b, v17.16b, v16.16b");
+                assert!(text.contains(&expected_sshr), "{op:?}:\n{text}");
+                assert!(text.contains(&expected_bsl), "{op:?}:\n{text}");
+            }
+        }
+
+        // Shifts (0, in-range, and out-of-range), broadcasts, and shufflevector.
+        for shift in [0i32, 3, 32] {
+            let c = Operand::Const(IrConst::I32(shift));
+            for op in [
+                IntrinsicOp::VecShlI16x8,
+                IntrinsicOp::VecLShrI32x4,
+                IntrinsicOp::VecAShrI32x4,
+                IntrinsicOp::VecShlI64x2,
+            ] {
+                let _ = emit_reg_vec(op, &[v0.clone(), c.clone()], 43);
+            }
+        }
+        for (imm, needle) in [
+            (0x1B, "ext v16.16b, v0.16b, v0.16b, #8"),
+            (0x39, "ext v16.16b, v16.16b, v16.16b, #4"),
+            (0x4E, "ext v16.16b, v16.16b, v16.16b, #8"),
+            (0x93, "ext v16.16b, v16.16b, v16.16b, #12"),
+            (0x88, "uzp1 v16.4s, v16.4s, v16.4s"),
+            (0xDD, "uzp2 v16.4s, v16.4s, v16.4s"),
+            (0xB1, "rev64 v16.4s, v16.4s"),
+            (0xEE, "dup v16.2d, v16.d[1]"),
+            (0x55, "dup v16.4s, v16.s[1]"),
+            (0x27, "mov v0.s[0], v16.s[3]"),
+        ] {
+            let shuf = emit_reg_vec(
+                IntrinsicOp::VecShufdI32x4,
+                &[v0.clone(), Operand::Const(IrConst::I32(imm))],
+                40,
+            );
+            assert!(shuf.contains(needle), "imm={imm:#x}:\n{shuf}");
+        }
     }
 }

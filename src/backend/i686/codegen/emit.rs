@@ -2478,6 +2478,145 @@ pub(super) fn shift_mnemonic(op: IrBinOp) -> &'static str {
 // The result of clz/ctz/popcount is a small integer (0-64) that fits in eax,
 // so we zero edx to produce a proper I64 result.
 impl I686Codegen {
+    /// Direct SSE2/x87 F32 binary operation: avoids bouncing operands and
+    /// results through `%eax`/`%ecx` when slots or GPR homes can feed XMM
+    /// (`movss`/`<op>ss`) or x87 (`flds`/`f<op>s`/`fstps`) directly.
+    fn try_emit_f32_binop_direct(
+        &mut self,
+        dest: &Value,
+        mnemonic: &str,
+        lhs: &Operand,
+        rhs: &Operand,
+    ) -> bool {
+        if !self.sse2_scalar_enabled {
+            let Operand::Value(lv) = lhs else {
+                return false;
+            };
+            let Operand::Value(rv) = rhs else {
+                return false;
+            };
+            if self.state.is_alloca(lv.0)
+                || self.state.is_alloca(rv.0)
+                || self.reg_assignments.contains_key(&lv.0)
+                || self.reg_assignments.contains_key(&rv.0)
+                || self.dest_reg(dest).is_some()
+            {
+                return false;
+            }
+            let (Some(ls), Some(rs), Some(ds)) = (
+                self.state.get_slot(lv.0),
+                self.state.get_slot(rv.0),
+                self.state.get_slot(dest.0),
+            ) else {
+                return false;
+            };
+            let lsr = self.slot_ref(ls);
+            let rsr = self.slot_ref(rs);
+            let dsr = self.slot_ref(ds);
+            emit!(self.state, "    flds {}", lsr);
+            emit!(self.state, "    f{}s {}", mnemonic, rsr);
+            emit!(self.state, "    fstps {}", dsr);
+            if self.state.wide_values.contains(&dest.0) {
+                let dsr4 = self.slot_ref_offset(ds, 4);
+                emit!(self.state, "    movl $0, {}", dsr4);
+            }
+            self.state.reg_cache.invalidate_acc();
+            return true;
+        }
+
+        let can_load_f32 = |op: &Operand| match op {
+            Operand::Const(_) => true,
+            Operand::Value(v) => {
+                !self.state.is_alloca(v.0)
+                    && (self.reg_assignments.contains_key(&v.0)
+                        || self.state.get_slot(v.0).is_some())
+            }
+        };
+        if !can_load_f32(lhs) || !can_load_f32(rhs) {
+            return false;
+        }
+        let is_pos_zero = |op: &Operand| match op {
+            Operand::Const(IrConst::Zero) => true,
+            Operand::Const(IrConst::F32(f)) => f.to_bits() == 0,
+            _ => false,
+        };
+        let lhs_uses_eax = matches!(lhs, Operand::Const(_)) && !is_pos_zero(lhs);
+        let rhs_in_eax = matches!(
+            rhs,
+            Operand::Value(v) if self.reg_assignments.get(&v.0).copied() == Some(PhysReg(6))
+        );
+        // When materializing a non-zero `lhs` constant clobbers `%eax`, stage
+        // an `%eax`-homed `rhs` into `%xmm1` first so `lhs` cannot overwrite it.
+        let mut rhs_preloaded_xmm1 = false;
+        if lhs_uses_eax && rhs_in_eax {
+            self.state.emit("    movd %eax, %xmm1");
+            rhs_preloaded_xmm1 = true;
+        }
+        match lhs {
+            _ if is_pos_zero(lhs) => self.state.emit("    xorps %xmm0, %xmm0"),
+            Operand::Value(v) => {
+                if let Some(phys) = self.reg_assignments.get(&v.0).copied() {
+                    let reg = phys_reg_name(phys);
+                    emit!(self.state, "    movd %{}, %xmm0", reg);
+                } else if let Some(slot) = self.state.get_slot(v.0) {
+                    let sr = self.slot_ref(slot);
+                    emit!(self.state, "    movss {}, %xmm0", sr);
+                }
+            }
+            _ => {
+                self.operand_to_eax(lhs);
+                self.state.emit("    movd %eax, %xmm0");
+                self.state.reg_cache.invalidate_acc();
+            }
+        }
+        if rhs_preloaded_xmm1 {
+            emit!(self.state, "    {}ss %xmm1, %xmm0", mnemonic);
+        } else {
+            match rhs {
+                _ if is_pos_zero(rhs) => {
+                    self.state.emit("    xorps %xmm1, %xmm1");
+                    emit!(self.state, "    {}ss %xmm1, %xmm0", mnemonic);
+                }
+                Operand::Value(v) => {
+                    if let Some(phys) = self.reg_assignments.get(&v.0).copied() {
+                        let reg = phys_reg_name(phys);
+                        emit!(self.state, "    movd %{}, %xmm1", reg);
+                        emit!(self.state, "    {}ss %xmm1, %xmm0", mnemonic);
+                    } else if let Some(slot) = self.state.get_slot(v.0) {
+                        let sr = self.slot_ref(slot);
+                        emit!(self.state, "    {}ss {}, %xmm0", mnemonic, sr);
+                    }
+                }
+                _ => {
+                    self.operand_to_eax(rhs);
+                    self.state.emit("    movd %eax, %xmm1");
+                    emit!(self.state, "    {}ss %xmm1, %xmm0", mnemonic);
+                    self.state.reg_cache.invalidate_acc();
+                }
+            }
+        }
+        if let Some(phys) = self.dest_reg(dest) {
+            let reg = phys_reg_name(phys);
+            emit!(self.state, "    movd %xmm0, %{}", reg);
+            if phys.0 == 6 {
+                self.state.park_acc(dest.0, false);
+            } else {
+                self.state.reg_cache.invalidate_acc();
+            }
+        } else if let Some(slot) = self.state.get_slot(dest.0) {
+            let sr = self.slot_ref(slot);
+            emit!(self.state, "    movss %xmm0, {}", sr);
+            if self.state.wide_values.contains(&dest.0) {
+                let sr4 = self.slot_ref_offset(slot, 4);
+                emit!(self.state, "    movl $0, {}", sr4);
+            }
+            self.state.reg_cache.invalidate_acc();
+        } else {
+            self.state.reg_cache.invalidate_acc();
+        }
+        true
+    }
+
     /// clz32 on a 32-bit register without LZCNT: 31 - BSR(src) into dst.
     /// BSR leaves dst undefined for src == 0; the explicit fixup preserves
     /// the IR's defined Clz(0) == 32 semantics (constant folding matches).
@@ -3594,6 +3733,10 @@ impl ArchCodegen for I686Codegen {
                 }
                 return;
             }
+            if matches!(op, IrBinOp::RotateLeft | IrBinOp::RotateRight) {
+                self.emit_i64_rotate(dest, op == IrBinOp::RotateLeft, lhs, rhs);
+                return;
+            }
             if self.try_emit_i64_binop_fast(dest, op, lhs, rhs) {
                 return;
             }
@@ -4332,6 +4475,9 @@ impl ArchCodegen for I686Codegen {
             crate::backend::cast::FloatOp::Mul => "mul",
             crate::backend::cast::FloatOp::Div => "div",
         };
+        if ty == IrType::F32 && self.try_emit_f32_binop_direct(dest, mnemonic, lhs, rhs) {
+            return;
+        }
         self.emit_load_operand(lhs);
         self.emit_acc_to_secondary();
         self.emit_load_operand(rhs);

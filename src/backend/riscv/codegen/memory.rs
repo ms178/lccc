@@ -98,6 +98,35 @@ impl RiscvCodegen {
             crate::backend::f128_softfloat::f128_emit_store_with_offset(self, val, base, offset);
             return;
         }
+        if let Some(SlotAddr::Reg(base_reg)) = self.state.resolve_slot_addr(base.0) {
+            let direct_src: Option<&'static str> = match val {
+                Operand::Const(c)
+                    if matches!(
+                        c,
+                        IrConst::Zero
+                            | IrConst::I8(0)
+                            | IrConst::I16(0)
+                            | IrConst::I32(0)
+                            | IrConst::I64(0)
+                            | IrConst::D32(0)
+                            | IrConst::D64(0)
+                    ) || matches!(c, IrConst::F32(v) if v.to_bits() == 0)
+                        || matches!(c, IrConst::F64(v) if v.to_bits() == 0) =>
+                {
+                    Some("zero")
+                }
+                Operand::Value(v) if !self.state.is_alloca(v.0) => self
+                    .reg_assignments
+                    .get(&v.0)
+                    .copied()
+                    .map(callee_saved_name),
+                _ => None,
+            };
+            if let Some(src_name) = direct_src {
+                self.emit_rv_reg_base_store(src_name, base_reg, offset, ty);
+                return;
+            }
+        }
         // For non-F128, emit the operand then use the default path
         self.operand_to_t0(val);
         let addr = self.state.resolve_slot_addr(base.0);
@@ -125,15 +154,32 @@ impl RiscvCodegen {
                         .emit_fmt(format_args!("    {} t3, 0(t5)", store_instr));
                 }
                 SlotAddr::Reg(reg) => {
-                    self.state.emit("    mv t3, t0");
-                    self.emit_reg_to_addr(reg);
-                    if offset != 0 {
-                        self.emit_add_offset_to_addr_reg_impl(offset);
-                    }
-                    self.state
-                        .emit_fmt(format_args!("    {} t3, 0(t5)", store_instr));
+                    self.emit_rv_reg_base_store("t0", reg, offset, ty);
                 }
             }
+        }
+    }
+
+    fn emit_rv_reg_base_store(
+        &mut self,
+        src_reg: &str,
+        base_phys: crate::backend::regalloc::PhysReg,
+        offset: i64,
+        ty: IrType,
+    ) {
+        let store_instr = Self::store_for_type(ty);
+        let base_name = callee_saved_name(base_phys);
+        if Self::fits_imm12(offset) {
+            self.state.emit_fmt(format_args!(
+                "    {} {}, {}({})",
+                store_instr, src_reg, offset, base_name
+            ));
+        } else {
+            self.state.emit_fmt(format_args!("    li t6, {}", offset));
+            self.state
+                .emit_fmt(format_args!("    add t5, {}, t6", base_name));
+            self.state
+                .emit_fmt(format_args!("    {} {}, 0(t5)", store_instr, src_reg));
         }
     }
 
@@ -172,12 +218,27 @@ impl RiscvCodegen {
                         .emit_fmt(format_args!("    {} t0, 0(t5)", load_instr));
                 }
                 SlotAddr::Reg(reg) => {
-                    self.emit_reg_to_addr(reg);
-                    if offset != 0 {
-                        self.emit_add_offset_to_addr_reg_impl(offset);
+                    let base_name = callee_saved_name(reg);
+                    let direct_gp = self.reg_assignments.get(&dest.0).copied();
+                    let dst_name = direct_gp.map(callee_saved_name).unwrap_or("t0");
+                    if Self::fits_imm12(offset) {
+                        self.state.emit_fmt(format_args!(
+                            "    {} {}, {}({})",
+                            load_instr, dst_name, offset, base_name
+                        ));
+                    } else {
+                        self.state.emit_fmt(format_args!("    li t6, {}", offset));
+                        self.state
+                            .emit_fmt(format_args!("    add t5, {}, t6", base_name));
+                        self.state
+                            .emit_fmt(format_args!("    {} {}, 0(t5)", load_instr, dst_name));
                     }
-                    self.state
-                        .emit_fmt(format_args!("    {} t0, 0(t5)", load_instr));
+                    if direct_gp.is_some() {
+                        self.state.reg_cache.invalidate_acc();
+                    } else {
+                        self.store_t0_to(dest);
+                    }
+                    return;
                 }
             }
             self.store_t0_to(dest);

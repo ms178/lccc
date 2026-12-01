@@ -11779,10 +11779,11 @@ def reloc_oracle_verdict(oerr: bytes, orc: int, kind: str, label: str) -> str:
     R_X86_64_32 refusal its own way), and a segfault is not a refusal.
 
     The WORDING is deliberately not part of the contract: bfd says
-    "relocation truncated to fit", mold and lld say "out of range", and the
-    psABI mandates neither.  Demanding bfd's spelling from every oracle
-    meant that merely installing mold turned a conforming lccc into "lccc is
-    inventing a restriction", with no diagnostics printed.
+    "relocation truncated to fit", mold and lld say "out of range", wild says
+    "outside of bounds", and the psABI mandates none of them.  Demanding bfd's
+    spelling from every oracle meant that merely installing mold turned a
+    conforming lccc into "lccc is inventing a restriction", with no
+    diagnostics printed.
     """
     if orc not in (0, 1):
         return "errored"
@@ -11796,7 +11797,7 @@ def reloc_oracle_verdict(oerr: bytes, orc: int, kind: str, label: str) -> str:
         if label == "script" and _oracle_rejected_the_script(oerr):
             return "incapable"
         return "inapplicable"
-    if b"truncated" in oerr or b"out of range" in oerr:
+    if b"truncated" in oerr or b"out of range" in oerr or b"outside of bounds" in oerr:
         return "refused"
     return "silent"
 
@@ -11984,15 +11985,19 @@ def _reloc_field_range_tests(args, oracles):
 
                 notes = {}
                 defsym = f"-Wl,--defsym,farpc={far}"
+                # Pass `--no-gc-sections` explicitly: wild enables section GC
+                # by default, which otherwise sweeps `.data.rel.ro` (`slot` is
+                # unreferenced from `probe`) before reaching the relocation.
+                nogc = "-Wl,--no-gc-sections"
                 for oname, ocmd in oracles:
                     if label == "script":
-                        o = sh(ocmd + ["-nostdlib", "-Wl,-T,t.ld", defsym, "p.o",
+                        o = sh(ocmd + ["-nostdlib", nogc, "-Wl,-T,t.ld", defsym, "p.o",
                                        "-o", f"o.{oname}", "-Wl,--no-dynamic-linker"], cwd=td)
                     elif label == "shared":
                         o = sh(ocmd + ["-nostdlib", "-shared", defsym, "q.o",
                                        "-o", f"o.{oname}.so"], cwd=td)
                     else:
-                        o = sh(ocmd + ["-nostdlib", "-static", defsym, "-Wl,-e,probe", "p.o",
+                        o = sh(ocmd + ["-nostdlib", "-static", nogc, defsym, "-Wl,-e,probe", "p.o",
                                        "-o", f"o.{oname}"], cwd=td)
                     verdict = _oracle_verdict(o.stderr, o.returncode, kind)
                     notes[oname] = (verdict, o.returncode, o.stderr.decode()[:120])
