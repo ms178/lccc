@@ -2689,6 +2689,7 @@ mod tests {
     fn loop_with_body(body_insts: Vec<Instruction>, back_id: u32) -> IrFunction {
         let mut f = IrFunction::new("t".to_string(), IrType::U32, vec![], false);
         f.next_value_id = 30;
+        f.next_label = 4;
         let entry = vec![
             Instruction::GlobalAddr {
                 dest: Value(9),

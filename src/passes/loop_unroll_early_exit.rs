@@ -268,7 +268,7 @@ fn find_latch_counted_exit(
     }
 
     let _ = latch_label;
-    let cont_cmp = canonical_continue_cmp(*raw_op, iv_is_lhs, cont_on_true);
+    let cont_cmp = canonical_continue_cmp(*raw_op, iv_is_lhs, !cont_on_true);
     Some((iv_phi, iv_ty, step, cont_cmp, limit, cmp_chain))
 }
 

@@ -836,10 +836,31 @@ fn plan_load_to_load(
     remaining_phis: &mut usize,
     out: &mut Vec<Rewrite>,
 ) {
+    // Shift-register phis only pay off in compact loops with spare GPR budget;
+    // adding carried values across large or already-unrolled loop bodies can
+    // spill to the stack and trade an L1D load for a stack store+load pair.
+    let body_insts: usize = sh
+        .lp
+        .body
+        .iter()
+        .map(|&b| cx.func.blocks[b].instructions.len())
+        .sum();
+    let existing_phis = cx.func.blocks[sh.header]
+        .instructions
+        .iter()
+        .filter(|i| matches!(i, Instruction::Phi { .. }))
+        .count();
+    let predcom_budget = 6usize.saturating_sub(existing_phis);
+    if body_insts > 40 || existing_phis > 4 || predcom_budget == 0 {
+        return;
+    }
+    let phase1_lins: Vec<Linear> = out.iter().map(|rw| rw.lin0.clone()).collect();
+    let max_add = (*remaining_phis)
+        .min(predcom_budget)
+        .min(MAX_LOAD_FWD_PER_LOOP);
     let mut added_here = 0usize;
     for (pi, lp) in ops.iter().enumerate() {
-        if added_here >= MAX_LOAD_FWD_PER_LOOP || *remaining_phis == 0 || out.len() >= MAX_REWRITES
-        {
+        if added_here >= max_add || *remaining_phis == 0 || out.len() >= MAX_REWRITES {
             return;
         }
         if lp.is_store || lp.volatile || lp.seg != AddressSpace::Default {
@@ -850,6 +871,18 @@ fn plan_load_to_load(
         }
         let Some(pl) = &lp.lin else { continue };
         if pl.root.is_none() || pl.stride == 0 {
+            continue;
+        }
+        // Only carry load-to-load shifts on a read-only stream (stencil / FIR)
+        // or on a stream already chain-forwarded from a store (multi-tap IIR).
+        let stream_read_only = !ops.iter().any(|t| {
+            t.is_store
+                && t.lin
+                    .as_ref()
+                    .is_none_or(|tl| !roots_disjoint(&tl.root, &pl.root))
+        });
+        let chained_from_store_fwd = phase1_lins.iter().any(|sl| sl.same_shape(pl));
+        if !stream_read_only && !chained_from_store_fwd {
             continue;
         }
         let size = lp.ty.size();
@@ -1378,8 +1411,8 @@ fn run_round(func: &mut IrFunction, globals: &FxHashMap<String, usize>, env: Env
     let mut deletions: Vec<(usize, usize)> = Vec::new();
     let mut header_inserted: FxHashMap<usize, usize> = FxHashMap::default();
     let mut applied = 0usize;
-    for (plan, roots) in plans.into_iter().zip(resolved_roots.into_iter()) {
-        for (rw, root_opt) in plan.rewrites.into_iter().zip(roots.into_iter()) {
+    for (plan, roots) in plans.into_iter().zip(resolved_roots) {
+        for (rw, root_opt) in plan.rewrites.into_iter().zip(roots) {
             let Some(root) = root_opt else {
                 if env.debug {
                     lccc::cli::stderr_line(format_args!(
