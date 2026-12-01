@@ -214,6 +214,9 @@ import os, re, subprocess, sys, tempfile
 qemu, binary = sys.argv[1], sys.argv[2]
 hexdigits = "0123456789abcdef"
 bytes_re = re.compile("^(?:0x)?([" + hexdigits + "]+):[ ][ ]*([" + hexdigits + "]{2}(?:[ ]+[" + hexdigits + "]{2})*)")
+# Any line that begins with an address: the fallback for a trace whose
+# instruction column is not a byte list (see the block-opening comment).
+addr_re = re.compile("^(?:0x)?([" + hexdigits + "]+):[ ]")
 trace_re = re.compile("^Trace [0-9]+: 0x[" + hexdigits + "]+ \\[[^]/]+/(?:0x)?([" + hexdigits + "]+)/")
 
 fd, log = tempfile.mkstemp()
@@ -246,6 +249,20 @@ try:
                         # leading zeros can never make two spellings of the
                         # same address miss each other.
                         current = int(match[1], 16)
+                    count += 1
+                elif addr_re.match(line):
+                    # A block-opening line that carries ONLY the address.
+                    # Debian's stripped qemu (`qemu-user` +ds) links no
+                    # disassembler and prints
+                    #     `0x080496c0: | OBJD-T: 5356575583ec5ce8a8fcffff`
+                    # where a full qemu prints `0x080496c0:  53  pushl %ebx`.
+                    # Both lines are one instruction.  Only a line that OPENS a
+                    # block reaches here (`current` is then set, so a block
+                    # cannot be opened twice), and a mid-block address column
+                    # cannot occur because a block's lines run until the next
+                    # separator.
+                    if current is None:
+                        current = int(addr_re.match(line)[1], 16)
                     count += 1
     if current is not None:
         blocks[current] = count
@@ -308,6 +325,7 @@ import re, sys
 
 hexdigits = "0123456789abcdef"
 bytes_re = re.compile("^(?:0x)?([" + hexdigits + "]+):[ ][ ]*([" + hexdigits + "]{2}(?:[ ]+[" + hexdigits + "]{2})*)")
+addr_re = re.compile("^(?:0x)?([" + hexdigits + "]+):[ ]")
 trace_re = re.compile("^Trace [0-9]+: 0x[" + hexdigits + "]+ \\[[^]/]+/(?:0x)?([" + hexdigits + "]+)/")
 
 def parse(text):
@@ -331,6 +349,10 @@ def parse(text):
             if match:
                 if current is None:
                     current = int(match[1], 16)
+                count += 1
+            elif addr_re.match(line):
+                if current is None:
+                    current = int(addr_re.match(line)[1], 16)
                 count += 1
     if current is not None:
         blocks[current] = count
@@ -361,12 +383,27 @@ IN: main
 
 Trace 0: 0x7f08ec000280 [80081009231/0000000000400154/00000001/00000200] main
 """
-for name, text, blocks, execs, retired in (("qemu-i386", x86, 2, 3, 4), ("qemu-aarch64", aarch64, 2, 2, 3)):
+# Verbatim from the CI failure this clause was written for: Debian's stripped
+# qemu links no disassembler, so the instruction column carries a marker instead
+# of a byte list.  Every one of these lines is one instruction.
+stripped = """----------------
+IN: _start
+0x080496c0: | OBJD-T: 5356575583ec5ce8a8fcffff
+0x080496c0: | OBJD-T: 5356575583ec5ce8a8fcffff
+
+Trace 0: 0x7ff70c000100 [00000000/00000000080496c0/104040b3/00000200] _start
+Trace 0: 0x7ff70c000100 [00000000/00000000080496c0/104040b3/00000200] _start
+"""
+for name, text, blocks, execs, retired in (
+    ("qemu-i386", x86, 2, 3, 4),
+    ("qemu-aarch64", aarch64, 2, 2, 3),
+    ("qemu-i386 stripped", stripped, 1, 2, 4),
+):
     got = parse(text)
     if got != (blocks, execs, 0, retired):
         print(f"{name}: parsed {got}, expected {(blocks, execs, 0, retired)}", file=sys.stderr)
         sys.exit(1)
-print("  instruction counter self-test: both trace formats parse exactly")
+print("  instruction counter self-test: all trace formats parse exactly")
 PY_PROBE
 
 # Both arms are compiled from the same IR pipeline; only the layout knob
