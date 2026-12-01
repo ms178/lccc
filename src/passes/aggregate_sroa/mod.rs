@@ -252,7 +252,7 @@ fn lower_non_alloca_scalar_memcpy(func: &mut IrFunction) -> usize {
                             &mut FxHashSet::default(),
                             &mut root_memo,
                         )?;
-                        (!allocas.contains(&d) && !allocas.contains(&s))
+                        (!(allocas.contains(&d) && allocas.contains(&s)))
                             .then_some((*dest, *src, ty))
                     })
                 }
