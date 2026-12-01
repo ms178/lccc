@@ -117,6 +117,11 @@ C
 
 "$CCC" -O2 -S "$tmp/shapes.c" -o "$tmp/on.s"
 CCC_NO_BIT_SELECT=1 "$CCC" -O2 -S "$tmp/shapes.c" -o "$tmp/off.s"
+# The complemented-mask XOR is not a bit-select idiom.  This extra build is
+# the provenance control for the new 8 -> 6 count below: it disables both the
+# bit-select fold and the independent late copy-in-place peephole.
+CCC_NO_BIT_SELECT=1 CCC_PEEPHOLE_SKIP=copy_in_place \
+    "$CCC" -O2 -S "$tmp/shapes.c" -o "$tmp/off-no-copy-in-place.s"
 
 fn_body() { # $1 = asm file, $2 = label; body between the label and the return
     sed -n "/^$2:/,/^[[:space:]]*\(ret\|retq\|ldp x29, x30\)/p" "$1"
@@ -201,9 +206,18 @@ refuse on.s shared_escape 'btc[lq][[:space:]]' "escaping mask must not be duplic
 for build in on.s off.s; do
     expect keep_two 6 "$build"
     expect keep_xor_two 6 "$build"
-    expect keep_xor_not 8 "$build"
+    expect keep_xor_not 6 "$build"
     expect keep_shl 5 "$build"
     expect keep_eq4 8 "$build"
+done
+# `x ^ ~(1 << n)` is not a single-bit operation: it changes every bit but
+# one.  The late `copy_in_place` pass removes two staging moves from this
+# control (8 -> 6) independently of the bit-select fold.  The paired kill
+# switches above/below are the provenance proof, not a re-baseline.
+expect keep_xor_not 8 off-no-copy-in-place.s
+for build in on.s off.s; do
+    refuse "$build" keep_xor_not '(^|[[:space:]])(bts|btr|btc|bt)[lq]?[[:space:]]' \
+        "the complemented mask must not become a bit-select operation"
 done
 
 # ── 3. The equality direction folds to the complemented carry ──────────────
@@ -215,14 +229,19 @@ expect btest32z 7 off.s
 expect bset32 6 off.s
 expect bset64 6 off.s
 expect bset_masked 6 off.s
-expect bclr32 8 off.s
-expect bclr64 8 off.s
+# These generic clear forms are two instructions shorter because the
+# independent copy_in_place pass folds their staging copies; disabling it
+# restores the old counts without enabling bit-select.
+expect bclr32 6 off.s
+expect bclr64 6 off.s
+expect bclr32 8 off-no-copy-in-place.s
+expect bclr64 8 off-no-copy-in-place.s
 expect btest32 7 off.s
 expect btest64 7 off.s
 expect btog32 6 off.s
 expect btog64 6 off.s
 for label in bset32 bset64 bclr32 bclr64 btest32 btest64 btog32 btog64 shared_set_tog_test shared_four shared64; do
-    refuse off.s "$label" '(^|[[:space:]])bt[s]?[lq]?[[:space:]]' \
+    refuse off.s "$label" '(^|[[:space:]])(bt|bts|btr|btc)[lq]?[[:space:]]' \
         "CCC_NO_BIT_SELECT must remove the bit instruction"
 done
 
