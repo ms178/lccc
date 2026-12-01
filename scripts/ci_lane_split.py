@@ -289,6 +289,46 @@ def step_blocks(lines: list[str], span: tuple[int, int]):
     return header, blocks, tail
 
 
+STEP_ID_LINE = re.compile(r"^      id: ([A-Za-z0-9_-]+)\s*$")
+STEP_OUTPUT_REF = re.compile(r"steps\.([A-Za-z0-9_-]+)\.")
+CACHE_USE = re.compile(r"^      uses: actions/cache@")
+# A setup step prepares state that later gates read by a fixed path (the GNU as
+# 2.47 prefix that `ensure_gas_247.sh` installs, the kernel relocs tool, a
+# cache restore), and no `steps.<id>` edge names it.  Such a step is cheap when
+# its cache is warm and is what every shard needs, so it is pinned by name.
+# A gate whose name is not a setup verb is never pinned, whatever it writes.
+SETUP_NAME = re.compile(r"^(Install |Locate |Cache |Provision |Build kernel relocs tool)")
+
+
+def pin_producers(gates: list[list[str]]) -> tuple[list[list[str]], list[list[str]]]:
+    """Move the gate steps that other steps read through `steps.<id>` into the preamble.
+
+    A step output is a dependency edge the splitter cannot see by name.  The
+    GCC 16.2 locator (`steps.gcc162.outputs.bin`) was split into one shard, and
+    the other four shards read an empty path: all five failed in the run that
+    measured this.  A producer therefore runs in EVERY shard, so it travels
+    with the preamble, byte for byte, in its original order.  The cache
+    restore directly before a producer is pinned with it, because the
+    producer reads the directory that restore populates.  Pinned steps are
+    not gates: they are not in the plan, and they cost each shard about a
+    second.  Setup steps (see SETUP_NAME) are pinned for the same reason.
+    """
+    referenced: set[str] = set()
+    for block in gates:
+        referenced.update(STEP_OUTPUT_REF.findall("".join(block)))
+    producers: set[int] = set()
+    for index, block in enumerate(gates):
+        ids = {m.group(1) for line in block if (m := STEP_ID_LINE.match(line))}
+        if ids & referenced or SETUP_NAME.match(step_name(block)):
+            producers.add(index)
+            before = index - 1
+            if before >= 0 and any(CACHE_USE.match(line) for line in gates[before]):
+                producers.add(before)
+    pinned = [gates[i] for i in sorted(producers)]
+    rest = [block for i, block in enumerate(gates) if i not in producers]
+    return pinned, rest
+
+
 def step_name(block: list[str]) -> str:
     for line in block:
         match = re.match(r"^    - name: (.*)$", line)
@@ -320,6 +360,8 @@ def split_steps(args) -> int:
         raise SystemExit(f"preamble marker {PREAMBLE_END!r} missing from {args.job}")
     cut = names.index(PREAMBLE_END) + 1
     preamble, gates = blocks[:cut], blocks[cut:]
+    pinned, gates = pin_producers(gates)
+    preamble = preamble + pinned
 
     units: list[list[int]] = []
     for offset, block in enumerate(gates):

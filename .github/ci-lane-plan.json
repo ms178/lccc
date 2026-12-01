@@ -3,7 +3,7 @@
     "backend-a": {
       "group": "backend",
       "mode": "steps",
-      "predicted_gate_seconds": 594.75,
+      "predicted_gate_seconds": 593.75,
       "shards": 5,
       "steps": [
         {
@@ -23,8 +23,8 @@
           "name": "Verify CH/MAJ codegen contracts"
         },
         {
-          "measured_s": 1.0,
-          "name": "Cache the pinned GCC 16.2 oracle"
+          "measured_s": 0.25,
+          "name": "Verify peephole phi-hoist safety contracts"
         },
         {
           "measured_s": 6.0,
@@ -36,15 +36,19 @@
         },
         {
           "measured_s": 1.0,
-          "name": "Verify parity and popcount lowering"
+          "name": "Verify x86 -mprefer-vector-width= against GCC 16.2"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Verify basic-block SLP v6 contracts"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Verify RMW segment-prefix encoding"
         },
         {
           "measured_s": 4.0,
           "name": "Verify the vector-width table is what GNU as 2.47 says"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Self-test the replacement sweep's execution harness"
         },
         {
           "measured_s": 2.0,
@@ -55,8 +59,8 @@
           "name": "Verify the values of the x86 intrinsics against GCC 16.2"
         },
         {
-          "measured_s": 0.25,
-          "name": "Install GNU as 2.47 for AArch64 differential"
+          "measured_s": 1.0,
+          "name": "Directive-legality matrix"
         },
         {
           "measured_s": 51.0,
@@ -67,32 +71,20 @@
           "name": "Fixture assembler selection contracts"
         },
         {
-          "measured_s": 1.0,
-          "name": "Run linker fuzz smoke"
-        },
-        {
           "measured_s": 81.0,
           "name": "Linker test suite (lccc-ld vs GNU ld, x86-64 + i386)"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Temp-file symlink hardening"
         }
       ]
     },
     "backend-b": {
       "group": "backend",
       "mode": "steps",
-      "predicted_gate_seconds": 594.75,
+      "predicted_gate_seconds": 593.75,
       "shards": 5,
       "steps": [
         {
           "measured_s": 5.0,
           "name": "psABI interop fixtures against GCC 16 on x86-64 and i386"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Verify basic-block SLP soundness contracts"
         },
         {
           "measured_s": 2.0,
@@ -103,10 +95,6 @@
           "name": "Verify byte-compare window phase"
         },
         {
-          "measured_s": 0.25,
-          "name": "Verify unroll-gate verdict contracts"
-        },
-        {
           "measured_s": 1.0,
           "name": "Verify stack-slot dead-store contracts"
         },
@@ -115,24 +103,24 @@
           "name": "Verify cross-PR interaction red-team contracts"
         },
         {
-          "measured_s": 0.25,
-          "name": "Verify peephole phi-hoist safety contracts"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Locate the pinned GCC 16.2 oracle"
-        },
-        {
           "measured_s": 54.0,
           "name": "Verify x86 asm operands in vector, mask and MMX registers against GCC 16.2"
         },
         {
+          "measured_s": 0.25,
+          "name": "Self-test the operand-constraint matrix"
+        },
+        {
           "measured_s": 1.0,
-          "name": "Verify the defined-zero clz sentinel"
+          "name": "Self-test the arithmetic-conversion matrix"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Verify compare-replay gap home-rewrite audit"
         },
         {
           "measured_s": 0.25,
-          "name": "Verify in-place byte-mask folds (x86-64 and i686)"
+          "name": "Verify segment-prefix full matrix vs GNU as"
         },
         {
           "measured_s": 19.0,
@@ -151,41 +139,29 @@
           "name": "Intrinsic differential corpus without optimization (lccc vs GCC 16.2)"
         },
         {
-          "measured_s": 1.0,
-          "name": "Verify complete SSE3 SSSE3 SSE4 encodings vs Clang 23.1.5"
-        },
-        {
           "measured_s": 2.0,
           "name": "Verify encdiff corpus vs GNU as 2.47 (offline)"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "AArch64 differential oracle self-test"
         },
         {
           "measured_s": 21.0,
           "name": "AArch64 operand-legality matrix"
         },
         {
-          "measured_s": 0.25,
-          "name": "Cache kernel relocs tool"
+          "measured_s": 1.0,
+          "name": "ARM codegen assembler-parity"
         },
         {
           "measured_s": 0.25,
-          "name": "Note-run oracle boundary tests"
+          "name": "Linker harness process-wrapper self-test"
         }
       ]
     },
     "backend-c": {
       "group": "backend",
       "mode": "steps",
-      "predicted_gate_seconds": 594.5,
+      "predicted_gate_seconds": 593.75,
       "shards": 5,
       "steps": [
-        {
-          "measured_s": 0.25,
-          "name": "Verify basic-block SLP v3 constant-lane contracts"
-        },
         {
           "measured_s": 1.0,
           "name": "Verify basic-block SLP v4 contracts"
@@ -199,10 +175,6 @@
           "name": "Verify unsigned word saturation and ISA fallback"
         },
         {
-          "measured_s": 0.25,
-          "name": "Verify nbody/rbtree perf shape contracts"
-        },
-        {
           "measured_s": 1.0,
           "name": "Verify IVSR scalar-derived default pin"
         },
@@ -211,16 +183,12 @@
           "name": "Verify -g leaves generated code unchanged"
         },
         {
-          "measured_s": 1.0,
-          "name": "Verify x86 -mprefer-vector-width= against GCC 16.2"
-        },
-        {
           "measured_s": 46.0,
           "name": "Verify the x86 intrinsic census against GCC 16.2's headers"
         },
         {
           "measured_s": 0.25,
-          "name": "Self-test the operand-constraint matrix"
+          "name": "Verify SIMD helper feature permissions against the GCC 16.2 table"
         },
         {
           "measured_s": 2.0,
@@ -228,11 +196,7 @@
         },
         {
           "measured_s": 1.0,
-          "name": "Verify basic-block SLP v6 contracts"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Verify RMW segment-prefix encoding"
+          "name": "Verify scratch-save pair elimination (x86-64 and i686)"
         },
         {
           "measured_s": 286.0,
@@ -247,20 +211,24 @@
           "name": "Verify .code16gcc instruction-table sweep vs GNU as 2.47"
         },
         {
-          "measured_s": 0.25,
-          "name": "Cache Arm A64 ISA XML 2026-09 package"
+          "measured_s": 1.0,
+          "name": "Self-test the replacement sweep's execution harness"
         },
         {
-          "measured_s": 1.0,
-          "name": "Arm A64 documentation cross-check (2026-09)"
+          "measured_s": 0.25,
+          "name": "AArch64 differential oracle self-test"
         },
         {
           "measured_s": 4.0,
           "name": "AArch64 spelling differ and system-register table"
         },
         {
+          "measured_s": 1.0,
+          "name": "Run linker fuzz smoke"
+        },
+        {
           "measured_s": 0.25,
-          "name": "Build kernel relocs tool"
+          "name": "Upload linker results and i386 scratch on failure"
         }
       ]
     },
@@ -1321,7 +1289,7 @@
     "backend-d": {
       "group": "backend",
       "mode": "steps",
-      "predicted_gate_seconds": 594.5,
+      "predicted_gate_seconds": 593.75,
       "shards": 5,
       "steps": [
         {
@@ -1335,6 +1303,10 @@
         {
           "measured_s": 1.0,
           "name": "Run destructive-path guard regression"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Verify basic-block SLP soundness contracts"
         },
         {
           "measured_s": 3.0,
@@ -1355,6 +1327,10 @@
         {
           "measured_s": 2.0,
           "name": "Verify call-argument staging contracts"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Verify unroll-gate verdict contracts"
         },
         {
           "measured_s": 0.25,
@@ -1381,32 +1357,24 @@
           "name": "Verify the type of every x86 intrinsic call against GCC 16.2's headers"
         },
         {
-          "measured_s": 1.0,
-          "name": "Self-test the arithmetic-conversion matrix"
-        },
-        {
           "measured_s": 0.25,
-          "name": "Verify SIMD helper feature permissions against the GCC 16.2 table"
+          "name": "Verify 32-bit compare immediates"
         },
         {
           "measured_s": 1.0,
-          "name": "Verify compare-replay gap home-rewrite audit"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Verify segment-prefix full matrix vs GNU as"
+          "name": "Verify parity and popcount lowering"
         },
         {
           "measured_s": 167.0,
           "name": "Verify x86-64 instruction-table sweep vs GNU as 2.47"
         },
         {
-          "measured_s": 19.0,
-          "name": "AArch64 family sweeps"
+          "measured_s": 1.0,
+          "name": "Verify complete SSE3 SSSE3 SSE4 encodings vs Clang 23.1.5"
         },
         {
-          "measured_s": 1.0,
-          "name": "Directive-legality matrix"
+          "measured_s": 19.0,
+          "name": "AArch64 family sweeps"
         },
         {
           "measured_s": 0.25,
@@ -1414,16 +1382,20 @@
         },
         {
           "measured_s": 0.25,
-          "name": "Linker harness process-wrapper self-test"
+          "name": "Temp-file symlink hardening"
         }
       ]
     },
     "backend-e": {
       "group": "backend",
       "mode": "steps",
-      "predicted_gate_seconds": 594.5,
+      "predicted_gate_seconds": 593.75,
       "shards": 5,
       "steps": [
+        {
+          "measured_s": 0.25,
+          "name": "Verify basic-block SLP v3 constant-lane contracts"
+        },
         {
           "measured_s": 2.0,
           "name": "Verify basic-block SLP v5 contracts"
@@ -1443,6 +1415,10 @@
         {
           "measured_s": 0.25,
           "name": "Verify integer-parameter provenance contracts"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Verify nbody/rbtree perf shape contracts"
         },
         {
           "measured_s": 0.25,
@@ -1473,24 +1449,16 @@
           "name": "Every arithmetic conversion, folded and emitted, against GCC 16.2"
         },
         {
-          "measured_s": 0.25,
-          "name": "Verify 32-bit compare immediates"
-        },
-        {
           "measured_s": 2.0,
           "name": "Verify cross-domain comparison rewrites"
         },
         {
           "measured_s": 1.0,
-          "name": "Verify scratch-save pair elimination (x86-64 and i686)"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Cache GNU as 2.47 prefixes"
+          "name": "Verify the defined-zero clz sentinel"
         },
         {
           "measured_s": 0.25,
-          "name": "Install GNU as 2.47 for x86-64 differential"
+          "name": "Verify in-place byte-mask folds (x86-64 and i686)"
         },
         {
           "measured_s": 17.0,
@@ -1506,7 +1474,7 @@
         },
         {
           "measured_s": 1.0,
-          "name": "ARM codegen assembler-parity"
+          "name": "Arm A64 documentation cross-check (2026-09)"
         },
         {
           "measured_s": 0.25,
@@ -1514,7 +1482,7 @@
         },
         {
           "measured_s": 0.25,
-          "name": "Upload linker results and i386 scratch on failure"
+          "name": "Note-run oracle boundary tests"
         }
       ]
     },
@@ -2638,13 +2606,13 @@
   "provenance": {
     "backend": {
       "costs": "/tmp/backend-costs.tsv",
-      "measured_seconds_total": 2973.0,
+      "measured_seconds_total": 2968.75,
       "source": "step durations measured in CI run 46654884187 (ubuntu-24.04)"
     },
     "backend-contracts": {
       "costs": "/tmp/bc-costs.tsv",
       "measured_seconds_total": 1459.96,
-      "source": "plan measured_s (rebalance; see provenance)"
+      "source": "plan measured_s (rebalance)"
     },
     "codegen": {
       "costs": "/home/user/lccc-bench/split/costs.tsv",
