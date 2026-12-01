@@ -113,13 +113,14 @@ fn find_latch_counted_exit(
 ) -> Option<(Value, IrType, i64, IrCmpOp, Operand, FxHashSet<usize>)> {
     let header_label = func.blocks[header].label;
     let Terminator::CondBranch {
-        cond: Operand::Value(mut cond_v),
+        cond: Operand::Value(cond_v),
         true_label,
         false_label,
     } = &func.blocks[latch].terminator
     else {
         return None;
     };
+    let mut cond_v = *cond_v;
     let cont_on_true = if *true_label == header_label {
         true
     } else if *false_label == header_label {
@@ -164,7 +165,10 @@ fn find_latch_counted_exit(
     else {
         return None;
     };
-    if !matches!(cmp_ty, IrType::I32 | IrType::U32 | IrType::I64 | IrType::U64) {
+    if !matches!(
+        cmp_ty,
+        IrType::I32 | IrType::U32 | IrType::I64 | IrType::U64
+    ) {
         return None;
     }
 
@@ -361,7 +365,10 @@ fn analyze(
     if early_exit_label == normal_exit_label {
         return None;
     }
-    let early_exit_bi = func.blocks.iter().position(|b| b.label == early_exit_label)?;
+    let early_exit_bi = func
+        .blocks
+        .iter()
+        .position(|b| b.label == early_exit_label)?;
     let normal_exit_bi = func
         .blocks
         .iter()
@@ -393,10 +400,15 @@ fn analyze(
     let trip = do_while_trip(iv_init, limit, cont_cmp, iv_step, iv_ty)?;
 
     let header_work = &func.blocks[header].instructions[first_non_phi..];
-    if !header_work
-        .iter()
-        .any(|i| matches!(i, Instruction::Load { volatile: false, .. }))
-    {
+    if !header_work.iter().any(|i| {
+        matches!(
+            i,
+            Instruction::Load {
+                volatile: false,
+                ..
+            }
+        )
+    }) {
         return None;
     }
     if !header_work.iter().all(inst_is_readonly_clone_safe) {
@@ -1109,7 +1121,15 @@ mod tests {
             .blocks
             .iter()
             .flat_map(|b| b.instructions.iter())
-            .filter(|i| matches!(i, Instruction::Cmp { op: IrCmpOp::Ult, .. }))
+            .filter(|i| {
+                matches!(
+                    i,
+                    Instruction::Cmp {
+                        op: IrCmpOp::Ult,
+                        ..
+                    }
+                )
+            })
             .count();
         assert_eq!(limit_cmps, 1);
         // IR verifier must accept the rewritten CFG & SSA form.
@@ -1149,7 +1169,10 @@ mod tests {
 
     #[test]
     fn do_while_trip_rejects_unsigned_wrap() {
-        assert_eq!(do_while_trip(0, 256, IrCmpOp::Ult, 8, IrType::U32), Some(32));
+        assert_eq!(
+            do_while_trip(0, 256, IrCmpOp::Ult, 8, IrType::U32),
+            Some(32)
+        );
         assert_eq!(
             do_while_trip(0xFFFF_FFF8u32 as i64, 256, IrCmpOp::Ult, 8, IrType::U32),
             None

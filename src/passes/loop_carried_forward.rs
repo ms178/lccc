@@ -838,9 +838,7 @@ fn plan_load_to_load(
 ) {
     let mut added_here = 0usize;
     for (pi, lp) in ops.iter().enumerate() {
-        if added_here >= MAX_LOAD_FWD_PER_LOOP
-            || *remaining_phis == 0
-            || out.len() >= MAX_REWRITES
+        if added_here >= MAX_LOAD_FWD_PER_LOOP || *remaining_phis == 0 || out.len() >= MAX_REWRITES
         {
             return;
         }
