@@ -242,6 +242,9 @@ try:
                 match = bytes_re.match(line)
                 if match:
                     if current is None:
+                        # Canonical form: integer value, so a `0x` prefix or
+                        # leading zeros can never make two spellings of the
+                        # same address miss each other.
                         current = int(match[1], 16)
                     count += 1
     if current is not None:
@@ -262,8 +265,17 @@ try:
         sys.exit(3)
     if missing:
         # A trace WAS produced but its blocks do not map: the counter itself is
-        # wrong, which is a bug in this gate and must not be skipped.
+        # wrong, which is a bug in this gate and must not be skipped.  Report
+        # enough to diagnose it from the CI annotation alone: the first few
+        # addresses on each side, and the raw head of the log.
         print(f"measurement incomplete: {missing} of {len(executed)} blocks unmapped", file=sys.stderr)
+        print(f"  executed (first 3): {[hex(a) for a in executed[:3]]}", file=sys.stderr)
+        print(f"  block keys (first 3): {[hex(a) for a in list(blocks)[:3]]}", file=sys.stderr)
+        with open(log, "r", errors="replace") as stream:
+            for i, line in enumerate(stream):
+                if i >= 8:
+                    break
+                print("  log| " + line.rstrip()[:120], file=sys.stderr)
         sys.exit(1)
     print(total)
 finally:
