@@ -1684,6 +1684,190 @@ pub fn classify_call_args(
 }
 
 // ---------------------------------------------------------------------------
+// The classification `emit_call` stages a call by, shared with its models
+// ---------------------------------------------------------------------------
+
+/// psABI §3.2.3 (x86-64): an unnamed `__m256`/`__m512` argument of a variadic
+/// call is MEMORY -- the register save area has no room for the upper lanes
+/// -- while a named one still rides in a vector register.  `num_fixed_args`
+/// counts every argument before the first unnamed one (a hidden result
+/// buffer included).  The demoted argument keeps its size and alignment, so
+/// it lands in a 32- or 64-byte aligned stack slot exactly as GCC and Clang
+/// place it.  Borrows `struct_arg_classes` unchanged when nothing is demoted.
+pub fn demote_unnamed_wide_vectors(
+    is_variadic: bool,
+    num_fixed_args: usize,
+    struct_arg_classes: &[Vec<crate::common::types::EightbyteClass>],
+) -> std::borrow::Cow<'_, [Vec<crate::common::types::EightbyteClass>]> {
+    let wide_vector = |classes: &[crate::common::types::EightbyteClass]| {
+        crate::common::sysv_classify::vector_reg_bytes_of(classes).is_some_and(|b| b > 16)
+    };
+    if !is_variadic
+        || !struct_arg_classes
+            .iter()
+            .skip(num_fixed_args)
+            .any(|c| wide_vector(c))
+    {
+        return std::borrow::Cow::Borrowed(struct_arg_classes);
+    }
+    std::borrow::Cow::Owned(
+        struct_arg_classes
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                if i >= num_fixed_args && wide_vector(c) {
+                    Vec::new()
+                } else {
+                    c.clone()
+                }
+            })
+            .collect(),
+    )
+}
+
+/// How `emit_call` classifies the arguments of one call, before the
+/// target-specific adjustments of a dedicated result register (AArch64 x8).
+///
+/// Every model of the call sequence -- the register allocator's staging
+/// hazards, the sibling-call and frame predictions, the IR passes that hand
+/// the backend a vector argument as a register value -- has to agree with the
+/// emission on these classes, and the only way to agree is to be the same
+/// code: [`classify_call_for_emission`] is what `emit_call` runs.
+pub struct EmittedCallClasses<'a> {
+    /// `Some(32 | 64)` when the result comes back in ONE `%ymm0`/`%zmm0` and
+    /// argument 0 is the caller's buffer for it ([`hidden_vector_return_bytes`]).
+    pub vector_return_bytes: Option<usize>,
+    /// The FP-register class of an aggregate result whose buffer is argument
+    /// 0 ([`hidden_fp_agg_return`]).
+    pub fp_agg_return: Option<crate::common::types::FpAggClass>,
+    /// 1 when argument 0 is such a buffer: the callee never receives it.
+    pub skip: usize,
+    /// `struct_arg_classes` after [`demote_unnamed_wide_vectors`].
+    pub struct_arg_classes: std::borrow::Cow<'a, [Vec<crate::common::types::EightbyteClass>]>,
+    /// One class per argument, index-aligned with `args`; a hidden result
+    /// buffer is `ZeroSizeSkip`.
+    pub arg_classes: Vec<CallArgClass>,
+}
+
+/// See [`EmittedCallClasses`].
+#[allow(clippy::too_many_arguments)]
+pub fn classify_call_for_emission<'a>(
+    args: &[Operand],
+    arg_types: &[IrType],
+    is_variadic: bool,
+    num_fixed_args: usize,
+    struct_arg_sizes: &[Option<usize>],
+    struct_arg_aligns: &[Option<usize>],
+    struct_arg_classes: &'a [Vec<crate::common::types::EightbyteClass>],
+    struct_arg_fp_agg_classes: &[Option<crate::common::types::FpAggClass>],
+    struct_arg_is_f128_sse: &[bool],
+    is_sret: bool,
+    ret_eightbyte_classes: &[crate::common::types::EightbyteClass],
+    config: &CallAbiConfig,
+) -> EmittedCallClasses<'a> {
+    // x86-64 `%ymm0`/`%zmm0` aggregate return (AVX ABI level): the IR passes
+    // the result buffer's address as argument 0 in the sret shape, but the
+    // psABI gives it no register.  Classify the real arguments from index 1;
+    // the register is stored through the buffer after the call
+    // (`emit_call_store_vector_return`).
+    let vector_return_bytes =
+        hidden_vector_return_bytes(is_sret, ret_eightbyte_classes).filter(|_| !args.is_empty());
+    // AAPCS64 HFA / RISC-V float-struct result: the same buffer shape, the
+    // class riding on the hidden pointer (`hidden_fp_agg_return`).  The
+    // pointer takes no register -- not x8, not a0 -- and the result registers
+    // are stored through it after the call (`emit_call_store_fp_agg_return`).
+    let fp_agg_return = hidden_fp_agg_return(
+        is_sret,
+        struct_arg_fp_agg_classes.first().copied().flatten(),
+    )
+    .filter(|_| !args.is_empty() && vector_return_bytes.is_none());
+    let skip = usize::from(vector_return_bytes.is_some() || fp_agg_return.is_some());
+    let struct_arg_classes =
+        demote_unnamed_wide_vectors(is_variadic, num_fixed_args, struct_arg_classes);
+    let mut arg_classes = classify_call_args(
+        &args[skip..],
+        arg_types.get(skip..).unwrap_or(&[]),
+        struct_arg_sizes.get(skip..).unwrap_or(&[]),
+        struct_arg_aligns.get(skip..).unwrap_or(&[]),
+        struct_arg_classes.get(skip..).unwrap_or(&[]),
+        struct_arg_fp_agg_classes.get(skip..).unwrap_or(&[]),
+        struct_arg_is_f128_sse.get(skip..).unwrap_or(&[]),
+        is_variadic.then(|| num_fixed_args.saturating_sub(skip)),
+        config,
+    );
+    if skip == 1 {
+        arg_classes.insert(0, CallArgClass::ZeroSizeSkip);
+    }
+    EmittedCallClasses {
+        vector_return_bytes,
+        fp_agg_return,
+        skip,
+        struct_arg_classes,
+        arg_classes,
+    }
+}
+
+/// [`classify_call_for_emission`] of an x86-64 call, from its `CallInfo`:
+/// one class per argument, exactly the classes the x86-64 `emit_call` stages
+/// by (that backend has no dedicated result register to adjust for).
+pub fn x86_64_call_arg_classes(info: &crate::ir::reexports::CallInfo) -> Vec<CallArgClass> {
+    classify_call_for_emission(
+        &info.args,
+        &info.arg_types,
+        info.is_variadic,
+        info.num_fixed_args,
+        &info.struct_arg_sizes,
+        &info.struct_arg_aligns,
+        &info.struct_arg_classes,
+        &info.struct_arg_fp_agg_classes,
+        &info.struct_arg_is_f128_sse,
+        info.is_sret,
+        &info.ret_eightbyte_classes,
+        &CallAbiConfig::x86_64(info.calling_convention),
+    )
+    .arg_classes
+}
+
+/// The arguments of an x86-64 call that travel BY VALUE in one vector
+/// register each, as `(argument index, bytes)` with `bytes` 16, 32 or 64
+/// (`CallArgClass::StructXmmReg`).
+///
+/// This is the question an IR pass asks before it hands such an argument to
+/// the backend as a register value instead of the address of a stack copy
+/// (`passes::vec_ssa`).  Everything the emission does not stage from a
+/// register is absent by construction: a ninth vector, which overflows to
+/// the stack and is copied from its address; an unnamed `__m256` of a
+/// variadic call, which the psABI demotes to memory; the hidden `%ymm0`
+/// result buffer, which the call WRITES; and every convention other than
+/// the default SysV one (Win64 passes vectors by reference, so the address
+/// escapes).
+pub fn x86_64_vector_register_args(info: &crate::ir::reexports::CallInfo) -> Vec<(usize, usize)> {
+    if info.calling_convention != crate::common::types::CallingConvention::Default
+        || info.is_fastcall
+        || info.regparm.is_some()
+    {
+        return Vec::new();
+    }
+    // Most calls pass no vector at all, and the callers of this function
+    // ask about every call of a function: answer those without classifying.
+    if !info
+        .struct_arg_classes
+        .iter()
+        .any(|classes| crate::common::sysv_classify::vector_reg_bytes_of(classes).is_some())
+    {
+        return Vec::new();
+    }
+    x86_64_call_arg_classes(info)
+        .iter()
+        .enumerate()
+        .filter_map(|(i, class)| match *class {
+            CallArgClass::StructXmmReg { size, .. } => Some((i, size)),
+            _ => None,
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
 // Callee-side wrapper: classify_params_full / classify_params
 // ---------------------------------------------------------------------------
 

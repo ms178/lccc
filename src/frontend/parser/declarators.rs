@@ -110,6 +110,30 @@ enum ArrayFunctionError {
     FunctionReturningArray,
 }
 
+/// What [`Parser::parse_declarator_with_attrs`] returns:
+/// (name, derived, mode_kind, has_common, aligned_value, is_packed).
+pub(super) type DeclaratorParts = (
+    Option<String>,
+    Vec<DerivedDeclarator>,
+    Option<ModeKind>,
+    bool,
+    Option<usize>,
+    bool,
+);
+
+/// A calling convention written inside a declarator's parentheses, on its
+/// way to the type those parentheses are derived from.
+struct InsideConvention {
+    conventions: super::parse::PendingConventions,
+    /// The type it was written for has turned out to be a pointer.  GCC
+    /// lets the attribute through to the function such a pointer points
+    /// to, and no further.
+    through_pointer: bool,
+    /// Where the parentheses open, for the warning when it applies to
+    /// nothing.
+    span: Span,
+}
+
 #[derive(Clone, Copy)]
 enum ArrayDerivation {
     /// This run is (part of) the outermost derivation; `prior` counts the
@@ -127,16 +151,51 @@ impl Parser {
 
     /// Parse a declarator, also returning attribute info:
     /// (name, derived, mode_kind, has_common, aligned_value, is_packed)
-    pub(super) fn parse_declarator_with_attrs(
+    pub(super) fn parse_declarator_with_attrs(&mut self) -> DeclaratorParts {
+        self.parse_declarator_level(false).0
+    }
+
+    /// One level of a declarator: the whole of it (`nested` false), or what
+    /// stands inside a pair of its parentheses.
+    ///
+    /// # Where a calling convention goes
+    ///
+    /// GCC applies an attribute to the type that has been built when the
+    /// attribute is reached, building from the specifiers outwards
+    /// (`decl_attributes`, `function_type_required`), and lets one that
+    /// needs a function type through a pointer to one.  So (measured with
+    /// GCC 16.2, `-m32`, `regparm(3)` and `fastcall`):
+    ///
+    /// * among the specifiers, in front of the declarator or behind it, the
+    ///   attribute is the declared entity's -- a function's, or the
+    ///   function's that a declared pointer points to, and nobody's
+    ///   otherwise:
+    ///
+    ///   ```c
+    ///   int RP f(int);              // f
+    ///   int RP (*p)(int);           // the function p points to
+    ///   int RP (*get(int))(char);   // get, not the function it returns
+    ///   int RP (*table[2])(int);    // warning: only applies to function types
+    ///   int RP (**pp)(int);         // the same warning
+    ///   ```
+    ///
+    /// * inside parentheses it is written for the type those parentheses
+    ///   are derived from, which the suffix behind them makes:
+    ///
+    ///   ```c
+    ///   int (RP *p)(int);           // the function p points to
+    ///   int (RP *table[2])(int);    // the functions the elements point to
+    ///   int (RP *get(int))(char);   // the function `get` returns, not get
+    ///   ```
+    ///
+    /// The second return value is a convention written inside this level's
+    /// parentheses for which this level has no suffix: the enclosing level
+    /// places it.
+    fn parse_declarator_level(
         &mut self,
-    ) -> (
-        Option<String>,
-        Vec<DerivedDeclarator>,
-        Option<ModeKind>,
-        bool,
-        Option<usize>,
-        bool,
-    ) {
+        nested: bool,
+    ) -> (DeclaratorParts, Option<InsideConvention>) {
+        let level_start = self.peek_span();
         let mut derived = Vec::with_capacity(4);
 
         let mut pre_aligned: Option<usize> = None;
@@ -195,6 +254,12 @@ impl Parser {
         // The inner declarator's object qualifiers: when it has a `*`, the
         // declared object is that pointer (`int (*_Atomic p)[3]`).
         let mut inner_object_quals = (false, false);
+        // ... and whether that pointer is itself volatile (`int (*volatile
+        // f)(int)`): the inner call's answer, which the outer call's own
+        // derivations (the parameter list, the array bound) say nothing of.
+        let mut inner_object_volatile = false;
+        // A convention written inside the parentheses, to be placed below.
+        let mut inside: Option<InsideConvention> = None;
         let (name, inner_derived) = if let TokenKind::Identifier(n) = self.peek() {
             let n = n.clone();
             // A *definition* reports `-Wstrict-prototypes` at its name, a
@@ -205,17 +270,34 @@ impl Parser {
             (Some(n), Vec::new())
         } else if matches!(self.peek(), TokenKind::LParen) && self.is_paren_declarator() {
             let save = self.pos;
+            let open_paren = self.peek_span();
             self.advance(); // consume '('
-            let (inner_name, inner_derived) = self.parse_declarator();
+            // A convention written inside the parentheses is not the
+            // declaration's, and the declaration's is not written for
+            // anything inside them.
+            let enclosing = self.attrs.take_conventions();
+            let ((inner_name, inner_derived, ..), carried) = self.parse_declarator_level(true);
+            let written_inside = self.attrs.take_conventions();
+            self.attrs.restore_conventions(enclosing);
+            inside = carried.or_else(|| {
+                written_inside.attribute().map(|_| InsideConvention {
+                    conventions: written_inside,
+                    through_pointer: false,
+                    span: open_paren,
+                })
+            });
             inner_object_space = self.attrs.declarator_object_space;
             inner_object_quals = (
                 self.attrs.declarator_object_restrict,
                 self.attrs.declarator_object_atomic,
             );
+            inner_object_volatile = self.attrs.declarator_object_volatile;
             if !self.consume_if(&TokenKind::RParen) {
                 self.pos = save;
+                inside = None;
                 inner_object_space = AddressSpace::Default;
                 inner_object_quals = (false, false);
+                inner_object_volatile = false;
                 (None, Vec::new())
             } else {
                 (inner_name, inner_derived)
@@ -230,80 +312,31 @@ impl Parser {
         let inner_derived_has_pointer = inner_derived
             .iter()
             .any(|d| matches!(d, DerivedDeclarator::Pointer(..)));
-        let mut outer_suffixes = Vec::with_capacity(4);
-        let mut innermost_suffix_is_function = if inner_derived
-            .iter()
-            .any(|d| matches!(d, DerivedDeclarator::Pointer(..)))
-        {
-            None
-        } else {
-            inner_derived.last().and_then(|d| match d {
-                DerivedDeclarator::Function(..) => Some(true),
-                DerivedDeclarator::Array(_) => Some(false),
-                _ => None,
-            })
-        };
-        loop {
-            match self.peek() {
-                TokenKind::LBracket if !self.is_c23_attr_start() => {
-                    let open_bracket = self.peek_span();
-                    self.check_suffix_composition(
-                        innermost_suffix_is_function,
-                        false,
-                        name.as_deref(),
-                        open_bracket,
-                    );
-                    innermost_suffix_is_function = Some(false);
-                    self.advance();
-                    // C99 array parameter declarators can have qualifiers and 'static':
-                    // [static restrict const 10], [restrict n], [const], etc.
-                    // Skip all qualifiers and 'static' before the size expression.
-                    self.skip_array_qualifiers();
-                    let size = if matches!(self.peek(), TokenKind::RBracket) {
-                        None
-                    } else if matches!(self.peek(), TokenKind::Star)
-                        && self.pos + 1 < self.tokens.len()
-                        && matches!(self.tokens[self.pos + 1].kind, TokenKind::RBracket)
-                    {
-                        // C99 VLA star syntax: [*] or [const *] means unspecified VLA size
-                        self.advance(); // consume '*'
-                        None
-                    } else {
-                        Some(Box::new(self.parse_expr()))
-                    };
-                    self.expect_closing(&TokenKind::RBracket, open_bracket);
-                    outer_suffixes.push(DerivedDeclarator::Array(size));
+        let mut outer_suffixes = self.parse_declarator_suffixes(name.as_deref(), &inner_derived);
+
+        // A convention from inside the parentheses: for the type they are
+        // derived from.  That is what this level's first suffix makes; with
+        // no suffix here it is this level's pointer, through one of which
+        // the attribute reaches a function, or what the level above makes.
+        let mut carried = None;
+        if let Some(inside) = inside {
+            let stars = derived.len();
+            match outer_suffixes.first_mut() {
+                Some(DerivedDeclarator::Function(_, _, _, cc)) => *cc = inside.conventions.typed(),
+                Some(_) => self.convention_applies_to_no_function(&inside),
+                None if nested && stars == 0 => carried = Some(inside),
+                None if nested && stars == 1 && !inside.through_pointer => {
+                    carried = Some(InsideConvention {
+                        through_pointer: true,
+                        ..inside
+                    });
                 }
-                TokenKind::LParen => {
-                    let open_paren = self.peek_span();
-                    self.check_suffix_composition(
-                        innermost_suffix_is_function,
-                        true,
-                        name.as_deref(),
-                        open_paren,
-                    );
-                    innermost_suffix_is_function = Some(true);
-                    let saved_name_span = self.attrs.last_decl_name_span;
-                    let (params, variadic, has_prototype) = self.parse_param_list();
-                    self.attrs.last_decl_name_span = saved_name_span;
-                    // `-Wstrict-prototypes`: `int f();` declares a function but
-                    // not a prototype. GCC's verdict belongs to the whole
-                    // declaration (it also fires for an unprototyped type
-                    // nested in a parameter) and is reported at the
-                    // declaration's location, so the fact is recorded here and
-                    // reported by the declaration funnel. C23 makes `()` a
-                    // prototype, which is why the flag is only set for the
-                    // older dialects (measured: `-std=gnu17` warns,
-                    // `-std=c23` does not).
-                    let _ = has_prototype;
-                    outer_suffixes.push(DerivedDeclarator::Function(
-                        params,
-                        variadic,
-                        has_prototype,
-                        self.attrs.parsing_calling_convention,
-                    ));
-                }
-                _ => break,
+                None if nested => self.convention_applies_to_no_function(&inside),
+                // The whole declarator derives no function type.  Where
+                // the specifiers name one (`fn_t (RP *p);`) GCC applies the
+                // attribute to it; that is not done here, nor for the same
+                // attribute written among the specifiers (`fn_t RP *p;`).
+                None => {}
             }
         }
 
@@ -320,22 +353,12 @@ impl Parser {
             (None, None) => None,
         };
 
-        if let Some(abi) = self.attrs.parsing_calling_convention.take() {
-            if let Some(
-                DerivedDeclarator::Function(_, _, _, cc)
-                | DerivedDeclarator::FunctionPointer(_, _, _, cc),
-            ) = combined.iter_mut().rev().find(|d| {
-                matches!(
-                    d,
-                    DerivedDeclarator::Function(..) | DerivedDeclarator::FunctionPointer(..)
-                )
-            }) {
-                *cc = Some(abi);
-            } else {
-                // A parenthesized inner star may precede the outer parameter
-                // list. Carry its attribute back to that list, not to a name.
-                self.attrs.parsing_calling_convention = Some(abi);
-            }
+        // The declaration's convention -- written among the specifiers, in
+        // front of this declarator or behind it -- is the declared
+        // entity's.  (Inside parentheses the enclosing level reads what is
+        // pending.)
+        if !nested {
+            self.place_declaration_convention(&mut combined, level_start);
         }
 
         // The outermost stars name the object when present; otherwise the
@@ -373,15 +396,28 @@ impl Parser {
                 self.attrs.set_atomic(true);
             }
         }
-        self.attrs.declarator_object_volatile = match combined.last() {
-            // A typedef name's object qualifier is the typedef's own; the base
-            // qualifier (`spec_volatile` on a typedef use) is the pointee/element.
-            None if typedef_use => typedef_object_volatile,
-            None => spec_volatile,
-            Some(DerivedDeclarator::Pointer(..)) => last_star_volatile.unwrap_or(false),
-            Some(_) => false,
-        };
         let inner_has_pointer = inner_derived_has_pointer;
+        self.attrs.declarator_object_volatile = if inner_has_pointer {
+            // `int (*volatile f)(int)`, `long (*volatile ap)[4]`: the object
+            // is the parenthesised pointer, and the qualifier behind its `*`
+            // is the object's.  (Only `restrict` and `_Atomic` were read
+            // from the inner declarator; a volatile pointer to a function
+            // was an ordinary one.)
+            inner_object_volatile
+        } else {
+            match combined.last() {
+                // A typedef name's object qualifier is the typedef's own
+                // (`typedef int *volatile VIP`) or one written beside the
+                // name (`volatile fn_t f`), which the specifiers fold into
+                // the same flag where they read the keyword.  The base
+                // qualifier (`spec_volatile` on a typedef use: `typedef
+                // volatile int *VPI`) is the pointee's or the element's.
+                None if typedef_use => typedef_object_volatile,
+                None => spec_volatile,
+                Some(DerivedDeclarator::Pointer(..)) => last_star_volatile.unwrap_or(false),
+                Some(_) => false,
+            }
+        };
         let all_arrays = !combined.is_empty()
             && combined
                 .iter()
@@ -404,7 +440,163 @@ impl Parser {
         } else {
             object_space
         };
-        (name, combined, mode_kind, has_common, aligned, is_packed)
+        (
+            (name, combined, mode_kind, has_common, aligned, is_packed),
+            carried,
+        )
+    }
+
+    /// The array dimensions and parameter lists that follow a declarator's
+    /// name or parenthesised group, in source order.  `inner_derived` is
+    /// what the parentheses hold: a group without `*` (`(g(void))`) ends in
+    /// the suffix these wrap directly, which decides whether the first one
+    /// here composes with it (C11 6.7.6.3p1).
+    ///
+    /// A parameter list is pushed without a calling convention; the
+    /// caller gives it one, once it is known which function type an
+    /// attribute was written for.
+    fn parse_declarator_suffixes(
+        &mut self,
+        name: Option<&str>,
+        inner_derived: &[DerivedDeclarator],
+    ) -> Vec<DerivedDeclarator> {
+        let mut outer_suffixes = Vec::with_capacity(4);
+        let mut innermost_suffix_is_function = if inner_derived
+            .iter()
+            .any(|d| matches!(d, DerivedDeclarator::Pointer(..)))
+        {
+            None
+        } else {
+            inner_derived.last().and_then(|d| match d {
+                DerivedDeclarator::Function(..) => Some(true),
+                DerivedDeclarator::Array(_) => Some(false),
+                _ => None,
+            })
+        };
+        loop {
+            match self.peek() {
+                TokenKind::LBracket if !self.is_c23_attr_start() => {
+                    let open_bracket = self.peek_span();
+                    self.check_suffix_composition(
+                        innermost_suffix_is_function,
+                        false,
+                        name,
+                        open_bracket,
+                    );
+                    innermost_suffix_is_function = Some(false);
+                    self.advance();
+                    // C99 array parameter declarators can have qualifiers and 'static':
+                    // [static restrict const 10], [restrict n], [const], etc.
+                    // Skip all qualifiers and 'static' before the size expression.
+                    self.skip_array_qualifiers();
+                    let size = if matches!(self.peek(), TokenKind::RBracket) {
+                        None
+                    } else if matches!(self.peek(), TokenKind::Star)
+                        && self.pos + 1 < self.tokens.len()
+                        && matches!(self.tokens[self.pos + 1].kind, TokenKind::RBracket)
+                    {
+                        // C99 VLA star syntax: [*] or [const *] means unspecified VLA size
+                        self.advance(); // consume '*'
+                        None
+                    } else {
+                        Some(Box::new(self.parse_expr()))
+                    };
+                    self.expect_closing(&TokenKind::RBracket, open_bracket);
+                    outer_suffixes.push(DerivedDeclarator::Array(size));
+                }
+                TokenKind::LParen => {
+                    let open_paren = self.peek_span();
+                    self.check_suffix_composition(
+                        innermost_suffix_is_function,
+                        true,
+                        name,
+                        open_paren,
+                    );
+                    innermost_suffix_is_function = Some(true);
+                    let saved_name_span = self.attrs.last_decl_name_span;
+                    let (params, variadic, has_prototype) = self.parse_param_list();
+                    self.attrs.last_decl_name_span = saved_name_span;
+                    // `-Wstrict-prototypes`: `int f();` declares a function but
+                    // not a prototype. GCC's verdict belongs to the whole
+                    // declaration (it also fires for an unprototyped type
+                    // nested in a parameter) and is reported at the
+                    // declaration's location, so the fact is recorded here and
+                    // reported by the declaration funnel. C23 makes `()` a
+                    // prototype, which is why the flag is only set for the
+                    // older dialects (measured: `-std=gnu17` warns,
+                    // `-std=c23` does not).
+                    let _ = has_prototype;
+                    // Its convention is given below, once it is known
+                    // which function type the attribute was written for.
+                    outer_suffixes.push(DerivedDeclarator::Function(
+                        params,
+                        variadic,
+                        has_prototype,
+                        None,
+                    ));
+                }
+                _ => break,
+            }
+        }
+        outer_suffixes
+    }
+
+    /// Gives the calling convention pending for a declaration to the entity
+    /// `derived` declares: its last derivation, where that is a function or
+    /// a pointer to one.  Called when a declarator is complete and again
+    /// where a declaration reads attributes behind it (an asm label stands
+    /// between the declarator and those).
+    pub(super) fn place_declaration_convention(
+        &mut self,
+        derived: &mut [DerivedDeclarator],
+        span: Span,
+    ) {
+        if self.attrs.parsing_calling_convention.is_none() {
+            return;
+        }
+        let derives_function = derived.iter().any(|d| {
+            matches!(
+                d,
+                DerivedDeclarator::Function(..) | DerivedDeclarator::FunctionPointer(..)
+            )
+        });
+        match derived.last_mut() {
+            Some(
+                DerivedDeclarator::Function(_, _, _, cc)
+                | DerivedDeclarator::FunctionPointer(_, _, _, cc),
+            ) => *cc = self.attrs.parsing_calling_convention.take(),
+            // An array of pointers to functions, a pointer to such a
+            // pointer: the attribute is written for neither kind of type,
+            // and the functions further in are not its.
+            Some(_) if derives_function => {
+                let ignored = InsideConvention {
+                    conventions: self.attrs.take_conventions(),
+                    through_pointer: false,
+                    span,
+                };
+                self.convention_applies_to_no_function(&ignored);
+            }
+            // No function type is derived here.  The specifiers may name
+            // one (`fn_t RP f;`, `typedef fn_t RP *p_t;`): the
+            // declaration's own records (`parsing_regparm`,
+            // `parsing_fastcall`) carry the attribute to
+            // `type_builder::apply_named_function_convention`.  The typed
+            // convention has no function type to go to and must not wait
+            // for the next one parsed -- one in the initializer, say.
+            _ => self.attrs.parsing_calling_convention = None,
+        }
+    }
+
+    /// GCC's verdict on a calling convention written where no function
+    /// type is: the attribute is ignored, with this warning.
+    fn convention_applies_to_no_function(&mut self, convention: &InsideConvention) {
+        if let Some(name) = convention.conventions.attribute() {
+            self.attribute_warning(
+                format!("'{name}' attribute only applies to function types"),
+                convention.span,
+                false,
+            );
+        }
     }
 
     /// Consume the leading `*` levels of a declarator and return the declared
@@ -471,10 +663,11 @@ impl Parser {
             // ride on the declarator or the read-only check cannot see it.
             // The qualifiers the star wrote: an `_Atomic` there set
             // `volatile` for the way the pointer is accessed, and is not one
-            // (see `DeclAttributes::base_atomic`).
+            // (see `DeclAttributes::base_atomic`); it is recorded as itself.
             let star_cvr = u8::from(self.attrs.parsing_pointer_const())
                 | (u8::from(star_volatile && !last_star_atomic) << 1)
-                | (u8::from(last_star_restrict) << 2);
+                | (u8::from(last_star_restrict) << 2)
+                | (u8::from(last_star_atomic) * CVR_ATOMIC);
             // The last star's is also the declared object's space.
             derived.push(DerivedDeclarator::Pointer(star_space, star_cvr));
             object_space = star_space;
@@ -905,7 +1098,9 @@ impl Parser {
     /// which is also what removes the leak into the next parameter that the take
     /// exists to prevent.
     pub(super) fn parse_param_list(&mut self) -> (Vec<ParamDecl>, bool, bool) {
-        let decl_abi = self.attrs.parsing_calling_convention.take();
+        // The enclosing declaration's convention is not a parameter's, and
+        // a parameter's is not the enclosing declaration's.
+        let decl_conventions = self.attrs.take_conventions();
         let decl_alignas = self.attrs.parsed_alignas.take();
         let decl_alignas_type = self.attrs.parsed_alignas_type.take();
         // The enclosing declaration's volatile and typedef-use state is read
@@ -934,7 +1129,7 @@ impl Parser {
         // Single restore point, deliberately: every exit from the list --
         // including the K&R identifier-list path -- goes through here, so no
         // early return can drop an enclosing declaration's alignment.
-        self.attrs.parsing_calling_convention = decl_abi;
+        self.attrs.restore_conventions(decl_conventions);
         self.attrs.parsed_alignas = decl_alignas;
         self.attrs.parsed_alignas_type = decl_alignas_type;
         self.attrs.set_volatile(decl_volatile);
@@ -1027,6 +1222,10 @@ impl Parser {
 
     /// Parse one typed parameter declaration inside a parameter list.
     fn parse_single_param_decl(&mut self) -> Option<ParamDecl> {
+        // A parameter's calling convention is its own: not the one the
+        // parameter before it named (`fastcall` there and `regparm` here
+        // are not the two on one function that is an error).
+        self.attrs.restore_conventions(Default::default());
         // Save noreturn before skip_gcc_extensions() so that a noreturn attribute
         // on a function pointer parameter (e.g. `__attribute__((__noreturn__)) fn_ptr_t`)
         // doesn't leak to the enclosing function declaration.
@@ -1320,7 +1519,8 @@ impl Parser {
         // set `volatile` for the access, and wrote none.
         let cvr = u8::from(self.attrs.parsing_pointer_const())
             | (u8::from(star_volatile && !star_atomic) << 1)
-            | (u8::from(star_restrict) << 2);
+            | (u8::from(star_restrict) << 2)
+            | (u8::from(star_atomic) * CVR_ATOMIC);
         self.attrs.set_volatile(outer_volatile || star_volatile);
         self.attrs.set_restrict(outer_restrict || star_restrict);
         self.attrs.set_atomic(outer_atomic);
@@ -2137,11 +2337,12 @@ impl Parser {
             // every type-name `*const`, so `*(int *const *)p = 0` passed.
             // An `_Atomic` after the star set `volatile` for the access and
             // wrote none (see `parse_pointer_prefix`).
-            let star_written_volatile =
-                self.attrs.parsing_volatile() && !self.attrs.parsing_atomic();
+            let star_atomic = self.attrs.parsing_atomic();
+            let star_written_volatile = self.attrs.parsing_volatile() && !star_atomic;
             let star_cvr = u8::from(self.attrs.parsing_pointer_const())
                 | (u8::from(star_written_volatile) << 1)
-                | restrict_bit;
+                | restrict_bit
+                | (u8::from(star_atomic) * CVR_ATOMIC);
             let star_space = self.attrs.parsing_address_space;
 
             self.attrs.set_const(saved_const);
@@ -2352,5 +2553,121 @@ mod tests {
     #[test]
     fn plain_stars_requires_the_closing_paren() {
         assert!(!plain(false, vec![], vec![], 0, vec![], None, false));
+    }
+}
+
+#[cfg(test)]
+mod object_volatile_tests {
+    //! Which declarations declare a volatile OBJECT.  The qualifier behind
+    //! the declarator's last `*` is the object's, a parenthesised inner
+    //! pointer is the object where there is one, and a qualifier in the
+    //! specifiers qualifies a typedef'd type whole.
+    use super::*;
+    use crate::frontend::lexer::Lexer;
+
+    fn object_volatile(source: &str) -> Vec<(String, bool)> {
+        let mut parser = Parser::new(Lexer::new(source, 0).tokenize());
+        let tu = parser.parse();
+        assert_eq!(parser.error_count, 0, "{source}");
+        tu.decls
+            .iter()
+            .filter_map(|d| match d {
+                ExternalDecl::Declaration(decl) => Some(decl),
+                _ => None,
+            })
+            .flat_map(|decl| &decl.declarators)
+            .filter(|d| !d.name.is_empty())
+            .map(|d| (d.name.clone(), d.attrs.object_volatile))
+            .collect()
+    }
+
+    #[test]
+    fn the_qualifier_of_the_pointer_object_is_read_wherever_it_is_written() {
+        let found = object_volatile(
+            "typedef int (*fn_t)(int);\n\
+             typedef int *ip_t;\n\
+             typedef volatile int *vpi_t;\n\
+             typedef volatile fn_t vfn_t;\n\
+             typedef volatile int vint;\n\
+             int plain;\n\
+             volatile int scalar;\n\
+             vint through_typedef;\n\
+             int *volatile pointer;\n\
+             volatile int *to_volatile;\n\
+             int *volatile *to_volatile_pointer;\n\
+             int **volatile outer_star;\n\
+             int (*volatile function)(int);\n\
+             int (*plain_function)(int);\n\
+             long (*volatile to_array)[4];\n\
+             long (*plain_to_array)[4];\n\
+             volatile fn_t typedef_before;\n\
+             fn_t volatile typedef_after;\n\
+             fn_t plain_typedef;\n\
+             volatile ip_t data_typedef;\n\
+             volatile fn_t *to_volatile_typedef;\n\
+             vpi_t pointee_typedef;\n\
+             volatile vpi_t both_before;\n\
+             vpi_t volatile both_after;\n\
+             vfn_t chained;\n\
+             volatile fn_t first, second;\n\
+             fn_t *volatile star_first, star_second;\n\
+             volatile fn_t *pointer_first, plain_second;\n\
+             volatile fn_t array[2];\n\
+             vpi_t pointee_array[2];\n\
+             int after_all;\n",
+        );
+        let expected = [
+            ("fn_t", false),
+            ("ip_t", false),
+            // The pointee's qualifier is no qualifier of the pointer ...
+            ("vpi_t", false),
+            // ... and one beside a typedef name is the named type's.
+            ("vfn_t", true),
+            ("vint", true),
+            ("plain", false),
+            ("scalar", true),
+            ("through_typedef", true),
+            ("pointer", true),
+            ("to_volatile", false),
+            ("to_volatile_pointer", false),
+            ("outer_star", true),
+            // The parenthesised pointer is the object: its qualifier was
+            // not read, and a volatile pointer to a function was plain.
+            ("function", true),
+            ("plain_function", false),
+            ("to_array", true),
+            ("plain_to_array", false),
+            // `volatile fn_t f` is `int (*volatile f)(int)`.
+            ("typedef_before", true),
+            ("typedef_after", true),
+            ("plain_typedef", false),
+            ("data_typedef", true),
+            ("to_volatile_typedef", false),
+            // `typedef volatile int *vpi_t; vpi_t p;` is a plain pointer to
+            // a volatile int: the base qualifier the typedef brings is not
+            // one written beside its name.
+            ("pointee_typedef", false),
+            ("both_before", true),
+            ("both_after", true),
+            ("chained", true),
+            // The specifiers' qualifier is every declarator's, a star's its
+            // own declarator's.
+            ("first", true),
+            ("second", true),
+            ("star_first", true),
+            ("star_second", false),
+            ("pointer_first", false),
+            ("plain_second", true),
+            // An array is no volatile object by this flag: its elements
+            // are, which the base flag says.
+            ("array", false),
+            ("pointee_array", false),
+            ("after_all", false),
+        ];
+        let expected: Vec<(String, bool)> = expected
+            .iter()
+            .map(|&(name, volatile)| (name.to_string(), volatile))
+            .collect();
+        assert_eq!(found, expected);
     }
 }

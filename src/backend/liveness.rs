@@ -1260,7 +1260,6 @@ pub(crate) fn instruction_is_call_point(inst: &Instruction) -> bool {
                     .map(|(c, ..)| c.as_str())
                     .chain(inputs.iter().map(|(c, ..)| c.as_str())),
                 !goto_labels.is_empty(),
-                !clobbers.is_empty(),
             );
             // An immediate input is text: the emitter prints the constant or
             // the symbol into the template and stages no register for it

@@ -104,14 +104,10 @@ impl Parser {
             // `continue`, which silently skipped the check).
             'item: {
                 self.skip_gcc_extensions();
-                // Handle #pragma pack directives within function bodies
-                while self.handle_pragma_pack_token() {
-                    self.consume_if(&TokenKind::Semicolon);
-                }
-                // Handle #pragma GCC visibility push/pop within function bodies
-                while self.handle_pragma_visibility_token() {
-                    self.consume_if(&TokenKind::Semicolon);
-                }
+                // The pragmas between the items of a block. (`#pragma GCC
+                // target` belongs at file scope; here it is an error, as in
+                // GCC.)
+                self.take_pragma_markers();
                 if matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
                     break 'body;
                 }
@@ -273,6 +269,14 @@ impl Parser {
         // after case/default, and other contexts where parse_stmt() is called.
         // We skip __extension__ first since it can precede declarations.
         self.skip_gcc_extensions();
+        // A pragma where a statement is expected is taken, and the statement
+        // after it is the one parsed, as GCC restarts the statement: in
+        // `if (x)` / `#pragma pack(pop)` / `return 1;` the `return` is the
+        // body of the `if`. The block-item loop sees only the pragmas
+        // between the items of a block; this is every other place (after
+        // `if (...)`, `else`, a loop header, a label). Until here a pragma
+        // there was "expected expression".
+        self.take_pragma_markers();
         // C23 standard attributes in statement position: `[[fallthrough]];`,
         // `[[maybe_unused]] int x;`, `[[gnu::...]]` etc. are hints; consume the
         // whole `[[ ... ]]` list so the guarded statement parses normally
@@ -620,6 +624,16 @@ impl Parser {
         self.expect_context(&TokenKind::LParen, "after 'asm'");
 
         let template = self.parse_asm_string();
+        // A colon makes the statement extended, whatever follows it; without
+        // one the text is the assembler's as written.  The text of a basic
+        // statement is handed on as the template that prints it, so nothing
+        // behind the parser has to know the kind (`common::asm_template`).
+        let basic = !matches!(self.peek(), TokenKind::Colon);
+        let template = if basic {
+            crate::common::asm_template::basic_as_extended(&template).into_owned()
+        } else {
+            template
+        };
 
         let mut outputs = Vec::new();
         let mut inputs = Vec::with_capacity(8);
@@ -651,7 +665,15 @@ impl Parser {
         }
 
         self.expect_closing(&TokenKind::RParen, open);
-        self.validate_inline_asm(&template, &outputs, &inputs, goto_labels.len(), open);
+        // A basic statement has no operand and no reference to one.
+        if !basic {
+            self.validate_inline_asm(&template, &outputs, &inputs, goto_labels.len(), open);
+        }
+        let asm_target =
+            asm_validate::AsmTarget::from_elf_machine(crate::common::types::target_elf_machine());
+        for problem in asm_validate::validate_clobbers(&clobbers, asm_target) {
+            self.emit_error(problem.message, span);
+        }
         self.consume_if(&TokenKind::Semicolon);
 
         Stmt::InlineAsm {

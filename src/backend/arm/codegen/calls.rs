@@ -96,8 +96,9 @@ impl ArmCodegen {
     /// argument in x0-x7/v0-v7 (the epilogue restores only x19-x30, d8-d15
     /// and sp), the callee reads nothing of this frame, which the epilogue
     /// releases.  The function-level guards of `sibcall_function_use_counts`
-    /// (no used local alloca -- its address could reach the callee -- no
-    /// dynamic stack, no inline asm) and the driver's block-tail shape
+    /// (no local whose address escapes -- it could reach the callee, see
+    /// `local_escape` -- no dynamic stack, no inline asm) and the driver's
+    /// block-tail shape
     /// (`sibcall_block_hint`: the call is the block's last instruction, its
     /// result is the block's `Return` operand or unused under a void return,
     /// and the callee does not return twice) are the rest of the proof.

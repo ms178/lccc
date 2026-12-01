@@ -90,8 +90,19 @@ KNOB_PAT = re.compile(r"\b(?:CCC|LCCC)_[A-Z0-9_]*[A-Z0-9]\b")
 # Assembly annotation markers that the emitter writes and a peephole pass reads.
 # They are fixed codegen facts, not runtime knobs, so they never count as
 # undocumented knobs: `LCCC_TAIL_CALL` and `LCCC_VEX_LEGAL` (the per-function
-# VEX-legal prologue marker that `vex_promote` keys on).
-NON_KNOB_SOURCE_MARKERS = frozenset({"LCCC_TAIL_CALL", "LCCC_VEX_LEGAL"})
+# VEX-legal prologue marker that `vex_promote` keys on), and the three lines
+# the `vzeroupper` placement reads (`x86_vzeroupper`): `LCCC_UPPER` in the
+# prologue, `LCCC_CALL_UPPER` in a call's marker block and `LCCC_TAIL_UPPER`
+# behind a jump the peephole made of a call.
+NON_KNOB_SOURCE_MARKERS = frozenset(
+    {
+        "LCCC_TAIL_CALL",
+        "LCCC_VEX_LEGAL",
+        "LCCC_UPPER",
+        "LCCC_CALL_UPPER",
+        "LCCC_TAIL_UPPER",
+    }
+)
 
 
 def source_knob_literals(text: str) -> list[str]:

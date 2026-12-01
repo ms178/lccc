@@ -3070,6 +3070,9 @@ pub(super) fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo])
                     prev_ext,
                     ExtKind::ProducerMovslqToRax | ExtKind::MovslqEaxRax
                 ),
+                // A sign extension, or the zero extension of a byte or a
+                // word: bit 31 is clear and the upper half zero already
+                // (`setc %cl; movzbl %cl, %eax; cltq`).
                 ExtKind::Cltq => matches!(
                     prev_ext,
                     ExtKind::ProducerMovsbqToRax
@@ -3079,6 +3082,12 @@ pub(super) fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo])
                         | ExtKind::MovsbqAlRax
                         | ExtKind::MovslqEaxRax
                         | ExtKind::Cltq
+                        | ExtKind::ProducerMovzbToEax
+                        | ExtKind::ProducerMovzbqToRax
+                        | ExtKind::ProducerMovzwToEax
+                        | ExtKind::ProducerMovzwqToRax
+                        | ExtKind::MovzbqAlRax
+                        | ExtKind::MovzwqAxRax
                 ),
                 ExtKind::MovlEaxEax => matches!(
                     prev_ext,
@@ -3154,6 +3163,12 @@ pub(super) fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo])
                                 | ExtKind::MovsbqAlRax
                                 | ExtKind::MovslqEaxRax
                                 | ExtKind::Cltq
+                                | ExtKind::ProducerMovzbToEax
+                                | ExtKind::ProducerMovzbqToRax
+                                | ExtKind::ProducerMovzwToEax
+                                | ExtKind::ProducerMovzwqToRax
+                                | ExtKind::MovzbqAlRax
+                                | ExtKind::MovzwqAxRax
                         ) {
                             found_producer = true;
                             break;
@@ -5489,7 +5504,8 @@ pub(super) fn eliminate_fp_spill_around_load(
                                 // Change L: "addsd O(%rbp), %xmm0" → "addsd %xmm1, %xmm0"
                                 let new_l = "    addsd %xmm1, %xmm0".to_string();
                                 replace_line(store, &mut infos[l_pos], l_pos, new_l);
-                                oracle.refresh_at(store, infos, i);
+                                // I, K and L are the whole edit (I < K < L).
+                                oracle.refresh_span(store, infos, i, l_pos);
                                 changed = true;
                                 i = l_pos + 1;
                                 continue;
@@ -6561,7 +6577,13 @@ pub(super) fn fuse_signext_and_move(store: &mut LineStore, infos: &mut [LineInfo
         }
         let dest_reg = &tj[11..]; // after "movq %rax, " (includes %)
         let dest_family = register_family_fast(dest_reg);
-        if dest_family == REG_NONE || dest_family == 0 || dest_family == src_family {
+        // `movq %rax, %xmm0` and `movq %rax, %mm0` are spelled like the
+        // general-register copy and are none: the fused `movslq %r11d,
+        // %xmm0` is no instruction (`_mm256_set1_epi64x((int)x)` without
+        // AVX-512 stopped the assembler with "operand type mismatch").  A
+        // sign extension writes a general register, so the copy's
+        // destination must be one; `REG_NONE` is above the bound too.
+        if dest_family > REG_GP_MAX || dest_family == 0 || dest_family == src_family {
             i += 1;
             continue;
         }
@@ -6726,6 +6748,90 @@ pub(super) fn fuse_signext_and_move(store: &mut LineStore, infos: &mut [LineInfo
         i = j + 1;
     }
     changed
+}
+
+#[cfg(test)]
+mod fuse_signext_and_move_tests {
+    //! The copy that follows the sign extension is matched by its text, and
+    //! `movq %rax, %REG` is the text of three instructions: the copy to a
+    //! general register, `movq` to an XMM register and `movq` to an MMX
+    //! register.  Only the first may take the extension's place.
+    use super::*;
+
+    fn fused(asm: &str) -> Vec<String> {
+        let mut store = LineStore::new(asm.to_string());
+        let mut infos: Vec<LineInfo> = (0..store.len())
+            .map(|i| classify_line(store.get(i)))
+            .collect();
+        fuse_signext_and_move(&mut store, &mut infos);
+        (0..store.len())
+            .filter(|&i| !infos[i].is_nop())
+            .map(|i| store.get(i).trim_ascii().to_string())
+            .collect()
+    }
+
+    /// `%rax` is overwritten right behind the copy, so it is dead and the
+    /// fusion is free to retarget the extension.
+    fn extension_then_copy_to(destination: &str) -> String {
+        format!(
+            "f:\n    movslq %r11d, %rax\n    movq %rax, {destination}\n    movl $1, %eax\n    ret\n"
+        )
+    }
+
+    #[test]
+    fn a_copy_to_a_general_register_takes_the_extension() {
+        for destination in ["%r8", "%rcx", "%rdx", "%rsi", "%rdi", "%r15", "%rbx"] {
+            let lines = fused(&extension_then_copy_to(destination));
+            assert_eq!(
+                lines,
+                [
+                    "f:".to_string(),
+                    format!("movslq %r11d, {destination}"),
+                    "movl $1, %eax".to_string(),
+                    "ret".to_string(),
+                ],
+                "{destination}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_move_into_a_vector_or_mmx_register_is_no_copy() {
+        // `_mm256_set1_epi64x((int)x)` without AVX-512 is `movslq; movq
+        // %rax, %xmm0; vpbroadcastq`: the fusion wrote `movslq %r11d,
+        // %xmm0`, which no assembler takes.
+        let vector = (0..16).map(|n| format!("%xmm{n}"));
+        let mmx = (0..8).map(|n| format!("%mm{n}"));
+        for destination in vector.chain(mmx) {
+            let asm = extension_then_copy_to(&destination);
+            let lines = fused(&asm);
+            assert_eq!(
+                lines,
+                [
+                    "f:".to_string(),
+                    "movslq %r11d, %rax".to_string(),
+                    format!("movq %rax, {destination}"),
+                    "movl $1, %eax".to_string(),
+                    "ret".to_string(),
+                ],
+                "{destination}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_extension_stays_while_rax_is_read_or_is_its_own_source() {
+        // `%rax` read after the copy: the extension is its only definition.
+        let lines =
+            fused("f:\n    movslq %r11d, %rax\n    movq %rax, %r8\n    addq %rax, %r9\n    ret\n");
+        assert_eq!(lines[1], "movslq %r11d, %rax");
+        // The copy back into the extension's own source is no retarget.
+        let lines = fused(&extension_then_copy_to("%r11"));
+        assert_eq!(lines[1], "movslq %r11d, %rax");
+        // `cltq` has `%rax` on both sides.
+        let lines = fused("f:\n    cltq\n    movq %rax, %r8\n    movl $1, %eax\n    ret\n");
+        assert_eq!(lines[1], "cltq");
+    }
 }
 
 // ── Extension chains ─────────────────────────────────────────────────────────
@@ -10648,7 +10754,7 @@ pub(super) fn fuse_staged_add_and_relay(store: &mut LineStore, infos: &mut [Line
                     mark_nop(&mut infos[i]);
                     mark_nop(&mut infos[j]);
                     replace_line(store, &mut infos[k], k, new_text);
-                    dead.invalidate(store, infos, k);
+                    dead.invalidate_span(store, infos, i, k);
                     changed = true;
                     i = k + 1;
                     continue;
@@ -10665,7 +10771,7 @@ pub(super) fn fuse_staged_add_and_relay(store: &mut LineStore, infos: &mut [Line
         let new_text = format!("    {lea_op} {mem_operand}, {x_text}");
         mark_nop(&mut infos[i]);
         replace_line(store, &mut infos[j], j, new_text);
-        dead.invalidate(store, infos, j);
+        dead.invalidate_span(store, infos, i, j);
         changed = true;
         i = j + 1;
     }

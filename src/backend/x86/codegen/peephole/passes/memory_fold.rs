@@ -369,7 +369,9 @@ pub(super) fn fold_fp_register_loads(store: &mut LineStore, infos: &mut [LineInf
         };
         mark_nop(&mut infos[i]);
         replace_line(store, &mut infos[j], j, replacement);
-        lv_ref.refresh_at(store, infos, i);
+        // The load and its consumer are the whole edit: the exact local
+        // splice instead of a re-analysis of the function per fold.
+        lv_ref.refresh_span(store, infos, i, j);
         changed = true;
         i = j + 1;
     }
@@ -511,7 +513,10 @@ pub(super) fn retarget_fp_load_into_copy(store: &mut LineStore, infos: &mut [Lin
         let replacement = format!("    {load_op} {mem}, {b_reg}");
         mark_nop(&mut infos[i]);
         replace_line(store, &mut infos[j], j, replacement);
-        lv_ref.refresh_at(store, infos, i);
+        // The load and the copy are the whole edit (the lines between them
+        // stand): the exact local splice.  A re-analysis of the function
+        // per fold was 9.6 s of an 11 s compile (2,000 `double` statements).
+        lv_ref.refresh_span(store, infos, i, j);
         changed = true;
     }
     changed
@@ -2121,6 +2126,17 @@ pub(super) fn load_would_memfold(store: &LineStore, infos: &[LineInfo], i: usize
 pub(super) fn fold_memory_operands(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
     let len = store.len();
     let mut changed = false;
+    // The second proof that the loaded register is not read again, asked
+    // when the scan of the block has none: the function's liveness, built
+    // the first time it is wanted.  The scan stops at the end of the block
+    // and says "read" there, so a scratch register that nothing after the
+    // block reads kept its load:
+    //
+    //     movq 48(%rsp), %rax        ; nothing writes %rax before the label
+    //     xorq %rax, %rsi
+    //     movq %rsi, content(%rip)
+    // .LBB31:
+    let mut dead = LazyDeadness::new();
     let mut i = 0;
 
     while i + 1 < len {
@@ -2239,7 +2255,9 @@ pub(super) fn fold_memory_operands(store: &mut LineStore, infos: &mut [LineInfo]
                     // (the relay folds had it for %rax only); the improved
                     // emitter produces more multi-use scratch values, which
                     // exposed it.
-                    if !is_reg_dead_after(store, infos, j + 1, len, load_reg) {
+                    if !is_reg_dead_after(store, infos, j + 1, len, load_reg)
+                        && !dead.dead_after(store, infos, j, load_reg, &[i, j])
+                    {
                         i += 1;
                         continue;
                     }
@@ -2264,6 +2282,7 @@ pub(super) fn fold_memory_operands(store: &mut LineStore, infos: &mut [LineInfo]
                     let new_inst = format!("    {} $0, {}", cmp_suffix, mem_op);
                     mark_nop(&mut infos[i]);
                     replace_line(store, &mut infos[j], j, new_inst);
+                    dead.invalidate_span(store, infos, i, j);
                     changed = true;
                     i = j + 1;
                     continue;
@@ -2310,7 +2329,9 @@ pub(super) fn fold_memory_operands(store: &mut LineStore, infos: &mut [LineInfo]
                         // SOUNDNESS: the fold deletes the load; the
                         // loaded register must not be read again before its
                         // next write, or the value is lost.
-                        if !is_reg_dead_after(store, infos, j + 1, len, load_reg) {
+                        if !is_reg_dead_after(store, infos, j + 1, len, load_reg)
+                            && !dead.dead_after(store, infos, j, load_reg, &[i, j])
+                        {
                             i += 1;
                             continue;
                         }
@@ -2321,6 +2342,7 @@ pub(super) fn fold_memory_operands(store: &mut LineStore, infos: &mut [LineInfo]
 
                         mark_nop(&mut infos[i]);
                         replace_line(store, &mut infos[j], j, new_inst);
+                        dead.invalidate_span(store, infos, i, j);
                         changed = true;
                         i = j + 1;
                         continue;

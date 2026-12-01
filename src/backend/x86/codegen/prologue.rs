@@ -651,6 +651,26 @@ impl X86Codegen {
         // the caller-saved pool is final).
         self.ipa_keep = 0;
         self.ipa_keep_callees.clear();
+        // The 512-bit objects that live in a register, if what was decided
+        // for them still holds (`x86_zmm_homes::homes_hold`). A function for
+        // which it does not is compiled without homes: its objects get stack
+        // slots below, like every other object.
+        self.zmm_homes.clear();
+        self.state.register_homed_allocas.clear();
+        if !func.zmm_homes.is_empty() {
+            if crate::backend::x86_zmm_homes::homes_hold(func) {
+                self.zmm_homes.extend(func.zmm_homes.iter().copied());
+                self.state
+                    .register_homed_allocas
+                    .extend(func.zmm_homes.iter().map(|(object, _)| *object));
+            } else {
+                crate::passes::verify::report_dropped_decision(
+                    "zmmhome",
+                    &func.name,
+                    "the homes do not hold; the function is compiled without them",
+                );
+            }
+        }
         self.wide_simd_copies = func.blocks.iter().any(|block| {
             block.instructions.iter().any(|inst| {
                 matches!(
@@ -916,6 +936,11 @@ impl X86Codegen {
         // skip allocating stack slots for values assigned to registers.
         let mut asm_clobbered_regs: Vec<PhysReg> = Vec::new();
         collect_inline_asm_callee_saved_x86(func, &mut asm_clobbered_regs);
+        if !self.state.omit_frame_pointer {
+            // %rbp is the frame pointer here, in no pool and saved by the
+            // frame itself (a statement that takes it was refused).
+            asm_clobbered_regs.retain(|&reg| reg != PhysReg(6));
+        }
         let callee_base: &[PhysReg] = if self.state.omit_frame_pointer {
             &X86_CALLEE_SAVED_WITH_RBP
         } else {
@@ -1510,6 +1535,79 @@ impl X86Codegen {
             // are unreadable at the terminator and builds the skip set.
             self.demorgan_branch = replay_scan.demorgan;
             self.demorgan_skip.clear();
+
+            // Compare-exchange success flags whose only reader is the
+            // conditional branch right behind them (see
+            // `fused_cmpxchg_dests`). The 16-byte form is a libatomic call
+            // or a CMPXCHG16B sequence of its own and keeps its boolean.
+            // Every use counts for the two atomic sets below, a pointer
+            // operand included (`*p++` on an atomic `p` loads through the
+            // previous value): `use_counts` sees `Operand`s only, which is
+            // all a compare's boolean can be and not all these can.
+            let mut atomic_uses: FxHashMap<u32, u32> = FxHashMap::default();
+            for block in &func.blocks {
+                for inst in &block.instructions {
+                    if let Instruction::AtomicRmw { dest, .. }
+                    | Instruction::AtomicCmpxchg { dest, .. } = inst
+                    {
+                        atomic_uses.entry(dest.0).or_insert(0);
+                    }
+                }
+            }
+            if !atomic_uses.is_empty() {
+                for block in &func.blocks {
+                    for inst in &block.instructions {
+                        inst.for_each_used_value(|v| {
+                            if let Some(n) = atomic_uses.get_mut(&v) {
+                                *n += 1;
+                            }
+                        });
+                    }
+                    block.terminator.for_each_used_value(|v| {
+                        if let Some(n) = atomic_uses.get_mut(&v) {
+                            *n += 1;
+                        }
+                    });
+                }
+            }
+            // Read-modify-writes whose previous value nobody reads (see
+            // `unused_atomic_rmw_dests`).
+            self.unused_atomic_rmw_dests.clear();
+            for block in &func.blocks {
+                for inst in &block.instructions {
+                    if let Instruction::AtomicRmw { dest, .. } = inst {
+                        if atomic_uses.get(&dest.0) == Some(&0) {
+                            self.unused_atomic_rmw_dests.insert(dest.0);
+                        }
+                    }
+                }
+            }
+            self.fused_cmpxchg_dests.clear();
+            if super::comparison::cmpxchg_flag_fusion_enabled() {
+                for block in &func.blocks {
+                    let (
+                        Some(Instruction::AtomicCmpxchg {
+                            dest,
+                            ty,
+                            returns_bool: true,
+                            ..
+                        }),
+                        Terminator::CondBranch {
+                            cond: Operand::Value(cond),
+                            ..
+                        },
+                    ) = (block.instructions.last(), &block.terminator)
+                    else {
+                        continue;
+                    };
+                    if cond.0 == dest.0
+                        && atomic_uses.get(&dest.0) == Some(&1)
+                        && !crate::backend::generation::is_wide_int_type(*ty)
+                    {
+                        self.fused_cmpxchg_dests.insert(dest.0);
+                    }
+                }
+            }
 
             self.fused_cmp_dests = fused;
             self.fused_forward_dests = fused_forward;
@@ -2757,27 +2855,8 @@ impl X86Codegen {
             func,
             callee_save_reserve,
             |space, alloc_size, align| {
-                // 4-byte granularity for 4-byte spill slots (small values):
-                // rounding them to 8 would defeat the frame-size halving that
-                // fixes pcre2-style stack overflow in deep recursion. Slots
-                // wider than 4 bytes keep the 8-byte rounding; alignment
-                // requests of 16+ (over-aligned allocas, vectors) are honoured
-                // exactly as before.
-                let is_small_alloc = alloc_size <= 4;
-                let effective_align = if align > 0 {
-                    align.max(8)
-                } else if is_small_alloc {
-                    4
-                } else {
-                    8
-                };
-                let alloc = if is_small_alloc {
-                    4
-                } else {
-                    (alloc_size + 7) & !7
-                };
-                let new_space = fpo_align_new_space(space, alloc, effective_align, fpo);
-                (-new_space, new_space)
+                let end = frame_slot_end(space, alloc_size, align, fpo);
+                (-end, end)
             },
             &reg_assigned,
             // Dead-param-alloca stability must see the SAME callee-saved
@@ -3235,12 +3314,15 @@ impl X86Codegen {
         // this private buffer; the return sequence loads the buffer into the
         // register. 16-aligned like every vector slot (the frame base is
         // only 16-aligned, so the moves are the unaligned forms anyway).
+        // Reserved only for a function that reads the pointer: one that
+        // returns the vector as a value never does.
         self.vector_ret_buffer_bytes = crate::backend::call_abi::hidden_vector_return_bytes(
             func.uses_sret,
             &func.ret_eightbyte_classes,
         )
         .unwrap_or(0);
-        if self.vector_ret_buffer_bytes > 0 {
+        self.vector_ret_buffer_offset = 0;
+        if self.vector_ret_buffer_bytes > 0 && self.state.hidden_return_pointer_is_read(func) {
             space = (space + 15) & !15;
             space += self.vector_ret_buffer_bytes as i64;
             self.vector_ret_buffer_offset = -space;
@@ -3291,19 +3373,27 @@ impl X86Codegen {
         for block in &func.blocks {
             let hint = crate::backend::generation::sibcall_block_hint(block, &use_counts);
             for (idx, inst) in block.instructions.iter().enumerate() {
-                let tail = hint.as_ref().is_some_and(|h| h.instruction_index == idx);
+                // The site the driver arms, in the shape it matched.
+                let converts = |info: &crate::ir::reexports::CallInfo| {
+                    hint.as_ref().is_some_and(|h| {
+                        h.instruction_index == idx
+                            && self
+                                .sibcall_abi_admits(info, h.skips_result_reload)
+                                .is_some()
+                    })
+                };
                 match inst {
                     Instruction::Call { func: name, info } => {
                         let inline_expanded =
                             crate::backend::generation::inline_memcpy_len(name, info).is_some()
                                 || crate::backend::generation::x86_inline_memset_len(name, info)
                                     .is_some();
-                        if !inline_expanded && !(tail && self.sibcall_abi_admits(info).is_some()) {
+                        if !inline_expanded && !converts(info) {
                             return false;
                         }
                     }
                     Instruction::CallIndirect { info, .. } => {
-                        if !(tail && self.sibcall_abi_admits(info).is_some()) {
+                        if !converts(info) {
                             return false;
                         }
                     }
@@ -3634,6 +3724,10 @@ impl X86Codegen {
         };
         self.state
             .emit_fmt(format_args!("    # LCCC_RET_XMM_BITS {}", ret_xmm_bits));
+        // The same two facts, for the `vzeroupper` placement: a return that
+        // reads `%ymm0`/`%zmm0` above bit 127 is no place for one.  A width
+        // this could not bound (`RET_XMM_BITS_UNKNOWN`) reads as wide.
+        self.returns_wide_register = ret_xmm_mask & 1 != 0 && ret_xmm_bits > 128;
 
         self.emit_gp_return_liveness_markers(func, vector_ret_in_xmm0);
         self.emit_vex_legal_marker(func);
@@ -3977,7 +4071,15 @@ impl X86Codegen {
     /// `leaq` the private buffer of a `%ymm0`/`%zmm0`-returned aggregate
     /// (`vector_ret_buffer_offset`, frame-relative) into `reg`.
     pub(super) fn emit_vector_ret_buffer_addr(&mut self, reg: &str) {
-        debug_assert!(self.vector_ret_buffer_bytes > 0);
+        // The buffer lies below the frame base, so its offset is negative;
+        // zero is "not reserved" (`hidden_return_pointer_is_read` saw no
+        // reader).  Handing out the frame base as the buffer would let the
+        // callee write over its own return address, so this is checked in
+        // every build.
+        assert!(
+            self.vector_ret_buffer_bytes > 0 && self.vector_ret_buffer_offset < 0,
+            "the hidden return buffer is addressed but was not reserved"
+        );
         self.state
             .out
             .emit_instr_rbp_reg("    leaq", self.vector_ret_buffer_offset, reg);
@@ -4017,6 +4119,26 @@ impl X86Codegen {
             "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
         ];
         let param_classes = self.classify_params_of(func);
+        // What the `vzeroupper` placement cannot read off the text
+        // (`x86_vzeroupper`).  A 256- or 512-bit argument arrives in a
+        // `%ymm`/`%zmm` register: the upper halves are in use from the first
+        // instruction on, whether or not this function ever touches the
+        // argument at that width (a dead parameter, one read lane by lane
+        // from its home) -- GCC's AVX_U128 entry mode, Clang's YMM live-in;
+        // without it `void f(__m256 a) { g(); }` ran a legacy-SSE `g` with
+        // every XMM write merging into the stale upper half.  And a return
+        // that hands back a wide register must keep it.  A function without
+        // this line is not touched.
+        if self.places_vzeroupper() {
+            let wide_in = param_classes
+                .iter()
+                .any(|class| matches!(class, ParamClass::F128SseReg { size, .. } if *size > 16));
+            self.state
+                .emit(&crate::backend::x86_vzeroupper::function_marker(
+                    wide_in,
+                    self.returns_wide_register,
+                ));
+        }
         self.state.param_classes = param_classes.clone();
         self.state.num_params = func.params.len();
         self.state.func_is_variadic = func.is_variadic;
@@ -4950,23 +5072,9 @@ impl X86Codegen {
 
     pub(super) fn emit_epilogue_and_ret_impl(&mut self, frame_size: i64) {
         self.state.flush_epilogue_loc();
-        // IS-20: a function that dirtied upper YMM halves must clean them
-        // before returning, or every legacy-SSE instruction in the caller
-        // pays the AVX-SSE transition penalty (~50-100 cycles on current
-        // Intel). GCC/Clang emit the same vzeroupper-before-ret. The other
-        // two placements are sibcalls (`returns.rs`) and ordinary calls
-        // (`calls.rs`, `emit_vzeroupper_before_call`).
-        // `dirty_upper_ymm` is an obligation, not a permission: it records that
-        // some path wrote bits above 128, but only AVX supplies `vzeroupper`.
-        // Arming is deliberately broad (any ymm/zmm claim or scratch load, so
-        // no writer can forget it), which means a stale or over-eager arm must
-        // never be able to emit an instruction the target cannot execute.
-        // `-mno-sse2 -msse` really does reach here with the flag set, and
-        // emitting `vzeroupper` there is an illegal instruction, not a slow
-        // one -- caught by check_sse2_i32_product.py's SSE1 denial arm.
-        if self.isa.avx && self.state.dirty_upper_ymm {
-            self.state.emit("    vzeroupper");
-        }
+        // No `vzeroupper` here: whether the state this function leaves is
+        // one it must clean is decided per path over the finished text
+        // (`x86_vzeroupper`), not by what was emitted before this return.
         self.emit_epilogue_impl(frame_size);
         if self.state.function_return_thunk {
             // One spelling, shared with the peephole that has to know this
@@ -5266,6 +5374,228 @@ pub(super) fn ret_xmm_bits(
     }
 }
 
+/// Where the next x86-64 frame slot ends: the depth, below the frame base,
+/// of the lowest byte of an object of `alloc_size` bytes placed under the
+/// `space` bytes already taken, at alignment `align` (0 = natural).  The
+/// slot is the bytes `[-end, -end + size)`, where `size` is `alloc_size`
+/// rounded to the slot granularity; `end` is the new `space`.
+///
+/// Granularity: a slot of at most four bytes takes four (rounding those to
+/// eight would undo the frame halving that keeps deeply recursive code such
+/// as PCRE2 within its stack); anything wider takes a multiple of eight.
+///
+/// Alignment: the frame base is `%rbp` (16-aligned) with a frame pointer.
+/// Without one it is the entry `%rsp`, which is 8 modulo 16 because the
+/// caller's `call` pushed the return address, so a 16-aligned object ends at
+/// a depth that is 8 modulo 16 (`bias`).  The slot is the SHALLOWEST depth
+/// with the right residue that holds the object: `space + size - bias`
+/// rounded up, plus `bias`.  (Rounding `space + size` up and then adding 8
+/// is aligned too, and was the rule until one aligned slot left the space 8
+/// modulo 16 for the next: every aligned slot after the first skipped sixteen
+/// free bytes, and three 16-byte vectors took 88 bytes of frame where 56
+/// hold them.)
+///
+/// A request above 16 cannot be met statically -- the entry `%rsp` is known
+/// modulo 16 only -- so such an object is padded by `align - 1` and its
+/// address is computed (`alloca_alignments`); the residue chosen here is
+/// then immaterial.
+///
+/// The block-local pool places its entries by `end(base + offset, ..)` with a
+/// 16-aligned `base` (`finalize_deferred_slots`), which is consistent only if
+/// the function commutes with adding a multiple of the alignment to `space`.
+/// It does: `space` enters through one rounded sum.
+fn frame_slot_end(space: i64, alloc_size: i64, align: i64, fpo: bool) -> i64 {
+    let small = alloc_size <= 4;
+    let effective_align = if align > 0 {
+        align.max(8)
+    } else if small {
+        4
+    } else {
+        8
+    };
+    let size = if small { 4 } else { (alloc_size + 7) & !7 };
+    let bias = if fpo && effective_align >= 16 { 8 } else { 0 };
+    // `space + size - bias` is negative only for a four-byte object with a
+    // 16-byte alignment request at the very top of the frame; it then ends
+    // at depth 8, which the clamp states outright.
+    let unbiased = (space + size - bias).max(0);
+    (unbiased + effective_align - 1) / effective_align * effective_align + bias
+}
+
+#[cfg(test)]
+mod frame_slot_end_tests {
+    use super::frame_slot_end;
+
+    const SIZES: [i64; 12] = [1, 4, 5, 8, 12, 16, 24, 32, 40, 48, 64, 100];
+
+    fn granule(size: i64) -> i64 {
+        if size <= 4 { 4 } else { (size + 7) & !7 }
+    }
+
+    /// The depth residue a 16-aligned address has under each frame base.
+    fn residue(fpo: bool) -> i64 {
+        if fpo { 8 } else { 0 }
+    }
+
+    #[test]
+    fn a_slot_holds_its_object_below_the_space_already_taken() {
+        for fpo in [false, true] {
+            for align in [0, 4, 8, 16, 32, 64] {
+                for size in SIZES {
+                    for space in (0..=512).step_by(4) {
+                        let end = frame_slot_end(space, size, align, fpo);
+                        assert!(
+                            end >= space + granule(size),
+                            "space {space} size {size} align {align} fpo {fpo}: ends at {end}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_16_aligned_slot_has_the_residue_of_its_frame_base() {
+        for fpo in [false, true] {
+            for size in SIZES {
+                for space in (0..=512).step_by(4) {
+                    let end = frame_slot_end(space, size, 16, fpo);
+                    assert_eq!(
+                        end.rem_euclid(16),
+                        residue(fpo),
+                        "space {space} size {size} fpo {fpo}: ends at {end}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_slot_wider_than_four_bytes_is_8_aligned() {
+        for fpo in [false, true] {
+            for align in [0, 8] {
+                for size in SIZES.into_iter().filter(|&size| size > 4) {
+                    for space in (0..=512).step_by(4) {
+                        assert_eq!(frame_slot_end(space, size, align, fpo) % 8, 0);
+                    }
+                }
+            }
+        }
+    }
+
+    /// No shallower depth is both aligned and deep enough: the frame carries
+    /// no padding a different placement of the same object would save.
+    #[test]
+    fn a_slot_is_the_shallowest_that_fits() {
+        for fpo in [false, true] {
+            for align in [0, 8, 16] {
+                for size in SIZES {
+                    let step = if align > 0 {
+                        align.max(8)
+                    } else if size <= 4 {
+                        4
+                    } else {
+                        8
+                    };
+                    for space in (0..=512).step_by(4) {
+                        let end = frame_slot_end(space, size, align, fpo);
+                        assert!(
+                            end - step < space + granule(size),
+                            "space {space} size {size} align {align} fpo {fpo}: {end} leaves \
+                             a whole alignment step unused"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The rule the block-local pool relies on (`finalize_deferred_slots`
+    /// maps an entry by `end(base + offset, ..)` with a 16-aligned base).
+    #[test]
+    fn placement_commutes_with_a_16_aligned_base() {
+        for fpo in [false, true] {
+            for align in [0, 8, 16] {
+                for size in SIZES {
+                    for base in [16, 32, 48, 160, 4096] {
+                        for offset in (0..=256).step_by(4) {
+                            assert_eq!(
+                                frame_slot_end(base + offset, size, align, fpo),
+                                base + frame_slot_end(offset, size, align, fpo),
+                                "base {base} offset {offset} size {size} align {align} fpo {fpo}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The pool probes the alignment shift once, with `end(0, 16, 16)`, and
+    /// places 16-aligned entries at 16-aligned offsets: at those offsets the
+    /// slot ends `16 + shift` below the offset, as the pool accounts for it.
+    #[test]
+    fn the_block_local_pool_probe_describes_every_16_aligned_offset() {
+        for fpo in [false, true] {
+            let shift = frame_slot_end(0, 16, 16, fpo) - 16;
+            assert_eq!(shift, residue(fpo));
+            for size in [16, 32] {
+                for offset in (0..=512).step_by(16) {
+                    assert_eq!(frame_slot_end(offset, size, 16, fpo), offset + size + shift);
+                }
+            }
+        }
+    }
+
+    /// Three 16-byte vectors in a frame without a frame pointer: 24, 40, 56.
+    /// The rule this replaces placed them at 24, 56 and 88.
+    #[test]
+    fn consecutive_vector_slots_are_adjacent() {
+        let mut space = 0;
+        let mut ends = Vec::new();
+        for _ in 0..3 {
+            space = frame_slot_end(space, 16, 16, true);
+            ends.push(space);
+        }
+        assert_eq!(ends, [24, 40, 56]);
+
+        let mut space = 0;
+        let mut ends = Vec::new();
+        for _ in 0..3 {
+            space = frame_slot_end(space, 16, 16, false);
+            ends.push(space);
+        }
+        assert_eq!(ends, [16, 32, 48]);
+    }
+
+    /// Slots of mixed kinds never overlap: each starts where the previous
+    /// space ended or below.
+    #[test]
+    fn a_mixed_sequence_never_overlaps() {
+        let requests = [
+            (4, 0),
+            (16, 16),
+            (8, 0),
+            (32, 16),
+            (4, 0),
+            (4, 0),
+            (24, 16),
+            (8, 8),
+        ];
+        for fpo in [false, true] {
+            for start in [0, 8, 16, 24, 40] {
+                let mut space = start;
+                for (size, align) in requests {
+                    let end = frame_slot_end(space, size, align, fpo);
+                    // The object occupies [end - granule, end) in depth.
+                    assert!(end - granule(size) >= space);
+                    space = end;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod ret_xmm_bits_tests {
     use super::*;
@@ -5442,7 +5772,6 @@ impl X86Codegen {
                 .state
                 .with_out_checked(|o| o.emit_instr_reg_reg("    movaps", src, dst)),
             FpPrestoreKind::V256 => {
-                self.state.dirty_upper_ymm = true;
                 self.state
                     .emit_fmt(format_args!("    vmovaps %y{}, %y{}", &src[1..], &dst[1..]));
             }

@@ -190,35 +190,95 @@ fn eval_const_binop_int(
     }
 }
 
-/// Evaluate a constant floating-point binary operation.
+/// An operand of a floating operation converted to `long double`
+/// (C11 6.3.1.8), as the binary128 image long double constants are carried
+/// in: a floating operand exactly; an integer by the signedness of its type,
+/// rounded once at the precision the target's long double has (a 64-bit
+/// integer is exact in every one).
+fn long_double_operand(c: &IrConst, unsigned: bool) -> Option<[u8; 16]> {
+    use crate::common::long_double as ld;
+    Some(match c {
+        IrConst::LongDouble(_, bytes) => *bytes,
+        IrConst::F32(v) => ld::f64_to_f128_bytes_lossless(f64::from(*v)),
+        IrConst::F64(v) => ld::f64_to_f128_bytes_lossless(*v),
+        IrConst::I128(v) if unsigned => ld::u128_to_long_double_bytes(*v as u128),
+        IrConst::I128(v) => ld::i128_to_long_double_bytes(*v),
+        other => {
+            let v = other.to_i64()?;
+            if unsigned {
+                ld::u64_to_f128_bytes(v as u64)
+            } else {
+                ld::i64_to_f128_bytes(v)
+            }
+        }
+    })
+}
+
+/// An operand of a `float` or `double` operation converted to the
+/// operation's type (C11 6.3.1.8), as a `double`: `single` says the common
+/// type is `float`, to which an integer operand is rounded (once, from the
+/// integer itself) before the operation sees it.
+fn binary_float_operand(c: &IrConst, unsigned: bool, single: bool) -> Option<f64> {
+    Some(match c {
+        IrConst::F32(v) => f64::from(*v),
+        IrConst::F64(v) => *v,
+        IrConst::I128(v) => match (unsigned, single) {
+            (true, true) => f64::from(*v as u128 as f32),
+            (true, false) => *v as u128 as f64,
+            (false, true) => f64::from(*v as f32),
+            (false, false) => *v as f64,
+        },
+        other => {
+            let v = other.to_i64()?;
+            match (unsigned, single) {
+                (true, true) => f64::from(v as u64 as f32),
+                (true, false) => v as u64 as f64,
+                (false, true) => f64::from(v as f32),
+                (false, false) => v as f64,
+            }
+        }
+    })
+}
+
+/// Evaluate a constant binary operation with a floating operand.
 ///
-/// For LongDouble operands, uses native f128 software arithmetic on the stored
-/// IEEE binary128 bytes for full 112-bit mantissa precision. This matches the
-/// runtime behavior of __addtf3/__divtf3/etc. on ARM64/RISC-V targets.
-/// For F32/F64, uses native Rust arithmetic.
+/// The operands are brought to the common type first (C11 6.3.1.8): `long
+/// double` if either is one, else `double` if either is one, else `float`.
+/// An integer operand converts by the signedness of its type
+/// (`lhs_unsigned`, `rhs_unsigned`) and to that common type: read as signed
+/// and as a `double` whatever the other operand was,
+/// `0xffffffffffffffffULL * 1.0` folded to -1.0, `16777217 + 0.0f` kept the
+/// bit a `float` does not have, and a `long` beside a `long double` lost
+/// what a `double` cannot hold.
+///
+/// Long double arithmetic runs in the target's format: binary128 software
+/// arithmetic where long double is binary128 (as `__addtf3` and the others
+/// do at run time on AArch64 and RISC-V), x87 extended arithmetic on x86.
+/// `float` arithmetic is computed in `double` and rounded: for `+ - * /`
+/// of two `float`s that is the correctly rounded `float` result.
 ///
 /// Comparison and logical operations always return `IrConst::I64`.
-pub fn eval_const_binop_float(op: &BinOp, lhs: &IrConst, rhs: &IrConst) -> Option<IrConst> {
+pub fn eval_const_binop_float(
+    op: &BinOp,
+    lhs: &IrConst,
+    rhs: &IrConst,
+    lhs_unsigned: bool,
+    rhs_unsigned: bool,
+) -> Option<IrConst> {
     use crate::common::long_double;
 
     let use_long_double =
         matches!(lhs, IrConst::LongDouble(..)) || matches!(rhs, IrConst::LongDouble(..));
-    let use_f32 = matches!(lhs, IrConst::F32(_)) && matches!(rhs, IrConst::F32(_));
+    let use_f32 = !matches!(lhs, IrConst::F64(_)) && !matches!(rhs, IrConst::F64(_));
 
     // For long double arithmetic, use precision matching the target:
     // - ARM64/RISC-V: f128 software arithmetic (full 112-bit mantissa)
     // - x86/i686: x87 80-bit arithmetic (64-bit mantissa)
     if use_long_double {
+        let la = long_double_operand(lhs, lhs_unsigned)?;
+        let ra = long_double_operand(rhs, rhs_unsigned)?;
         if crate::common::types::target_long_double_is_f128() {
             // ARM64/RISC-V: full f128 software arithmetic
-            let la = lhs.long_double_bytes().copied().unwrap_or_else(|| {
-                let v = lhs.to_f64().unwrap_or(0.0);
-                long_double::f64_to_f128_bytes_lossless(v)
-            });
-            let ra = rhs.long_double_bytes().copied().unwrap_or_else(|| {
-                let v = rhs.to_f64().unwrap_or(0.0);
-                long_double::f64_to_f128_bytes_lossless(v)
-            });
 
             match op {
                 BinOp::Add => {
@@ -274,8 +334,8 @@ pub fn eval_const_binop_float(op: &BinOp, lhs: &IrConst, rhs: &IrConst) -> Optio
             }
         } else {
             // x86/i686: x87 80-bit arithmetic
-            let la = lhs.x87_bytes();
-            let ra = rhs.x87_bytes();
+            let la = long_double::f128_bytes_to_x87_bytes(&la);
+            let ra = long_double::f128_bytes_to_x87_bytes(&ra);
 
             match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
@@ -291,26 +351,34 @@ pub fn eval_const_binop_float(op: &BinOp, lhs: &IrConst, rhs: &IrConst) -> Optio
                     let approx = long_double::x87_to_f64(&result_x87);
                     Some(IrConst::long_double_with_bytes(approx, result_f128))
                 }
+                // Compared in the format itself, as the arithmetic above is
+                // done in it. Through `double`, two long doubles a `double`
+                // cannot tell apart were equal (`1.0L + 0x1p-63L != 1.0L`
+                // was 0) and one below the range of `double` was zero
+                // (`1e-4950L && 1` was 0).
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {
-                    let l = long_double::x87_to_f64(&la);
-                    let r = long_double::x87_to_f64(&ra);
+                    // Unordered (a NaN) is `i32::MIN`: only `!=` holds.
+                    let cmp = long_double::x87_cmp(&la, &ra);
                     let result = match op {
-                        BinOp::Eq => l == r,
-                        BinOp::Ne => l != r,
-                        BinOp::Lt => l < r,
-                        BinOp::Gt => l > r,
-                        BinOp::Le => l <= r,
-                        BinOp::Ge => l >= r,
+                        BinOp::Eq => cmp == 0,
+                        BinOp::Ne => cmp != 0,
+                        BinOp::Lt => cmp == -1,
+                        BinOp::Gt => cmp == 1,
+                        BinOp::Le => cmp == -1 || cmp == 0,
+                        BinOp::Ge => cmp == 1 || cmp == 0,
                         _ => unreachable!("inner match in const_arith has already-excluded op"),
                     };
                     Some(IrConst::I64(if result { 1 } else { 0 }))
                 }
                 BinOp::LogicalAnd | BinOp::LogicalOr => {
-                    let l = long_double::x87_to_f64(&la);
-                    let r = long_double::x87_to_f64(&ra);
+                    // All-zero bytes are +0.0; a NaN compares unordered and
+                    // is nonzero.
+                    let zero = [0u8; 16];
+                    let l_nonzero = long_double::x87_cmp(&la, &zero) != 0;
+                    let r_nonzero = long_double::x87_cmp(&ra, &zero) != 0;
                     let result = match op {
-                        BinOp::LogicalAnd => l != 0.0 && r != 0.0,
-                        BinOp::LogicalOr => l != 0.0 || r != 0.0,
+                        BinOp::LogicalAnd => l_nonzero && r_nonzero,
+                        BinOp::LogicalOr => l_nonzero || r_nonzero,
                         _ => unreachable!("inner match in const_arith has already-excluded op"),
                     };
                     Some(IrConst::I64(if result { 1 } else { 0 }))
@@ -320,8 +388,8 @@ pub fn eval_const_binop_float(op: &BinOp, lhs: &IrConst, rhs: &IrConst) -> Optio
         }
     } else {
         // F32/F64 path: use native Rust arithmetic
-        let l = lhs.to_f64()?;
-        let r = rhs.to_f64()?;
+        let l = binary_float_operand(lhs, lhs_unsigned, use_f32)?;
+        let r = binary_float_operand(rhs, rhs_unsigned, use_f32)?;
 
         let make_float = |v: f64| -> IrConst {
             if use_f32 {
@@ -481,42 +549,7 @@ pub fn eval_const_binop(
     );
 
     if lhs_is_float || rhs_is_float {
-        // An integer operand converts to the other's floating type first, by
-        // its own signedness: `long + float` happens in float, and
-        // `18446744073709551615ul > 1.0` compares 2^64, not -1.
-        let to_float = |v: &IrConst, unsigned: bool, like: &IrConst| -> IrConst {
-            if matches!(
-                v,
-                IrConst::F32(_) | IrConst::F64(_) | IrConst::LongDouble(..)
-            ) {
-                return *v;
-            }
-            let wide = match v {
-                IrConst::I128(x) => *x,
-                _ => match v.to_i64() {
-                    Some(x) if unsigned => (x as u64) as i128,
-                    Some(x) => x as i128,
-                    None => return *v,
-                },
-            };
-            match like {
-                IrConst::F32(_) => IrConst::F32(if unsigned {
-                    (wide as u128) as f32
-                } else {
-                    wide as f32
-                }),
-                IrConst::LongDouble(..) if unsigned => IrConst::long_double_from_u128(wide as u128),
-                IrConst::LongDouble(..) => IrConst::long_double_from_i128(wide),
-                _ => IrConst::F64(if unsigned {
-                    (wide as u128) as f64
-                } else {
-                    wide as f64
-                }),
-            }
-        };
-        let l = to_float(lhs, lhs_unsigned, rhs);
-        let r = to_float(rhs, rhs_unsigned, lhs);
-        return eval_const_binop_float(op, &l, &r);
+        return eval_const_binop_float(op, lhs, rhs, lhs_unsigned, rhs_unsigned);
     }
 
     // Use native i128 arithmetic when either operand is I128 to avoid truncation.
@@ -952,4 +985,276 @@ pub fn truncate_and_extend_bits(
     };
 
     (result, target_signed)
+}
+
+#[cfg(test)]
+mod floating_operand_tests {
+    use super::{eval_const_binop, eval_const_binop_float};
+    use crate::common::long_double as ld;
+    use crate::frontend::parser::ast::BinOp;
+    use crate::ir::reexports::IrConst;
+
+    /// The x87 format for the length of a test (the folds of a long double
+    /// run in the target's format).
+    fn x87() -> crate::test_support::ScopedFlag {
+        use crate::common::types::{set_target_long_double_is_f128, target_long_double_is_f128};
+        crate::test_support::ScopedFlag::new(
+            target_long_double_is_f128,
+            set_target_long_double_is_f128,
+            false,
+        )
+    }
+
+    fn fold(op: BinOp, l: IrConst, r: IrConst, l_unsigned: bool, r_unsigned: bool) -> IrConst {
+        eval_const_binop_float(&op, &l, &r, l_unsigned, r_unsigned).expect("folds")
+    }
+
+    fn long_double(text: &str) -> IrConst {
+        let bytes = ld::parse_long_double_value_bytes(text);
+        IrConst::long_double_with_bytes(ld::f128_bytes_to_f64(&bytes), bytes)
+    }
+
+    fn truth(c: IrConst) -> bool {
+        c.to_i64().expect("an integer result") != 0
+    }
+
+    /// An integer beside a `double` converts by the signedness of its type.
+    /// Read as signed, `0xffffffffffffffffULL * 1.0` was -1.0.
+    #[test]
+    fn an_unsigned_integer_operand_is_not_read_as_signed() {
+        let all_ones = IrConst::I64(-1);
+        assert_eq!(
+            fold(BinOp::Mul, all_ones, IrConst::F64(1.0), true, false),
+            IrConst::F64(18446744073709551616.0)
+        );
+        assert_eq!(
+            fold(BinOp::Mul, all_ones, IrConst::F64(1.0), false, false),
+            IrConst::F64(-1.0)
+        );
+        assert_eq!(
+            fold(
+                BinOp::Add,
+                IrConst::F64(0.0),
+                IrConst::I64(i64::MIN),
+                false,
+                true
+            ),
+            IrConst::F64(9223372036854775808.0)
+        );
+        assert!(truth(fold(
+            BinOp::Gt,
+            all_ones,
+            IrConst::F32(0.0),
+            true,
+            false
+        )));
+        // 128-bit operands too.
+        assert_eq!(
+            fold(
+                BinOp::Add,
+                IrConst::I128(-1),
+                IrConst::F64(0.0),
+                true,
+                false
+            ),
+            IrConst::F64(340282366920938463463374607431768211456.0)
+        );
+        assert_eq!(
+            fold(
+                BinOp::Add,
+                IrConst::I128(-1),
+                IrConst::F64(0.0),
+                false,
+                false
+            ),
+            IrConst::F64(-1.0)
+        );
+    }
+
+    /// Beside a `float` the common type is `float`: the integer converts to
+    /// it, and the result is a `float`. In `double`, `16777217 + 0.0f` kept
+    /// the bit a `float` does not have and `1 / 3.0f` was not `1.0f / 3.0f`.
+    #[test]
+    fn an_integer_beside_a_float_converts_to_float() {
+        assert_eq!(
+            fold(
+                BinOp::Add,
+                IrConst::I32(16777217),
+                IrConst::F32(0.0),
+                false,
+                false
+            ),
+            IrConst::F32(16777216.0)
+        );
+        assert_eq!(
+            fold(BinOp::Div, IrConst::I32(1), IrConst::F32(3.0), false, false),
+            IrConst::F32(1.0 / 3.0)
+        );
+        assert_eq!(
+            fold(BinOp::Mul, IrConst::F32(0.1), IrConst::I32(3), false, false),
+            IrConst::F32(0.1 * 3.0)
+        );
+        // One rounding from the integer: 2^60 + 2^36 + 1 is above the
+        // midpoint of two floats.
+        let above = (1i64 << 60) + (1 << 36) + 1;
+        assert_eq!(
+            fold(
+                BinOp::Add,
+                IrConst::I64(above),
+                IrConst::F32(0.0),
+                false,
+                false
+            ),
+            IrConst::F32(((1u64 << 60) + (1 << 37)) as f32)
+        );
+        assert!(truth(fold(
+            BinOp::Eq,
+            IrConst::I32(16777217),
+            IrConst::F32(16777216.0),
+            false,
+            false
+        )));
+        // Beside a `double` it is a `double`, and exact here.
+        assert_eq!(
+            fold(
+                BinOp::Add,
+                IrConst::I32(16777217),
+                IrConst::F64(0.0),
+                false,
+                false
+            ),
+            IrConst::F64(16777217.0)
+        );
+        assert_eq!(
+            fold(
+                BinOp::Add,
+                IrConst::F32(16777216.0),
+                IrConst::F64(1.0),
+                false,
+                false
+            ),
+            IrConst::F64(16777217.0)
+        );
+    }
+
+    /// Long doubles compare in their own format. Through `double`, two that
+    /// a `double` cannot tell apart were equal and one below its range was
+    /// zero.
+    #[test]
+    fn long_doubles_compare_at_their_own_precision() {
+        let _target = x87();
+        let max = long_double("18446744073709551615.0");
+        let below = long_double("18446744073709551614.0");
+        assert!(truth(fold(BinOp::Gt, max, below, false, false)));
+        assert!(truth(fold(BinOp::Ne, max, below, false, false)));
+        assert!(!truth(fold(BinOp::Eq, max, below, false, false)));
+        assert!(truth(fold(BinOp::Le, below, max, false, false)));
+        let one = long_double("1.0");
+        let sum = fold(BinOp::Add, one, long_double("0x1p-63"), false, false);
+        assert!(truth(fold(BinOp::Ne, sum, one, false, false)));
+        assert!(truth(fold(BinOp::Gt, sum, one, false, false)));
+        // Below the range of `double`, and not zero.
+        let tiny = long_double("1e-4950");
+        assert!(truth(fold(BinOp::Gt, tiny, IrConst::I32(0), false, false)));
+        assert!(truth(fold(
+            BinOp::LogicalAnd,
+            tiny,
+            IrConst::I32(1),
+            false,
+            false
+        )));
+        assert!(truth(fold(
+            BinOp::LogicalOr,
+            tiny,
+            IrConst::I32(0),
+            false,
+            false
+        )));
+        assert!(!truth(fold(
+            BinOp::LogicalAnd,
+            long_double("0.0"),
+            tiny,
+            false,
+            false
+        )));
+        assert!(!truth(fold(
+            BinOp::LogicalOr,
+            long_double("-0.0"),
+            IrConst::I32(0),
+            false,
+            false
+        )));
+        // A NaN: only `!=` holds, and it is nonzero.
+        let nan = fold(
+            BinOp::Div,
+            long_double("0.0"),
+            long_double("0.0"),
+            false,
+            false,
+        );
+        assert!(truth(fold(BinOp::Ne, nan, nan, false, false)));
+        for op in [BinOp::Eq, BinOp::Lt, BinOp::Gt, BinOp::Le, BinOp::Ge] {
+            assert!(!truth(fold(op, nan, one, false, false)), "{op:?}");
+        }
+        assert!(truth(fold(BinOp::LogicalAnd, nan, one, false, false)));
+    }
+
+    /// An integer beside a long double converts exactly, by its signedness:
+    /// through `double` it lost what a `double` cannot hold.
+    #[test]
+    fn an_integer_beside_a_long_double_converts_exactly() {
+        let _target = x87();
+        let max = long_double("18446744073709551615.0");
+        let sum = fold(
+            BinOp::Add,
+            IrConst::I64(-2),
+            long_double("1.0"),
+            true,
+            false,
+        );
+        assert!(truth(fold(BinOp::Eq, sum, max, false, false)));
+        let odd = IrConst::I64(9007199254740993);
+        let kept = fold(BinOp::Add, odd, long_double("0.0"), false, false);
+        assert!(truth(fold(
+            BinOp::Eq,
+            kept,
+            long_double("9007199254740993.0"),
+            false,
+            false
+        )));
+        let min = fold(
+            BinOp::Mul,
+            IrConst::I64(i64::MIN),
+            long_double("1.0"),
+            false,
+            false,
+        );
+        assert!(truth(fold(
+            BinOp::Eq,
+            min,
+            long_double("-9223372036854775808.0"),
+            false,
+            false
+        )));
+        // A 128-bit integer: rounded once to the 64 bits of the format.
+        let above = IrConst::I128(((1u128 << 127) + (1 << 63) + 1) as i128);
+        let wide = fold(BinOp::Add, above, long_double("0.0"), true, false);
+        let expect = IrConst::long_double_from_u128((1u128 << 127) + (1 << 64));
+        assert!(truth(fold(BinOp::Eq, wide, expect, false, false)));
+    }
+
+    /// The dispatcher hands the signedness of each operand through.
+    #[test]
+    fn the_dispatcher_passes_operand_signedness_to_the_floating_fold() {
+        let folded = eval_const_binop(
+            &BinOp::Mul,
+            &IrConst::I64(-1),
+            &IrConst::F64(1.0),
+            false,
+            false,
+            true,
+            false,
+        );
+        assert_eq!(folded, Some(IrConst::F64(18446744073709551616.0)));
+    }
 }

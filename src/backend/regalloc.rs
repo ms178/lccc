@@ -140,10 +140,22 @@ pub(crate) struct RaConfig {
     pub(crate) no_map_vecreg: bool,
     /// `CCC_NO_FP_COPY_WEB`: disable x86 FP copy-web homes (default: false).
     pub(crate) no_fp_copy_web: bool,
-    /// `CCC_FP_EXTRACT_HOMES`: experimental scalar lane-extract homes (default: false).
-    /// Correctness/assembly validated; runtime is highly link-layout-sensitive.
-    /// Keep opt-in until layout-distributed and target-hardware A/B is stable.
-    pub(crate) fp_extract_homes: bool,
+    /// `CCC_NO_FP_EXTRACT_HOMES`: keep the F32/F64 lane a vector extract
+    /// produces in a stack slot instead of an XMM register (default: false,
+    /// the lane gets a register like any other scalar FP value).
+    ///
+    /// The register was opt-in (a switch of the opposite sense) from
+    /// 2026-10-06 until 2026-11-30, on one measurement: nbody ran 63% slower
+    /// with it on a host that is no longer available, with 11% fewer
+    /// instructions retired and no change in simulated cache or branch
+    /// misses; the mechanism was never found.  Measured again on the Ice
+    /// Lake Xeon this series is developed on, with the compiler as it is
+    /// now, the wall clock goes the other way in every configuration tried
+    /// -- nbody at four option sets, with and without `-lm`, and at seven
+    /// link layouts; five lane kernels at three ISA levels.  The numbers and
+    /// the commands are in
+    /// `engineering/FOLLOWUP-2026-11-30-fp-lane-homes.md`.
+    pub(crate) no_fp_extract_homes: bool,
     /// `CCC_CALLER_SAVE_SPANNING`: enable caller-save spans (default: false).
     pub(crate) caller_save_spanning: bool,
     /// `CCC_NO_COLD_CALL_SPLIT`: keep scalar FP values live across cold calls
@@ -414,7 +426,7 @@ impl RaConfig {
             no_reduction_vecreg: present("CCC_NO_REDUCTION_VECREG"),
             no_map_vecreg: present("CCC_NO_MAP_VECREG"),
             no_fp_copy_web: present("CCC_NO_FP_COPY_WEB"),
-            fp_extract_homes: present("CCC_FP_EXTRACT_HOMES"),
+            no_fp_extract_homes: present("CCC_NO_FP_EXTRACT_HOMES"),
             caller_save_spanning: present("CCC_CALLER_SAVE_SPANNING"),
             no_cold_call_split: present("CCC_NO_COLD_CALL_SPLIT"),
             no_phi_blocker_rehome: present("CCC_NO_PHI_BLOCKER_REHOME"),
@@ -4895,6 +4907,36 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                 } if x86_fp_pool && !is_32bit => {
                     eligible.insert(dest.0);
                 }
+                // x86-64 SIMD operations with an integer result: a mask, a
+                // lane, a conversion, a test. Their emitters compute in
+                // %rax with %xmm0/%xmm1/%k1 as scratch, none allocatable,
+                // and land the result with the register-aware
+                // `store_rax_to` (`x86_64_integer_result_in_accumulator` is
+                // the list and says how it is held to the emitters). In a
+                // slot, the compare that nearly always follows read it back
+                // from memory.
+                Instruction::Intrinsic {
+                    dest: Some(dest),
+                    op,
+                    ..
+                } if x86_fp_pool
+                    && !is_32bit
+                    && crate::backend::x86_common::x86_64_integer_result_in_accumulator(*op) =>
+                {
+                    eligible.insert(dest.0);
+                }
+                // The halves of a full adder: created for x86-64 alone
+                // (`passes::carry_chain`), whose emitter computes in
+                // %rax/%rcx and lands both results with `store_rax_to`. In a
+                // slot, each link of a chain would store its carry and the
+                // next one load it, between an `adc` and the `adc` it feeds.
+                Instruction::Intrinsic {
+                    dest: Some(dest),
+                    op: IntrinsicOp::Carry(_),
+                    ..
+                } => {
+                    eligible.insert(dest.0);
+                }
                 // Session 28: PHI destinations are real values with real live
                 // intervals (loop-carried state: switch machines, running
                 // pointers).  Without a register home every use reloads them
@@ -7544,7 +7586,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
         FxHashSet::default()
     };
     let f64_value_set = if arm_fp_pool || (x86_fp_pool && !config.ra_config.no_fp_copy_web) {
-        collect_f64_values(func, config.ra_config.fp_extract_homes)
+        collect_f64_values(func, !config.ra_config.no_fp_extract_homes)
     } else {
         FxHashSet::default()
     };
@@ -9757,6 +9799,53 @@ fn collect_sse128_chain_values(func: &IrFunction) -> FxHashSet<u32> {
             }
         }
     }
+    // A vector on its way to a call.  The call sequence stages a by-value
+    // vector argument that travels in one register the way an intrinsic
+    // reads an operand (`stage_vector_register_arg` -> `sse_load_arg`): from
+    // the value's home when it has one, from its slot otherwise.  A value
+    // whose readers are calls was no candidate at all -- only intrinsics
+    // nominated operands -- so the accumulator of
+    //
+    //     for (i = 0; i < n; i++) a = f(a, b);
+    //
+    // was stored after every call and loaded before the next one, and the
+    // join of two call results on its way to a third went through memory
+    // twice.  It is a candidate like any chain operand, under the same gate:
+    // the producer must commit a home (an intrinsic result or a copy; a call
+    // result itself is written to its slot and read from `%xmm0`).  The
+    // positions are the emission's own (`x86_64_vector_register_args`), and
+    // the allocator's rules decide the rest: a value that is live ACROSS a
+    // call keeps its slot (the pool is caller-saved), one whose last reader
+    // is the call does not span it.  A home in `%xmm3..7` that an earlier
+    // argument's staging overwrites is the hazard the call sequence spills
+    // at full width.
+    //
+    // The operand of such an argument is the vector or the ADDRESS of one
+    // (`g(*p, x)` passes `p`), and an address is as likely to be a copy as a
+    // vector is -- `p = c ? a : b`, a pointer walked by a loop.  A pointer in
+    // an XMM home would be read as 16 bytes of vector.  So the operand has to
+    // be a vector by definition (`vector128_values_by_definition`), not
+    // merely something a copy defines.
+    let vectors = vector128_values_by_definition(func);
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            let (Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }) = inst
+            else {
+                continue;
+            };
+            for (index, bytes) in crate::backend::call_abi::x86_64_vector_register_args(info) {
+                if bytes != 16 {
+                    continue;
+                }
+                if let Some(Operand::Value(v)) = info.args.get(index) {
+                    if committing.contains(&v.0) && vectors.contains(&v.0) {
+                        out.insert(v.0);
+                    }
+                }
+            }
+        }
+    }
+
     // RETURN-ONLY chain results never earn a home (see
     // `drop_return_only_vector_results`).
     drop_return_only_vector_results(func, &mut out);
@@ -9816,6 +9905,99 @@ fn collect_sse128_chain_values(func: &IrFunction) -> FxHashSet<u32> {
         }
     }
     out
+}
+
+/// The values of `func` that are 16-byte vectors by the way they are
+/// defined: the result of an intrinsic whose result is a 128-bit vector, the
+/// result of a call that returns one in `%xmm0`, and a value EVERY definition
+/// of which is a copy of such a value (the phi webs of the above).
+///
+/// The IR does not type a `Copy`, and a by-value vector argument names either
+/// the vector or its address, so "is this operand a vector" has no local
+/// answer at a call.  This is the global one, and it errs to one side only: a
+/// value with any other kind of definition -- a parameter, a load, address
+/// arithmetic, a select, a constant, an inline-asm output, a copy of any of
+/// those -- is not in the set, and neither is a copy cycle that no producer
+/// feeds.
+fn vector128_values_by_definition(func: &IrFunction) -> FxHashSet<u32> {
+    let mut producers: FxHashSet<u32> = FxHashSet::default();
+    let mut other_definition: FxHashSet<u32> = FxHashSet::default();
+    let mut copy_sources: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            match inst {
+                Instruction::Intrinsic {
+                    dest: Some(d), op, ..
+                } if op.vector_home_width() == Some(16) => {
+                    producers.insert(d.0);
+                }
+                Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }
+                    if info.ret_is_vector128 && info.dest.is_some() =>
+                {
+                    producers.extend(info.dest.map(|d| d.0));
+                }
+                Instruction::Copy {
+                    dest,
+                    src: Operand::Value(v),
+                } => copy_sources.entry(dest.0).or_default().push(v.0),
+                Instruction::InlineAsm { outputs, .. } => {
+                    other_definition.extend(outputs.iter().map(|(_, v, _)| v.0));
+                }
+                _ => other_definition.extend(inst.dest().map(|d| d.0)),
+            }
+        }
+    }
+    // Candidates: a producer or a copy destination with no other kind of
+    // definition.  Two rules then shrink the set to a fixpoint:
+    //   * every copy source of a member is a member (a copy of anything
+    //     else makes the web something else);
+    //   * every member is fed by a producer through copies (a cycle of
+    //     copies among themselves defines nothing).
+    let mut vectors: FxHashSet<u32> = producers
+        .iter()
+        .chain(copy_sources.keys())
+        .copied()
+        .filter(|v| !other_definition.contains(v))
+        .collect();
+    loop {
+        let before = vectors.len();
+        let closed: Vec<u32> = vectors
+            .iter()
+            .copied()
+            .filter(|v| {
+                copy_sources
+                    .get(v)
+                    .is_none_or(|sources| sources.iter().all(|s| s == v || vectors.contains(s)))
+            })
+            .collect();
+        // Grounding: forward reachability from the producers over the copy
+        // edges of the surviving members.
+        let mut fed: FxHashSet<u32> = closed
+            .iter()
+            .copied()
+            .filter(|v| producers.contains(v))
+            .collect();
+        loop {
+            let reached = fed.len();
+            for &v in &closed {
+                if !fed.contains(&v)
+                    && copy_sources
+                        .get(&v)
+                        .is_some_and(|sources| sources.iter().any(|s| fed.contains(s)))
+                {
+                    fed.insert(v);
+                }
+            }
+            if fed.len() == reached {
+                break;
+            }
+        }
+        vectors = fed;
+        if vectors.len() == before {
+            break;
+        }
+    }
+    vectors
 }
 
 /// Env-gated trace for the destructive SSE-128 scan: prints candidates,
@@ -10016,6 +10198,139 @@ fn collect_copy_redef_deaths(
     copy_redef_dies
 }
 
+/// Whether the content `v` has when the call at program point `call_point`
+/// is made is read after the call returns: scanning the rest of the call's
+/// block, a read of `v` comes before a redefinition of it, or neither comes
+/// and the block ends (`v` may be live out).  `false` only when `v` is
+/// REDEFINED first, so the old content is dead across the call.
+///
+/// Points are the liveness numbering (one per instruction and one per
+/// terminator, in layout order), so `call_point - block_starts[b]` is the
+/// call's index in block `b`.  A point this cannot place answers `true`.
+fn value_read_after_call(
+    func: &IrFunction,
+    liveness: &LivenessResult,
+    v: u32,
+    call_point: u32,
+) -> bool {
+    let block_index = match liveness.block_starts.binary_search(&call_point) {
+        Ok(b) => b,
+        Err(0) => return true,
+        Err(next) => next - 1,
+    };
+    let Some(block) = func.blocks.get(block_index) else {
+        return true;
+    };
+    let call_index = (call_point - liveness.block_starts[block_index]) as usize;
+    if call_index >= block.instructions.len() {
+        return true;
+    }
+    for inst in &block.instructions[call_index + 1..] {
+        let mut reads = false;
+        for_each_operand_in_instruction(inst, |op| {
+            reads |= matches!(op, Operand::Value(x) if x.0 == v);
+        });
+        for_each_value_use_in_instruction(inst, |x| reads |= x.0 == v);
+        if let Instruction::InlineAsm { outputs, .. } = inst {
+            // An output is written through, not redefined: the pass that
+            // names it cannot be asked what it does to the old content.
+            reads |= outputs.iter().any(|(_, x, _)| x.0 == v);
+        }
+        if reads {
+            return true;
+        }
+        if inst.dest().is_some_and(|d| d.0 == v) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The homeable subset of `candidates` with the live pieces each member
+/// occupies: live coverage, not already homed, not held across a call (the
+/// pool is caller-saved XMM).  Values with no coverage at all are skipped,
+/// fail-closed.  `LCCC_DEBUG_SSE_CHAIN=1` says why a candidate was left out.
+fn homeable_vector_coverage(
+    func: &IrFunction,
+    candidates: &FxHashSet<u32>,
+    taken: &dyn Fn(u32) -> bool,
+    liveness: &LivenessResult,
+    owned: &FxHashMap<u32, Vec<(u32, u32)>>,
+) -> FxHashMap<u32, Vec<(u32, u32)>> {
+    let mut coverage: FxHashMap<u32, Vec<(u32, u32)>> = FxHashMap::default();
+    let trace_refusals = sse_chain_debug_enabled();
+    let refused = |v: u32, why: &str| {
+        if trace_refusals {
+            lccc::cli::stderr_line(format_args!(
+                "[SSE-CHAIN] func={} v{v} keeps its slot: {why}",
+                func.name
+            ));
+        }
+    };
+    for &v in candidates {
+        if taken(v) {
+            refused(v, "already homed");
+            continue;
+        }
+        let Some(pieces) = owned.get(&v) else {
+            refused(v, "no live coverage");
+            continue;
+        };
+        if pieces.is_empty() {
+            refused(v, "empty live coverage");
+            continue;
+        }
+        // The pool is caller-saved, so a value that a call's return finds
+        // live cannot sit in it.  The pieces are block-granular and answer
+        // "the call lies inside a covered block"; that is the same question
+        // except in the one block shape a loop-carried value has:
+        //
+        //     call f(v, ...)          ; the last reader of this round's `v`
+        //     v = copy <result>       ; the next round's `v`
+        //
+        // `v` enters and leaves the block live, the piece covers the block,
+        // and the call is inside it -- yet nothing the call returns to reads
+        // the `v` it was handed.  So a call inside a piece is put to the
+        // instructions: it spans only when `v` is read again before it is
+        // redefined (`value_read_after_call`).
+        let spans_call = pieces.iter().any(|&(start, end)| {
+            if start >= end {
+                return false;
+            }
+            // `range_spans_any_call`'s rule for the first call that counts:
+            // strictly inside, or at the start of a block `v` is live into.
+            let calls = &liveness.call_points;
+            let first = if liveness.is_live_in_at_point(v, start) {
+                calls.partition_point(|&cp| cp < start)
+            } else {
+                calls.partition_point(|&cp| cp <= start)
+            };
+            calls[first..]
+                .iter()
+                .take_while(|&&cp| cp < end)
+                .any(|&cp| value_read_after_call(func, liveness, v, cp))
+        });
+        if spans_call {
+            refused(v, "live across a call");
+            continue;
+        }
+        // Proof witnesses, checked in test builds: a chain value is a
+        // 128-bit vector, never a folded GEP base (pointers) and never the
+        // target of a hidden folded re-read — the operand walk above is a
+        // complete read model for handoff purposes.
+        debug_assert!(
+            !liveness.gep_base_values.contains(&v),
+            "sse128 chain value {v} is a folded GEP base"
+        );
+        debug_assert!(
+            !liveness.folded_read_points.contains_key(&v),
+            "sse128 chain value {v} has hidden folded reads"
+        );
+        coverage.insert(v, occupied_pieces(&pieces));
+    }
+    coverage
+}
+
 fn allocate_vector_registers_destructive(
     func: &IrFunction,
     candidates: &FxHashSet<u32>,
@@ -10083,40 +10398,7 @@ fn allocate_vector_registers_destructive(
         point = point.saturating_add(1);
     }
 
-    // Homeable set: live coverage, not already homed, not held across a
-    // call (the pool is caller-saved XMM).  Values with no coverage at all
-    // are skipped, fail-closed.
-    let mut coverage: FxHashMap<u32, Vec<(u32, u32)>> = FxHashMap::default();
-    for &v in candidates {
-        if taken(v) {
-            continue;
-        }
-        let Some(pieces) = owned.get(&v) else {
-            continue;
-        };
-        if pieces.is_empty() {
-            continue;
-        }
-        let spans_call = pieces.iter().any(|&(start, end)| {
-            liveness.range_spans_any_call(v, start, end, &liveness.call_points)
-        });
-        if spans_call {
-            continue;
-        }
-        // Proof witnesses, checked in test builds: a chain value is a
-        // 128-bit vector, never a folded GEP base (pointers) and never the
-        // target of a hidden folded re-read — the operand walk above is a
-        // complete read model for handoff purposes.
-        debug_assert!(
-            !liveness.gep_base_values.contains(&v),
-            "sse128 chain value {v} is a folded GEP base"
-        );
-        debug_assert!(
-            !liveness.folded_read_points.contains_key(&v),
-            "sse128 chain value {v} has hidden folded reads"
-        );
-        coverage.insert(v, occupied_pieces(&pieces));
-    }
+    let coverage = homeable_vector_coverage(func, candidates, taken, liveness, &owned);
     if coverage.is_empty() {
         return Vec::new();
     }
@@ -10462,13 +10744,11 @@ fn gp_slots_written_end(cls: &crate::backend::call_abi::CallArgClass) -> Option<
 /// an earlier argument consumed: a prefix. A stack-class argument is read by
 /// the stack phase, before any register is written: depth 0.
 ///
-/// The classification is the emitter's own (`classify_call_args` with the
-/// hidden `%ymm0`/`%zmm0` return buffer skipped, as `emit_call` does). The
-/// variadic wide-vector demotion is not replayed: it turns a vector-register
-/// argument into a stack one, which leaves every GP slot unchanged and only
-/// lowers that argument's own depth -- the model's answer stays an upper
-/// bound. F128 arguments (helper-calling pre-conversion), fastcall and
-/// regparm keep the blanket rule.
+/// The classification is the emitter's own
+/// (`call_abi::classify_call_for_emission`: the hidden `%ymm0`/`%zmm0` return
+/// buffer skipped and the unnamed wide vectors of a variadic call demoted to
+/// memory, as `emit_call` does). F128 arguments (helper-calling
+/// pre-conversion), fastcall and regparm keep the blanket rule.
 fn x86_64_call_staging_depths(info: &crate::ir::reexports::CallInfo) -> Option<Vec<u8>> {
     use crate::backend::call_abi::CallArgClass as C;
     let (skip, classes) = x86_64_sysv_call_classes(info)?;
@@ -10620,11 +10900,16 @@ fn riscv_call_staging_depths(info: &crate::ir::reexports::CallInfo) -> Option<Ve
 
 /// `(skipped leading args, classes of the rest)` of a direct SysV x86-64
 /// call whose staging the precise model covers.
+///
+/// The classes are the emission's own (`call_abi::classify_call_for_emission`
+/// through `x86_64_call_arg_classes`): the hidden `%ymm0`/`%zmm0` result
+/// buffer is skipped and an unnamed wide vector of a variadic call is the
+/// memory argument the psABI makes it.
 fn x86_64_sysv_call_classes(
     info: &crate::ir::reexports::CallInfo,
 ) -> Option<(usize, Vec<crate::backend::call_abi::CallArgClass>)> {
     use crate::backend::call_abi::{
-        CallAbiConfig, CallArgClass as C, classify_call_args, hidden_vector_return_bytes,
+        CallArgClass as C, hidden_vector_return_bytes, x86_64_call_arg_classes,
     };
     if info.is_fastcall || info.regparm.is_some() {
         return None;
@@ -10633,25 +10918,15 @@ fn x86_64_sysv_call_classes(
         hidden_vector_return_bytes(info.is_sret, &info.ret_eightbyte_classes).is_some()
             && !info.args.is_empty(),
     );
-    let classes = classify_call_args(
-        &info.args[skip..],
-        info.arg_types.get(skip..).unwrap_or(&[]),
-        info.struct_arg_sizes.get(skip..).unwrap_or(&[]),
-        info.struct_arg_aligns.get(skip..).unwrap_or(&[]),
-        info.struct_arg_classes.get(skip..).unwrap_or(&[]),
-        info.struct_arg_fp_agg_classes.get(skip..).unwrap_or(&[]),
-        info.struct_arg_is_f128_sse.get(skip..).unwrap_or(&[]),
-        info.is_variadic
-            .then(|| info.num_fixed_args.saturating_sub(skip)),
-        &CallAbiConfig::x86_64(info.calling_convention),
-    );
-    if classes.len() + skip != info.args.len()
+    let mut classes = x86_64_call_arg_classes(info);
+    if classes.len() != info.args.len()
         || classes
             .iter()
             .any(|c| matches!(c, C::F128Reg { .. } | C::F128SseReg { .. } | C::F128Stack))
     {
         return None;
     }
+    classes.drain(..skip);
     Some((skip, classes))
 }
 
@@ -12859,6 +13134,14 @@ fn collect_x86_map_intermediate_values(func: &IrFunction) -> FxHashSet<u32> {
                     // register to register.  The web poisoning below keeps a
                     // homed source from ever meeting a slot-homed destination.
                     Instruction::Copy { dest, .. } => candidates.get(&dest.0) == Some(&class),
+                    // A by-value argument that travels in one vector
+                    // register of the value's width: the call sequence
+                    // stages it through `sse_load_arg` / `avx_load_arg_to`
+                    // (register home first), like every consumer above.
+                    Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. } => {
+                        let width = if (1..=3).contains(&class) { 32 } else { 16 };
+                        vector_call_argument_only(inst, info, value.0, width)
+                    }
                     _ => false,
                 };
                 if !legal {
@@ -12898,6 +13181,33 @@ fn collect_x86_map_intermediate_values(func: &IrFunction) -> FxHashSet<u32> {
     // a loss from homing — drop those.
     drop_return_only_vector_results(func, &mut out);
     out
+}
+
+/// Whether every mention of `value` in the call `inst` is a by-value
+/// argument that the x86-64 call sequence stages into ONE vector register of
+/// `width` bytes (`call_abi::x86_64_vector_register_args`, the emission's
+/// own classification).  The callee of an indirect call, an argument that
+/// overflows to the stack, a pointer argument and a vector of another width
+/// are all mentions this answers `false` for: the value would be read as an
+/// address there.
+fn vector_call_argument_only(
+    inst: &Instruction,
+    info: &crate::ir::reexports::CallInfo,
+    value: u32,
+    width: usize,
+) -> bool {
+    let mut mentions = 0usize;
+    for_each_operand_in_instruction(inst, |op| {
+        mentions += usize::from(matches!(op, Operand::Value(v) if v.0 == value));
+    });
+    let staged = crate::backend::call_abi::x86_64_vector_register_args(info)
+        .into_iter()
+        .filter(|&(index, bytes)| {
+            bytes == width
+                && matches!(info.args.get(index), Some(Operand::Value(v)) if v.0 == value)
+        })
+        .count();
+    mentions != 0 && mentions == staged
 }
 
 /// Remove from `set` every value whose ONLY consumer is a `Return`
@@ -13106,6 +13416,12 @@ fn is_scalar_fp(ty: &IrType) -> bool {
 ///
 /// Copy propagation is what makes loop-carried FP accumulators (Copy form
 /// after phi elimination) visible to the scan.
+///
+/// `fp_extract_homes` admits the lane a vector extract produces
+/// (`RaConfig::no_fp_extract_homes` withdraws it).  The four extracts are
+/// named, not derived from `result_type()`: an intrinsic that gains a scalar
+/// FP result type later is not thereby given a register its emitter was
+/// never written to store into.
 fn collect_f64_values(func: &IrFunction, fp_extract_homes: bool) -> FxHashSet<u32> {
     use crate::ir::intrinsics::IntrinsicOp as O;
 
@@ -13175,7 +13491,13 @@ fn collect_f64_values(func: &IrFunction, fp_extract_homes: bool) -> FxHashSet<u3
                         | O::VecHorizontalAddF32x8
                         | O::VecHorizontalAddF32x4
                 ) || (fp_extract_homes
-                    && inst.result_type().as_ref().is_some_and(is_scalar_fp)) =>
+                    && matches!(
+                        op,
+                        O::VecExtractLaneF32x4
+                            | O::VecExtractLaneF32x8
+                            | O::VecExtractLaneF64x2
+                            | O::VecExtractLaneF64x4
+                    )) =>
                 {
                     f64_values.insert(d.0);
                 }
@@ -15144,6 +15466,35 @@ fn phi_src_bound_to_other_reg(
     blocked
 }
 
+/// The same-home class of a phi pair: the values proven to share one home
+/// by the pairs applied so far, plus this candidate's own link. In a Part-2
+/// chain the phi dest rides with its upstream dest (v48 co-resides with v46
+/// once `{v46, v48}` is applied), and treating it as a conflicting holder
+/// would silently break the chain link (`{v48, v42}` rejected for
+/// "conflict" with v46).
+fn phi_same_home_class(
+    applied: &[PhiCoalesceCandidate],
+    backedge_src: u32,
+    phi_dest: u32,
+) -> FxHashSet<u32> {
+    let mut same_home: FxHashSet<u32> = FxHashSet::default();
+    same_home.insert(backedge_src);
+    same_home.insert(phi_dest);
+    let mut stack = vec![backedge_src, phi_dest];
+    while let Some(v) = stack.pop() {
+        for p in applied {
+            if p.phi_dest == v || p.backedge_src == v {
+                for &w in [p.phi_dest, p.backedge_src].iter() {
+                    if same_home.insert(w) {
+                        stack.push(w);
+                    }
+                }
+            }
+        }
+    }
+    same_home
+}
+
 fn apply_phi_coalesce_assignments_with_config(
     func: &IrFunction,
     liveness: &LivenessResult,
@@ -15352,28 +15703,22 @@ fn apply_phi_coalesce_assignments_with_config(
             }
         }
 
-        if let Some(&src_iv) = iv_map.get(&backedge_src) {
-            // Same-home class: the values proven to share this home by the
-            // pairs applied so far, plus this candidate's own link. In a
-            // Part-2 chain the phi dest rides with its upstream dest (v48
-            // co-resides with v46 once `{v46, v48}` is applied), and
-            // treating it as a conflicting holder would silently break the
-            // chain link (`{v48, v42}` rejected for "conflict" with v46).
-            let mut same_home: FxHashSet<u32> = FxHashSet::default();
-            same_home.insert(backedge_src);
-            same_home.insert(phi_dest);
-            let mut stack = vec![backedge_src, phi_dest];
-            while let Some(v) = stack.pop() {
-                for p in &applied {
-                    if p.phi_dest == v || p.backedge_src == v {
-                        for &w in [p.phi_dest, p.backedge_src].iter() {
-                            if same_home.insert(w) {
-                                stack.push(w);
-                            }
-                        }
-                    }
-                }
+        // Bisect aid: CCC_PHI_COALESCE_SKIP=<src-id,...> vetoes the
+        // destructive update for the listed backedge sources (optionally
+        // scoped with CCC_PHI_COALESCE_FUNC=<function name>). Ahead of the
+        // blockers: moving them out of the way is a part of the update,
+        // and one of them may take the home this source would have left.
+        if phi_coalesce_skip_listed_with_config(func, backedge_src, ra_config) {
+            if ra_config.debug_phi_coalesce {
+                lccc::cli::stderr_line(format_args!(
+                    "[PHI_COALESCE] fn={} SKIPPED (env) dest=v{} src=v{} r{}",
+                    func.name, phi_dest, backedge_src, reg.0
+                ));
             }
+            continue;
+        }
+        if let Some(&src_iv) = iv_map.get(&backedge_src) {
+            let same_home = phi_same_home_class(&applied, backedge_src, phi_dest);
             let blockers = phi_home_blockers(
                 liveness,
                 iv_map,
@@ -15393,6 +15738,13 @@ fn apply_phi_coalesce_assignments_with_config(
                         assignments,
                         &applied,
                         reg,
+                        (
+                            backedge_src,
+                            seg_cov
+                                .as_ref()
+                                .and_then(|cov| cov.get(&backedge_src))
+                                .map_or(std::slice::from_ref(&src_iv), Vec::as_slice),
+                        ),
                     )
                 });
             if has_conflict {
@@ -15416,18 +15768,6 @@ fn apply_phi_coalesce_assignments_with_config(
                 }
                 continue;
             }
-        }
-        // Bisect aid: CCC_PHI_COALESCE_SKIP=<src-id,...> vetoes the
-        // destructive update for the listed backedge sources (optionally
-        // scoped with CCC_PHI_COALESCE_FUNC=<function name>).
-        if phi_coalesce_skip_listed_with_config(func, backedge_src, ra_config) {
-            if ra_config.debug_phi_coalesce {
-                lccc::cli::stderr_line(format_args!(
-                    "[PHI_COALESCE] fn={} SKIPPED (env) dest=v{} src=v{} r{}",
-                    func.name, phi_dest, backedge_src, reg.0
-                ));
-            }
-            continue;
         }
         if ra_config.debug_phi_coalesce {
             lccc::cli::stderr_line(format_args!(
@@ -15488,13 +15828,23 @@ fn try_rehome_conflict_blockers(
     assignments: &mut FxHashMap<u32, PhysReg>,
     applied: &[PhiCoalesceCandidate],
     phi_reg: PhysReg,
+    leaving: (u32, &[(u32, u32)]),
 ) -> bool {
     let rdx: Vec<u32> = if ctx.caller_saved.iter().any(|r| r.0 == 16) {
         collect_x64_rdx_clobber_points(func)
     } else {
         Vec::new()
     };
-    rehome_phi_blockers(ctx, blockers, iv_map, assignments, applied, phi_reg, &rdx)
+    rehome_phi_blockers(
+        ctx,
+        blockers,
+        iv_map,
+        assignments,
+        applied,
+        phi_reg,
+        leaving,
+        &rdx,
+    )
 }
 
 fn rehome_caller_target_ok(
@@ -15555,6 +15905,20 @@ fn rehome_caller_target_ok(
 ///   are constraints AT a call point, so none of Phase 2's call-argument
 ///   waves can apply to it.
 ///
+/// The home the back-edge source leaves (`leaving`: the source and where
+/// it is alive) is a target like any other of its pool, and it is free by
+/// another argument than the rest: where the source is alive it is the one
+/// holder of its register, and with the blockers gone it moves to the
+/// phi's. A blocker that lies strictly inside one piece of the source's
+/// life therefore finds that register empty, whatever the envelopes of the
+/// other values in it say (they share it through holes; csv_field_sum's
+/// `c = *++p` had a parameter around its whole digit loop in the same
+/// register, and both latch copies stayed: 12 instructions a digit for
+/// 10). Strictly inside, because two values may share a register at the
+/// point where one dies and the other is born. Not for a source in a
+/// copy-coalesce group or in an applied pair: its partners hold the same
+/// register while it is alive, and they stay.
+///
 /// x86-64 only (the caller gates it): the i686 callee-saved %esi/%edi have
 /// no byte forms, and no other target's allocator was measured with it.
 /// Returns true after committing the moves.
@@ -15565,6 +15929,7 @@ fn rehome_phi_blockers(
     assignments: &mut FxHashMap<u32, PhysReg>,
     applied: &[PhiCoalesceCandidate],
     phi_reg: PhysReg,
+    leaving: (u32, &[(u32, u32)]),
     rdx_clobbers: &[u32],
 ) -> bool {
     let overlaps = |a: (u32, u32), b: (u32, u32)| a.0 <= b.1 && b.0 <= a.1;
@@ -15573,13 +15938,25 @@ fn rehome_phi_blockers(
             .and_then(|h| h.param_restricted)
             .is_some_and(|p| p.contains(&v))
     };
+    let in_applied_pair = |v: u32| {
+        applied
+            .iter()
+            .any(|p| p.phi_dest == v || p.backedge_src == v)
+    };
+    // The register the source leaves, and where the source alone holds it.
+    let vacated: Option<(PhysReg, &[(u32, u32)])> = {
+        let (source, alive) = leaving;
+        assignments
+            .get(&source)
+            .copied()
+            .filter(|home| {
+                home.0 != phi_reg.0 && !ctx.groups.contains(&source) && !in_applied_pair(source)
+            })
+            .map(|home| (home, alive))
+    };
     let mut moves: Vec<(u32, PhysReg)> = Vec::with_capacity(blockers.len());
     for &b in blockers {
-        let pinned = ctx.groups.contains(&b)
-            || is_param(b)
-            || applied
-                .iter()
-                .any(|p| p.phi_dest == b || p.backedge_src == b);
+        let pinned = ctx.groups.contains(&b) || is_param(b) || in_applied_pair(b);
         let Some(&b_iv) = iv_map.get(&b).filter(|_| !pinned) else {
             return false;
         };
@@ -15595,6 +15972,11 @@ fn rehome_phi_blockers(
         // `v816[127,128] v817[128,129] v819[129,130]` chain into three
         // registers and the move failed.
         let occupancy = |r: PhysReg, moves: &[(u32, PhysReg)]| {
+            if vacated.is_some_and(|(home, alive)| {
+                home.0 == r.0 && alive.iter().any(|&(s, e)| s < b_iv.0 && b_iv.1 < e)
+            }) {
+                return (true, true);
+            }
             let mut used = moves.iter().any(|&(_, h)| h.0 == r.0);
             for (&v, &h) in assignments.iter() {
                 if h.0 != r.0 || v == b {
@@ -16540,7 +16922,7 @@ mod ra_config_tests {
         switch!(no_reduction_vecreg, "CCC_NO_REDUCTION_VECREG");
         switch!(no_map_vecreg, "CCC_NO_MAP_VECREG");
         switch!(no_fp_copy_web, "CCC_NO_FP_COPY_WEB");
-        switch!(fp_extract_homes, "CCC_FP_EXTRACT_HOMES");
+        switch!(no_fp_extract_homes, "CCC_NO_FP_EXTRACT_HOMES");
         switch!(caller_save_spanning, "CCC_CALLER_SAVE_SPANNING");
         switch!(no_cold_call_split, "CCC_NO_COLD_CALL_SPLIT");
         switch!(no_phi_blocker_rehome, "CCC_NO_PHI_BLOCKER_REHOME");
@@ -18141,18 +18523,17 @@ mod phi_coalesce_tests {
         (func, cand)
     }
 
-    /// Runs the production apply path (blocker re-homing enabled) on x86-64.
-    fn apply_with_rehome(
+    /// The production apply path (blocker re-homing enabled) on x86-64.
+    fn apply_rehoming(
         func: &IrFunction,
         cand: PhiCoalesceCandidate,
         assignments: &mut FxHashMap<u32, PhysReg>,
         callee_saved: &[PhysReg],
         member_of: &FxHashMap<u32, u32>,
-    ) -> usize {
+    ) -> Vec<PhiCoalesceCandidate> {
         use crate::common::types::{set_target_elf_machine, target_elf_machine};
         let liveness = compute_live_intervals(func);
         let iv_map = interval_map(&liveness);
-        let before = assignments.clone();
         let saved = target_elf_machine();
         set_target_elf_machine(crate::backend::elf::EM_X86_64);
         // r11, r10, r8, r9, rdi, rsi
@@ -18169,6 +18550,21 @@ mod phi_coalesce_tests {
             &RaConfig::default(),
         );
         set_target_elf_machine(saved);
+        applied
+    }
+
+    /// `apply_rehoming`, and the envelopes of what shares a register checked.
+    fn apply_with_rehome(
+        func: &IrFunction,
+        cand: PhiCoalesceCandidate,
+        assignments: &mut FxHashMap<u32, PhysReg>,
+        callee_saved: &[PhysReg],
+        member_of: &FxHashMap<u32, u32>,
+    ) -> usize {
+        let liveness = compute_live_intervals(func);
+        let iv_map = interval_map(&liveness);
+        let before = assignments.clone();
+        let applied = apply_rehoming(func, cand, assignments, callee_saved, member_of);
         // Whatever moved, no two distinct homes may overlap (inclusive),
         // except the applied pair itself and co-tenants the input already
         // had (a two-address chain touching at its death point keeps that
@@ -18405,6 +18801,302 @@ mod phi_coalesce_tests {
         assert_eq!(assignments.get(&5), Some(&PhysReg(14)));
     }
 
+    /// csv_field_sum's digit loop: the back-edge source `v2` is live out of
+    /// the loop, and behind the loop a temporary `v5` that begins and ends
+    /// while `v2` is alive was given the phi's home. Every other register
+    /// is taken for the length of `v5`, so the one place for it is the
+    /// register `v2` leaves. `around`, if asked for, shares that register
+    /// with `v2`: it is alive ahead of the loop and in a block behind the
+    /// exit, on a way round the loop, and its envelope covers all of it.
+    /// `touch` lets `v5` begin where that piece of `v2`'s life begins (the
+    /// top of the exit block) or end at the very point `v2` ends.
+    fn exchange_fixture(around: bool, touch: Touch) -> (IrFunction, PhiCoalesceCandidate) {
+        let mut func = IrFunction::new("exchange".to_string(), IrType::I32, vec![], false);
+        let add = |dest: u32, lhs: Operand, rhs: Operand| Instruction::BinOp {
+            dest: Value(dest),
+            op: IrBinOp::Add,
+            lhs,
+            rhs,
+            ty: IrType::I32,
+        };
+        let val = |v: u32| Operand::Value(Value(v));
+        let num = |n: i32| Operand::Const(IrConst::I32(n));
+        let constant = |dest: u32, n: i32| Instruction::Copy {
+            dest: Value(dest),
+            src: num(n),
+        };
+        let mut entry = vec![
+            constant(6, 0),
+            Instruction::Copy {
+                dest: Value(1),
+                src: val(6),
+            },
+        ];
+        // What holds the other registers from here to the end; the last
+        // of them has no home unless a test gives it one.
+        entry.extend((20..25).map(|v| constant(v, v as i32)));
+        if around {
+            entry.push(constant(30, 30));
+        }
+        // The source is alive from the top of this block; the temporary
+        // begins behind that.
+        let mut exit = Vec::new();
+        if touch != Touch::Start {
+            exit.push(add(8, val(21), num(1)));
+        }
+        exit.push(add(5, val(20), num(7)));
+        if touch == Touch::End {
+            // `v2` and `v5` are both read last by the same instruction.
+            exit.push(add(9, val(2), val(5)));
+        } else {
+            exit.push(add(4, val(5), num(1)));
+            exit.push(add(9, val(2), val(4)));
+        }
+        exit.extend((20..25).map(|v| add(v + 20, val(9), val(v))));
+        func.blocks = vec![
+            block(
+                0,
+                entry,
+                if around {
+                    Terminator::CondBranch {
+                        cond: val(6),
+                        true_label: BlockId(1),
+                        false_label: BlockId(4),
+                    }
+                } else {
+                    Terminator::Branch(BlockId(1))
+                },
+            ),
+            block(
+                1,
+                vec![add(2, val(1), num(1))],
+                Terminator::CondBranch {
+                    cond: val(2),
+                    true_label: BlockId(2),
+                    false_label: BlockId(3),
+                },
+            ),
+            block(
+                2,
+                vec![Instruction::Copy {
+                    dest: Value(1),
+                    src: val(2),
+                }],
+                Terminator::Branch(BlockId(1)),
+            ),
+            block(3, exit, Terminator::Return(Some(val(44)))),
+        ];
+        if around {
+            func.blocks
+                .push(block(4, vec![], Terminator::Return(Some(val(30)))));
+        }
+        func.next_value_id = 45;
+        let cand = PhiCoalesceCandidate {
+            phi_dest: 1,
+            backedge_src: 2,
+            block_idx: 2,
+            source_block_idx: 1,
+            source_def_idx: 0,
+            copy_idx: 0,
+        };
+        (func, cand)
+    }
+
+    /// Where the temporary of `exchange_fixture` meets an end of the piece
+    /// of the source's life it lies in.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Touch {
+        No,
+        Start,
+        End,
+    }
+
+    /// The homes of `exchange_fixture`: the phi and the temporary in %rdi,
+    /// the source in %r11 (with `around`, if there), the rest taken.
+    fn exchange_homes(around: bool) -> FxHashMap<u32, PhysReg> {
+        let mut homes: FxHashMap<u32, PhysReg> = [
+            (1, PhysReg(14)),
+            (2, PhysReg(10)),
+            (5, PhysReg(14)),
+            (20, PhysReg(11)),
+            (21, PhysReg(12)),
+            (22, PhysReg(13)),
+            (23, PhysReg(15)),
+        ]
+        .into_iter()
+        .collect();
+        if around {
+            homes.insert(30, PhysReg(10));
+        }
+        homes
+    }
+
+    /// No two values of one register are alive at one point, the phi and
+    /// its source apart: the invariant the exchange rests on and has to
+    /// leave behind.
+    fn assert_one_holder_a_point(
+        func: &IrFunction,
+        homes: &FxHashMap<u32, PhysReg>,
+        applied: &[PhiCoalesceCandidate],
+    ) {
+        let liveness = compute_live_intervals(func);
+        let alive = owned_live_segments(&liveness, &FxHashMap::default());
+        for (&a, &ra) in homes {
+            for (&b, &rb) in homes {
+                let pair = applied.iter().any(|p| {
+                    [p.phi_dest, p.backedge_src] == [a, b] || [p.backedge_src, p.phi_dest] == [a, b]
+                });
+                if a == b || ra != rb || pair {
+                    continue;
+                }
+                for &(s, e) in &alive[&a] {
+                    for &(t, f) in &alive[&b] {
+                        assert!(
+                            e < t || f < s,
+                            "v{a} [{s},{e}] and v{b} [{t},{f}] share r{}: {homes:?}",
+                            ra.0
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn phi_blocker_takes_the_home_the_source_leaves() {
+        for around in [false, true] {
+            let (func, cand) = exchange_fixture(around, Touch::No);
+            let initial = exchange_homes(around);
+            assert_one_holder_a_point(&func, &initial, &[]);
+            if around {
+                // The fixture is what it says: the value around the loop has
+                // a hole where the source and the temporary are alive, and
+                // an envelope over both.
+                let liveness = compute_live_intervals(&func);
+                let iv = interval_map(&liveness);
+                assert!(iv[&30].0 < iv[&5].0 && iv[&5].1 < iv[&30].1, "{iv:?}");
+            }
+            let mut homes = initial.clone();
+            let applied = apply_rehoming(&func, cand, &mut homes, &[], &FxHashMap::default());
+            assert_eq!(applied.len(), 1, "around {around}: {homes:?}");
+            assert_eq!(homes[&2], PhysReg(14), "the source has the phi's home");
+            assert_eq!(homes[&5], PhysReg(10), "and the temporary the source's");
+            assert_one_holder_a_point(&func, &homes, &applied);
+            // Nothing else moved.
+            for (v, home) in &initial {
+                if ![2, 5].contains(v) {
+                    assert_eq!(homes[v], *home, "v{v}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn phi_blocker_exchange_fails_closed() {
+        let none: FxHashMap<u32, u32> = FxHashMap::default();
+        // The temporary begins or ends where the piece of the source's life
+        // does: two values may share a register at such a point, so the
+        // source's life proves nothing about it.
+        let initial = exchange_homes(false);
+        for touch in [Touch::Start, Touch::End] {
+            let (func, cand) = exchange_fixture(false, touch);
+            let mut homes = initial.clone();
+            assert!(apply_rehoming(&func, cand, &mut homes, &[], &none).is_empty());
+            assert_eq!(homes, initial);
+        }
+
+        let (func, cand) = exchange_fixture(false, Touch::No);
+        // A source in a copy-coalesce group: its partners hold the same
+        // register while it is alive, and they stay.
+        let grouped: FxHashMap<u32, u32> = [(2, 40)].into_iter().collect();
+        let mut homes = initial.clone();
+        assert!(apply_rehoming(&func, cand, &mut homes, &[], &grouped).is_empty());
+        assert_eq!(homes, initial);
+
+        // The source's register is in neither pool (%rdx, 16, is not one of
+        // the body-safe caller-saved registers of this fixture): what was
+        // right for the source's own admission says nothing of a temporary.
+        let mut elsewhere = initial.clone();
+        elsewhere.insert(2, PhysReg(16));
+        elsewhere.insert(24, PhysReg(10));
+        let mut homes = elsewhere.clone();
+        assert!(apply_rehoming(&func, cand, &mut homes, &[], &none).is_empty());
+        assert_eq!(homes, elsewhere);
+
+        // A callee-saved register the source holds is saved already: taken.
+        let mut saved = initial.clone();
+        saved.insert(2, PhysReg(1));
+        let mut homes = saved.clone();
+        let applied = apply_rehoming(&func, cand, &mut homes, &[PhysReg(1)], &none);
+        assert_eq!(applied.len(), 1, "{homes:?}");
+        assert_eq!((homes[&2], homes[&5]), (PhysReg(14), PhysReg(1)));
+        assert_one_holder_a_point(&func, &homes, &applied);
+
+        // A source that an earlier pair of this run tied to another value:
+        // that one is in the register too. (Asked of the rule itself; the
+        // same question without the pair is answered yes.)
+        let liveness = compute_live_intervals(&func);
+        let iv_map = interval_map(&liveness);
+        let alive = owned_live_segments(&liveness, &none);
+        let caller_saved = [10, 11, 12, 13, 14, 15].map(PhysReg);
+        let ctx = PhiBlockerRehome {
+            groups: FxHashSet::default(),
+            callee_saved: &[],
+            caller_saved: &caller_saved,
+            liveness: &liveness,
+            hazards: None,
+            debug_fn: None,
+        };
+        let tied = PhiCoalesceCandidate {
+            phi_dest: 2,
+            backedge_src: 43,
+            ..cand
+        };
+        for (pairs, moved) in [(vec![], true), (vec![tied], false)] {
+            let mut homes = initial.clone();
+            assert_eq!(
+                rehome_phi_blockers(
+                    &ctx,
+                    &[5],
+                    &iv_map,
+                    &mut homes,
+                    &pairs,
+                    PhysReg(14),
+                    (2, &alive[&2]),
+                    &[],
+                ),
+                moved
+            );
+            assert_eq!(homes[&5], PhysReg(if moved { 10 } else { 14 }));
+        }
+
+        // The veto of `CCC_PHI_COALESCE_SKIP` comes ahead of the blockers:
+        // a temporary moved into the home of a source that then stays would
+        // be two values in one register.
+        let config = RaConfig {
+            phi_coalesce_skip: Some("2".to_string()),
+            ..RaConfig::default()
+        };
+        let liveness = compute_live_intervals(&func);
+        let caller_saved = [10, 11, 12, 13, 14, 15].map(PhysReg);
+        let machine = crate::common::types::target_elf_machine();
+        crate::common::types::set_target_elf_machine(crate::backend::elf::EM_X86_64);
+        let mut homes = initial.clone();
+        let applied = apply_phi_coalesce_assignments_with_config(
+            &func,
+            &liveness,
+            &interval_map(&liveness),
+            &[cand],
+            &mut homes,
+            &[],
+            Some((&none, &caller_saved)),
+            None,
+            &config,
+        );
+        crate::common::types::set_target_elf_machine(machine);
+        assert!(applied.is_empty());
+        assert_eq!(homes, initial);
+    }
     /// loop_rotate_seq_loops shape: the rotated loop's backedge source `s`
     /// is LIVE ACROSS the exit block's printf call, but the (def, copy)
     /// window itself contains no call.  Re-homing `s` into the phi's
@@ -21406,6 +22098,239 @@ mod sse_destructive_tests {
         allocate_vector_registers_destructive(func, &candidates, pool, &|_| false, &liveness)
             .into_iter()
             .collect()
+    }
+
+    // ---- vectors on their way to a call ----
+
+    /// `dest = call g(args...)`: every argument a 16-byte vector by value,
+    /// the result (when there is one) a 16-byte vector in `%xmm0`.
+    fn vector_call(dest: Option<u32>, args: &[u32]) -> Instruction {
+        use crate::common::types::EightbyteClass::{Sse, SseUp};
+        let n = args.len();
+        Instruction::Call {
+            func: "g".to_string(),
+            info: crate::ir::reexports::CallInfo {
+                dest: dest.map(Value),
+                args: args.iter().map(|a| v(*a)).collect(),
+                arg_types: vec![IrType::Ptr; n],
+                return_type: if dest.is_some() {
+                    IrType::I128
+                } else {
+                    IrType::Void
+                },
+                num_fixed_args: n,
+                struct_arg_sizes: vec![Some(16); n],
+                struct_arg_aligns: vec![Some(16); n],
+                struct_arg_classes: vec![vec![Sse, SseUp]; n],
+                struct_arg_fp_agg_classes: vec![None; n],
+                struct_arg_is_f128_sse: vec![false; n],
+                ret_is_vector128: dest.is_some(),
+                ret_is_f128_sse: dest.is_some(),
+                ..Default::default()
+            },
+        }
+    }
+
+    /// A 16-byte vector producer.
+    fn zero(dest: u32) -> Instruction {
+        Instruction::Intrinsic {
+            dest: Some(Value(dest)),
+            op: O::VecZeroF32x4,
+            dest_ptr: None,
+            args: vec![],
+        }
+    }
+
+    fn copy(dest: u32, src: u32) -> Instruction {
+        Instruction::Copy {
+            dest: Value(dest),
+            src: v(src),
+        }
+    }
+
+    fn pointer_param(dest: u32) -> Instruction {
+        Instruction::ParamRef {
+            dest: Value(dest),
+            param_idx: 0,
+            ty: IrType::Ptr,
+        }
+    }
+
+    #[test]
+    fn a_vector_that_only_travels_to_a_call_is_a_candidate() {
+        let func = mkfunc(vec![block(
+            0,
+            vec![zero(1), copy(2, 1), vector_call(None, &[2, 1])],
+            Terminator::Return(None),
+        )]);
+        let candidates = collect_sse128_chain_values(&func);
+        assert!(
+            candidates.contains(&2),
+            "a copy of a vector, passed by value"
+        );
+        assert!(
+            candidates.contains(&1),
+            "an intrinsic result, passed by value"
+        );
+    }
+
+    /// The operand of a by-value vector argument may be the ADDRESS of the
+    /// vector, and an address is as likely to be defined by copies as a
+    /// vector is.  A pointer homed in `%xmm15` would be staged as 16 bytes
+    /// of vector.
+    #[test]
+    fn an_address_that_travels_to_a_call_is_never_a_candidate() {
+        // `g(*r)` with `r = c ? p : q`: one value, two copies of pointers.
+        let join = mkfunc(vec![
+            block(
+                0,
+                vec![pointer_param(1), pointer_param(3)],
+                Terminator::CondBranch {
+                    cond: v(9),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            block(1, vec![copy(2, 1)], Terminator::Branch(BlockId(3))),
+            block(2, vec![copy(2, 3)], Terminator::Branch(BlockId(3))),
+            block(3, vec![vector_call(None, &[2])], Terminator::Return(None)),
+        ]);
+        assert!(!collect_sse128_chain_values(&join).contains(&2));
+
+        // A pointer walked by a loop: `r = r + 1` is a copy of address
+        // arithmetic into the same value.
+        let walk = mkfunc(vec![
+            block(
+                0,
+                vec![pointer_param(1), copy(2, 1)],
+                Terminator::Branch(BlockId(1)),
+            ),
+            block(
+                1,
+                vec![
+                    Instruction::GetElementPtr {
+                        dest: Value(4),
+                        base: Value(2),
+                        offset: Operand::Const(IrConst::I64(16)),
+                        ty: IrType::Ptr,
+                    },
+                    copy(2, 4),
+                ],
+                Terminator::CondBranch {
+                    cond: v(9),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            block(2, vec![vector_call(None, &[2])], Terminator::Return(None)),
+        ]);
+        assert!(!collect_sse128_chain_values(&walk).contains(&2));
+    }
+
+    #[test]
+    fn vectors_by_definition_are_fed_by_producers_through_copies_only() {
+        // v2: a join of a vector and a call result -- a vector.
+        // v6: a join of a vector and a pointer -- not one.
+        // v7 <-> v8: copies of each other that nothing feeds -- not vectors.
+        // v10: a copy of a constant -- not one.
+        let func = mkfunc(vec![block(
+            0,
+            vec![
+                zero(1),
+                vector_call(Some(3), &[1]),
+                copy(2, 1),
+                copy(2, 3),
+                pointer_param(5),
+                copy(6, 1),
+                copy(6, 5),
+                copy(7, 8),
+                copy(8, 7),
+                root(10),
+                copy(11, 2),
+            ],
+            Terminator::Return(None),
+        )]);
+        let vectors = vector128_values_by_definition(&func);
+        for id in [1, 2, 3, 11] {
+            assert!(vectors.contains(&id), "v{id} is a vector");
+        }
+        for id in [5, 6, 7, 8, 10] {
+            assert!(!vectors.contains(&id), "v{id} is not a vector");
+        }
+    }
+
+    /// `for (...) a = g(a, b);` -- `a` enters and leaves the loop block
+    /// live, and the call lies inside that block, but the `a` the call was
+    /// handed is not read again: the next instruction that names `a`
+    /// redefines it.  It is homed.
+    fn accumulator_loop(reads_after_the_call: bool) -> IrFunction {
+        let mut body = vec![vector_call(Some(9), &[20, 1])];
+        if reads_after_the_call {
+            body.push(chain(12, O::VecAddF32x4, 9, 20));
+        }
+        body.push(copy(20, 9));
+        mkfunc(vec![
+            block(
+                0,
+                vec![zero(1), zero(2), copy(20, 2)],
+                Terminator::Branch(BlockId(1)),
+            ),
+            block(
+                1,
+                body,
+                Terminator::CondBranch {
+                    cond: v(8),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            block(2, vec![sink(20)], Terminator::Return(None)),
+        ])
+    }
+
+    #[test]
+    fn a_loop_accumulator_redefined_after_its_call_is_homed() {
+        let func = accumulator_loop(false);
+        let pool = vec![PhysReg(32), PhysReg(33)];
+        let home = run(&func, &pool);
+        assert!(home.contains_key(&20), "the accumulator: {home:?}");
+        // `b` (v1) is read by every round's call: it spans the call.
+        assert!(
+            !home.contains_key(&1),
+            "a value live across the call: {home:?}"
+        );
+    }
+
+    #[test]
+    fn a_value_read_after_its_call_keeps_its_slot() {
+        let func = accumulator_loop(true);
+        let pool = vec![PhysReg(32), PhysReg(33)];
+        let home = run(&func, &pool);
+        assert!(
+            !home.contains_key(&20),
+            "read after the call returns: {home:?}"
+        );
+    }
+
+    #[test]
+    fn value_read_after_call_scans_the_calls_block() {
+        let func = accumulator_loop(false);
+        let liveness = compute_live_intervals(&func);
+        // Block 1 starts with the call.
+        let call_point = liveness.block_starts[1];
+        assert!(!value_read_after_call(&func, &liveness, 20, call_point));
+        // `b` is never redefined: the block ends first.
+        assert!(value_read_after_call(&func, &liveness, 1, call_point));
+        let func = accumulator_loop(true);
+        let liveness = compute_live_intervals(&func);
+        assert!(value_read_after_call(
+            &func,
+            &liveness,
+            20,
+            liveness.block_starts[1]
+        ));
+        // A point that is no instruction of any block answers "read".
+        assert!(value_read_after_call(&func, &liveness, 20, u32::MAX));
     }
 
     #[test]

@@ -397,9 +397,14 @@ pub(crate) fn sibcall_block_hint(
     }
     let dest = match last {
         Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. } => info.dest,
-        _ => return None,
+        _ => return vector_result_tail_hint(block, use_counts),
     };
-    let hint = || Some(SibcallHint { instruction_index });
+    let hint = || {
+        Some(SibcallHint {
+            instruction_index,
+            skips_result_reload: false,
+        })
+    };
     match (dest, &block.terminator) {
         (Some(v), Terminator::Return(Some(Operand::Value(w)))) if *w == v => {
             // Single-use: the value's one use anywhere is this Return.
@@ -421,6 +426,90 @@ pub(crate) fn sibcall_block_hint(
         (None, Terminator::Return(None)) => hint(),
         _ => None,
     }
+}
+
+/// The sibling-call shape of `return h(a, b);` when `h` returns a vector in
+/// `%ymm0`/`%zmm0`.
+///
+/// The IR has no value wide enough to be such a result, so the call hands
+/// over a buffer and the caller reads it back:
+///
+/// ```text
+///   call h(%buf, a, b)        ; argument 0 in the IR, no argument in the ABI:
+///                             ; the CALLER stores `%ymm0` through it
+///   %v = VecLoad(%buf, 0)     ; ... and loads what it stored
+///   Return(%v)                ; ... into `%ymm0`
+/// ```
+///
+/// which is the callee's `%ymm0` handed to this function's caller by way of
+/// 32 bytes of stack.  The block matches when the call is its last
+/// instruction but one, the last is a whole-register load of exactly the
+/// result from the buffer, the block returns that load, and nothing else
+/// reads any of the three: the buffer is named by the call and the load
+/// only, the load by the `Return` only, and the call's own IR result (the
+/// buffer's address) by nothing.  A returns-twice callee is refused as in
+/// the plain shape.
+///
+/// Only the 256-bit result has whole-register `VecLoad` families; a 512-bit
+/// result is read back through another shape and is not matched.
+fn vector_result_tail_hint(
+    block: &BasicBlock,
+    use_counts: &FxHashMap<u32, u8>,
+) -> Option<crate::backend::state::SibcallHint> {
+    use crate::ir::intrinsics::IntrinsicOp as O;
+    let instruction_index = block.instructions.len().checked_sub(2)?;
+    let call = &block.instructions[instruction_index];
+    if crate::backend::liveness::is_returns_twice_call(call) {
+        return None;
+    }
+    let (Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }) = call else {
+        return None;
+    };
+    let bytes = crate::backend::call_abi::hidden_vector_return_bytes(
+        info.is_sret,
+        &info.ret_eightbyte_classes,
+    )?;
+    let Some(Operand::Value(buffer)) = info.args.first() else {
+        return None;
+    };
+    let Instruction::Intrinsic {
+        dest: Some(reload),
+        op,
+        dest_ptr: None,
+        args,
+    } = &block.instructions[instruction_index + 1]
+    else {
+        return None;
+    };
+    let whole_result = bytes == 32
+        && matches!(
+            op,
+            O::VecLoadF32x8
+                | O::VecLoadF64x4
+                | O::VecLoadI32x8
+                | O::VecLoadI64x4
+                | O::VecLoadI16x16
+                | O::VecLoadI8x32
+        );
+    let from_buffer = matches!(
+        args.as_slice(),
+        [Operand::Value(p), Operand::Const(offset)] if p == buffer && offset.to_i64() == Some(0)
+    );
+    let returned = matches!(
+        &block.terminator,
+        Terminator::Return(Some(Operand::Value(v))) if v == reload
+    );
+    let uses = |id: u32| use_counts.get(&id).copied().unwrap_or(0);
+    (whole_result
+        && from_buffer
+        && returned
+        && uses(reload.0) == 1
+        && uses(buffer.0) == 2
+        && info.dest.is_none_or(|d| uses(d.0) == 0))
+    .then_some(crate::backend::state::SibcallHint {
+        instruction_index,
+        skips_result_reload: true,
+    })
 }
 
 /// Sibling-call site analysis, part 1 (see the call site in
@@ -452,15 +541,6 @@ pub(crate) fn sibcall_function_use_counts(
     }
     let refused = func.blocks.iter().any(|b| {
         b.instructions.iter().any(|inst| match inst {
-            // A live LOCAL alloca's address could reach the tail callee.
-            // Checked incoming MEMORY parameter homes are different:
-            // their storage belongs to the caller's argument area and
-            // remains above the tail callee's frame after our epilogue.
-            // Keep refusing every ordinary or dynamic local object.
-            Instruction::Alloca { dest, .. } => {
-                !incoming_byval_slots.contains_key(&dest.0)
-                    && sibcall_use_counts.get(&dest.0).copied().unwrap_or(0) > 0
-            }
             // Dynamic stack allocation: memory below %rsp, and the
             // epilogue would hand the tail callee unowned stack.
             Instruction::DynAlloca { .. } => true,
@@ -469,7 +549,23 @@ pub(crate) fn sibcall_function_use_counts(
             _ => false,
         })
     });
-    (!refused).then_some(sibcall_use_counts)
+    if refused {
+        return None;
+    }
+    // The address of a LOCAL object could reach the tail callee, which runs
+    // on the stack that held it.  A local that is only ever accessed -- a
+    // parameter that is read, a variable that is assigned and loaded, the
+    // stack object a vector waits in between two operations -- has no
+    // address anyone else holds, and the frame can go.  Checked incoming
+    // MEMORY parameter homes are different again: their storage belongs to
+    // the caller's argument area and remains above the tail callee's frame
+    // after our epilogue, so their address may go anywhere.
+    if crate::backend::local_escape::local_address_escapes(func, |id| {
+        incoming_byval_slots.contains_key(&id)
+    }) {
+        return None;
+    }
+    Some(sibcall_use_counts)
 }
 
 /// GEP/`Add`/`Sub` with a constant offset foldable into a Load/Store.
@@ -4686,6 +4782,35 @@ fn reduction_step(
         && matches!(addend, Operand::Value(a) if accumulator_dests.contains(&a.0))
 }
 
+/// A float `Sub` into the accumulator web whose PRODUCT is what carries the
+/// recurrence: one factor of the multiply is a member of the web and the
+/// other operand of the subtraction is not, as in `s' = s * a - x` and
+/// `s' = x - s * a`.
+///
+/// This is the opposite of a reduction step.  There the accumulator is the
+/// operand the product is subtracted from, and fusing would put the
+/// multiply's latency on a chain that had only the subtraction's.  Here the
+/// multiply IS on the chain -- the next `s` cannot start before `s * a` --
+/// and fusing takes it off: a multiply and a subtract (8 cycles on every x86
+/// core since Haswell) become one fused instruction (4).  Measured on an Ice
+/// Lake Xeon, ns per iteration: `s = s * a - x[i]` 2.41 split, 1.19 for GCC
+/// 16.2 and Clang 23.1.5, which fuse it.
+fn recurrence_product(
+    accumulator_dests: &FxHashSet<u32>,
+    factors: (&Operand, &Operand),
+    product: u32,
+    lhs: &Operand,
+    rhs: &Operand,
+) -> bool {
+    let carried =
+        |op: &Operand| matches!(op, Operand::Value(v) if accumulator_dests.contains(&v.0));
+    let other = match (lhs, rhs) {
+        (Operand::Value(v), other) | (other, Operand::Value(v)) if v.0 == product => other,
+        _ => return false,
+    };
+    (carried(factors.0) || carried(factors.1)) && !carried(other)
+}
+
 fn detect_mul_add_fusions(
     block: &BasicBlock,
     use_counts: &[u32],
@@ -4720,13 +4845,14 @@ fn detect_mul_add_fusions(
     let mut claimed_adds: FxHashSet<usize> = FxHashSet::default();
 
     for (idx, inst) in block.instructions.iter().enumerate() {
-        let (mul_dest, mul_ty) = match inst {
+        let (mul_dest, mul_ty, factors) = match inst {
             Instruction::BinOp {
                 dest,
                 op: IrBinOp::Mul,
+                lhs,
+                rhs,
                 ty,
-                ..
-            } => (dest, ty),
+            } => (dest, ty, (lhs, rhs)),
             _ => continue,
         };
         if (mul_ty.is_float() && !fuse_float)
@@ -4796,7 +4922,8 @@ fn detect_mul_add_fusions(
                 // Float Sub fusion: `a - b*c` -> fmsub, `b*c - a` -> fnmsub
                 // (both single-rounding, matching GCC -ffp-contract=fast).
                 // Subs whose dest is a loop-carried accumulator stay split
-                // (see accumulator_dests above).
+                // (see accumulator_dests above) -- unless the product is
+                // what carries the recurrence (`recurrence_product`).
                 Instruction::BinOp {
                     dest: sub_dest,
                     op: IrBinOp::Sub,
@@ -4806,7 +4933,14 @@ fn detect_mul_add_fusions(
                     ..
                 } if mul_ty.is_float()
                     && fuse_float_sub
-                    && !accumulator_dests.contains(&sub_dest.0) =>
+                    && (!accumulator_dests.contains(&sub_dest.0)
+                        || recurrence_product(
+                            accumulator_dests,
+                            factors,
+                            product_val,
+                            lhs,
+                            rhs,
+                        )) =>
                 {
                     add_idx = Some(scan);
                     add_lhs_r = Some(lhs);
@@ -4987,13 +5121,14 @@ fn detect_gap_fma_fusions(
     }
     let fp_int = FpIntHelper;
     for (idx, inst) in block.instructions.iter().enumerate() {
-        let (mul_dest, mul_ty) = match inst {
+        let (mul_dest, mul_ty, factors) = match inst {
             Instruction::BinOp {
                 dest,
                 op: IrBinOp::Mul,
+                lhs,
+                rhs,
                 ty,
-                ..
-            } => (dest, ty),
+            } => (dest, ty, (lhs, rhs)),
             _ => continue,
         };
         if !mul_ty.is_float() || matches!(mul_ty, IrType::F128) {
@@ -5066,13 +5201,17 @@ fn detect_gap_fma_fusions(
                     // between the multiply and the subtract).
                     let sub_ok = *partner_op == IrBinOp::Add || fuse_float_sub;
                     // Accumulator gate mirrors the adjacent detector: a
-                    // plain-Add reduction step (`reduction_step`) and any
+                    // plain-Add reduction step (`reduction_step`) and a
                     // Sub into the accumulator web stay split, since fusing
-                    // them lengthens the serial dependency chain.
+                    // them lengthens the serial dependency chain -- unless
+                    // the product is what carries the chain
+                    // (`recurrence_product`: `s = s * a - x[i]`, the load
+                    // of `x[i]` being the gap).
                     let chain_step = if *partner_op == IrBinOp::Add {
                         reduction_step(accumulator_dests, add_dest.0, mul_dest.0, lhs, rhs)
                     } else {
                         accumulator_dests.contains(&add_dest.0)
+                            && !recurrence_product(accumulator_dests, factors, mul_dest.0, lhs, rhs)
                     };
                     if mul_used
                         && add_ty == mul_ty
@@ -6246,6 +6385,72 @@ fn emit_init_fini_arrays(
     }
 }
 
+/// One `asm` statement of a naked function, whose body is its statements'
+/// text and nothing else.
+///
+/// The text is a template like any other (`common::asm_template`), and it
+/// used to be written out raw: the `%%rax` of an extended statement reached
+/// the assembler with both percent signs, and `jmp %P0` with an `"i"`
+/// operand as it stands.  GCC documents basic statements as the only ones
+/// to rely on in a naked function, and prints the others all the same
+/// (16.2: `movq %rax, %rbx`, `movq $42, %rbx`, `jmp target`).
+///
+/// A statement whose operands are all constants needs no register and no
+/// frame to print them, and goes the way of every statement.  Any other
+/// operand would have to be loaded by code a naked function does not have;
+/// its statement is printed with the reference left in, which the assembler
+/// reports.
+fn emit_naked_asm(cg: &mut dyn ArchCodegen, inst: &Instruction) {
+    use crate::backend::inline_asm::{
+        expand_dialect_alternatives, expand_unique_labels, has_unique_label_marker,
+    };
+    use crate::common::asm_constraints::constraint_is_immediate_only;
+    let Instruction::InlineAsm {
+        template,
+        outputs,
+        inputs,
+        clobbers,
+        operand_types,
+        goto_labels,
+        input_symbols,
+        seg_overrides,
+    } = inst
+    else {
+        return;
+    };
+    let constants_only = outputs.is_empty()
+        && goto_labels.is_empty()
+        && !inputs.is_empty()
+        && inputs
+            .iter()
+            .all(|(constraint, ..)| constraint_is_immediate_only(constraint));
+    if constants_only {
+        cg.emit_inline_asm_with_segs(
+            template,
+            outputs,
+            inputs,
+            clobbers,
+            operand_types,
+            goto_labels,
+            input_symbols,
+            seg_overrides,
+        );
+        return;
+    }
+    let text = expand_dialect_alternatives(template);
+    let text = if has_unique_label_marker(&text) {
+        let id = cg.state().next_label_id();
+        std::borrow::Cow::Owned(expand_unique_labels(&text, id))
+    } else {
+        text
+    };
+    if text.contains("%%") {
+        cg.emit_raw_inline_asm(&text.replace("%%", "%"));
+    } else {
+        cg.emit_raw_inline_asm(&text);
+    }
+}
+
 /// Frame-pointer names that inline asm may capture. Bare `"fp"` is *not*
 /// listed: it matches `fpsr` / `__fp16` and wrongly forces a frame pointer.
 fn template_mentions_frame_pointer(template: &str) -> bool {
@@ -6702,7 +6907,8 @@ fn generate_function_body(
                 if mc.record {
                     let lbl = mcount_label.as_deref().unwrap();
                     cg.state().emit_fmt(format_args!(
-                        ".section __mcount_loc,\"a\",@progbits,{}",
+                        ".section {},\"a\",@progbits,{}",
+                        mc.record_section_name(),
                         lbl
                     ));
                     // Raw non-text `.section` emission: invalidate so the
@@ -6735,7 +6941,8 @@ fn generate_function_body(
                     if let Some(lbl) = &mcount_label {
                         cg.state().emit_fmt(format_args!("{}:", lbl));
                     }
-                    cg.state().emit("call __fentry__");
+                    cg.state()
+                        .emit_fmt(format_args!("call {}", mc.fentry_symbol()));
                 } else {
                     // Classic `call mcount`: deferred until AFTER the frame is
                     // set up (push %rbp; mov %rsp,%rbp) — the mcount ABI reads
@@ -6758,9 +6965,7 @@ fn generate_function_body(
     if func.is_naked {
         for block in &func.blocks {
             for inst in &block.instructions {
-                if let Instruction::InlineAsm { template, .. } = inst {
-                    cg.emit_raw_inline_asm(template);
-                }
+                emit_naked_asm(cg, inst);
             }
         }
         if emit_cfi {
@@ -6791,19 +6996,38 @@ fn generate_function_body(
         )
         .is_none();
 
-    let has_inline_asm_fp = func.blocks.iter().any(|block| {
-        block.instructions.iter().any(|inst| {
-            if let Instruction::InlineAsm {
-                template, clobbers, ..
-            } = inst
-            {
-                template_mentions_frame_pointer(template)
-                    || clobbers.iter().any(|c| clobber_is_frame_pointer(c))
-            } else {
-                false
-            }
-        })
-    });
+    // An x86-64 statement that takes %rbp for itself (a clobber, a register
+    // variable) asks for the opposite of one that reads it: the function
+    // must not address its frame through a register the statement destroys.
+    // It used to get a frame pointer like the readers, and every slot access
+    // behind the statement went through the destroyed register. Now %rbp is
+    // an ordinary callee-saved register of such a function, as in GCC --
+    // and where the function cannot do without its frame pointer the
+    // statement is refused in GCC's words, below. (i686 decides the same in
+    // its own prologue; the other targets keep their rule.)
+    let asm_takes_frame_pointer = crate::common::types::target_elf_machine() == 62 // EM_X86_64
+        && func.blocks.iter().any(|block| {
+            block.instructions.iter().any(|inst| {
+                matches!(inst, Instruction::InlineAsm { outputs, inputs, clobbers, .. }
+                    if crate::backend::inline_asm::x86_asm_takes_frame_pointer(
+                        outputs, inputs, clobbers,
+                    ))
+            })
+        });
+    let has_inline_asm_fp = !asm_takes_frame_pointer
+        && func.blocks.iter().any(|block| {
+            block.instructions.iter().any(|inst| {
+                if let Instruction::InlineAsm {
+                    template, clobbers, ..
+                } = inst
+                {
+                    template_mentions_frame_pointer(template)
+                        || clobbers.iter().any(|c| clobber_is_frame_pointer(c))
+                } else {
+                    false
+                }
+            })
+        });
     let has_frame_address = func.blocks.iter().any(|block| {
         block.instructions.iter().any(|inst| {
             matches!(
@@ -6904,6 +7128,12 @@ fn generate_function_body(
     // by accident and makes one addressing mode -- the validated one -- total.
     if frame_size > i32::MAX as i64 {
         cg.state().omit_frame_pointer = false;
+    }
+    if asm_takes_frame_pointer && !cg.state_ref().omit_frame_pointer {
+        // GCC reports it at the end of the function, where it finds out.
+        let at = func.body_span.closing_delimiter().unwrap_or(func.body_span);
+        cg.state_ref()
+            .report_error(at, "bp cannot be used in 'asm' here");
     }
     cg.emit_prologue(func, frame_size);
     // Use counts must be visible to `emit_store_params`: the x86 prologue
@@ -7294,15 +7524,12 @@ fn generate_function_body(
 
     // Sibling-call site analysis (TODO-3 / §5b of the codegen-gaps ledger),
     // part 1: the function-level guards and the whole-function use counts,
-    // computed once. The conversion is sound only when no Alloca whose
-    // ADDRESS IS USED survives (a used alloca's pointer could reach the
-    // tail callee, and the epilogue hands it unowned stack — the design's
-    // "no Alloca whose address escapes", with "used anywhere" as the
-    // conservative proxy: a Load/Store through it before the epilogue is
-    // harmless, but distinguishing that from an address that reaches the
-    // callee costs coverage, never correctness, to refuse). A DEAD alloca
-    // (zero uses — the lowering's artifacts, e.g. an unused parameter temp)
-    // is just frame space the epilogue discards: allowed. DynAlloca is
+    // computed once. The conversion is sound only when no Alloca's
+    // ADDRESS ESCAPES (a pointer to a local could reach the tail callee,
+    // and the epilogue hands it unowned stack): the design's "no Alloca
+    // whose address escapes", decided by `local_escape::local_address_escapes`
+    // -- a local that is only loaded and stored through, in any number of
+    // places, is frame space the epilogue discards. DynAlloca is
     // refused on sight (its memory lives below %rsp); inline asm anywhere
     // is refused on sight (the design's "no live inline-asm barrier", made
     // function-wide: an IR-level analysis cannot bound the asm's stack
@@ -7549,6 +7776,9 @@ fn generate_function_body(
         // load/store pair emitted the store, so the loop must not emit it
         // again (it would read the value's now-stale frame slot).
         let mut skip_i128_copy_store = false;
+        // The carry half of a full adder, emitted with the word before it:
+        // its index in the block.
+        let mut carry_out_emitted: Option<usize> = None;
 
         cg.state().block_use_counts.clear();
         cg.state().pending_load_cmp.clear();
@@ -7577,6 +7807,18 @@ fn generate_function_body(
             // Decided here, ahead of every fused, deferred and MachInst
             // path below, so no emission route can skip the question.
             cg.state().expire_call_ret_vector_residency(inst);
+            // The reload of the hidden result buffer behind a sibling call
+            // the backend armed (`vector_result_tail_hint`): the `Return`
+            // jumps to the callee, whose `%ymm0` is ours.  Nothing was
+            // stored to the buffer (`emit_call_store_vector_return` skips
+            // an armed site), so there is nothing to load either.
+            if sibcall_hint
+                .is_some_and(|hint| hint.skips_result_reload && idx == hint.instruction_index + 1)
+                && cg.state_ref().pending_sibcall.is_some()
+            {
+                cg.state().current_program_point += 1;
+                continue;
+            }
             if Some(idx) == fuse_idx.map(|f| f.0) {
                 cg.state().current_program_point += 1;
                 continue;
@@ -7675,6 +7917,10 @@ fn generate_function_body(
                 continue;
             }
             if bit_test_fusions.take_covered() {
+                cg.state().current_program_point += 1;
+                continue;
+            }
+            if carry_out_emitted == Some(idx) {
                 cg.state().current_program_point += 1;
                 continue;
             }
@@ -8066,6 +8312,34 @@ fn generate_function_body(
             if bit_test_fusions.try_emit(cg, block, idx) {
                 cg.state().current_program_point += 1;
                 continue;
+            }
+
+            // The word of a full adder directly followed by its carry out:
+            // one `adc` and its flag (`passes::carry_chain` places them so).
+            if let (
+                Instruction::Intrinsic {
+                    dest: Some(word),
+                    op: crate::ir::intrinsics::IntrinsicOp::Carry(carry),
+                    args,
+                    ..
+                },
+                Some(Instruction::Intrinsic {
+                    dest: Some(out),
+                    op: crate::ir::intrinsics::IntrinsicOp::Carry(partner),
+                    args: out_args,
+                    ..
+                }),
+            ) = (inst, block.instructions.get(idx + 1))
+                && !carry.out
+                && *partner == carry.partner()
+                && args == out_args
+            {
+                cg.flush_machinst();
+                if cg.emit_carry_pair(word, out, *carry, args) {
+                    carry_out_emitted = Some(idx + 1);
+                    cg.state().current_program_point += 1;
+                    continue;
+                }
             }
 
             if let Some(fusion) = conditional_increment_fusions
@@ -9971,6 +10245,193 @@ pub use super::stack_layout::{
     leaves_through_nonlocal_goto, run_regalloc_and_merge_clobbers,
     run_regalloc_and_merge_clobbers_ex,
 };
+
+#[cfg(test)]
+mod sibcall_block_hint_tests {
+    //! The two block shapes the driver offers the backends as sibling calls.
+    use super::*;
+    use crate::common::types::EightbyteClass;
+    use crate::ir::intrinsics::IntrinsicOp;
+    use crate::ir::reexports::{BasicBlock, BlockId, CallInfo, IrConst, Value};
+
+    fn val(id: u32) -> Operand {
+        Operand::Value(Value(id))
+    }
+
+    fn block(instructions: Vec<Instruction>, terminator: Terminator) -> BasicBlock {
+        BasicBlock {
+            label: BlockId(0),
+            instructions,
+            terminator,
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }
+    }
+
+    /// Whole-function use counts of a one-block function, as
+    /// `sibcall_function_use_counts` computes them.
+    fn counts(block: &BasicBlock) -> FxHashMap<u32, u8> {
+        let mut counts: FxHashMap<u32, u8> = FxHashMap::default();
+        for inst in &block.instructions {
+            for id in inst.used_values() {
+                *counts.entry(id).or_insert(0) += 1;
+            }
+        }
+        for id in block.terminator.used_values() {
+            *counts.entry(id).or_insert(0) += 1;
+        }
+        counts
+    }
+
+    /// `%3 = call h(%4 /* result buffer */, %8)` returning 32 bytes in `%ymm0`.
+    fn ymm_call(callee: &str) -> Instruction {
+        let ymm = vec![
+            EightbyteClass::Sse,
+            EightbyteClass::SseUp,
+            EightbyteClass::SseUp,
+            EightbyteClass::SseUp,
+        ];
+        Instruction::Call {
+            func: callee.to_string(),
+            info: CallInfo {
+                dest: Some(Value(3)),
+                args: vec![val(4), val(8)],
+                arg_types: vec![IrType::Ptr, IrType::Ptr],
+                return_type: IrType::Ptr,
+                num_fixed_args: 2,
+                struct_arg_sizes: vec![None, Some(32)],
+                struct_arg_classes: vec![Vec::new(), ymm.clone()],
+                is_sret: true,
+                ret_eightbyte_classes: ymm,
+                ..CallInfo::default()
+            },
+        }
+    }
+
+    fn reload(op: IntrinsicOp, ptr: u32, offset: i64) -> Instruction {
+        Instruction::Intrinsic {
+            dest: Some(Value(5)),
+            op,
+            dest_ptr: None,
+            args: vec![val(ptr), Operand::Const(IrConst::I64(offset))],
+        }
+    }
+
+    fn hint_of(b: &BasicBlock) -> Option<crate::backend::state::SibcallHint> {
+        sibcall_block_hint(b, &counts(b))
+    }
+
+    #[test]
+    fn a_call_returned_verbatim_is_the_plain_shape() {
+        let call = Instruction::Call {
+            func: "g".to_string(),
+            info: CallInfo {
+                dest: Some(Value(3)),
+                return_type: IrType::I32,
+                ..CallInfo::default()
+            },
+        };
+        let b = block(vec![call], Terminator::Return(Some(val(3))));
+        let hint = hint_of(&b).expect("the plain tail shape");
+        assert_eq!(hint.instruction_index, 0);
+        assert!(!hint.skips_result_reload);
+    }
+
+    /// `return h(a);` for a `%ymm0`-returning callee: the call, the reload
+    /// of its hidden result buffer, the return of the reload.
+    #[test]
+    fn a_ymm_result_returned_through_its_buffer_is_a_tail_shape() {
+        for op in [
+            IntrinsicOp::VecLoadF32x8,
+            IntrinsicOp::VecLoadF64x4,
+            IntrinsicOp::VecLoadI32x8,
+            IntrinsicOp::VecLoadI64x4,
+            IntrinsicOp::VecLoadI16x16,
+            IntrinsicOp::VecLoadI8x32,
+        ] {
+            let b = block(
+                vec![ymm_call("h"), reload(op, 4, 0)],
+                Terminator::Return(Some(val(5))),
+            );
+            let hint = hint_of(&b).unwrap_or_else(|| panic!("{op:?}"));
+            assert_eq!(hint.instruction_index, 0, "the CALL is the site");
+            assert!(hint.skips_result_reload);
+        }
+    }
+
+    /// Everything else that looks alike is no tail: the load reads half the
+    /// result, another object or another offset; the block returns something
+    /// else; the buffer, the reload or the call's IR result has another
+    /// reader; the callee may return twice; an instruction sits in between.
+    #[test]
+    fn near_misses_of_the_buffer_shape_are_refused() {
+        let good = || vec![ymm_call("h"), reload(IntrinsicOp::VecLoadF32x8, 4, 0)];
+        let returns = Terminator::Return(Some(val(5)));
+
+        let narrow = block(
+            vec![ymm_call("h"), reload(IntrinsicOp::VecLoadF32x4, 4, 0)],
+            returns.clone(),
+        );
+        assert!(
+            hint_of(&narrow).is_none(),
+            "a 16-byte load of a 32-byte result"
+        );
+
+        let elsewhere = block(
+            vec![ymm_call("h"), reload(IntrinsicOp::VecLoadF32x8, 9, 0)],
+            returns.clone(),
+        );
+        assert!(hint_of(&elsewhere).is_none(), "a load of another object");
+
+        let offset = block(
+            vec![ymm_call("h"), reload(IntrinsicOp::VecLoadF32x8, 4, 32)],
+            returns.clone(),
+        );
+        assert!(hint_of(&offset).is_none(), "a load behind the result");
+
+        let other_return = block(good(), Terminator::Return(Some(val(8))));
+        assert!(hint_of(&other_return).is_none(), "the argument is returned");
+        let void_return = block(good(), Terminator::Return(None));
+        assert!(hint_of(&void_return).is_none());
+
+        // A second reader of the buffer: the stored result is observed.
+        let mut read_twice = good();
+        read_twice.insert(
+            1,
+            Instruction::Intrinsic {
+                dest: Some(Value(6)),
+                op: IntrinsicOp::VecLoadF32x8,
+                dest_ptr: None,
+                args: vec![val(4), Operand::Const(IrConst::I64(0))],
+            },
+        );
+        assert!(hint_of(&block(read_twice, returns.clone())).is_none());
+
+        // The call's IR result (the buffer's address) is read.
+        let mut address_read = good();
+        address_read.insert(
+            1,
+            Instruction::Copy {
+                dest: Value(6),
+                src: val(3),
+            },
+        );
+        assert!(hint_of(&block(address_read, returns.clone())).is_none());
+
+        let twice = block(
+            vec![ymm_call("setjmp"), reload(IntrinsicOp::VecLoadF32x8, 4, 0)],
+            returns.clone(),
+        );
+        assert!(hint_of(&twice).is_none(), "a returns-twice callee");
+
+        // A memory-class result: the callee writes the buffer itself.
+        let mut memory = good();
+        if let Instruction::Call { info, .. } = &mut memory[0] {
+            info.ret_eightbyte_classes.clear();
+        }
+        assert!(hint_of(&block(memory, returns)).is_none());
+    }
+}
 
 #[cfg(test)]
 mod conditional_increment_tests {

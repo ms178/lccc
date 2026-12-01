@@ -398,6 +398,32 @@ pub trait InlineAsmEmitter {
     /// Reset scratch register allocation state (called at start of each inline asm).
     fn reset_scratch_state(&mut self);
 
+    /// Called once for a statement, before any of it is classified or
+    /// staged. Returns the instruction that puts right what the statement
+    /// leaves wrong for the code after it, or `None` (the default) when it
+    /// leaves nothing.
+    ///
+    /// A backend may keep a value of its own in a register for the whole
+    /// function: i686 keeps the GOT pointer in `%ebx` under `-fPIC`. A
+    /// statement that names that register (`"b"`, a `cpuid`'s `"=b"`, a
+    /// clobber) overwrites it, and GCC's answer -- the pointer is a pseudo
+    /// register that simply lives elsewhere meanwhile -- is not available
+    /// to a backend that fixed its home. The instruction returned here is
+    /// emitted behind the output stores, on the path that falls out of the
+    /// statement and on every `asm goto` edge.
+    ///
+    /// It is asked this early because whether the edges of an `asm goto`
+    /// need blocks of their own depends on the answer; so the answer is a
+    /// function of the constraints and the clobbers alone.
+    fn begin_inline_asm(
+        &mut self,
+        _outputs: &[(String, Value, Option<String>)],
+        _inputs: &[(String, Operand, Option<String>)],
+        _clobbers: &[String],
+    ) -> Option<String> {
+        None
+    }
+
     /// Check whether a constant value fits the immediate constraint range for a given
     /// constraint string. Backends can override this to provide architecture-specific
     /// immediate ranges. The default implementation uses x86 semantics.
@@ -568,7 +594,8 @@ pub fn constraint_needs_address(constraint: &str, is_riscv: bool, is_arm: bool) 
 #[inline]
 pub fn normalize_inline_asm_reg_name(name: &str) -> &str {
     let trimmed = name.trim();
-    let no_percent = trimmed.trim_start_matches('%');
+    // `#` is GCC's other register prefix (`"#rax"` in a clobber list).
+    let no_percent = trimmed.trim_start_matches(['%', '#']);
     if let Some(inner) = no_percent
         .strip_prefix("~{")
         .and_then(|s| s.strip_suffix('}'))
@@ -636,23 +663,25 @@ pub(crate) fn expand_unique_labels(template: &str, id: u32) -> String {
     out
 }
 
-/// This handles the syntax used in GCC's `<cpuid.h>` for i686 CPUID detection.
-/// Expand GCC assembler-dialect alternatives in an inline-assembly template.
+/// Expand GCC assembler-dialect alternatives in an inline-assembly template
+/// (the syntax GCC's `<cpuid.h>` uses for i686 CPUID detection).
 ///
-/// Two independent conditions gate this, both measured against GCC 16.2 and
-/// then read back from `gcc/final.cc::output_asm_insn`:
+/// The target must have more than one assembler dialect (`ASSEMBLER_DIALECT`
+/// in `gcc/final.cc::output_asm_insn`, which only i386 defines) -- see
+/// [`target_has_assembler_dialects`]. On AArch64/RISC-V `{`, `}` and `|` are
+/// ordinary text, which is what makes `ld1 {v0.4s}, [%0]` work there.
 ///
-/// * The target must have more than one assembler dialect (`ASSEMBLER_DIALECT`,
-///   which only i386 defines) -- see [`target_has_assembler_dialects`]. On
-///   AArch64/RISC-V `{`, `}` and `|` are ordinary text, which is what makes
-///   `ld1 {v0.4s}, [%0]` work there.
-/// * The statement must be *extended* asm. GCC lowers an asm carrying operands,
-///   clobbers or goto labels to `ASM_OPERANDS`, which runs through
-///   `output_asm_insn`; a basic asm (none of those) becomes `ASM_INPUT` and is
-///   emitted verbatim, braces and all. `volatile` is irrelevant.
+/// Every template is expanded.  GCC expands the template of an *extended*
+/// statement -- one with a colon, whether or not an operand, a clobber or a
+/// label follows it (measured, 16.2: `asm("nop # {a|b}" : )` prints `nop #
+/// a`) -- and prints the text of a basic one as written.  The parser hands a
+/// basic statement on as the template that prints its text, braces escaped
+/// (`common::asm_template`), so the kind is not asked here; it used to be
+/// guessed from the operand lists, which kept the braces of an extended
+/// statement that has none.
 ///
-/// When both hold, `{...}` keeps the first (AT&T) alternative and the braces
-/// disappear -- including the pipeless `{l}` of `mov{l}`, and including AVX-512
+/// `{...}` keeps the first (AT&T) alternative and the braces disappear --
+/// including the pipeless `{l}` of `mov{l}`, and including AVX-512
 /// decorators, which is exactly why GCC documents `%{` / `%}` as the way to
 /// write a literal brace. `%|` likewise yields a literal `|`.
 ///
@@ -667,8 +696,8 @@ pub(crate) fn expand_unique_labels(template: &str, id: u32) -> String {
 /// report the problem instead of inventing text.
 ///
 /// [`target_has_assembler_dialects`]: crate::common::types::target_has_assembler_dialects
-pub fn expand_dialect_alternatives(template: &str, extended: bool) -> Cow<'_, str> {
-    if !extended || !crate::common::types::target_has_assembler_dialects() {
+pub fn expand_dialect_alternatives(template: &str) -> Cow<'_, str> {
+    if !crate::common::types::target_has_assembler_dialects() {
         return Cow::Borrowed(template);
     }
     // Outside a group `}` and `|` are literal, so only an opener or one of the
@@ -822,21 +851,18 @@ pub fn inline_asm_is_register_inert<'a>(
     template: &str,
     constraints: impl IntoIterator<Item = &'a str>,
     has_goto_labels: bool,
-    has_clobbers: bool,
 ) -> bool {
     fn memory_only(constraint: &str) -> bool {
         let class = constraint.trim_start_matches(['=', '+', '&', '%']);
         !class.is_empty() && class.chars().all(|c| matches!(c, 'm' | 'o' | 'V'))
     }
-    let mut constraints = constraints.into_iter().peekable();
-    // GCC's ASM_OPERANDS/ASM_INPUT split: operands, clobbers or goto labels
-    // make the statement extended. The emitter computes the same predicate
-    // from the same four lists, so liveness and emission can never disagree
-    // about whether the template is empty.
-    let extended = constraints.peek().is_some() || has_goto_labels || has_clobbers;
+    // The emitter asks the same question of the same expansion, so liveness
+    // and emission cannot disagree about whether the template is empty.
     !has_goto_labels
-        && inline_asm_template_has_no_instructions(&expand_dialect_alternatives(template, extended))
-        && constraints.all(|c| memory_only(c) || constraint_is_immediate_only(c))
+        && inline_asm_template_has_no_instructions(&expand_dialect_alternatives(template))
+        && constraints
+            .into_iter()
+            .all(|c| memory_only(c) || constraint_is_immediate_only(c))
 }
 
 pub fn emit_inline_asm_common_impl(
@@ -851,15 +877,8 @@ pub fn emit_inline_asm_common_impl(
     markers: Option<(&'static str, &'static str)>,
     seg_overrides: &[AddressSpace],
 ) {
-    // GCC processes dialect alternatives only for extended asm (operands,
-    // clobbers or goto labels -> ASM_OPERANDS); basic asm is ASM_INPUT and is
-    // emitted verbatim. `volatile` does not enter into it.
-    let extended_asm = !outputs.is_empty()
-        || !inputs.is_empty()
-        || !clobbers.is_empty()
-        || !goto_labels.is_empty();
     // The dialect expansion decides whether any instruction exists at all.
-    let dialect_expanded = expand_dialect_alternatives(template, extended_asm);
+    let dialect_expanded = expand_dialect_alternatives(template);
     let template_is_empty = inline_asm_template_has_no_instructions(&dialect_expanded);
 
     emitter.reset_scratch_state();
@@ -877,9 +896,12 @@ pub fn emit_inline_asm_common_impl(
                 .asm_cc_branch_output_ptrs
                 .contains(&ptr.0)
     });
+    // The same holds for what the backend repairs behind the statement: a
+    // branch out of the template would leave without it.
+    let exit_repair = emitter.begin_inline_asm(outputs, inputs, clobbers);
     let mut emitted_goto_labels = goto_labels.to_vec();
     let mut asm_goto_trampolines = Vec::new();
-    if has_materialized_outputs && !goto_labels.is_empty() {
+    if (has_materialized_outputs || exit_repair.is_some()) && !goto_labels.is_empty() {
         emitted_goto_labels.clear();
         for (name, target) in goto_labels {
             let label = emitter.asm_state().fresh_synthetic_block_id();
@@ -942,7 +964,6 @@ pub fn emit_inline_asm_common_impl(
                     .map(|(c, ..)| c.as_str())
                     .chain(inputs.iter().map(|(c, ..)| c.as_str())),
                 false,
-                !clobbers.is_empty(),
             ))
     {
         return;
@@ -1070,6 +1091,9 @@ pub fn emit_inline_asm_common_impl(
             emitter.store_output_from_reg(&operands[i], ptr, constraint, &all_output_regs);
         }
     }
+    if let Some(repair) = &exit_repair {
+        emitter.asm_state().emit_fmt(format_args!("    {repair}"));
+    }
     if !asm_goto_trampolines.is_empty() {
         let trampoline_outputs: Vec<_> = outputs
             .iter()
@@ -1083,6 +1107,7 @@ pub fn emit_inline_asm_common_impl(
                 label,
                 target,
                 outputs: trampoline_outputs.clone(),
+                exit_repair: exit_repair.clone(),
             }
         }));
     }
@@ -1932,7 +1957,7 @@ pub fn substitute_goto_labels(
 /// any of these forms, but the scratch register allocator uses 64-bit names.
 /// Returns `Some(canonical)` if the name is a recognized x86 register,
 /// `None` otherwise (non-x86 clobbers, "cc", "memory", etc.).
-fn x86_normalize_reg_to_64bit(name: &str) -> Option<Cow<'static, str>> {
+pub(crate) fn x86_normalize_reg_to_64bit(name: &str) -> Option<Cow<'static, str>> {
     // Map of all sub-register names to their 64-bit parent.
     // Legacy 8-bit: al/ah/bl/bh/cl/ch/dl/dh
     // Legacy 8-bit (REX): sil/dil/spl/bpl
@@ -1975,6 +2000,66 @@ fn x86_normalize_reg_to_64bit(name: &str) -> Option<Cow<'static, str>> {
                 None
             }
         }
+    }
+}
+
+/// The IA-32 general register a name designates, by its 32-bit name: `bl`,
+/// `bh`, `bx`, `ebx` and `rbx` are all `ebx`. `None` for anything else,
+/// including the registers IA-32 does not have.
+///
+/// GCC takes every one of these spellings in a clobber list, in 32-bit code
+/// too (`"rbx"` included: measured, GCC 16.2 `-m32`), and a backend that
+/// knows only some of them keeps a live value in a register the statement
+/// said it destroys. One table, so that the register allocator's exclusion,
+/// the prologue's save list and the scratch pool cannot disagree.
+pub(crate) fn x86_gpr32_of_name(name: &str) -> Option<&'static str> {
+    let canonical = x86_normalize_reg_to_64bit(normalize_inline_asm_reg_name(name))?;
+    match canonical.as_ref() {
+        "rax" => Some("eax"),
+        "rbx" => Some("ebx"),
+        "rcx" => Some("ecx"),
+        "rdx" => Some("edx"),
+        "rsi" => Some("esi"),
+        "rdi" => Some("edi"),
+        "rbp" => Some("ebp"),
+        "rsp" => Some("esp"),
+        _ => None,
+    }
+}
+
+/// Does the statement write the x86 frame pointer register: a clobber of it
+/// in any spelling (`"rbp"`, `"ebp"`, `"bp"`, `"bpl"`), or an operand that a
+/// register variable puts there (`{rbp}`)?
+///
+/// Such a function cannot address its frame through that register, and GCC
+/// says so where it has to keep one ("bp cannot be used in 'asm' here").
+pub(crate) fn x86_asm_takes_frame_pointer(
+    outputs: &[(String, Value, Option<String>)],
+    inputs: &[(String, Operand, Option<String>)],
+    clobbers: &[String],
+) -> bool {
+    let is_bp = |name: &str| x86_gpr32_of_name(name) == Some("ebp");
+    clobbers.iter().any(|clobber| is_bp(clobber))
+        || outputs
+            .iter()
+            .map(|(constraint, ..)| constraint)
+            .chain(inputs.iter().map(|(constraint, ..)| constraint))
+            .any(|constraint| {
+                let c = constraint.trim_start_matches(['=', '+', '&', '%']);
+                c.starts_with('{') && c.ends_with('}') && is_bp(c)
+            })
+}
+
+/// Split an operand's symbol (`sym`, `sym+8`, `sym-8`) into the symbol and
+/// its signed addend (`""`, `"+8"`, `"-8"`).
+pub(crate) fn split_symbol_addend(symbol: &str) -> (&str, &str) {
+    match symbol
+        .char_indices()
+        .skip(1)
+        .find(|&(_, ch)| ch == '+' || ch == '-')
+    {
+        Some((at, _)) => symbol.split_at(at),
+        None => (symbol, ""),
     }
 }
 
@@ -2148,6 +2233,7 @@ mod tests {
         assert_eq!(normalize_inline_asm_reg_name("%rcx"), "rcx");
         assert_eq!(normalize_inline_asm_reg_name("~{rcx}"), "rcx");
         assert_eq!(normalize_inline_asm_reg_name(" {r12} "), "r12");
+        assert_eq!(normalize_inline_asm_reg_name("#rax"), "rax");
     }
 
     #[test]
@@ -2274,6 +2360,103 @@ mod tests {
 }
 
 #[cfg(test)]
+mod register_name_tests {
+    use super::*;
+
+    /// GCC 16.2 takes each of these in a clobber list, in 32-bit code too
+    /// (measured: `-m32` accepts `"rbx"` and `"sil"`), with or without `%`.
+    #[test]
+    fn every_spelling_of_a_general_register_is_that_register() {
+        for (register, spellings) in [
+            ("eax", &["al", "ah", "ax", "eax", "rax"][..]),
+            ("ebx", &["bl", "bh", "bx", "ebx", "rbx"]),
+            ("ecx", &["cl", "ch", "cx", "ecx", "rcx"]),
+            ("edx", &["dl", "dh", "dx", "edx", "rdx"]),
+            ("esi", &["sil", "si", "esi", "rsi"]),
+            ("edi", &["dil", "di", "edi", "rdi"]),
+            ("ebp", &["bpl", "bp", "ebp", "rbp"]),
+            ("esp", &["spl", "sp", "esp", "rsp"]),
+        ] {
+            for spelling in spellings {
+                for written in [
+                    spelling.to_string(),
+                    format!("%{spelling}"),
+                    format!("{{{spelling}}}"),
+                    format!(" {spelling} "),
+                ] {
+                    assert_eq!(x86_gpr32_of_name(&written), Some(register), "{written:?}");
+                }
+            }
+        }
+    }
+
+    /// What IA-32 does not have, what is no general register, and what is a
+    /// constraint letter and no name. Names are case sensitive, as in GCC
+    /// ("unknown register name 'EBX' in 'asm'").
+    #[test]
+    fn other_names_are_no_ia32_general_register() {
+        for name in [
+            "r8", "r12d", "r15b", "xmm0", "st", "st(1)", "mm2", "k1", "cc", "memory", "flags",
+            "EBX", "Ebx", "b", "S", "D", "a", "", "%", "{}", "ebxx", "eb",
+        ] {
+            assert_eq!(x86_gpr32_of_name(name), None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_symbol_splits_at_its_addend() {
+        for (symbol, name, addend) in [
+            ("counter", "counter", ""),
+            ("counter+8", "counter", "+8"),
+            ("counter-12", "counter", "-12"),
+            ("_x.1+4", "_x.1", "+4"),
+            ("a+0", "a", "+0"),
+            ("", "", ""),
+            // The first character is the name's, whatever it is.
+            ("-x", "-x", ""),
+        ] {
+            assert_eq!(split_symbol_addend(symbol), (name, addend), "{symbol:?}");
+        }
+    }
+
+    #[test]
+    fn a_statement_takes_the_frame_pointer_by_clobber_or_register_variable() {
+        fn takes(outputs: &[&str], inputs: &[&str], clobbers: &[&str]) -> bool {
+            let outputs: Vec<_> = outputs
+                .iter()
+                .map(|c| (c.to_string(), Value(0), None))
+                .collect();
+            let inputs: Vec<_> = inputs
+                .iter()
+                .map(|c| {
+                    (
+                        c.to_string(),
+                        Operand::Const(crate::ir::reexports::IrConst::I64(0)),
+                        None,
+                    )
+                })
+                .collect();
+            let clobbers: Vec<String> = clobbers.iter().map(|c| c.to_string()).collect();
+            x86_asm_takes_frame_pointer(&outputs, &inputs, &clobbers)
+        }
+        for clobber in ["rbp", "ebp", "bp", "bpl", "%rbp", "%ebp"] {
+            assert!(takes(&[], &[], &[clobber]), "{clobber}");
+        }
+        assert!(takes(&["={rbp}"], &[], &[]));
+        assert!(takes(&[], &["{ebp}"], &[]));
+        assert!(takes(&["+{bp}"], &["r"], &["cc"]));
+        // Letters are classes, not names: `b` is %ebx and `p` an address.
+        assert!(!takes(&["=bp"], &["bp"], &[]));
+        assert!(!takes(
+            &["=r"],
+            &["b", "m"],
+            &["rbx", "cc", "memory", "rsp"]
+        ));
+        assert!(!takes(&[], &[], &[]));
+    }
+}
+
+#[cfg(test)]
 mod dialect_alternative_tests {
     use super::expand_dialect_alternatives;
     use crate::common::types::{set_target_elf_machine, target_elf_machine};
@@ -2319,30 +2502,34 @@ mod dialect_alternative_tests {
             ("%{a%|b%}", "{a|b}"),
         ] {
             assert_eq!(
-                expand_dialect_alternatives(input, true).as_ref(),
+                expand_dialect_alternatives(input).as_ref(),
                 want,
                 "{input:?}"
             );
         }
     }
 
-    /// GCC lowers a basic asm (no operands, no clobbers, no labels) to
-    /// ASM_INPUT and emits the string verbatim. Measured: `nop {solo}` and
-    /// `nop {a|b}` both survive unchanged, while adding `::: "memory"` alone
-    /// turns them into `nop solo` / `nop a`.
+    /// GCC prints the text of a basic asm (no colon) as written: `nop {solo}`
+    /// and `nop {a|b}` survive, while a colon alone turns them into `nop
+    /// solo` / `nop a` (measured, 16.2).  The parser hands basic text on as
+    /// the template that prints it, and this expansion gives the text back.
     #[test]
-    fn basic_asm_is_verbatim() {
+    fn basic_text_comes_back_as_written() {
+        use crate::common::asm_template::basic_as_extended;
         let _g = TargetGuard::new(62);
-        for input in [
+        for text in [
             "nop {solo}",
             "nop {a|b}",
             "mov{l} %eax",
             "%{lit%}",
             "{unterminated",
+            "a | b } c {",
+            "vmovdqa32 %zmm0, %zmm1{%k1}{z}",
+            "nop # %k1 %0 %% %= {a|b} %{",
         ] {
-            let out = expand_dialect_alternatives(input, false);
-            assert!(matches!(out, std::borrow::Cow::Borrowed(_)), "{input:?}");
-            assert_eq!(out.as_ref(), input);
+            let template = basic_as_extended(text);
+            let printed = expand_dialect_alternatives(&template).replace("%%", "%");
+            assert_eq!(printed, text, "{template:?}");
         }
     }
 
@@ -2354,17 +2541,14 @@ mod dialect_alternative_tests {
         for machine in [183u16, 243, 40] {
             let _g = TargetGuard::new(machine);
             for input in ["ld1 {v0.4s}, [%0]", "nop {a|b}", "mov{l} %0", "%{lit%}"] {
-                let out = expand_dialect_alternatives(input, true);
+                let out = expand_dialect_alternatives(input);
                 assert!(matches!(out, std::borrow::Cow::Borrowed(_)), "{input:?}");
                 assert_eq!(out.as_ref(), input);
             }
         }
         // i686 is the other dialect-carrying machine (EM_386).
         let _g = TargetGuard::new(3);
-        assert_eq!(
-            expand_dialect_alternatives("mov{l} %0", true).as_ref(),
-            "movl %0"
-        );
+        assert_eq!(expand_dialect_alternatives("mov{l} %0").as_ref(), "movl %0");
     }
 
     /// GCC diagnoses nested and unterminated groups. This pass has no
@@ -2374,7 +2558,7 @@ mod dialect_alternative_tests {
     fn malformed_groups_pass_through_untouched() {
         let _g = TargetGuard::new(62);
         for input in ["{a{b|c}|d}", "{unterminated", "{a|", "{a|b", "{", "x{a|b%"] {
-            let out = expand_dialect_alternatives(input, true);
+            let out = expand_dialect_alternatives(input);
             assert!(matches!(out, std::borrow::Cow::Borrowed(_)), "{input:?}");
             assert_eq!(out.as_ref(), input);
         }
@@ -2386,24 +2570,24 @@ mod dialect_alternative_tests {
     fn double_percent_is_left_for_the_substitutor() {
         let _g = TargetGuard::new(62);
         assert_eq!(
-            expand_dialect_alternatives("mov{l} %%eax, %%ebx", true).as_ref(),
+            expand_dialect_alternatives("mov{l} %%eax, %%ebx").as_ref(),
             "movl %%eax, %%ebx"
         );
-        assert_eq!(expand_dialect_alternatives("%%=", true).as_ref(), "%%=");
+        assert_eq!(expand_dialect_alternatives("%%=").as_ref(), "%%=");
     }
 
     #[test]
     fn multibyte_text_is_never_split() {
         let _g = TargetGuard::new(62);
         let text = "# caf\u{e9} \u{1f980} {att|intel} \u{20ac}";
-        let out = expand_dialect_alternatives(text, true);
+        let out = expand_dialect_alternatives(text);
         assert_eq!(out.as_ref(), "# caf\u{e9} \u{1f980} att \u{20ac}");
         assert!(out.chars().all(|c| c != '\u{fffd}'));
         // A multi-byte character inside the dropped alternative must not be
         // sliced through either.
         let inner = "{\u{1f980}\u{20ac}|keep} tail";
         assert_eq!(
-            expand_dialect_alternatives(inner, true).as_ref(),
+            expand_dialect_alternatives(inner).as_ref(),
             "\u{1f980}\u{20ac} tail"
         );
     }
@@ -2429,7 +2613,7 @@ mod dialect_alternative_tests {
             for _ in 0..len {
                 text.push_str(ALPHABET[(next() % ALPHABET.len() as u64) as usize]);
             }
-            let out = expand_dialect_alternatives(&text, true);
+            let out = expand_dialect_alternatives(&text);
             assert!(out.len() <= text.len(), "{text:?} -> {out:?}");
             if let std::borrow::Cow::Owned(ref buf) = out {
                 assert_eq!(buf.capacity(), text.len(), "reallocated for {text:?}");
@@ -2442,19 +2626,16 @@ mod dialect_alternative_tests {
     #[test]
     fn an_escaped_brace_does_not_open_a_group() {
         let _g = TargetGuard::new(62);
+        assert_eq!(expand_dialect_alternatives("%{a|b%}").as_ref(), "{a|b}");
         assert_eq!(
-            expand_dialect_alternatives("%{a|b%}", true).as_ref(),
-            "{a|b}"
-        );
-        assert_eq!(
-            expand_dialect_alternatives("%{a|b%} {c|d}", true).as_ref(),
+            expand_dialect_alternatives("%{a|b%} {c|d}").as_ref(),
             "{a|b} c"
         );
         // A lone trailing percent and a percent before a multi-byte character
         // are copied, never sliced through.
-        assert_eq!(expand_dialect_alternatives("nop %", true).as_ref(), "nop %");
+        assert_eq!(expand_dialect_alternatives("nop %").as_ref(), "nop %");
         assert_eq!(
-            expand_dialect_alternatives("%\u{1f980}{a|b}", true).as_ref(),
+            expand_dialect_alternatives("%\u{1f980}{a|b}").as_ref(),
             "%\u{1f980}a"
         );
     }
@@ -2559,7 +2740,7 @@ mod dialect_alternative_tests {
             }
             let want = reference(&text).unwrap_or_else(|| text.clone());
             assert_eq!(
-                expand_dialect_alternatives(&text, true).as_ref(),
+                expand_dialect_alternatives(&text).as_ref(),
                 want,
                 "case {case}: {text:?}"
             );

@@ -49,7 +49,7 @@
 #     to its type first, because the lanes they read are whole-register lanes
 #     and a signed narrow value arrives sign-extended.
 #
-# This gate pins eight things:
+# This gate pins nine things:
 #
 #   1. the x86-64 baseline shape is the flag sequence -- `setnp` present and
 #      the SWAR count's `imul` absent from every parity function,
@@ -73,7 +73,10 @@
 #      `andi`-masked lane scan and fold, not the 32-bit one,
 #   8. the values agree with an independent model at -O0/-O1/-O2/-O3/-Os and
 #      with GCC, bit for bit, over every 8- and 16-bit input, single bits at
-#      every position of both widths, and 4096 arithmetic operands.
+#      every position of both widths, and 4096 arithmetic operands,
+#   9. `copy_in_place` owns the staging-copy reductions in x86 `par32`,
+#      `par64`, `par64ll`, `par_of_count`, `par_of_count64`, and `pc32`:
+#      active and disabled-pass bodies are pinned independently.
 set -euo pipefail
 CCC=${LCCC_BIN:-${CCC:-target/fastbuild/lccc}}
 bindir=$(CDPATH= cd -- "$(dirname -- "$CCC")" && pwd)
@@ -130,6 +133,8 @@ fail() {
 x86=$bindir/lccc
 [ -x "$x86" ] || x86=$CCC
 "$x86" -O2 -S "$tmp/shapes.c" -o "$tmp/x86.s"
+CCC_PEEPHOLE_SKIP=copy_in_place "$x86" -O2 -S "$tmp/shapes.c" \
+    -o "$tmp/x86.no_copy_in_place.s"
 # `par_of_count64` is the cross-width shape: the frontend narrows the `& 1` to
 # 32 bits (a legitimate narrowing -- AND with a mask below 2^32 reads only the
 # low half), so the count is 64-bit and the mask 32-bit.  The simplifier's
@@ -178,23 +183,32 @@ grep -qE '\bimull\b' <<<"$(fn_body par_of_count64 "$tmp/x86.nofold.s")" &&
 grep -q 'setnp' <<<"$(fn_body par32 "$tmp/x86.nofold.s")" ||
     fail "CCC_SIMPLIFY_SKIP=parity changed __builtin_parity itself"
 
-# Pinned counts, `-S` lines including the return and the frame the emitter
-# builds around each shape (the algorithm itself is 7 instructions for a 32-bit
-# parity, 9 for 64, and these numbers are what the whole function costs).
+# Pinned counts include the return and the frame the emitter builds around
+# each shape. `copy_in_place` removes one staging move from the selected x86
+# parity folds and from the 32-bit SWAR popcount; its kill switch restores the
+# old counts. Keeping both sides pinned attributes these reductions to that
+# pass.
 pin() {  # function, file, expected
     local got; got=$(count_of "$1" "$2")
     [ "$got" = "$3" ] || fail "$1: $got instructions, pinned $3"
 }
-pin par32 "$tmp/x86.s" 8
-pin par64 "$tmp/x86.s" 11
+pin par32 "$tmp/x86.s" 7
+pin par32 "$tmp/x86.no_copy_in_place.s" 8
+pin par64 "$tmp/x86.s" 10
+pin par64 "$tmp/x86.no_copy_in_place.s" 11
+pin par64ll "$tmp/x86.s" 10
+pin par64ll "$tmp/x86.no_copy_in_place.s" 11
 # A byte's parity is one `xorb %ah, %al` after the load: 8 -> 5.
 pin par8  "$tmp/x86.s" 5
 pin par16 "$tmp/x86.s" 5
-pin par_of_count "$tmp/x86.s" 8
+pin par_of_count "$tmp/x86.s" 7
+pin par_of_count "$tmp/x86.no_copy_in_place.s" 8
 # The cross-width shape lands on the 64-bit parity body itself (par64), not on
 # the 64-bit count plus a mask, which used to cost 22.
-pin par_of_count64 "$tmp/x86.s" 11
-pin pc32  "$tmp/x86.s" 17
+pin par_of_count64 "$tmp/x86.s" 10
+pin par_of_count64 "$tmp/x86.no_copy_in_place.s" 11
+pin pc32  "$tmp/x86.s" 16
+pin pc32  "$tmp/x86.no_copy_in_place.s" 17
 # A byte's count is the multiplier form: 17 -> 8, and 8 -> 7 once the extension
 # is a copy.  The 16-bit one keeps the 32-bit scan: x86 has no cheaper halfword
 # form, so narrowing it neither pays nor costs.
@@ -370,4 +384,12 @@ for opt in -O0 -O1 -O2 -O3 -Os; do
         [ "$out" = "$want" ] || fail "opt levels disagree: $out vs $want"
     fi
 done
+
+# The staging-copy peephole changes x86 assembly, never answers. The pin above
+# checks its owner; execute the pass-disabled build against the same model too.
+env CCC_PEEPHOLE_SKIP=copy_in_place "$CCC" -O2 "$src" -o "$tmp/t.no_copy_in_place" ||
+    fail "copy_in_place-disabled lccc failed to build the value test"
+out=$("$tmp/t.no_copy_in_place") || fail "copy_in_place-disabled lccc: $out"
+[ "$out" = "$want" ] || fail "copy_in_place changes parity/popcount answers: $out vs $want"
+
 echo "check_parity_and_popcount: OK (parity is a flag/table question on every backend, a byte counts in five instructions, narrow counts run at their own width on every backend, popcount and both bit scans are branch-free on RISC-V, values agree with the model at $want)"

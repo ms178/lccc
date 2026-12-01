@@ -18,9 +18,25 @@
 //! of full-register families whose width equals the alloca size. These loads
 //! and stores copy register images: changing the lane interpretation is a
 //! bitcast, not a numeric conversion (Intel SDM Vol. 1 §4.6.2). Any other use — a GEP
-//! (lane access), a `Memcpy`, a scalar `Load`/`Store`, an address escape
-//! into a call, a terminator operand, a different byte width — keeps the object
-//! in memory.  Parameter allocas take part too: their initial contents are
+//! (lane access), a `Memcpy`, a scalar `Load`/`Store`, a call that receives
+//! the ADDRESS, a terminator operand, a different byte width — keeps the object
+//! in memory.
+//!
+//! On x86-64 two more mentions read the object BY VALUE and are rewritten to
+//! the SSA value that reaches them: a register operand of an intrinsic
+//! (`classify_register_operand`) and a by-value argument of a call that
+//! travels in one vector register (`classify_call_argument`).  The second is
+//! what lets a vector that only ever goes to a call leave memory: the
+//! lowering spells `g(a + b, b)` as "store the sum, pass its address", the
+//! backend used to load the argument register back through that address,
+//! and the alloca in between pinned a frame, a store and a reload under
+//! every vector call.  Which arguments are such register arguments is not
+//! decided here: the pass asks the classification the call emission runs
+//! (`call_abi::x86_64_vector_register_args`), so a vector that overflows to
+//! the stack, an unnamed `__m256` of a variadic call, the hidden buffer of a
+//! `%ymm0` result and a Win64 by-reference vector all keep their address.
+//!
+//! Parameter allocas take part too: their initial contents are
 //! written by the backend prologue capture (no IR producer), so a read not
 //! dominated by a store is seeded with ONE entry-prefix `VecLoad` of the
 //! alloca — the shape `hoist_param_loads` produces for read-only parameters,
@@ -116,8 +132,10 @@ enum Access {
     Load { dest: Value, op: IntrinsicOp },
     /// `VecStore(a) <- val`.
     Store { val: Value, op: IntrinsicOp },
-    /// `a` is read as a REGISTER operand of `op` at each listed position
-    /// (`value_consumer_arg_width`, paired with that position's byte width).
+    /// `a` is read as a REGISTER operand at each listed position, paired
+    /// with that position's byte width: an operand of an intrinsic
+    /// (`value_consumer_arg_width`), or a by-value argument of a call that
+    /// travels in one vector register (`classify_call_argument`).
     /// The operand carries the object's value at this point of the program,
     /// so the rewrite substitutes the reaching SSA value; nothing is deleted.
     ArgRead { positions: Vec<(usize, usize)> },
@@ -216,28 +234,78 @@ fn classify_register_operand(
     Some(Access::ArgRead { positions })
 }
 
+/// A by-value use of `a` as a call argument that the x86-64 call sequence
+/// stages into ONE vector register (`CallArgClass::StructXmmReg`).
+///
+/// The lowering hands a vector to a call as the ADDRESS of a stack copy,
+/// because the IR has no vector type to put in the argument list.  The
+/// backend then loads the register from that address, so every vector that
+/// reaches a call is stored first and its object can never leave memory:
+/// `g(a + b, b)` costs a store, a reload and a frame where GCC emits
+/// `addps %xmm1, %xmm0; jmp g`.  The x86-64 backend reads such an argument
+/// the way it reads an intrinsic's vector operand -- an address or a
+/// register value (`sse_load_arg` / `avx_load_arg_to`) -- so the read is a
+/// register-operand read like any other and the reaching SSA value takes
+/// the alloca's place.
+///
+/// The positions come from the emission's own classification
+/// (`call_abi::x86_64_vector_register_args`), which is what makes the
+/// refusals exact rather than approximate: a ninth vector is copied to the
+/// outgoing stack area from its ADDRESS, an unnamed `__m256` of a variadic
+/// call is demoted to memory, the hidden `%ymm0` result buffer is WRITTEN
+/// by the call, and Win64 passes vectors by reference.  A mention in any of
+/// those positions (or as the callee of an indirect call) answers `None`
+/// here or fails the mention count in `find_candidates`, and the object
+/// stays in memory.
+///
+/// Only called on x86-64 (the caller gates it), like
+/// `classify_register_operand`.
+fn classify_call_argument(info: &crate::ir::reexports::CallInfo, a: u32) -> Option<Access> {
+    let mut positions: Vec<(usize, usize)> = Vec::new();
+    let mut register_args: Option<Vec<(usize, usize)>> = None;
+    for (idx, arg) in info.args.iter().enumerate() {
+        if !matches!(arg, Operand::Value(v) if v.0 == a) {
+            continue;
+        }
+        let register_args = register_args
+            .get_or_insert_with(|| crate::backend::call_abi::x86_64_vector_register_args(info));
+        let &(_, bytes) = register_args.iter().find(|&&(i, _)| i == idx)?;
+        positions.push((idx, bytes));
+    }
+    if positions.is_empty() {
+        return None;
+    }
+    Some(Access::ArgRead { positions })
+}
+
 fn classify(
     inst: &Instruction,
     a: u32,
     table: &FxHashMap<IntrinsicOp, Family>,
     register_operands: bool,
 ) -> Option<Access> {
-    let Instruction::Intrinsic {
-        dest,
-        op,
-        dest_ptr,
-        args,
-    } = inst
-    else {
-        return None;
-    };
-    if let Some(fam) = table.get(op) {
-        return classify_family(dest, *op, dest_ptr, args, a, fam);
+    match inst {
+        Instruction::Intrinsic {
+            dest,
+            op,
+            dest_ptr,
+            args,
+        } => {
+            if let Some(fam) = table.get(op) {
+                return classify_family(dest, *op, dest_ptr, args, a, fam);
+            }
+            if !register_operands {
+                return None;
+            }
+            classify_register_operand(dest, *op, dest_ptr, args, a)
+        }
+        Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }
+            if register_operands =>
+        {
+            classify_call_argument(info, a)
+        }
+        _ => None,
     }
-    if !register_operands {
-        return None;
-    }
-    classify_register_operand(dest, *op, dest_ptr, args, a)
 }
 
 struct Candidate {
@@ -849,11 +917,19 @@ fn promote_function(
     //    value; a definition drops its memory destination.
     for (b, ii, alloca, cur) in arg_edits {
         let cur = resolve(&rename, cur);
-        if let Instruction::Intrinsic { args, .. } = &mut func.blocks[b].instructions[ii] {
-            for arg in args.iter_mut() {
-                if matches!(arg, Operand::Value(v) if v.0 == alloca) {
-                    *arg = Operand::Value(cur);
-                }
+        // Every mention of the alloca in the instruction is one of the read
+        // positions (`find_candidates` counted them), so the operand list is
+        // rewritten wholesale: an intrinsic's operands, a call's arguments.
+        let args = match &mut func.blocks[b].instructions[ii] {
+            Instruction::Intrinsic { args, .. } => args,
+            Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. } => {
+                &mut info.args
+            }
+            _ => continue,
+        };
+        for arg in args.iter_mut() {
+            if matches!(arg, Operand::Value(v) if v.0 == alloca) {
+                *arg = Operand::Value(cur);
             }
         }
     }
@@ -2003,6 +2079,280 @@ mod tests {
         f.next_value_id = 10;
         assert_eq!(promote_function(&mut f, &table, false), 0);
         assert_eq!(f.blocks[0].instructions.len(), 3);
+    }
+
+    // ---- by-value vector arguments of calls ----
+
+    use crate::common::types::EightbyteClass;
+    use crate::ir::reexports::CallInfo;
+
+    /// A call whose every argument is a by-value vector of `bytes` bytes,
+    /// handed over as the lowering does: the address of the object, with the
+    /// psABI classes of ONE vector register.
+    fn vector_call(args: Vec<Operand>, bytes: usize) -> CallInfo {
+        let n = args.len();
+        let mut classes = vec![EightbyteClass::Sse];
+        classes.resize(bytes / 8, EightbyteClass::SseUp);
+        CallInfo {
+            args,
+            arg_types: vec![IrType::Ptr; n],
+            return_type: IrType::Void,
+            num_fixed_args: n,
+            struct_arg_sizes: vec![Some(bytes); n],
+            struct_arg_aligns: vec![Some(bytes); n],
+            struct_arg_classes: vec![classes; n],
+            struct_arg_fp_agg_classes: vec![None; n],
+            struct_arg_is_f128_sse: vec![false; n],
+            ..CallInfo::default()
+        }
+    }
+
+    /// `a = alloca; x = zero; VecStore(a) <- x; <call>`: the smallest function
+    /// in which `call` is the only reader of a stored 16- or 32-byte object.
+    ///
+    /// The family table comes back with the function: it depends on the ISA
+    /// this helper selects (the 32-byte families exist under AVX2 only), so a
+    /// table built before the call would make every "stays in memory"
+    /// assertion pass for want of a family rather than for the reason tested.
+    fn function_calling(
+        bytes: usize,
+        call: Instruction,
+    ) -> (IrFunction, Value, FxHashMap<IntrinsicOp, Family>) {
+        crate::passes::vectorize::set_x86_simd_isa(true, true, true, true, false);
+        let table = family_table();
+        let family = fam(
+            &table,
+            if bytes == 16 {
+                IntrinsicOp::VecLoadF32x4
+            } else {
+                IntrinsicOp::VecLoadF32x8
+            },
+        );
+        let a = Value(0);
+        let x = Value(1);
+        let mut f = func_with_blocks(vec![block(
+            0,
+            vec![
+                Instruction::Alloca {
+                    dest: a,
+                    ty: IrType::Ptr,
+                    size: bytes,
+                    align: bytes,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::Intrinsic {
+                    dest: Some(x),
+                    op: family.zero,
+                    dest_ptr: None,
+                    args: vec![],
+                },
+                Instruction::Intrinsic {
+                    dest: None,
+                    op: family.store,
+                    dest_ptr: Some(a),
+                    args: vec![
+                        Operand::Value(x),
+                        Operand::Value(a),
+                        Operand::Const(crate::ir::reexports::IrConst::I64(0)),
+                    ],
+                },
+                call,
+            ],
+            Terminator::Return(None),
+        )]);
+        f.next_value_id = 40;
+        (f, x, table)
+    }
+
+    fn call_args(f: &IrFunction) -> &[Operand] {
+        f.blocks[0]
+            .instructions
+            .iter()
+            .find_map(|inst| match inst {
+                Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. } => {
+                    Some(info.args.as_slice())
+                }
+                _ => None,
+            })
+            .expect("the function has a call")
+    }
+
+    fn direct(info: CallInfo) -> Instruction {
+        Instruction::Call {
+            func: "g".to_string(),
+            info,
+        }
+    }
+
+    /// The reason for the whole change: an object whose readers are calls
+    /// leaves memory, and the call receives the value that reaches it.
+    #[test]
+    fn vector_register_argument_takes_the_reaching_value() {
+        for bytes in [16, 32] {
+            let (mut f, x, table) =
+                function_calling(bytes, direct(vector_call(vec![val(0), val(0)], bytes)));
+            assert_eq!(promote_function(&mut f, &table, true), 1, "{bytes} bytes");
+            assert_eq!(call_args(&f), &[Operand::Value(x), Operand::Value(x)]);
+            // The alloca and its store are gone: nothing reads the object.
+            assert!(
+                !f.blocks[0].instructions.iter().any(|inst| matches!(
+                    inst,
+                    Instruction::Alloca { .. }
+                        | Instruction::Intrinsic {
+                            dest_ptr: Some(_),
+                            ..
+                        }
+                )),
+                "{:?}",
+                f.blocks[0].instructions
+            );
+        }
+    }
+
+    /// The register form is the x86-64 emitters' convention.  Everywhere else
+    /// a call argument of this shape is an address and stays one.
+    #[test]
+    fn call_arguments_stay_addresses_without_register_operands() {
+        let (mut f, _, table) = function_calling(16, direct(vector_call(vec![val(0)], 16)));
+        assert_eq!(promote_function(&mut f, &table, false), 0);
+        assert_eq!(call_args(&f), &[val(0)]);
+    }
+
+    /// Eight vectors ride in `%xmm0`..`%xmm7`.  The ninth is copied to the
+    /// outgoing stack area from its ADDRESS, so its object stays in memory;
+    /// the same object in a register position of another call would too
+    /// (one refused mention keeps the alloca).
+    #[test]
+    fn ninth_vector_argument_keeps_its_address() {
+        // Arguments 0..7 are some other object (value 30); the candidate is ninth.
+        let mut args: Vec<Operand> = vec![val(30); 8];
+        args.push(val(0));
+        let (mut f, _, table) = function_calling(16, direct(vector_call(args.clone(), 16)));
+        assert_eq!(promote_function(&mut f, &table, true), 0);
+        assert_eq!(call_args(&f), args.as_slice());
+
+        // In the eighth position it is a register argument.
+        let mut args: Vec<Operand> = vec![val(30); 7];
+        args.push(val(0));
+        let (mut f, x, table) = function_calling(16, direct(vector_call(args, 16)));
+        assert_eq!(promote_function(&mut f, &table, true), 1);
+        assert_eq!(call_args(&f)[7], Operand::Value(x));
+    }
+
+    /// psABI 3.2.3: an unnamed `__m256` of a variadic call is MEMORY (the
+    /// register save area has no room for the upper lanes); a named one, and
+    /// an unnamed `__m128`, ride in a register.
+    #[test]
+    fn unnamed_wide_vector_of_a_variadic_call_keeps_its_address() {
+        let variadic = |args: Vec<Operand>, bytes: usize, named: usize| {
+            let mut info = vector_call(args, bytes);
+            info.is_variadic = true;
+            info.num_fixed_args = named;
+            direct(info)
+        };
+        // f(named, ...): the candidate is the unnamed 32-byte argument.
+        let (mut f, _, table) = function_calling(32, variadic(vec![val(30), val(0)], 32, 1));
+        assert_eq!(promote_function(&mut f, &table, true), 0);
+        assert_eq!(call_args(&f)[1], val(0));
+        // The named 32-byte argument of the same call is a register argument.
+        let (mut f, x, table) = function_calling(32, variadic(vec![val(0), val(30)], 32, 1));
+        assert_eq!(promote_function(&mut f, &table, true), 1);
+        assert_eq!(call_args(&f)[0], Operand::Value(x));
+        // An unnamed 16-byte vector is a register argument as well.
+        let (mut f, x, table) = function_calling(16, variadic(vec![val(30), val(0)], 16, 1));
+        assert_eq!(promote_function(&mut f, &table, true), 1);
+        assert_eq!(call_args(&f)[1], Operand::Value(x));
+    }
+
+    /// The buffer of a `%ymm0` result is argument 0 of the call in the IR and
+    /// no argument at all in the ABI: the call WRITES it.
+    #[test]
+    fn hidden_vector_result_buffer_keeps_its_address() {
+        let mut info = vector_call(vec![val(0), val(30)], 32);
+        info.is_sret = true;
+        info.ret_eightbyte_classes = vec![
+            EightbyteClass::Sse,
+            EightbyteClass::SseUp,
+            EightbyteClass::SseUp,
+            EightbyteClass::SseUp,
+        ];
+        info.struct_arg_sizes[0] = None;
+        info.struct_arg_aligns[0] = None;
+        info.struct_arg_classes[0] = Vec::new();
+        let (mut f, _, table) = function_calling(32, direct(info));
+        assert_eq!(promote_function(&mut f, &table, true), 0);
+        assert_eq!(call_args(&f)[0], val(0));
+    }
+
+    /// Win64 passes a vector by reference, fastcall and regparm take argument
+    /// paths of their own: the address is what the callee receives.
+    #[test]
+    fn other_conventions_keep_the_address() {
+        let mut ms = vector_call(vec![val(0)], 16);
+        ms.calling_convention = crate::common::types::CallingConvention::MicrosoftX64;
+        let mut fastcall = vector_call(vec![val(0)], 16);
+        fastcall.is_fastcall = true;
+        let mut regparm = vector_call(vec![val(0)], 16);
+        regparm.regparm = Some(3);
+        for info in [ms, fastcall, regparm] {
+            let (mut f, _, table) = function_calling(16, direct(info));
+            assert_eq!(promote_function(&mut f, &table, true), 0);
+            assert_eq!(call_args(&f), &[val(0)]);
+        }
+    }
+
+    /// An object that is the CALLEE of an indirect call, or a scalar or
+    /// pointer argument (no vector classes), is used as an address.
+    #[test]
+    fn callee_and_plain_pointer_uses_keep_the_address() {
+        let (mut f, _, table) = function_calling(
+            16,
+            Instruction::CallIndirect {
+                func_ptr: val(0),
+                info: vector_call(vec![val(30)], 16),
+            },
+        );
+        assert_eq!(promote_function(&mut f, &table, true), 0);
+
+        let plain = CallInfo {
+            args: vec![val(0)],
+            arg_types: vec![IrType::Ptr],
+            return_type: IrType::Void,
+            num_fixed_args: 1,
+            struct_arg_sizes: vec![None],
+            struct_arg_aligns: vec![None],
+            struct_arg_classes: vec![Vec::new()],
+            struct_arg_fp_agg_classes: vec![None],
+            struct_arg_is_f128_sse: vec![false],
+            ..CallInfo::default()
+        };
+        let (mut f, _, table) = function_calling(16, direct(plain));
+        assert_eq!(promote_function(&mut f, &table, true), 0);
+        assert_eq!(call_args(&f), &[val(0)]);
+
+        // An indirect call with the object as a register ARGUMENT promotes.
+        let (mut f, x, table) = function_calling(
+            16,
+            Instruction::CallIndirect {
+                func_ptr: val(31),
+                info: vector_call(vec![val(0)], 16),
+            },
+        );
+        assert_eq!(promote_function(&mut f, &table, true), 1);
+        assert_eq!(call_args(&f), &[Operand::Value(x)]);
+    }
+
+    /// One object in a register position and in a stack position of the same
+    /// call: the stack copy needs the address, so the object stays whole.
+    #[test]
+    fn one_refused_mention_keeps_every_mention() {
+        let mut args: Vec<Operand> = vec![val(0)];
+        args.extend(vec![val(30); 7]);
+        args.push(val(0));
+        let (mut f, _, table) = function_calling(16, direct(vector_call(args.clone(), 16)));
+        assert_eq!(promote_function(&mut f, &table, true), 0);
+        assert_eq!(call_args(&f), args.as_slice());
     }
 
     fn intr(dest: u32, op: IntrinsicOp, args: Vec<Operand>) -> Instruction {

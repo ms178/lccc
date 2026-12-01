@@ -1027,6 +1027,71 @@ INVOCATION_CONTRACTS: tuple[InvocationContract, ...] = (
         rest_spec=("--check",),
     ),
     InvocationContract(
+        program="scripts/x86_intrinsic_types.py",
+        name="x86-intrinsic-types-local",
+        sides=frozenset({"local"}),
+        option_spec={"--lccc": ("$LCCC",), "--gcc": ("${GCC16:-gcc-16}",)},
+        rest_spec=("--check",),
+        local_gate=("x86-intrinsic-types", "fast"),
+    ),
+    InvocationContract(
+        program="scripts/x86_intrinsic_types.py",
+        name="x86-intrinsic-types-hosted",
+        sides=frozenset({"hosted"}),
+        option_spec={"--lccc": ("target/fastbuild/lccc",),
+                     "--gcc": (HOSTED_GCC162,)},
+        rest_spec=("--check",),
+    ),
+    InvocationContract(
+        program="scripts/operand_constraint_matrix.py",
+        name="operand-constraint-matrix-self-test",
+        sides=_BOTH,
+        rest_spec=("--self-test",),
+        local_gate=("operand-constraint-matrix-self-test", "fast"),
+    ),
+    InvocationContract(
+        program="scripts/operand_constraint_matrix.py",
+        name="operand-constraint-matrix-local",
+        sides=frozenset({"local"}),
+        option_spec={"--lccc": ("$LCCC",), "--gcc": ("${GCC16:-gcc-16}",)},
+        rest_spec=("--check",),
+        local_gate=("operand-constraint-matrix", "slow"),
+    ),
+    InvocationContract(
+        program="scripts/operand_constraint_matrix.py",
+        name="operand-constraint-matrix-hosted",
+        sides=frozenset({"hosted"}),
+        option_spec={"--lccc": ("target/fastbuild/lccc",),
+                     "--gcc": (HOSTED_GCC162,)},
+        rest_spec=("--check",),
+    ),
+    # `--check` alone is the gate: the script's PLAN, both targets, optimized
+    # and not. `--target`, `--opt=`, `--no-chains` or `--limit` select one
+    # configuration of it and are unregistered tokens here.
+    InvocationContract(
+        program="scripts/arithmetic_conversion_matrix.py",
+        name="arithmetic-conversion-matrix-self-test",
+        sides=_BOTH,
+        rest_spec=("--self-test",),
+        local_gate=("arithmetic-conversion-matrix-self-test", "fast"),
+    ),
+    InvocationContract(
+        program="scripts/arithmetic_conversion_matrix.py",
+        name="arithmetic-conversion-matrix-local",
+        sides=frozenset({"local"}),
+        option_spec={"--lccc": ("$LCCC",), "--gcc": ("${GCC16:-gcc-16}",)},
+        rest_spec=("--check",),
+        local_gate=("arithmetic-conversion-matrix", "slow"),
+    ),
+    InvocationContract(
+        program="scripts/arithmetic_conversion_matrix.py",
+        name="arithmetic-conversion-matrix-hosted",
+        sides=frozenset({"hosted"}),
+        option_spec={"--lccc": ("target/fastbuild/lccc",),
+                     "--gcc": (HOSTED_GCC162,)},
+        rest_spec=("--check",),
+    ),
+    InvocationContract(
         program="scripts/x86_intrinsic_values.py",
         name="x86-intrinsic-values-local",
         sides=frozenset({"local"}),
@@ -1042,6 +1107,26 @@ INVOCATION_CONTRACTS: tuple[InvocationContract, ...] = (
         option_spec={"--lccc": ("target/fastbuild/lccc",),
                      "--gcc": (HOSTED_GCC162,), "--as": (PINNED_AS,)},
         rest_spec=("--check",),
+    ),
+    # The same tool for a processor every runner executes: `native` tests
+    # whichever lowering the machine of the day selects.
+    InvocationContract(
+        program="scripts/x86_intrinsic_values.py",
+        name="x86-intrinsic-values-v3-local",
+        sides=frozenset({"local"}),
+        option_spec={"--lccc": ("$LCCC",), "--gcc": ("${GCC16:-gcc-16}",),
+                     "--as": (PINNED_AS,), "--target": ("x86-64-v3",)},
+        rest_spec=("--check", "--levels=-O2"),
+        local_gate=("x86-intrinsic-values-v3", "slow"),
+    ),
+    InvocationContract(
+        program="scripts/x86_intrinsic_values.py",
+        name="x86-intrinsic-values-v3-hosted",
+        sides=frozenset({"hosted"}),
+        option_spec={"--lccc": ("target/fastbuild/lccc",),
+                     "--gcc": (HOSTED_GCC162,), "--as": (PINNED_AS,),
+                     "--target": ("x86-64-v3",)},
+        rest_spec=("--check", "--levels=-O2"),
     ),
 )
 
@@ -1097,6 +1182,9 @@ PROGRAM_ENV_CHANNELS: dict[str, frozenset[str]] = {
     # option, so a step that sets the variable too sets nothing.
     "scripts/check_x86_prefetch.py": frozenset({"GCC"}),
     "scripts/x86_intrinsic_census.py": frozenset({"GCC"}),
+    "scripts/x86_intrinsic_types.py": frozenset({"GCC"}),
+    "scripts/operand_constraint_matrix.py": frozenset({"GCC"}),
+    "scripts/arithmetic_conversion_matrix.py": frozenset({"GCC"}),
     "scripts/x86_intrinsic_values.py": frozenset({"GCC"}),
 }
 

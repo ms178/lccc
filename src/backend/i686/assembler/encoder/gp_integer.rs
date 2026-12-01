@@ -81,11 +81,14 @@ impl super::InstructionEncoder {
             return Err(format!("mov requires 2 operands, got {}", ops.len()));
         }
 
-        // Check for control register moves
+        // A control, debug or test register: with whatever stands beside
+        // it, a register or not.
+        let system =
+            |op: &Operand| matches!(op, Operand::Register(r) if system_register(&r.name).is_some());
+        if ops.iter().any(system) {
+            return self.encode_mov_system_register(ops);
+        }
         if let (Operand::Register(r1), Operand::Register(r2)) = (&ops[0], &ops[1]) {
-            if is_control_reg(&r1.name) || is_control_reg(&r2.name) {
-                return self.encode_mov_cr(ops);
-            }
             if is_segment_reg(&r1.name) || is_segment_reg(&r2.name) {
                 return self.encode_mov_seg(ops, size);
             }
@@ -144,9 +147,11 @@ impl super::InstructionEncoder {
             }
             (Operand::Register(src), Operand::Memory(mem)) => {
                 // Mirror of the load form: `mov %eax, abs` == A3 <disp>.
+                // Not behind an HLE hint (`hle_word`).
+                let absolute = mem.base.is_none() && mem.index.is_none() && !self.hle_word;
                 let accumulator =
                     (src.name == "eax" && size == 4) || (src.name == "ax" && size == 2);
-                if accumulator && mem.base.is_none() && mem.index.is_none() {
+                if accumulator && absolute {
                     self.sized_op = true;
                     if size == 2 {
                         self.bytes.push(0x66);
@@ -154,7 +159,7 @@ impl super::InstructionEncoder {
                     self.bytes.push(0xA3);
                     return self.encode_i686_moffs(&mem.displacement);
                 }
-                if src.name == "al" && mem.base.is_none() && mem.index.is_none() && size == 1 {
+                if src.name == "al" && absolute && size == 1 {
                     self.sized_op = false;
                     self.bytes.push(0xA2);
                     return self.encode_i686_moffs(&mem.displacement);
@@ -196,8 +201,9 @@ impl super::InstructionEncoder {
                 if size == 2 {
                     self.bytes.push(0x66);
                 }
-                // Accumulator shortform: A2 (byte) / A3 (word/dword).
-                if src_num == 0 {
+                // Accumulator shortform: A2 (byte) / A3 (word/dword).  Not
+                // behind an HLE hint (`hle_word`).
+                if src_num == 0 && !self.hle_word {
                     self.bytes.push(if size == 1 { 0xA2 } else { 0xA3 });
                     return self.encode_abs_addr_disp_only(label);
                 }

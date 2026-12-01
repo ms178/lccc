@@ -1248,53 +1248,80 @@ fn u64_to_f128_bytes_with_sign(val: u64, negative: bool) -> [u8; 16] {
     encode_f128(negative, binary_exp, mantissa113)
 }
 
-/// Convert an unsigned u128 to f128 bytes.
-/// Values with more than 113 significant bits will be rounded.
-pub fn u128_to_f128_bytes(val: u128) -> [u8; 16] {
-    if val == 0 {
-        return make_f128_zero(false);
+/// `magnitude` (nonzero) rounded to `precision` significant bits, to
+/// nearest and ties to even: `(significand, exponent)`, the significand
+/// with its top bit at `precision - 1` and the value
+/// `significand * 2^(exponent - (precision - 1))`.
+///
+/// The one rounding an integer-to-floating conversion has (C11 6.3.1.4p2,
+/// IEEE 754 5.4.1). Cutting the low bits off instead is rounding toward
+/// zero: `(_Float128)(((__int128)1 << 127) - 1)` was 2^127 less one unit in
+/// the last place where GCC, and libgcc's `__floattitf` at run time, give
+/// 2^127.
+fn round_u128_to_precision(magnitude: u128, precision: u32) -> (u128, i32) {
+    debug_assert!(magnitude != 0 && (1..128).contains(&precision));
+    let bits = 128 - magnitude.leading_zeros();
+    let exponent = bits as i32 - 1;
+    if bits <= precision {
+        return (magnitude << (precision - bits), exponent);
     }
-    if val <= u64::MAX as u128 {
-        return u64_to_f128_bytes(val as u64);
-    }
-    let bl = 128 - val.leading_zeros(); // number of significant bits
-    let mantissa113: u128 = if bl > 113 {
-        val >> (bl - 113)
-    } else if bl < 113 {
-        val << (113 - bl)
+    let (kept, up) = round_shift_half_even(magnitude, i64::from(bits - precision));
+    let rounded = kept + u128::from(up);
+    if rounded >> precision == 0 {
+        (rounded, exponent)
     } else {
-        val
-    };
-    let binary_exp = (bl as i32) - 1;
-    encode_f128(false, binary_exp, mantissa113)
+        // Up out of an all-ones significand: the next power of two.
+        (rounded >> 1, exponent + 1)
+    }
 }
 
-/// Convert a signed i128 to f128 bytes.
-pub fn i128_to_f128_bytes(val: i128) -> [u8; 16] {
-    if val == 0 {
+/// The binary128 image of an integer rounded once to `precision` bits: a
+/// value of at most 113 significant bits is exact in binary128, so this is
+/// also how a narrower format's value is carried.
+fn integer_to_f128_bytes(magnitude: u128, negative: bool, precision: u32) -> [u8; 16] {
+    if magnitude == 0 {
+        // An integer zero has no sign.
         return make_f128_zero(false);
     }
-    let negative = val < 0;
-    let abs_val: u128 = if val == i128::MIN {
-        1u128 << 127
-    } else if negative {
-        (-val) as u128
+    let (significand, exponent) = round_u128_to_precision(magnitude, precision);
+    encode_f128(negative, exponent, significand << (113 - precision))
+}
+
+/// Significand bits of the target's `long double`: 113 where it is
+/// binary128, 64 for the x87 format.
+fn long_double_precision() -> u32 {
+    if super::types::target_long_double_is_f128() {
+        113
     } else {
-        val as u128
-    };
-    if abs_val <= u64::MAX as u128 {
-        return u64_to_f128_bytes_with_sign(abs_val as u64, negative);
+        64
     }
-    let bl = 128 - abs_val.leading_zeros();
-    let mantissa113: u128 = if bl > 113 {
-        abs_val >> (bl - 113)
-    } else if bl < 113 {
-        abs_val << (113 - bl)
-    } else {
-        abs_val
-    };
-    let binary_exp = (bl as i32) - 1;
-    encode_f128(negative, binary_exp, mantissa113)
+}
+
+/// Convert an unsigned u128 to f128 bytes: the nearest binary128, ties to
+/// even.
+pub fn u128_to_f128_bytes(val: u128) -> [u8; 16] {
+    integer_to_f128_bytes(val, false, 113)
+}
+
+/// Convert a signed i128 to f128 bytes: the nearest binary128, ties to even.
+pub fn i128_to_f128_bytes(val: i128) -> [u8; 16] {
+    integer_to_f128_bytes(val.unsigned_abs(), val < 0, 113)
+}
+
+/// The target's `long double` nearest an unsigned 128-bit integer, as the
+/// binary128 image long double constants are carried in.
+///
+/// One rounding, to the precision the type has. Rounding to binary128
+/// first and to the x87 format when the constant is emitted rounds twice:
+/// 2^127 + 2^63 + 1 lies above the midpoint of two x87 values, loses the 1
+/// at 113 bits, and the tie that is left then goes down to even.
+pub fn u128_to_long_double_bytes(val: u128) -> [u8; 16] {
+    integer_to_f128_bytes(val, false, long_double_precision())
+}
+
+/// [`u128_to_long_double_bytes`] for a signed integer.
+pub fn i128_to_long_double_bytes(val: i128) -> [u8; 16] {
+    integer_to_f128_bytes(val.unsigned_abs(), val < 0, long_double_precision())
 }
 
 /// Convert f64 to f128 bytes (widening, zero-fills extra mantissa bits).
@@ -4475,5 +4502,135 @@ mod exponent_and_rounding_tests {
         assert!(up, "the caller must see the carry");
         // The caller's contract: add `up`, and detect the overflow itself.
         assert_eq!(m.checked_add(up as u128), Some(1u128 << 127));
+    }
+}
+
+#[cfg(test)]
+mod integer_conversion_tests {
+    use super::*;
+
+    fn f128(sign: u128, exponent: u128, fraction: u128) -> [u8; 16] {
+        ((sign << 127) | ((exponent + 16383) << 112) | fraction).to_le_bytes()
+    }
+
+    /// The target's long double format for the length of a test.
+    fn long_double_is_f128(value: bool) -> crate::test_support::ScopedFlag {
+        use crate::common::types::{set_target_long_double_is_f128, target_long_double_is_f128};
+        crate::test_support::ScopedFlag::new(
+            target_long_double_is_f128,
+            set_target_long_double_is_f128,
+            value,
+        )
+    }
+
+    /// The rounding an integer has on its way into a format with fewer
+    /// bits than it: to nearest, a tie to the even significand, and a carry
+    /// out of an all-ones significand into the exponent.
+    #[test]
+    fn an_integer_rounds_to_nearest_even_at_the_precision_asked_for() {
+        // Fits: the significand is the integer, moved to the top.
+        assert_eq!(round_u128_to_precision(1, 24), (1 << 23, 0));
+        assert_eq!(round_u128_to_precision(0xffffff, 24), (0xffffff, 23));
+        // 2^24 + 1: below the midpoint. 2^24 + 3: above it.
+        assert_eq!(round_u128_to_precision((1 << 24) + 1, 24), (1 << 23, 24));
+        assert_eq!(
+            round_u128_to_precision((1 << 24) + 3, 24),
+            ((1 << 23) + 2, 24)
+        );
+        // The ties: 2^24 + 2 would be odd in the last place and goes to
+        // 2^24 + 4; 2^25 + 2 is the tie below 2^25 + 4 and stays at 2^25.
+        assert_eq!(round_u128_to_precision((1 << 25) + 2, 24), (1 << 23, 25));
+        assert_eq!(
+            round_u128_to_precision((1 << 25) + 6, 24),
+            ((1 << 23) + 2, 25)
+        );
+        // One above a tie is not a tie, however far below the last place.
+        assert_eq!(
+            round_u128_to_precision((1 << 60) + (1 << 36) + 1, 24),
+            ((1 << 23) + 1, 60)
+        );
+        assert_eq!(
+            round_u128_to_precision((1 << 60) + (1 << 36), 24),
+            (1 << 23, 60)
+        );
+        // All ones rounds up into the next power of two.
+        assert_eq!(round_u128_to_precision(u128::MAX, 113), (1 << 112, 128));
+        assert_eq!(round_u128_to_precision(u128::MAX, 64), (1 << 63, 128));
+        assert_eq!(round_u128_to_precision((1 << 25) - 1, 24), (1 << 23, 25));
+    }
+
+    /// A 128-bit integer converts to binary128 as libgcc's `__floattitf`
+    /// converts it. Cutting the low fifteen bits off was rounding toward
+    /// zero: 2^127 - 1 came out one unit in the last place below 2^127.
+    #[test]
+    fn a_128_bit_integer_rounds_into_binary128() {
+        assert_eq!(i128_to_f128_bytes(i128::MAX), f128(0, 127, 0));
+        assert_eq!(i128_to_f128_bytes(i128::MIN), f128(1, 127, 0));
+        assert_eq!(i128_to_f128_bytes(-i128::MAX), f128(1, 127, 0));
+        assert_eq!(u128_to_f128_bytes(u128::MAX), f128(0, 128, 0));
+        assert_eq!(u128_to_f128_bytes(u128::MAX - 1), f128(0, 128, 0));
+        // Ties at the fifteenth bit of a 128-bit value: down to even, up to even.
+        assert_eq!(u128_to_f128_bytes((1 << 127) + (1 << 14)), f128(0, 127, 0));
+        assert_eq!(u128_to_f128_bytes((1 << 127) + (3 << 14)), f128(0, 127, 2));
+        assert_eq!(
+            u128_to_f128_bytes((1 << 127) + (1 << 14) + 1),
+            f128(0, 127, 1)
+        );
+        // What fits is exact, and zero is +0.
+        assert_eq!(u128_to_f128_bytes(0), [0u8; 16]);
+        assert_eq!(i128_to_f128_bytes(0), [0u8; 16]);
+        assert_eq!(i128_to_f128_bytes(-1), f128(1, 0, 0));
+        assert_eq!(u128_to_f128_bytes((1 << 112) + 1), f128(0, 112, 1));
+        assert_eq!(i128_to_f128_bytes(-((1 << 100) + 1)), f128(1, 100, 1 << 12));
+        assert_eq!(
+            u128_to_f128_bytes(u128::from(u64::MAX)),
+            u64_to_f128_bytes(u64::MAX)
+        );
+        assert_eq!(
+            i128_to_f128_bytes(i128::from(i64::MIN)),
+            i64_to_f128_bytes(i64::MIN)
+        );
+    }
+
+    /// An x87 long double has 64 bits, and the integer is rounded to them
+    /// once. 2^127 + 2^63 + 1 lies above the midpoint of two long doubles:
+    /// rounded to binary128 first it loses the 1, and the tie that is left
+    /// goes down to even when the constant is narrowed to the x87 format.
+    #[test]
+    fn a_128_bit_integer_rounds_once_into_the_x87_long_double() {
+        let _target = long_double_is_f128(false);
+        let above = (1u128 << 127) + (1 << 63) + 1;
+        assert_eq!(u128_to_long_double_bytes(above), f128(0, 127, 1 << 49));
+        // The image is an x87 value: narrowing it changes nothing.
+        let image = u128_to_long_double_bytes(above);
+        assert_eq!(long_double_value_bytes(&image), image);
+        // The ties themselves: to even.
+        assert_eq!(
+            u128_to_long_double_bytes((1 << 127) + (1 << 63)),
+            f128(0, 127, 0)
+        );
+        assert_eq!(
+            u128_to_long_double_bytes((1 << 127) + (3 << 63)),
+            f128(0, 127, 2 << 49)
+        );
+        let negative = -((1i128 << 126) + (1 << 62) + 1);
+        assert_eq!(i128_to_long_double_bytes(negative), f128(1, 126, 1 << 49));
+        assert_eq!(i128_to_long_double_bytes(i128::MAX), f128(0, 127, 0));
+        assert_eq!(u128_to_long_double_bytes(u128::MAX), f128(0, 128, 0));
+        // A 64-bit integer is exact.
+        assert_eq!(
+            u128_to_long_double_bytes(u128::from(u64::MAX)),
+            u64_to_f128_bytes(u64::MAX)
+        );
+    }
+
+    /// Where long double is binary128 the same conversion keeps 113 bits.
+    #[test]
+    fn a_128_bit_integer_keeps_113_bits_in_a_binary128_long_double() {
+        let _target = long_double_is_f128(true);
+        let above = (1u128 << 127) + (1 << 63) + 1;
+        assert_eq!(u128_to_long_double_bytes(above), u128_to_f128_bytes(above));
+        assert_eq!(u128_to_long_double_bytes(above), f128(0, 127, 1 << 48));
+        assert_eq!(i128_to_long_double_bytes(i128::MAX), f128(0, 127, 0));
     }
 }

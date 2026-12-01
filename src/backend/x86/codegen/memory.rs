@@ -843,6 +843,33 @@ impl X86Codegen {
                         }
                     }
                 }
+
+                // Val in a register, ptr a slot of this frame: one
+                // instruction.  An ordinary store of this shape is the typed
+                // path's (`isel`: `Mov` into a `StackSlot`); what arrives
+                // here is a volatile one, which is emitted in place between
+                // its markers (`try_lower_machinst`) and went through the
+                // accumulator -- `movq %rdi, %rax; movq %rax, 0(%rsp)` for
+                // `volatile long r; r = a;`.  A slot whose displacement
+                // needs `%rcx` to be formed keeps the default path.  No
+                // register is written, so what the cache knows of the
+                // accumulator stands.
+                if let Some(vr) = v_reg
+                    && !is_xmm_reg(vr)
+                    && let Some(crate::backend::state::SlotAddr::Direct(slot)) =
+                        self.state.resolve_slot_addr(ptr.0)
+                    && self.state.out.slot_disp_encodable(slot.0)
+                {
+                    let out = &mut self.state.out;
+                    out.write_str("    ");
+                    out.write_str(Self::mov_store_for_type(ty));
+                    out.write_str(" %");
+                    out.write_str(typed_phys_reg_name(vr, ty));
+                    out.write_str(", ");
+                    out.write_slot_operand(slot.0);
+                    out.newline();
+                    return;
+                }
             }
         }
 
@@ -4109,10 +4136,6 @@ impl X86Codegen {
                 ));
             }
         }
-        if use_ymm {
-            // Arm the epilogue vzeroupper (upper %ymm0 half is dirty).
-            self.state.dirty_upper_ymm = true;
-        }
         self.store_inline_libc_result(result);
         self.state.reg_cache.invalidate_all();
     }
@@ -4129,10 +4152,13 @@ impl X86Codegen {
         self.state.invalidate_vec_peephole();
 
         // A complete 64-byte assignment is the profitable boundary for YMM:
-        // four memory instructions replace eight XMM instructions, and an
-        // explicit vzeroupper prevents any later legacy-SSE transition. Smaller
-        // 32/48-byte copies stay XMM (the vzeroupper cost erases their one- or
-        // two-instruction saving in hot struct loops).
+        // four memory instructions replace eight XMM instructions.  Smaller
+        // 32/48-byte copies stay XMM (the `vzeroupper` the wide registers ask
+        // for where control leaves the function erases their one- or
+        // two-instruction saving in hot struct loops).  Where that
+        // `vzeroupper` stands is decided over the finished text
+        // (`x86_vzeroupper`): one behind every copy made a loop of copies
+        // pay for each.
         if size == 64
             && self.avx2_enabled
             && !self.no_sse
@@ -4150,10 +4176,6 @@ impl X86Codegen {
                 self.state.emit("    vmovdqu 32(%rsi), %ymm1");
                 self.state.emit("    vmovdqu %ymm1, 32(%rdi)");
             }
-            self.state.emit("    vzeroupper");
-            // This copy cleans only its own YMM writes. `dirty_upper_ymm` is
-            // tracked in emission order, not per path, so it must keep any
-            // dirt an earlier-emitted block left on a path that bypasses it.
             self.state.reg_cache.invalidate_all();
             return;
         }
@@ -4363,9 +4385,6 @@ impl X86Codegen {
                     self.state
                         .emit_fmt(format_args!("    {} {}, {}(%rdi)", mv, reg, off));
                 }
-                if use_ymm && full_chunks > 0 {
-                    self.state.dirty_upper_ymm = true;
-                }
             } else if full_chunks > 0 {
                 // Counted loop: two vector moves (2 × vb bytes) per iteration.
                 self.state
@@ -4387,12 +4406,6 @@ impl X86Codegen {
                     .emit_fmt(format_args!("    addq ${}, %rdi", chunk));
                 self.state.emit("    decq %rcx");
                 self.state.emit_fmt(format_args!("    jne {}", loop_label));
-                if use_ymm {
-                    // The upper YMM halves are dirty: arm the epilogue
-                    // vzeroupper so later legacy-SSE code (scalar FP in this
-                    // backend) does not pay the AVX/SSE transition.
-                    self.state.dirty_upper_ymm = true;
-                }
             }
 
             // Remainder ladder.  After the counted loop %rsi/%rdi already
@@ -4410,7 +4423,6 @@ impl X86Codegen {
                         .emit_fmt(format_args!("    vmovdqu {}(%rsi), %ymm0", offset));
                     self.state
                         .emit_fmt(format_args!("    vmovdqu %ymm0, {}(%rdi)", offset));
-                    self.state.dirty_upper_ymm = true;
                     offset += 32;
                     remaining -= 32;
                 } else if remaining >= 16 && !self.no_sse {

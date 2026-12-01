@@ -90,12 +90,7 @@ impl Lowerer {
             return_is_bool,
         ));
         self.diagnose_x86_target_attribute(func);
-        self.func_mut().target_features = func
-            .attrs
-            .target
-            .as_deref()
-            .map(crate::ir::module::normalize_target_features)
-            .unwrap_or_default();
+        self.func_mut().target_features = self.function_target_features(func);
         self.func_mut().x86_defers_isa =
             func.attrs.is_always_inline() && self.func_mut().target_features.is_empty();
         let return_ctype = self.type_spec_to_ctype(&func.return_type);
@@ -1231,12 +1226,7 @@ impl Lowerer {
             is_always_inline: func.attrs.is_always_inline(),
             x86_isa_needs: std::mem::take(&mut self.func_mut().x86_isa_needs),
             is_noinline: func.attrs.is_noinline(),
-            target_features: func
-                .attrs
-                .target
-                .as_deref()
-                .map(crate::ir::module::normalize_target_features)
-                .unwrap_or_default(),
+            target_features: self.function_target_features(func),
             next_value_id: next_val,
             fp_expr_tags: std::mem::take(&mut self.fp_expr_tags),
             next_label,
@@ -1268,7 +1258,7 @@ impl Lowerer {
             calling_convention,
             is_fastcall: func.attrs.is_fastcall()
                 || calling_convention == crate::common::types::CallingConvention::I686Fastcall,
-            regparm: func.attrs.regparm,
+            regparm: func.attrs.regparm.or(calling_convention.regparm()),
             is_naked: func.attrs.is_naked(),
             no_instrument: func.attrs.is_no_instrument(),
             global_init_label_blocks: global_init_labels,
@@ -1277,6 +1267,7 @@ impl Lowerer {
             ret_is_vector128,
             is_gnu_inline_def: is_gnu_inline_no_extern_def,
             loop_promoted_f64_values: Vec::new(),
+            zmm_homes: Vec::new(),
             ssp: crate::ir::module::SspInfo {
                 stack_protect: func.attrs.is_stack_protect(),
                 no_stack_protector: func.attrs.is_no_stack_protector(),

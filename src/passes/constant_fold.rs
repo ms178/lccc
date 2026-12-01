@@ -802,10 +802,16 @@ fn eval_float_cast_const(src: IrConst, from_ty: IrType, to_ty: IrType) -> Option
                 } else {
                     IrConst::long_double_from_i64(val)
                 }
-            } else if from_ty.is_unsigned() {
-                make_float_const(val as u64 as f64, to_ty)
             } else {
-                make_float_const(val as f64, to_ty)
+                // One rounding, from the integer to the target: through
+                // `double`, 2^60 + 2^36 + 1 loses the 1 on the way to a
+                // `float` and the tie that is left rounds the other way.
+                match (to_ty, from_ty.is_unsigned()) {
+                    (IrType::F32, true) => IrConst::F32(val as u64 as f32),
+                    (IrType::F32, false) => IrConst::F32(val as f32),
+                    (_, true) => make_float_const(val as u64 as f64, to_ty),
+                    (_, false) => make_float_const(val as f64, to_ty),
+                }
             })
         }
         (false, false) => None,
@@ -1011,29 +1017,31 @@ fn fold_cast_i128(src: &IrConst, from_ty: IrType, to_ty: IrType) -> Option<IrCon
     let val = src.to_i128()?;
 
     if to_ty.is_128bit() {
-        // Widening to i128: need to respect source signedness.
-        // to_i128() sign-extends from i64, which is correct for signed sources.
-        // For unsigned sources, we need to zero-extend: e.g., u64 0xCAFEBABE12345678
-        // should become u128 0x00000000_00000000_CAFEBABE12345678, not
-        // 0xFFFFFFFF_FFFFFFFF_CAFEBABE12345678.
-        if from_ty.is_unsigned() && !from_ty.is_128bit() {
-            // Zero-extend: reinterpret the i128 (which was sign-extended from i64)
-            // as just the low 64 bits zero-extended.
-            let zero_extended = (val as u64 as u128) as i128;
-            Some(IrConst::I128(zero_extended))
-        } else {
-            Some(IrConst::I128(val))
+        if from_ty.is_128bit() {
+            return Some(IrConst::I128(val));
         }
-    } else if to_ty.is_float() {
-        // i128 to float
-        let fval = if from_ty.is_unsigned() {
-            (val as u128) as f64
+        // Widening to 128 bits: the source's value, by the source's type.
+        // A constant of a narrow type rides a carrier that says nothing of
+        // its signedness (`U8` 255 is `I8(-1)`), so the value is its low
+        // bits at the width of `from_ty`, zero- or sign-extended from
+        // there. Extending the carrier's 64-bit image instead made
+        // `(__int128)(unsigned char)x` of a folded `x = 255` 2^64 - 1.
+        let value = from_ty.truncate_i64(val as i64);
+        Some(IrConst::I128(if from_ty.is_unsigned() {
+            i128::from(value as u64)
         } else {
-            val as f64
-        };
+            i128::from(value)
+        }))
+    } else if to_ty.is_float() {
+        // i128 to float: one rounding, from the integer to the target.
+        // Through `double`, 2^60 + 2^36 + 1 loses the 1 and the tie that
+        // is left rounds to even, the other way.
+        let unsigned = from_ty.is_unsigned();
         Some(match to_ty {
-            IrType::F32 => IrConst::F32(fval as f32),
-            IrType::F64 => IrConst::F64(fval),
+            IrType::F32 if unsigned => IrConst::F32(val as u128 as f32),
+            IrType::F32 => IrConst::F32(val as f32),
+            IrType::F64 if unsigned => IrConst::F64(val as u128 as f64),
+            IrType::F64 => IrConst::F64(val as f64),
             _ => return None,
         })
     } else {
@@ -2199,5 +2207,99 @@ mod narrow_bit_op_tests {
             ),
             Some(0xff00_0080)
         );
+    }
+}
+
+#[cfg(test)]
+mod conversion_fold_tests {
+    use super::eval_cast_const;
+    use crate::common::types::IrType;
+    use crate::ir::reexports::IrConst;
+
+    /// An integer rounds once on its way to `float`. Through `double`,
+    /// 2^60 + 2^36 + 1 loses the 1 and the tie that is left goes to even:
+    /// down, where the integer itself is above the midpoint.
+    #[test]
+    fn an_integer_folds_into_a_float_with_one_rounding() {
+        let above = (1i64 << 60) + (1 << 36) + 1;
+        let up = IrConst::F32(((1u64 << 60) + (1 << 37)) as f32);
+        assert_eq!(
+            eval_cast_const(IrConst::I64(above), IrType::I64, IrType::F32),
+            Some(up)
+        );
+        assert_eq!(
+            eval_cast_const(IrConst::I64(above), IrType::U64, IrType::F32),
+            Some(up)
+        );
+        assert_eq!(
+            eval_cast_const(IrConst::I64(-above), IrType::I64, IrType::F32),
+            Some(IrConst::F32(-(((1u64 << 60) + (1 << 37)) as f32)))
+        );
+        // The tie itself goes to even, and a `double` target is one step anyway.
+        assert_eq!(
+            eval_cast_const(IrConst::I64(above - 1), IrType::I64, IrType::F32),
+            Some(IrConst::F32((1u64 << 60) as f32))
+        );
+        assert_eq!(
+            eval_cast_const(IrConst::I64(-1), IrType::U64, IrType::F32),
+            Some(IrConst::F32(18446744073709551616.0))
+        );
+        assert_eq!(
+            eval_cast_const(IrConst::I64(-1), IrType::U64, IrType::F64),
+            Some(IrConst::F64(18446744073709551616.0))
+        );
+        // A 128-bit integer the same way.
+        let wide = (1i128 << 100) + (1 << 76) + 1;
+        assert_eq!(
+            eval_cast_const(IrConst::I128(wide), IrType::I128, IrType::F32),
+            Some(IrConst::F32(((1u128 << 100) + (1 << 77)) as f32))
+        );
+        assert_eq!(
+            eval_cast_const(IrConst::I128(-1), IrType::U128, IrType::F64),
+            Some(IrConst::F64(340282366920938463463374607431768211456.0))
+        );
+    }
+
+    /// A constant of a narrow type rides a carrier that says nothing of its
+    /// signedness: an unsigned 255 is `I8(-1)`. Widened to 128 bits it is
+    /// 255, by the width of its own type; extending the carrier's 64-bit
+    /// image made it 2^64 - 1.
+    #[test]
+    fn a_narrow_constant_widens_to_128_bits_by_its_own_type() {
+        for to in [IrType::I128, IrType::U128] {
+            assert_eq!(
+                eval_cast_const(IrConst::I8(-1), IrType::U8, to),
+                Some(IrConst::I128(255)),
+                "{to:?}"
+            );
+            assert_eq!(
+                eval_cast_const(IrConst::I8(-1), IrType::I8, to),
+                Some(IrConst::I128(-1))
+            );
+            assert_eq!(
+                eval_cast_const(IrConst::I16(-1), IrType::U16, to),
+                Some(IrConst::I128(65535))
+            );
+            assert_eq!(
+                eval_cast_const(IrConst::I32(-8), IrType::U32, to),
+                Some(IrConst::I128(4294967288))
+            );
+            assert_eq!(
+                eval_cast_const(IrConst::I64(4294967288), IrType::I32, to),
+                Some(IrConst::I128(-8))
+            );
+            assert_eq!(
+                eval_cast_const(IrConst::I64(-1), IrType::U64, to),
+                Some(IrConst::I128(i128::from(u64::MAX)))
+            );
+            assert_eq!(
+                eval_cast_const(IrConst::I64(-1), IrType::I64, to),
+                Some(IrConst::I128(-1))
+            );
+            assert_eq!(
+                eval_cast_const(IrConst::I128(-5), IrType::I128, to),
+                Some(IrConst::I128(-5))
+            );
+        }
     }
 }

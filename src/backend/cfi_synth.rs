@@ -1048,6 +1048,13 @@ pub(crate) struct CalleePops<'a> {
     pub indirect: &'a FxHashMap<String, Vec<Option<u32>>>,
 }
 
+/// What the x86-64 prologue writes behind each save of a register that only
+/// the Microsoft ABI preserves (`%rdi`, `%rsi`, `%xmm6..15`):
+/// `# CFI_NONVOL_SAVE <register> <offset from the CFA>`.  [`synthesize`]
+/// turns the line into a `.cfi_offset`; without unwind tables
+/// `strip_fn_boundary_markers` removes it.
+pub(crate) const NONVOL_SAVE_MARKER: &str = "# CFI_NONVOL_SAVE ";
+
 pub(crate) fn synthesize(
     asm: &str,
     arch: CfiArch,
@@ -1495,7 +1502,7 @@ fn synthesize_function<'b>(
         let LineCtx { in_fn, app } = ctx[k];
         if in_fn
             && !app
-            && let Some(save) = t.strip_prefix("# CFI_NONVOL_SAVE ")
+            && let Some(save) = t.strip_prefix(NONVOL_SAVE_MARKER)
         {
             let mut parts = save.split_whitespace();
             if let (Some(reg), Some(off), None) = (parts.next(), parts.next(), parts.next()) {

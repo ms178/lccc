@@ -218,6 +218,20 @@ def corpus_contract_hint(stderr: str) -> str:
     )
 
 
+def work_directory(root: Path, index: int, name: str) -> Path:
+    """Where test number `index` of a run is built and run.
+
+    One directory per test, not per name: three programs of
+    tests/benchmark/programs have the name of a different program in this
+    directory (count_observations, llvm_scalar_facts, llvm_word_counts), and
+    two tests that share a directory write and execute one binary.  A whole
+    run kept them 1,600 tests apart; `--filter llvm_scalar_facts -j 2` put
+    them side by side and one of the two compiles failed with "Text file
+    busy".
+    """
+    return root / f"{index:04d}.{name}"
+
+
 def discover(base_dirs: list[Path]) -> list[TestCase]:
     tests: list[TestCase] = []
     for directory in base_dirs:
@@ -635,8 +649,8 @@ def main(argv: list[str] | None = None) -> int:
         workroot = Path(tmp)
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futures = {}
-            for test in tests:
-                workdir = workroot / test.name
+            for index, test in enumerate(tests):
+                workdir = work_directory(workroot, index, test.name)
                 workdir.mkdir(parents=True, exist_ok=True)
                 futures[pool.submit(compile_one, args.lccc, args.gcc, test,
                                     workdir, args.compile_only)] = test

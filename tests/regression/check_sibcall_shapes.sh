@@ -3,8 +3,8 @@
 #
 # A call that is the last instruction of its block, whose result is returned
 # verbatim by the block's Return (or whose result is dead under Return(None)),
-# with zero stack-passed arguments, no used alloca, no dynamic alloca, no
-# inline asm, non-variadic, not sret, is converted to
+# with zero stack-passed arguments, no local whose address escapes, no dynamic
+# alloca, no inline asm, non-variadic, not sret, is converted to
 # `<arg setup>; <epilogue>; jmp target` — the §5b soundness core: with no
 # stack-passed arguments the callee reads nothing below %rsp, so the 16-byte
 # window shift between `call` and `jmp` cannot change any byte it observes
@@ -340,7 +340,7 @@ for mode in thunk-extern thunk-inline; do
             exit 1
         }
     else
-        has "$b" 'call \.Lrpl_set_' || {
+        has "$b" 'call \.Lthunk_set_' || {
             echo "$mode: missing inline tail-retpoline sequence" >&2
             echo "$b" >&2
             exit 1
@@ -669,6 +669,494 @@ if "$gcc" --version 2>/dev/null | grep -c "16\.2" >/dev/null; then
 fi
 echo "PASS: branch-arm sibling calls (shapes, refusals, alignment, runtime parity: $ref)"
 
+# --- Sibling calls through a pointer that is loaded --------------------------
+# `icall` above jumps through a parameter, which is in a register when the
+# function begins.  A target that is LOADED -- a member, a table entry, a
+# global -- has a home in the frame, and the code generator parks it there
+# before it moves it to %r10.  Nothing reads the home: the store and the frame
+# around it are dead.  Both stayed, because the two passes that would take
+# them (the never-read stores of `dead_code`, the dead leaf frame of
+# `frame_compact`) read `jmpq *%r10` as a jump they could not follow:
+#
+#     subq $8, %rsp
+#     movq (%rdi), %r10
+#     movq %r10, 0(%rsp)
+#     movl $1, %edi
+#     addq $8, %rsp
+#     jmpq *%r10
+#
+# GCC 16.2: `movq (%rdi), %rax; movl $1, %edi; jmp *%rax`.  The marker the
+# code generator publishes behind a sibling call's jump says what it is, and
+# each function below is now its load, its argument and its jump, with no
+# mention of %rsp.  The kill switch brings back a call that returns, and the
+# values are the same either way.
+cat > "$tmp/loaded.c" <<'C'
+struct ops { int (*fn)(int); };
+int through_member(struct ops *o) { return o->fn(1); }
+int through_table(int (**tab)(int), int i) { return tab[i](3); }
+extern int (*gfp)(int);
+int through_global(void) { return gfp(4); }
+C
+"$CCC" -O2 -S "$tmp/loaded.c" -o "$tmp/loaded.s"
+CCC_NO_SIBCALL=1 "$CCC" -O2 -S "$tmp/loaded.c" -o "$tmp/loaded_ctl.s"
+for spec in 'through_member 3' 'through_table 4' 'through_global 3'; do
+    set -- $spec
+    b=$(body "$tmp/loaded.s" "$1")
+    has "$b" '^[[:space:]]*jmpq\? \*' || { echo "$1: no jump through the loaded target:" >&2; echo "$b" >&2; exit 1; }
+    lacks "$b" '^[[:space:]]*call' || { echo "$1: tail still calls" >&2; exit 1; }
+    lacks "$b" '^[[:space:]]*ret$' || { echo "$1: tail still returns" >&2; exit 1; }
+    lacks "$b" '%rsp' || { echo "$1: a frame, or the target parked in one, around a sibling call:" >&2; echo "$b" >&2; exit 1; }
+    n=$(insns "$b" | grep -c .)
+    [ "$n" -le "$2" ] || { echo "$1: $n instructions, at most $2 expected:" >&2; echo "$b" >&2; exit 1; }
+    c=$(body "$tmp/loaded_ctl.s" "$1")
+    has "$c" '^[[:space:]]*call' || { echo "$1 (control): kill switch lost the call" >&2; exit 1; }
+    has "$c" '^[[:space:]]*ret$' || { echo "$1 (control): kill switch lost the return" >&2; exit 1; }
+done
+cat > "$tmp/loaded_rt.c" <<'C'
+#include <stdio.h>
+struct ops { int (*fn)(int); };
+__attribute__((noinline)) int through_member(struct ops *o) { return o->fn(1); }
+__attribute__((noinline)) int through_table(int (**tab)(int), int i) { return tab[i](3); }
+int (*gfp)(int);
+__attribute__((noinline)) int through_global(void) { return gfp(4); }
+static int twice(int x) { return 2 * x; }
+static int plus7(int x) { return x + 7; }
+int main(void) {
+    struct ops o = { twice };
+    int (*tab[2])(int) = { twice, plus7 };
+    gfp = plus7;
+    int a = through_member(&o), b = through_table(tab, 1), c = through_global();
+    o.fn = plus7;
+    gfp = twice;
+    printf("%d %d %d %d %d %d\n", a, b, c, through_member(&o), through_table(tab, 0), through_global());
+    return 0;
+}
+C
+for sib in on off; do
+    for opt in -O1 -O2 -O3 -Os; do
+        if [ "$sib" = on ]; then "$CCC" $opt "$tmp/loaded_rt.c" -o "$tmp/loaded_rt"
+        else CCC_NO_SIBCALL=1 "$CCC" $opt "$tmp/loaded_rt.c" -o "$tmp/loaded_rt"; fi
+        out=$("$tmp/loaded_rt")
+        [ "$out" = "2 10 11 8 6 8" ] || { echo "loaded targets $opt sibcalls=$sib: '$out'" >&2; exit 1; }
+    done
+done
+echo "PASS: sibling calls through a loaded target keep neither the target nor a frame"
+
+# --- Locals: an access does not hold the frame, an escaped address does ------
+# The tail callee runs on the stack that held this function's locals, so the
+# conversion needs "no local's address can still be held by anybody".  It used
+# to ask for "no local is used", which refused a function for reading its own
+# vector parameter (`return g(a, b);` kept `subq; call; addq; ret`).  The
+# positive half pins locals that are loaded and stored through -- a volatile,
+# an array indexed by a variable, vectors that only travel to the callee; the
+# negative half pins, AS refusals, every way an address leaves: a call
+# argument, an address derived by indexing, a store to a global.
+cat > "$tmp/locals.c" <<'C'
+#include <stdio.h>
+typedef float v4 __attribute__((vector_size(16)));
+__attribute__((noinline)) int g6(int a,int b,int c,int d,int e,int f)
+{ return a+b+c+d+e+f; }
+__attribute__((noinline)) int gp(volatile int *p) { return p[0] * 3; }
+__attribute__((noinline)) v4 gv(v4 a, v4 b) { return a * 2.0f - b; }
+int *leak;
+
+int vol_local(int x) { volatile int v = x; return g6(v, 1, 2, 3, 4, 5); }
+int arr_local(int x, int i)
+{ int t[4]; t[0] = x; t[1] = x + 1; t[2] = x + 2; t[3] = x + 3; return g6(t[i & 3], 0, 0, 0, 0, 0); }
+v4 vec_pass(v4 a, v4 b) { return gv(a, b); }
+v4 vec_swap(v4 a, v4 b) { return gv(b, a); }
+v4 vec_sum(v4 a, v4 b) { return gv(a + b, b); }
+v4 vec_chain(v4 a, v4 b) { return gv(gv(a, b), b); }
+
+int esc_arg(int x) { volatile int t = x; return gp(&t); }
+int esc_gep(int x) { volatile int t[2]; t[0] = x; t[1] = x + 1; return gp(&t[1]); }
+int esc_global(int x) { volatile int t = x; leak = (int *)&t; return g6(x, 0, 0, 0, 0, 0); }
+
+int main(void)
+{
+    v4 a = {1, 2, 3, 4}, b = {10, 20, 30, 40};
+    v4 r1 = vec_pass(a, b), r2 = vec_swap(a, b), r3 = vec_sum(a, b), r4 = vec_chain(a, b);
+    printf("%d %d %d %d %d\n", vol_local(7), arr_local(5, 2), esc_arg(9), esc_gep(4), esc_global(6));
+    printf("%g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g\n",
+           r1[0], r1[1], r1[2], r1[3], r2[0], r2[1], r2[2], r2[3],
+           r3[0], r3[1], r3[2], r3[3], r4[0], r4[1], r4[2], r4[3]);
+    return 0;
+}
+C
+"$CCC" -O2 -S "$tmp/locals.c" -o "$tmp/locals.s"
+for fn in vol_local arr_local vec_pass vec_swap vec_sum vec_chain; do
+    b=$(body "$tmp/locals.s" "$fn")
+    case "$fn" in
+        vol_local|arr_local) want='jmp g6' ;;
+        *) want='jmp gv' ;;
+    esac
+    has "$b" "^[[:space:]]*$want" || { echo "$fn: a local that is only accessed kept the frame:" >&2; echo "$b" >&2; exit 1; }
+    lacks "$b" '^[[:space:]]*ret$' || { echo "$fn: tail still rets" >&2; exit 1; }
+done
+# The inner call of `vec_chain` is a real call; the outer one is the jump.
+b=$(body "$tmp/locals.s" vec_chain)
+[ "$(grep -c '^[[:space:]]*call ' <<<"$b")" = 1 ] || { echo "vec_chain: expected exactly one call:" >&2; echo "$b" >&2; exit 1; }
+for fn in vec_pass vec_swap vec_sum; do
+    b=$(body "$tmp/locals.s" "$fn")
+    lacks "$b" '^[[:space:]]*call ' || { echo "$fn: tail still calls" >&2; exit 1; }
+    # A vector that only travels to the callee never touches the stack.
+    lacks "$b" '(%rsp)' || { echo "$fn: a forwarded vector went through memory:" >&2; echo "$b" >&2; exit 1; }
+done
+for fn in esc_arg esc_gep esc_global; do
+    b=$(body "$tmp/locals.s" "$fn")
+    has "$b" '^[[:space:]]*call ' || { echo "$fn: an escaped local did not hold the frame:" >&2; echo "$b" >&2; exit 1; }
+    has "$b" '^[[:space:]]*ret$' || { echo "$fn: refusal lost its ret" >&2; exit 1; }
+done
+# Runtime: every level, conversion on and off, against the same values.
+for opt in -O1 -O2 -O3; do
+    "$CCC" $opt "$tmp/locals.c" -o "$tmp/locals_on"
+    CCC_NO_SIBCALL=1 "$CCC" $opt "$tmp/locals.c" -o "$tmp/locals_off"
+    on=$("$tmp/locals_on"); off=$("$tmp/locals_off")
+    [ "$on" = "$off" ] || { echo "locals $opt: conversion changed the output:" >&2; echo "on : $on" >&2; echo "off: $off" >&2; exit 1; }
+    want='22 7 27 15 6
+-8 -16 -24 -32 | 19 38 57 76 | 12 24 36 48 | -26 -52 -78 -104'
+    [ "$on" = "$want" ] || { echo "locals $opt: unexpected values:" >&2; echo "$on" >&2; exit 1; }
+done
+# GCC 16.2 is the yardstick for the vector shapes: no function may need more
+# instructions than it does (`vec_pass` is one `jmp`, `vec_sum` is `addps` and
+# a `jmp`, `vec_chain` saves `b` across the inner call and jumps to the outer).
+count_insns() { # $1 asm, $2 label
+    body "$1" "$2" | grep -c '^[[:space:]]\+[a-z]' || true
+}
+if "$gcc" --version 2>/dev/null | grep -c "16\.2" >/dev/null; then
+    "$gcc" -O2 -S "$tmp/locals.c" -o "$tmp/locals_gcc.s"
+    for fn in vec_pass vec_swap vec_sum vec_chain vol_local; do
+        ours=$(count_insns "$tmp/locals.s" "$fn")
+        theirs=$(count_insns "$tmp/locals_gcc.s" "$fn")
+        [ "$ours" -le "$theirs" ] || {
+            echo "$fn: $ours instructions, gcc-16.2 needs $theirs:" >&2
+            body "$tmp/locals.s" "$fn" >&2
+            exit 1
+        }
+    done
+    echo "PASS: locals that are only accessed do not hold the frame (within gcc-16.2's instruction counts)"
+else
+    echo "PASS: locals that are only accessed do not hold the frame (gcc-16.2 not on PATH: counts not compared)"
+fi
+
+# --- Vectors round a loop, through a join, and at 256 bits -------------------
+# Three more ways a vector reaches a call, each of which used to go through
+# the stack:
+#   * a loop-carried accumulator (`a = g(a, b)`): the result was stored,
+#     read back as two integers, written to `a` as two integers and loaded
+#     as a vector for the next round;
+#   * the join of two call results (`c ? g(a, b) : g(b, a)`): each arm ends
+#     in the call, so each arm is a sibling call;
+#   * a `%ymm0`-returning callee: the IR hands such a call a result buffer
+#     that no ABI passes, so `return h(a, b);` stored `%ymm0` to the buffer
+#     and loaded it back instead of jumping.
+cat > "$tmp/vec2.c" <<'C'
+#include <stdio.h>
+typedef float v4 __attribute__((vector_size(16)));
+typedef float v8 __attribute__((vector_size(32)));
+__attribute__((noinline)) v4 gv(v4 a, v4 b) { return a * 2.0f - b; }
+__attribute__((noinline)) v8 gv8(v8 a, v8 b) { return a * 2.0f - b; }
+v4 vec_loop(v4 a, v4 b, int n) { for (int i = 0; i < n; i++) a = gv(a, b); return a; }
+v4 vec_tern(v4 a, v4 b, int c) { return c ? gv(a, b) : gv(b, a); }
+v8 vec8_pass(v8 a, v8 b) { return gv8(a, b); }
+v8 vec8_swap(v8 a, v8 b) { return gv8(b, a); }
+v8 vec8_sum(v8 a, v8 b) { return gv8(a + b, b); }
+v8 vec8_chain(v8 a, v8 b) { return gv8(gv8(a, b), b); }
+static void p4(v4 r) { printf("%g %g %g %g\n", r[0], r[1], r[2], r[3]); }
+static void p8(v8 r)
+{ printf("%g %g %g %g %g %g %g %g\n", r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]); }
+int main(void)
+{
+    v4 a = {1, 2, 3, 4}, b = {10, 20, 30, 40};
+    v8 a8 = {1, 2, 3, 4, 5, 6, 7, 8}, b8 = {10, 20, 30, 40, 50, 60, 70, 80};
+    p4(vec_loop(a, b, 3)); p4(vec_loop(a, b, 0));
+    p4(vec_tern(a, b, 1)); p4(vec_tern(a, b, 0));
+    p8(vec8_pass(a8, b8)); p8(vec8_swap(a8, b8)); p8(vec8_sum(a8, b8)); p8(vec8_chain(a8, b8));
+    return 0;
+}
+C
+"$CCC" -O2 -mavx2 -S "$tmp/vec2.c" -o "$tmp/vec2.s"
+b=$(body "$tmp/vec2.s" vec_loop)
+[ "$(grep -c '^[[:space:]]*call ' <<<"$b")" = 1 ] || { echo "vec_loop: expected exactly one call:" >&2; echo "$b" >&2; exit 1; }
+lacks "$b" '^[[:space:]]*movq .*(%rsp), %r[a-d]x$' || { echo "vec_loop: the accumulator travels as two integers:" >&2; echo "$b" >&2; exit 1; }
+b=$(body "$tmp/vec2.s" vec_tern)
+[ "$(grep -c '^[[:space:]]*jmp gv' <<<"$b")" = 2 ] || { echo "vec_tern: both arms must be sibling calls:" >&2; echo "$b" >&2; exit 1; }
+lacks "$b" '^[[:space:]]*call ' || { echo "vec_tern: an arm still calls" >&2; exit 1; }
+lacks "$b" '(%rsp)' || { echo "vec_tern: a forwarded vector went through memory:" >&2; echo "$b" >&2; exit 1; }
+for fn in vec8_pass vec8_swap vec8_sum; do
+    b=$(body "$tmp/vec2.s" "$fn")
+    has "$b" '^[[:space:]]*jmp gv8' || { echo "$fn: a %ymm0-returning callee was not jumped to:" >&2; echo "$b" >&2; exit 1; }
+    lacks "$b" '^[[:space:]]*call ' || { echo "$fn: tail still calls" >&2; exit 1; }
+    lacks "$b" '^[[:space:]]*ret$' || { echo "$fn: tail still rets" >&2; exit 1; }
+    lacks "$b" '(%rsp)' || { echo "$fn: a forwarded 256-bit vector went through memory:" >&2; echo "$b" >&2; exit 1; }
+done
+b=$(body "$tmp/vec2.s" vec8_chain)
+[ "$(grep -c '^[[:space:]]*call ' <<<"$b")" = 1 ] || { echo "vec8_chain: expected exactly one call:" >&2; echo "$b" >&2; exit 1; }
+has "$b" '^[[:space:]]*jmp gv8' || { echo "vec8_chain: the outer call is not a sibling call:" >&2; echo "$b" >&2; exit 1; }
+want='-62 -124 -186 -248
+1 2 3 4
+-8 -16 -24 -32
+19 38 57 76
+-8 -16 -24 -32 -40 -48 -56 -64
+19 38 57 76 95 114 133 152
+12 24 36 48 60 72 84 96
+-26 -52 -78 -104 -130 -156 -182 -208'
+for opt in -O1 -O2 -O3; do
+    "$CCC" $opt -mavx2 "$tmp/vec2.c" -o "$tmp/vec2_on"
+    CCC_NO_SIBCALL=1 "$CCC" $opt -mavx2 "$tmp/vec2.c" -o "$tmp/vec2_off"
+    on=$("$tmp/vec2_on"); off=$("$tmp/vec2_off")
+    [ "$on" = "$off" ] || { echo "vec2 $opt: conversion changed the output:" >&2; echo "on : $on" >&2; echo "off: $off" >&2; exit 1; }
+    [ "$on" = "$want" ] || { echo "vec2 $opt: unexpected values:" >&2; echo "$on" >&2; exit 1; }
+done
+if "$gcc" --version 2>/dev/null | grep -c "16\.2" >/dev/null; then
+    "$gcc" -O2 -mavx2 -S "$tmp/vec2.c" -o "$tmp/vec2_gcc.s"
+    for fn in vec8_pass vec8_swap vec8_sum vec8_chain; do
+        ours=$(count_insns "$tmp/vec2.s" "$fn")
+        theirs=$(count_insns "$tmp/vec2_gcc.s" "$fn")
+        [ "$ours" -le "$theirs" ] || {
+            echo "$fn: $ours instructions, gcc-16.2 needs $theirs:" >&2
+            body "$tmp/vec2.s" "$fn" >&2
+            exit 1
+        }
+    done
+    echo "PASS: vectors round a loop, through a join and at 256 bits (within gcc-16.2's instruction counts)"
+else
+    echo "PASS: vectors round a loop, through a join and at 256 bits (gcc-16.2 not on PATH: counts not compared)"
+fi
+
+# --- A vector parameter that outlives a call, and the state it arrives in ----
+# Every vector register is call-clobbered, so a vector parameter that is read
+# after a call lives in memory.  The prologue stores the incoming register
+# once, into the one slot that is both the parameter object and the value's
+# home; it used to store it to the object and then copy the object into a
+# second slot (`movups %xmm0, O; movdqu O, %xmm0; movups %xmm0, H`).
+#
+# A `%ymm` parameter also arrives with the upper halves in use.  A callee that
+# is handed no `%ymm` argument may be legacy SSE code, and it must not run in
+# that state: on the Ice Lake build host a scalar `mulsd` loop entered with a
+# dirty upper half ran 6.98 times slower.  So `vzeroupper` stands in front of
+# every call and sibling call that passes no wide vector, whether the
+# function writes a `%ymm` itself or only received one, and in front of the
+# return of a function that passed one on.  A function that only reads what
+# it was given and returns hands the state back as it found it.
+cat > "$tmp/vparam.c" <<'C'
+typedef float v4 __attribute__((vector_size(16)));
+typedef float v8 __attribute__((vector_size(32)));
+void sink(void);
+void take8(v8 *, v8);
+v4 keep2(v4 a, v4 b) { sink(); return a + b; }
+v8 keep8(v8 a, v8 b) { sink(); return a + b; }
+v4 keep_web(v4 a, int n) { sink(); v4 s = a; do { s += s; sink(); } while (--n > 0); return s; }
+int unread8(v8 a, int x) { sink(); return x + 1; }
+void store8_tail(v8 a, v8 *p) { *p = a; sink(); }
+void store8(v8 *p, v8 a) { *p = a; }
+int pass8_ret(v8 *p, v8 *q) { take8(p, *q); return 1; }
+void pass8_tail(v8 *p, v8 *q) { take8(p, *q); }
+void pass8_then_tail(v8 *p, v8 *q) { take8(p, *q); sink(); }
+C
+"$CCC" -O2 -mavx2 -S "$tmp/vparam.c" -o "$tmp/vparam.s"
+"$CCC" -O2 -S "$tmp/vparam.c" -o "$tmp/vparam_sse.s" 2>/dev/null
+frame_bytes() { # $1 asm, $2 label: the bytes `subq` takes from %rsp
+    body "$1" "$2" | sed -n 's/^[[:space:]]*subq \$\([0-9]*\), %rsp$/\1/p' | sed -n '1p'
+}
+stack_stores() { # $1 asm, $2 label: vector stores into the frame
+    body "$1" "$2" | grep -cE '^[[:space:]]*v?mov(ups|dqu|aps|dqa) %[xy]mm[0-9]+, [0-9]*\(%rsp\)' || true
+}
+# before_line TEXT A B: the first line matching A comes before the first matching B.
+before_line() {
+    local a b
+    a=$(grep -n -m1 -e "$2" <<<"$1" | cut -d: -f1)
+    b=$(grep -n -m1 -e "$3" <<<"$1" | cut -d: -f1)
+    [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]
+}
+# keep2: two parameters, two stores.  (The sum is the function's result and
+# the dead-store pass retires its own store.)
+for asm in vparam vparam_sse; do
+    b=$(body "$tmp/$asm.s" keep2)
+    [ "$(stack_stores "$tmp/$asm.s" keep2)" -eq 2 ] || {
+        echo "keep2 ($asm): a parameter is stored more than once:" >&2; echo "$b" >&2; exit 1; }
+    [ "$(frame_bytes "$tmp/$asm.s" keep2)" -le 56 ] || {
+        echo "keep2 ($asm): frame larger than 56 bytes:" >&2; echo "$b" >&2; exit 1; }
+done
+b=$(body "$tmp/vparam.s" keep8)
+[ "$(stack_stores "$tmp/vparam.s" keep8)" -eq 2 ] || {
+    echo "keep8: a parameter is stored more than once:" >&2; echo "$b" >&2; exit 1; }
+[ "$(frame_bytes "$tmp/vparam.s" keep8)" -le 104 ] || {
+    echo "keep8: frame larger than 104 bytes:" >&2; echo "$b" >&2; exit 1; }
+before_line "$b" '^[[:space:]]*vzeroupper$' '^[[:space:]]*call sink' || {
+    echo "keep8: sink() is entered with dirty upper halves:" >&2; echo "$b" >&2; exit 1; }
+# keep_web: the parameter joins the accumulator's copy web after a call.  The
+# prologue stores it where the web lives; the loop then reads and writes that
+# one slot.
+b=$(body "$tmp/vparam.s" keep_web)
+entry=$(sed '/call sink/q' <<<"$b")
+[ "$(grep -cE '^[[:space:]]*v?mov(ups|dqu|aps|dqa) %xmm0, [0-9]*\(%rsp\)' <<<"$entry")" -eq 1 ] || {
+    echo "keep_web: the parameter is not stored exactly once before the first call:" >&2
+    echo "$b" >&2; exit 1; }
+lacks "$entry" '(%rsp), %xmm' || {
+    echo "keep_web: the parameter is read back before the first call:" >&2; echo "$b" >&2; exit 1; }
+# unread8: the `%ymm0` argument is never read, and the state it arrived in is
+# still cleaned for sink(); after sink() there is nothing left to clean.
+b=$(body "$tmp/vparam.s" unread8)
+before_line "$b" '^[[:space:]]*vzeroupper$' '^[[:space:]]*call sink' || {
+    echo "unread8: sink() is entered with dirty upper halves:" >&2; echo "$b" >&2; exit 1; }
+# store8_tail: the sibling call is a call.
+b=$(body "$tmp/vparam.s" store8_tail)
+before_line "$b" '^[[:space:]]*vzeroupper$' '^[[:space:]]*jmp sink' || {
+    echo "store8_tail: the tail callee is entered with dirty upper halves:" >&2
+    echo "$b" >&2; exit 1; }
+# store8: reads what it was given and returns -- nothing to clean (GCC 16.2
+# agrees; the caller that made the state owns it).
+b=$(body "$tmp/vparam.s" store8)
+lacks "$b" 'vzeroupper' || { echo "store8: cleans a state it did not make" >&2; exit 1; }
+# pass8_ret: this function loaded `%ymm0` itself and take8() need not clean.
+b=$(body "$tmp/vparam.s" pass8_ret)
+lacks "$(sed '/call take8/q' <<<"$b")" 'vzeroupper' || {
+    echo "pass8_ret: vzeroupper destroys the argument:" >&2; echo "$b" >&2; exit 1; }
+before_line "$(sed '1,/call take8/d' <<<"$b")" '^[[:space:]]*vzeroupper$' '^[[:space:]]*ret$' || {
+    echo "pass8_ret: returns with dirty upper halves:" >&2; echo "$b" >&2; exit 1; }
+# pass8_tail: the argument travels in `%ymm0` through the jump.
+b=$(body "$tmp/vparam.s" pass8_tail)
+has "$b" '^[[:space:]]*jmp take8' || { echo "pass8_tail: not a sibling call:" >&2; echo "$b" >&2; exit 1; }
+lacks "$b" 'vzeroupper' || { echo "pass8_tail: vzeroupper destroys the argument:" >&2; echo "$b" >&2; exit 1; }
+# pass8_then_tail: clean between the callee that took the vector and the one
+# that takes none.
+b=$(body "$tmp/vparam.s" pass8_then_tail)
+before_line "$(sed '1,/call take8/d' <<<"$b")" '^[[:space:]]*vzeroupper$' '^[[:space:]]*jmp sink' || {
+    echo "pass8_then_tail: sink() is entered with dirty upper halves:" >&2; echo "$b" >&2; exit 1; }
+echo "PASS: a vector parameter that outlives a call is stored once, and no callee inherits dirty upper halves"
+
+# --- A vector inside an aggregate, and through a function pointer ------------
+# `struct W { __m128 v; }` has the SysV classes [Sse, SseUp]: a function that
+# returns it returns in `%xmm0`, exactly like one that returns the bare vector.
+# Three places asked for the C type instead of the classes:
+#
+#   * the call was only marked as returning a vector when its C result type
+#     was one, and never when it was made through a pointer, so `return gw(a);`
+#     homed `%xmm0`, read the home back in two halves and rebuilt the vector
+#     (eleven instructions and a 72-byte frame for a `jmp`);
+#   * `*p = gw(a);` wrote the result as two 8-byte halves through `%rax`
+#     (twelve instructions; the next 16-byte load of `*p` cannot be forwarded
+#     from two stores);
+#   * `a = gw(a);` in a loop kept the object in memory for the address of its
+#     high half, which nothing read any more.
+#
+# A union of the vector with two integers is [Integer, Integer] and travels in
+# `%rax:%rdx`; `return gu(a);` took the pair apart and put it together again.
+cat > "$tmp/wrapped.c" <<'C'
+#include <stdio.h>
+typedef float v4 __attribute__((vector_size(16)));
+struct W { v4 v; };
+union U { v4 v; long long q[2]; };
+__attribute__((noinline)) struct W gw(struct W a) { a.v = a.v * 2.0f + 1.0f; return a; }
+__attribute__((noinline)) v4 gv(v4 a) { return a - 0.5f; }
+__attribute__((noinline)) union U gu(union U a) { a.q[0] += 1; a.q[1] ^= 5; return a; }
+
+struct W wrap_tail(struct W a) { return gw(a); }
+struct W wrap_copy(struct W a) { struct W t = gw(a); return t; }
+struct W wrap_chain(struct W a) { return gw(gw(a)); }
+v4 wrap_add(struct W a) { return gw(a).v + a.v; }
+void wrap_store(struct W *p, struct W a) { *p = gw(a); }
+struct W wrap_loop(struct W a, int n) { for (int i = 0; i < n; i++) a = gw(a); return a; }
+v4 ptr_tail(v4 (*f)(v4), v4 a) { return f(a); }
+struct W wrap_ptr_tail(struct W (*f)(struct W), struct W a) { return f(a); }
+v4 ptr_add(v4 (*f)(v4), v4 a) { return f(a) + a; }
+union U union_tail(union U a) { return gu(a); }
+
+static void p4(v4 r) { printf("%g %g %g %g\n", r[0], r[1], r[2], r[3]); }
+int main(void)
+{
+    struct W a = {{1, 2, 3, 4}}, out = {{0}};
+    p4(wrap_tail(a).v); p4(wrap_copy(a).v); p4(wrap_chain(a).v); p4(wrap_add(a));
+    wrap_store(&out, a); p4(out.v);
+    p4(wrap_loop(a, 0).v); p4(wrap_loop(a, 3).v);
+    p4(ptr_tail(gv, a.v)); p4(wrap_ptr_tail(gw, a).v); p4(ptr_add(gv, a.v));
+    union U u; u.q[0] = 41; u.q[1] = 0x70;
+    u = union_tail(u);
+    printf("%lld %lld\n", u.q[0], u.q[1]);
+    return 0;
+}
+C
+"$CCC" -O2 -S "$tmp/wrapped.c" -o "$tmp/wrapped.s"
+for fn in wrap_tail wrap_copy; do
+    b=$(body "$tmp/wrapped.s" "$fn")
+    has "$b" '^[[:space:]]*jmp gw' || { echo "$fn: a vector returned in a struct was not jumped to:" >&2; echo "$b" >&2; exit 1; }
+    lacks "$b" '(%rsp)' || { echo "$fn: a vector returned in a struct went through memory:" >&2; echo "$b" >&2; exit 1; }
+done
+for fn in ptr_tail wrap_ptr_tail; do
+    b=$(body "$tmp/wrapped.s" "$fn")
+    has "$b" '^[[:space:]]*jmpq\? \*%' || { echo "$fn: a vector returned through a pointer was not jumped to:" >&2; echo "$b" >&2; exit 1; }
+    lacks "$b" '(%rsp)' || { echo "$fn: a vector returned through a pointer went through memory:" >&2; echo "$b" >&2; exit 1; }
+done
+b=$(body "$tmp/wrapped.s" wrap_chain)
+has "$b" '^[[:space:]]*jmp gw' || { echo "wrap_chain: the outer call is not the jump:" >&2; echo "$b" >&2; exit 1; }
+lacks "$b" '(%rsp)' || { echo "wrap_chain: the inner result went through memory:" >&2; echo "$b" >&2; exit 1; }
+# One 16-byte store of `%xmm0` through the pointer, and no general register
+# carries half a vector anywhere.
+b=$(body "$tmp/wrapped.s" wrap_store)
+[ "$(grep -cE '^[[:space:]]*v?mov(ups|dqu|aps|dqa) %xmm0, \(%r[a-z0-9]+\)' <<<"$b")" -eq 1 ] || {
+    echo "wrap_store: the result is not stored as the one vector it is:" >&2; echo "$b" >&2; exit 1; }
+lacks "$b" '(%rsp)' || { echo "wrap_store: the result went through the frame:" >&2; echo "$b" >&2; exit 1; }
+for fn in wrap_add wrap_loop ptr_add; do
+    b=$(body "$tmp/wrapped.s" "$fn")
+    lacks "$b" '^[[:space:]]*movq [0-9]*(%rsp), %r' || {
+        echo "$fn: half a vector was read into a general register:" >&2; echo "$b" >&2; exit 1; }
+done
+# The accumulator of the loop is a register across the back edge.
+b=$(sed -n '/^wrap_loop:/,/^\.size/p' "$tmp/wrapped.s" | sed -n '/^\.LBB[0-9]*:/,$p')
+lacks "$(sed -n '1,/^[[:space:]]*j[a-z]* \.LBB/p' <<<"$b")" '(%rsp)' || {
+    echo "wrap_loop: the accumulator lives in memory round the loop:" >&2; body "$tmp/wrapped.s" wrap_loop >&2; exit 1; }
+# The pair comes back in `%rax:%rdx` and leaves in them: nothing rebuilds it.
+b=$(body "$tmp/wrapped.s" union_tail)
+lacks "$b" '^[[:space:]]*\(or\|xor\|shl\|shr\)' || {
+    echo "union_tail: a two-register result was taken apart and rebuilt:" >&2; echo "$b" >&2; exit 1; }
+for opt in -O0 -O1 -O2 -O3 "-O2 -mavx2"; do
+    # shellcheck disable=SC2086
+    "$CCC" $opt "$tmp/wrapped.c" -o "$tmp/wrapped_on"
+    # shellcheck disable=SC2086
+    CCC_NO_SIBCALL=1 "$CCC" $opt "$tmp/wrapped.c" -o "$tmp/wrapped_off"
+    on=$("$tmp/wrapped_on"); off=$("$tmp/wrapped_off")
+    [ "$on" = "$off" ] || { echo "wrapped $opt: conversion changed the output:" >&2; echo "on : $on" >&2; echo "off: $off" >&2; exit 1; }
+    want='3 5 7 9
+3 5 7 9
+7 11 15 19
+4 7 10 13
+3 5 7 9
+1 2 3 4
+15 23 31 39
+0.5 1.5 2.5 3.5
+3 5 7 9
+1.5 3.5 5.5 7.5
+42 117'
+    [ "$on" = "$want" ] || { echo "wrapped $opt: unexpected values:" >&2; echo "$on" >&2; exit 1; }
+done
+if "$gcc" --version 2>/dev/null | grep -c "16\.2" >/dev/null; then
+    "$gcc" -O2 -S "$tmp/wrapped.c" -o "$tmp/wrapped_gcc.s"
+    # Within GCC 16.2's count; `ptr_tail` and `wrap_ptr_tail` move the target
+    # to the scratch register the jump goes through, one instruction more.
+    for fn in wrap_tail wrap_copy wrap_chain; do
+        ours=$(count_insns "$tmp/wrapped.s" "$fn")
+        theirs=$(count_insns "$tmp/wrapped_gcc.s" "$fn")
+        [ "$ours" -le "$theirs" ] || {
+            echo "$fn: $ours instructions, gcc-16.2 needs $theirs:" >&2
+            body "$tmp/wrapped.s" "$fn" >&2
+            exit 1
+        }
+    done
+    for fn in ptr_tail wrap_ptr_tail wrap_store; do
+        ours=$(count_insns "$tmp/wrapped.s" "$fn")
+        theirs=$(count_insns "$tmp/wrapped_gcc.s" "$fn")
+        [ "$ours" -le $((theirs + 1)) ] || {
+            echo "$fn: $ours instructions, gcc-16.2 needs $theirs:" >&2
+            body "$tmp/wrapped.s" "$fn" >&2
+            exit 1
+        }
+    done
+    echo "PASS: a vector in an aggregate or behind a function pointer is the %xmm0 it is (within gcc-16.2's instruction counts)"
+else
+    echo "PASS: a vector in an aggregate or behind a function pointer is the %xmm0 it is (gcc-16.2 not on PATH: counts not compared)"
+fi
+
 # The shared driver computes hints on every target.  i686 implements no
 # conversion and must not grow a silent partial tail-call path: its code is
 # identical with and without the kill switch.  AArch64 and RISC-V convert
@@ -678,9 +1166,11 @@ echo "PASS: branch-arm sibling calls (shapes, refusals, alignment, runtime parit
 # a1; tail target; .L: mv a0, a1; tail other` -- while CCC_NO_SIBCALL=1
 # restores ordinary calls that return.
 cat > "$tmp/cross.c" <<'C'
-extern int target(int), other(int);
+extern int target(int), other(int), targetp(volatile int *);
 int forward(int x) { return target(x); }
 int arms(int c, int x) { return c ? target(x) : other(x); }
+int local(int x) { volatile int v = x; return target(v); }
+int escaped(int x) { volatile int v = x; return targetp(&v); }
 C
 bindir=$(dirname "$CCC")
 for target_cc in lccc-i686 lccc-arm lccc-riscv; do
@@ -712,7 +1202,7 @@ for target_cc in lccc-i686 lccc-arm lccc-riscv; do
         lccc-arm) jump='b'; call='bl'; ret='ret' ;;
         lccc-riscv) jump='tail'; call='call'; ret='ret' ;;
     esac
-    for fn in forward arms; do
+    for fn in forward arms local; do
         b=$(body "$tmp/$target_cc.on.s" "$fn")
         has "$b" "^[[:space:]]*$jump target\$" || {
             echo "$target_cc $fn: missing '$jump target':" >&2; echo "$b" >&2; exit 1; }
@@ -727,6 +1217,11 @@ for target_cc in lccc-i686 lccc-arm lccc-riscv; do
     b=$(body "$tmp/$target_cc.on.s" arms)
     has "$b" "^[[:space:]]*$jump other\$" || {
         echo "$target_cc arms: the second arm is not a sibling call:" >&2; echo "$b" >&2; exit 1; }
+    # The callee holds the address of `v`: the frame stays until it returns.
+    b=$(body "$tmp/$target_cc.on.s" escaped)
+    has "$b" "^[[:space:]]*$call targetp" || {
+        echo "$target_cc escaped: a local whose address the callee holds lost its frame:" >&2; echo "$b" >&2; exit 1; }
+    has "$b" "^[[:space:]]*$ret\$" || { echo "$target_cc escaped: refusal lost its return" >&2; exit 1; }
     echo "PASS: $target_cc converts straight-line and branch-arm sibling calls"
 done
 

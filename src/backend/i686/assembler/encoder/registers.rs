@@ -35,20 +35,31 @@ pub(crate) fn is_segment_reg(name: &str) -> bool {
     matches!(name, "es" | "cs" | "ss" | "ds" | "fs" | "gs")
 }
 
-/// Is this a control register?
-pub(crate) fn is_control_reg(name: &str) -> bool {
-    matches!(name, "cr0" | "cr2" | "cr3" | "cr4")
+/// A register `mov` reaches with an opcode of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SystemRegister {
+    Control(u8),
+    Debug(u8),
+    Test(u8),
 }
 
-/// Get control register number.
-pub(crate) fn control_reg_num(name: &str) -> Option<u8> {
-    match name {
-        "cr0" => Some(0),
-        "cr2" => Some(2),
-        "cr3" => Some(3),
-        "cr4" => Some(4),
-        _ => None,
+/// `%cr0`-`%cr15`, `%dr0`-`%dr7` with GNU as's other spelling `%db0`-`%db7`,
+/// and the test registers `%tr0`-`%tr7` of the 386 and 486: what GNU as
+/// takes in 32- and 16-bit code.
+///
+/// Only `%cr0` and `%cr2`-`%cr4` were known.  No debug register was:
+/// `mov %db7, %eax`, which is how a 32-bit kernel reads its breakpoints,
+/// was "bad register: db7".
+pub(crate) fn system_register(name: &str) -> Option<SystemRegister> {
+    use crate::backend::x86::assembler::encoder::numbered_register;
+    if let Some(digits) = name.strip_prefix("cr") {
+        return numbered_register(digits, 15).map(SystemRegister::Control);
     }
+    if let Some(digits) = name.strip_prefix("dr").or_else(|| name.strip_prefix("db")) {
+        return numbered_register(digits, 7).map(SystemRegister::Debug);
+    }
+    let digits = name.strip_prefix("tr")?;
+    numbered_register(digits, 7).map(SystemRegister::Test)
 }
 
 /// Is this an XMM register?

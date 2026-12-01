@@ -728,6 +728,9 @@ impl X86Codegen {
         self.store_rax_rdx_to(dest);
     }
 
+    /// `__int128` to `float` or `double`: libgcc's `__float[un]ti{s,d}f`,
+    /// result in %xmm0. A `long double` target is the x87 format and never
+    /// arrives here: `emit_cast_impl` converts it (`__float[un]tixf`).
     pub(super) fn emit_i128_to_float_call_impl(
         &mut self,
         src: &Operand,
@@ -740,87 +743,25 @@ impl X86Codegen {
         let func_name = match (from_signed, to_ty) {
             (true, IrType::F64) => "__floattidf",
             (true, IrType::F32) => "__floattisf",
-            (true, IrType::F128) => "__floattitf",
             (false, IrType::F64) => "__floatuntidf",
             (false, IrType::F32) => "__floatuntisf",
-            (false, IrType::F128) => "__floatuntitf",
             _ => panic!("unsupported i128-to-float conversion: {:?}", to_ty),
         };
         self.state
             .emit_fmt(format_args!("    call {}@PLT", func_name));
         self.state.reg_cache.invalidate_all();
-        if to_ty == IrType::F128 {
-            // _Float128 result stays in %xmm0 (single-XMM SysV ABI).
-            return;
-        }
         self.emit_scalar_xmm_to_gpr("xmm0", "rax", (to_ty == IrType::F32).then_some("eax"));
     }
 
+    /// `float` or `double` to `__int128`: libgcc's `__fix[uns]{s,d}fti`,
+    /// result in %rdx:%rax. A `long double` source is the x87 format and
+    /// never arrives here: `emit_cast_impl` converts it (`__fix[uns]xfti`).
     pub(super) fn emit_float_to_i128_call_impl(
         &mut self,
         src: &Operand,
         to_signed: bool,
         from_ty: IrType,
     ) {
-        if from_ty == IrType::F128 {
-            // _Float128 (binary128): ONE XMM register per SysV psABI. Load the
-            // 16-byte value into %xmm0, then call libgcc's __fixtfti /
-            // __fixunstfti (i128 result in %rdx:%rax).
-            match src {
-                Operand::Value(v) => {
-                    // LAZY-FLUSH SOUNDNESS (the `vec_arg_mem` / `evex_arg_mem`
-                    // discipline). A deferred vector store means this value's
-                    // slot has NOT been written yet, so the slot load below
-                    // would read uninitialised stack. Commit the store first:
-                    // the slot then holds the value and the load stays the
-                    // cheapest form (`movdqu`), which is why this commits
-                    // rather than taking the register path — an F128 value can
-                    // be the deferred result without any claim (banks 0/1 are
-                    // unclaimable), so refusing to fold would reload from the
-                    // same unwritten slot.
-                    //
-                    // The value test is required: an unrelated deferred store
-                    // ("always flush") would delete the deferral win on every
-                    // following conversion.
-                    if self.state.pending_vec_store.map(|(p, _, _)| p) == Some(v.0) {
-                        self.flush_pending_vec_store_impl();
-                    }
-                    // Registers before slots, as everywhere else: the claim
-                    // says where the 16 bytes ARE, and a claim is recorded only
-                    // after a real write of `v` into that bank. Read through
-                    // `vec_live_xmm` rather than the raw map — the map is
-                    // width-polyglot and `movdqa %ymmN, %xmm0` /
-                    // `movdqa %zmmN, %xmm0` are illegal mixed-width encodings
-                    // that the assembler rejects outright.
-                    if let Some(held) = self.state.vec_live_xmm(v.0) {
-                        if held != "xmm0" {
-                            self.state
-                                .emit_fmt(format_args!("    movdqa %{}, %xmm0", held));
-                        }
-                    } else if let Some(slot) = self.state.get_slot(v.0) {
-                        self.state
-                            .out
-                            .emit_instr_rbp_reg("    movdqu", slot.0, "xmm0");
-                    } else {
-                        self.operand_to_reg(src, "rax");
-                        self.state.emit("    movdqu (%rax), %xmm0");
-                    }
-                }
-                _ => {
-                    self.operand_to_reg(src, "rax");
-                    self.state.emit("    movdqu (%rax), %xmm0");
-                }
-            }
-            let func_name = if to_signed {
-                "__fixtfti"
-            } else {
-                "__fixunstfti"
-            };
-            self.state
-                .emit_fmt(format_args!("    call {}@PLT", func_name));
-            self.state.reg_cache.invalidate_all();
-            return;
-        }
         self.operand_to_rax(src);
         if from_ty == IrType::F32 {
             self.state.emit("    movd %eax, %xmm0");
@@ -949,110 +890,111 @@ impl X86Codegen {
 mod tests {
     use super::*;
 
-    /// LAW E at the F128 boundary: a DEFERRED vector store means the value's
-    /// slot has not been written, so a slot-first load reads uninitialised
-    /// stack and `__fixtfti` converts garbage.
+    /// The positions of `needles` in `out`, which must appear in that order.
+    fn in_order(out: &str, needles: &[&str]) {
+        let mut from = 0;
+        for needle in needles {
+            let at = out[from..]
+                .find(needle)
+                .unwrap_or_else(|| panic!("`{needle}` is missing or out of order in:\n{out}"));
+            from += at + needle.len();
+        }
+    }
+
+    /// `(long double)x` of a 128-bit integer is libgcc's x87 routine, whose
+    /// result is in %st(0): stored to the value's slot as every x87
+    /// producer stores it, and marked as held there.
     ///
-    /// The F128 value here is the deferred one and carries NO claim — that is
-    /// the reachable shape, not a contrived one: `vec_claim_live_reg` refuses
-    /// the reserved scratch pair, so a value left in `%xmm0` by a 128-bit
-    /// producer is described only by `pending_vec_store`. The three asserts
-    /// are ordered as the contract: the store must be committed FIRST, into
-    /// the value's own slot, and only then may the load read it.
+    /// The shared cast path called `__floattitf`, binary128's, and stored
+    /// %xmm0: an image the x87 loads of the slot read as 0.
     #[test]
-    fn f128_conversion_commits_a_deferred_store_before_reading_the_slot() {
-        let mut cg = X86Codegen::new();
-        cg.state.value_locations.insert(3, StackSlot(-48));
-        cg.state.vector128_values.insert(3);
-        cg.state.pending_vec_store = Some((3, "xmm0", false));
-        cg.emit_float_to_i128_call_impl(&Operand::Value(Value(3)), true, IrType::F128);
-
-        let out = cg.state.out.buf.clone();
-        let store = out
-            .find("movdqu %xmm0, -48(%rbp)")
-            .or_else(|| out.find("movups %xmm0, -48(%rbp)"))
-            .unwrap_or_else(|| {
-                panic!("the deferred F128 store must be committed to its slot: {out}")
-            });
-        let load = out
-            .find("movdqu -48(%rbp), %xmm0")
-            .or_else(|| out.find("movups -48(%rbp), %xmm0"))
-            .unwrap_or_else(|| {
-                panic!("the value must be loaded into %xmm0 for the libcall: {out}")
-            });
-        assert!(
-            store < load,
-            "the commit must precede the load, or the load reads uninitialised \
-             stack: {out}"
-        );
-        assert!(
-            cg.state.pending_vec_store.is_none(),
-            "the deferral must be consumed, not merely found: {out}"
-        );
-        assert!(
-            out.contains("call __fixtfti@PLT"),
-            "the libcall must still be emitted: {out}"
-        );
-    }
-
-    /// The commit is VALUE-SPECIFIC: an unrelated deferral must survive, or
-    /// the deferred-store optimisation collapses to \"always flush\" and every
-    /// conversion after a deferred producer pays a store it does not need.
-    #[test]
-    fn f128_conversion_leaves_an_unrelated_deferred_store_alone() {
-        let mut cg = X86Codegen::new();
-        cg.state.value_locations.insert(3, StackSlot(-48));
-        cg.state.vector128_values.insert(3);
-        cg.state.pending_vec_store = Some((7, "xmm0", false));
-        cg.emit_float_to_i128_call_impl(&Operand::Value(Value(3)), true, IrType::F128);
-        assert_eq!(
-            cg.state.pending_vec_store,
-            Some((7, "xmm0", false)),
-            "an unrelated value's deferral must not be flushed"
-        );
-    }
-
-    /// Registers before slots, and the claim must be WIDTH-FILTERED. The map
-    /// is polyglot (`%xmmN` / `%ymmN` / `%zmmN`), and this consumer emits
-    /// `movdqa %held, %xmm0`, which is an illegal mixed-width encoding for a
-    /// `%ymm`/`%zmm` name. A width-mismatched claim therefore falls back to
-    /// the (valid, now committed) slot instead of failing to assemble.
-    #[test]
-    fn f128_conversion_uses_only_width_matched_claims() {
-        // A `%xmm` claim wins over the slot, and needs no move when it is
-        // already `%xmm0`.
-        let mut cg = X86Codegen::new();
-        cg.state.value_locations.insert(3, StackSlot(-48));
-        cg.state.vector128_values.insert(3);
-        cg.state.vec_live_regs.insert(3, "xmm5");
-        cg.emit_float_to_i128_call_impl(&Operand::Value(Value(3)), true, IrType::F128);
-        let out = cg.state.out.buf.clone();
-        assert!(
-            out.contains("movdqa %xmm5, %xmm0"),
-            "a width-matched claim must be moved in: {out}"
-        );
-        assert!(
-            !out.contains("movdqu -48(%rbp)"),
-            "and the slot must not be read as well: {out}"
-        );
-
-        // A claim at the wrong width is reported absent: the slot load runs.
-        for wrong in ["ymm5", "zmm5"] {
+    fn int128_to_long_double_calls_the_x87_routine_and_stores_st0() {
+        for (from, routine) in [
+            (IrType::I128, "call __floattixf@PLT"),
+            (IrType::U128, "call __floatuntixf@PLT"),
+        ] {
             let mut cg = X86Codegen::new();
-            cg.state.value_locations.insert(3, StackSlot(-48));
-            cg.state.vector128_values.insert(3);
-            cg.state.vec_live_regs.insert(3, wrong);
-            cg.emit_float_to_i128_call_impl(&Operand::Value(Value(3)), true, IrType::F128);
+            cg.state.value_locations.insert(1, StackSlot(-32));
+            cg.state.i128_values.insert(1);
+            cg.state.value_locations.insert(2, StackSlot(-48));
+            cg.emit_cast_impl(&Value(2), &Operand::Value(Value(1)), from, IrType::F128);
             let out = cg.state.out.buf.clone();
-            assert!(
-                !out.contains("movdqa %"),
-                "a {wrong} claim must not be spliced into an xmm operand: {out}"
+            in_order(
+                &out,
+                &[
+                    "movq -32(%rbp), %rax",
+                    "movq -24(%rbp), %rdx",
+                    "movq %rax, %rdi",
+                    "movq %rdx, %rsi",
+                    routine,
+                    "fstpt -48(%rbp)",
+                ],
             );
+            assert!(!out.contains("tf@PLT"), "a binary128 routine: {out}");
+            assert!(!out.contains("%xmm0, -48(%rbp)"), "%xmm0 stored: {out}");
             assert!(
-                out.contains("movdqu -48(%rbp), %xmm0"),
-                "the slot load must run instead: {out}"
+                cg.state.f128_direct_slots.contains(&2),
+                "the slot holds the x87 image and must say so"
             );
         }
+    }
+
+    /// `(__int128)x` of a long double: the argument is class MEMORY, sixteen
+    /// bytes at the top of a stack that stays aligned across the call, and
+    /// the result is the %rdx:%rax pair.
+    #[test]
+    fn long_double_to_int128_passes_the_value_in_memory() {
+        for (to, routine) in [
+            (IrType::I128, "call __fixxfti@PLT"),
+            (IrType::U128, "call __fixunsxfti@PLT"),
+        ] {
+            let mut cg = X86Codegen::new();
+            cg.state.value_locations.insert(1, StackSlot(-32));
+            cg.state.f128_direct_slots.insert(1);
+            cg.state.value_locations.insert(2, StackSlot(-48));
+            cg.emit_cast_impl(&Value(2), &Operand::Value(Value(1)), IrType::F128, to);
+            let out = cg.state.out.buf.clone();
+            in_order(
+                &out,
+                &[
+                    "fldt -32(%rbp)",
+                    "subq $16, %rsp",
+                    "fstpt (%rsp)",
+                    routine,
+                    "addq $16, %rsp",
+                    "movq %rax, -48(%rbp)",
+                    "movq %rdx, -40(%rbp)",
+                ],
+            );
+            assert!(!out.contains("tfti@PLT"), "a binary128 routine: {out}");
+            assert!(!out.contains("%xmm0"), "nothing travels in %xmm0: {out}");
+        }
+    }
+
+    /// With the frame addressed from %rsp, the operand is loaded before the
+    /// stack pointer moves: after `subq $16, %rsp` its slot is sixteen
+    /// bytes further away than the emitter's bookkeeping says.
+    #[test]
+    fn long_double_to_int128_loads_its_operand_before_moving_the_stack() {
+        let mut cg = X86Codegen::new();
+        cg.state.value_locations.insert(1, StackSlot(-32));
+        cg.state.f128_direct_slots.insert(1);
+        cg.state.value_locations.insert(2, StackSlot(-48));
+        cg.emit_cast_impl(
+            &Value(2),
+            &Operand::Value(Value(1)),
+            IrType::F128,
+            IrType::I128,
+        );
+        let out = cg.state.out.buf.clone();
+        let load = out.find("fldt").expect("the operand is loaded");
+        let moved = out.find("subq $16, %rsp").expect("the argument area");
+        assert!(load < moved, "{out}");
+        assert_eq!(
+            out.matches("fldt").count(),
+            1,
+            "one load of the operand: {out}"
+        );
     }
 
     // ---- 128-bit multiply: emitter contracts and an executing model ----

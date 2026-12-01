@@ -36,74 +36,53 @@ impl super::InstructionEncoder {
         }
     }
 
-    /// Encode MOV to/from control register: 0F 20 /r (read) or 0F 22 /r (write)
+    /// `mov` between a control register and a general one: 0F 20 /r reads
+    /// the control register, 0F 22 /r writes it.
     pub(crate) fn encode_mov_cr(&mut self, ops: &[Operand]) -> Result<(), String> {
-        if ops.len() != 2 {
-            return Err("mov cr requires 2 operands".to_string());
-        }
-        match (&ops[0], &ops[1]) {
-            (Operand::Register(cr), Operand::Register(gp)) if is_control_reg(&cr.name) => {
-                // movq %crN, %rax  =>  0F 20 ModR/M
-                let cr_num = control_reg_num(&cr.name).ok_or("bad control register")?;
-                let gp_num = reg_num(&gp.name).ok_or("bad register")?;
-                let (b, b4) = gp_ext_bits(&gp.name);
-                self.emit_rex_or_rex2(false, cr_num >= 8, false, b, false, false, b4, false);
-                self.bytes.extend_from_slice(&[0x0F, 0x20]);
-                self.bytes.push(self.modrm(3, cr_num & 7, gp_num));
-                Ok(())
-            }
-            (Operand::Register(gp), Operand::Register(cr)) if is_control_reg(&cr.name) => {
-                // movq %rax, %crN  =>  0F 22 ModR/M
-                let cr_num = control_reg_num(&cr.name).ok_or("bad control register")?;
-                let gp_num = reg_num(&gp.name).ok_or("bad register")?;
-                let (b, b4) = gp_ext_bits(&gp.name);
-                self.emit_rex_or_rex2(false, cr_num >= 8, false, b, false, false, b4, false);
-                self.bytes.extend_from_slice(&[0x0F, 0x22]);
-                self.bytes.push(self.modrm(3, cr_num & 7, gp_num));
-                Ok(())
-            }
-            _ => Err("unsupported mov cr operands".to_string()),
-        }
+        self.encode_mov_system_register(ops, 0x20, control_reg_num)
     }
 
-    /// Encode MOV to/from debug register: 0F 21 /r (read) or 0F 23 /r (write)
+    /// `mov` between a debug register and a general one: 0F 21 /r reads the
+    /// debug register, 0F 23 /r writes it.
     pub(crate) fn encode_mov_dr(&mut self, ops: &[Operand]) -> Result<(), String> {
-        if ops.len() != 2 {
-            return Err("mov dr requires 2 operands".to_string());
+        self.encode_mov_system_register(ops, 0x21, debug_reg_num)
+    }
+
+    /// `mov` between a control or debug register and a general register.
+    /// `read` is the second opcode byte of the form that reads the system
+    /// register; the form that writes it is two above.
+    ///
+    /// The general register is 64 bits wide: the instruction has no other
+    /// operand size in long mode, and GNU as refuses the rest ("operand
+    /// type mismatch for `mov'").  `mov %cr0, %eax` and `movl %eax, %cr0`
+    /// were assembled, as the 64-bit move, and so was every debug-register
+    /// move of a 32-bit register.  A debug register above `%dr7` and a
+    /// general register above `%r15` take their prefix bit like a control
+    /// register's (`mov %dr0, %r16` was an internal error).
+    fn encode_mov_system_register(
+        &mut self,
+        ops: &[Operand],
+        read: u8,
+        number: fn(&str) -> Option<u8>,
+    ) -> Result<(), String> {
+        let mismatch = || "operand type mismatch for `mov'".to_string();
+        let [Operand::Register(source), Operand::Register(target)] = ops else {
+            return Err(mismatch());
+        };
+        let (opcode, system, general) = match (number(&source.name), number(&target.name)) {
+            (Some(system), None) => (read, system, target),
+            (None, Some(system)) => (read + 2, system, source),
+            _ => return Err(mismatch()),
+        };
+        if !is_reg64(&general.name) {
+            return Err(mismatch());
         }
-        match (&ops[0], &ops[1]) {
-            (Operand::Register(dr), Operand::Register(gp)) if is_debug_reg(&dr.name) => {
-                // movq %drN, %rax  =>  0F 21 ModR/M
-                let dr_num = debug_reg_num(&dr.name).ok_or("bad debug register")?;
-                let gp_num = reg_num(&gp.name).ok_or("bad register")?;
-                let mut rex = 0u8;
-                if needs_rex_ext(&gp.name) {
-                    rex |= 0x41;
-                } // REX.B
-                if rex != 0 {
-                    self.bytes.push(rex);
-                }
-                self.bytes.extend_from_slice(&[0x0F, 0x21]);
-                self.bytes.push(self.modrm(3, dr_num, gp_num));
-                Ok(())
-            }
-            (Operand::Register(gp), Operand::Register(dr)) if is_debug_reg(&dr.name) => {
-                // movq %rax, %drN  =>  0F 23 ModR/M
-                let dr_num = debug_reg_num(&dr.name).ok_or("bad debug register")?;
-                let gp_num = reg_num(&gp.name).ok_or("bad register")?;
-                let mut rex = 0u8;
-                if needs_rex_ext(&gp.name) {
-                    rex |= 0x41;
-                } // REX.B
-                if rex != 0 {
-                    self.bytes.push(rex);
-                }
-                self.bytes.extend_from_slice(&[0x0F, 0x23]);
-                self.bytes.push(self.modrm(3, dr_num, gp_num));
-                Ok(())
-            }
-            _ => Err("unsupported mov dr operands".to_string()),
-        }
+        let general_number = reg_num(&general.name).ok_or_else(mismatch)?;
+        let (b, b4) = gp_ext_bits(&general.name);
+        self.emit_rex_or_rex2(false, system >= 8, false, b, false, false, b4, false);
+        self.bytes.extend_from_slice(&[0x0F, opcode]);
+        self.bytes.push(self.modrm(3, system & 7, general_number));
+        Ok(())
     }
 
     /// Encode SGDT/SIDT/LGDT/LIDT: 0F 01 /N (memory operand)
@@ -795,6 +774,99 @@ mod user_msr_tests {
                 format!("operand type mismatch for `{mnemonic}'"),
                 "{line}"
             );
+        }
+    }
+}
+
+/// `mov` on control and debug registers, and the `l` forms 64-bit code does
+/// not have.  The bytes and the refusals are GNU as 2.47's (`as --64`).
+#[cfg(test)]
+mod system_register_tests {
+    use super::super::apx_tests::{fail_msg, hex};
+
+    #[test]
+    fn every_numbered_control_and_debug_register_encodes() {
+        for (line, bytes) in [
+            ("mov %cr0, %rax", "0f 20 c0"),
+            ("mov %cr1, %rax", "0f 20 c8"),
+            ("mov %cr5, %rcx", "0f 20 e9"),
+            ("mov %cr9, %rax", "44 0f 20 c8"),
+            ("mov %rax, %cr15", "44 0f 22 f8"),
+            ("mov %r9, %cr3", "41 0f 22 d9"),
+            ("movq %cr8, %r8", "45 0f 20 c0"),
+            ("mov %cr0, %r16", "d5 90 20 c0"),
+            ("mov %r31, %cr15", "d5 95 22 ff"),
+            ("mov %dr0, %rax", "0f 21 c0"),
+            ("mov %db0, %rax", "0f 21 c0"),
+            ("mov %dr8, %rax", "44 0f 21 c0"),
+            ("mov %db15, %rax", "44 0f 21 f8"),
+            ("mov %rax, %dr15", "44 0f 23 f8"),
+            ("movq %dr6, %r15", "41 0f 21 f7"),
+            // These two were an internal error: the debug-register path
+            // knew REX.B and nothing above it.
+            ("mov %dr0, %r16", "d5 90 21 c0"),
+            ("mov %r16, %dr7", "d5 90 23 f8"),
+            ("mov %r31, %db15", "d5 95 23 ff"),
+        ] {
+            assert_eq!(hex(line), bytes, "{line}");
+        }
+    }
+
+    /// The move is 64 bits wide in long mode and has no other size.  Each
+    /// of the first five was assembled, as the 64-bit move.
+    #[test]
+    fn a_system_register_moves_to_a_64_bit_register_only() {
+        for line in [
+            "mov %cr0, %eax",
+            "movl %cr0, %eax",
+            "movl %eax, %cr0",
+            "mov %dr0, %eax",
+            "movl %eax, %dr0",
+            "mov %cr0, %cr3",
+            "mov %cr0, %dr0",
+        ] {
+            assert_eq!(fail_msg(line), "operand type mismatch for `mov'", "{line}");
+        }
+        // No such register: a number is written one way.
+        for line in ["mov %cr16, %rax", "mov %cr01, %rax", "mov %dr16, %rax"] {
+            assert!(fail_msg(line).contains("bad register"), "{line}");
+        }
+    }
+
+    /// Each of these was assembled as the 64-bit instruction of the same
+    /// name: `pushl counter` pushed eight bytes.
+    #[test]
+    fn the_32_bit_stack_and_table_forms_are_not_64_bit_code() {
+        for (line, name) in [
+            ("pushl counter", "push"),
+            ("pushl $1", "push"),
+            ("pushl (%rax)", "push"),
+            ("popl counter", "pop"),
+            ("popl (%rax)", "pop"),
+            ("pushfl", "pushf"),
+            ("popfl", "popf"),
+            ("sgdtl counter", "sgdt"),
+            ("sidtl (%rax)", "sidt"),
+            ("lgdtl counter", "lgdt"),
+            ("lidtl (%rax)", "lidt"),
+        ] {
+            assert_eq!(
+                fail_msg(line),
+                format!("invalid instruction suffix for `{name}'"),
+                "{line}"
+            );
+        }
+        for (line, bytes) in [
+            ("pushq (%rax)", "ff 30"),
+            ("popq (%rax)", "8f 00"),
+            ("pushfq", "9c"),
+            ("popfq", "9d"),
+            ("pushf", "9c"),
+            ("popf", "9d"),
+            ("lgdt (%rax)", "0f 01 10"),
+            ("sidtq (%rax)", "0f 01 08"),
+        ] {
+            assert_eq!(hex(line), bytes, "{line}");
         }
     }
 }

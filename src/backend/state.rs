@@ -58,6 +58,9 @@ pub struct PendingAsmGotoTrampoline {
     pub label: BlockId,
     pub target: BlockId,
     pub outputs: Vec<(crate::backend::inline_asm::AsmOperand, Value, String)>,
+    /// What the backend repairs behind the statement
+    /// (`InlineAsmEmitter::begin_inline_asm`), emitted behind the stores.
+    pub exit_repair: Option<String>,
 }
 
 /// Per-instruction sibling-call shape hint, computed by the generation
@@ -67,6 +70,13 @@ pub struct PendingAsmGotoTrampoline {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SibcallHint {
     pub instruction_index: usize,
+    /// The call returns a vector in `%ymm0`/`%zmm0` through the hidden
+    /// result buffer of the IR, and the instruction behind it is the reload
+    /// of that buffer which the block returns
+    /// (`generation::sibcall_block_hint`).  When the backend arms the site,
+    /// the driver emits neither the store into the buffer nor that reload:
+    /// the callee's `%ymm0` is this function's.
+    pub skips_result_reload: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,7 +336,25 @@ pub struct CodegenState {
     /// What remains between the call and its consumer is a chain of renames,
     /// none of which changes the register's content.
     pub call_ret_vector_in_xmm0: FxHashSet<u32>,
+    /// 16-byte vector call results and the copies made of them, as far as the
+    /// emission has seen them: values whose slot was written by ONE 16-byte
+    /// store.
+    ///
+    /// A hint, never a proof.  Such a value and a genuine `__int128` share the
+    /// `IrType::I128` carrier and both are right to copy either way; they
+    /// differ in what is fast.  A vector copied as two 64-bit halves is four
+    /// instructions through the general registers, and the 16-byte load that
+    /// reads the copy back then cannot be forwarded from two 8-byte stores (a
+    /// store-forwarding stall on every x86-64 core); an integer pair copied
+    /// through an XMM register stalls the other way round.  `emit_copy_i128`
+    /// picks the vector move for members of this set and the pair for
+    /// everything else, so a missing or stale member costs speed and nothing
+    /// else.
+    pub vector_carrier_values: FxHashSet<u32>,
     pub(crate) frame_report: Option<crate::backend::FrameReport>,
+    /// Where an error only code generation can see is reported
+    /// ([`Self::report_error`]).
+    pub(crate) codegen_errors: Option<crate::backend::CodegenErrors>,
     pub(crate) debug_homes: Option<crate::backend::DebugHomes>,
     pub out: AsmOutput,
     /// Set from CodegenOptions for -O0 non-SSA correctness.
@@ -526,11 +554,6 @@ pub struct CodegenState {
     /// `set_vec_home_reg`), so a 256-bit read can take the register and no
     /// 128-bit read can mistake it for its own contents.
     pub vec_home_reg: FxHashMap<u32, &'static str>,
-    /// True once this function emitted any 256/512-bit vector instruction.
-    /// Dirty upper YMM halves trigger the AVX-SSE transition penalty in
-    /// callers that use legacy SSE encodings; the epilogue emits
-    /// `vzeroupper` before `ret` when this is set (IS-20).
-    pub dirty_upper_ymm: bool,
     /// True once any function emitted a nested-function trampoline. The
     /// stack must be executable for trampolines to work; the output's
     /// .note.GNU-stack section is emitted with the "x" flag.
@@ -637,6 +660,11 @@ pub struct CodegenState {
     pub omitted_tls_roots: FxHashMap<u32, String>,
     /// Name of the function currently being code-generated (diagnostics).
     pub current_func_name: String,
+    /// The `Alloca`s of the current function whose object the back end keeps
+    /// in a register (x86-64: a 512-bit vector in `zmm16`..`zmm31`,
+    /// `backend::x86_zmm_homes`). Stack layout gives such an object no slot.
+    /// Set by the back end before the layout runs; empty everywhere else.
+    pub register_homed_allocas: FxHashSet<u32>,
     /// Total use count for each value ID across the entire function.
     /// Used by MachInst flush to determine if a buffer-defined vreg is live-out.
     pub value_use_counts: Vec<u32>,
@@ -658,6 +686,8 @@ pub struct CodegenState {
     pub pending_load_cmp: FxHashMap<u32, (u32, IrType, i64)>,
     /// Whether to replace `ret` with `jmp __x86_return_thunk` (-mfunction-return=thunk-extern).
     /// Used by the Linux kernel for Spectre v2 (retbleed) mitigation.
+    /// x86-64 only: the IA-32 code generator writes `ret` and leaves the
+    /// thunk to `x86_late_text`.
     pub function_return_thunk: bool,
     /// Whether to replace indirect calls/jumps with retpoline thunks (-mindirect-branch=thunk-extern).
     /// Used by the Linux kernel for Spectre v2 (retpoline) mitigation.
@@ -686,6 +716,12 @@ pub struct CodegenState {
     /// The sibcall exit applies the identical test
     /// (`SibcallPending::preserve_upper_vector_lanes`).
     pub call_passes_wide_vector: bool,
+    /// Does the call being emitted return a 256/512-bit vector in
+    /// `%ymm0`/`%zmm0` (the `vector_return_bytes` of its classification)?
+    /// With `call_passes_wide_vector` this is what the call's marker block
+    /// tells the `vzeroupper` placement (`x86_vzeroupper`): such a call
+    /// leaves the upper halves in use.
+    pub call_returns_wide_vector: bool,
     /// Was a `SetStaticChain` emitted since the last call/transfer emission?
     ///
     /// The nested-call lowering stages the static chain into %r10 directly
@@ -882,6 +918,12 @@ pub struct CodegenState {
     /// register home (`regalloc_helpers::x86_vector_param_loads`). The load
     /// instruction itself emits nothing.
     pub vec_param_preloaded: FxHashSet<u32>,
+    /// Entry-prefix `VecLoad` results that live in memory, in the one slot
+    /// that is both the parameter object they load and their home
+    /// (`slot_assignment::settle_vector_param_homes`, the only writer): the
+    /// prologue's capture of the argument into the object is the value's
+    /// materialisation, and the load instruction itself emits nothing.
+    pub vec_param_slot_shared: FxHashSet<u32>,
     /// Whether the current function returns a struct via hidden pointer (sret).
     /// On i386 SysV ABI, such functions must use `ret $4` to pop the hidden
     /// pointer argument from the caller's stack.
@@ -939,6 +981,13 @@ pub struct CodegenState {
     /// i686: per function, the bytes each indirect call pops, in emission
     /// order (`None`: not knowable, e.g. `__builtin_apply`'s call).
     pub callee_pops_indirect: FxHashMap<String, Vec<Option<u32>>>,
+    /// i686: the functions whose `ret $N` leaves `%ecx` free -- every one
+    /// the code generator writes but those that return a third word of
+    /// their value in it.  Under `-mfunction-return=` such a return hands
+    /// its address to the thunk in `%ecx`, as GCC's does
+    /// (`x86_late_text`); a `ret $N` of any other function, and one that
+    /// somebody else wrote, keeps every register.
+    pub ret_pop_frees_ecx: FxHashSet<String>,
 
     /// Floating-point constant pool: maps bit pattern → label name.
     /// FP constants are emitted as .rodata entries and loaded via
@@ -1033,7 +1082,9 @@ impl CodegenState {
     pub fn new_with_ra_config(ra_config: Arc<crate::backend::regalloc::RaConfig>) -> Self {
         Self {
             call_ret_vector_in_xmm0: Default::default(),
+            vector_carrier_values: Default::default(),
             frame_report: None,
+            codegen_errors: None,
             debug_homes: None,
             out: AsmOutput::new(),
             disable_regalloc: false,
@@ -1075,7 +1126,6 @@ impl CodegenState {
             sibcall_marker_lines: Vec::new(),
             vec_live_regs: FxHashMap::default(),
             vec_home_reg: FxHashMap::default(),
-            dirty_upper_ymm: false,
             requires_executable_stack: false,
             trampoline_data_blocks: Vec::new(),
             pic_mode: false,
@@ -1104,6 +1154,7 @@ impl CodegenState {
             promoted_global_addr_homes: FxHashSet::default(),
             omitted_tls_roots: FxHashMap::default(),
             current_func_name: String::new(),
+            register_homed_allocas: FxHashSet::default(),
             value_use_counts: Vec::new(),
             switch_unsigned_bounds: FxHashMap::default(),
             switch_bounds_enabled: false,
@@ -1116,6 +1167,7 @@ impl CodegenState {
             call_calling_convention: Default::default(),
             call_shadow_active: false,
             call_passes_wide_vector: false,
+            call_returns_wide_vector: false,
             chain_call: false,
             call_gp_arg_count: 6,
             call_fp_arg_count: None,
@@ -1156,6 +1208,7 @@ impl CodegenState {
             dead_param_ref_dests: FxHashSet::default(),
             param_pre_stored: FxHashSet::default(),
             vec_param_preloaded: FxHashSet::default(),
+            vec_param_slot_shared: FxHashSet::default(),
             uses_sret: false,
             function_sections: false,
             min_function_alignment: 0,
@@ -1168,6 +1221,7 @@ impl CodegenState {
             fn_entry_locs: FxHashMap::default(),
             callee_pops_direct: FxHashMap::default(),
             callee_pops_indirect: FxHashMap::default(),
+            ret_pop_frees_ecx: FxHashSet::default(),
 
             fp_const_pool: FxHashMap::default(),
             vec_const_pool: FxHashMap::default(),
@@ -1515,6 +1569,7 @@ impl CodegenState {
         self.chain_call = false;
         self.call_is_variadic = false;
         self.call_passes_wide_vector = false;
+        self.call_returns_wide_vector = false;
         self.call_gp_arg_count = 6;
         self.call_fp_arg_count = None;
         self.value_locations.clear();
@@ -1547,6 +1602,7 @@ impl CodegenState {
         self.asm_output_values.clear();
         self.param_pre_stored.clear();
         self.vec_param_preloaded.clear();
+        self.vec_param_slot_shared.clear();
         self.vec_last_store_slot = None;
         self.vec_last_store_val = None;
         self.vec_last_store_reg = false;
@@ -1565,6 +1621,7 @@ impl CodegenState {
         self.vector_values.clear();
         self.vector128_values.clear();
         self.call_ret_vector_in_xmm0.clear();
+        self.vector_carrier_values.clear();
         self.protected_slot_values.clear();
         self.vector_temp_released.clear();
         self.unused_protected_values.clear();
@@ -1582,7 +1639,6 @@ impl CodegenState {
         self.sibcall_marker_lines.clear();
         self.vec_live_regs.clear();
         self.vec_home_reg.clear();
-        self.dirty_upper_ymm = false;
         self.uses_sret = false;
         self.next_block_label = None;
         self.branch_elided_into_next_block = false;
@@ -1639,12 +1695,21 @@ impl CodegenState {
     }
 
     /// End the register residency of vector call results
-    /// ([`Self::call_ret_vector_in_xmm0`]) at `inst`, unless `inst` only
-    /// renames a resident value.
+    /// ([`Self::call_ret_vector_in_xmm0`]) at `inst`, unless `inst` renames a
+    /// resident value or cannot write the register.
     ///
-    /// A resident value is the result of the call just emitted; the one
-    /// thing that may stand between that call and the `return` (or the
-    /// store) that consumes the register is a `Copy` of the value itself.
+    /// A resident value is the result of the call just emitted.  What may
+    /// stand between that call and the consumer of the register is a `Copy`
+    /// of the value itself, and an instruction whose lowering has no use for
+    /// a vector register at all: integer arithmetic, an integer compare, an
+    /// integer load, address arithmetic -- the induction step between
+    /// `a = f(a, b)` and the copy that carries `a` round the loop.  The second
+    /// set is not listed here.  It is the complement of
+    /// `generation::instruction_may_clobber_vector_scratch`, the predicate
+    /// that already decides whether a value PENDING in `%xmm0`/`%xmm1`
+    /// survives an instruction, so the two cannot disagree about what writes
+    /// those registers; an intrinsic is excluded from that predicate on other
+    /// grounds (it manages its own forwarding chain) and ends residency.
     /// Anything else may write `%xmm0` -- scalar floating point computes in
     /// it, a 32-byte block copy travels through it -- and the membership
     /// test in the return path would then skip a load that is needed.
@@ -1657,7 +1722,9 @@ impl CodegenState {
             Instruction::Copy { src: Operand::Value(v), .. }
                 if self.call_ret_vector_in_xmm0.contains(&v.0)
         );
-        if !renames_resident {
+        let leaves_the_register_alone = !matches!(inst, Instruction::Intrinsic { .. })
+            && !crate::backend::generation::instruction_may_clobber_vector_scratch(inst);
+        if !(renames_resident || leaves_the_register_alone) {
             self.call_ret_vector_in_xmm0.clear();
         }
     }
@@ -1668,11 +1735,6 @@ impl CodegenState {
         self.invalidate_vec_scratch_peephole();
         self.vec_live_regs.clear();
         self.vec_home_reg.clear();
-        // NOTE: dirty_upper_ymm is deliberately NOT cleared here. The vec
-        // peephole cache is compiler bookkeeping, but upper-half dirtiness is
-        // physical machine state that persists until an explicit vzeroupper
-        // (or the epilogue's); invalidating the cache mid-function must not
-        // lose the pending epilogue emission.
     }
 
     /// Record that vector value `v` is currently held in the physical
@@ -1694,22 +1756,6 @@ impl CodegenState {
     /// `reg`, so eviction at the claim is exactly the point where the
     /// previous content provably died.
     pub fn vec_claim_live_reg(&mut self, v: u32, reg: &'static str) {
-        // SA-33: claiming a YMM/ZMM home means the instruction just wrote
-        // bits above 128, so the epilogue/call `vzeroupper` obligation is
-        // armed HERE, at the physical write, rather than inferred from the
-        // opcode's spelling.  `avx_load_arg_to` already uses this discipline
-        // ("so no path can forget it"); the EVEX result path did not, and
-        // `emit_simd_op`'s `format!("{:?}").contains("512")` proxy missed every
-        // digit-less variant -- vinserti32x8, vinserti64x4, vextracti32x8,
-        // vextracti64x4, vpermd/vpermq, the four vbroadcasti* forms and the
-        // maskz insert/extract family all write ymm/zmm and never armed it.
-        //
-        // Keying on the register NAME is exact, not heuristic: an xmm claim
-        // writes only the low 128 bits (VEX/EVEX zeroes above), so it must
-        // NOT arm, and a `vextracti32x4` into xmm correctly stays unarmed.
-        if reg.starts_with("ymm") || reg.starts_with("zmm") {
-            self.dirty_upper_ymm = true;
-        }
         let bank = vector_reg_bank(reg);
         // The RESERVED SCRATCH PAIR (banks 0 and 1) is never claimable.
         //
@@ -1973,6 +2019,29 @@ impl CodegenState {
         self.value_locations.get(&v).copied()
     }
 
+    /// Whether `func`, which returns its aggregate in `%ymm0`/`%zmm0`
+    /// (`call_abi::hidden_vector_return_bytes`), ever takes the address of
+    /// the private frame buffer that stands in for its hidden return pointer
+    /// (`ParamClass::RegReturnBuffer`, parameter 0).
+    ///
+    /// The address is produced in two places and nowhere else: the prologue
+    /// writes it into the pointer's parameter object when that has a slot,
+    /// and a `ParamRef` of the pointer computes it.  A function that returns
+    /// the vector as a value (`return a + b;` after the SIMD return
+    /// lowering) has neither, and its buffer was 32 or 64 bytes of frame
+    /// that nothing addressed.  Asked once the stack layout is final.
+    pub fn hidden_return_pointer_is_read(&self, func: &crate::ir::reexports::IrFunction) -> bool {
+        func.param_alloca_values
+            .first()
+            .is_some_and(|object| self.get_slot(object.0).is_some())
+            || func.blocks.iter().any(|block| {
+                block
+                    .instructions
+                    .iter()
+                    .any(|inst| matches!(inst, Instruction::ParamRef { param_idx: 0, .. }))
+            })
+    }
+
     /// The slot that holds this VALUE's own bits (its data home), or `None`
     /// when the value's slot means something else.
     ///
@@ -2080,10 +2149,28 @@ impl CodegenState {
         }
     }
 
+    /// Report an error of the program that only code generation can see, at
+    /// `span`. The driver prints it and fails the compilation; the assembly
+    /// of the function is still written, and discarded.
+    ///
+    /// Returns whether anybody listens: a caller of the backend that passed
+    /// no report (a unit test of an emitter) gets the code and no error.
+    pub(crate) fn report_error(&self, span: crate::common::source::Span, message: &str) -> bool {
+        let Some(errors) = &self.codegen_errors else {
+            return false;
+        };
+        errors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert((span.file_id, span.start, span.end, message.to_string()));
+        true
+    }
+
     /// Set the compilation-wide TLS inputs from the codegen options (shared by
     /// every backend's `apply_options`).
     pub fn apply_tls_options(&mut self, opts: &crate::backend::CodegenOptions) {
         self.frame_report = opts.frame_report.clone();
+        self.codegen_errors = opts.codegen_errors.clone();
         self.debug_homes = opts.debug_homes.clone();
         self.shared_lib = opts.shared_lib;
         self.stack_clash_protection = opts.stack_clash_protection;
@@ -2458,6 +2545,38 @@ pub(crate) fn vector_reg_bank(reg: &str) -> u32 {
 }
 
 #[cfg(test)]
+mod codegen_error_tests {
+    use super::*;
+    use crate::common::source::Span;
+
+    /// An error is recorded once, however often the function is generated
+    /// (the x86-64 pipeline generates it again for every register allocation
+    /// retry), and in source order.
+    #[test]
+    fn an_error_is_reported_once_and_in_source_order() {
+        let errors: crate::backend::CodegenErrors = Default::default();
+        let mut state = CodegenState::new();
+        assert!(
+            !state.report_error(Span::new(4, 5, 0), "nobody listens"),
+            "no report, no listener"
+        );
+        state.codegen_errors = Some(errors.clone());
+        for _round in 0..3 {
+            assert!(state.report_error(Span::new(90, 91, 0), "bp cannot be used in 'asm' here"));
+            assert!(state.report_error(Span::new(40, 41, 0), "bp cannot be used in 'asm' here"));
+        }
+        let got: Vec<_> = errors.lock().unwrap().iter().cloned().collect();
+        assert_eq!(
+            got,
+            [
+                (0, 40, 41, "bp cannot be used in 'asm' here".to_string()),
+                (0, 90, 91, "bp cannot be used in 'asm' here".to_string()),
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
 mod slot_addr_tests {
     use super::*;
     use crate::backend::regalloc::PhysReg;
@@ -2811,6 +2930,96 @@ mod call_ret_vector_residency_tests {
             size: 32,
         };
         for inst in [unrelated_copy, constant_copy, block_copy] {
+            let mut state = resident(&[5]);
+            state.expire_call_ret_vector_residency(&inst);
+            assert!(state.call_ret_vector_in_xmm0.is_empty(), "{inst:?}");
+        }
+    }
+
+    /// An instruction whose lowering never touches a vector register leaves
+    /// the result where it is: the induction step of `a = f(a, b)` sits
+    /// between the call and the copy that carries `a` round the loop.
+    #[test]
+    fn integer_work_between_the_call_and_the_rename_keeps_residency() {
+        use crate::common::types::{AddressSpace, IrType};
+        use crate::ir::reexports::{IrBinOp, IrCmpOp};
+        let step = Instruction::BinOp {
+            dest: Value(8),
+            op: IrBinOp::Add,
+            lhs: Operand::Value(Value(7)),
+            rhs: Operand::Const(IrConst::I32(1)),
+            ty: IrType::I32,
+        };
+        let compare = Instruction::Cmp {
+            dest: Value(9),
+            op: IrCmpOp::Slt,
+            lhs: Operand::Value(Value(8)),
+            rhs: Operand::Value(Value(3)),
+            ty: IrType::I32,
+        };
+        let load = Instruction::Load {
+            dest: Value(10),
+            ptr: Value(2),
+            ty: IrType::I64,
+            seg_override: AddressSpace::Default,
+            volatile: false,
+        };
+        let address = Instruction::GetElementPtr {
+            dest: Value(11),
+            base: Value(2),
+            offset: Operand::Const(IrConst::I64(8)),
+            ty: IrType::I64,
+        };
+        for inst in [step, compare, load, address] {
+            let mut state = resident(&[5]);
+            state.expire_call_ret_vector_residency(&inst);
+            assert!(state.call_ret_vector_in_xmm0.contains(&5), "{inst:?}");
+        }
+    }
+
+    /// Floating point computes in `%xmm0`, a 128-bit integer travels through
+    /// it, an intrinsic may write it, a store may be of either kind, and a
+    /// call returns in it.
+    #[test]
+    fn work_that_may_write_the_register_ends_residency() {
+        use crate::common::types::{AddressSpace, IrType};
+        use crate::ir::intrinsics::IntrinsicOp;
+        use crate::ir::reexports::IrBinOp;
+        let fp = Instruction::BinOp {
+            dest: Value(8),
+            op: IrBinOp::Add,
+            lhs: Operand::Value(Value(7)),
+            rhs: Operand::Value(Value(7)),
+            ty: IrType::F64,
+        };
+        let wide = Instruction::BinOp {
+            dest: Value(8),
+            op: IrBinOp::Add,
+            lhs: Operand::Value(Value(7)),
+            rhs: Operand::Value(Value(7)),
+            ty: IrType::I128,
+        };
+        let fp_load = Instruction::Load {
+            dest: Value(10),
+            ptr: Value(2),
+            ty: IrType::F32,
+            seg_override: AddressSpace::Default,
+            volatile: false,
+        };
+        let store = Instruction::Store {
+            val: Operand::Value(Value(7)),
+            ptr: Value(2),
+            ty: IrType::I64,
+            seg_override: AddressSpace::Default,
+            volatile: false,
+        };
+        let intrinsic = Instruction::Intrinsic {
+            dest: Some(Value(12)),
+            op: IntrinsicOp::VecZeroF32x4,
+            dest_ptr: None,
+            args: vec![],
+        };
+        for inst in [fp, wide, fp_load, store, intrinsic] {
             let mut state = resident(&[5]);
             state.expire_call_ret_vector_residency(&inst);
             assert!(state.call_ret_vector_in_xmm0.is_empty(), "{inst:?}");

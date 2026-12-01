@@ -353,13 +353,15 @@ done
 
 # A plain (non-inline) call to a function that carries target("sse4.1") is
 # legal everywhere: GCC compiles the call, and the callee is the only code that
-# runs the SSE4.1 instruction. Only always_inline edges are refused.
+# runs the SSE4.1 instruction. Only always_inline edges are refused.  The call
+# is the caller's last act and its vector arguments arrive in the registers
+# they leave in, so it is a sibling call: `jmp sse41_max`, as GCC emits it.
 cat >"$tmp/plain_sse41_call.c" <<'EOF'
 #include <immintrin.h>
 __attribute__((target("sse4.1"))) __m128i sse41_max(__m128i a, __m128i b) { return _mm_max_epu32(a, b); }
 __m128i call_it(__m128i a, __m128i b) { return sse41_max(a, b); }
 EOF
-accept plain_sse41_call.c call -march=x86-64
+accept plain_sse41_call.c 'jmp sse41_max' -march=x86-64
 
 # A target-less always_inline wrapper hands the SSE4.1 requirement to its
 # callers (lccc's deferred-requirement design). A baseline caller is refused,
@@ -510,6 +512,31 @@ compare o_vaes256.c -march=x86-64 -mvaes
 compare o_vaes256.c -march=x86-64-v3 -mvaes -mno-avx
 compare o_vpclmul256.c -mvpclmulqdq
 compare o_vpclmul256.c -march=x86-64 -mvpclmulqdq
+
+# The same permission from the function, with nothing on the command line.
+# The headers have to declare the 256-bit names for it whatever the command
+# line enables: the declarations stood under `#ifdef __AVX2__`, so here (and
+# under `-mvaes -mno-avx2` above) the public name had none, and a call of it
+# was an implicit `int` whose value was the address of the result.
+cat >"$tmp/o_vaes256_target.c" <<'EOF'
+#include <immintrin.h>
+__attribute__((target("avx,vaes")))
+__m256i aes_enc256(__m256i a, __m256i b) { return _mm256_aesenc_epi128(a, b); }
+EOF
+cat >"$tmp/o_vpclmul256_target.c" <<'EOF'
+#include <immintrin.h>
+__attribute__((target("avx,vpclmulqdq")))
+__m256i clmul256(__m256i a, __m256i b) { return _mm256_clmulepi64_epi128(a, b, 1); }
+EOF
+cat >"$tmp/o_vaes256_target_short.c" <<'EOF'
+#include <immintrin.h>
+__attribute__((target("avx")))
+__m256i aes_enc256(__m256i a, __m256i b) { return _mm256_aesenc_epi128(a, b); }
+EOF
+compare o_vaes256_target.c -march=x86-64
+compare o_vpclmul256_target.c -march=x86-64
+compare o_vaes256_target_short.c -march=x86-64
+compare o_vaes256_target_short.c -march=x86-64 -mvaes
 
 # ---------------------------------------------------------------------------
 # AVX-VNNI, AVX-VNNI-INT8 and AVX-VNNI-INT16: three extensions, three bits,

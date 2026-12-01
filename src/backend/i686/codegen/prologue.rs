@@ -1,8 +1,8 @@
 //! I686Codegen: prologue/epilogue and stack frame operations.
 
 use super::emit::{
-    I686_CALLEE_SAVED, I686_CALLEE_SAVED_WITH_EBP, I686_CALLER_SAVED, I686Codegen,
-    I686FastcallSlot, i686_clobber_to_phys, i686_constraint_to_phys, phys_reg_name,
+    CALL_TARGET_SCRATCH, I686_CALLEE_SAVED, I686_CALLEE_SAVED_WITH_EBP, I686_CALLER_SAVED,
+    I686Codegen, I686FastcallSlot, i686_clobber_to_phys, i686_constraint_to_phys, phys_reg_name,
 };
 use crate::backend::call_abi::{ParamClass, classify_params};
 use crate::backend::generation::{
@@ -15,7 +15,7 @@ use crate::backend::traits::ArchCodegen;
 use crate::common::fx_hash::FxHashMap;
 use crate::common::types::IrType;
 use crate::emit;
-use crate::ir::reexports::{Instruction, IntrinsicOp, IrFunction, Value};
+use crate::ir::reexports::{Instruction, IntrinsicOp, IrFunction, Operand, Value};
 use std::collections::hash_map::Entry;
 
 fn has_overaligned_call_args(func: &IrFunction) -> bool {
@@ -231,6 +231,116 @@ impl I686Codegen {
         self.used_callee_saved.sort_by_key(|reg| reg.0);
     }
 
+    /// Whether this function omits its frame pointer: what the invocation
+    /// asked for, unless the function needs one.
+    ///
+    /// The decision used to stay with the code generator: the first
+    /// function with a variable-length array, an `alloca` or a
+    /// `__builtin_frame_address` cost every function after it in the file
+    /// its frame pointer register, and two instructions each.
+    fn decide_frame_pointer(&mut self, func: &IrFunction) {
+        self.omit_frame_pointer = self.omit_frame_pointer_requested;
+
+        // Dynamic alloca (VLAs) requires the frame pointer to track the stack,
+        // since ESP changes by runtime-computed amounts.
+        if self.state.has_dyn_alloca {
+            self.omit_frame_pointer = false;
+        }
+        if self.state.stack_clash_protection {
+            let total_allocas = func
+                .blocks
+                .iter()
+                .flat_map(|b| &b.instructions)
+                .filter_map(|inst| match inst {
+                    crate::ir::reexports::Instruction::Alloca { size, .. } => Some(*size),
+                    _ => None,
+                })
+                .fold(0usize, |acc, s| acc.saturating_add(s));
+            if total_allocas > 12_288 {
+                self.omit_frame_pointer = false;
+            }
+        }
+
+        // Runtime ESP realignment requires EBP-relative local/param
+        // addressing for the duration of the call.
+        if has_overaligned_call_args(func) {
+            self.omit_frame_pointer = false;
+        }
+
+        // __builtin_frame_address(0) and __builtin_setjmp read %ebp directly;
+        // under -fomit-frame-pointer the register would hold a stale
+        // caller-owned value.  Mirror the has_frame_address veto the x86-64
+        // pipeline applies in backend/generation.rs.
+        // gcc.c-torture execute/frame-address.c caught this: at -O1/-O2 the
+        // noipa helper containing the intrinsic lost its frame pointer while
+        // its caller (holding a dynamic alloca) kept one, so the stack-address
+        // containment check failed and the test aborted.
+        if func.blocks.iter().any(|block| {
+            block.instructions.iter().any(|inst| {
+                matches!(
+                    inst,
+                    crate::ir::reexports::Instruction::Intrinsic {
+                        op: crate::ir::intrinsics::IntrinsicOp::FrameAddress
+                            | crate::ir::intrinsics::IntrinsicOp::BuiltinSetjmp,
+                        ..
+                    }
+                )
+            })
+        }) {
+            self.omit_frame_pointer = false;
+        }
+    }
+
+    /// GCC's refusal of an assembler statement that takes `%ebp` in a
+    /// function that keeps its frame pointer, at the function's end.
+    fn refuse_asm_that_takes_the_frame_pointer(&self, func: &IrFunction) {
+        let takes_ebp = func.blocks.iter().any(|block| {
+            block.instructions.iter().any(|inst| {
+                matches!(inst, Instruction::InlineAsm { outputs, inputs, clobbers, .. }
+                if crate::backend::inline_asm::x86_asm_takes_frame_pointer(
+                    outputs, inputs, clobbers,
+                ))
+            })
+        });
+        if takes_ebp {
+            let at = func.body_span.closing_delimiter().unwrap_or(func.body_span);
+            self.state
+                .report_error(at, "bp cannot be used in 'asm' here");
+        }
+    }
+
+    /// Whether some call of `func` needs its target in a register and may
+    /// have none of %eax, %edx, %ecx left for it:
+    ///
+    /// * under `-mindirect-branch=thunk*`, every indirect call and every
+    ///   call through a GOT entry (`branches_through_thunks`);
+    /// * in every mode, a call of a constant address under `regparm` --
+    ///   the other targets are called through their home in the frame.
+    ///
+    /// The function then keeps `CALL_TARGET_SCRATCH` free, at the price of
+    /// saving it.  GCC's allocator finds a register per call; this back end
+    /// gives the target of an indirect call no register at all
+    /// (`remove_ineligible_operands`), and three `regparm` arguments leave
+    /// no call-clobbered one.
+    fn needs_call_target_scratch(&self, func: &IrFunction) -> bool {
+        let thunks = self.branches_through_thunks();
+        func.blocks
+            .iter()
+            .flat_map(|block| block.instructions.iter())
+            .any(|inst| match inst {
+                Instruction::CallIndirect { func_ptr, info } => {
+                    (thunks || matches!(func_ptr, Operand::Const(_)))
+                        && self.call_may_fill_the_argument_registers(info)
+                }
+                Instruction::Call { func: callee, info } => {
+                    thunks
+                        && self.state.needs_got_call(callee)
+                        && self.call_may_fill_the_argument_registers(info)
+                }
+                _ => false,
+            })
+    }
+
     // ---- calculate_stack_space ----
 
     pub(super) fn calculate_stack_space_impl(&mut self, func: &IrFunction) -> i64 {
@@ -311,54 +421,7 @@ impl I686Codegen {
 
         self.narrow_images = super::comparison::compute_narrow_images(func);
 
-        // Dynamic alloca (VLAs) requires the frame pointer to track the stack,
-        // since ESP changes by runtime-computed amounts.
-        if self.state.has_dyn_alloca {
-            self.omit_frame_pointer = false;
-        }
-        if self.state.stack_clash_protection {
-            let total_allocas = func
-                .blocks
-                .iter()
-                .flat_map(|b| &b.instructions)
-                .filter_map(|inst| match inst {
-                    crate::ir::reexports::Instruction::Alloca { size, .. } => Some(*size),
-                    _ => None,
-                })
-                .fold(0usize, |acc, s| acc.saturating_add(s));
-            if total_allocas > 12_288 {
-                self.omit_frame_pointer = false;
-            }
-        }
-
-        // Runtime ESP realignment requires EBP-relative local/param
-        // addressing for the duration of the call.
-        if has_overaligned_call_args(func) {
-            self.omit_frame_pointer = false;
-        }
-
-        // __builtin_frame_address(0) and __builtin_setjmp read %ebp directly;
-        // under -fomit-frame-pointer the register would hold a stale
-        // caller-owned value.  Mirror the has_frame_address veto the x86-64
-        // pipeline applies in backend/generation.rs.
-        // gcc.c-torture execute/frame-address.c caught this: at -O1/-O2 the
-        // noipa helper containing the intrinsic lost its frame pointer while
-        // its caller (holding a dynamic alloca) kept one, so the stack-address
-        // containment check failed and the test aborted.
-        if func.blocks.iter().any(|block| {
-            block.instructions.iter().any(|inst| {
-                matches!(
-                    inst,
-                    crate::ir::reexports::Instruction::Intrinsic {
-                        op: crate::ir::intrinsics::IntrinsicOp::FrameAddress
-                            | crate::ir::intrinsics::IntrinsicOp::BuiltinSetjmp,
-                        ..
-                    }
-                )
-            })
-        }) {
-            self.omit_frame_pointer = false;
-        }
+        self.decide_frame_pointer(func);
 
         // Compute named parameter stack bytes for va_start (variadic functions).
         {
@@ -400,6 +463,16 @@ impl I686Codegen {
             i686_clobber_to_phys,
             callee_saved_set,
         );
+        // %ebp is an ordinary callee-saved register where the frame pointer
+        // is omitted, and a statement that takes it (`"ebp"` in any spelling,
+        // a register variable) is served like one that takes %esi. Where the
+        // function keeps its frame pointer the statement cannot be compiled:
+        // every slot access behind it would go through the destroyed
+        // register. GCC refuses it in these words, at the function's end.
+        if !self.omit_frame_pointer {
+            asm_clobbered_regs.retain(|&reg| reg != PhysReg(3));
+            self.refuse_asm_that_takes_the_frame_pointer(func);
+        }
         // In PIC mode, %ebx (PhysReg(0)) is reserved as the GOT base pointer --
         // but ONLY for functions that actually reference the GOT.
         //
@@ -443,6 +516,19 @@ impl I686Codegen {
         });
         if has_longjmp || has_nonlocal_goto {
             available_regs.clear();
+        }
+        // A register for the target of a call whose arguments take %eax,
+        // %edx and %ecx (`call_target_register`).  Not in a function that
+        // leaves without its epilogue, for the reason above: the register
+        // would not be restored.
+        self.call_target_scratch = None;
+        if !(has_longjmp || has_nonlocal_goto) && self.needs_call_target_scratch(func) {
+            let scratch = CALL_TARGET_SCRATCH;
+            available_regs.retain(|&reg| reg != scratch);
+            if !asm_clobbered_regs.contains(&scratch) {
+                asm_clobbered_regs.push(scratch);
+            }
+            self.call_target_scratch = Some(scratch);
         }
 
         let mut caller_saved_regs = I686_CALLER_SAVED.to_vec();
@@ -706,12 +792,16 @@ impl I686Codegen {
         }
         let mut space = space + conflict_params.len() as i64 * 4;
         space = self.allocate_static_chain_homes(func, space);
+        space = self.allocate_got_home(func, space);
         self.vector_ret_buffer_bytes = crate::backend::call_abi::hidden_vector_return_bytes(
             func.uses_sret,
             &func.ret_eightbyte_classes,
         )
         .unwrap_or(0);
-        if self.vector_ret_buffer_bytes > 0 {
+        // Reserved only for a function that reads the hidden pointer (see
+        // `CodegenState::hidden_return_pointer_is_read`).
+        self.vector_ret_buffer_offset = 0;
+        if self.vector_ret_buffer_bytes > 0 && self.state.hidden_return_pointer_is_read(func) {
             space += self.vector_ret_buffer_bytes as i64;
             self.vector_ret_buffer_offset = -space;
         }
@@ -719,6 +809,42 @@ impl I686Codegen {
     }
 
     // ---- aligned_frame_size ----
+
+    /// A frame home for the GOT pointer, in a function that keeps it in
+    /// `%ebx` and has an assembler statement that takes `%ebx`.
+    ///
+    /// The statement overwrites the pointer (`"b"(x)`, the `"=b"` of a
+    /// `cpuid`, a clobber), and everything behind it that addresses a
+    /// global or calls through the PLT read the wrong register: a PIE that
+    /// asked `cpuid` and then called `printf` crashed. The prologue stores
+    /// the pointer here once and `begin_inline_asm` reloads it behind each
+    /// such statement.
+    ///
+    /// The alternatives, per execution of the statement: computing the
+    /// pointer again (`call __x86.get_pc_thunk.bx` and an `addl`) is four
+    /// instructions with a call and a return, 11 bytes; the reload is one
+    /// load, 4 bytes, and the store is paid once per call of the function,
+    /// not per statement, which is what a compare-exchange loop wants (the
+    /// timing is in docs/x86-inline-asm-registers.md). Pushing `%ebx` around the
+    /// statement moves `%esp` under a template that may call. GCC keeps the
+    /// pointer in another register and copies it to `%ebx` before every PLT
+    /// call; here that would take one of three callee-saved registers from
+    /// the whole function.
+    fn allocate_got_home(&mut self, func: &IrFunction, mut space: i64) -> i64 {
+        self.got_home_slot = None;
+        let takes_ebx = self.pic_got_live
+            && func.blocks.iter().any(|block| {
+                block.instructions.iter().any(|inst| {
+                    matches!(inst, Instruction::InlineAsm { outputs, inputs, clobbers, .. }
+                        if self.asm_statement_takes_ebx(outputs, inputs, clobbers))
+                })
+            });
+        if takes_ebx {
+            space += 4;
+            self.got_home_slot = Some(StackSlot(-space));
+        }
+        space
+    }
 
     /// Keep chain storage layout separate from general value-slot allocation.
     fn allocate_static_chain_homes(&mut self, func: &IrFunction, mut space: i64) -> i64 {
@@ -893,6 +1019,11 @@ impl I686Codegen {
             let reg = if self.is_fastcall { "eax" } else { "ecx" };
             let home = self.slot_ref(slot);
             emit!(self.state, "    movl %{}, {}", reg, home);
+        }
+        // The GOT pointer's frame home (`allocate_got_home`).
+        if let Some(slot) = self.got_home_slot {
+            let home = self.slot_ref(slot);
+            emit!(self.state, "    movl %ebx, {}", home);
         }
     }
 
@@ -1147,6 +1278,21 @@ impl I686Codegen {
         let param_homes = ParamAllocaIndex::build(func);
         let config = self.call_abi_config();
         let param_classes = classify_params(func, &config);
+        // What the `vzeroupper` placement cannot read off the text
+        // (`x86_vzeroupper`): a `%ymm`/`%zmm` argument puts the upper halves
+        // in use from the first instruction on, whether or not the parameter
+        // has a home to be stored to (a dead one has none), and a return
+        // that hands back a wide register must keep it.  As on x86-64.
+        if self.places_vzeroupper() {
+            let wide_in = param_classes
+                .iter()
+                .any(|class| matches!(class, ParamClass::F128SseReg { size, .. } if *size > 16));
+            self.state
+                .emit(&crate::backend::x86_vzeroupper::function_marker(
+                    wide_in,
+                    self.vector_ret_buffer_bytes > 16,
+                ));
+        }
         self.state.param_classes = param_classes.clone();
         self.state.num_params = func.params.len();
         self.state.func_is_variadic = func.is_variadic;
@@ -1498,7 +1644,7 @@ impl I686Codegen {
                     .get(i)
                     .and_then(|(dest, _)| self.state.get_slot(dest.0))
                 {
-                    let source = self.slot_ref(StackSlot(self.vector_ret_buffer_offset));
+                    let source = self.vector_ret_buffer_ref();
                     let destination = self.slot_ref(slot);
                     emit!(self.state, "    leal {}, %eax", source);
                     emit!(self.state, "    movl %eax, {}", destination);
@@ -1523,9 +1669,6 @@ impl I686Codegen {
                         _ => unreachable!("invalid native vector parameter width"),
                     };
                     emit!(self.state, "    {} %{}, {}", instruction, register, dst);
-                    if size > 16 {
-                        self.state.dirty_upper_ymm = true;
-                    }
                 }
                 continue;
             }
@@ -2049,7 +2192,7 @@ impl I686Codegen {
                     return;
                 }
                 ParamClass::RegReturnBuffer { .. } => {
-                    let source = self.slot_ref(StackSlot(self.vector_ret_buffer_offset));
+                    let source = self.vector_ret_buffer_ref();
                     emit!(self.state, "    leal {}, %eax", source);
                     self.store_eax_to(dest);
                     return;
@@ -2104,12 +2247,9 @@ impl I686Codegen {
 
     pub(super) fn emit_epilogue_and_ret_impl(&mut self, frame_size: i64) {
         self.state.flush_epilogue_loc();
-        // Same discipline as x86-64 (and GCC on i386): a function that wrote
-        // YMM/ZMM upper state cleans it before returning, or the caller's
-        // legacy-SSE code pays the AVX-SSE transition / false-dependency cost.
-        if self.state.dirty_upper_ymm {
-            self.state.emit("    vzeroupper");
-        }
+        // No `vzeroupper` here: whether this return leaves a state the
+        // function must clean is decided per path over the text
+        // (`x86_vzeroupper`), as on x86-64.
         self.emit_epilogue(frame_size);
         let cleanup = if self.is_fastcall && !self.is_variadic {
             // Fastcall owns the whole compacted argument area, including
@@ -2123,49 +2263,30 @@ impl I686Codegen {
         } else {
             0
         };
-        if self.state.function_return_thunk {
-            if cleanup == 0 {
-                emit!(
-                    self.state,
-                    "    {}",
-                    crate::backend::x86_common::RETURN_THUNK_JUMP
-                );
-            } else if self.current_return_i686_ext_vector_gp3 {
-                // ECX is the third return lane, so it cannot carry the PC.
-                // Relocate the PC over the dead argument area while preserving
-                // every return register, then use the ordinary stack thunk.
-                self.state.emit("    pushl %eax");
-                if self.state.emit_cfi {
-                    self.state.emit("    .cfi_adjust_cfa_offset 4");
+        // A return is written as a return, whatever `-mfunction-return=`
+        // asks for: the thunk is a rule about the finished text
+        // (`x86_late_text`), so that the peephole reads here what it reads
+        // in every other function.  This used to write GCC's `popl %ecx;
+        // leal N(%esp), %esp; jmp __x86_return_thunk_ecx` itself, and to
+        // the peephole that jump is a jump out of the function: one whose
+        // every exit was written so had no return, so nothing read `%eax`
+        // at the end of it, and the copy into `%eax` of a value no other
+        // line read was deleted.  `-m32 -mfunction-return=thunk-extern`:
+        //
+        //     __attribute__((fastcall)) int first(int a, int b, int c)
+        //     { return a; }
+        //
+        // returned whatever `%eax` held, and a function returning a
+        // structure did not return the structure's address.
+        if cleanup != 0 {
+            if !self.current_return_i686_ext_vector_gp3 {
+                // `%ecx` carries nothing of the value: the late rule may
+                // take the return address through it.
+                let name = &self.state.current_func_name;
+                if !self.state.ret_pop_frees_ecx.contains(name) {
+                    self.state.ret_pop_frees_ecx.insert(name.clone());
                 }
-                self.state.emit("    movl 4(%esp), %eax");
-                emit!(self.state, "    movl %eax, {}(%esp)", cleanup + 4);
-                self.state.emit("    popl %eax");
-                emit!(self.state, "    leal {}(%esp), %esp", cleanup);
-                if self.state.emit_cfi {
-                    emit!(self.state, "    .cfi_def_cfa_offset {}", 4 - cleanup as i64);
-                }
-                emit!(
-                    self.state,
-                    "    {}",
-                    crate::backend::x86_common::RETURN_THUNK_JUMP
-                );
-            } else {
-                // GCC's external-thunk ABI for RET imm16: ECX carries the
-                // return PC, with the callee-cleaned arguments already gone.
-                // Preserve EAX:EDX (including aggregate/scalar return values).
-                self.state.emit("    popl %ecx");
-                if self.state.emit_cfi {
-                    self.state.emit("    .cfi_register 8, 1");
-                    self.state.emit("    .cfi_def_cfa_offset 0");
-                }
-                emit!(self.state, "    leal {}(%esp), %esp", cleanup);
-                if self.state.emit_cfi {
-                    emit!(self.state, "    .cfi_def_cfa_offset -{}", cleanup);
-                }
-                self.state.emit("    jmp __x86_return_thunk_ecx");
             }
-        } else if cleanup != 0 {
             emit!(self.state, "    ret ${}", cleanup);
         } else {
             self.state.emit("    ret");

@@ -568,15 +568,7 @@ pub(super) fn collect_inline_asm_callee_saved_x86(func: &IrFunction, used: &mut 
         }
     }
     fn clobber_to_phys(name: &str) -> Option<PhysReg> {
-        let name = crate::backend::inline_asm::normalize_inline_asm_reg_name(name);
-        match name {
-            "rbx" | "ebx" | "bx" | "bl" | "bh" => Some(PhysReg(1)),
-            "r12" | "r12d" | "r12w" | "r12b" => Some(PhysReg(2)),
-            "r13" | "r13d" | "r13w" | "r13b" => Some(PhysReg(3)),
-            "r14" | "r14d" | "r14w" | "r14b" => Some(PhysReg(4)),
-            "r15" | "r15d" | "r15w" | "r15b" => Some(PhysReg(5)),
-            _ => None,
-        }
+        callee_saved_of_register_name(name)
     }
     crate::backend::stack_layout::collect_inline_asm_callee_saved_with_overflow(
         func,
@@ -591,19 +583,31 @@ pub(super) fn collect_inline_asm_callee_saved_x86(func: &IrFunction, used: &mut 
     );
 }
 
+/// The callee-saved register a name designates, by any spelling of it
+/// (`rbx`, `ebx`, `bx`, `bl`, `bh`; with `%` or braces).
+///
+/// `%rbp` is one of them: a function that omits its frame pointer allocates
+/// it, and a statement that said `"rbp"` used to destroy a live value
+/// there. The caller drops it again where the function keeps its frame
+/// pointer (the register is in no pool then, and the statement is refused).
+fn callee_saved_of_register_name(name: &str) -> Option<PhysReg> {
+    let name = crate::backend::inline_asm::normalize_inline_asm_reg_name(name);
+    match crate::backend::inline_asm::x86_normalize_reg_to_64bit(name)?.as_ref() {
+        "rbx" => Some(PhysReg(1)),
+        "r12" => Some(PhysReg(2)),
+        "r13" => Some(PhysReg(3)),
+        "r14" => Some(PhysReg(4)),
+        "r15" => Some(PhysReg(5)),
+        "rbp" => Some(PhysReg(6)),
+        _ => None,
+    }
+}
+
 /// Check if a constraint string refers to a specific x86-64 callee-saved register.
 fn constraint_to_callee_saved_x86(constraint: &str) -> Option<PhysReg> {
     // Handle explicit register constraint: {regname}
     if constraint.starts_with('{') && constraint.ends_with('}') {
-        let reg = &constraint[1..constraint.len() - 1];
-        return match reg {
-            "rbx" | "ebx" | "bx" | "bl" | "bh" => Some(PhysReg(1)),
-            "r12" | "r12d" | "r12w" | "r12b" => Some(PhysReg(2)),
-            "r13" | "r13d" | "r13w" | "r13b" => Some(PhysReg(3)),
-            "r14" | "r14d" | "r14w" | "r14b" => Some(PhysReg(4)),
-            "r15" | "r15d" | "r15w" | "r15b" => Some(PhysReg(5)),
-            _ => None,
-        };
+        return callee_saved_of_register_name(constraint);
     }
     // Check single-character constraint letters
     // Note: 'a','c','d','S','D' are caller-saved, no save needed
@@ -876,9 +880,10 @@ pub struct X86Codegen {
     /// (`APPLY_ARGS_*`).  `None` in every other function.
     pub(super) apply_args_capture_offset: Option<i64>,
     /// The current function returns its aggregate in ONE `%ymm0` / `%zmm0`
-    /// (`call_abi::hidden_vector_return_bytes`): the byte width, and the
-    /// frame offset (negative from the frame base) of the private buffer
-    /// that homes the hidden return pointer. `0` when not applicable.
+    /// (`call_abi::hidden_vector_return_bytes`): the byte width, `0` when
+    /// not applicable; and the frame offset (negative from the frame base)
+    /// of the private buffer that homes the hidden return pointer, `0` when
+    /// the function never reads that pointer and no buffer is reserved.
     pub(super) vector_ret_buffer_bytes: usize,
     pub(super) vector_ret_buffer_offset: i64,
     /// Set by `emit_post_call_restore_caller_regs`, cleared by the matching
@@ -1149,6 +1154,19 @@ pub struct X86Codegen {
     /// Per-function measured copy policy: only audited wide conversion/cast
     /// webs use ZMM aggregate copies. Plain memcpy loops retain YMM.
     pub(super) wide_simd_copies: bool,
+    /// Whether `vzeroupper` is placed (`x86_vzeroupper`): unless
+    /// `-mno-vzeroupper`.  See [`X86Codegen::places_vzeroupper`].
+    pub(super) vzeroupper: bool,
+    /// Whether a return of the function being emitted reads `%ymm0` or
+    /// `%zmm0` above bit 127: decided where the `# LCCC_RET_XMM_BITS` marker
+    /// is, said to the `vzeroupper` placement with the parameters
+    /// (`emit_store_params_impl`).
+    pub(super) returns_wide_register: bool,
+    /// The 512-bit vector objects of the current function that live in a
+    /// register: the `Alloca`'s value to the number of its `zmm` register
+    /// (`IrFunction::zmm_homes`, decided by `backend::x86_zmm_homes`). Such
+    /// an object has no stack slot and no address.
+    pub(super) zmm_homes: FxHashMap<u32, u8>,
     /// AVX-512VL *with* the F base (see `CodegenOptions::avx512vl`): the
     /// 128/256-bit EVEX permission.  Gates the xmm/ymm `vprold` rotate —
     /// one µop where the AVX2 form needs vpslld+vpsrld+vpor.
@@ -1221,6 +1239,20 @@ pub struct X86Codegen {
     /// materialization (setcc/movzbl/store) and the consumer uses the live
     /// flags directly (jcc/cmovcc).
     pub(super) fused_cmp_dests: FxHashMap<u32, u32>,
+    /// Success flags of compare-exchanges that are the last instruction of
+    /// their block and are read by its conditional branch alone: the retry
+    /// test of every compare-exchange loop. `lock cmpxchg` leaves the answer
+    /// in ZF, so the branch takes it from there (`lock cmpxchg; jne retry`,
+    /// as GCC and Clang emit) and the `sete; movzbl; test` in between is
+    /// never emitted. Computed by the prologue scan beside
+    /// `fused_cmp_dests`.
+    pub(super) fused_cmpxchg_dests: crate::common::fx_hash::FxHashSet<u32>,
+    /// Atomic read-modify-writes whose result -- the object's previous
+    /// value -- has no use of any kind. Such an update is one locked ALU
+    /// instruction on the memory operand (`lock add`, `lock or`); see
+    /// `emit_atomic_rmw_impl`. Computed by the prologue scan from every use,
+    /// pointer operands included.
+    pub(super) unused_atomic_rmw_dests: crate::common::fx_hash::FxHashSet<u32>,
     /// Destinations of the flag-neutral forwarding Copy/Cast instructions in a
     /// fused Cmp chain. Their value is never materialized (the consumer uses
     /// the live flags), so their emitters must skip them — emitting them would
@@ -1597,41 +1629,37 @@ impl X86Codegen {
         self.state.out.emit_jcc_label("    jne", label);
     }
 
-    /// Emit a retpoline-protected indirect CALL through `reg`.
+    /// Emit an indirect CALL through `reg`, as `-mindirect-branch=` has it.
     ///
-    /// thunk-inline (kernel vDSO: userspace code that cannot reference the
-    /// kernel's __x86_indirect_thunk_* symbols) expands the full retpoline
-    /// at the call site — byte-equivalent to GCC's
-    /// -mindirect-branch=thunk-inline output (verified against gcc -O2 on
-    /// the fp-call reproducer):
-    ///     jmp .Louter
-    ///   .Linner: call .Lset
-    ///   .Lspec:  pause; lfence; jmp .Lspec   ; speculation trap
-    ///   .Lset:   mov %reg,(%rsp); ret        ; RSB-safe dispatch
-    ///   .Louter: call .Linner                ; pushes the REAL return addr
-    /// thunk-extern emits `call __x86_indirect_thunk_<reg>` (kernel proper,
-    /// resolved at link time and patchable by objtool --retpoline).
+    /// `thunk-extern` and `thunk` call `__x86_indirect_thunk_<reg>`: the
+    /// kernel's, resolved at link time and patchable by objtool
+    /// --retpoline, or the object's own, which `x86_late_text` defines.
+    ///
+    /// `thunk-inline` (the kernel vDSO: userspace code that cannot name a
+    /// kernel symbol) writes the plain call here, like `keep`:
+    /// `x86_late_text` puts the thunk's instructions in its place once the
+    /// peephole is done.  They used to be written here, and the peephole
+    /// read what it saw -- for the jump form below, a `call` of a local
+    /// label and a `ret`: a call that clobbers the call-clobbered
+    /// registers, then a function return.  It was neither.  With
+    ///
+    /// ```c
+    /// static const void *const labels[] = { &&l0, &&l1, &&l2, &&l3 };
+    /// int sum = 0;
+    /// goto *labels[k & 3];
+    /// l0: sum += 1;
+    /// l1: sum += 10;
+    /// l2: sum += 100;
+    /// l3: sum += 1000;
+    ///     return sum + k;
+    /// ```
+    ///
+    /// the three copies of `sum` that the labels read (`%r11d`, `%r10d`,
+    /// `%esi`) were deleted as dead in front of the jump, all but the one
+    /// in a register a `ret` leaves alone: `k == 2` returned garbage at
+    /// every level from -O1.
     pub(super) fn emit_retpoline_call(&mut self, reg: &str) {
-        if self.state.indirect_branch_thunk_inline {
-            let id = self.state.next_label_id();
-            self.state
-                .emit_fmt(format_args!("    jmp .Lrpl_outer_{}", id));
-            self.state.emit_fmt(format_args!(".Lrpl_inner_{}:", id));
-            self.state
-                .emit_fmt(format_args!("    call .Lrpl_set_{}", id));
-            self.state.emit_fmt(format_args!(".Lrpl_spec_{}:", id));
-            self.state.emit("    pause");
-            self.state.emit("    lfence");
-            self.state
-                .emit_fmt(format_args!("    jmp .Lrpl_spec_{}", id));
-            self.state.emit_fmt(format_args!(".Lrpl_set_{}:", id));
-            self.state
-                .emit_fmt(format_args!("    movq %{}, (%rsp)", reg));
-            self.state.emit("    ret");
-            self.state.emit_fmt(format_args!(".Lrpl_outer_{}:", id));
-            self.state
-                .emit_fmt(format_args!("    call .Lrpl_inner_{}", id));
-        } else if self.state.indirect_branch_thunk {
+        if self.state.indirect_branch_thunk {
             self.state
                 .emit_fmt(format_args!("    call __x86_indirect_thunk_{}", reg));
         } else {
@@ -1639,26 +1667,11 @@ impl X86Codegen {
         }
     }
 
-    /// Emit a retpoline-protected indirect JMP through `reg` (tail calls,
-    /// computed goto, switch tables). GCC's jump form:
-    ///     call .Lset          ; pushes .Lspec as the "return" address
-    ///   .Lspec: pause; lfence; jmp .Lspec
-    ///   .Lset:  mov %reg,(%rsp); ret   ; ret consumes the rewritten slot
+    /// Emit an indirect JMP through `reg` (tail calls, computed goto,
+    /// switch tables), as `-mindirect-branch=` has it; see
+    /// `emit_retpoline_call`.
     pub(super) fn emit_retpoline_jump(&mut self, reg: &str) {
-        if self.state.indirect_branch_thunk_inline {
-            let id = self.state.next_label_id();
-            self.state
-                .emit_fmt(format_args!("    call .Lrpl_set_{}", id));
-            self.state.emit_fmt(format_args!(".Lrpl_spec_{}:", id));
-            self.state.emit("    pause");
-            self.state.emit("    lfence");
-            self.state
-                .emit_fmt(format_args!("    jmp .Lrpl_spec_{}", id));
-            self.state.emit_fmt(format_args!(".Lrpl_set_{}:", id));
-            self.state
-                .emit_fmt(format_args!("    movq %{}, (%rsp)", reg));
-            self.state.emit("    ret");
-        } else if self.state.indirect_branch_thunk {
+        if self.state.indirect_branch_thunk {
             self.state
                 .emit_fmt(format_args!("    jmp __x86_indirect_thunk_{}", reg));
         } else {
@@ -1761,6 +1774,9 @@ impl X86Codegen {
             isa: super::super::isa::X86Isa::default(),
             avx512_enabled: false,
             wide_simd_copies: false,
+            vzeroupper: true,
+            returns_wide_register: false,
+            zmm_homes: FxHashMap::default(),
             avx512vl_enabled: false,
             optimize_for_size: false,
             skip_i32_sext: false,
@@ -1772,6 +1788,8 @@ impl X86Codegen {
             zext_loaded_values: FxHashSet::default(),
             narrow_call_arg_sign_casts: FxHashSet::default(),
             fused_cmp_dests: FxHashMap::default(),
+            fused_cmpxchg_dests: Default::default(),
+            unused_atomic_rmw_dests: Default::default(),
             fused_forward_dests: FxHashSet::default(),
             cmp_replay: FxHashMap::default(),
             cmp_replay_multi: FxHashMap::default(),
@@ -1891,6 +1909,7 @@ impl X86Codegen {
         self.set_patchable_function_entry(opts.patchable_function_entry);
         self.set_mcount(opts.mcount);
         self.set_cf_protection_branch(opts.cf_protection_branch);
+        self.vzeroupper = !opts.no_vzeroupper;
         self.function_alignment = opts.function_alignment;
         self.skip_rax_setup = opts.skip_rax_setup;
         self.set_no_sse(opts.no_sse);
@@ -5081,6 +5100,42 @@ impl X86Codegen {
     // Stack slots for 128-bit values are 16 bytes: slot(%rbp) = low, slot+8(%rbp) = high.
 
     /// Load a 128-bit operand into %rax (low) and %rdx (high).
+    /// The XMM register that is the home of `v` when `v` is a 16-byte value
+    /// (a vector, or the 128-bit integer that carries a vector call result
+    /// and the copies made of it): all 128 bits of that register are `v`.
+    /// `None` for a scalar an XMM register carries, for a value homed in a
+    /// general register or a slot, and without SSE2.
+    pub(super) fn xmm_home_of_16_byte_value(&self, v: u32) -> Option<&'static str> {
+        if !self.isa.simd {
+            return None;
+        }
+        let home = self
+            .reg_assignments
+            .get(&v)
+            .copied()
+            .filter(|r| is_xmm_reg(*r))?;
+        (self.state.is_i128_value(v) || self.state.vector128_values.contains(&v))
+            .then(|| phys_reg_name(home))
+    }
+
+    /// Both halves of XMM register `xmm` into `%rax` (low) and `%rdx`
+    /// (high), leaving the register as it was and using no other register
+    /// and no memory.  SSE4.1 extracts the high half; SSE2 swaps the halves
+    /// in place, reads the low one and swaps them back.
+    fn xmm_to_rax_rdx(&mut self, xmm: &str) {
+        self.state.emit_fmt(format_args!("    movq %{xmm}, %rax"));
+        if self.isa.sse41 {
+            self.state
+                .emit_fmt(format_args!("    pextrq $1, %{xmm}, %rdx"));
+        } else {
+            self.state
+                .emit_fmt(format_args!("    pshufd $78, %{xmm}, %{xmm}"));
+            self.state.emit_fmt(format_args!("    movq %{xmm}, %rdx"));
+            self.state
+                .emit_fmt(format_args!("    pshufd $78, %{xmm}, %{xmm}"));
+        }
+    }
+
     pub(super) fn operand_to_rax_rdx(&mut self, op: &Operand) {
         match op {
             Operand::Const(c) => {
@@ -5122,6 +5177,18 @@ impl X86Codegen {
                 }
             }
             Operand::Value(v) => {
+                // A 16-byte value homed in an XMM register: the register is
+                // the value, all 128 bits of it.  The arms below read such a
+                // home with `movq %xmmN, %rax; xorl %edx, %edx` -- right for
+                // a scalar that an XMM register carries, and half of a value
+                // that fills the register.  The home is read before the slot,
+                // as every vector reader does (`sse_load_arg`): the writers
+                // of an XMM-homed value always write the register and only
+                // sometimes a slot.
+                if let Some(home) = self.xmm_home_of_16_byte_value(v.0) {
+                    self.xmm_to_rax_rdx(home);
+                    return;
+                }
                 if let Some(slot) = self.state.get_slot(v.0) {
                     if self.state.is_alloca(v.0) {
                         // Alloca: load the address (not a 128-bit value itself)
@@ -5506,9 +5573,38 @@ impl X86Codegen {
                             .with_out_checked(|o| o.emit_instr_imm_reg("    movabsq", *v, reg));
                     }
                 }
-                _ => self
-                    .state
-                    .emit_fmt(format_args!("    xorl %{0}, %{0}", reg_name_to_32(reg))),
+                // Every other constant is the 64-bit image `operand_to_rax`
+                // gives it: a float's bits, a decimal's container, the low
+                // half of a 128-bit integer. This arm used to zero the
+                // register whatever the constant was, so a floating constant
+                // staged here was 0.0: `__atomic_store(&d, &v, order)` with
+                // `v` a known `3.25` -- which is `atomic_store(&d, 3.25)` on
+                // an `_Atomic double` -- stored zero, and the exchange and
+                // compare-exchange forms did the same with their operand.
+                other => {
+                    let image: u64 = match other {
+                        IrConst::F32(v) => u64::from(v.to_bits()),
+                        IrConst::F64(v) | IrConst::LongDouble(v, _) => v.to_bits(),
+                        IrConst::D32(v) => u64::from(*v),
+                        IrConst::D64(v) => *v,
+                        IrConst::I128(v) => *v as u64,
+                        _ => 0,
+                    };
+                    if image == 0 {
+                        self.state
+                            .emit_fmt(format_args!("    xorl %{0}, %{0}", reg_name_to_32(reg)));
+                    } else if let Ok(low) = u32::try_from(image) {
+                        // `movl` zero-extends; spell the upper half of the
+                        // unsigned range as its negative twin.
+                        self.state.with_out_checked(|o| {
+                            o.emit_instr_imm_reg("    movl", low as i32 as i64, reg_name_to_32(reg))
+                        });
+                    } else {
+                        self.state.with_out_checked(|o| {
+                            o.emit_instr_imm_reg("    movabsq", image as i64, reg)
+                        });
+                    }
+                }
             },
             Operand::Value(v) => {
                 self.value_to_reg(v, reg);
@@ -10000,14 +10096,18 @@ impl ArchCodegen for X86Codegen {
         // R_X86_64_RELATIVE in ET_DYN output (see emit_shared.rs) — but
         // the SIB reference is what keeps this form out of
         // position-dependent code.
-        // A Spectre-v2 retpoline option keeps the portable form, since the
-        // thunk wrapper applies to the indirect-jump sequence rather than
-        // to a SIB reference.
+        // A Spectre-v2 retpoline option keeps the portable form in every
+        // code model: the thunk is that of a register, so the entry has to
+        // be loaded into one, and the portable form does that.  (The
+        // absolute form was kept for the kernel model and for code that is
+        // not position-independent, where `-mindirect-branch=thunk-extern
+        // -fjump-tables` therefore left a bare `jmpq *.Ljt_0(,%r11,8)`:
+        // the one indirect jump of the object without a thunk.  A kernel
+        // did not see it only because it passes `-fno-jump-tables` there.)
         let retpoline_on =
             self.state.indirect_branch_thunk || self.state.indirect_branch_thunk_inline;
-        let absolute_table = self.state.code_model_kernel
-            || !self.state.pic_mode
-            || (self.state.fixed_exec_link && !retpoline_on);
+        let absolute_table = !retpoline_on
+            && (self.state.code_model_kernel || !self.state.pic_mode || self.state.fixed_exec_link);
         if absolute_table {
             self.state
                 .emit_fmt(format_args!("    jmpq *{}(,%{},8)", table_label, index_reg));
@@ -10813,6 +10913,7 @@ impl ArchCodegen for X86Codegen {
         fn emit_fused_bit_test_modify_branch(&mut self, test_dest: &Value, modify_dest: &Value, op: IrBinOp, base: &Operand, index: &Operand, ty: IrType, true_block: BlockId, false_block: BlockId) => emit_fused_bit_test_modify_branch_impl;
         fn emit_fused_bit_test_cmp(&mut self, dest: &Value, base: &Operand, index: &Operand, ty: IrType, bit_clear: bool) -> bool => emit_fused_bit_test_cmp_impl;
         fn emit_fused_bit_test_add(&mut self, dest: &Value, base: &Operand, index: &Operand, bt_ty: IrType, addend: &Operand, addend2: Option<&Operand>, sub: bool, ty: IrType) -> bool => emit_fused_bit_test_add_impl;
+        fn emit_carry_pair(&mut self, word: &Value, out: &Value, op: crate::ir::intrinsics::CarryOp, args: &[Operand]) -> bool => emit_carry_pair_impl;
         fn emit_cond_branch_blocks(&mut self, cond: &Operand, true_block: BlockId, false_block: BlockId) => emit_cond_branch_blocks_impl;
         fn begin_home_write_block(&mut self, label: BlockId) => begin_home_write_block_impl;
         fn begin_ir_point(&mut self) => settle_transient_home_evictions;
@@ -11373,6 +11474,52 @@ impl X86Codegen {
 /// allocator's fold-deferral pool so the two cannot drift apart.
 pub(crate) fn x86_const_fold_base_reg(phys: PhysReg) -> bool {
     !is_xmm_reg(phys) && !matches!(phys.0, 10 | 16)
+}
+
+#[cfg(test)]
+mod asm_callee_saved_name_tests {
+    use super::*;
+
+    /// Every spelling of a callee-saved register is that register, `%rbp`
+    /// among them (it had none: a statement that said `"rbp"` destroyed the
+    /// frame pointer the function went on addressing its slots through).
+    #[test]
+    fn a_name_is_its_callee_saved_register_by_any_spelling() {
+        for (reg, spellings) in [
+            (PhysReg(1), &["rbx", "ebx", "bx", "bl", "bh"][..]),
+            (PhysReg(2), &["r12", "r12d", "r12w", "r12b"]),
+            (PhysReg(3), &["r13", "r13d", "r13w", "r13b"]),
+            (PhysReg(4), &["r14", "r14d", "r14w", "r14b"]),
+            (PhysReg(5), &["r15", "r15d", "r15w", "r15b"]),
+            (PhysReg(6), &["rbp", "ebp", "bp", "bpl"]),
+        ] {
+            for spelling in spellings {
+                for written in [
+                    spelling.to_string(),
+                    format!("%{spelling}"),
+                    format!("{{{spelling}}}"),
+                ] {
+                    assert_eq!(
+                        callee_saved_of_register_name(&written),
+                        Some(reg),
+                        "{written}"
+                    );
+                }
+                assert_eq!(
+                    constraint_to_callee_saved_x86(&format!("{{{spelling}}}")),
+                    Some(reg),
+                    "{{{spelling}}}"
+                );
+            }
+        }
+        for other in [
+            "rax", "ecx", "dl", "rsi", "dil", "r8", "r11d", "rsp", "cc", "memory", "xmm0", "",
+        ] {
+            assert_eq!(callee_saved_of_register_name(other), None, "{other:?}");
+        }
+        assert!(X86_CALLEE_SAVED_WITH_RBP.contains(&PhysReg(6)));
+        assert!(!X86_CALLEE_SAVED.contains(&PhysReg(6)));
+    }
 }
 
 #[cfg(test)]

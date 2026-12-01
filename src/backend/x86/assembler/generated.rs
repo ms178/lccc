@@ -558,4 +558,62 @@ mod tests {
             wanted
         );
     }
+
+    /// The `vzeroupper` placement narrows a wide clear itself, ahead of this
+    /// module, so that what it reads is what is assembled
+    /// (`x86_vzeroupper::narrowed_clear`).  The two write one text: this
+    /// module's replacement of each statement is the line the placement
+    /// wrote, and that line is one this module then leaves alone.
+    #[test]
+    fn the_placement_narrows_a_clear_as_the_assembler_does() {
+        use crate::backend::x86_vzeroupper::{Markers, place_vzeroupper};
+        let placed = |statement: &str| {
+            let mut text = format!("f:\n    # LCCC_UPPER 0 0\n\t{statement}\n\tret\n");
+            place_vzeroupper(&mut text, Markers::Keep);
+            text.lines().nth(2).unwrap().trim().to_string()
+        };
+        let assembled = |statement: &str| {
+            rewrite(format!("\t{statement}\n"), Optimize::Faster)
+                .trim()
+                .to_string()
+        };
+        let mut clears = 0;
+        for mnemonic in [
+            "vpxor", "vpxord", "vpxorq", "vpandn", "vpandnd", "vpandnq", "vpsubb", "vpsubw",
+            "vpsubd", "vpsubq", "vpcmpgtb", "vpcmpgtw", "vpcmpgtd", "vpcmpgtq", "vxorps",
+            "vandnps", "vxorpd", "vandnpd", "vpaddd", "vpcmpeqd", "vpor", "vorps", "vpandd",
+        ] {
+            for width in ["ymm", "zmm"] {
+                // Not every pair is an instruction (`vpxor` has no `%zmm`
+                // form): what does not encode, no compiler writes.
+                for (read, to) in [(0, 0), (1, 2), (3, 11), (9, 2), (12, 13), (15, 15), (7, 8)] {
+                    let statement =
+                        format!("{mnemonic} %{width}{read}, %{width}{read}, %{width}{to}");
+                    let encodes = parse_statement(&statement, Optimize::Never)
+                        .is_some_and(|instr| InstructionEncoder::new().encode(&instr).is_ok());
+                    if !encodes {
+                        continue;
+                    }
+                    let (by_placement, by_assembler) = (placed(&statement), assembled(&statement));
+                    // What the placement leaves wide, the assembler may still
+                    // respell (`vpxord` as `vpxor`): the register width is
+                    // what the two have to agree on.
+                    let narrow = |text: &str| text.contains("%xmm");
+                    assert_eq!(
+                        narrow(&by_placement),
+                        narrow(&by_assembler),
+                        "`{statement}`: `{by_placement}` by the placement, `{by_assembler}` by the assembler"
+                    );
+                    if narrow(&by_placement) {
+                        clears += 1;
+                        assert_eq!(by_placement, by_assembler, "`{statement}`");
+                        // ... which is what stays.
+                        assert_eq!(assembled(&by_placement), by_placement, "`{statement}`");
+                        assert_eq!(bytes(&by_placement), bytes(&by_assembler));
+                    }
+                }
+            }
+        }
+        assert!(clears > 150, "{clears}");
+    }
 }

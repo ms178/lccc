@@ -236,7 +236,7 @@ fn latency(inst: &Instruction) -> u32 {
 
 /// Header phis of `lp` that carry a value around the loop and are not
 /// induction variables (`p' = p ± invariant`, `p' = gep p, invariant`).
-fn recurrent_phis(
+pub(crate) fn recurrent_phis(
     func: &IrFunction,
     lp: &loop_analysis::NaturalLoop,
     def_block: &FxHashMap<u32, usize>,
@@ -296,7 +296,7 @@ fn recurrent_phis(
 
 /// Values of `lp` that depend on one of its recurrent phis (the only values
 /// whose availability is measured against the recurrence).
-fn tainted_values(
+pub(crate) fn tainted_values(
     func: &IrFunction,
     lp: &loop_analysis::NaturalLoop,
     seeds: &FxHashSet<u32>,

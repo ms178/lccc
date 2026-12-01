@@ -316,14 +316,17 @@ pub(crate) fn run(func: &mut IrFunction) -> usize {
     run_with_symbol_facts(func, &ModuleSymbolFacts::default(), true)
 }
 
-/// `value_lane_extracts`: may this pass introduce VALUE-form
-/// `VecExtractLane*` intrinsics?  True on x86-64 (the emitters produce
-/// `movss`/`movsd`/`movd`/`movq`/`pextr*` from a register image); false on
-/// targets whose backends implement only the pointer form (i686's
+/// `value_lane_extracts`: may this pass introduce VALUE forms -- a
+/// `VecExtractLane*` intrinsic or a by-value call argument whose operand is
+/// the vector itself rather than its address?  True on x86-64 (the emitters
+/// produce `movss`/`movsd`/`movd`/`movq`/`pextr*` from a register image, and
+/// the call sequence stages a vector register from one); false on targets
+/// whose backends implement only the pointer form (i686's
 /// `reject_value_form` ICEs on a value-form extract) or that never route
 /// x86 SIMD shapes here at all.  Only the scalar-lane store-to-load
-/// forwarding is gated: every other rewrite in this pass removes or
-/// substitutes existing instructions without minting new op kinds.
+/// forwarding and the carrier-to-argument forwarding are gated: every other
+/// rewrite in this pass removes or substitutes existing instructions
+/// without minting new operand kinds.
 pub(crate) fn run_with_symbol_facts(
     func: &mut IrFunction,
     facts: &ModuleSymbolFacts,
@@ -362,10 +365,21 @@ pub(crate) fn run_with_symbol_facts(
             + collapse_carrier_reloads(func)
             + kill_overwritten_vec16_stores(func)
             + if value_lane_extracts {
-                forward_scalar_lane_loads(func) + forward_param_lane_loads(func)
+                forward_scalar_lane_loads(func)
+                    + forward_param_lane_loads(func)
+                    + forward_carriers_to_call_arguments(func)
+                    + load_register_results_for_call_arguments(func)
             } else {
                 0
             };
+        // Last, and only when nothing else matched: every rewrite above
+        // reads the two-store shape, and a pair that has a reader to hand
+        // its carrier to is dead after that and goes with the purge.
+        let round = if round == 0 && value_lane_extracts {
+            merge_carrier_half_stores(func)
+        } else {
+            round
+        };
         if round == 0 {
             break;
         }
@@ -1712,77 +1726,13 @@ fn find_carrier_reload(func: &IrFunction) -> Option<(Value, Value)> {
                 _ => continue,
             };
 
-            // The two carrier-half stores feeding the loaded bytes.
-            let mut lo: Option<(usize, Value)> = None; // (store idx, carrier)
-            let mut hi: Option<(usize, Value)> = None;
-            for (si, st) in block.instructions.iter().enumerate().take(li) {
-                let Instruction::Store {
-                    val: Operand::Value(sv),
-                    ptr,
-                    ty: IrType::I64,
-                    seg_override: AddressSpace::Default,
-                    volatile: false,
-                } = st
-                else {
-                    continue;
-                };
-                let Some(Instruction::Cast {
-                    src: Operand::Value(cast_src),
-                    from_ty: IrType::I128,
-                    to_ty: IrType::I64,
-                    ..
-                }) = unique_def(func, *sv)
-                else {
-                    continue;
-                };
-                let Some(delta) = offset_from(func, *ptr, *p) else {
-                    continue;
-                };
-                if delta == load_off {
-                    // Low half: the cast reads the carrier directly.
-                    if !multi_def.contains(&cast_src.0) {
-                        lo = Some((si, *cast_src));
-                    }
-                } else if delta == load_off + 8 {
-                    // High half: the cast reads `lshr %x, 64`.
-                    if let Some(Instruction::BinOp {
-                        op: IrBinOp::LShr,
-                        lhs: Operand::Value(shift_src),
-                        rhs,
-                        ty: IrType::I128,
-                        ..
-                    }) = unique_def(func, *cast_src)
-                    {
-                        if is_cst(rhs, 64) && !multi_def.contains(&shift_src.0) {
-                            hi = Some((si, *shift_src));
-                        }
-                    }
-                }
-            }
-            let (Some((lo_i, lo_x)), Some((hi_i, hi_x))) = (lo, hi) else {
+            // The two carrier-half stores feeding the loaded bytes, of a
+            // carrier that is a call's `%xmm0` result.
+            let Some((lo_i, hi_i, lo_x)) =
+                carrier_half_stores(func, block, li, *p, load_off, &multi_def)
+            else {
                 continue;
             };
-            if lo_x != hi_x {
-                continue;
-            }
-            // The carrier must be a call return that ALREADY lives in an
-            // XMM register (`ret_is_vector128`: SysV classes [Sse, SseUp]).
-            // That is the whole safety argument for the substitution — the
-            // reload's users receive the bit-identical value in the same
-            // register file.  An [Integer, Integer] I128 (e.g. `__int128`
-            // punned to a vector through a union) reaches this pass as a
-            // single un-split `Store I128` today and so never matches, but
-            // that is an accident of lowering, not a guarantee; encode the
-            // requirement instead of inheriting it.
-            let carrier_in_xmm = matches!(
-                unique_def(func, lo_x),
-                Some(
-                    Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }
-                ) if info.ret_is_vector128
-            );
-            if !carrier_in_xmm {
-                continue;
-            }
             // Every use of the reload must be a proven carrier-consumer
             // path (return operand, allowlisted vector-compute argument,
             // whole-vector store payload); the full safety argument lives
@@ -1799,16 +1749,533 @@ fn find_carrier_reload(func: &IrFunction) -> Option<(Value, Value)> {
 
             // Nothing between the first matched store and the load may move
             // memory, the matched stores themselves excepted.
-            let first = lo_i.min(hi_i);
-            for (mi, mid) in block.instructions.iter().enumerate().take(li).skip(first) {
-                if mi == lo_i || mi == hi_i {
-                    continue;
-                }
-                if memory_motion_barrier(mid) {
-                    continue 'load;
-                }
+            if memory_moves_between(block, lo_i, hi_i, li) {
+                continue 'load;
             }
             return Some((*v, lo_x));
+        }
+    }
+    None
+}
+
+/// The two stores, before instruction `before` of `block`, that write the
+/// halves of ONE call's `%xmm0` result (the I128 carrier of a 16-byte
+/// vector) to `p + off` and `p + off + 8`: `(low store, high store,
+/// carrier)`.
+///
+/// This is how the lowering puts a vector call result into memory when the
+/// IR has no vector type to store it with:
+///
+/// ```text
+///   %lo = cast %x -> I64            ; store %lo -> q          (q == p + off)
+///   %sh = lshr %x, 64
+///   %hi = cast %sh -> I64           ; store %hi -> q + 8
+/// ```
+///
+/// The LAST store to each half is the one reported; whether anything
+/// between the pair and the reader moves memory is the caller's question
+/// (`memory_moves_between`).
+///
+/// The carrier must be a call return that ALREADY lives in an XMM register
+/// (`ret_is_vector128`: SysV classes [Sse, SseUp]).  That is the whole
+/// safety argument for handing it to a reader of the 16 bytes -- the reader
+/// receives the bit-identical value in the same register file.  An
+/// [Integer, Integer] I128 (e.g. `__int128` punned to a vector through a
+/// union) reaches this pass as a single un-split `Store I128` today and so
+/// never matches, but that is an accident of lowering, not a guarantee;
+/// the requirement is encoded instead of inherited.
+fn carrier_half_stores(
+    func: &IrFunction,
+    block: &crate::ir::reexports::BasicBlock,
+    before: usize,
+    p: Value,
+    off: i64,
+    multi_def: &FxHashSet<u32>,
+) -> Option<(usize, usize, Value)> {
+    let mut lo: Option<(usize, Value)> = None; // (store idx, carrier)
+    let mut hi: Option<(usize, Value)> = None;
+    for (si, st) in block.instructions.iter().enumerate().take(before) {
+        let Instruction::Store {
+            val: Operand::Value(sv),
+            ptr,
+            ty: IrType::I64,
+            seg_override: AddressSpace::Default,
+            volatile: false,
+        } = st
+        else {
+            continue;
+        };
+        let Some(Instruction::Cast {
+            src: Operand::Value(cast_src),
+            from_ty: IrType::I128,
+            to_ty: IrType::I64,
+            ..
+        }) = unique_def(func, *sv)
+        else {
+            continue;
+        };
+        let Some(delta) = offset_from(func, *ptr, p) else {
+            continue;
+        };
+        if delta == off {
+            // Low half: the cast reads the carrier directly.
+            if !multi_def.contains(&cast_src.0) {
+                lo = Some((si, *cast_src));
+            }
+        } else if delta == off + 8 {
+            // High half: the cast reads `lshr %x, 64`.
+            if let Some(Instruction::BinOp {
+                op: IrBinOp::LShr,
+                lhs: Operand::Value(shift_src),
+                rhs,
+                ty: IrType::I128,
+                ..
+            }) = unique_def(func, *cast_src)
+            {
+                if is_cst(rhs, 64) && !multi_def.contains(&shift_src.0) {
+                    hi = Some((si, *shift_src));
+                }
+            }
+        }
+    }
+    let ((lo_i, lo_x), (hi_i, hi_x)) = (lo?, hi?);
+    if lo_x != hi_x {
+        return None;
+    }
+    let carrier_in_xmm = matches!(
+        unique_def(func, lo_x),
+        Some(
+            Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }
+        ) if info.ret_is_vector128
+    );
+    carrier_in_xmm.then_some((lo_i, hi_i, lo_x))
+}
+
+/// Write a call's `%xmm0` result to memory with the one 16-byte store it
+/// is, where the lowering wrote its two halves.
+///
+/// `*p = gw(a);` and, in a loop, `a = gw(a);` -- with `gw` returning a
+/// `struct { __m128 v; }`, or any 16 bytes of classes `[Sse, SseUp]` that are
+/// assigned as an aggregate -- reach this pass as
+///
+/// ```text
+///   %x  = call gw(...)              ; the result is %xmm0
+///   %lo = cast %x -> I64            ; store %lo -> q
+///   %sh = lshr %x, 64
+///   %hi = cast %sh -> I64           ; store %hi -> q + 8
+/// ```
+///
+/// with no 16-byte reader in the block for `collapse_carrier_reloads` to
+/// hand `%x` to.  The code generator then homed `%xmm0`, read the home back
+/// eight bytes at a time through `%rax` and stored those:
+///
+/// ```text
+///   movups %xmm0, 16(%rsp)
+///   movq 16(%rsp), %rax ; movq %rax, (%rbx)
+///   movq 24(%rsp), %rax ; movq %rax, 8(%rbx)
+/// ```
+///
+/// five instructions and a slot for `movdqu %xmm0, (%rbx)`, and whoever
+/// loads the 16 bytes of `q` next reads two 8-byte stores, which no
+/// processor forwards.
+///
+/// The pair becomes one `VecStoreI64x2 %x -> q` (an unaligned 16-byte
+/// store: the two scalar stores asked no alignment of `q` either), standing
+/// where the later of the two stood.  It writes the same sixteen bytes; the
+/// only change is that the earlier half arrives later, so nothing between
+/// the two stores may read or write memory -- the lines between them are
+/// the casts, the shift and the address arithmetic of the pair itself, and
+/// anything else declines.  Both halves must come from ONE carrier that is a
+/// call's `[Sse, SseUp]` result (`ret_is_vector128`), which is what puts the
+/// value in a vector register for the store to read
+/// (`carrier_half_stores` has the same requirement, for the same reason).
+///
+/// Returns the number of pairs merged.
+fn merge_carrier_half_stores(func: &mut IrFunction) -> usize {
+    let mut total = 0;
+    let mut feeders: Vec<Value> = Vec::new();
+    while let Some((block, lo_i, hi_i, q, carrier)) = find_carrier_half_store_pair(func) {
+        let (first, last) = (lo_i.min(hi_i), lo_i.max(hi_i));
+        let block = &mut func.blocks[block];
+        for at in [lo_i, hi_i] {
+            if let Instruction::Store {
+                val: Operand::Value(half),
+                ptr,
+                ..
+            } = &block.instructions[at]
+            {
+                feeders.extend([*half, *ptr]);
+            }
+        }
+        block.instructions[last] = Instruction::Intrinsic {
+            dest: None,
+            op: crate::ir::intrinsics::IntrinsicOp::VecStoreI64x2,
+            dest_ptr: Some(q),
+            args: vec![
+                Operand::Value(carrier),
+                Operand::Value(q),
+                Operand::Const(IrConst::I64(0)),
+            ],
+        };
+        block.remove_inst(first);
+        total += 1;
+    }
+    drop_unused_feeders(func, feeders);
+    total
+}
+
+/// Delete what only fed the two stores a merge replaced: the truncations,
+/// the shift under the high one and the address of the high half -- each
+/// only when nothing reads it any more, and nothing but these three kinds
+/// of instruction.
+///
+/// Not tidiness.  `%q + 8` left behind is a mention of the object that is
+/// not a whole-vector access, and whole-vector accesses only are what lets
+/// `vec_ssa` take the object out of memory; it runs next, before any
+/// dead-code pass, so the accumulator of `for (...) a = gw(a);` stayed a
+/// load and a store around every call for an instruction nobody executes.
+fn drop_unused_feeders(func: &mut IrFunction, mut feeders: Vec<Value>) {
+    while let Some(value) = feeders.pop() {
+        let mut read = false;
+        let mut defs: Vec<(usize, usize)> = Vec::new();
+        for (bi, block) in func.blocks.iter().enumerate() {
+            for (ii, inst) in block.instructions.iter().enumerate() {
+                inst.for_each_used_value(|v| read |= v == value.0);
+                if inst.dest() == Some(value) {
+                    defs.push((bi, ii));
+                }
+            }
+            block
+                .terminator
+                .for_each_used_value(|v| read |= v == value.0);
+        }
+        let [(bi, ii)] = defs[..] else { continue };
+        if read {
+            continue;
+        }
+        let operands: Vec<Operand> = match &func.blocks[bi].instructions[ii] {
+            Instruction::Cast { src, .. } => vec![*src],
+            Instruction::BinOp {
+                op: IrBinOp::LShr | IrBinOp::Add,
+                lhs,
+                rhs,
+                ..
+            } => vec![*lhs, *rhs],
+            Instruction::GetElementPtr { base, offset, .. } => {
+                vec![Operand::Value(*base), *offset]
+            }
+            _ => continue,
+        };
+        func.blocks[bi].remove_inst(ii);
+        feeders.extend(operands.into_iter().filter_map(|op| match op {
+            Operand::Value(v) => Some(v),
+            Operand::Const(_) => None,
+        }));
+    }
+}
+
+/// Register arithmetic on integers and addresses.  It reads no memory and
+/// writes none, it cannot fault (no division) and it cannot raise a
+/// floating-point exception (no floating operand or result), so moving a
+/// store from one side of it to the other changes no execution -- not even
+/// one that ends in a signal handler looking at the stored bytes.
+///
+/// That is what may stand between the two halves of a pair: the pair's own
+/// shift, truncation and second address always do, and an index scaled for
+/// the address (`t[i] = gw(a)`) or a counter may.
+fn is_silent_integer_arithmetic(inst: &Instruction) -> bool {
+    match inst {
+        Instruction::GetElementPtr { .. } => true,
+        Instruction::Copy { .. } => true,
+        Instruction::Cast { from_ty, to_ty, .. } => !from_ty.is_float() && !to_ty.is_float(),
+        Instruction::BinOp { op, ty, .. } => !op.can_trap() && !ty.is_float(),
+        _ => false,
+    }
+}
+
+/// One pair for [`merge_carrier_half_stores`]: `(block, low store, high
+/// store, address of the low half, carrier)`.
+fn find_carrier_half_store_pair(func: &IrFunction) -> Option<(usize, usize, usize, Value, Value)> {
+    // One walk decides for nearly every function: without a call that
+    // returns in `%xmm0` and a truncation of a 128-bit value there is no
+    // pair, and nothing below (whose proofs look definitions up by scanning)
+    // is asked.
+    let mut truncations: FxHashSet<u32> = FxHashSet::default();
+    let mut vector_call = false;
+    for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
+        match inst {
+            Instruction::Cast {
+                dest,
+                from_ty: IrType::I128,
+                to_ty: IrType::I64,
+                ..
+            } => {
+                truncations.insert(dest.0);
+            }
+            Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. } => {
+                vector_call |= info.ret_is_vector128;
+            }
+            _ => {}
+        }
+    }
+    if !vector_call || truncations.is_empty() {
+        return None;
+    }
+    let multi_def = super::gvn::find_multi_def_values(func);
+    for (bi, block) in func.blocks.iter().enumerate() {
+        for (lo_i, inst) in block.instructions.iter().enumerate() {
+            // The low half names its address: the candidate `q`.
+            let Instruction::Store {
+                val: Operand::Value(sv),
+                ptr: q,
+                ty: IrType::I64,
+                seg_override: AddressSpace::Default,
+                volatile: false,
+            } = inst
+            else {
+                continue;
+            };
+            if !truncations.contains(&sv.0) || multi_def.contains(&q.0) {
+                continue;
+            }
+            let Some(Instruction::Cast {
+                src: Operand::Value(x),
+                from_ty: IrType::I128,
+                to_ty: IrType::I64,
+                ..
+            }) = unique_def(func, *sv)
+            else {
+                continue;
+            };
+            // Both stores of `q` and `q + 8`, the LAST of each in the block,
+            // of one `ret_is_vector128` carrier ...
+            let Some((lo, hi, carrier)) =
+                carrier_half_stores(func, block, block.instructions.len(), *q, 0, &multi_def)
+            else {
+                continue;
+            };
+            // ... of which this store is the low one,
+            if lo != lo_i || carrier != *x {
+                continue;
+            }
+            // ... with nothing in between that an execution could tell the
+            // order of the earlier store against.
+            let (first, last) = (lo.min(hi), lo.max(hi));
+            if block.instructions[first + 1..last]
+                .iter()
+                .all(is_silent_integer_arithmetic)
+            {
+                return Some((bi, lo, hi, *q, carrier));
+            }
+        }
+    }
+    None
+}
+
+/// Whether an instruction of `block` between the first of the two matched
+/// stores `lo_i`/`hi_i` and the reader at `reader` moves memory, the two
+/// stores themselves excepted: any other store, call, fence, atomic or
+/// volatile access.
+fn memory_moves_between(
+    block: &crate::ir::reexports::BasicBlock,
+    lo_i: usize,
+    hi_i: usize,
+    reader: usize,
+) -> bool {
+    let first = lo_i.min(hi_i);
+    block
+        .instructions
+        .iter()
+        .enumerate()
+        .take(reader)
+        .skip(first)
+        .any(|(mi, mid)| mi != lo_i && mi != hi_i && memory_motion_barrier(mid))
+}
+
+/// Hand a call the vector that an earlier call returned, instead of the
+/// address of the stack copy the lowering made of it.
+///
+/// `g(f(a), b)` reaches this pass as
+///
+/// ```text
+///   %x = call f(...)                 ; [Sse, SseUp]: the result is %xmm0
+///   store lo(%x) -> %t ; store hi(%x) -> %t + 8
+///   call g(%t, ...)                  ; argument 0: 16 bytes by value
+/// ```
+///
+/// and nothing downstream could improve it: the temporary is written by two
+/// scalar stores, so it is no whole-vector object for `vecssa`, and its one
+/// reader is a call, which no forwarding pass looks at.  The value went
+/// `%xmm0` -> slot -> two general registers -> slot -> `%xmm0`.  On x86-64 a
+/// by-value vector argument that travels in one register may be the vector
+/// VALUE (see `vec_ssa::classify_call_argument`), so the call takes `%x`
+/// itself; the stores are then dead and `purge_unread_local_stores` retires
+/// them with the temporary.
+///
+/// The proof is the one `find_carrier_reload` uses for a `VecLoad` reader:
+/// the two half stores of one `ret_is_vector128` carrier cover exactly the
+/// 16 bytes the argument names, in the reader's block, with no instruction
+/// in between that moves memory.  Which arguments are register arguments
+/// is the call emission's own answer (`x86_64_vector_register_args`): one
+/// that overflows to the stack is copied from its address and stays as it
+/// is.
+fn forward_carriers_to_call_arguments(func: &mut IrFunction) -> usize {
+    let mut total = 0;
+    while let Some((block, inst, arg, carrier)) = find_carrier_call_argument(func) {
+        if let Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. } =
+            &mut func.blocks[block].instructions[inst]
+        {
+            info.args[arg] = Operand::Value(carrier);
+            total += 1;
+        }
+    }
+    total
+}
+
+/// Hand a call the 256-bit vector another call returned, as a value.
+///
+/// `h(h(a, b), b)` with `h` returning in `%ymm0` reaches this pass as
+///
+/// ```text
+///   call h(%r1, a, b)       ; %r1: the hidden buffer of a register result.
+///                           ; No ABI passes it; the CALLER stores `%ymm0`
+///                           ; through it when the call has returned.
+///   call h(%r2, %r1, b)     ; argument 1: 32 bytes by value, read from %r1
+/// ```
+///
+/// The outer call names the buffer as a by-value argument, which is the
+/// address of a local in a call argument: the buffer cannot leave memory,
+/// and the function cannot end in a sibling call because a local's address
+/// is in an argument list.  The read is made explicit instead,
+///
+/// ```text
+///   call h(%r1, a, b)
+///   %v = VecLoadI64x4(%r1, 0)
+///   call h(%r2, %v, b)
+/// ```
+///
+/// which is what the call sequence does with the address anyway (load the
+/// register through it), moved in front of the call.  It is the same read
+/// at the same point when nothing between the producing call and the
+/// consuming one moves memory, and it leaves the buffer with two accesses
+/// and no argument position -- so the frame rule lets the outer call be the
+/// `jmp` it is in GCC's and Clang's output, and the store/reload of the
+/// buffer is a pair the backend forwards.
+///
+/// 256 bits only: that is the width the IR has a whole-register load for
+/// behind a hidden result buffer (a 16-byte result is a carrier value,
+/// `forward_carriers_to_call_arguments`).  Which arguments are register
+/// arguments is the call emission's own answer.
+fn load_register_results_for_call_arguments(func: &mut IrFunction) -> usize {
+    use crate::ir::intrinsics::IntrinsicOp;
+    let mut total = 0;
+    while let Some((block, inst, arg, buffer)) = find_register_result_argument(func) {
+        let fresh = Value(func.sound_next_value_id());
+        func.next_value_id = fresh.0 + 1;
+        let b = &mut func.blocks[block];
+        if let Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. } =
+            &mut b.instructions[inst]
+        {
+            info.args[arg] = Operand::Value(fresh);
+        }
+        let span = b.span_at(inst);
+        b.insert_inst(
+            inst,
+            Instruction::Intrinsic {
+                dest: Some(fresh),
+                op: IntrinsicOp::VecLoadI64x4,
+                dest_ptr: None,
+                args: vec![Operand::Value(buffer), Operand::Const(IrConst::I64(0))],
+            },
+            span,
+        );
+        total += 1;
+    }
+    total
+}
+
+/// Locate one call argument `load_register_results_for_call_arguments`
+/// rewrites: `(block, consuming call, argument, result buffer)`.
+fn find_register_result_argument(func: &IrFunction) -> Option<(usize, usize, usize, Value)> {
+    const YMM_BYTES: usize = 32;
+    let ymm_result_buffer = |inst: &Instruction| -> Option<Value> {
+        let (Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }) = inst else {
+            return None;
+        };
+        let bytes = crate::backend::call_abi::hidden_vector_return_bytes(
+            info.is_sret,
+            &info.ret_eightbyte_classes,
+        )?;
+        match info.args.first() {
+            Some(Operand::Value(buffer)) if bytes == YMM_BYTES => Some(*buffer),
+            _ => None,
+        }
+    };
+    for (bi, block) in func.blocks.iter().enumerate() {
+        for (ci, inst) in block.instructions.iter().enumerate() {
+            let (Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }) = inst
+            else {
+                continue;
+            };
+            for (arg, bytes) in crate::backend::call_abi::x86_64_vector_register_args(info) {
+                if bytes != YMM_BYTES {
+                    continue;
+                }
+                let Operand::Value(buffer) = info.args[arg] else {
+                    continue;
+                };
+                // The latest call before this one that the buffer is the
+                // result buffer of, with nothing in between that moves
+                // memory: the bytes the argument names are that result.
+                let producer = block.instructions[..ci]
+                    .iter()
+                    .rposition(|earlier| ymm_result_buffer(earlier) == Some(buffer));
+                let Some(producer) = producer else {
+                    continue;
+                };
+                if block.instructions[producer + 1..ci]
+                    .iter()
+                    .any(memory_motion_barrier)
+                {
+                    continue;
+                }
+                return Some((bi, ci, arg, buffer));
+            }
+        }
+    }
+    None
+}
+
+/// Locate one call argument `forward_carriers_to_call_arguments` rewrites:
+/// `(block, instruction, argument, carrier)`.
+fn find_carrier_call_argument(func: &IrFunction) -> Option<(usize, usize, usize, Value)> {
+    let multi_def = super::gvn::find_multi_def_values(func);
+    for (bi, block) in func.blocks.iter().enumerate() {
+        for (ci, inst) in block.instructions.iter().enumerate() {
+            let (Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }) = inst
+            else {
+                continue;
+            };
+            if info.args.is_empty() {
+                continue;
+            }
+            for (arg, bytes) in crate::backend::call_abi::x86_64_vector_register_args(info) {
+                if bytes != COPY_BYTES {
+                    continue;
+                }
+                let Operand::Value(p) = info.args[arg] else {
+                    continue;
+                };
+                let Some((lo_i, hi_i, carrier)) =
+                    carrier_half_stores(func, block, ci, p, 0, &multi_def)
+                else {
+                    continue;
+                };
+                if memory_moves_between(block, lo_i, hi_i, ci) {
+                    continue;
+                }
+                return Some((bi, ci, arg, carrier));
+            }
         }
     }
     None
@@ -2831,6 +3298,45 @@ mod tests {
         }
     }
 
+    /// `run` on a split of carrier `%5` into the staging home `%6` whose
+    /// READER must go on reading memory.  One rewrite is left, and it is not
+    /// the reader's: the two half stores become the one 16-byte store of the
+    /// carrier (`merge_carrier_half_stores`) -- the same sixteen bytes,
+    /// written once, and the reader forwards from one store instead of
+    /// stalling on two.
+    fn assert_only_the_staging_halves_merge(f: &mut IrFunction) {
+        assert_eq!(run(f), 1, "one rewrite, the merge of the half stores");
+        let whole = (
+            Operand::Value(Value(5)),
+            Operand::Value(Value(6)),
+            Operand::Const(IrConst::I64(0)),
+        );
+        let stores: Vec<_> = f.blocks[0]
+            .instructions
+            .iter()
+            .filter_map(|i| match i {
+                Instruction::Intrinsic {
+                    dest: None,
+                    op: crate::ir::intrinsics::IntrinsicOp::VecStoreI64x2,
+                    dest_ptr: Some(_),
+                    args,
+                } => Some((args[0], args[1], args[2])),
+                _ => None,
+            })
+            .collect();
+        assert!(stores.contains(&whole), "{stores:?}");
+        assert!(
+            !f.blocks[0].instructions.iter().any(|i| matches!(
+                i,
+                Instruction::Store {
+                    ptr: Value(6 | 10),
+                    ..
+                }
+            )),
+            "the two half stores are gone"
+        );
+    }
+
     /// carrier %5 (I128 vector128 call return), staging alloca %6,
     /// reload %11; `Return %11`.
     fn carrier_split(insts_before_load: &mut Vec<Instruction>) -> IrFunction {
@@ -2908,7 +3414,7 @@ mod tests {
         // A store through an unrelated pointer may alias the staging home's
         // observers; the window scan must refuse to forward across it.
         let mut f = carrier_split(&mut vec![store_const(2)]);
-        assert_eq!(run(&mut f), 0);
+        assert_only_the_staging_halves_merge(&mut f);
         assert!(f.blocks[0].instructions.iter().any(|i| matches!(
             i,
             Instruction::Intrinsic {
@@ -2955,6 +3461,574 @@ mod tests {
         assert_eq!(run(&mut g), 0, "non-call carriers must fail closed");
     }
 
+    // ── Carrier halves stored where no vector reads them ─────────────────────
+    //
+    // `*p = gw(a);`: the two halves of the call's `%xmm0` go to `p` and
+    // `p + 8`, and nothing in the block loads the 16 bytes back.
+
+    /// carrier %5 stored through the pointer parameter %2: low half first
+    /// unless `high_first`, with `between` standing between the two stores.
+    fn carrier_stored(high_first: bool, between: Vec<Instruction>) -> IrFunction {
+        let low = vec![cast(7, 5, IrType::I128, IrType::I64), store(7, 2)];
+        let high = vec![
+            bin(
+                IrBinOp::LShr,
+                8,
+                5,
+                Operand::Const(IrConst::I64(64)),
+                IrType::I128,
+            ),
+            cast(9, 8, IrType::I128, IrType::I64),
+            gep(10, 2, 8),
+            store(9, 10),
+        ];
+        let mut insts = vec![param_ref(2, 0), vec128_call(5, 2)];
+        let (first, second) = if high_first { (high, low) } else { (low, high) };
+        insts.extend(first);
+        insts.extend(between);
+        insts.extend(second);
+        func_with(insts)
+    }
+
+    /// The whole-vector stores of `f`, as `(payload, pointer, offset)`.
+    fn vector_stores(f: &IrFunction) -> Vec<(Operand, Operand, Operand)> {
+        f.blocks[0]
+            .instructions
+            .iter()
+            .filter_map(|i| match i {
+                Instruction::Intrinsic {
+                    dest: None,
+                    op: crate::ir::intrinsics::IntrinsicOp::VecStoreI64x2,
+                    dest_ptr: Some(_),
+                    args,
+                } => Some((args[0], args[1], args[2])),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn scalar_stores(f: &IrFunction) -> usize {
+        f.blocks[0]
+            .instructions
+            .iter()
+            .filter(|i| matches!(i, Instruction::Store { .. }))
+            .count()
+    }
+
+    #[test]
+    fn the_two_halves_of_a_carrier_are_stored_as_the_vector_they_are() {
+        for high_first in [false, true] {
+            let mut f = carrier_stored(high_first, Vec::new());
+            assert_eq!(run(&mut f), 1, "high_first={high_first}");
+            assert_eq!(
+                vector_stores(&f),
+                [(
+                    Operand::Value(Value(5)),
+                    Operand::Value(Value(2)),
+                    Operand::Const(IrConst::I64(0))
+                )],
+                "one 16-byte store of the carrier at the low half's address"
+            );
+            assert_eq!(scalar_stores(&f), 0, "both half stores are gone");
+            // ... and so is what only fed them.  The call and the store are
+            // all that is left: the object has whole-vector accesses only.
+            let insts = &f.blocks[0].instructions;
+            assert!(
+                matches!(
+                    insts.as_slice(),
+                    [
+                        Instruction::ParamRef { .. },
+                        Instruction::Call { .. },
+                        Instruction::Intrinsic { dest: None, .. }
+                    ]
+                ),
+                "{insts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_feeder_of_a_merged_pair_that_something_else_reads_stays() {
+        // The high word is returned as well, and the high half is written
+        // again through its address: the truncation, the shift under it and
+        // the address keep their readers; only the low truncation goes.
+        let mut f = carrier_stored(false, Vec::new());
+        f.blocks[0].instructions.push(store_const(10));
+        f.blocks[0].terminator = Terminator::Return(Some(Operand::Value(Value(9))));
+        assert_eq!(run(&mut f), 1);
+        let defined: Vec<u32> = f.blocks[0]
+            .instructions
+            .iter()
+            .filter_map(|i| i.dest().map(|d| d.0))
+            .collect();
+        for kept in [8, 9, 10] {
+            assert!(defined.contains(&kept), "%{kept} has a reader: {defined:?}");
+        }
+        assert!(
+            !defined.contains(&7),
+            "the low truncation fed the store only"
+        );
+        assert_eq!(vector_stores(&f).len(), 1);
+        assert_eq!(scalar_stores(&f), 1, "the later write of the high half");
+        assert!(
+            matches!(
+                f.blocks[0].instructions.last(),
+                Some(Instruction::Store { ptr: Value(10), .. })
+            ),
+            "... which still comes after the vector store"
+        );
+    }
+
+    #[test]
+    fn a_carrier_stored_on_a_target_without_value_forms_keeps_its_halves() {
+        let mut f = carrier_stored(false, Vec::new());
+        assert_eq!(
+            run_with_symbol_facts(&mut f, &ModuleSymbolFacts::default(), false),
+            0
+        );
+        assert_eq!(scalar_stores(&f), 2);
+        assert!(vector_stores(&f).is_empty());
+    }
+
+    #[test]
+    fn halves_with_memory_traffic_between_them_stay_two_stores() {
+        // The earlier half would arrive later: a load in between would read
+        // the bytes it was to overwrite, a store or a call could be reordered
+        // with it.
+        let reads = load(40, 2);
+        let writes = store_const(2);
+        let calls = vec128_call(41, 2);
+        for between in [reads, writes, calls] {
+            for high_first in [false, true] {
+                let mut f = carrier_stored(high_first, vec![between.clone()]);
+                run(&mut f);
+                assert!(
+                    vector_stores(&f).is_empty(),
+                    "merged across {between:?} (high_first={high_first})"
+                );
+                assert!(scalar_stores(&f) >= 2);
+            }
+        }
+    }
+
+    #[test]
+    fn only_arithmetic_that_cannot_trap_may_stand_between_the_halves() {
+        // The merged store stands where the later half stood.  A division
+        // between the two can trap with the earlier half already written;
+        // an addition cannot do anything anybody observes.
+        for (op, ty, merges) in [
+            (IrBinOp::Add, IrType::I64, true),
+            (IrBinOp::Mul, IrType::I64, true),
+            (IrBinOp::Shl, IrType::I64, true),
+            (IrBinOp::SDiv, IrType::I64, false),
+            (IrBinOp::UDiv, IrType::I64, false),
+            (IrBinOp::SRem, IrType::I64, false),
+            (IrBinOp::URem, IrType::I64, false),
+            // An inexact or overflowing sum raises a flag, and with the
+            // exception unmasked a signal.
+            (IrBinOp::Add, IrType::F64, false),
+            (IrBinOp::Mul, IrType::F32, false),
+        ] {
+            for high_first in [false, true] {
+                let between = vec![bin(op, 40, 2, Operand::Value(Value(2)), ty)];
+                let mut f = carrier_stored(high_first, between);
+                // `%40` has a reader, so it is not swept as a dead feeder.
+                f.blocks[0].terminator = Terminator::Return(Some(Operand::Value(Value(40))));
+                run(&mut f);
+                assert_eq!(
+                    vector_stores(&f).len(),
+                    usize::from(merges),
+                    "{op:?} {ty:?} between the halves (high_first={high_first})"
+                );
+                assert_eq!(scalar_stores(&f), if merges { 0 } else { 2 });
+            }
+        }
+        // A conversion from or to a floating type raises `invalid` for a
+        // value out of range; one between integers raises nothing.
+        for (from_ty, to_ty, merges) in [
+            (IrType::I64, IrType::I32, true),
+            (IrType::I64, IrType::F64, false),
+            (IrType::F64, IrType::I64, false),
+        ] {
+            let mut f = carrier_stored(false, vec![cast(40, 2, from_ty, to_ty)]);
+            f.blocks[0].terminator = Terminator::Return(Some(Operand::Value(Value(40))));
+            run(&mut f);
+            assert_eq!(
+                vector_stores(&f).len(),
+                usize::from(merges),
+                "cast {from_ty:?} -> {to_ty:?} between the halves"
+            );
+        }
+    }
+
+    #[test]
+    fn halves_of_another_carrier_or_another_kind_of_value_stay_two_stores() {
+        // The high half comes from a second call's result.
+        let mut f = carrier_stored(false, Vec::new());
+        f.blocks[0].instructions.insert(2, vec128_call(25, 2));
+        for inst in &mut f.blocks[0].instructions {
+            if let Instruction::BinOp {
+                dest: Value(8),
+                lhs,
+                ..
+            } = inst
+            {
+                *lhs = Operand::Value(Value(25));
+            }
+        }
+        assert_eq!(run(&mut f), 0);
+        assert!(vector_stores(&f).is_empty());
+
+        // The carrier is no `%xmm0` result: an `__int128` in a register pair.
+        let mut g = carrier_stored(false, Vec::new());
+        for inst in &mut g.blocks[0].instructions {
+            if let Instruction::Call { info, .. } = inst {
+                info.ret_is_vector128 = false;
+            }
+        }
+        assert_eq!(run(&mut g), 0);
+        assert!(vector_stores(&g).is_empty());
+
+        // The two stores are not eight bytes apart.
+        let mut h = carrier_stored(false, Vec::new());
+        for inst in &mut h.blocks[0].instructions {
+            if let Instruction::GetElementPtr { offset, .. } = inst {
+                *offset = Operand::Const(IrConst::I64(16));
+            }
+        }
+        assert_eq!(run(&mut h), 0);
+        assert!(vector_stores(&h).is_empty());
+    }
+
+    #[test]
+    fn a_carrier_that_a_vector_reads_back_is_handed_over_not_stored() {
+        // The reload collapses first; the staging stores are purged, and
+        // nothing is left to merge.
+        let mut f = carrier_split(&mut Vec::new());
+        assert_eq!(run(&mut f), 1);
+        assert!(vector_stores(&f).is_empty());
+        assert_eq!(scalar_stores(&f), 0);
+    }
+
+    // ── Carrier to call argument ────────────────────────────────────────────
+    //
+    // `g(f(a), b)`: the inner call's carrier is split into the temporary
+    // that the outer call names as a by-value 16-byte vector argument.  On
+    // x86-64 that argument may be the vector itself, so the call takes the
+    // carrier and the temporary is gone.
+
+    /// `call g(args...)`, every argument a 16-byte vector by value.
+    fn vec_arg_call(args: &[u32]) -> Instruction {
+        use crate::common::types::EightbyteClass::{Sse, SseUp};
+        let n = args.len();
+        Instruction::Call {
+            func: "g".to_string(),
+            info: crate::ir::reexports::CallInfo {
+                dest: None,
+                args: args.iter().map(|a| Operand::Value(Value(*a))).collect(),
+                arg_types: vec![IrType::Ptr; n],
+                num_fixed_args: n,
+                return_type: IrType::Void,
+                struct_arg_sizes: vec![Some(16); n],
+                struct_arg_aligns: vec![Some(16); n],
+                struct_arg_classes: vec![vec![Sse, SseUp]; n],
+                struct_arg_fp_agg_classes: vec![None; n],
+                struct_arg_is_f128_sse: vec![false; n],
+                ..Default::default()
+            },
+        }
+    }
+
+    /// carrier %5 split into the staging alloca %6, then `call`.
+    fn carrier_split_then(between: Vec<Instruction>, call: Instruction) -> IrFunction {
+        let mut f = carrier_split(&mut Vec::new());
+        // Drop the reload `carrier_split` ends with; the call is the reader.
+        f.blocks[0].instructions.pop();
+        f.blocks[0].instructions.extend(between);
+        f.blocks[0].instructions.push(call);
+        f.blocks[0].terminator = Terminator::Return(None);
+        f
+    }
+
+    fn outer_call_args(f: &IrFunction) -> Vec<Operand> {
+        f.blocks[0]
+            .instructions
+            .iter()
+            .find_map(|i| match i {
+                Instruction::Call { func, info } if func == "g" => Some(info.args.clone()),
+                _ => None,
+            })
+            .expect("the outer call")
+    }
+
+    #[test]
+    fn a_carrier_split_feeding_a_register_argument_becomes_the_carrier() {
+        // The temporary in both positions: each is rewritten.
+        let mut f = carrier_split_then(Vec::new(), vec_arg_call(&[6, 30, 6]));
+        assert_eq!(run(&mut f), 2, "one rewrite per argument position");
+        assert_eq!(
+            outer_call_args(&f),
+            vec![
+                Operand::Value(Value(5)),
+                Operand::Value(Value(30)),
+                Operand::Value(Value(5))
+            ]
+        );
+        let insts = &f.blocks[0].instructions;
+        assert!(
+            !insts
+                .iter()
+                .any(|i| matches!(i, Instruction::Store { .. } | Instruction::Alloca { .. })),
+            "nothing reads the temporary any more: {insts:?}"
+        );
+    }
+
+    #[test]
+    fn a_memory_barrier_between_the_split_and_the_call_declines() {
+        // The call reads the temporary's bytes at the call: a store in
+        // between may have changed them.
+        let mut f = carrier_split_then(vec![store_const(2)], vec_arg_call(&[6]));
+        assert_only_the_staging_halves_merge(&mut f);
+        assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
+        // ... and so may another call.
+        let mut f = carrier_split_then(vec![vec128_call(40, 2)], vec_arg_call(&[6]));
+        assert_only_the_staging_halves_merge(&mut f);
+        assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
+    }
+
+    #[test]
+    fn an_argument_the_call_does_not_stage_from_a_register_keeps_its_address() {
+        // The ninth vector overflows to the stack and is copied from its
+        // address.
+        let mut f = carrier_split_then(
+            Vec::new(),
+            vec_arg_call(&[30, 30, 30, 30, 30, 30, 30, 30, 6]),
+        );
+        assert_only_the_staging_halves_merge(&mut f);
+        assert_eq!(outer_call_args(&f)[8], Operand::Value(Value(6)));
+
+        // A plain pointer argument: the callee receives the address.
+        let mut plain = vec_arg_call(&[6]);
+        if let Instruction::Call { info, .. } = &mut plain {
+            info.struct_arg_sizes = vec![None];
+            info.struct_arg_aligns = vec![None];
+            info.struct_arg_classes = vec![Vec::new()];
+        }
+        let mut f = carrier_split_then(Vec::new(), plain);
+        assert_only_the_staging_halves_merge(&mut f);
+        assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
+
+        // Win64 passes the vector by reference.
+        let mut ms = vec_arg_call(&[6]);
+        if let Instruction::Call { info, .. } = &mut ms {
+            info.calling_convention = crate::common::types::CallingConvention::MicrosoftX64;
+        }
+        let mut f = carrier_split_then(Vec::new(), ms);
+        assert_only_the_staging_halves_merge(&mut f);
+        assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
+    }
+
+    #[test]
+    fn a_call_argument_stays_an_address_where_value_forms_are_not_emitted() {
+        // i686, AArch64 and RISC-V read a by-value vector argument through
+        // its address only.
+        let mut f = carrier_split_then(Vec::new(), vec_arg_call(&[6]));
+        assert_eq!(
+            run_with_symbol_facts(&mut f, &ModuleSymbolFacts::default(), false),
+            0
+        );
+        assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
+    }
+
+    #[test]
+    fn a_call_argument_fed_by_another_kind_of_carrier_declines() {
+        // A GP-pair I128 is not a vector register's content.
+        let mut f = carrier_split_then(Vec::new(), vec_arg_call(&[6]));
+        for inst in &mut f.blocks[0].instructions {
+            if let Instruction::Call { func, info } = inst {
+                if func == "mk4" {
+                    info.ret_is_vector128 = false;
+                }
+            }
+        }
+        assert_eq!(run(&mut f), 0);
+        assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
+
+        // Halves of two different carriers are no single value.
+        let mut f = carrier_split_then(Vec::new(), vec_arg_call(&[6]));
+        f.blocks[0].instructions.insert(2, vec128_call(25, 2));
+        for inst in &mut f.blocks[0].instructions {
+            if let Instruction::BinOp {
+                dest: Value(8),
+                lhs,
+                ..
+            } = inst
+            {
+                *lhs = Operand::Value(Value(25));
+            }
+        }
+        assert_eq!(run(&mut f), 0);
+        assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(6))]);
+    }
+
+    // ── A `%ymm0` result to a call argument ─────────────────────────────────
+    //
+    // `h(h(a, b), b)` at 256 bits: the inner result lives in the buffer the
+    // inner call was handed, and the outer call names that buffer as a
+    // by-value argument.  The read becomes an explicit whole-register load.
+
+    /// `call h(%buf, args...)`: a 32-byte vector result through the hidden
+    /// buffer `%buf`, every real argument a 32-byte vector by value.
+    fn ymm_call(buf: u32, args: &[u32]) -> Instruction {
+        use crate::common::types::EightbyteClass::{Sse, SseUp};
+        let ymm = vec![Sse, SseUp, SseUp, SseUp];
+        let n = args.len() + 1;
+        let mut sizes = vec![Some(32); n];
+        sizes[0] = None;
+        let mut classes = vec![ymm.clone(); n];
+        classes[0] = Vec::new();
+        Instruction::Call {
+            func: "h".to_string(),
+            info: crate::ir::reexports::CallInfo {
+                dest: None,
+                args: std::iter::once(buf)
+                    .chain(args.iter().copied())
+                    .map(|a| Operand::Value(Value(a)))
+                    .collect(),
+                arg_types: vec![IrType::Ptr; n],
+                num_fixed_args: n,
+                return_type: IrType::Ptr,
+                struct_arg_sizes: sizes,
+                struct_arg_aligns: vec![None; n],
+                struct_arg_classes: classes,
+                struct_arg_fp_agg_classes: vec![None; n],
+                struct_arg_is_f128_sse: vec![false; n],
+                is_sret: true,
+                ret_eightbyte_classes: ymm,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn calls_of(f: &IrFunction) -> Vec<Vec<Operand>> {
+        f.blocks[0]
+            .instructions
+            .iter()
+            .filter_map(|i| match i {
+                Instruction::Call { info, .. } => Some(info.args.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn ymm_loads_of(f: &IrFunction) -> Vec<(Value, Value)> {
+        f.blocks[0]
+            .instructions
+            .iter()
+            .filter_map(|i| match i {
+                Instruction::Intrinsic {
+                    dest: Some(d),
+                    op: crate::ir::intrinsics::IntrinsicOp::VecLoadI64x4,
+                    args,
+                    ..
+                } => match args.as_slice() {
+                    [Operand::Value(p), Operand::Const(IrConst::I64(0))] => Some((*d, *p)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_ymm_result_passed_on_is_loaded_and_passed_by_value() {
+        // %6, %7: the result buffers of the inner and the outer call.
+        let mut f = func_with(vec![
+            alloca(6, 32),
+            alloca(7, 32),
+            ymm_call(6, &[30, 31]),
+            ymm_call(7, &[6, 31, 6]),
+        ]);
+        assert_eq!(run(&mut f), 2, "one explicit read per argument position");
+        let loads = ymm_loads_of(&f);
+        assert_eq!(loads.len(), 2);
+        assert!(loads.iter().all(|(_, p)| *p == Value(6)), "{loads:?}");
+        let outer = &calls_of(&f)[1];
+        assert_eq!(outer[0], Operand::Value(Value(7)), "its own buffer stays");
+        assert_eq!(outer[1], Operand::Value(loads[0].0));
+        assert_eq!(outer[2], Operand::Value(Value(31)));
+        assert_eq!(outer[3], Operand::Value(loads[1].0));
+        // The loads sit between the two calls, in front of the consumer.
+        let insts = &f.blocks[0].instructions;
+        let first_call = insts
+            .iter()
+            .position(|i| matches!(i, Instruction::Call { .. }))
+            .expect("the producing call");
+        assert!(matches!(
+            insts[first_call + 1],
+            Instruction::Intrinsic { .. }
+        ));
+        assert!(matches!(
+            insts[first_call + 2],
+            Instruction::Intrinsic { .. }
+        ));
+        assert!(matches!(insts[first_call + 3], Instruction::Call { .. }));
+        // A second run finds nothing to do.
+        assert_eq!(run(&mut f), 0);
+    }
+
+    #[test]
+    fn a_ymm_argument_that_is_no_fresh_result_keeps_its_address() {
+        // Memory moves between the producing call and the consumer.
+        let mut f = func_with(vec![
+            alloca(6, 32),
+            alloca(7, 32),
+            ymm_call(6, &[30]),
+            store_const(2),
+            ymm_call(7, &[6]),
+        ]);
+        assert_eq!(run(&mut f), 0);
+        assert_eq!(calls_of(&f)[1][1], Operand::Value(Value(6)));
+
+        // The buffer of no call at all: a plain 32-byte local.
+        let mut f = func_with(vec![alloca(6, 32), alloca(7, 32), ymm_call(7, &[6])]);
+        assert_eq!(run(&mut f), 0);
+
+        // Another call's result: the latest writer of the buffer decides,
+        // and here a call that does not write it sits in between.
+        let mut f = func_with(vec![
+            alloca(6, 32),
+            alloca(7, 32),
+            alloca(8, 32),
+            ymm_call(6, &[30]),
+            ymm_call(8, &[30]),
+            ymm_call(7, &[6]),
+        ]);
+        assert_eq!(run(&mut f), 0);
+        assert_eq!(calls_of(&f)[2][1], Operand::Value(Value(6)));
+
+        // Value forms are an x86-64 shape.
+        let mut f = func_with(vec![
+            alloca(6, 32),
+            alloca(7, 32),
+            ymm_call(6, &[30]),
+            ymm_call(7, &[6]),
+        ]);
+        assert_eq!(
+            run_with_symbol_facts(&mut f, &ModuleSymbolFacts::default(), false),
+            0
+        );
+        assert!(ymm_loads_of(&f).is_empty());
+    }
+
+    #[test]
+    fn an_argument_that_names_half_of_the_temporary_declines() {
+        // `%t + 8` names the high half and eight bytes beyond the object.
+        let mut f = carrier_split_then(Vec::new(), vec_arg_call(&[10]));
+        assert_only_the_staging_halves_merge(&mut f);
+        assert_eq!(outer_call_args(&f), vec![Operand::Value(Value(10))]);
+    }
+
     #[test]
     fn a_reload_at_the_wrong_offset_declines() {
         let mut f = carrier_split(&mut Vec::new());
@@ -2963,7 +4037,14 @@ mod tests {
                 args[1] = Operand::Const(IrConst::I64(8));
             }
         }
-        assert_eq!(run(&mut f), 0);
+        assert_only_the_staging_halves_merge(&mut f);
+        assert!(
+            matches!(
+                f.blocks[0].terminator,
+                Terminator::Return(Some(Operand::Value(Value(11))))
+            ),
+            "the reload is not the carrier: it reads eight bytes further on"
+        );
     }
 
     // ── Whole-vector round-trip forwarding ──────────────────────────────
@@ -3988,7 +5069,14 @@ mod tests {
             volatile: false,
         });
         f.blocks[0].terminator = Terminator::Return(Some(Operand::Value(Value(11))));
-        assert_eq!(run(&mut f), 0, "a scalar store use fails closed");
+        assert_only_the_staging_halves_merge(&mut f);
+        assert!(
+            matches!(
+                f.blocks[0].terminator,
+                Terminator::Return(Some(Operand::Value(Value(11))))
+            ),
+            "a scalar store use fails closed: the reload is not the carrier"
+        );
     }
 
     #[test]
@@ -4009,7 +5097,17 @@ mod tests {
             ],
         });
         f.blocks[0].terminator = Terminator::Return(None);
-        assert_eq!(run(&mut f), 0, "a pointer-position use fails closed");
+        assert_only_the_staging_halves_merge(&mut f);
+        assert!(
+            f.blocks[0].instructions.iter().any(|i| matches!(
+                i,
+                Instruction::Intrinsic {
+                    dest_ptr: Some(Value(11)),
+                    ..
+                }
+            )),
+            "a pointer-position use fails closed: it still reads the reload"
+        );
     }
 
     #[test]
@@ -4025,7 +5123,18 @@ mod tests {
             args: vec![Operand::Value(Value(11)), Operand::Const(IrConst::I64(0))],
         });
         f.blocks[0].terminator = Terminator::Return(Some(Operand::Value(Value(21))));
-        assert_eq!(run(&mut f), 0, "a load-pointer use fails closed");
+        assert_only_the_staging_halves_merge(&mut f);
+        assert!(
+            f.blocks[0].instructions.iter().any(|i| matches!(
+                i,
+                Instruction::Intrinsic {
+                    dest: Some(Value(21)),
+                    args,
+                    ..
+                } if args[0] == Operand::Value(Value(11))
+            )),
+            "a load-pointer use fails closed: it still reads the reload"
+        );
     }
 
     #[test]
@@ -4039,29 +5148,46 @@ mod tests {
             true_label: exit,
             false_label: exit,
         };
-        assert_eq!(run(&mut f), 0, "a branch-condition use fails closed");
+        assert_only_the_staging_halves_merge(&mut f);
+        assert!(
+            matches!(
+                f.blocks[0].terminator,
+                Terminator::CondBranch {
+                    cond: Operand::Value(Value(11)),
+                    ..
+                }
+            ),
+            "a branch-condition use fails closed: it still reads the reload"
+        );
     }
 
     #[test]
-    fn an_escaping_staging_home_keeps_its_stores() {
-        // The home's address is returned alongside: the stores stay even
-        // though the reload itself still collapses.
+    fn an_escaping_staging_home_keeps_its_bytes() {
+        // The home's address is returned alongside: its sixteen bytes are
+        // still written even though the reload itself collapses -- by the
+        // one vector store the two half stores merge into.
         let mut f = carrier_split(&mut Vec::new());
         f.blocks[0].instructions.push(store_ptr(6, 2));
-        assert_eq!(run(&mut f), 1, "the reload itself still collapses");
-        let stores = f.blocks[0]
-            .instructions
-            .iter()
-            .filter(|i| {
-                matches!(
-                    i,
-                    Instruction::Store {
-                        ty: IrType::I64,
-                        ..
-                    }
-                )
-            })
-            .count();
-        assert_eq!(stores, 2, "an escaped home's stores must survive");
+        assert_eq!(
+            run(&mut f),
+            2,
+            "the reload collapses, and the two half stores merge"
+        );
+        assert!(
+            matches!(
+                f.blocks[0].terminator,
+                Terminator::Return(Some(Operand::Value(Value(5))))
+            ),
+            "the reload itself still collapses"
+        );
+        assert_eq!(
+            vector_stores(&f),
+            [(
+                Operand::Value(Value(5)),
+                Operand::Value(Value(6)),
+                Operand::Const(IrConst::I64(0))
+            )],
+            "an escaped home's bytes must survive"
+        );
     }
 }

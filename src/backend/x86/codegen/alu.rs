@@ -4,7 +4,34 @@ use super::emit::{X86Codegen, is_xmm_reg, phys_reg_name, shift_mnemonic};
 use crate::backend::regalloc::PhysReg;
 use crate::backend::traits::ArchCodegen;
 use crate::common::types::IrType;
+use crate::ir::intrinsics::CarryOp;
 use crate::ir::reexports::{BlockId, IrBinOp, IrCmpOp, IrConst, Operand, Value};
+
+/// Where a full adder finds its carry in ([`X86Codegen::emit_carry_impl`]).
+enum CarryIn {
+    /// Constant 0: a plain `add` or `sub`.
+    Clear,
+    /// Constant 1: `stc`.
+    Set,
+    /// Bit 0 of a register home.
+    Reg(PhysReg),
+    /// Bit 0 of the stack slot at this frame offset.
+    Slot(i64),
+    /// To be fetched into `%rcx` by the general loader.
+    Staged,
+}
+
+/// Where a full adder finds its second operand.
+enum Addend {
+    /// What `adc` takes as an immediate.
+    Immediate(i32),
+    /// A register home.
+    Reg(PhysReg),
+    /// A constant of more than 32 bits: `movabs` into `%rcx`.
+    Wide(i64),
+    /// To be fetched into `%rcx` by the general loader.
+    Staged,
+}
 
 impl X86Codegen {
     // ---- Unary ----
@@ -1308,6 +1335,186 @@ impl X86Codegen {
             .emit_fmt(format_args!("    {op}{sfx} {src}, %{d_name}"));
         self.note_inplace_compute(d, dest.0);
         self.state.reg_cache.invalidate_acc();
+        true
+    }
+
+    /// The halves of a full adder ([`CarryOp`]): `word = x + y + c` (or
+    /// `x - y - c`) and `out`, its carry (or borrow), from one `adc` (`sbb`)
+    /// and one `setc`. Either half may be absent: the word alone is the
+    /// `adc`, the carry alone the `adc` into scratch and its `setc`.
+    ///
+    /// ```text
+    ///     movq  x, %rax
+    ///     btl   $0, c            ; CF = c   (a constant c: `stc`, or `add`)
+    ///     adcq  y, %rax
+    ///     setc  %cl
+    ///     movq  %rax, word
+    ///     movzbl %cl, %eax
+    ///     movq  %rax, out
+    /// ```
+    ///
+    /// The flag is set last, behind every load: a load may write flags (a
+    /// zero is loaded with `xor`, the address of an over-aligned object is
+    /// computed with `and`). So `c` is tested where it lives, a register or
+    /// its stack slot, and `y` is read by the `adc` itself from its
+    /// register or as an immediate; a 64-bit constant is the one thing
+    /// loaded behind the flag, by `movabs`, which writes none. Where `y`
+    /// and `c` both have to be fetched by the general loader (neither has a
+    /// home of its own) there is one scratch register for the two: the flag
+    /// is set first and kept on the stack while `x` and `y` are loaded,
+    /// as the select of two over-aligned addresses keeps its condition
+    /// (`emit_select_over_aligned_arms`).
+    ///
+    /// The carry is taken out of the flags before anything is stored, so
+    /// that no store has to preserve them, and `x`, `y` and `c` are all
+    /// read before the first result is written: the carry's home may be
+    /// the home of an operand that dies here.
+    pub(super) fn emit_carry_impl(
+        &mut self,
+        word: Option<&Value>,
+        out: Option<&Value>,
+        op: CarryOp,
+        args: &[Operand],
+    ) {
+        let (x, y, c) = (&args[0], &args[1], &args[2]);
+        let (acc, sfx) = if op.wide { ("rax", 'q') } else { ("eax", 'l') };
+        // A home this instruction may name: a fresh general register that
+        // is not the scratch pair it computes in.
+        let home = |this: &Self, operand: &Operand| {
+            this.operand_reg(operand)
+                .filter(|r| !is_xmm_reg(*r) && !matches!(phys_reg_name(*r), "rax" | "rcx"))
+        };
+        let carry = match c {
+            Operand::Const(k) if k.to_i64().is_some_and(|k| k & 1 != 0) => CarryIn::Set,
+            Operand::Const(_) => CarryIn::Clear,
+            Operand::Value(v) => match (home(self, c), self.sole_slot_home(v)) {
+                (Some(reg), _) => CarryIn::Reg(reg),
+                (None, Some(slot)) => CarryIn::Slot(slot),
+                (None, None) => CarryIn::Staged,
+            },
+        };
+        let addend = match y {
+            Operand::Const(k) => {
+                let k = k.to_i64().unwrap_or(0);
+                if !op.wide {
+                    // The low 32 bits, as the immediate that has them.
+                    Addend::Immediate(k as i32)
+                } else if let Ok(imm) = i32::try_from(k) {
+                    // `adc` sign-extends its 32-bit immediate at 64 bits.
+                    Addend::Immediate(imm)
+                } else {
+                    Addend::Wide(k)
+                }
+            }
+            Operand::Value(_) => match home(self, y) {
+                Some(reg) => Addend::Reg(reg),
+                None => Addend::Staged,
+            },
+        };
+
+        if matches!(addend, Addend::Staged) && matches!(carry, CarryIn::Staged) {
+            self.operand_to_reg(c, "rcx");
+            self.state.emit("    btl $0, %ecx");
+            self.state.emit("    pushfq");
+            self.state.out.rsp_frame_size += 8;
+            self.operand_to_reg(x, "rax");
+            self.operand_to_reg(y, "rcx");
+            self.state.emit("    popfq");
+            self.state.out.rsp_frame_size -= 8;
+        } else {
+            self.operand_to_reg(x, "rax");
+            if matches!(addend, Addend::Staged) {
+                self.operand_to_reg(y, "rcx");
+            }
+            match carry {
+                CarryIn::Clear => {}
+                CarryIn::Set => self.state.emit("    stc"),
+                CarryIn::Reg(reg) => self.state.emit_fmt(format_args!(
+                    "    btl $0, %{}",
+                    super::emit::phys_reg_name_32(reg)
+                )),
+                CarryIn::Slot(slot) => {
+                    let slot = self.slot_ref(slot);
+                    self.state.emit_fmt(format_args!("    btl $0, {slot}"));
+                }
+                CarryIn::Staged => {
+                    self.operand_to_reg(c, "rcx");
+                    self.state.emit("    btl $0, %ecx");
+                }
+            }
+            if let Addend::Wide(k) = addend {
+                self.state.reg_cache.invalidate_sec();
+                self.state.emit_fmt(format_args!("    movabsq ${k}, %rcx"));
+            }
+        }
+        let mnemonic = match (op.borrow, matches!(carry, CarryIn::Clear)) {
+            (false, true) => "add",
+            (false, false) => "adc",
+            (true, true) => "sub",
+            (true, false) => "sbb",
+        };
+        match addend {
+            Addend::Immediate(imm) => self
+                .state
+                .emit_fmt(format_args!("    {mnemonic}{sfx} ${imm}, %{acc}")),
+            Addend::Reg(reg) => {
+                let name = if op.wide {
+                    phys_reg_name(reg)
+                } else {
+                    super::emit::phys_reg_name_32(reg)
+                };
+                self.state
+                    .emit_fmt(format_args!("    {mnemonic}{sfx} %{name}, %{acc}"));
+            }
+            Addend::Wide(_) | Addend::Staged => {
+                let name = if op.wide { "rcx" } else { "ecx" };
+                self.state
+                    .emit_fmt(format_args!("    {mnemonic}{sfx} %{name}, %{acc}"));
+            }
+        }
+        self.state.reg_cache.invalidate_acc();
+        match (word, out) {
+            (Some(word), Some(out)) => {
+                self.state.emit("    setc %cl");
+                self.state.reg_cache.invalidate_sec();
+                self.store_rax_to(word);
+                self.state.emit("    movzbl %cl, %eax");
+                self.state.reg_cache.invalidate_acc();
+                self.store_rax_to(out);
+            }
+            (Some(word), None) => self.store_rax_to(word),
+            (None, Some(out)) => {
+                self.state.emit("    setc %al");
+                self.state.emit("    movzbl %al, %eax");
+                self.store_rax_to(out);
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// The stack slot that is the one home of `v`, holding the value
+    /// itself: no register is assigned (an assigned value is stored to its
+    /// register only), and the slot is neither the storage of an object
+    /// (`v` being its address) nor of a vector.
+    fn sole_slot_home(&self, v: &Value) -> Option<i64> {
+        if self.reg_assignments.contains_key(&v.0)
+            || self.state.is_alloca(v.0)
+            || self.state.vector_values.contains(&v.0)
+        {
+            return None;
+        }
+        self.state.get_slot(v.0).map(|slot| slot.0)
+    }
+
+    /// [`ArchCodegen::emit_carry_pair`]: both halves, always.
+    pub(super) fn emit_carry_pair_impl(
+        &mut self,
+        word: &Value,
+        out: &Value,
+        op: CarryOp,
+        args: &[Operand],
+    ) -> bool {
+        self.emit_carry_impl(Some(word), Some(out), op, args);
         true
     }
 
@@ -3199,6 +3406,13 @@ impl X86Codegen {
         // here; asking whether it is resident let a redefinition (a sequenced
         // parallel copy, or simply a stale id) store whatever `%xmm0` held into
         // its home instead of copying `src`.
+        // A copy of a vector call result is one too (see
+        // `vector_carrier_values`: a hint that selects the fast copy).
+        let carrier =
+            matches!(src, Operand::Value(v) if self.state.vector_carrier_values.contains(&v.0));
+        if carrier {
+            self.state.vector_carrier_values.insert(dest.0);
+        }
         if matches!(src, Operand::Value(v) if self.state.call_ret_vector_in_xmm0.contains(&v.0)) {
             // A destination homed in an XMM register is read through that
             // register: move the value there. %xmm0 still holds it, so the
@@ -3225,6 +3439,9 @@ impl X86Codegen {
                     .emit_instr_reg_rbp(&format!("    {mov}"), &reg, slot.0);
                 self.state.i128_values.insert(dest.0);
                 self.state.f128_direct_slots.insert(dest.0);
+                // The register still holds the value the slot now holds: a
+                // rename of the rename reads it too.
+                self.state.call_ret_vector_in_xmm0.insert(dest.0);
                 self.state.reg_cache.invalidate_all();
                 return;
             }
@@ -3236,6 +3453,46 @@ impl X86Codegen {
                 return;
             }
             // A non-XMM register home falls through to the generic copy.
+        } else if let Some(held) = match src {
+            Operand::Value(v) => self.xmm_home_of_16_byte_value(v.0),
+            Operand::Const(_) => None,
+        } {
+            // The source is homed in an XMM register: all 128 bits of that
+            // register are the value, and the copy is one register move or
+            // one 16-byte store.  The pair path below is right as well
+            // (`operand_to_rax_rdx` extracts both halves from the register),
+            // but it is four instructions and two domain crossings for it.
+            self.flush_pending_vec_store_impl();
+            if let Some(home) = self
+                .reg_assignments
+                .get(&dest.0)
+                .copied()
+                .filter(|r| is_xmm_reg(*r))
+            {
+                let target = phys_reg_name(home);
+                if target != held {
+                    let mov = self.xmm_move(true);
+                    self.state
+                        .emit_fmt(format_args!("    {mov} %{held}, %{target}"));
+                }
+                self.state.vec_claim_live_reg(dest.0, target);
+                self.state.reg_cache.invalidate_all();
+                return;
+            }
+            if !self.reg_assignments.contains_key(&dest.0) {
+                if let Some(slot) = self.state.get_slot(dest.0) {
+                    let mov = self.xmm_move(false);
+                    self.state
+                        .out
+                        .emit_instr_reg_rbp(&format!("    {mov}"), held, slot.0);
+                    self.state.i128_values.insert(dest.0);
+                    self.state.f128_direct_slots.insert(dest.0);
+                    self.state.reg_cache.invalidate_all();
+                    return;
+                }
+            }
+            // A destination homed in a general register, or with no home:
+            // the pair path.
         } else if let Some(&reg) = self.reg_assignments.get(&dest.0) {
             // NON-resident source into an XMM-homed destination: a source
             // whose 16 bytes sit in a Direct slot (a vector call return
@@ -3277,6 +3534,32 @@ impl X86Codegen {
                 }
             }
         }
+        // A vector that lives in a slot, copied to a slot: one 16-byte load
+        // and one 16-byte store through `%xmm0`, which a `Copy` may use (the
+        // driver flushes what is pending there ahead of every one,
+        // `instruction_may_clobber_vector_scratch`).  The pair path is right
+        // for these bytes too and wrong for the machine: two 8-byte stores
+        // that the vector load of the copy cannot be forwarded from.
+        if carrier && !self.reg_assignments.contains_key(&dest.0) {
+            if let (Operand::Value(v), Some(dest_slot)) = (src, self.state.get_slot(dest.0)) {
+                if !self.state.is_alloca(v.0)
+                    && let Some(crate::backend::state::SlotAddr::Direct(src_slot)) =
+                        self.state.resolve_slot_addr(v.0)
+                {
+                    self.flush_pending_vec_store_impl();
+                    let mov = format!("    {}", self.xmm_move(false));
+                    self.state
+                        .with_out_checked(|o| o.emit_instr_rbp_reg(&mov, src_slot.0, "xmm0"));
+                    self.state
+                        .with_out_checked(|o| o.emit_instr_reg_rbp(&mov, "xmm0", dest_slot.0));
+                    self.state.i128_values.insert(dest.0);
+                    self.state.f128_direct_slots.insert(dest.0);
+                    self.state.reg_cache.invalidate_all();
+                    self.state.invalidate_vec_peephole();
+                    return;
+                }
+            }
+        }
         // Every other source: build the pair, then store_rax_rdx_to writes the
         // destination's home (XMM register or slot).
         self.operand_to_rax_rdx(src);
@@ -3296,6 +3579,10 @@ struct StagedBt {
     /// The base sits in %rax, which the caller therefore cannot pre-zero.
     base_in_rax: bool,
 }
+
+#[cfg(test)]
+#[path = "alu_carry_tests.rs"]
+mod carry_tests;
 
 #[cfg(test)]
 mod bit_test_width_tests {

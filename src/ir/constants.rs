@@ -269,19 +269,16 @@ impl IrConst {
         IrConst::LongDouble(val as f64, bytes)
     }
 
-    /// Create a LongDouble constant from an unsigned u128 with maximum precision.
-    /// Uses direct integer-to-f128 conversion. Values up to 2^112 are exact;
-    /// larger values are rounded (f128 has 112-bit mantissa).
+    /// The long double an unsigned 128-bit integer converts to: rounded
+    /// once, to nearest, at the precision the target's long double has.
     pub fn long_double_from_u128(val: u128) -> IrConst {
-        let bytes = crate::common::long_double::u128_to_f128_bytes(val);
+        let bytes = crate::common::long_double::u128_to_long_double_bytes(val);
         IrConst::LongDouble(val as f64, bytes)
     }
 
-    /// Create a LongDouble constant from a signed i128 with maximum precision.
-    /// Uses direct integer-to-f128 conversion. Values with magnitude up to 2^112
-    /// are exact; larger values are rounded.
+    /// [`IrConst::long_double_from_u128`] for a signed integer.
     pub fn long_double_from_i128(val: i128) -> IrConst {
-        let bytes = crate::common::long_double::i128_to_f128_bytes(val);
+        let bytes = crate::common::long_double::i128_to_long_double_bytes(val);
         IrConst::LongDouble(val as f64, bytes)
     }
 
@@ -747,33 +744,60 @@ impl IrConst {
             (IrConst::LongDouble(..), IrType::F64 | IrType::F128) => return *self,
             _ => {}
         }
-        // Convert integer types via from_i64, with unsigned-aware paths
+        // A 128-bit integer (a 128-bit target returned above). The whole
+        // integer converts, read by the source's signedness: through
+        // `to_i64` a floating target saw the low half
+        // (`double d = (unsigned __int128)1 << 127;` was 0.0).
+        if let IrConst::I128(v) = *self {
+            let unsigned = src_ty == Some(IrType::U128);
+            return match target_ty {
+                IrType::F32 if unsigned => IrConst::F32(v as u128 as f32),
+                IrType::F32 => IrConst::F32(v as f32),
+                IrType::F64 if unsigned => IrConst::F64(v as u128 as f64),
+                IrType::F64 => IrConst::F64(v as f64),
+                IrType::F128 if unsigned => IrConst::long_double_from_u128(v as u128),
+                IrType::F128 => IrConst::long_double_from_i128(v),
+                // A narrower integer: its low bits.
+                _ => IrConst::from_i64(v as i64, target_ty),
+            };
+        }
+        // Any other integer. Its value is the carrier, read at the width
+        // of the source type where that type is unsigned (U32 0xFFFFFFF8 is
+        // 4294967288, not -8) and as signed otherwise.
         if let Some(int_val) = self.to_i64() {
-            // When the source type is unsigned, we need to zero-extend (not sign-extend)
-            // when widening to a larger type. Mask to the source width to get the correct
-            // unsigned value (e.g., U32 0xFFFFFFF8 = 4294967288, not -8).
-            if let Some(src) = src_ty.filter(|t| t.is_unsigned()) {
-                // Mask to the source type's width to get the correct unsigned value
-                let src_size = src.size();
-                let uint_val = match src_size {
-                    1 => (int_val as u8) as u64,
-                    2 => (int_val as u16) as u64,
-                    4 => (int_val as u32) as u64,
-                    8 => int_val as u64,
-                    _ => int_val as u64,
-                };
-                if target_ty.is_float() {
-                    return match target_ty {
-                        IrType::F32 => IrConst::F32(uint_val as f32),
-                        IrType::F64 => IrConst::F64(uint_val as f64),
-                        IrType::F128 => IrConst::long_double_from_u64(uint_val),
-                        _ => IrConst::I64(uint_val as i64),
-                    };
-                }
-                // For integer targets, use the zero-extended value
-                return IrConst::from_i64(uint_val as i64, target_ty);
+            let value: i128 = match src_ty.filter(|t| t.is_unsigned()) {
+                Some(src) => match src.size() {
+                    1 => i128::from(int_val as u8),
+                    2 => i128::from(int_val as u16),
+                    4 => i128::from(int_val as u32),
+                    _ => i128::from(int_val as u64),
+                },
+                None => i128::from(int_val),
+            };
+            return match target_ty {
+                // Widened by the SOURCE's signedness (C11 6.3.1.3): a
+                // negative `int` fills an `unsigned __int128` with ones and
+                // an `unsigned long` leaves the top of an `__int128` zero.
+                // Widening by the target's instead made
+                // `unsigned __int128 x = -1;` 2^64 - 1 and
+                // `__int128 y = 0xffffffffffffffffULL;` -1 in every static
+                // object.
+                IrType::I128 | IrType::U128 => IrConst::I128(value),
+                // One rounding, from the integer itself.
+                IrType::F32 => IrConst::F32(value as f32),
+                IrType::F64 => IrConst::F64(value as f64),
+                IrType::F128 if value < 0 => IrConst::long_double_from_i64(value as i64),
+                IrType::F128 => IrConst::long_double_from_u64(value as u64),
+                _ => IrConst::from_i64(value as i64, target_ty),
+            };
+        }
+        // A long double converts from its value in the target's format,
+        // rounding once; its `double` shadow would round a second time on
+        // the way to `float` and truncate integers from a rounded value.
+        if let IrConst::LongDouble(_, bytes) = self {
+            if let Some(result) = Self::cast_long_double_to_target(bytes, target_ty) {
+                return result;
             }
-            return IrConst::from_i64(int_val, target_ty);
         }
         // Convert float types: extract as f64 and use cast_float_to_target
         if let Some(fv) = self.to_f64() {
@@ -1202,5 +1226,134 @@ mod full_precision_truth_tests {
             assert!(c.is_zero());
             assert!(!c.is_nonzero());
         }
+    }
+}
+
+#[cfg(test)]
+mod coerce_integer_tests {
+    use super::IrConst;
+    use crate::common::types::IrType;
+
+    /// An integer widens to 128 bits by the signedness of its own type
+    /// (C11 6.3.1.3), not the target's. By the target's, every static
+    /// `unsigned __int128 x = -1;` was 2^64 - 1 and every
+    /// `__int128 y = 0xffffffffffffffffULL;` was -1.
+    #[test]
+    fn widening_to_128_bits_follows_the_source() {
+        let minus_one = IrConst::I32(-1);
+        for target in [IrType::I128, IrType::U128] {
+            assert_eq!(
+                minus_one.coerce_to_with_src(target, Some(IrType::I32)),
+                IrConst::I128(-1),
+                "{target:?}"
+            );
+            assert_eq!(
+                IrConst::I8(-128).coerce_to_with_src(target, Some(IrType::I8)),
+                IrConst::I128(-128)
+            );
+            assert_eq!(
+                IrConst::I64(-1).coerce_to_with_src(target, Some(IrType::U64)),
+                IrConst::I128(i128::from(u64::MAX))
+            );
+            assert_eq!(
+                IrConst::I64(i64::MIN).coerce_to_with_src(target, Some(IrType::U64)),
+                IrConst::I128(1 << 63)
+            );
+            // A carrier that is the type's bits, not its value.
+            assert_eq!(
+                IrConst::I32(-8).coerce_to_with_src(target, Some(IrType::U32)),
+                IrConst::I128(4294967288)
+            );
+            assert_eq!(
+                IrConst::I8(-1).coerce_to_with_src(target, Some(IrType::U8)),
+                IrConst::I128(255)
+            );
+            // No source type: a signed one.
+            assert_eq!(minus_one.coerce_to(target), IrConst::I128(-1));
+        }
+    }
+
+    /// A 128-bit integer converts whole. Through its low half,
+    /// `double d = (unsigned __int128)1 << 127;` was 0.0.
+    #[test]
+    fn a_128_bit_integer_converts_to_a_floating_type_whole() {
+        let top = IrConst::I128(i128::MIN);
+        assert_eq!(
+            top.coerce_to_with_src(IrType::F64, Some(IrType::U128)),
+            IrConst::F64(170141183460469231731687303715884105728.0)
+        );
+        assert_eq!(
+            top.coerce_to_with_src(IrType::F64, Some(IrType::I128)),
+            IrConst::F64(-170141183460469231731687303715884105728.0)
+        );
+        assert_eq!(
+            IrConst::I128(-(1 << 100)).coerce_to_with_src(IrType::F32, Some(IrType::I128)),
+            IrConst::F32(-1267650600228229401496703205376.0)
+        );
+        assert_eq!(
+            IrConst::I128(-1).coerce_to_with_src(IrType::F32, Some(IrType::U128)),
+            IrConst::F32(f32::INFINITY)
+        );
+        assert_eq!(
+            IrConst::I128((1 << 100) + 5).coerce_to_with_src(IrType::F128, Some(IrType::I128)),
+            IrConst::long_double_from_i128(1 << 100)
+        );
+        // A narrower integer target takes the low bits.
+        assert_eq!(
+            IrConst::I128((1 << 100) + 5).coerce_to_with_src(IrType::I32, Some(IrType::I128)),
+            IrConst::I32(5)
+        );
+    }
+
+    /// One rounding from the integer to `float`.
+    #[test]
+    fn an_integer_rounds_once_into_a_float() {
+        let above = (1i64 << 60) + (1 << 36) + 1;
+        let expect = IrConst::F32(((1u64 << 60) + (1 << 37)) as f32);
+        assert_eq!(
+            IrConst::I64(above).coerce_to_with_src(IrType::F32, Some(IrType::I64)),
+            expect
+        );
+        assert_eq!(
+            IrConst::I64(above).coerce_to_with_src(IrType::F32, Some(IrType::U64)),
+            expect
+        );
+        assert_eq!(
+            IrConst::I64(-1).coerce_to_with_src(IrType::F64, Some(IrType::U64)),
+            IrConst::F64(18446744073709551616.0)
+        );
+        assert_eq!(
+            IrConst::I64(-1).coerce_to_with_src(IrType::F64, Some(IrType::I64)),
+            IrConst::F64(-1.0)
+        );
+        assert_eq!(
+            IrConst::I64(-1).coerce_to_with_src(IrType::F128, Some(IrType::U64)),
+            IrConst::long_double_from_u64(u64::MAX)
+        );
+    }
+
+    /// A long double narrows from its own value, once: 1 + 2^-24 + 2^-63
+    /// is above the midpoint of two floats, and its `double` shadow is the
+    /// midpoint.
+    #[test]
+    fn a_long_double_rounds_once_into_a_float() {
+        let _target = crate::test_support::ScopedFlag::new(
+            crate::common::types::target_long_double_is_f128,
+            crate::common::types::set_target_long_double_is_f128,
+            false,
+        );
+        let bytes =
+            crate::common::long_double::parse_long_double_value_bytes("0x1.0000010000000002p0");
+        let value = IrConst::long_double_with_bytes(
+            crate::common::long_double::f128_bytes_to_f64(&bytes),
+            bytes,
+        );
+        assert_eq!(
+            value.coerce_to(IrType::F32),
+            IrConst::F32(f32::from_bits(0x3f80_0001))
+        );
+        let whole = crate::common::long_double::parse_long_double_value_bytes("9007199254740993.0");
+        let odd = IrConst::long_double_with_bytes(9007199254740992.0, whole);
+        assert_eq!(odd.coerce_to(IrType::I64), IrConst::I64(9007199254740993));
     }
 }

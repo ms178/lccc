@@ -410,10 +410,17 @@ pub(crate) fn check_lock_prefixes(
     }
     let lower = instr.mnemonic.to_ascii_lowercase();
     let stem = prefix_stem(&lower);
-    let has_mem = instr
-        .operands
-        .iter()
-        .any(|op| matches!(op, Operand::Memory(_)));
+    // A bare symbol is memory too, at its absolute address
+    // (`normalize_bare_label`).  The x86-64 encoder has spelled it out as
+    // such by now; the IA-32 one comes here first, and `lock incl counter`
+    // -- the commonest way to count something in 32-bit assembly -- was
+    // refused there as not lockable.
+    let is_mem = |op: &Operand| match op {
+        Operand::Memory(_) => true,
+        Operand::Label(symbol) => !symbol.starts_with('{'),
+        _ => false,
+    };
+    let has_mem = instr.operands.iter().any(is_mem);
     let lockable = (stem == "xchg" || LOCKABLE_STEMS.contains(&stem.as_str())) && has_mem;
     if has_lock && !lockable {
         return Err("expecting lockable instruction after `lock'".to_string());
@@ -431,7 +438,7 @@ pub(crate) fn check_lock_prefixes(
     }
     if has_xrelease {
         if stem == "mov" {
-            let mem_dst = matches!(instr.operands.last(), Some(Operand::Memory(_)));
+            let mem_dst = instr.operands.last().is_some_and(is_mem);
             if !mem_dst {
                 return Err(
                     "memory destination needed for instruction `mov' after `xrelease'".to_string(),
@@ -506,7 +513,7 @@ pub(crate) fn has_vector_prefix(body: &[u8], long: bool) -> bool {
 /// bare label in operand position as a memory reference. (`*`-indirect
 /// forms are `Operand::Indirect`, never bare labels, so they are
 /// unaffected either way.)
-fn mnemonic_takes_label(mnemonic: &str) -> bool {
+pub(crate) fn mnemonic_takes_label(mnemonic: &str) -> bool {
     // GAS mnemonics are case-insensitive (`CALL foo` == `call foo`); the
     // kernel's assembly uses both spellings.  Normalize before matching or
     // `CALL`/`JMP` lose their label classification and the bare label
@@ -4541,8 +4548,19 @@ impl InstructionEncoder {
             "leaw" => self.encode_lea(ops, 2),
 
             // Stack ops
-            "pushq" | "pushl" => self.encode_push(ops, 8),
-            "popq" | "popl" => self.encode_pop(ops),
+            "pushq" => self.encode_push(ops, 8),
+            "popq" => self.encode_pop(ops),
+            // There is no 32-bit push, pop or descriptor-table access in
+            // 64-bit code, and GNU as has no `l` form of them there.  Each
+            // was assembled as the 64-bit instruction: `pushl counter`
+            // pushed eight bytes where four were written.  (A `.code32`
+            // stretch goes to the IA-32 encoder and has them.)
+            "pushl" | "popl" | "pushfl" | "popfl" | "sgdtl" | "sidtl" | "lgdtl" | "lidtl" => {
+                Err(format!(
+                    "invalid instruction suffix for `{}'",
+                    &mnemonic[..mnemonic.len() - 1]
+                ))
+            }
             "pushp" => self.encode_pushp(ops, false),
             "popp" => self.encode_pushp(ops, true),
             "push2" => self.encode_push2(ops, false),
@@ -5592,17 +5610,7 @@ impl InstructionEncoder {
                 self.bytes.push(0x9C);
                 Ok(())
             }
-            // pushfl: 32-bit pushf (needs operand-size override prefix in 64-bit mode,
-            // but in .code16gcc/.code32 sections it's the native size)
-            "pushfl" => {
-                self.bytes.push(0x9C);
-                Ok(())
-            }
             "popf" | "popfq" => {
-                self.bytes.push(0x9D);
-                Ok(())
-            }
-            "popfl" => {
                 self.bytes.push(0x9D);
                 Ok(())
             }
@@ -7244,8 +7252,11 @@ impl InstructionEncoder {
             "xrstors64" => self.encode_xsave_family(ops, &[0x0F, 0xC7], 3, true),
 
             // System table instructions
-            "sgdt" | "sidt" | "lgdt" | "lidt" | "sgdtl" | "sidtl" | "lgdtl" | "lidtl" | "sgdtq"
-            | "sidtq" | "lgdtq" | "lidtq" => self.encode_system_table(ops, mnemonic),
+            // Two rows and not one: the pattern and the call do not fit on a
+            // line together, and the block rustfmt then makes of the arm is one
+            // `check_sdm_isa_crossref.py` does not read.
+            "sgdt" | "sidt" | "lgdt" | "lidt" => self.encode_system_table(ops, mnemonic),
+            "sgdtq" | "sidtq" | "lgdtq" | "lidtq" => self.encode_system_table(ops, mnemonic),
 
             _ if mnemonic.starts_with("set") => {
                 // Handle setXXb forms (e.g., setcb = setc with byte suffix)

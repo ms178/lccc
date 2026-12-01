@@ -222,6 +222,15 @@ pub struct I686Codegen {
     /// skipped entirely and %ebx stays a general allocatable register, which
     /// is what keeps leaf functions small in the 32 KiB kernel setup binary.
     pub(super) pic_got_live: bool,
+    /// Frame home of the GOT pointer: where `%ebx` is reloaded from behind
+    /// an assembler statement that took it. `Some` only in a function that
+    /// keeps the pointer in `%ebx` (`pic_got_live`) and has such a
+    /// statement; the prologue stores it there once.
+    pub(super) got_home_slot: Option<StackSlot>,
+    /// The statement being emitted takes `%ebx` (an operand of its own or a
+    /// clobber): what addresses a symbol through the GOT pointer inside the
+    /// template has to do so from another register.
+    pub(super) asm_takes_ebx: bool,
     /// Whether the __x86.get_pc_thunk.bx helper needs to be emitted.
     pub(super) needs_pc_thunk_bx: bool,
     /// Number of integer arguments to pass in registers (-mregparm=N).
@@ -235,11 +244,25 @@ pub struct I686Codegen {
     /// Effective regparm for the call currently being emitted (per-callee
     /// __attribute__((regparm(N))) override of `base_regparm`; 0 = cdecl).
     pub(super) current_call_regparm: u8,
+    /// The registers that carry an argument of the call currently being
+    /// emitted: bit 0 `%eax`, bit 1 `%edx`, bit 2 `%ecx` (the regparm
+    /// order).  What is left is free for the call's target
+    /// (`call_target_register`).
+    pub(super) current_call_arg_regs: u8,
+    /// A callee-saved register this function keeps free for the target of
+    /// a call whose arguments take `%eax`, `%edx` and `%ecx`
+    /// (`reserve_call_target_scratch`).
+    pub(super) call_target_scratch: Option<PhysReg>,
     /// Stack boundary in bytes for frame rounding (4, 8, or 16).
     /// From -mpreferred-stack-boundary; the kernel realmode code uses 4.
     pub(super) stack_boundary: i64,
     /// Whether to omit the frame pointer (-fomit-frame-pointer).
     pub(super) omit_frame_pointer: bool,
+    /// `-fomit-frame-pointer` as the invocation asked for it.
+    /// `omit_frame_pointer` is what the function being emitted gets: this,
+    /// unless the function needs its frame pointer (a variable-length
+    /// array, `__builtin_frame_address`, ...).
+    pub(super) omit_frame_pointer_requested: bool,
     /// When omit_frame_pointer is true, this holds the offset from ESP (at its
     /// base position after prologue) to where EBP would have pointed.
     /// slot_ref() adds this to convert EBP-relative slot offsets to ESP-relative.
@@ -279,6 +302,9 @@ pub struct I686Codegen {
     /// 128-bit VEX spellings of the i686 backend; there is no text-level
     /// legacy-to-VEX pass on this target to rescue a legacy SSE spelling.
     pub(super) avx_enabled: bool,
+    /// Whether `vzeroupper` is placed (`x86_vzeroupper`): unless
+    /// `-mno-vzeroupper`.  See [`I686Codegen::places_vzeroupper`].
+    pub(super) vzeroupper: bool,
     /// Final TU permission for SSE1 `movups` copies. This is independent of
     /// SSE2/AVX: no-SSE targets retain the scalar bit-exact copy loops.
     pub(super) sse_enabled: bool,
@@ -326,6 +352,11 @@ pub struct I686Codegen {
 // Callee-saved physical register indices for i686
 // PhysReg(0) = ebx, PhysReg(1) = esi, PhysReg(2) = edi, PhysReg(3) = ebp
 pub(super) const I686_CALLEE_SAVED: &[PhysReg] = &[PhysReg(0), PhysReg(1), PhysReg(2)];
+/// The register a function keeps free for the target of a call that has
+/// none of the call-clobbered ones left (`needs_call_target_scratch`):
+/// %edi.  Not %ebx, which is the GOT pointer of position-independent code;
+/// %esi would do as well.
+pub(super) const CALL_TARGET_SCRATCH: PhysReg = PhysReg(2);
 // Extended callee-saved list including ebp (used when -fomit-frame-pointer)
 pub(super) const I686_CALLEE_SAVED_WITH_EBP: &[PhysReg] =
     &[PhysReg(0), PhysReg(1), PhysReg(2), PhysReg(3)];
@@ -445,23 +476,43 @@ pub(super) fn phys_reg_name(reg: PhysReg) -> &'static str {
     }
 }
 
-/// Map inline asm constraint register names to callee-saved PhysReg indices.
+/// The callee-saved register a constraint puts its operand in: one of the
+/// single-register letters, or the register of a register variable
+/// (`{ebx}`, `{bl}`, `{ebp}`: any spelling, as in a clobber).
 pub(super) fn i686_constraint_to_phys(constraint: &str) -> Option<PhysReg> {
-    match constraint {
-        "b" | "{ebx}" | "ebx" => Some(PhysReg(0)),
-        "S" | "{esi}" | "esi" => Some(PhysReg(1)),
-        "D" | "{edi}" | "edi" => Some(PhysReg(2)),
+    let register = match constraint {
+        "b" | "ebx" => "ebx",
+        "S" | "esi" => "esi",
+        "D" | "edi" => "edi",
+        braced if braced.starts_with('{') && braced.ends_with('}') => {
+            crate::backend::inline_asm::x86_gpr32_of_name(braced)?
+        }
+        _ => return None,
+    };
+    match register {
+        "ebx" => Some(PhysReg(0)),
+        "esi" => Some(PhysReg(1)),
+        "edi" => Some(PhysReg(2)),
+        "ebp" => Some(PhysReg(3)),
         _ => None,
     }
 }
 
-/// Map inline asm clobber register names to callee-saved PhysReg indices.
+/// The callee-saved register a clobber names, by any of the spellings GCC
+/// takes for it (`ebx`, `bx`, `bl`, `bh`, `rbx`, with or without `%`).
+///
+/// Only the 32-bit names used to be known, and `%ebp` by none: a statement
+/// that said `"si"`, `"bl"` or `"ebp"` destroyed a register the allocator
+/// went on reading a live value from. FFmpeg's configure (releases 4.4 and
+/// 6.0) asks exactly that, `__asm__ volatile ("xorl %%ebp, %%ebp" :::
+/// "%ebp");`, and enables `ebp_available` for its inline assembly when the
+/// program survives.
 pub(super) fn i686_clobber_to_phys(clobber: &str) -> Option<PhysReg> {
-    let clobber = crate::backend::inline_asm::normalize_inline_asm_reg_name(clobber);
-    match clobber {
+    match crate::backend::inline_asm::x86_gpr32_of_name(clobber)? {
         "ebx" => Some(PhysReg(0)),
         "esi" => Some(PhysReg(1)),
         "edi" => Some(PhysReg(2)),
+        "ebp" => Some(PhysReg(3)),
         _ => None,
     }
 }
@@ -732,12 +783,17 @@ impl I686Codegen {
             conflict_param_slots: FxHashMap::default(),
             param_direct_homes: FxHashMap::default(),
             pic_got_live: false,
+            got_home_slot: None,
+            asm_takes_ebx: false,
             needs_pc_thunk_bx: false,
             regparm: 0,
             base_regparm: 0,
             current_call_regparm: 0,
+            current_call_arg_regs: 0,
+            call_target_scratch: None,
             stack_boundary: 16,
             omit_frame_pointer: false,
+            omit_frame_pointer_requested: false,
             frame_base_offset: 0,
             esp_adjust: 0,
             dyn_align_cleanup: false,
@@ -748,6 +804,7 @@ impl I686Codegen {
             prefetch_isa: None,
             avx2_enabled: false,
             avx_enabled: false,
+            vzeroupper: true,
             sse_enabled: false,
             sse2_scalar_enabled: true,
             fisttp_enabled: true,
@@ -767,7 +824,11 @@ impl I686Codegen {
         self.state.disable_regalloc = opts.disable_regalloc;
         self.state.apply_tls_options(opts);
         self.state.cf_protection_branch = opts.cf_protection_branch;
-        self.state.function_return_thunk = opts.function_return_thunk;
+        // `opts.function_return_thunk` is not read here: a return is
+        // written as a return and the thunk is the late text's
+        // (`emit_epilogue_and_ret_impl`).
+        self.state.indirect_branch_thunk = opts.indirect_branch_thunk;
+        self.state.indirect_branch_thunk_inline = opts.indirect_branch_thunk_inline;
         self.set_pic(opts.pic || opts.pie);
         self.state.pie_mode = opts.pie;
         self.state.no_plt = opts.no_plt;
@@ -776,6 +837,7 @@ impl I686Codegen {
         self.base_regparm = opts.regparm;
         self.regparm = opts.regparm;
         self.omit_frame_pointer = opts.omit_frame_pointer;
+        self.omit_frame_pointer_requested = opts.omit_frame_pointer;
         self.state.emit_cfi = opts.emit_cfi;
         // Function delimiters for the peephole even without unwind tables;
         // stripped after it (see CodegenState::fn_boundary_markers).
@@ -794,6 +856,7 @@ impl I686Codegen {
         self.prefetch_isa = (!opts.no_prefetch).then_some(opts.x86_prefetch);
         self.avx2_enabled = opts.i686_avx2;
         self.avx_enabled = opts.i686_avx;
+        self.vzeroupper = !opts.no_vzeroupper;
         self.sse_enabled = !opts.no_sse && !opts.general_regs_only;
         self.sse2_scalar_enabled = !opts.i686_no_sse2 && !opts.general_regs_only;
         self.fisttp_enabled = self.sse2_scalar_enabled && !opts.i686_no_sse3;
@@ -834,6 +897,19 @@ impl I686Codegen {
     /// by adding frame_base_offset + esp_adjust.
     pub(super) fn slot_ref(&self, slot: StackSlot) -> String {
         self.slot_ref_offset(slot, 0)
+    }
+
+    /// The private buffer of a `%ymm0`/`%zmm0`-returned aggregate, as a
+    /// frame operand.  Its offset is negative; zero is "not reserved"
+    /// (`CodegenState::hidden_return_pointer_is_read` saw no reader), and
+    /// handing out the frame base instead would let the function write over
+    /// its own saved registers, so this is checked in every build.
+    pub(super) fn vector_ret_buffer_ref(&self) -> String {
+        assert!(
+            self.vector_ret_buffer_bytes > 0 && self.vector_ret_buffer_offset < 0,
+            "the hidden return buffer is addressed but was not reserved"
+        );
+        self.slot_ref(StackSlot(self.vector_ret_buffer_offset))
     }
 
     /// Format a stack slot reference with an additional byte offset.
@@ -2274,9 +2350,6 @@ impl I686Codegen {
             self.operand_to_eax(&args[i]);
             let (instruction, register) = width.load(reg_idx);
             emit!(self.state, "    {} (%eax), %{}", instruction, register);
-            if width != VectorRegWidth::Xmm {
-                self.state.dirty_upper_ymm = true;
-            }
         }
 
         // Phase 2: Load register args. Load the %edx argument before the
@@ -2315,11 +2388,14 @@ impl I686Codegen {
             // to an external symbol would create a text relocation or
             // resolve to the wrong address in a PIE.
             if self.state.needs_got_call(name) {
-                let n = name.split('@').next().unwrap_or(name);
-                if self.state.pic_mode {
-                    emit!(self.state, "    call *{}@GOT(%ebx)", n);
+                let entry = self.got_entry_of(name);
+                if self.branches_through_thunks() {
+                    // The arguments are in %ecx and %edx, and no nested
+                    // function is reached through the GOT: %eax is free.
+                    emit!(self.state, "    movl {}, %eax", entry);
+                    self.state.emit("    call *%eax");
                 } else {
-                    emit!(self.state, "    call *{}@GOT", n);
+                    emit!(self.state, "    call *{}", entry);
                 }
             } else if self.state.needs_plt(name) {
                 emit!(self.state, "    call {}@PLT", name);
@@ -2327,6 +2403,7 @@ impl I686Codegen {
                 emit!(self.state, "    call {}", name);
             }
         }
+        self.emit_upper_state_marker();
 
         // Variadic fastcall falls back to SysV cdecl, including its hidden
         // record-result pointer rule: the callee still pops that one word.
@@ -3663,16 +3740,20 @@ impl ArchCodegen for I686Codegen {
                     crate::common::types::EightbyteClass::Sse,
                     crate::common::types::EightbyteClass::SseUp,
                 ];
-        // `call_passes_wide_vector` gates the pre-call vzeroupper
-        // (calls.rs). This override bypasses the generic `emit_call` that
-        // publishes it, so set it here: conservatively first (any by-value
-        // aggregate wider than 16 bytes, a superset of %ymm/%zmm vectors;
-        // fastcall keeps this), exactly below once the standard path has
-        // classified. A spurious `true` only skips the cleanup; a stale
-        // `false` would zero a YMM argument.
+        // What the call's marker says to the `vzeroupper` placement
+        // (`x86_vzeroupper`, `emit_upper_state_marker`).  This override
+        // bypasses the generic `emit_call` that publishes the two facts, so
+        // they are set here: the argument one conservatively first (any
+        // by-value aggregate wider than 16 bytes, a superset of %ymm/%zmm
+        // vectors; fastcall keeps this), exactly below once the standard
+        // path has classified. A spurious `true` only leaves a callee
+        // uncleaned; a stale `false` would zero a YMM argument.
         self.state.call_passes_wide_vector = struct_arg_sizes
             .iter()
             .any(|size| size.is_some_and(|bytes| bytes > 16));
+        self.state.call_returns_wide_vector =
+            crate::backend::call_abi::hidden_vector_return_bytes(is_sret, ret_eightbyte_classes)
+                .is_some_and(|bytes| bytes > 16);
         if is_fastcall {
             let gp3_dest = returns_i686_ext_vector_gp3.then(|| dest.clone()).flatten();
             let xmm_dest = returns_i686_xmm.then(|| dest.clone()).flatten();
@@ -3710,6 +3791,7 @@ impl ArchCodegen for I686Codegen {
         // -mregparm flag for this call only (GCC semantics: the attribute
         // wins over the command-line flag).
         self.current_call_regparm = is_regparm.unwrap_or(self.base_regparm).min(3);
+        self.current_call_arg_regs = 0;
         let mut config = self.call_abi_config();
         // Zero is an override too: call_abi_config() describes the current
         // function's parameters, not this callee. Leaving its register count
@@ -4181,6 +4263,12 @@ impl ArchCodegen for I686Codegen {
             emit!(self.state, "    leal {}@GOTOFF(%ebx), %ecx", table_label);
             self.state.emit("    movl (%ecx, %eax, 4), %eax");
             self.state.emit("    addl %ecx, %eax");
+            self.state.emit("    jmp *%eax");
+        } else if self.branches_through_thunks() {
+            // A table under `-mindirect-branch=thunk*` is one the command
+            // line asked for (`-fjump-tables`).  The jump goes through the
+            // thunk of a register, so the entry is loaded first.
+            emit!(self.state, "    movl {}(, %eax, 4), %eax", table_label);
             self.state.emit("    jmp *%eax");
         } else {
             emit!(self.state, "    jmp *{}(, %eax, 4)", table_label);
@@ -5159,6 +5247,62 @@ pub(crate) fn i686_const_fold_base_reg(phys: crate::backend::regalloc::PhysReg) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A clobber names a callee-saved register by any of its spellings.
+    /// (`"si"`, `"bl"`, `"rbx"` and every name of `%ebp` were unknown: the
+    /// allocator kept a live value in a register the statement destroys.)
+    #[test]
+    fn a_clobber_names_its_callee_saved_register_by_any_spelling() {
+        for (reg, spellings) in [
+            (PhysReg(0), &["ebx", "bx", "bl", "bh", "rbx"][..]),
+            (PhysReg(1), &["esi", "si", "sil", "rsi"]),
+            (PhysReg(2), &["edi", "di", "dil", "rdi"]),
+            (PhysReg(3), &["ebp", "bp", "bpl", "rbp"]),
+        ] {
+            for spelling in spellings {
+                assert_eq!(i686_clobber_to_phys(spelling), Some(reg), "{spelling}");
+                assert_eq!(
+                    i686_clobber_to_phys(&format!("%{spelling}")),
+                    Some(reg),
+                    "%{spelling}"
+                );
+                assert_eq!(phys_reg_name(reg), spellings[0]);
+            }
+        }
+        for other in [
+            "eax", "cl", "dx", "esp", "cc", "memory", "xmm0", "st", "EBX", "",
+        ] {
+            assert_eq!(i686_clobber_to_phys(other), None, "{other:?}");
+        }
+    }
+
+    /// A constraint puts its operand in a callee-saved register through a
+    /// single-register letter or a register variable's braces. Letters are
+    /// not names: `"bp"` is the classes `b` and `p`.
+    #[test]
+    fn a_constraint_names_its_callee_saved_register() {
+        for (constraint, reg) in [
+            ("b", Some(PhysReg(0))),
+            ("S", Some(PhysReg(1))),
+            ("D", Some(PhysReg(2))),
+            ("{ebx}", Some(PhysReg(0))),
+            ("{bl}", Some(PhysReg(0))),
+            ("{si}", Some(PhysReg(1))),
+            ("{dil}", Some(PhysReg(2))),
+            ("{ebp}", Some(PhysReg(3))),
+            ("{bp}", Some(PhysReg(3))),
+            ("ebx", Some(PhysReg(0))),
+            ("bp", None),
+            ("si", None),
+            ("a", None),
+            ("{eax}", None),
+            ("r", None),
+            ("m", None),
+            ("", None),
+        ] {
+            assert_eq!(i686_constraint_to_phys(constraint), reg, "{constraint:?}");
+        }
+    }
 
     #[test]
     fn pair_scalars_are_the_eight_byte_moves() {

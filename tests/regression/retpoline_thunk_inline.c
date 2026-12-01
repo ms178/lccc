@@ -7,7 +7,8 @@
  * executing a naked `call *%reg`/`jmp *%reg`.
  *
  * Runtime checks: indirect calls through function pointers (call form),
- * a switch dense enough for a jump table (indirect jmp form), deep
+ * a switch dense enough for a jump table (indirect jmp form; the table is
+ * asked for with -fjump-tables, a thunk option alone has none), deep
  * call chains (RSB discipline: the rewritten return addresses must not
  * corrupt the real ones), and correct argument/return passing throughout.
  */

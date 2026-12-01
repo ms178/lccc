@@ -546,12 +546,14 @@ Key evaluators:
   Integer binary operations (add, sub, mul, div, mod, shifts, bitwise,
   comparisons) with wrapping, division-by-zero checking, and proper width
   truncation.
-- `eval_const_binop_float(op, lhs, rhs)` -- (public) Floating-point binary
-  operations on `&IrConst` parameters. Handles F32, F64, and LongDouble
-  formats: for LongDouble, uses full-precision f128 software arithmetic or
-  x87 80-bit software arithmetic depending on the target. For F32/F64, uses
-  native Rust arithmetic. Comparison and logical operations always return
-  `IrConst::I64`.
+- `eval_const_binop_float(op, lhs, rhs, lhs_unsigned, rhs_unsigned)` --
+  (public) Binary operations with a floating operand on `&IrConst`
+  parameters. Brings both operands to the common type first (C11 6.3.1.8):
+  an integer operand converts by its signedness, to `float` beside a
+  `float`. For LongDouble, uses full-precision f128 software arithmetic or
+  x87 80-bit software arithmetic depending on the target, for comparisons
+  too. For F32/F64, uses native Rust arithmetic. Comparison and logical
+  operations always return `IrConst::I64`.
 - `eval_const_binop_i128(op, lhs, rhs, ...)` -- (module-private) Native i128
   arithmetic for `__int128` operations.
 - `negate_const(val)` -- (public) Unary negation with sub-int promotion.
@@ -566,7 +568,7 @@ Key evaluators:
   Used by sema and lowering for ternary operator type checking.
 - `truncate_and_extend_bits(bits, target_width, target_signed)` -- (public)
   Raw bit truncation to a target width and optional sign-extension back to
-  64 bits, used for evaluating cast chains at compile time.
+  64 bits: the value an integer has in an integer type.
 
 ### const_eval.rs -- Shared Constant Expression Evaluation
 
@@ -600,9 +602,6 @@ evaluation logic for:
 - **Sub-int promotion** (`promote_sub_int`) -- Handles unary operations on
   types narrower than `int` (I8/I16), applying C integer promotion rules with
   correct zero-extension for unsigned types.
-
-- **IrConst-to-bits conversion** (`irconst_to_bits`) -- Converts an IrConst
-  to raw u64 bits for bit-level operations.
 
 - **Binary operations with type parameters** (`eval_binop_with_types`) --
   Wraps `const_arith::eval_const_binop` with C usual arithmetic conversion
@@ -653,7 +652,11 @@ by both x87 and f128 parsing paths.
 - `i64_to_f128_bytes(val)`, `u64_to_f128_bytes(val)` -- Signed/unsigned 64-bit
   integer to binary128.
 - `i128_to_f128_bytes(val)`, `u128_to_f128_bytes(val)` -- Signed/unsigned
-  128-bit integer to binary128.
+  128-bit integer to the nearest binary128 (ties to even).
+- `i128_to_long_double_bytes(val)`, `u128_to_long_double_bytes(val)` --
+  Signed/unsigned 128-bit integer to the target's long double, rounded once
+  at the precision that type has (x87: 64 bits), as the binary128 image
+  long double constants are carried in.
 
 **Float-to-integer conversion** (all return `Option`, `None` on overflow):
 - `f128_bytes_to_i64(bytes)`, `f128_bytes_to_u64(bytes)` -- Binary128 to

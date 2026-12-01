@@ -1,0 +1,360 @@
+;;; system_control
+	.text
+	mov %cr0, %eax
+	mov %ebx, %cr0
+	movl %cr1, %ecx
+	movl %eax, %cr1
+	mov %cr2, %edx
+	mov %ebp, %cr2
+	movl %cr3, %ebx
+	movl %edx, %cr3
+	mov %cr4, %esp
+	mov %edi, %cr4
+	movl %cr5, %ebp
+	movl %esp, %cr5
+	mov %cr6, %esi
+	mov %ecx, %cr6
+	movl %cr7, %edi
+	movl %esi, %cr7
+	mov %cr8, %eax
+	mov %ebx, %cr8
+	movl %cr9, %ecx
+	movl %eax, %cr9
+	mov %cr10, %edx
+	mov %ebp, %cr10
+	movl %cr11, %ebx
+	movl %edx, %cr11
+	mov %cr12, %esp
+	mov %edi, %cr12
+	movl %cr13, %ebp
+	movl %esp, %cr13
+	mov %cr14, %esi
+	mov %ecx, %cr14
+	movl %cr15, %edi
+	movl %esi, %cr15
+;;; system_debug
+	.text
+	mov %dr0, %eax
+	mov %ebx, %dr0
+	movl %dr1, %ecx
+	movl %eax, %dr1
+	mov %dr2, %edx
+	mov %ebp, %dr2
+	movl %dr3, %ebx
+	movl %edx, %dr3
+	mov %dr4, %esp
+	mov %edi, %dr4
+	movl %dr5, %ebp
+	movl %esp, %dr5
+	mov %dr6, %esi
+	mov %ecx, %dr6
+	movl %dr7, %edi
+	movl %esi, %dr7
+;;; system_debug_db
+	.text
+	mov %db0, %eax
+	mov %ebx, %db0
+	movl %db1, %ecx
+	movl %eax, %db1
+	mov %db2, %edx
+	mov %ebp, %db2
+	movl %db3, %ebx
+	movl %edx, %db3
+	mov %db4, %esp
+	mov %edi, %db4
+	movl %db5, %ebp
+	movl %esp, %db5
+	mov %db6, %esi
+	mov %ecx, %db6
+	movl %db7, %edi
+	movl %esi, %db7
+;;; system_test
+	.text
+	mov %tr0, %eax
+	mov %ebx, %tr0
+	movl %tr1, %ecx
+	movl %eax, %tr1
+	mov %tr2, %edx
+	mov %ebp, %tr2
+	movl %tr3, %ebx
+	movl %edx, %tr3
+	mov %tr4, %esp
+	mov %edi, %tr4
+	movl %tr5, %ebp
+	movl %esp, %tr5
+	mov %tr6, %esi
+	mov %ecx, %tr6
+	movl %tr7, %edi
+	movl %esi, %tr7
+;;; system_code16
+	.text
+	.code16
+	mov %cr0, %eax
+	mov %ebx, %cr0
+	movl %cr1, %ecx
+	movl %eax, %cr1
+	mov %cr2, %edx
+	mov %ebp, %cr2
+	movl %cr3, %ebx
+	movl %edx, %cr3
+	mov %cr4, %esp
+	mov %edi, %cr4
+	movl %cr5, %ebp
+	movl %esp, %cr5
+	mov %cr6, %esi
+	mov %ecx, %cr6
+	movl %cr7, %edi
+	movl %esi, %cr7
+	mov %cr8, %eax
+	mov %ebx, %cr8
+	movl %cr9, %ecx
+	movl %eax, %cr9
+	mov %cr10, %edx
+	mov %ebp, %cr10
+	movl %cr11, %ebx
+	movl %edx, %cr11
+	mov %cr12, %esp
+	mov %edi, %cr12
+	movl %cr13, %ebp
+	movl %esp, %cr13
+	mov %cr14, %esi
+	mov %ecx, %cr14
+	movl %cr15, %edi
+	movl %esi, %cr15
+	mov %dr0, %eax
+	mov %ebx, %dr0
+	movl %dr1, %ecx
+	movl %eax, %dr1
+	mov %dr2, %edx
+	mov %ebp, %dr2
+	movl %dr3, %ebx
+	movl %edx, %dr3
+	mov %dr4, %esp
+	mov %edi, %dr4
+	movl %dr5, %ebp
+	movl %esp, %dr5
+	mov %dr6, %esi
+	mov %ecx, %dr6
+	movl %dr7, %edi
+	movl %esi, %dr7
+	mov %db0, %eax
+	mov %ebx, %db0
+	movl %db1, %ecx
+	movl %eax, %db1
+	mov %db2, %edx
+	mov %ebp, %db2
+	movl %db3, %ebx
+	movl %edx, %db3
+	mov %db4, %esp
+	mov %edi, %db4
+	movl %db5, %ebp
+	movl %esp, %db5
+	mov %db6, %esi
+	mov %ecx, %db6
+	movl %db7, %edi
+	movl %esi, %db7
+	mov %tr0, %eax
+	mov %ebx, %tr0
+	movl %tr1, %ecx
+	movl %eax, %tr1
+	mov %tr2, %edx
+	mov %ebp, %tr2
+	movl %tr3, %ebx
+	movl %edx, %tr3
+	mov %tr4, %esp
+	mov %edi, %tr4
+	movl %tr5, %ebp
+	movl %esp, %tr5
+	mov %tr6, %esi
+	mov %ecx, %tr6
+	movl %tr7, %edi
+	movl %esi, %tr7
+;;; system_code16gcc
+	.text
+	.code16gcc
+	mov %cr0, %eax
+	mov %ebx, %cr0
+	movl %cr1, %ecx
+	movl %eax, %cr1
+	mov %cr2, %edx
+	mov %ebp, %cr2
+	movl %cr3, %ebx
+	movl %edx, %cr3
+	mov %cr4, %esp
+	mov %edi, %cr4
+	movl %cr5, %ebp
+	movl %esp, %cr5
+	mov %cr6, %esi
+	mov %ecx, %cr6
+	movl %cr7, %edi
+	movl %esi, %cr7
+	mov %cr8, %eax
+	mov %ebx, %cr8
+	movl %cr9, %ecx
+	movl %eax, %cr9
+	mov %cr10, %edx
+	mov %ebp, %cr10
+	movl %cr11, %ebx
+	movl %edx, %cr11
+	mov %cr12, %esp
+	mov %edi, %cr12
+	movl %cr13, %ebp
+	movl %esp, %cr13
+	mov %cr14, %esi
+	mov %ecx, %cr14
+	movl %cr15, %edi
+	movl %esi, %cr15
+	mov %dr0, %eax
+	mov %ebx, %dr0
+	movl %dr1, %ecx
+	movl %eax, %dr1
+	mov %dr2, %edx
+	mov %ebp, %dr2
+	movl %dr3, %ebx
+	movl %edx, %dr3
+	mov %dr4, %esp
+	mov %edi, %dr4
+	movl %dr5, %ebp
+	movl %esp, %dr5
+	mov %dr6, %esi
+	mov %ecx, %dr6
+	movl %dr7, %edi
+	movl %esi, %dr7
+	mov %db0, %eax
+	mov %ebx, %db0
+	movl %db1, %ecx
+	movl %eax, %db1
+	mov %db2, %edx
+	mov %ebp, %db2
+	movl %db3, %ebx
+	movl %edx, %db3
+	mov %db4, %esp
+	mov %edi, %db4
+	movl %db5, %ebp
+	movl %esp, %db5
+	mov %db6, %esi
+	mov %ecx, %db6
+	movl %db7, %edi
+	movl %esi, %db7
+	mov %tr0, %eax
+	mov %ebx, %tr0
+	movl %tr1, %ecx
+	movl %eax, %tr1
+	mov %tr2, %edx
+	mov %ebp, %tr2
+	movl %tr3, %ebx
+	movl %edx, %tr3
+	mov %tr4, %esp
+	mov %edi, %tr4
+	movl %tr5, %ebp
+	movl %esp, %tr5
+	mov %tr6, %esi
+	mov %ecx, %tr6
+	movl %tr7, %edi
+	movl %esi, %tr7
+;;; reject_mov_cr0_ax reject
+	.text
+	mov %cr0, %ax
+;;; reject_movw_cr0_ax reject
+	.text
+	movw %cr0, %ax
+;;; reject_mov_ax_cr0 reject
+	.text
+	mov %ax, %cr0
+;;; reject_movb_cr0_al reject
+	.text
+	movb %cr0, %al
+;;; reject_mov_al_dr0 reject
+	.text
+	mov %al, %dr0
+;;; reject_mov_dr0_ax reject
+	.text
+	mov %dr0, %ax
+;;; reject_mov_tr6_ax reject
+	.text
+	mov %tr6, %ax
+;;; reject_movw_ax_tr7 reject
+	.text
+	movw %ax, %tr7
+;;; reject_mov_cr0_cr3 reject
+	.text
+	mov %cr0, %cr3
+;;; reject_mov_cr0_dr0 reject
+	.text
+	mov %cr0, %dr0
+;;; reject_mov_dr0_tr6 reject
+	.text
+	mov %dr0, %tr6
+;;; reject_mov_cr0_eax reject
+	.text
+	mov %cr0, (%eax)
+;;; reject_mov_eax_cr0 reject
+	.text
+	mov (%eax), %cr0
+;;; reject_mov_1_cr0 reject
+	.text
+	mov $1, %cr0
+;;; reject_movl_cr0_counter reject
+	.text
+	movl %cr0, counter
+;;; reject_movl_dr0_counter reject
+	.text
+	movl %dr0, counter
+;;; reject_mov_tr6_counter reject
+	.text
+	mov %tr6, counter
+;;; reject_mov_cr0_xmm0 reject
+	.text
+	mov %cr0, %xmm0
+;;; reject_mov_cr0_ds reject
+	.text
+	mov %cr0, %ds
+;;; reject_mov_cr0_st reject
+	.text
+	mov %cr0, %st
+;;; reject_mov_mm0_dr0 reject
+	.text
+	mov %mm0, %dr0
+;;; reject_mov_cr16_eax reject
+	.text
+	mov %cr16, %eax
+;;; reject_mov_cr01_eax reject
+	.text
+	mov %cr01, %eax
+;;; reject_mov_dr8_eax reject
+	.text
+	mov %dr8, %eax
+;;; reject_mov_db8_eax reject
+	.text
+	mov %db8, %eax
+;;; reject_mov_dr15_eax reject
+	.text
+	mov %dr15, %eax
+;;; reject_mov_tr8_eax reject
+	.text
+	mov %tr8, %eax
+;;; reject_mov_cr0_rax reject
+	.text
+	mov %cr0, %rax
+;;; reject_mov_cr_eax reject
+	.text
+	mov %cr, %eax
+;;; reject_mov_tr_eax reject
+	.text
+	mov %tr, %eax
+;;; reject_code16_mov_cr0_ax reject
+	.text
+	.code16
+	mov %cr0, %ax
+;;; reject_code16_mov_dr8_eax reject
+	.text
+	.code16
+	mov %dr8, %eax
+;;; reject_code16_mov_tr8_eax reject
+	.text
+	.code16
+	mov %tr8, %eax
+;;; reject_code16_mov_cr0_bx reject
+	.text
+	.code16
+	mov %cr0, (%bx)

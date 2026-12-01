@@ -1278,74 +1278,37 @@ pub trait ArchCodegen: crate::backend::inline_asm::InlineAsmEmitter {
         config.microsoft_x64 =
             calling_convention == crate::common::types::CallingConvention::MicrosoftX64;
 
-        // x86-64 `%ymm0`/`%zmm0` aggregate return (AVX ABI level): the IR
-        // passes the result buffer's address as argument 0 in the sret
-        // shape, but the psABI gives it no register. Classify the real
-        // arguments from index 1 and store the register through the buffer
-        // after the call (`emit_call_store_vector_return`).
         // A 16-byte vector in ONE `%xmm0`: psABI classes `[Sse, SseUp]` and a
         // 16-byte value.  (`> 16` bytes takes the `vector_return_bytes` path
-        // above, which hides the buffer behind the same class shape.)
+        // below, which hides the buffer behind the same class shape.)
         let vector_ret_is_xmm0 = ret_is_vector128
             && crate::common::sysv_classify::vector_reg_bytes_of(ret_eightbyte_classes) == Some(16);
-        let vector_return_bytes =
-            hidden_vector_return_bytes(is_sret, ret_eightbyte_classes).filter(|_| !args.is_empty());
-        // AAPCS64 HFA / RISC-V float-struct result: the same buffer shape,
-        // the class riding on the hidden pointer (`hidden_fp_agg_return`).
-        // The pointer takes no register -- not x8, not a0 -- and the result
-        // registers are stored through it after the call
-        // (`emit_call_store_fp_agg_return`).
-        let fp_agg_return = hidden_fp_agg_return(
+        // The hidden result buffer of a `%ymm0`/`%zmm0` or FP-aggregate
+        // return, the psABI demotion of unnamed wide vectors and the classes
+        // themselves: one function, shared with every model of this sequence
+        // (`call_abi::classify_call_for_emission`).
+        let EmittedCallClasses {
+            vector_return_bytes,
+            fp_agg_return,
+            skip,
+            struct_arg_classes: emitted_struct_arg_classes,
+            mut arg_classes,
+        } = classify_call_for_emission(
+            args,
+            arg_types,
+            is_variadic,
+            num_fixed_args,
+            struct_arg_sizes,
+            struct_arg_aligns,
+            struct_arg_classes,
+            struct_arg_fp_agg_classes,
+            struct_arg_is_f128_sse,
             is_sret,
-            struct_arg_fp_agg_classes.first().copied().flatten(),
-        )
-        .filter(|_| !args.is_empty() && vector_return_bytes.is_none());
-        let skip = usize::from(vector_return_bytes.is_some() || fp_agg_return.is_some());
-        // psABI §3.2.3 (x86-64): an unnamed `__m256`/`__m512` argument of a
-        // variadic call is MEMORY -- the register save area has no room for
-        // the upper lanes -- while a named one still rides in a vector
-        // register. `num_fixed_args` counts the sret slot; the demoted
-        // argument keeps its size and alignment, so it lands in a 32- or
-        // 64-byte aligned stack slot exactly as GCC/Clang place it.
-        let wide_vector = |classes: &[crate::common::types::EightbyteClass]| {
-            crate::common::sysv_classify::vector_reg_bytes_of(classes).is_some_and(|b| b > 16)
-        };
-        let demoted_classes: Vec<Vec<crate::common::types::EightbyteClass>>;
-        let struct_arg_classes: &[Vec<crate::common::types::EightbyteClass>] = if is_variadic
-            && struct_arg_classes
-                .iter()
-                .skip(num_fixed_args)
-                .any(|c| wide_vector(c))
-        {
-            demoted_classes = struct_arg_classes
-                .iter()
-                .enumerate()
-                .map(|(i, c)| {
-                    if i >= num_fixed_args && wide_vector(c) {
-                        Vec::new()
-                    } else {
-                        c.clone()
-                    }
-                })
-                .collect();
-            &demoted_classes
-        } else {
-            struct_arg_classes
-        };
-        let mut arg_classes = classify_call_args(
-            &args[skip..],
-            arg_types.get(skip..).unwrap_or(&[]),
-            struct_arg_sizes.get(skip..).unwrap_or(&[]),
-            struct_arg_aligns.get(skip..).unwrap_or(&[]),
-            struct_arg_classes.get(skip..).unwrap_or(&[]),
-            struct_arg_fp_agg_classes.get(skip..).unwrap_or(&[]),
-            struct_arg_is_f128_sse.get(skip..).unwrap_or(&[]),
-            is_variadic.then(|| num_fixed_args.saturating_sub(skip)),
+            ret_eightbyte_classes,
             &config,
         );
-        if skip == 1 {
-            arg_classes.insert(0, CallArgClass::ZeroSizeSkip);
-        }
+        let struct_arg_classes: &[Vec<crate::common::types::EightbyteClass>] =
+            &emitted_struct_arg_classes;
 
         // AArch64 ABI: the sret pointer goes in x8 (indirect result register),
         // NOT in x0 as a regular argument.  Reclassify: mark arg[0] as ZeroSizeSkip
@@ -1459,6 +1422,7 @@ pub trait ArchCodegen: crate::backend::inline_asm::InlineAsmEmitter {
         self.state().call_passes_wide_vector = arg_classes
             .iter()
             .any(|class| matches!(class, CallArgClass::StructXmmReg { size, .. } if *size > 16));
+        self.state().call_returns_wide_vector = vector_return_bytes.is_some_and(|bytes| bytes > 16);
         self.emit_call_reg_args(
             args,
             &arg_classes,
@@ -2328,6 +2292,9 @@ pub trait ArchCodegen: crate::backend::inline_asm::InlineAsmEmitter {
                     self.store_output_from_reg(operand, ptr, constraint, &all_output_reg_refs);
                 }
             }
+            if let Some(repair) = &trampoline.exit_repair {
+                self.state().emit_fmt(format_args!("    {repair}"));
+            }
             self.state().reg_cache.invalidate_all();
             self.emit_branch_to_block(trampoline.target);
         }
@@ -2939,6 +2906,20 @@ pub trait ArchCodegen: crate::backend::inline_asm::InlineAsmEmitter {
         _index: &Operand,
         _ty: IrType,
         _bit_clear: bool,
+    ) -> bool {
+        false
+    }
+
+    /// The two halves of a full adder (`IntrinsicOp::Carry`), the word
+    /// directly followed by its carry out on the same operands, emitted
+    /// together: x86 `adc`/`sbb` and `setc`. Returns false when this backend
+    /// has no fused form (the halves are then emitted one by one).
+    fn emit_carry_pair(
+        &mut self,
+        _word: &Value,
+        _out: &Value,
+        _op: crate::ir::intrinsics::CarryOp,
+        _args: &[Operand],
     ) -> bool {
         false
     }

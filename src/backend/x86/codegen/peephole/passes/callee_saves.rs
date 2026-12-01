@@ -708,11 +708,20 @@ fn collapse_superseded_cfa(
 /// reports.
 const FREE_SCRATCH: [RegId; 2] = [11, 10];
 
+/// One family [`rename_saved_values_into_free_scratch`] moved: its prologue
+/// save line, the family, the scratch family that took its value, and the
+/// lines that were rewritten.
+struct ScratchRename {
+    save: usize,
+    saved: RegId,
+    scratch: RegId,
+    lines: Vec<usize>,
+}
+
 /// What [`rename_saved_values_into_free_scratch`] rewrote, for the
-/// transactional revert: per renamed family, its prologue save line and the
-/// original text of every rewritten line.
+/// transactional revert.
 pub(super) struct ScratchRenames {
-    renames: Vec<(usize, Vec<(usize, String)>)>,
+    renames: Vec<ScratchRename>,
 }
 
 impl ScratchRenames {
@@ -720,19 +729,39 @@ impl ScratchRenames {
     /// elimination refuses): the rename pays only by deleting the save and
     /// its restores, so a surviving pair would just add REX prefixes.
     /// Returns how many renames were kept.
+    ///
+    /// A rename is undone by its inverse, on the text the line has now: the
+    /// scratch family was named nowhere in the function before the rename
+    /// and is the scratch of this rename alone, so every mention of it is
+    /// this rename's. Putting back the text the line had before would be
+    /// wrong as soon as two families share a line. `leaq 592(%rbx), %r12`
+    /// was remembered as that by the rename of `%rbx` and as
+    /// `leaq 592(%r11), %r12` by the rename of `%r12` behind it; with both
+    /// undone in this order the line ended as the second text, which reads
+    /// a register the function never writes.
     pub(super) fn revert_unprofitable(
         self,
         store: &mut LineStore,
         infos: &mut [LineInfo],
     ) -> usize {
         let mut kept = 0;
-        for (save, lines) in self.renames {
-            if infos[save].is_nop() {
+        for rename in self.renames {
+            if infos[rename.save].is_nop() {
                 kept += 1;
                 continue;
             }
-            for (k, old) in lines {
-                replace_line(store, &mut infos[k], k, old);
+            for k in rename.lines {
+                if infos[k].is_nop() {
+                    continue;
+                }
+                let text = store.get(k);
+                let body = text.trim_ascii_start();
+                let indent = &text[..text.len() - body.len()];
+                let restored = format!(
+                    "{indent}{}",
+                    replace_reg_family(body, rename.scratch, rename.saved)
+                );
+                replace_line(store, &mut infos[k], k, restored);
             }
         }
         kept
@@ -760,7 +789,13 @@ impl ScratchRenames {
 /// 2. the saved family is pushed exactly once, in the prologue, popped only
 ///    in epilogues, and its incoming value is dead after the push
 ///    ([`FileLiveness`]) — every other mention belongs to the function's
-///    own value;
+///    own value.  `%rbp` is such a family where no frame pointer is set up
+///    (`pushq %rbp` without `movq %rsp, %rbp`) and no line names it beside
+///    `%rsp`: the allocator hands it out as the sixth callee-saved register
+///    when the frame pointer is omitted, and which value gets it is the
+///    allocator's order, not a property of the value -- the trip counter of
+///    `hdr_addn` kept `pushq %rbp`/`popq %rbp` round a leaf that left
+///    `%r11` unused;
 /// 3. the scratch family is mentioned nowhere in the function, and no
 ///    instruction uses it or the saved family implicitly (`cpuid`,
 ///    `cmpxchg16b`, `syscall`, …);
@@ -834,10 +869,15 @@ fn rename_in_function(
     }
 
     // The prologue's callee-saved pushes, after an optional frame setup.
+    // Without the setup `%rbp` is a callee-saved register like the other
+    // five (the allocator hands it out when the frame pointer is omitted),
+    // and its save is one of them.
     let mut j = next_insn(store, infos, start + 1, end);
+    let mut frame_pointer = false;
     if j < end && matches!(infos[j].kind, LineKind::Push { reg: REG_RBP }) {
         let n = next_insn(store, infos, j + 1, end);
         if n < end && infos[n].trimmed(store.get(n)) == "movq %rsp, %rbp" {
+            frame_pointer = true;
             j = next_insn(store, infos, n + 1, end);
         }
     }
@@ -845,9 +885,7 @@ fn rename_in_function(
     while j < end {
         match infos[j].kind {
             LineKind::Push { reg } if is_callee_saved_reg(reg) => saves.push((reg, j)),
-            // A frame-pointer-omitted `%rbp` save: never renamed, but the
-            // pushes after it are still prologue saves.
-            LineKind::Push { reg: REG_RBP } => {}
+            LineKind::Push { reg: REG_RBP } if !frame_pointer => saves.push((REG_RBP, j)),
             _ => break,
         }
         j = next_insn(store, infos, j + 1, end);
@@ -878,6 +916,10 @@ fn rename_in_function(
                 LineKind::Directive if infos[k].cfi != CfiMark::None => {}
                 LineKind::Directive | LineKind::Label => legal = false,
                 _ if HIGH_BYTES.iter().any(|h| t.contains(h)) => legal = false,
+                // `%rbp` beside `%rsp` is a frame pointer being made or
+                // used (`movq %rsp, %rbp`, `leaq -16(%rbp), %rsp`): the
+                // unwind rows that follow name the register, not the value.
+                _ if fam == REG_RBP && infos[k].reg_refs & (1u16 << REG_RSP) != 0 => legal = false,
                 _ => body.push(k),
             }
             if !legal {
@@ -891,16 +933,21 @@ fn rename_in_function(
         if lv.live_after(save, fam) != Some(false) {
             continue;
         }
-        let mut undo: Vec<(usize, String)> = Vec::with_capacity(body.len());
         for &k in &body {
             let old = store.get(k).to_string();
+            let trimmed = old.trim_ascii_start();
+            let indent = &old[..old.len() - trimmed.len()];
             let renamed = replace_reg_family(infos[k].trimmed(&old), fam, scratch);
-            replace_line(store, &mut infos[k], k, format!("    {renamed}"));
-            undo.push((k, old));
+            replace_line(store, &mut infos[k], k, format!("{indent}{renamed}"));
         }
         lv.refresh_at(store, infos, save);
         named |= 1u16 << scratch;
-        out.renames.push((save, undo));
+        out.renames.push(ScratchRename {
+            save,
+            saved: fam,
+            scratch,
+            lines: body,
+        });
     }
 }
 
@@ -1074,6 +1121,75 @@ mod scratch_rename_tests {
         assert_eq!(out, asm);
     }
 
+    /// Two saved families on one line, and both saves survive: the line is
+    /// what it was. It used to end as `leaq 592(%r11), %r12`, the text
+    /// between the two renames, in a function that never writes `%r11`
+    /// (a generated program of `check_x86_zmm_homes.py` stored through it).
+    #[test]
+    fn two_renames_that_share_a_line_are_both_reverted() {
+        let asm = concat!(
+            "f:\n",
+            ".cfi_startproc\n",
+            "    pushq %rbp\n",
+            "    movq %rsp, %rbp\n",
+            "    pushq %rbx\n",
+            "    pushq %r12\n",
+            "    leaq fout(%rip), %rbx\n",
+            "    leaq 592(%rbx), %r12\n",
+            "    movq %r12, -32(%rbp)\n",
+            "    movl %r12d, (%rbx)\n",
+            "    movq -32(%rbp), %rax\n",
+            "    popq %r12\n",
+            "    popq %rbx\n",
+            "    popq %rbp\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+            ".size f, .-f\n",
+        );
+        let (mut store, mut infos) = lines(asm);
+        let renames = rename_saved_values_into_free_scratch(&mut store, &mut infos);
+        assert_eq!(renames.renames.len(), 2, "both families are renamed");
+        let between = store.build_result(|i| infos[i].is_nop());
+        assert!(between.contains("leaq 592(%r11), %r10"), "{between}");
+        let (kept, out) = phase6(asm);
+        assert_eq!(kept, 0, "{out}");
+        assert_eq!(out, asm);
+    }
+
+    /// One of two renames that share a line is kept and the other undone,
+    /// either way round: the line has the kept register and the old one.
+    #[test]
+    fn one_of_two_renames_that_share_a_line_is_reverted() {
+        let asm = concat!(
+            "f:\n",
+            ".cfi_startproc\n",
+            "    pushq %rbx\n",
+            "    pushq %r12\n",
+            "    leaq fout(%rip), %rbx\n",
+            "    leaq 592(%rbx), %r12\n",
+            "    movl %r12d, (%rbx)\n",
+            "    popq %r12\n",
+            "    popq %rbx\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+            ".size f, .-f\n",
+        );
+        for (gone, line, first) in [
+            (0, "leaq 592(%r11), %r12", "leaq fout(%rip), %r11"),
+            (1, "leaq 592(%rbx), %r10", "leaq fout(%rip), %rbx"),
+        ] {
+            let (mut store, mut infos) = lines(asm);
+            let renames = rename_saved_values_into_free_scratch(&mut store, &mut infos);
+            assert_eq!(renames.renames.len(), 2);
+            // The elimination deletes the save of one family only.
+            let save = renames.renames[gone].save;
+            mark_nop(&mut infos[save]);
+            assert_eq!(renames.revert_unprofitable(&mut store, &mut infos), 1);
+            let out = store.build_result(|i| infos[i].is_nop());
+            assert!(out.contains(line) && out.contains(first), "{out}");
+        }
+    }
+
     /// One shape per legality rule; none may be renamed.
     #[test]
     fn every_legality_rule_blocks_the_rename() {
@@ -1126,5 +1242,128 @@ mod scratch_rename_tests {
         assert!(proposes(&wrap(
             "    movl %edi, %ebx\n    movl %ebx, %eax\n"
         )));
+    }
+
+    /// The frame pointer is omitted and the allocator gave `%rbp` to the trip
+    /// counter (`hdr_addn` of carry_chain_adders.c after the limb loop was
+    /// split): the sixth callee-saved register is renamed like the other five.
+    const RBP_COUNTER: &str = concat!(
+        "hdr_addn:\n",
+        ".cfi_startproc\n",
+        "    pushq %rbp\n",
+        "    movq %rcx, %r8\n",
+        "    xorl %r10d, %r10d\n",
+        "    xorl %r9d, %r9d\n",
+        "    movq %r8, %rbp\n",
+        "    shrq $2, %rbp\n",
+        "    btl $0, %r10d\n",
+        ".LBB38:\n",
+        "    movq (%rsi, %r9, 8), %rax\n",
+        "    adcq (%rdx, %r9, 8), %rax\n",
+        "    movq %rax, (%rdi, %r9, 8)\n",
+        "    leaq 1(%r9), %r9\n",
+        "    decq %rbp\n",
+        "    jne .LBB38\n",
+        "    setc %r10b\n",
+        "    movl %r10d, %eax\n",
+        "    popq %rbp\n",
+        "    ret\n",
+        ".cfi_endproc\n",
+        ".size hdr_addn, .-hdr_addn\n",
+    );
+
+    #[test]
+    fn an_omitted_frame_pointer_makes_rbp_a_saved_temporary_like_any_other() {
+        let (kept, out) = phase6(RBP_COUNTER);
+        assert_eq!(kept, 1, "{out}");
+        for want in ["movq %r8, %r11", "shrq $2, %r11", "decq %r11"] {
+            assert!(out.contains(want), "{want}:\n{out}");
+        }
+        for gone in ["%rbp", "pushq", "popq"] {
+            assert!(!out.contains(gone), "{gone}:\n{out}");
+        }
+        // Every width of the family is renamed, and a memory operand based
+        // on it (the register holds a pointer, not a frame).
+        let (kept, out) = phase6(concat!(
+            "f:\n",
+            ".cfi_startproc\n",
+            "    pushq %rbp\n",
+            "    movq %rdi, %rbp\n",
+            "    movl 8(%rbp), %eax\n",
+            "    addl %ebp, %eax\n",
+            "    movw %bp, 2(%rsi)\n",
+            "    movb %bpl, (%rsi)\n",
+            "    popq %rbp\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+            ".size f, .-f\n",
+        ));
+        assert_eq!(kept, 1, "{out}");
+        for want in [
+            "movq %rdi, %r11",
+            "movl 8(%r11), %eax",
+            "addl %r11d, %eax",
+            "movw %r11w, 2(%rsi)",
+            "movb %r11b, (%rsi)",
+        ] {
+            assert!(out.contains(want), "{want}:\n{out}");
+        }
+        assert!(!out.contains("bp"), "{out}");
+    }
+
+    /// The whole pipeline: the leaf ends without a save.
+    #[test]
+    fn the_pipeline_drops_the_save_of_a_renamed_rbp() {
+        let out = super::super::super::peephole_optimize(RBP_COUNTER.to_string());
+        assert!(!out.contains("pushq") && !out.contains("popq"), "{out}");
+        assert!(!out.contains("%rbp"), "{out}");
+        assert!(out.contains("decq %r11"), "{out}");
+    }
+
+    /// `%rbp` as a frame pointer is not a value: with the standard setup,
+    /// with one made later, and where the stack pointer is restored from it.
+    #[test]
+    fn rbp_that_is_or_becomes_a_frame_pointer_is_left_alone() {
+        for body in [
+            // The standard setup.
+            "    pushq %rbp\n    movq %rsp, %rbp\n    movl %edi, -4(%rbp)\n    movl -4(%rbp), %eax\n    popq %rbp\n    ret\n",
+            // Made after another save.
+            "    pushq %rbp\n    pushq %rbx\n    movq %rsp, %rbp\n    movl %edi, -4(%rbp)\n    movl -4(%rbp), %eax\n    popq %rbx\n    popq %rbp\n    ret\n",
+            // The stack pointer comes back from it.
+            "    pushq %rbp\n    leaq 8(%rsp), %rbp\n    subq $64, %rsp\n    movl %edi, %eax\n    leaq -8(%rbp), %rsp\n    popq %rbp\n    ret\n",
+            // `leave` reads and writes it without naming it.
+            "    pushq %rbp\n    movq %rdi, %rbp\n    movl (%rbp), %eax\n    leave\n    ret\n",
+        ] {
+            let asm = format!("f:\n.cfi_startproc\n{body}.cfi_endproc\n.size f, .-f\n");
+            let (mut store, mut infos) = lines(&asm);
+            let renames = rename_saved_values_into_free_scratch(&mut store, &mut infos);
+            assert!(renames.renames.iter().all(|r| r.saved != REG_RBP), "{asm}");
+            assert!(
+                !store.build_result(|i| infos[i].is_nop()).contains("%r11"),
+                "{asm}"
+            );
+        }
+    }
+
+    /// The incoming `%rbp` is the caller's: a function that reads it before
+    /// writing it (it has no value of its own there) keeps the register.
+    #[test]
+    fn rbp_read_before_it_is_written_is_the_callers_value() {
+        let asm = concat!(
+            "f:\n",
+            ".cfi_startproc\n",
+            "    pushq %rbp\n",
+            "    movq %rbp, %rax\n",
+            "    movq %rdi, %rbp\n",
+            "    addq %rbp, %rax\n",
+            "    popq %rbp\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+            ".size f, .-f\n",
+        );
+        assert!(!proposes(asm));
+        let (kept, out) = phase6(asm);
+        assert_eq!(kept, 0, "{out}");
+        assert_eq!(out, asm);
     }
 }

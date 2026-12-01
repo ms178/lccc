@@ -79,7 +79,8 @@ impl RiscvCodegen {
     /// argument in a0-a7/fa0-fa7 (the epilogue restores only s0-s11, ra and
     /// sp), the callee reads nothing of this frame, which the epilogue
     /// releases.  The function-level guards of `sibcall_function_use_counts`
-    /// (no used local alloca, no dynamic stack, no inline asm) and the
+    /// (no local whose address escapes, see `local_escape`; no dynamic
+    /// stack, no inline asm) and the
     /// driver's block-tail shape (`sibcall_block_hint`) are the rest of the
     /// proof.  Refused besides: non-default calling conventions; variadic
     /// callees (the unnamed FP arguments travel in GP registers) and a

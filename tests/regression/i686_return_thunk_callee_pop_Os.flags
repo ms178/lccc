@@ -1,0 +1,1 @@
+-m32 -Os -mfunction-return=thunk-inline -fno-asynchronous-unwind-tables

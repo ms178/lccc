@@ -143,6 +143,9 @@ pub struct FunctionInfo {
     pub is_defined: bool,
     /// No written declaration has replaced this legacy implicit declaration.
     is_implicit: bool,
+    /// The definition is an `inline` one: what a header's function is, and a
+    /// program's own external function is not.
+    is_inline_definition: bool,
     /// Whether the function is declared with __attribute__((noreturn)) or _Noreturn
     pub is_noreturn: bool,
     /// Whether the function's return type has a `const` base specifier (`const T *f()`).
@@ -167,6 +170,17 @@ pub struct FunctionInfo {
 }
 
 impl FunctionInfo {
+    /// The function was never declared: this is the `int f()` an undeclared
+    /// call brought with it.
+    pub fn is_implicit(&self) -> bool {
+        self.is_implicit
+    }
+
+    /// The function is defined, and `inline`.
+    pub fn is_inline_definition(&self) -> bool {
+        self.is_inline_definition
+    }
+
     /// Callable type, without leaking K&R body parameter declarations into
     /// function-pointer inference. Lowering still reads `params` for the ABI.
     pub(super) fn call_type(&self) -> FunctionType {
@@ -243,6 +257,28 @@ pub struct SemaResult {
     /// Every object declared at file scope, in declaration order, for the debug
     /// information's `DW_TAG_variable` set (see [`FileScopeObject`]).
     pub file_scope_objects: Vec<FileScopeObject>,
+    /// The association each `_Generic` selects, keyed by its controlling
+    /// operand, for every selection sema decided on an operand type it knew.
+    /// The qualifiers that tell `volatile int *` from `int *` and `_Atomic
+    /// int *` live in sema's records (`PtrQuals`, the symbol table's object
+    /// qualifiers), which the lowerer does not have: left to its own
+    /// qualifier-blind match it took the first association of the right
+    /// shape. It reads the verdict here and keeps its own rule for what
+    /// sema never visited.
+    pub generic_choices: FxHashMap<ExprId, (Span, u32)>,
+    /// The lvalue expressions whose object is `_Atomic`-qualified (C11
+    /// 6.2.5p27), recorded where sema met them as the operand of an
+    /// assignment, a compound assignment, `++`/`--`, or an lvalue
+    /// conversion. Reading, writing and updating such an object is an atomic
+    /// operation (6.5.2.4p2, 6.5.16.2p3: "a read-modify-write operation with
+    /// memory_order_seq_cst"), and whether an lvalue designates one is a
+    /// question about qualifiers, which only sema records. Empty in a
+    /// translation unit that never says `_Atomic`.
+    ///
+    /// Both maps carry the expression's span beside its identity: an
+    /// `ExprId` is the node's address, and a reader that finds a span other
+    /// than its own node's is looking at a stale address, not at this node.
+    pub atomic_lvalues: FxHashMap<ExprId, Span>,
 }
 
 impl Default for SemaResult {
@@ -256,6 +292,8 @@ impl Default for SemaResult {
             enumerator_refs: FxHashMap::default(),
             local_address_returns: FxHashSet::default(),
             file_scope_objects: Vec::new(),
+            generic_choices: FxHashMap::default(),
+            atomic_lvalues: FxHashMap::default(),
         }
     }
 }
@@ -323,6 +361,8 @@ pub struct SemanticAnalyzer {
     /// Association indices resolved before a _Generic's tag/typedef scope
     /// disappears. None records an unresolved selection, not a cache miss.
     generic_selections: FxHashMap<ExprId, Option<usize>>,
+    /// `TranslationUnit::uses_atomic` of the unit being analyzed.
+    unit_uses_atomic: bool,
     /// Identifier callees bound to objects, not same-named noreturn functions.
     /// Retain the binding kind after its block scope disappears.
     object_call_bindings: FxHashSet<ExprId>,
@@ -436,6 +476,16 @@ enum IConvContext<'a> {
     Argument { index: usize, callee: &'a str },
 }
 
+/// Whether a misplaced `auto` in a parameter's type is still to be
+/// reported by the walk at hand, or was by the check of the type around it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AutoCheck {
+    /// Not looked at yet: report it.
+    Pending,
+    /// The whole enclosing type has been checked already.
+    Done,
+}
+
 /// Which declarator layer owns a parameter's TOP-LEVEL `const`.
 ///
 /// The two parameter-declaration sites in this file used to carry identical
@@ -491,6 +541,7 @@ impl SemanticAnalyzer {
             current_return_type: None,
             condition_truth: FxHashMap::default(),
             generic_selections: FxHashMap::default(),
+            unit_uses_atomic: false,
             object_call_bindings: FxHashSet::default(),
             function_nesting_stack: Vec::new(),
             prior_file_function_decls: FxHashMap::default(),
@@ -523,6 +574,7 @@ impl SemanticAnalyzer {
     /// Returns Ok(()) on success, or an error count on failure.
     /// All errors are emitted through the DiagnosticEngine with source spans.
     pub fn analyze(&mut self, tu: &TranslationUnit) -> Result<(), usize> {
+        self.unit_uses_atomic = tu.uses_atomic;
         for decl in &tu.decls {
             match decl {
                 ExternalDecl::FunctionDef(func) => {
@@ -759,6 +811,7 @@ impl SemanticAnalyzer {
             prototype,
             is_defined: true,
             is_implicit: false,
+            is_inline_definition: func.attrs.is_inline(),
             is_noreturn: func.attrs.is_noreturn(),
             return_base_const: self
                 .resolve_return_base_const(&func.return_type, func.return_base_const),
@@ -868,6 +921,49 @@ impl SemanticAnalyzer {
         self.current_return_type = previous_return_type;
         self.result.type_context.pop_scope();
         self.symbol_table.pop_scope();
+    }
+
+    /// [`type_builder::apply_named_function_convention`] for a declaration,
+    /// with its two verdicts reported.
+    ///
+    /// A typedef's type is all that its uses read, so a typedef of a
+    /// pointer is given the convention.  An object's type is built again
+    /// from the syntax by the lowering, in more places than apply it: a
+    /// pointer OBJECT declared this way is refused rather than called
+    /// through with the unit's own convention.
+    fn convention_for_a_named_function_type(
+        &self,
+        ty: &mut CType,
+        declarator: &InitDeclarator,
+        is_typedef: bool,
+    ) {
+        use type_builder::NamedFunctionConvention;
+        match type_builder::apply_named_function_convention(
+            ty,
+            &declarator.attrs,
+            &declarator.derived,
+            is_typedef,
+        ) {
+            NamedFunctionConvention::Nothing | NamedFunctionConvention::Applied => {}
+            NamedFunctionConvention::Pointer(attribute) => {
+                self.diagnostics.borrow_mut().error(
+                    format!(
+                        "'{attribute}' is not supported on a pointer whose function type is \
+                         named by the declaration specifiers; declare '{}' with a typedef \
+                         that carries the attribute",
+                        declarator.name
+                    ),
+                    declarator.span,
+                );
+            }
+            NamedFunctionConvention::NotAFunction(attribute) => {
+                self.diagnostics.borrow_mut().warning_with_kind(
+                    format!("'{attribute}' attribute only applies to function types"),
+                    declarator.span,
+                    crate::common::error::WarningKind::Attributes,
+                );
+            }
+        }
     }
 
     // An absent ABI inherits a prior declaration. Explicit sysv_abi is NOT
@@ -988,10 +1084,10 @@ impl SemanticAnalyzer {
         self.check_no_nested_auto_type(&func.return_type, func.span);
         if func.is_kr {
             for p in &func.params {
-                self.check_void_param(p, VoidRole::KrParameter, func.span);
+                self.check_void_param(p, VoidRole::KrParameter, AutoCheck::Pending, func.span);
             }
         } else {
-            self.check_void_params(&func.params, func.variadic, func.span);
+            self.check_void_params(&func.params, func.variadic, AutoCheck::Pending, func.span);
         }
 
         // Register enum constants from the return type (e.g., anonymous enums
@@ -1045,6 +1141,7 @@ impl SemanticAnalyzer {
             prototype,
             is_defined: true,
             is_implicit: false,
+            is_inline_definition: func.attrs.is_inline(),
             is_noreturn: func.attrs.is_noreturn() || prior_noreturn,
             return_base_const: self
                 .resolve_return_base_const(&func.return_type, func.return_base_const)
@@ -1293,7 +1390,7 @@ impl SemanticAnalyzer {
             };
             let name = (!d.name.is_empty()).then_some(d.name.as_str());
             self.report_void_declarator(&decl.type_spec, &d.derived, name, role, d.span);
-            self.check_void_derived_params(&d.derived, d.span);
+            self.check_void_derived_params(&d.derived, AutoCheck::Pending, d.span);
         }
     }
 
@@ -1482,6 +1579,7 @@ impl SemanticAnalyzer {
                     decl.is_const(),
                     declarator.attrs.base_volatile_written(),
                     declarator.attrs.base_restrict,
+                    declarator.attrs.base_atomic,
                 ),
             );
             let mut resolved_ctype = if declarator.derived.is_empty() {
@@ -1520,6 +1618,7 @@ impl SemanticAnalyzer {
             self.result
                 .type_context
                 .set_typedef_top_cvr(&declarator.name, top_cvr);
+            self.convention_for_a_named_function_type(&mut resolved_ctype, declarator, true);
             type_builder::apply_declaration_address_space_for_object(
                 &mut resolved_ctype,
                 decl.address_space,
@@ -1593,31 +1692,44 @@ impl SemanticAnalyzer {
     }
 
     /// The parameter lists inside a declarator's function derivations.
-    fn check_void_derived_params(&self, derived: &[DerivedDeclarator], span: Span) {
+    ///
+    /// `auto` says whether a misplaced `auto` in the parameters' types is
+    /// still to be reported: not for the declarator of a record member,
+    /// whose parameters the check of the whole record has seen
+    /// ([`Self::check_no_nested_auto_type`] reads every member's
+    /// declarator).
+    fn check_void_derived_params(
+        &self,
+        derived: &[DerivedDeclarator],
+        auto: AutoCheck,
+        span: Span,
+    ) {
         for d in derived {
             if let DerivedDeclarator::Function(params, variadic, _, _)
             | DerivedDeclarator::FunctionPointer(params, variadic, _, _) = d
             {
-                self.check_void_params(params, *variadic, span);
+                self.check_void_params(params, *variadic, auto, span);
             }
         }
     }
 
     /// A prototype's parameter list.  `(void)` reaches here as an empty list;
     /// a lone unnamed `V` (`typedef void V;`) means the same and is accepted.
-    fn check_void_params(&self, params: &[ParamDecl], variadic: bool, span: Span) {
+    fn check_void_params(&self, params: &[ParamDecl], variadic: bool, auto: AutoCheck, span: Span) {
         for p in params {
             let role = VoidRole::Parameter {
                 sole: params.len() == 1,
                 variadic,
                 qualified: p.is_const || p.is_volatile,
             };
-            self.check_void_param(p, role, span);
+            self.check_void_param(p, role, auto, span);
         }
     }
 
-    fn check_void_param(&self, p: &ParamDecl, role: VoidRole, span: Span) {
-        self.check_no_nested_auto_type(&p.type_spec, span);
+    fn check_void_param(&self, p: &ParamDecl, role: VoidRole, auto: AutoCheck, span: Span) {
+        if auto == AutoCheck::Pending {
+            self.check_no_nested_auto_type(&p.type_spec, span);
+        }
         // The constraints apply to the type as declared, before `T a[2]` was
         // adjusted to `T *a` (which is all `type_spec` still says).
         let unadjusted;
@@ -1630,12 +1742,24 @@ impl SemanticAnalyzer {
         };
         self.report_void_declarator(ts, &[], p.name.as_deref(), role, span);
         if let Some(inner) = &p.fptr_params {
-            self.check_void_params(inner, p.fptr_variadic, span);
+            // The parameters of a parameter that is a function pointer are
+            // kept beside its type, where no walk of the type finds them.
+            self.check_void_params(inner, p.fptr_variadic, AutoCheck::Pending, span);
         }
     }
 
     /// The members of every struct/union defined in the type specifier,
     /// reported at the declaration (members carry no span of their own).
+    ///
+    /// A misplaced `auto` among the members is not this function's to
+    /// report: each caller checks the whole type for it once
+    /// ([`Self::check_no_nested_auto_type`], which descends into every
+    /// member of every record, and into the parameters of every member's
+    /// declarator, on its own).  Checking each member's type here as well
+    /// walked the rest of the nesting again at every level -- time
+    /// quadratic in the depth (50,000 nested records: 77 seconds, now 0.4)
+    /// and one more copy of the same error for every level the mistake is
+    /// nested at.
     fn check_void_members(&self, ts: &TypeSpecifier, span: Span) {
         let mut stack = vec![ts];
         while let Some(cur) = stack.pop() {
@@ -1654,7 +1778,7 @@ impl SemanticAnalyzer {
                                 span,
                             );
                         }
-                        self.check_void_derived_params(&f.derived, span);
+                        self.check_void_derived_params(&f.derived, AutoCheck::Done, span);
                     }
                     for f in fields.iter().rev() {
                         stack.push(&f.type_spec);
@@ -1835,6 +1959,7 @@ impl SemanticAnalyzer {
                     decl.is_const(),
                     init_decl.attrs.base_volatile_written(),
                     init_decl.attrs.base_restrict,
+                    init_decl.attrs.base_atomic,
                 );
                 type_builder::build_qualified_ctype_with_base(
                     self,
@@ -1843,6 +1968,7 @@ impl SemanticAnalyzer {
                     &init_decl.derived,
                 )
             };
+            self.convention_for_a_named_function_type(&mut full_type, init_decl, false);
             if let CType::Function(ft) = &mut full_type {
                 let prior = if init_decl.attrs.is_nested_fn() {
                     self.symbol_table.lookup_current(&init_decl.name)
@@ -1987,6 +2113,7 @@ impl SemanticAnalyzer {
                                         prototype,
                                         is_defined: false,
                                         is_implicit: false,
+                                        is_inline_definition: false,
                                         is_noreturn,
                                         return_base_const: self.resolve_return_base_const(
                                             &decl.type_spec,
@@ -2073,6 +2200,7 @@ impl SemanticAnalyzer {
                             prototype,
                             is_defined: false,
                             is_implicit: false,
+                            is_inline_definition: false,
                             is_noreturn,
                             return_base_const,
                             return_pointer_const_levels: return_levels,
@@ -2221,6 +2349,7 @@ impl SemanticAnalyzer {
                         decl.is_const(),
                         init_decl.attrs.base_volatile_written(),
                         init_decl.attrs.base_restrict,
+                        init_decl.attrs.base_atomic,
                     ),
                 )
             });
@@ -3946,50 +4075,27 @@ impl SemanticAnalyzer {
                     discarded && matches!(op, UnaryOp::PreInc | UnaryOp::PreDec),
                     2,
                 );
-                if let Some(ty) = self.constraint_operand(operand) {
-                    let message = match op {
-                        UnaryOp::PreInc => operand_constraints::increment(true, &ty),
-                        UnaryOp::PreDec => operand_constraints::increment(false, &ty),
-                        _ => operand_constraints::unary(*op, &ty),
-                    };
-                    self.constraint_error(message, *span);
-                }
-                if matches!(op, UnaryOp::PreInc | UnaryOp::PreDec) {
-                    // `p++` on a pointer to an undefined record type steps by a
-                    // size that is not known: gcc-16.2's own wording, at the
-                    // operator.
-                    self.check_incomplete_pointer_step(operand, *span, *op == UnaryOp::PreInc);
-                    if !self.check_ext_vector_assignable(operand, *span)
-                        && !self.check_ext_vector_step(operand, *op == UnaryOp::PreInc, *span)
-                    {
-                        self.check_lvalue_operand(operand, *span);
-                        let verb = if *op == UnaryOp::PreInc {
-                            "increment"
-                        } else {
-                            "decrement"
-                        };
-                        self.check_readonly_mutation(operand, *span, verb);
+                match op {
+                    UnaryOp::PreInc => self.check_step_operand(operand, true, *span),
+                    UnaryOp::PreDec => self.check_step_operand(operand, false, *span),
+                    _ => {
+                        // `~` of a builtin's floating result
+                        // (`~__builtin_sqrt(x)`) is judged as `~` of any
+                        // floating value is.
+                        let operand_type = self.constraint_operand(operand).or_else(|| {
+                            (*op == UnaryOp::BitNot)
+                                .then(|| self.floating_builtin_operand(operand))
+                                .flatten()
+                        });
+                        if let Some(ty) = operand_type {
+                            self.constraint_error(operand_constraints::unary(*op, &ty), *span);
+                        }
                     }
                 }
             }
             Expr::PostfixOp(op, operand, span) => {
                 self.analyze_write_operand(operand, discarded, 2);
-                if let Some(ty) = self.constraint_operand(operand) {
-                    let message = operand_constraints::increment(*op == PostfixOp::PostInc, &ty);
-                    self.constraint_error(message, *span);
-                }
-                self.check_incomplete_pointer_step(operand, *span, *op == PostfixOp::PostInc);
-                if !self.check_ext_vector_assignable(operand, *span)
-                    && !self.check_ext_vector_step(operand, *op == PostfixOp::PostInc, *span)
-                {
-                    self.check_lvalue_operand(operand, *span);
-                    let verb = if *op == PostfixOp::PostInc {
-                        "increment"
-                    } else {
-                        "decrement"
-                    };
-                    self.check_readonly_mutation(operand, *span, verb);
-                }
+                self.check_step_operand(operand, *op == PostfixOp::PostInc, *span);
             }
             Expr::Assign(lhs, rhs, span) => {
                 self.analyze_write_operand(lhs, discarded, 1);
@@ -4402,6 +4508,20 @@ impl SemanticAnalyzer {
             .expr_type_checker()
             .generic_selection_index(controlling, associations);
         self.generic_selections.insert(expr.id(), selected);
+        // The verdict for the lowerer, when it rests on a known operand type
+        // (a type operand always is one).
+        if let Some(index) = selected {
+            let known = matches!(controlling, Expr::TypeOperand(..))
+                || self
+                    .expr_type_checker()
+                    .infer_expr_ctype(controlling)
+                    .is_some();
+            if known {
+                self.result
+                    .generic_choices
+                    .insert(controlling.id(), (controlling.span(), index as u32));
+            }
+        }
     }
 
     /// A call: builtin argument rules, implicit declarations, noreturn
@@ -5052,6 +5172,25 @@ impl SemanticAnalyzer {
         if let Some(ctype) = checker.infer_expr_ctype(expr) {
             self.result.expr_types.insert(expr.id(), ctype);
         }
+        // An lvalue that designates an `_Atomic` object, for the lowerer
+        // (`SemaResult::atomic_lvalues`). Only the forms that can designate
+        // an object are asked, and none in a unit without the keyword.
+        if self.unit_uses_atomic
+            && matches!(
+                expr,
+                Expr::Identifier(..)
+                    | Expr::Deref(..)
+                    | Expr::ArraySubscript(..)
+                    | Expr::MemberAccess(..)
+                    | Expr::PointerMemberAccess(..)
+            )
+            && self
+                .expr_type_checker()
+                .lvalue_object_cvr(expr)
+                .is_some_and(|cvr| cvr & PtrQuals::ATOMIC != 0)
+        {
+            self.result.atomic_lvalues.insert(expr.id(), expr.span());
+        }
     }
 
     /// Try to evaluate an expression as a compile-time constant using
@@ -5103,9 +5242,10 @@ impl SemanticAnalyzer {
 
     /// The type of `expr` as the operand constraints judge it: the decayed
     /// value type, `None` when unknown. A `void` type counts only where it is
-    /// exact -- a cast to `void`, or a call to a declared, non-builtin
-    /// function -- because builtin signatures are not all modelled and a
-    /// wrong `void` would reject a valid program.
+    /// exact -- a cast to `void`, a call to a declared, non-builtin function,
+    /// or a library builtin with GCC's prototype -- because the other builtin
+    /// signatures are not all modelled and a wrong `void` would reject a
+    /// valid program.
     fn constraint_operand(&self, expr: &Expr) -> Option<CType> {
         // GCC types `c ? v() : 1` as `void` (its one-void-arm extension), so
         // using the value is the void-value error.
@@ -5119,11 +5259,16 @@ impl SemanticAnalyzer {
         // `__builtin_ia32_*` vector builtins are declared to return a vector
         // struct but yield a pointer to the result slot, which
         // `__CCC_M128I_FROM_BUILTIN(e)` = `*(__m128i *)(e)` dereferences.
+        //
+        // A library builtin is the exception: its type is the result of
+        // GCC's prototype of it (`__builtin_strlen(s)` is a `size_t`,
+        // `__builtin_free(p)` a `void`), and the call is lowered by that
+        // prototype.
         if let Expr::FunctionCall(callee, ..) = expr {
-            if matches!(callee.as_ref(), Expr::Identifier(name, _) if builtins::is_builtin(name)
-                && name != "__builtin_choose_expr")
-            {
-                return None;
+            if let Expr::Identifier(name, _) = callee.as_ref() {
+                if builtins::is_builtin(name) && name != "__builtin_choose_expr" {
+                    return builtins::libc_builtin_prototype(name).map(|p| p.result.ctype());
+                }
             }
         }
         let ty = self.expr_type_checker().infer_value_ctype(expr)?;
@@ -5131,6 +5276,71 @@ impl SemanticAnalyzer {
             return None;
         }
         Some(ty)
+    }
+
+    /// The result type of a builtin call, when it is a real floating or a
+    /// complex type.
+    ///
+    /// [`Self::constraint_operand`] has no type for a builtin call: what a
+    /// builtin is declared to return is not always what lowering gives it
+    /// (the vector builtins yield an address), and some return the type of
+    /// an argument. A floating result is neither: no builtin declared to
+    /// return a floating type yields anything else. That is enough for the
+    /// operators that take integers only, where one floating operand is the
+    /// violation whatever the other is. Unjudged, `__builtin_sqrt(x) & 1`,
+    /// `d % __builtin_popcount(n)` and, from the SIMD headers, a `double`
+    /// handed to a mask parameter went to the code generator, which has no
+    /// such instruction and stopped with an internal error.
+    fn floating_builtin_operand(&self, expr: &Expr) -> Option<CType> {
+        self.builtin_call_ctype(expr)
+            .filter(|ty| operand_constraints::is_real_float(ty) || ty.is_complex())
+    }
+
+    /// What a builtin call is declared to yield, as a value type. Exact for
+    /// the scalar builtins and not for every builtin (see
+    /// [`Self::floating_builtin_operand`]): only for naming an operand in a
+    /// diagnostic another operand has already decided.
+    fn builtin_call_ctype(&self, expr: &Expr) -> Option<CType> {
+        let Expr::FunctionCall(callee, ..) = expr else {
+            return None;
+        };
+        if !matches!(callee.as_ref(), Expr::Identifier(name, _) if builtins::is_builtin(name)) {
+            return None;
+        }
+        self.expr_type_checker().infer_value_ctype(expr)
+    }
+
+    /// The operand types of an integer-only operator (`%`, `&`, `|`, `^`,
+    /// `<<`, `>>`) one of whose operands [`Self::constraint_operand`] does
+    /// not type, when the operator is known to be violated all the same: an
+    /// operand is floating for certain (an exactly typed one, or a builtin's
+    /// floating result). The other operand is then named by its declared
+    /// type; where it has none that is an arithmetic type, nothing is
+    /// returned and the lowering, which knows every type, says it.
+    fn integer_only_operands(
+        &self,
+        op: BinOp,
+        lhs: (&Expr, Option<CType>),
+        rhs: (&Expr, Option<CType>),
+    ) -> Option<(CType, CType)> {
+        if !operand_constraints::integer_operands_only(op) {
+            return None;
+        }
+        let floating = |ty: &CType| operand_constraints::is_real_float(ty) || ty.is_complex();
+        let decided = |(expr, exact): &(&Expr, Option<CType>)| match exact {
+            Some(ty) => floating(ty),
+            None => self.floating_builtin_operand(expr).is_some(),
+        };
+        if !decided(&lhs) && !decided(&rhs) {
+            return None;
+        }
+        let named = |(expr, exact): (&Expr, Option<CType>)| {
+            exact.or_else(|| {
+                self.builtin_call_ctype(expr)
+                    .filter(|ty| ty.is_integer() || floating(ty))
+            })
+        };
+        Some((named(lhs)?, named(rhs)?))
     }
 
     /// The type of `expr` for the expression-level constraints that inspect
@@ -5192,8 +5402,9 @@ impl SemanticAnalyzer {
     }
 
     /// Whether an inferred `void` type of `expr` can be trusted: a `(void)`
-    /// cast, or a call to a declared non-builtin function. Callers must have
-    /// inferred `void` first.
+    /// cast, a call to a declared non-builtin function, or a call of a
+    /// library builtin GCC's prototype gives no result
+    /// (`__builtin_abort()`). Callers must have inferred `void` first.
     fn is_exact_void(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Cast(TypeSpecifier::Void, ..) => true,
@@ -5217,7 +5428,9 @@ impl SemanticAnalyzer {
             Expr::FunctionCall(callee, _, _) => matches!(
                 callee.as_ref(),
                 Expr::Identifier(name, _)
-                    if self.result.functions.contains_key(name) && !builtins::is_builtin(name)
+                    if (self.result.functions.contains_key(name) && !builtins::is_builtin(name))
+                        || builtins::libc_builtin_prototype(name)
+                            .is_some_and(|p| p.result == builtins::LibcType::Void)
             ),
             _ => false,
         }
@@ -5321,9 +5534,12 @@ impl SemanticAnalyzer {
                 bit_width,
             }
         }
-        let (Some(lt), Some(rt)) = (self.constraint_operand(lhs), self.constraint_operand(rhs))
-        else {
-            return;
+        let (lt, rt) = match (self.constraint_operand(lhs), self.constraint_operand(rhs)) {
+            (Some(lt), Some(rt)) => (lt, rt),
+            (lt, rt) => match self.integer_only_operands(op, (lhs, lt), (rhs, rt)) {
+                Some(pair) => pair,
+                None => return,
+            },
         };
         if matches!(
             op,
@@ -5421,7 +5637,8 @@ impl SemanticAnalyzer {
                 let distinct = if a_void || b_void {
                     !matches!(op, BinOp::Eq | BinOp::Ne) && a_void != b_void
                 } else {
-                    pointee_compat_at(a, b, false) == PtrCompat::Incompatible
+                    a_space.atomic_conflict(*b_space)
+                        || pointee_compat_at(a, b, false) == PtrCompat::Incompatible
                 };
                 if distinct {
                     self.diagnostics.borrow_mut().warning_with_kind(
@@ -6713,6 +6930,18 @@ dereference it before applying '->' to it?"
                 span,
             );
         }
+        self.check_argument_conversions(name, args, params);
+    }
+
+    /// Each argument of a call of `name` against the parameter it is
+    /// converted to, as if by assignment (C23 6.5.2.2p7); how many arguments
+    /// the call may have is the caller's to judge.
+    fn check_argument_conversions(
+        &self,
+        name: &str,
+        args: &[Expr],
+        params: &[(CType, Option<String>)],
+    ) {
         let checker = self.expr_type_checker();
         // Arguments past the prototype only need a value (C23 6.5.2.2p7).
         for arg in args.iter().skip(params.len()) {
@@ -8359,6 +8588,22 @@ dereference it before applying '->' to it?"
                     return None;
                 }
                 let name = f.name.clone().unwrap_or_default();
+                // A bit-field is not an object an atomic operation can
+                // address: GCC 16.2's constraint and wording (Clang 23
+                // refuses it as a "non-integral type").
+                if f.bit_width.is_some()
+                    && self
+                        .field_own_cvr(f)
+                        .is_some_and(|cvr| cvr & PtrQuals::ATOMIC != 0)
+                {
+                    self.diagnostics.borrow_mut().error(
+                        format!(
+                            "bit-field '{}' has atomic type",
+                            f.name.as_deref().unwrap_or("<anonymous>")
+                        ),
+                        f.span,
+                    );
+                }
                 let bit_width = f
                     .bit_width
                     .as_ref()
@@ -8474,6 +8719,7 @@ dereference it before applying '->' to it?"
                         prototype: None,
                         is_defined: false,
                         is_implicit: true,
+                        is_inline_definition: false,
                         is_noreturn: false,
                         return_base_const: false,
                         return_pointer_const_levels: 0,
@@ -8488,26 +8734,57 @@ dereference it before applying '->' to it?"
         }
     }
 
+    /// How many arguments a library function called without a declaration
+    /// takes: a builtin's prototype says it (`__builtin_tan`), and for the
+    /// plain names (`memcpy(d, s)` in a dialect with implicit declarations)
+    /// the table of GCC's verdicts does.
     fn check_libc_builtin_arity(&self, name: &str, argc: usize, span: Span) {
-        let Some(arity) = libc_builtin_arity::libc_builtin_arity(name) else {
-            return;
+        let (min_args, variadic) = match builtins::libc_builtin_prototype(name) {
+            Some(prototype) => (prototype.parameters.len(), prototype.variadic),
+            None => match libc_builtin_arity::libc_builtin_arity(name) {
+                Some(arity) => (arity.min_args, arity.variadic),
+                None => return,
+            },
         };
-        let too_few = argc < arity.min_args;
-        if !too_few && (arity.variadic || argc == arity.min_args) {
+        let too_few = argc < min_args;
+        if !too_few && (variadic || argc == min_args) {
             return;
         }
-        let expected = if arity.variadic { "at least " } else { "" };
+        let expected = if variadic { "at least " } else { "" };
         self.diagnostics.borrow_mut().error(
             format!(
                 "{} arguments to function '{}'; expected {}{}, have {}",
                 if too_few { "too few" } else { "too many" },
                 name,
                 expected,
-                arity.min_args,
+                min_args,
                 argc,
             ),
             span,
         );
+    }
+
+    /// The arguments of a call of a library builtin against GCC's prototype
+    /// of it; `false` for a name that has none.
+    ///
+    /// Nothing checked them: the builtin has no declaration for the call
+    /// checker to read, so `__builtin_strlen(5)`, `__builtin_sqrt("a")` and
+    /// `__builtin_memcpy(d, s, p)` with a pointer `p` were accepted in
+    /// silence and lowered as whatever conversion the two IR types named.
+    /// The number of arguments is judged where the call is seen
+    /// (`check_libc_builtin_arity`).
+    fn check_library_builtin_call(&self, name: &str, args: &[Expr]) -> bool {
+        let Some(prototype) = builtins::libc_builtin_prototype(name) else {
+            return false;
+        };
+        let va_list = self.result.type_context.typedefs.get("__builtin_va_list");
+        let params: Vec<(CType, Option<String>)> = prototype
+            .parameters
+            .iter()
+            .map(|parameter| (parameter.parameter_ctype(va_list), None))
+            .collect();
+        self.check_argument_conversions(name, args, &params);
+        true
     }
 
     fn check_c2y_builtin_call(&mut self, name: &str, args: &[Expr], span: Span) {
@@ -8681,6 +8958,11 @@ dereference it before applying '->' to it?"
     /// than duplicating arity, pointer, record, and conversion rules here.
     /// Returning true means the name was handled, including an arity error.
     fn check_gcc17_builtin_call(&self, name: &str, args: &[Expr], span: Span) -> bool {
+        // A library builtin has GCC's prototype; the four below are builtins
+        // GCC gives no type as a value, and have no library function.
+        if self.check_library_builtin_call(name, args) {
+            return true;
+        }
         let void_ptr = || CType::Pointer(Box::new(CType::Void), PtrQuals::GENERIC);
         let const_void_ptr = || {
             CType::Pointer(
@@ -8688,54 +8970,23 @@ dereference it before applying '->' to it?"
                 PtrQuals::recorded(AddressSpace::Default, PtrQuals::CONST),
             )
         };
-        let const_char_ptr = || {
-            CType::Pointer(
-                Box::new(CType::Char),
-                PtrQuals::recorded(AddressSpace::Default, PtrQuals::CONST),
-            )
-        };
-        let double_ptr = || CType::Pointer(Box::new(CType::Double), PtrQuals::GENERIC);
-        let float_ptr = || CType::Pointer(Box::new(CType::Float), PtrQuals::GENERIC);
         let param = |ty| (ty, None);
         let size_t = if crate::common::types::target_is_32bit() {
             CType::UInt
         } else {
             CType::ULong
         };
-        let const_void_param = param(const_void_ptr());
-        let const_char_param = param(const_char_ptr());
-        let size_param = param(size_t);
         let params = match name {
-            // GCC's GNU aliases have no ordinary declaration to validate the
-            // call against. Their libc signatures still matter: a wrong
-            // pointer or width here is a silent ABI miscompile, not merely a
-            // missing diagnostic.
-            "__builtin_bcmp" => {
-                vec![
-                    const_void_param.clone(),
-                    const_void_param.clone(),
-                    size_param,
-                ]
-            }
-            "__builtin_bzero" => vec![param(void_ptr()), size_param],
-            "__builtin_bcopy" => {
-                vec![const_void_param, param(void_ptr()), size_param]
-            }
-            "__builtin_strdup" => vec![const_char_param],
-            "__builtin_strndup" => vec![const_char_param, size_param],
-            "__builtin_ilogb" => vec![param(CType::Double)],
-            "__builtin_modf" => vec![param(CType::Double), param(double_ptr())],
-            "__builtin_modff" => vec![param(CType::Float), param(float_ptr())],
-            "__builtin_strncasecmp" => {
-                vec![const_char_param.clone(), const_char_param, size_param]
-            }
             "__builtin_memcmp_eq" => {
-                vec![const_void_param.clone(), const_void_param, size_param]
+                vec![
+                    param(const_void_ptr()),
+                    param(const_void_ptr()),
+                    param(size_t),
+                ]
             }
             "__builtin_stack_save" => Vec::new(),
             "__builtin_stack_restore" => vec![param(void_ptr())],
             "__builtin_cexpi" => vec![param(CType::Double)],
-            "__builtin_cpow" => vec![param(CType::ComplexDouble), param(CType::ComplexDouble)],
             _ => return false,
         };
         self.check_call_arguments(name, args, &params, false, span);
@@ -10458,6 +10709,55 @@ dereference it before applying '->' to it?"
         }
     }
 
+    /// The operand of `++` or `--`, prefix or postfix (C11 6.5.2.4p1,
+    /// 6.5.3.1p1): a modifiable lvalue of real or pointer type.
+    fn check_step_operand(&self, operand: &Expr, increment: bool, span: Span) {
+        // An array or a function designator is said once, as GCC says it,
+        // and none of the other checks of a step applies to it.
+        if self.check_designator_step(operand, increment, span) {
+            return;
+        }
+        if let Some(ty) = self.constraint_operand(operand) {
+            self.constraint_error(operand_constraints::increment(increment, &ty), span);
+        }
+        // `p++` on a pointer to an undefined record type steps by a size
+        // that is not known: gcc-16.2's own wording, at the operator.
+        self.check_incomplete_pointer_step(operand, span, increment);
+        if !self.check_ext_vector_assignable(operand, span)
+            && !self.check_ext_vector_step(operand, increment, span)
+        {
+            self.check_lvalue_operand(operand, span);
+            let verb = if increment { "increment" } else { "decrement" };
+            self.check_readonly_mutation(operand, span, verb);
+        }
+    }
+
+    /// `++` and `--` of an array or of a function designator (C11 6.5.2.4p1,
+    /// 6.5.3.1p1: a modifiable lvalue of real or pointer type). The operand
+    /// converts to a pointer value, and a value is nothing to step: GCC
+    /// 16.2 says `lvalue required as increment operand`. lccc stepped the
+    /// address it had taken. Judged on the operand's own type, before the
+    /// conversion: a parameter written as an array is a pointer and steps.
+    /// Returns whether it reported.
+    fn check_designator_step(&self, operand: &Expr, increment: bool, span: Span) -> bool {
+        // A string literal is an array too, whatever type inference calls
+        // the value it becomes.
+        let designator = matches!(
+            operand,
+            Expr::StringLiteral(..) | Expr::WideStringLiteral(..) | Expr::Char16StringLiteral(..)
+        ) || matches!(
+            self.expr_type_checker().infer_expr_ctype(operand),
+            Some(CType::Array(..) | CType::Function(_))
+        );
+        if designator {
+            let what = if increment { "increment" } else { "decrement" };
+            self.diagnostics
+                .borrow_mut()
+                .error(format!("lvalue required as {what} operand"), span);
+        }
+        designator
+    }
+
     /// GCC 16.2 rejects an assignment whose left operand has array type
     /// with `assignment to expression with array type` (C11 6.5.16p1),
     /// reported BEFORE the const check (measured: `const int a[2]` says
@@ -10470,13 +10770,23 @@ dereference it before applying '->' to it?"
         // The assigned expression's own type decides: `*a` of a 1-D array
         // is the element (a legal assignment), `*a` of a 2-D array is the
         // inner array (measured on gcc-16.2.0), and `a` itself is the array.
-        let is_array = matches!(tc.infer_expr_ctype(target), Some(CType::Array(..)));
+        let target_type = tc.infer_expr_ctype(target);
+        let is_array = matches!(target_type, Some(CType::Array(..)));
         if is_array {
             self.diagnostics
                 .borrow_mut()
                 .error("assignment to expression with array type".to_string(), span);
         }
-        is_array
+        // A function designator is no object to assign to either (`f = g`,
+        // `f -= 1`): GCC's wording for it. lccc stored through the address.
+        let is_function = matches!(target_type, Some(CType::Function(_)));
+        if is_function {
+            self.diagnostics.borrow_mut().error(
+                "lvalue required as left operand of assignment".to_string(),
+                span,
+            );
+        }
+        is_array || is_function
     }
 
     /// Is `target` the selection of a BIT-FIELD member (through `.`, `->`, or
@@ -11092,6 +11402,7 @@ dereference it before applying '->' to it?"
                 param.is_const,
                 param.volatile_written(),
                 param.base_restrict,
+                param.is_atomic,
             ),
         )
     }
@@ -11116,7 +11427,12 @@ dereference it before applying '->' to it?"
     }
 
     fn field_ctype(&self, f: &StructFieldDecl) -> CType {
-        let written = written_cvr(f.base_const, f.base_volatile_written(), f.base_restrict);
+        let written = written_cvr(
+            f.base_const,
+            f.base_volatile_written(),
+            f.base_restrict,
+            f.base_atomic,
+        );
         // Resolved vector sizes are already `TypeSpecifier::Vector` nodes
         // (see Parser::apply_pending_vector_attr). A size that needed sema's
         // layout engine is resolved here and inserted at the same position.
@@ -11163,7 +11479,12 @@ dereference it before applying '->' to it?"
     /// a qualifier (`fold_simple_derived`), so a folded star's own bits are
     /// exactly none.
     fn field_own_cvr(&self, f: &StructFieldDecl) -> Option<u8> {
-        let written = written_cvr(f.base_const, f.base_volatile_written(), f.base_restrict);
+        let written = written_cvr(
+            f.base_const,
+            f.base_volatile_written(),
+            f.base_restrict,
+            f.base_atomic,
+        );
         if !f.derived.is_empty() {
             let ty = self.field_ctype(f);
             return type_builder::declarator_own_cvr(&f.derived, &ty, || {
@@ -11392,8 +11713,8 @@ pub(super) fn fold_to_type(
     ty: &CType,
 ) -> Option<FoldedValue> {
     use crate::common::long_double::{
-        f64_to_f128_bytes_lossless, f128_bytes_to_f32, f128_bytes_to_f64, i128_to_f128_bytes,
-        long_double_value_bytes,
+        f64_to_f128_bytes_lossless, f128_bytes_to_f32, f128_bytes_to_f64,
+        i128_to_long_double_bytes, long_double_value_bytes, u128_to_long_double_bytes,
     };
     // A long double constant as the target holds it: on x87 its bytes may
     // carry a wider intermediate than the 64-bit significand.
@@ -11406,29 +11727,43 @@ pub(super) fn fold_to_type(
             Some(source.map_or(v, |s| integer_value_in_type(v, s)))
         }
     };
+    // An `unsigned __int128` fills its carrier: a set top bit is a value
+    // bit there, and a sign everywhere else.
+    let unsigned128 = source.is_some_and(|s| matches!(s, CType::UInt128));
+    // A floating value truncated toward zero, where the integer type `ty`
+    // holds the result (C11 6.3.1.4p1; outside its range the conversion is
+    // undefined, and saturating in a narrower carrier first is wrong for a
+    // value an `unsigned long` does hold: `const unsigned long u = 1e19;`).
+    let truncated = |d: f64| -> Option<i128> {
+        let whole = d.trunc();
+        let bits = (ty.size() * 8).min(64) as i32;
+        let (low, high) = if ty.is_signed() {
+            (-(2f64.powi(bits - 1)), 2f64.powi(bits - 1))
+        } else {
+            (0.0, 2f64.powi(bits))
+        };
+        // A NaN fails both comparisons.
+        (whole >= low && whole < high).then_some(whole as i128)
+    };
     match ty {
         CType::Float => Some(FoldedValue::Float(f64::from(match (integer, value) {
+            (Some(v), _) if unsigned128 => v as u128 as f32,
             (Some(v), _) => v as f32,
             // One rounding, not two through f64.
             (None, IrConst::LongDouble(_, bytes)) => f128_bytes_to_f32(&long_double(&bytes)),
             (None, other) => other.to_f64()? as f32,
         }))),
         CType::Double => Some(FoldedValue::Float(match (integer, value) {
+            (Some(v), _) if unsigned128 => v as u128 as f64,
             (Some(v), _) => v as f64,
             (None, IrConst::LongDouble(_, bytes)) => f128_bytes_to_f64(&long_double(&bytes)),
             (None, other) => other.to_f64()?,
         })),
         CType::LongDouble => {
             let bytes = match (integer, value) {
-                // Past 113 significant bits binary128 rounds, and x87 would
-                // round that again.
-                (Some(v), _) => {
-                    let m = v.unsigned_abs();
-                    if m != 0 && 128 - m.leading_zeros() - m.trailing_zeros() > 113 {
-                        return None;
-                    }
-                    long_double(&i128_to_f128_bytes(v))
-                }
+                // One rounding, at the precision the long double has.
+                (Some(v), _) if unsigned128 => u128_to_long_double_bytes(v as u128),
+                (Some(v), _) => i128_to_long_double_bytes(v),
                 (None, IrConst::LongDouble(_, bytes)) => long_double(&bytes),
                 (None, other) => f64_to_f128_bytes_lossless(other.to_f64()?),
             };
@@ -11454,9 +11789,9 @@ pub(super) fn fold_to_type(
                     if f64_to_f128_bytes_lossless(d) != bytes {
                         return None;
                     }
-                    i128::from(d as i64)
+                    truncated(d)?
                 }
-                (None, other) => i128::from(other.to_f64()? as i64),
+                (None, other) => truncated(other.to_f64()?)?,
             };
             if ty.size() > 8 {
                 // A 128-bit object is carried in the i64 `FoldedValue`, so it
@@ -11484,10 +11819,13 @@ pub(super) fn fold_to_type(
 }
 
 /// The qualifiers written in a declaration's specifiers, as `PtrQuals` bits.
-fn written_cvr(is_const: bool, is_volatile: bool, is_restrict: bool) -> u8 {
+/// `is_volatile` is the keyword (`base_volatile_written`), not the access
+/// flag `_Atomic` sets with it; `is_atomic` is `_Atomic` itself.
+fn written_cvr(is_const: bool, is_volatile: bool, is_restrict: bool, is_atomic: bool) -> u8 {
     u8::from(is_const) * PtrQuals::CONST
         | u8::from(is_volatile) * PtrQuals::VOLATILE
         | u8::from(is_restrict) * PtrQuals::RESTRICT
+        | u8::from(is_atomic) * PtrQuals::ATOMIC
 }
 
 impl SemanticAnalyzer {
@@ -11971,12 +12309,22 @@ fn enum_matches_integer(a: &CType, b: &CType) -> bool {
 /// The qualifiers of `from`'s pointee that pointer type `to`'s pointee lacks,
 /// when both are recorded (see `PtrQuals`), and whether that pointee is an
 /// array (its elements carry them).
+///
+/// `_Atomic` alone is never a discarded qualifier. Between two object types
+/// it makes the pointers incompatible (`pointer_argument_compat`), so the
+/// only conversion that reaches here with one is to or from `void *`, and
+/// there "assignments between atomic and non-atomic objects are OK" (GCC's
+/// `convert_for_assignment` masks it out of the test): `void *p = &flag;`
+/// and `memcpy(dst, &flag, n)` discard nothing. When another qualifier is
+/// dropped beside it, GCC names both (`volatile _Atomic int v; void *p =
+/// &v;`: "discards '_Atomic volatile' qualifier"), so the returned bits
+/// keep it for the message.
 fn discarded_pointee_qualifiers(from: &CType, to: &CType) -> Option<(u8, bool)> {
     let (CType::Pointer(from_inner, from_quals), CType::Pointer(_, to_quals)) = (from, to) else {
         return None;
     };
     let dropped = from_quals.cvr()? & !to_quals.cvr()?;
-    (dropped != 0).then(|| (dropped, matches!(**from_inner, CType::Array(..))))
+    (dropped & !PtrQuals::ATOMIC != 0).then(|| (dropped, matches!(**from_inner, CType::Array(..))))
 }
 
 fn pointee_compat(from: &CType, to: &CType) -> PtrCompat {
@@ -12089,6 +12437,13 @@ fn pointer_argument_compat(from: &CType, to: &CType) -> PtrCompat {
             }
             if **from_inner == CType::Void || **to_inner == CType::Void {
                 return PtrCompat::Compatible;
+            }
+            // `_Atomic T` and `T` are not compatible types (C11 6.2.5p27),
+            // so neither pointer converts to the other: gcc-16.2 and
+            // clang-23 both refuse `int *p = &atomic_int_object;` and its
+            // converse, where the other qualifiers are merely discarded.
+            if from_space.atomic_conflict(*to_space) {
+                return PtrCompat::Incompatible;
             }
             pointee_compat(from_inner, to_inner)
         }
@@ -13015,6 +13370,72 @@ mod kr_prototype_tests {
         sema.diagnostics.borrow_mut().set_warning_config(config);
         let result = sema.analyze(&tu);
         (sema, result)
+    }
+
+    /// One misplaced `auto` is one error, however deep it is nested.
+    ///
+    /// The member walk used to check every member's type for it at every
+    /// level of nesting, on top of the check of the whole type its callers
+    /// make: the same mistake was reported once per level it was nested at
+    /// and once more (four times for the first fixture), and a declaration
+    /// nested N records deep took time quadratic in N.
+    #[test]
+    fn a_misplaced_auto_is_reported_once_at_any_depth() {
+        for (source, errors) in [
+            (
+                "struct A { struct B { struct C { __auto_type x; } c; } b; } a;",
+                1,
+            ),
+            ("struct D { __auto_type y; } d;", 1),
+            (
+                "void f(void) { (void)sizeof(struct E { struct F { __auto_type z; } f; }); }",
+                1,
+            ),
+            ("typedef struct G { struct H { __auto_type w; } h; } G;", 1),
+            (
+                "void m(void) { (void)(struct { struct { __auto_type q; } i; }){0}; }",
+                1,
+            ),
+            // Two mistakes, at different depths: two errors.
+            (
+                "struct N { union { struct { __auto_type r; } s; } u; __auto_type t; } n;",
+                2,
+            ),
+            // The parameter of a member's declarator, and of a parameter
+            // that is itself a function pointer.
+            ("struct P { void (*fp)(__auto_type p); } p;", 1),
+            (
+                "struct Q { void (*cb)(void (*inner)(__auto_type x)); } q;",
+                1,
+            ),
+            ("void g(__auto_type p);", 1),
+            ("void g2(void (*cb)(void (*inner)(__auto_type x)));", 1),
+            ("int k = sizeof(__auto_type *);", 1),
+        ] {
+            let (sema, result) = analyze(source);
+            assert!(result.is_err(), "must be rejected: {source}");
+            assert_eq!(
+                sema.diagnostics.borrow().error_count(),
+                errors,
+                "one error for each misplaced `auto`: {source}"
+            );
+        }
+    }
+
+    /// The same at a depth no person writes.  One error means the walk met
+    /// the mistake once, which is also what makes it linear in the depth:
+    /// the old walk reported it 66 times here, and spent 77 seconds on the
+    /// 50,000 levels `scripts/check_deep_nesting_robustness.py` generates
+    /// (0.4 now).
+    #[test]
+    fn a_misplaced_auto_sixty_four_records_deep_is_one_error() {
+        let mut body = String::from("__auto_type x;");
+        for i in 0..64 {
+            body = format!("struct t{i} {{ {body} }} s;");
+        }
+        let (sema, result) = analyze(&format!("struct top {{ {body} }} v;"));
+        assert!(result.is_err());
+        assert_eq!(sema.diagnostics.borrow().error_count(), 1);
     }
 
     #[test]

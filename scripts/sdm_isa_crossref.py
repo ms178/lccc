@@ -1214,6 +1214,10 @@ def row_helper(body: str) -> str | None:
     return calls[-1] if calls else None
 
 
+# `encode_system_table`'s ModR/M digit by mnemonic: SGDT, SIDT, LGDT, LIDT.
+SYSTEM_TABLE_DIGIT = {"sgdt": 0, "sidt": 1, "lgdt": 2, "lidt": 3}
+
+
 def model_row(row: dict, b64: bool = False, name: str | None = None) -> list[dict] | None:
     """Interpret one encoder row as SDM-comparable encodings.
 
@@ -1248,6 +1252,15 @@ def model_row(row: dict, b64: bool = False, name: str | None = None) -> list[dic
                             for enc in model_row(target, False, name + suffix) or []] or None
                 return model_row(target, False, name)
         return None
+    if helper == "encode_system_table":
+        # `0F 01 /digit` with a memory operand; the helper takes the digit
+        # from the mnemonic (after its `l`/`q` suffix), so the row says
+        # nothing of it and the name does.
+        digit = SYSTEM_TABLE_DIGIT.get((name or "").rstrip("lq"))
+        if digit is None:
+            return None
+        return [dict(family="legacy", map="0f", pp="none", w=None,
+                     opcode=0x01, modrm=True, reg=digit)]
     if helper == "encode_sse4a_bits":
         args = call_args(body, helper)
         if args is None or len(args) != 2 or args[1] not in ("true", "false"):

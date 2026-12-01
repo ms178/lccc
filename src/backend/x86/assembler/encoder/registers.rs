@@ -132,55 +132,41 @@ pub(crate) fn is_segment_reg(name: &str) -> bool {
     matches!(name, "es" | "cs" | "ss" | "ds" | "fs" | "gs")
 }
 
-pub(crate) fn is_control_reg(name: &str) -> bool {
-    matches!(name, "cr0" | "cr2" | "cr3" | "cr4" | "cr8")
+/// The number behind a register family's name, `0..=last`, written the one
+/// way a register is: no sign and no leading zero (`%cr01` is no register).
+pub(crate) fn numbered_register(digits: &str, last: u8) -> Option<u8> {
+    let plain = match digits.as_bytes() {
+        [digit] => digit.is_ascii_digit(),
+        [first, second] => (b'1'..=b'9').contains(first) && second.is_ascii_digit(),
+        _ => false,
+    };
+    if !plain {
+        return None;
+    }
+    digits.parse::<u8>().ok().filter(|&number| number <= last)
 }
 
+/// `%cr0`-`%cr15`.  Every number encodes, as in GNU as; which of them a
+/// processor has is the program's business.  (Only `%cr0`, `%cr2`-`%cr4`
+/// and `%cr8` were known: `mov %cr1, %rax` was "bad register".)
 pub(crate) fn control_reg_num(name: &str) -> Option<u8> {
-    match name {
-        "cr0" => Some(0),
-        "cr2" => Some(2),
-        "cr3" => Some(3),
-        "cr4" => Some(4),
-        "cr8" => Some(8),
-        _ => None,
-    }
+    numbered_register(name.strip_prefix("cr")?, 15)
+}
+
+pub(crate) fn is_control_reg(name: &str) -> bool {
+    control_reg_num(name).is_some()
+}
+
+/// `%dr0`-`%dr15`, and `%db0`-`%db15`, GNU as's other spelling of them.
+pub(crate) fn debug_reg_num(name: &str) -> Option<u8> {
+    let digits = name
+        .strip_prefix("dr")
+        .or_else(|| name.strip_prefix("db"))?;
+    numbered_register(digits, 15)
 }
 
 pub(crate) fn is_debug_reg(name: &str) -> bool {
-    matches!(
-        name,
-        "db0"
-            | "db1"
-            | "db2"
-            | "db3"
-            | "db4"
-            | "db5"
-            | "db6"
-            | "db7"
-            | "dr0"
-            | "dr1"
-            | "dr2"
-            | "dr3"
-            | "dr4"
-            | "dr5"
-            | "dr6"
-            | "dr7"
-    )
-}
-
-pub(crate) fn debug_reg_num(name: &str) -> Option<u8> {
-    match name {
-        "db0" | "dr0" => Some(0),
-        "db1" | "dr1" => Some(1),
-        "db2" | "dr2" => Some(2),
-        "db3" | "dr3" => Some(3),
-        "db4" | "dr4" => Some(4),
-        "db5" | "dr5" => Some(5),
-        "db6" | "dr6" => Some(6),
-        "db7" | "dr7" => Some(7),
-        _ => None,
-    }
+    debug_reg_num(name).is_some()
 }
 
 /// Is this a YMM register?

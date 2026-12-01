@@ -76,10 +76,16 @@
 //!
 //! # Cost
 //!
-//! Built once per phase-1 iteration for the whole file (the FP passes run in
-//! sequence and each refreshes the function it rewrote via [`refresh_at`]).
-//! Everything is linear in the function length except the fixpoint, which
-//! converges in a handful of rounds for structured code (bounded at 64).
+//! Built once per pass for the whole file.  Everything is linear in the
+//! function length except the fixpoint, which converges in a handful of
+//! rounds for structured code (bounded at 64).
+//!
+//! A pass that rewrites lines must bring the facts up to date before its
+//! next query.  [`FpLiveness::refresh_span`] does so for a local edit in
+//! time proportional to the edit; [`FpLiveness::refresh_at`] analyses the
+//! function again and is what `refresh_span` falls back to.  A pass that
+//! folds once per statement and calls `refresh_at` per fold is quadratic in
+//! the function (`liveness_scaling_tests`).
 
 #[cfg(test)]
 thread_local! {
@@ -108,7 +114,70 @@ struct FnFacts {
     /// mid-body %rsp shift).  Register facts stay exact.
     slots_opaque: bool,
     known: bool,
+    /// What [`FpLiveness::refresh_span`] needs of the last analysis; empty
+    /// vectors when the function is not `known`.
+    span: SpanFacts,
 }
+
+/// The state a spliced refresh ([`FpLiveness::refresh_span`]) reads and keeps
+/// current: the transfer function and the solution on both sides of every
+/// line, and the function-wide facts an edit could change behind the
+/// solver's back.
+#[derive(Default)]
+struct SpanFacts {
+    /// Facts live immediately BEFORE each line.  A line that is not an
+    /// instruction carries the facts of the next one, like `live_out`.
+    live_in: Vec<u128>,
+    /// Transfer function of each instruction (zero for a line that is none).
+    effect: Vec<Effect>,
+    /// `LINE_*` bits of each line.
+    flags: Vec<u8>,
+    /// The single frame operand of each spliceable instruction: 0 for none.
+    /// With tracked slots, the slot's index plus one; with opaque slots,
+    /// `FRAME_RSP` or `FRAME_RBP`, the operand's base.
+    frame: Vec<u8>,
+    /// Lines `<= floor` are never spliced: the prologue chain and its
+    /// terminator (deleting it would let the next line join the chain) and
+    /// everything up to the last frame set-up (above it `%rbp` is judged a
+    /// frame pointer only from there on).  `usize::MAX` when the function
+    /// cannot be spliced at all: its `ret` read set was inferred from its text.
+    floor: usize,
+    /// The `# LCCC_RET_XMM` line the `ret` read set came from.
+    ret_marker: usize,
+    /// `%rbp` is the frame pointer; `%rsp` offsets are canonical in the body.
+    rbp_is_frame: bool,
+    track_rsp: bool,
+    /// Slots are opaque for a reason no splice can remove: an address escape,
+    /// an operand the slot model cannot size, inline assembly.
+    hard_opaque: bool,
+    /// Opaque slots only -- the other reasons, as quantities a splice
+    /// updates: direct frame operands per base, and a lower bound on the
+    /// number of distinct tracked slots (each removed operand retires at
+    /// most one).  `slots_opaque` stays proven while one of the reasons
+    /// stands; otherwise the function is analysed again.
+    rsp_operands: u32,
+    rbp_operands: u32,
+    distinct_slots_floor: u32,
+    /// Tracked slots only -- instructions naming each slot.  A slot whose
+    /// last mention goes is one a full analysis would no longer intern.
+    slot_mentions: Vec<u32>,
+}
+
+/// [`SpanFacts::flags`]: the line is an instruction of the solver (not a
+/// nop, a blank line or a directive that emits nothing).
+const LINE_REAL: u8 = 1;
+/// The instruction has one predecessor edge and one successor edge, to the
+/// neighbouring instructions: a span may grow across it.
+const LINE_FLOW: u8 = 2;
+/// The instruction contributes its transfer function and nothing else, so a
+/// spliced refresh may find it rewritten or deleted.
+const LINE_SPLICEABLE: u8 = 4;
+/// A jump the analysis found `# LCCC_TAIL_CALL`-marked.
+const LINE_TAIL_MARKED: u8 = 8;
+
+/// [`SpanFacts::frame`] with opaque slots.
+const FRAME_RSP: u8 = 1;
+const FRAME_RBP: u8 = 2;
 
 /// File-wide XMM + frame-slot liveness.
 pub(super) struct FpLiveness {
@@ -255,6 +324,20 @@ impl FpLiveness {
         };
         let low = 1u128 << n;
         f.live_out[idx - f.start] & upper_regions(low) == 0
+    }
+
+    /// A 256-bit VEX move into `%ymm<n>` copies the low 256 bits and zeroes
+    /// bits 256..511. Reloading a 32-byte slot into the register that wrote
+    /// it leaves only that zeroing, which is dead exactly when the ZMM upper
+    /// region is. Fails closed like its 128-bit counterpart above.
+    pub(super) fn zmm_high_dead_after(&self, idx: usize, n: u32) -> bool {
+        if n >= 16 {
+            return false;
+        }
+        let Some(f) = self.func_of(idx).filter(|f| f.known) else {
+            return false;
+        };
+        f.live_out[idx - f.start] & (1u128 << (ZMM_HIGH_SHIFT + n)) == 0
     }
 
     /// Same question for the `size`-byte frame slot at `offset(%base)`
@@ -410,6 +493,446 @@ impl FpLiveness {
         #[cfg(test)]
         REFRESH_COUNT.with(|count| count.set(count.get() + 1));
         self.funcs[pos - 1] = analyse(store, infos, start, end);
+    }
+
+    /// Bring the facts up to date after a pass edited ONLY lines in
+    /// `lo..=hi` (rewrote or deleted them; the lines between its edits
+    /// unchanged) -- the incremental form of [`Self::refresh_at`], identical
+    /// in every answer.
+    ///
+    /// A fold rewrites two or three adjacent lines, a large function is
+    /// folded thousands of times, and a whole-function analysis per fold made
+    /// every scalar-FP pass quadratic: a 2,000-statement `double` function
+    /// compiled in 144 s at `-O0`, 131 s of it here (GCC 16.2: 0.3 s).
+    ///
+    /// The edit is local when every line of the span contributed, and
+    /// contributes, nothing but its transfer function (`LINE_SPLICEABLE` at
+    /// the last analysis, [`is_spliceable_shape`] and no opaque frame
+    /// operand now): the control flow, the frame-pointer status, the `%rsp`
+    /// discipline and every other line's effect then stand.  The span is
+    /// re-derived backwards from the facts live into the first instruction
+    /// after it, and upwards past unchanged instructions until the facts
+    /// live into the top one are the recorded ones -- a store-to-load
+    /// forward makes a register live from the load back to the store, which
+    /// reads it already.  That splice is
+    ///
+    /// * a fixpoint of the edited function: no equation outside the span
+    ///   changed, and its entry facts did not;
+    /// * the LEAST one, the analysis itself, when no fact live after the
+    ///   span lost an upward-exposed read in it
+    ///   (`gen_old & !gen_new & anchor == 0`, minus the facts the code right
+    ///   after the span reads first).  With N the least solution of the
+    ///   edited function, N also satisfies the OLD equations wherever such a
+    ///   read was not lost, so the old solution -- least for those -- lies
+    ///   below N outside the span, and the splice is derived from it.  A
+    ///   fact failing the test may have been kept live around a loop only
+    ///   by the removed read, which entry equality alone cannot see.
+    ///
+    /// The slot table must stay the one a full analysis would build: with
+    /// tracked slots, an operand naming a new slot, or the last mention of
+    /// one going, ends the splice; with opaque slots, the reason for the
+    /// opacity must provably survive (`SpanFacts`).  A call whose marker or
+    /// argument-staging window reaches the span must still read what it was
+    /// recorded to read.
+    ///
+    /// Anything else falls back to [`Self::refresh_at`].  One intended
+    /// difference: a full analysis that would not converge within its round
+    /// cap leaves the function unknown, the splice keeps the exact facts.
+    pub(super) fn refresh_span(
+        &mut self,
+        store: &LineStore,
+        infos: &[LineInfo],
+        lo: usize,
+        hi: usize,
+    ) {
+        if !self.try_refresh_span(store, infos, lo, hi) {
+            self.refresh_at(store, infos, lo);
+        } else if super::liveness::verify_span_refresh() {
+            self.assert_matches_full_analysis(store, infos, lo, hi);
+        }
+    }
+
+    fn try_refresh_span(
+        &mut self,
+        store: &LineStore,
+        infos: &[LineInfo],
+        lo: usize,
+        hi: usize,
+    ) -> bool {
+        /// Instructions a span may grow upwards by.
+        const GROWTH: usize = 64;
+        /// Instructions below the span within which a `call` can still see
+        /// it: `call_arg_reads_with_upper` walks back over at most 24 of them.
+        const CALL_REACH: usize = 26;
+        /// One line of the spliced solution.
+        #[derive(Clone, Copy, Default)]
+        struct Fresh {
+            line: usize,
+            live_out: u128,
+            live_in: u128,
+            effect: Effect,
+            flags: u8,
+            frame: u8,
+        }
+
+        if lo > hi || hi >= store.len() {
+            return false;
+        }
+        let pos = self.funcs.partition_point(|f| f.start <= lo);
+        if pos == 0 {
+            return false;
+        }
+        let f = &mut self.funcs[pos - 1];
+        let sp = &f.span;
+        if !f.known || hi >= f.end || lo <= sp.floor || (lo..=hi).contains(&sp.ret_marker) {
+            return false;
+        }
+        let start = f.start;
+        let real = |n: usize| sp.flags[n - start] & LINE_REAL != 0;
+
+        // The lines as they were: all spliceable, and the frame operands
+        // they held.
+        let mut old_frame = [0u32; 3];
+        // Mentions each tracked slot gains or loses.
+        let mut slot_delta = [0i32; MAX_SLOTS];
+        for p in lo..=hi {
+            if !real(p) {
+                continue;
+            }
+            if sp.flags[p - start] & LINE_SPLICEABLE == 0 {
+                return false;
+            }
+            let tag = sp.frame[p - start];
+            if tag == 0 {
+                continue;
+            }
+            if f.slots_opaque {
+                old_frame[tag as usize] += 1;
+            } else {
+                slot_delta[tag as usize - 1] -= 1;
+            }
+        }
+
+        // The first instruction after the span anchors the re-derivation.
+        let Some(succ) = (hi + 1..f.end).find(|&n| real(n)) else {
+            return false;
+        };
+        let anchor = sp.live_in[succ - start];
+
+        // The lines as they are, bottom up.
+        // (A fold rewrites two or three lines: no allocation for those.)
+        let mut fresh: crate::common::inline_vec::InlineVec<Fresh, 8> =
+            crate::common::inline_vec::InlineVec::new();
+        let mut out = anchor;
+        let mut gen_new = 0u128;
+        let mut new_frame = [0u32; 3];
+        for p in (lo..=hi).rev() {
+            let t = infos[p].trimmed(store.get(p));
+            if infos[p].kind == LineKind::Empty || super::helpers::steps_over_line(&infos[p], t) {
+                continue;
+            }
+            // An instruction where the last analysis saw none (a pass
+            // revived a deleted line) may sit in an epilogue chain the
+            // `%rsp` discipline was judged on.
+            if !real(p) || !is_spliceable_shape(&infos[p], t) {
+                return false;
+            }
+            let pf = plain_facts(t, sp.rbp_is_frame, true);
+            if pf.hard || pf.frame.len() > 1 {
+                return false;
+            }
+            let mut effect = pf.eff;
+            let mut tag = 0u8;
+            if let Some(&(base, off, width, _)) = pf.frame.as_slice().first() {
+                if f.slots_opaque {
+                    tag = if base == REG_RSP {
+                        FRAME_RSP
+                    } else {
+                        FRAME_RBP
+                    };
+                    new_frame[tag as usize] += 1;
+                } else {
+                    // Tracked slots: the operand must name an interned one
+                    // (whose base is then a tracked one).
+                    let Some(k) = f.slots.iter().position(|&slot| slot == (base, off, width))
+                    else {
+                        return false;
+                    };
+                    tag = k as u8 + 1;
+                    slot_delta[k] += 1;
+                    let (r, w) = fold_frame_ops(&f.slots, pf.frame.as_slice());
+                    effect.reads |= r;
+                    effect.writes |= w & !r;
+                }
+            }
+            let live_in = effect.reads | (out & !effect.writes);
+            fresh.push(Fresh {
+                line: p,
+                live_out: out,
+                live_in,
+                effect,
+                flags: LINE_REAL | LINE_FLOW | LINE_SPLICEABLE,
+                frame: tag,
+            });
+            out = live_in;
+            gen_new = effect.reads | (gen_new & !effect.writes);
+        }
+        let mut gen_old = 0u128;
+        for p in (lo..=hi).rev().filter(|&p| real(p)) {
+            let e = sp.effect[p - start];
+            gen_old = e.reads | (gen_old & !e.writes);
+        }
+
+        // Grow upwards over unchanged instructions until the entry facts are
+        // the recorded ones.
+        let mut top = lo;
+        let mut grown = 0;
+        while out != sp.live_in[top - start] {
+            let Some(p) = (start + 1..top).rev().find(|&n| real(n)) else {
+                return false;
+            };
+            if sp.flags[p - start] & LINE_FLOW == 0 || grown == GROWTH {
+                return false;
+            }
+            grown += 1;
+            let effect = sp.effect[p - start];
+            let live_in = effect.reads | (out & !effect.writes);
+            fresh.push(Fresh {
+                line: p,
+                live_out: out,
+                live_in,
+                effect,
+                flags: sp.flags[p - start],
+                frame: sp.frame[p - start],
+            });
+            out = live_in;
+            gen_new = effect.reads | (gen_new & !effect.writes);
+            gen_old = effect.reads | (gen_old & !effect.writes);
+            top = p;
+        }
+
+        // A fact the straight run after the span reads before writing is
+        // live at the anchor in EVERY solution, whatever the span does, so
+        // losing a read of it in the span cannot matter.  (Bounded: this
+        // only sharpens a sufficient condition.)
+        let mut gen_after = 0u128;
+        let mut killed_after = 0u128;
+        for n in (succ..f.end).filter(|&n| real(n)).take(8) {
+            if sp.flags[n - start] & LINE_FLOW == 0 {
+                break;
+            }
+            let e = sp.effect[n - start];
+            gen_after |= e.reads & !killed_after;
+            killed_after |= e.writes;
+        }
+        if gen_old & !gen_new & anchor & !gen_after != 0 {
+            return false;
+        }
+
+        // The slot table a full analysis would build.
+        let mut frame_counts = (sp.rsp_operands, sp.rbp_operands, sp.distinct_slots_floor);
+        if f.slots_opaque {
+            let removed = old_frame[FRAME_RSP as usize] + old_frame[FRAME_RBP as usize];
+            let rsp =
+                sp.rsp_operands - old_frame[FRAME_RSP as usize] + new_frame[FRAME_RSP as usize];
+            let rbp =
+                sp.rbp_operands - old_frame[FRAME_RBP as usize] + new_frame[FRAME_RBP as usize];
+            let distinct = sp.distinct_slots_floor.saturating_sub(removed);
+            let still_opaque = sp.hard_opaque
+                || (rsp > 0 && !sp.track_rsp)
+                || (rbp > 0 && !sp.rbp_is_frame)
+                || (rsp > 0 && rbp > 0)
+                || distinct > MAX_SLOTS as u32;
+            if !still_opaque {
+                return false;
+            }
+            frame_counts = (rsp, rbp, distinct);
+        } else if sp
+            .slot_mentions
+            .iter()
+            .zip(&slot_delta)
+            .any(|(&mentions, &by)| by != 0 && i64::from(mentions) + i64::from(by) <= 0)
+        {
+            return false;
+        }
+
+        // Calls that can see the span: one above it whose marker block the
+        // span may hold, the first one below it whose argument staging the
+        // span may hold.  A sibling call's jump reads like a call; such a
+        // function is analysed again.
+        let call_stands = |n: usize| -> Option<bool> {
+            match infos[n].kind {
+                LineKind::Call => Some(
+                    call_vector_reads(store, infos, start, n)
+                        == sp.effect[n - start].reads & VECTOR_ALL,
+                ),
+                LineKind::Jmp | LineKind::JmpIndirect | LineKind::CondJmp => Some(
+                    sp.flags[n - start] & LINE_TAIL_MARKED == 0
+                        && !super::liveness::tail_call_marked(store, infos, n),
+                ),
+                _ => None,
+            }
+        };
+        let marker_reach = super::liveness::CALL_MARKER_WINDOW;
+        for n in (lo.saturating_sub(marker_reach).max(start)..lo).filter(|&n| real(n)) {
+            if call_stands(n) == Some(false) {
+                return false;
+            }
+        }
+        for n in (succ..f.end).filter(|&n| real(n)).take(CALL_REACH) {
+            match call_stands(n) {
+                Some(false) => return false,
+                Some(true) => break,
+                None if matches!(
+                    infos[n].kind,
+                    LineKind::Label | LineKind::Ret | LineKind::InlineAsm
+                ) =>
+                {
+                    break;
+                }
+                None => {}
+            }
+        }
+
+        // Commit.  Lines of the span that are no instruction now carry the
+        // facts of the next instruction below them.
+        let sp = &mut f.span;
+        for n in top..=hi {
+            sp.flags[n - start] = 0;
+            sp.frame[n - start] = 0;
+            sp.effect[n - start] = Effect::default();
+        }
+        for line in fresh.iter() {
+            let at = line.line - start;
+            sp.flags[at] = line.flags;
+            sp.frame[at] = line.frame;
+            sp.effect[at] = line.effect;
+            sp.live_in[at] = line.live_in;
+            f.live_out[at] = line.live_out;
+        }
+        let mut carry = anchor;
+        for n in (top..=hi).rev() {
+            let at = n - start;
+            if sp.flags[at] & LINE_REAL != 0 {
+                carry = sp.live_in[at];
+            } else {
+                sp.live_in[at] = carry;
+                f.live_out[at] = carry;
+            }
+        }
+        (sp.rsp_operands, sp.rbp_operands, sp.distinct_slots_floor) = frame_counts;
+        for (mentions, &by) in sp.slot_mentions.iter_mut().zip(&slot_delta) {
+            *mentions = mentions.wrapping_add_signed(by);
+        }
+        true
+    }
+
+    /// `CCC_VERIFY_LIVENESS_SPAN=1`: after every spliced refresh, analyse
+    /// the function from scratch and abort on any difference in what the
+    /// facts answer or in what the next splice would read.  Slots are
+    /// compared by identity: a full analysis interns them in order of first
+    /// mention, which an edit can permute.
+    fn assert_matches_full_analysis(
+        &self,
+        store: &LineStore,
+        infos: &[LineInfo],
+        lo: usize,
+        hi: usize,
+    ) {
+        let Some(f) = self.func_of(lo) else { return };
+        let full = analyse(store, infos, f.start, f.end);
+        if !full.known {
+            return; // the round cap: the splice may legitimately stay known
+        }
+        let fail = |what: &str, n: usize| -> ! {
+            panic!(
+                "FpLiveness::refresh_span({lo}, {hi}) diverged from a full analysis \
+                 ({what}) at line {n} `{}`",
+                infos[n.min(store.len() - 1)].trimmed(store.get(n.min(store.len() - 1)))
+            )
+        };
+        if f.slots_opaque != full.slots_opaque {
+            fail("slots_opaque", lo);
+        }
+        // What a fact vector says: its register bits, and with tracked
+        // slots the bits of the interned ones, in `full`'s numbering.  (An
+        // instruction that reads everything sets the other bits too; they
+        // name nothing, and with opaque slots no slot bit is ever asked.)
+        let ours = |bits: u128| -> Option<u128> {
+            let mut out = bits & VECTOR_ALL;
+            if !f.slots_opaque {
+                for (k, slot) in f.slots.iter().enumerate() {
+                    if bits & (1u128 << (16 + k)) != 0 {
+                        let j = full.slots.iter().position(|s| s == slot)?;
+                        out |= 1u128 << (16 + j);
+                    }
+                }
+            }
+            Some(out)
+        };
+        let theirs = |bits: u128| -> Option<u128> {
+            let slots = if full.slots_opaque {
+                0
+            } else {
+                ((1u128 << full.slots.len()) - 1) << 16
+            };
+            Some(bits & (VECTOR_ALL | slots))
+        };
+        if !f.slots_opaque {
+            let mut ours: Vec<_> = f.slots.clone();
+            let mut theirs: Vec<_> = full.slots.clone();
+            ours.sort_unstable();
+            theirs.sort_unstable();
+            if ours != theirs {
+                fail("slot table", lo);
+            }
+            for (k, slot) in f.slots.iter().enumerate() {
+                let j = full.slots.iter().position(|s| s == slot).unwrap_or(0);
+                if f.span.slot_mentions[k] != full.span.slot_mentions[j] {
+                    fail("slot mentions", lo);
+                }
+            }
+        } else if f.span.rsp_operands != full.span.rsp_operands
+            || f.span.rbp_operands != full.span.rbp_operands
+            || f.span.distinct_slots_floor > full.span.distinct_slots_floor
+        {
+            fail("frame operand counts", lo);
+        }
+        if f.span.floor != full.span.floor
+            || f.span.ret_marker != full.span.ret_marker
+            || f.span.rbp_is_frame != full.span.rbp_is_frame
+            || f.span.track_rsp != full.span.track_rsp
+            || f.span.hard_opaque != full.span.hard_opaque
+        {
+            fail("function facts", lo);
+        }
+        for n in f.start..f.end {
+            let at = n - f.start;
+            if ours(f.live_out[at]) != theirs(full.live_out[at]) {
+                fail("live_out", n);
+            }
+            if ours(f.span.live_in[at]) != theirs(full.span.live_in[at]) {
+                fail("live_in", n);
+            }
+            if f.span.flags[at] != full.span.flags[at] {
+                fail("flags", n);
+            }
+            if ours(f.span.effect[at].reads) != theirs(full.span.effect[at].reads)
+                || ours(f.span.effect[at].writes) != theirs(full.span.effect[at].writes)
+            {
+                fail("effect", n);
+            }
+            let frame_matches = if f.slots_opaque || f.span.frame[at] == 0 {
+                f.span.frame[at] == full.span.frame[at]
+            } else {
+                full.span.frame[at] != 0
+                    && f.slots[f.span.frame[at] as usize - 1]
+                        == full.slots[full.span.frame[at] as usize - 1]
+            };
+            if !frame_matches {
+                fail("frame operand", n);
+            }
+        }
     }
 }
 
@@ -882,6 +1405,13 @@ pub(super) fn known_explicit_vector_inputs(mn: &str, operands: &str) -> bool {
                 | "ptest"
                 | "testpd"
                 | "testps"
+                // A sign mask out of a vector register into a general one:
+                // the source is the only vector input, and no vector
+                // register is written. Unlisted, each read as every vector
+                // register at once, and kept every copy in front of it.
+                | "pmovmskb"
+                | "movmskps"
+                | "movmskpd"
                 | "pcmpistri"
                 | "pcmpistrm"
                 | "pcmpestri"
@@ -1210,39 +1740,19 @@ fn is_plain_store(mn: &str) -> bool {
 ///    (rsp adjustments, pushes/pops) and the GP half of relay pairs, with
 ///    a step budget that covers the full 8-register staging window.  This
 ///    keeps the hand-emitted libcall sites sound too.
-fn call_xmm_reads(store: &LineStore, infos: &[LineInfo], start: usize, n: usize) -> u128 {
-    call_arg_reads_with_upper(store, infos, start, n).0
-}
-
+///
+/// Returned beside the registers are the upper regions the call reads:
+/// those of the registers a marker or a census counts, and of all eight
+/// argument registers where the set had to be worked out from the staging
+/// window.
 fn call_arg_reads_with_upper(
     store: &LineStore,
     infos: &[LineInfo],
     start: usize,
     n: usize,
 ) -> (u128, u128) {
-    // Phase 0: the authority marker. `# LCCC_CALL_FP <n>` is published by
-    // `emit_call_instruction_impl` within a few lines after the call text
-    // (same discharge contract as `# LCCC_CALL_ARGS`); it survives every
-    // peephole pass because it is a comment. n = the exact number of
-    // leading SSE/AVX/EVEX argument registers the callee reads (0..=8).
-    for k in n + 1..(n + 5).min(infos.len()) {
-        if infos[k].is_nop() {
-            continue;
-        }
-        let mk = infos[k].trimmed(store.get(k));
-        if let Some(rest) = mk.strip_prefix("# LCCC_CALL_FP ") {
-            if let Ok(v) = rest.trim_ascii().parse::<u32>() {
-                if v <= 8 {
-                    let mask = (1u128 << v) - 1;
-                    return (mask, upper_regions(mask));
-                }
-            }
-            break; // illegible marker: fall through to the heuristics
-        }
-        if mk.starts_with('#') {
-            continue; // a sibling marker (LCCC_CALL_ARGS / VA / CHAIN)
-        }
-        break; // real code: no marker published for this call
+    if let Some(read) = marked_call_xmm_reads(store, infos, n) {
+        return (read, upper_regions(read));
     }
     // Calls whose census (if any) is NOT in the adjacent window: the inline
     // retpoline (`call .Lrpl_inner_N` behind a `jmp`/label pair, census
@@ -1407,6 +1917,32 @@ fn call_arg_reads_with_upper(
     (written & CALL_READS, upper_regions(CALL_READS))
 }
 
+/// The function's `# LCCC_RET_XMM <mask>` marker: its line and the set it
+/// publishes.  Compiler-emitted functions carry the exact set in the prologue
+/// (`prologue.rs::ret_xmm_mask`); the marker is authoritative.
+fn ret_xmm_marker(
+    store: &LineStore,
+    infos: &[LineInfo],
+    start: usize,
+    end: usize,
+) -> Option<(usize, u128)> {
+    for n in start..end {
+        if infos[n].is_nop() {
+            continue;
+        }
+        let t = infos[n].trimmed(store.get(n));
+        if let Some(m) = t.strip_prefix("# LCCC_RET_XMM ") {
+            if let Ok(mask) = m.trim_ascii().parse::<u128>() {
+                return Some((n, mask & 0xffff));
+            }
+        }
+        if infos[n].kind == LineKind::Ret {
+            break; // marker precedes the body; no point scanning further
+        }
+    }
+    None
+}
+
 /// XMM registers live at the function's `ret`s.  Compiler output carries
 /// the exact set as a `# LCCC_RET_XMM <mask>` marker emitted by the
 /// prologue from the function's return classification.  Without a marker
@@ -1425,21 +1961,8 @@ fn call_arg_reads_with_upper(
 /// The per-`ret` classes are unioned; a single unclassifiable `ret` makes
 /// the whole function conservative.
 fn ret_xmm_reads(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> u128 {
-    // Compiler-emitted functions publish the exact set in the prologue
-    // (`prologue.rs::ret_xmm_mask`); the marker is authoritative.
-    for n in start..end {
-        if infos[n].is_nop() {
-            continue;
-        }
-        let t = infos[n].trimmed(store.get(n));
-        if let Some(m) = t.strip_prefix("# LCCC_RET_XMM ") {
-            if let Ok(mask) = m.trim_ascii().parse::<u128>() {
-                return mask & 0xffff;
-            }
-        }
-        if infos[n].kind == LineKind::Ret {
-            break; // marker precedes the body; no point scanning further
-        }
+    if let Some((_, mask)) = ret_xmm_marker(store, infos, start, end) {
+        return mask;
     }
     let mut union = 0u128;
     let mut saw_ret = false;
@@ -1540,7 +2063,7 @@ fn debug_unknown(store: &LineStore, n: usize, why: &str) {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 struct Effect {
     reads: u128,
     writes: u128,
@@ -1650,6 +2173,71 @@ type EdgeList = crate::common::inline_vec::InlineVec<usize, 2>;
 /// one memory operand per instruction in this corpus, 4 slots fail safe.
 type SlotOps = crate::common::inline_vec::InlineVec<(usize, bool), 4>;
 
+/// Phase 0 of [`call_arg_reads_with_upper`]: the authority marker. `# LCCC_CALL_FP <n>`
+/// is published by `emit_call_instruction_impl` within a few lines after the
+/// call text (same discharge contract as `# LCCC_CALL_ARGS`); it survives
+/// every peephole pass because it is a comment. n = the exact number of
+/// leading SSE argument registers the callee reads (0..=8).  `None` when the
+/// call carries no legible marker.
+fn marked_call_xmm_reads(store: &LineStore, infos: &[LineInfo], n: usize) -> Option<u128> {
+    for k in n + 1..(n + 5).min(infos.len()) {
+        if infos[k].is_nop() {
+            continue;
+        }
+        let mk = infos[k].trimmed(store.get(k));
+        if let Some(rest) = mk.strip_prefix("# LCCC_CALL_FP ") {
+            return rest
+                .trim_ascii()
+                .parse::<u32>()
+                .ok()
+                .filter(|&v| v <= 8)
+                .map(|v| (1u128 << v) - 1);
+        }
+        if mk.starts_with('#') {
+            continue; // a sibling marker (LCCC_CALL_ARGS / VA / CHAIN)
+        }
+        break; // real code: no marker published for this call
+    }
+    None
+}
+
+/// The argument registers a `call` on line `n` reads, low and upper regions
+/// (a sibling call's `jmp` reads the same).
+///
+/// A callee reads the upper half of a vector register only when the register
+/// is one of its arguments: a `__m256` travels in `%ymm0..7` like a `double`
+/// does in `%xmm0..7`, and a register that carries no argument is the
+/// callee's to overwrite, all of it.  The marker counts exactly the argument
+/// registers the call sequence staged, so the upper regions read are those
+/// of the same registers.  They used to be the upper regions of ALL EIGHT
+/// argument registers whatever the marker said, which kept every 256-bit
+/// copy into `%ymm2..7` alive ahead of a call that passes one argument:
+///
+/// ```text
+///     vmovaps %ymm0, %ymm2          # dead: a's home, already forwarded
+///     vmovaps %ymm1, %ymm3          # dead
+///     vmulps  %ymm1, %ymm0, %ymm4
+///     vmovdqa %ymm4, %ymm0          # could not be retargeted: %ymm4 "live"
+///     jmp     sink8@PLT             # LCCC_CALL_FP 1
+/// ```
+///
+/// A call without a marker whose `%al` census is in sight reads the upper
+/// regions of the registers the census counts.  One with neither (a
+/// hand-emitted libcall, an indirect thunk) keeps the conservative answer:
+/// any argument register may carry a vector.
+fn call_argument_reads(store: &LineStore, infos: &[LineInfo], start: usize, n: usize) -> u128 {
+    let (low, upper) = call_arg_reads_with_upper(store, infos, start, n);
+    low | upper
+}
+
+/// Vector state a `call` on line `n` reads (a sibling call's `jmp` reads the
+/// same): the argument registers it consumes with their upper regions
+/// ([`call_argument_reads`]), and any register its operand text names.
+fn call_vector_reads(store: &LineStore, infos: &[LineInfo], start: usize, n: usize) -> u128 {
+    let t = infos[n].trimmed(store.get(n));
+    call_argument_reads(store, infos, start, n) | xmm_mentions(t) | upper_mentions(t)
+}
+
 fn transfer_effect(
     store: &LineStore,
     infos: &[LineInfo],
@@ -1668,16 +2256,13 @@ fn transfer_effect(
             },
             EdgeList::new(),
         ),
-        LineKind::Call => {
-            let (low, upper) = call_arg_reads_with_upper(store, infos, start, n);
-            (
-                Effect {
-                    reads: low | xmm_mentions(t) | upper | upper_mentions(t),
-                    writes: VECTOR_ALL,
-                },
-                fall,
-            )
-        }
+        LineKind::Call => (
+            Effect {
+                reads: call_vector_reads(store, infos, start, n),
+                writes: VECTOR_ALL,
+            },
+            fall,
+        ),
         // A codegen-marked sibling call (`# LCCC_TAIL_CALL`, see
         // `liveness::tail_call_marked`): the suppressed call's reads --
         // the same `# LCCC_CALL_FP` authority, now after the `jmp` --
@@ -1689,10 +2274,9 @@ fn transfer_effect(
                 && !(infos[n].kind == LineKind::Jmp
                     && resolve(t.split_whitespace().nth(1).unwrap_or("")).is_some()) =>
         {
-            let (low, upper) = call_arg_reads_with_upper(store, infos, start, n);
             (
                 Effect {
-                    reads: low | xmm_mentions(t) | upper | upper_mentions(t),
+                    reads: call_vector_reads(store, infos, start, n),
                     writes: 0,
                 },
                 EdgeList::new(),
@@ -1738,16 +2322,13 @@ fn transfer_effect(
                 // A conditional sibling call (see the `Jmp` arm above):
                 // the taken edge reads the suppressed call's vector
                 // arguments, the fall-through continues.
-                None if super::liveness::tail_call_marked(store, infos, n) => {
-                    let (low, upper) = call_arg_reads_with_upper(store, infos, start, n);
-                    (
-                        Effect {
-                            reads: low | upper,
-                            writes: 0,
-                        },
-                        fall,
-                    )
-                }
+                None if super::liveness::tail_call_marked(store, infos, n) => (
+                    Effect {
+                        reads: call_argument_reads(store, infos, start, n),
+                        writes: 0,
+                    },
+                    fall,
+                ),
                 None => return None,
             }
         }
@@ -1755,6 +2336,197 @@ fn transfer_effect(
         // answer that can never license a rewrite.
         _ => return None,
     })
+}
+
+/// Frame operands of one instruction: `(base, offset, width, is_write)`.
+type FrameOps = crate::common::inline_vec::InlineVec<(u8, i32, i32, bool), 2>;
+
+/// What one straight-line instruction contributes to the analysis.
+struct PlainFacts {
+    /// Register effect (low and upper regions); slot bits are the caller's.
+    eff: Effect,
+    /// Direct frame operands, in operand order; empty when `hard`.
+    frame: FrameOps,
+    /// The line makes every slot opaque on its own: the address of a frame
+    /// object escapes, a frame operand is indexed or symbol-displaced, or
+    /// its extent is unknown.
+    hard: bool,
+}
+
+/// `(%rsp named, %rbp named)` anywhere in `b`, as 64-bit registers.
+fn frame_register_mentions(b: &[u8]) -> (bool, bool) {
+    let (mut rsp, mut rbp) = (false, false);
+    let mut i = 0;
+    while i + 3 < b.len() {
+        if b[i] == b'%' && b[i + 1] == b'r' && b[i + 3] == b'p' {
+            rsp |= b[i + 2] == b's';
+            rbp |= b[i + 2] == b'b';
+        }
+        i += 1;
+    }
+    (rsp, rbp)
+}
+
+/// Effect and frame traffic of the instruction `t`, which is none of a
+/// label, a control transfer, a directive or inline assembly.
+///
+/// `raw_tests` asks for the address-escape tests on a stack or frame pointer
+/// used as a value; the caller turns them off for the lines that use one by
+/// design (`%rsp` shifts, frame set-up and tear-down) and for lines above the
+/// last frame set-up, where `rbp_is_frame` does not hold yet.
+fn plain_facts(t: &str, rbp_is_frame: bool, raw_tests: bool) -> PlainFacts {
+    let (mn, operands) = split_mnemonic(t);
+    let mentioned = xmm_mentions(t);
+    let mut reads = mentioned;
+    let mut writes = 0u128;
+    let dest = dest_operand(operands);
+    // An EVEX writemask (`%zmm3{%k1}`, with or without `{z}`) makes
+    // the destination write PARTIAL: merge-masking leaves the
+    // inactive lanes at their old value. Zero-masking instead zeros
+    // inactive lanes and is a full definition, but this low-region
+    // model conservatively retains that destination too.  `xmm_index` already declines
+    // the masked spelling; this guard states the reason and keeps
+    // the answer correct if that parser ever learns to strip masks.
+    let masked_dest = dest.is_some_and(|d| d.contains('{'));
+    if let Some(d) = dest.filter(|_| !masked_dest) {
+        if let Some(dn) = xmm_index(d) {
+            let bit = 1u128 << dn;
+            let srcs = match last_top_level_comma(operands.as_bytes()) {
+                Some(c) => &operands[..c],
+                None => "",
+            };
+            let src_mask = xmm_mentions(srcs);
+            // Zero idiom `xorpd %x,%x` / `vxorpd %x,%x,%x` /
+            // `pxor %x,%x` / `psubd %x,%x`: the sources ARE the
+            // destination but the result is independent of it.
+            let zero_idiom = matches!(
+                mn,
+                "xorpd"
+                    | "xorps"
+                    | "pxor"
+                    | "vxorpd"
+                    | "vxorps"
+                    | "vpxor"
+                    | "pcmpeqd"
+                    | "vpcmpeqd"
+                    | "pcmpeqb"
+                    | "vpcmpeqb"
+            ) && src_mask == bit
+                && operand_list(operands)
+                    .iter()
+                    .all(|o| xmm_index(o) == Some(dn));
+            if zero_idiom {
+                writes |= bit;
+                reads &= !bit;
+            } else if is_full_xmm_def(mn, operands) {
+                writes |= bit;
+                if src_mask & bit == 0 {
+                    reads &= !bit;
+                }
+            }
+            // else: merge / destructive form — dest stays read.
+        }
+    }
+    if mn == "vzeroall" {
+        writes |= XMM_ALL;
+        reads &= !XMM_ALL;
+    }
+    let upper = upper_effect(t);
+    let eff = Effect {
+        reads: reads | upper.reads | implicit_fp_reads(mn, operands, mentioned),
+        writes: writes | upper.writes,
+    };
+
+    // Frame slot traffic.
+    let mut frame = FrameOps::new();
+    let mut hard = false;
+    let (names_rsp, names_rbp) = frame_register_mentions(operands.as_bytes());
+    if names_rsp || names_rbp {
+        let list = operand_list(operands);
+        let n_ops = list.len();
+        let is_lea = mn.starts_with("lea");
+        for (k, op) in list.iter().enumerate() {
+            // The stack or frame pointer as a VALUE: the frame's address
+            // leaves the registers the slot model watches.  The substring
+            // test below sees `movq %rsp, %rax`; this one also sees the
+            // value beside a frame operand, `movq %rbp, -8(%rbp)`, which a
+            // store-forwarding fold makes out of the two-line form.
+            if raw_tests && (*op == "%rsp" || (rbp_is_frame && *op == "%rbp")) {
+                hard = true;
+                break;
+            }
+            match frame_operand(op) {
+                Err(()) => {
+                    hard = true;
+                    break;
+                }
+                Ok(None) => {}
+                Ok(Some((base, off))) => {
+                    let is_dest = k + 1 == n_ops && n_ops >= 2;
+                    let overwrite = is_dest.then(|| overwrite_extent(mn, operands)).flatten();
+                    let width = overwrite.or_else(|| read_extent(mn, operands));
+                    match width {
+                        Some(width) if !is_lea => {
+                            frame.push((base, off, width, overwrite.is_some()));
+                        }
+                        _ => {
+                            hard = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if raw_tests
+            && ((names_rsp && !operands.contains("(%rsp"))
+                || (rbp_is_frame && names_rbp && !operands.contains("(%rbp")))
+        {
+            hard = true;
+        }
+        if hard {
+            frame = FrameOps::new();
+        }
+    }
+    PlainFacts { eff, frame, hard }
+}
+
+/// Slot bits the frame operands `ops` read and kill among `slots`: a read of
+/// slot A keeps every slot overlapping A live, a store covering B kills B,
+/// and a store of part of B leaves B's other bytes live.
+fn fold_frame_ops(slots: &[(u8, i32, i32)], ops: &[(u8, i32, i32, bool)]) -> (u128, u128) {
+    let mut r = 0u128;
+    let mut w = 0u128;
+    for &(b, o, s, is_write) in ops {
+        for (k, &(b2, o2, s2)) in slots.iter().enumerate() {
+            if b2 != b || !ranges_overlap(o, s, o2, s2) {
+                continue;
+            }
+            if is_write && o <= o2 && i64::from(o) + i64::from(s) >= i64::from(o2) + i64::from(s2) {
+                w |= 1u128 << (16 + k); // covering store kills
+            } else {
+                r |= 1u128 << (16 + k); // read, or partial write: old bytes live
+            }
+        }
+    }
+    (r, w)
+}
+
+/// Whether `info` is a line [`plain_facts`] describes and nothing else does:
+/// an instruction that is no label, control transfer, directive, comment or
+/// inline assembly, moves no stack pointer and sets up or tears down no frame.
+fn is_spliceable_shape(info: &LineInfo, t: &str) -> bool {
+    // DIRECTIVE-LAW: bails -- a directive in a span refuses the splice; the
+    // analysis of the whole function that follows decides about its content.
+    let instruction = !matches!(
+        info.kind,
+        LineKind::Directive | LineKind::Push { .. } | LineKind::Pop { .. }
+    );
+    instruction && !info.structural && !is_frame_shape(t)
+}
+
+/// A line that moves `%rsp` or makes or unmakes `%rbp` the frame pointer.
+fn is_frame_shape(t: &str) -> bool {
+    is_rsp_shift_line(t) || t == "movq %rsp, %rbp" || t == "movq %rbp, %rsp" || t == "leave"
 }
 
 fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> FnFacts {
@@ -1766,6 +2538,7 @@ fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> F
         live_out: vec![u128::MAX; n_lines],
         slots_opaque: false,
         known: false,
+        span: SpanFacts::default(),
     };
 
     // ── pass 0: frame-pointer status, escapes, labels ─────────────────────
@@ -1782,6 +2555,13 @@ fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> F
     let mut rsp_shift_in_body = false;
     let mut opaque = false;
     let mut in_prologue = true;
+    // For `SpanFacts`: the line that ended the prologue chain, the last
+    // frame set-up, the line that made a shift a mid-body one, and whether a
+    // plain instruction dereferenced `%rbp` while it was no frame pointer.
+    let mut prologue_end = end;
+    let mut frame_setup_last = start;
+    let mut epilogue_blocker = usize::MAX;
+    let mut rbp_data_deref = false;
     for n in start..end {
         if infos[n].is_nop() {
             continue;
@@ -1797,7 +2577,10 @@ fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> F
             LineKind::Directive | LineKind::Empty => continue,
             LineKind::InlineAsm => {
                 opaque = true; // may read/write any slot through "m" operands
-                in_prologue = false;
+                if in_prologue {
+                    in_prologue = false;
+                    prologue_end = n;
+                }
                 continue;
             }
             _ => {}
@@ -1806,6 +2589,7 @@ fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> F
         let is_frame_teardown = t == "movq %rbp, %rsp" || t == "leave";
         if is_frame_setup {
             rbp_is_frame = true;
+            frame_setup_last = n;
         }
         let (mn, operands) = split_mnemonic(t);
         let shift = is_rsp_shift_line(t);
@@ -1815,6 +2599,7 @@ fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> F
                 || t.starts_with("subq $") && t.ends_with("%rsp");
             if !prologue_line {
                 in_prologue = false;
+                prologue_end = n;
             }
         }
         if shift && !in_prologue && !rsp_shift_in_body {
@@ -1839,6 +2624,7 @@ fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> F
                             || tk == "movq %rbp, %rsp"
                             || tk.starts_with("addq $") && tk.ends_with("%rsp");
                         if !ok {
+                            epilogue_blocker = k;
                             break;
                         }
                     }
@@ -1878,14 +2664,37 @@ fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> F
         }
         if !rbp_is_frame && operands.contains("(%rbp") {
             // %rbp is a data register here: a `(%rbp)` access is a pointer
-            // dereference of unknown target — may alias any %rsp slot.
-            opaque = true;
+            // dereference of unknown target — may alias any %rsp slot.  In
+            // a plain instruction pass 1 sees the same operand again and
+            // counts it (`rbp_operands`), unless a later frame set-up makes
+            // it look like a frame slot there.
+            if matches!(
+                infos[n].kind,
+                LineKind::Ret
+                    | LineKind::Call
+                    | LineKind::Jmp
+                    | LineKind::JmpIndirect
+                    | LineKind::CondJmp
+            ) {
+                opaque = true;
+            } else {
+                rbp_data_deref = true;
+            }
         }
     }
+    opaque |= rbp_data_deref && rbp_is_frame;
     let track_rsp = !rsp_shift_in_body;
 
     // Per-function return set (see `ret_xmm_reads`).
-    let ret_reads = ret_xmm_reads(store, infos, start, end);
+    let ret_marker = ret_xmm_marker(store, infos, start, end);
+    let ret_reads = match ret_marker {
+        Some((_, mask)) => mask,
+        None => ret_xmm_reads(store, infos, start, end),
+    };
+    let floor = match ret_marker {
+        Some(_) => prologue_end.max(frame_setup_last),
+        None => usize::MAX,
+    };
 
     // ── pass 1: intern slots, compute effects and successors ──────────────
     let resolve = |name: &str| -> Option<usize> {
@@ -1902,23 +2711,16 @@ fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> F
     }
     let mut effects: Vec<Effect> = Vec::with_capacity(lines.len());
     let mut succs: Vec<EdgeList> = Vec::with_capacity(lines.len());
-    // Deferred slot reads/writes per line: (slot index, is_write).
-    let mut slot_ops: Vec<SlotOps> = Vec::with_capacity(lines.len());
-
-    let intern =
-        |slots: &mut Vec<(u8, i32, i32)>, base: u8, off: i32, size: i32| -> Option<usize> {
-            if let Some(k) = slots
-                .iter()
-                .position(|&(b, o, s)| b == base && o == off && s == size)
-            {
-                return Some(k);
-            }
-            if slots.len() >= MAX_SLOTS {
-                return None;
-            }
-            slots.push((base, off, size));
-            Some(slots.len() - 1)
-        };
+    // Frame operands and `LINE_*` bits per line.
+    let mut slot_ops: Vec<FrameOps> = Vec::with_capacity(lines.len());
+    let mut flags: Vec<u8> = Vec::with_capacity(lines.len());
+    // Opacity that outlives every splice starts with what pass 0 found; the
+    // countable reasons are kept apart (see `SpanFacts`).
+    let mut hard_opaque = opaque;
+    let (mut rsp_operands, mut rbp_operands) = (0u32, 0u32);
+    let mut untracked_base = false;
+    // Distinct tracked slots beyond the `MAX_SLOTS` the fact vector holds.
+    let mut overflow: crate::common::fx_hash::FxHashSet<(u8, i32, i32)> = Default::default();
 
     for (pos, &n) in lines.iter().enumerate() {
         let t = infos[n].trimmed(store.get(n));
@@ -1926,7 +2728,8 @@ fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> F
         if let Some(&next) = lines.get(pos + 1) {
             fall.push(next);
         }
-        let mut ops = SlotOps::new();
+        let mut ops = FrameOps::new();
+        let mut flag = LINE_REAL | LINE_FLOW;
 
         let (eff, edges) = match infos[n].kind {
             // Inert metadata was removed above. Remaining directives can
@@ -1939,140 +2742,82 @@ fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> F
                 },
                 fall,
             ),
-            LineKind::Label => (
-                Effect {
-                    reads: 0,
-                    writes: 0,
-                },
-                fall,
-            ),
+            LineKind::Label => {
+                flag = LINE_REAL;
+                (Effect::default(), fall)
+            }
             LineKind::Ret
             | LineKind::Call
             | LineKind::Jmp
             | LineKind::JmpIndirect
             | LineKind::CondJmp => {
+                if infos[n].kind == LineKind::Call {
+                    // `call *8(%rsp)` reads its slot, and no operand of a
+                    // call is interned: the frame is opaque instead.  (A
+                    // call through `%rbp` the data register reads no slot.)
+                    let (_, operands) = split_mnemonic(t);
+                    hard_opaque |=
+                        operands.contains("(%rsp") || (rbp_is_frame && operands.contains("(%rbp"));
+                } else {
+                    flag = LINE_REAL;
+                    if infos[n].kind != LineKind::Ret
+                        && super::liveness::tail_call_marked(store, infos, n)
+                    {
+                        flag |= LINE_TAIL_MARKED;
+                    }
+                }
                 match transfer_effect(store, infos, start, n, ret_reads, fall, &resolve) {
                     Some(effect) => effect,
                     None => return facts, // unknown target: unanalysable
                 }
             }
             _ => {
-                let (mn, operands) = split_mnemonic(t);
-                let mentioned = xmm_mentions(t);
-                let mut reads = mentioned;
-                let mut writes = 0u128;
-                let dest = dest_operand(operands);
-                // An EVEX writemask (`%zmm3{%k1}`, with or without `{z}`) makes
-                // the destination write PARTIAL: merge-masking leaves the
-                // inactive lanes at their old value. Zero-masking instead zeros
-                // inactive lanes and is a full definition, but this low-region
-                // model conservatively retains that destination too.  `xmm_index` already declines
-                // the masked spelling; this guard states the reason and keeps
-                // the answer correct if that parser ever learns to strip masks.
-                let masked_dest = dest.is_some_and(|d| d.contains('{'));
-                if let Some(d) = dest.filter(|_| !masked_dest) {
-                    if let Some(dn) = xmm_index(d) {
-                        let bit = 1u128 << dn;
-                        let srcs = match last_top_level_comma(operands.as_bytes()) {
-                            Some(c) => &operands[..c],
-                            None => "",
+                let shape_ok = is_spliceable_shape(&infos[n], t);
+                // Above the last frame set-up pass 0 judged the raw pointer
+                // uses with the frame-pointer status of their own position.
+                let pf = plain_facts(t, rbp_is_frame, !is_frame_shape(t) && n > frame_setup_last);
+                if pf.hard {
+                    hard_opaque = true;
+                } else {
+                    for &(base, off, width, _) in pf.frame.iter() {
+                        let tracked = if base == REG_RSP {
+                            rsp_operands += 1;
+                            track_rsp
+                        } else {
+                            rbp_operands += 1;
+                            rbp_is_frame
                         };
-                        let src_mask = xmm_mentions(srcs);
-                        // Zero idiom `xorpd %x,%x` / `vxorpd %x,%x,%x` /
-                        // `pxor %x,%x` / `psubd %x,%x`: the sources ARE the
-                        // destination but the result is independent of it.
-                        let zero_idiom = matches!(
-                            mn,
-                            "xorpd"
-                                | "xorps"
-                                | "pxor"
-                                | "vxorpd"
-                                | "vxorps"
-                                | "vpxor"
-                                | "pcmpeqd"
-                                | "vpcmpeqd"
-                                | "pcmpeqb"
-                                | "vpcmpeqb"
-                        ) && src_mask == bit
-                            && operand_list(operands)
-                                .iter()
-                                .all(|o| xmm_index(o) == Some(dn));
-                        if zero_idiom {
-                            writes |= bit;
-                            reads &= !bit;
-                        } else if is_full_xmm_def(mn, operands) {
-                            writes |= bit;
-                            if src_mask & bit == 0 {
-                                reads &= !bit;
-                            }
-                        }
-                        // else: merge / destructive form — dest stays read.
-                    }
-                }
-                // Frame slot traffic.
-                if !opaque {
-                    let list = operand_list(operands);
-                    let n_ops = list.len();
-                    for (k, op) in list.iter().enumerate() {
-                        match frame_operand(op) {
-                            Err(()) => {
-                                opaque = true;
-                                break;
-                            }
-                            Ok(None) => {}
-                            Ok(Some((base, off))) => {
-                                if base == REG_RBP && !rbp_is_frame || base == REG_RSP && !track_rsp
-                                {
-                                    opaque = true;
-                                    break;
-                                }
-                                if mn.starts_with("lea") {
-                                    opaque = true;
-                                    break;
-                                }
-                                let is_dest = k + 1 == n_ops && n_ops >= 2;
-                                let overwrite =
-                                    is_dest.then(|| overwrite_extent(mn, operands)).flatten();
-                                let Some(width) = overwrite.or_else(|| read_extent(mn, operands))
-                                else {
-                                    opaque = true;
-                                    break;
-                                };
-                                let is_write = overwrite.is_some();
-                                match intern(&mut facts.slots, base, off, width) {
-                                    Some(si) => ops.push((si, is_write)),
-                                    None => {
-                                        opaque = true;
-                                        break;
-                                    }
-                                }
+                        if !tracked {
+                            untracked_base = true;
+                        } else if !facts.slots.contains(&(base, off, width)) {
+                            if facts.slots.len() < MAX_SLOTS {
+                                facts.slots.push((base, off, width));
+                            } else {
+                                overflow.insert((base, off, width));
                             }
                         }
                     }
+                    if shape_ok && n > floor && n != epilogue_blocker && pf.frame.len() <= 1 {
+                        flag |= LINE_SPLICEABLE;
+                    }
+                    ops = pf.frame;
                 }
-                if mn == "vzeroall" {
-                    writes |= XMM_ALL;
-                    reads &= !XMM_ALL;
-                }
-                let upper = upper_effect(t);
-                (
-                    Effect {
-                        reads: reads | upper.reads | implicit_fp_reads(mn, operands, mentioned),
-                        writes: writes | upper.writes,
-                    },
-                    fall,
-                )
+                (pf.eff, fall)
             }
         };
         effects.push(eff);
         succs.push(edges);
         slot_ops.push(ops);
+        flags.push(flag);
     }
     // Without a proven frame delta, RBP and RSP coordinates are not disjoint
     // address spaces. Keep register precision but refuse slot deletion when
     // both bases are used: e.g. -8(%rbp) aliases 8(%rsp) after subq $16,%rsp.
-    opaque |=
-        facts.slots.iter().any(|s| s.0 == REG_RSP) && facts.slots.iter().any(|s| s.0 == REG_RBP);
+    opaque = hard_opaque
+        || untracked_base
+        || !overflow.is_empty()
+        || (facts.slots.iter().any(|s| s.0 == REG_RSP)
+            && facts.slots.iter().any(|s| s.0 == REG_RBP));
     facts.slots_opaque = opaque;
 
     // Fold slot ops into effects now that every slot is interned (needed so
@@ -2080,38 +2825,27 @@ fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> F
     // covering write of B kills A).  A `call` reads every %rsp-based slot:
     // the outgoing-argument area lives there and the callee reads it without
     // any textual trace in this function.
+    let mut slot_mentions = Vec::new();
     if !opaque {
-        let slots = facts.slots.clone();
-        let rsp_slot_mask: u128 = slots
+        slot_mentions = vec![0u32; facts.slots.len()];
+        let rsp_slot_mask: u128 = facts
+            .slots
             .iter()
             .enumerate()
             .filter(|(_, s)| s.0 == REG_RSP)
             .fold(0u128, |m, (k, _)| m | (1u128 << (16 + k)));
         for (pos, ops) in slot_ops.iter().enumerate() {
-            let mut r = 0u128;
-            let mut w = 0u128;
+            let (mut r, w) = fold_frame_ops(&facts.slots, ops.as_slice());
             if infos[lines[pos]].kind == LineKind::Call {
                 r |= rsp_slot_mask;
             }
-            for &(si, is_write) in ops.iter() {
-                let (b, o, s) = slots[si];
-                for (k, &(b2, o2, s2)) in slots.iter().enumerate() {
-                    if b2 != b || !ranges_overlap(o, s, o2, s2) {
-                        continue;
-                    }
-                    if is_write {
-                        if o <= o2 && i64::from(o) + i64::from(s) >= i64::from(o2) + i64::from(s2) {
-                            w |= 1u128 << (16 + k); // covering store kills
-                        } else {
-                            r |= 1u128 << (16 + k); // partial write: old bytes live
-                        }
-                    } else {
-                        r |= 1u128 << (16 + k);
-                    }
-                }
-            }
             effects[pos].reads |= r;
             effects[pos].writes |= w & !r;
+            for &(b, o, s, _) in ops.iter() {
+                if let Some(k) = facts.slots.iter().position(|&slot| slot == (b, o, s)) {
+                    slot_mentions[k] += 1;
+                }
+            }
         }
     }
 
@@ -2153,18 +2887,16 @@ fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> F
                     out |= live_in[sp];
                 }
             }
-            if succs[pos].is_empty() && !matches!(infos[lines[pos]].kind, LineKind::Ret) {
-                // Fell off the end of the function text.  Compiled code
-                // never executes past its last line: a function ends in
-                // `ret`, a tail `jmp`, or a noreturn `call`/`ud2`/`hlt`,
-                // all of which are modelled explicitly (a `ret` reads the
-                // return registers; a marked sibling-call `jmp` reads its
-                // call's arguments; any other unresolvable `jmp` makes the
-                // function unknown; a noreturn call has no live-out).  The
-                // only texts that reach here are fragments (unit tests,
-                // hand-written stubs) whose end is the end of observation:
-                // nothing is live.
-            }
+            // An instruction without a successor that is no `ret` fell off
+            // the end of the function text.  Compiled code never executes
+            // past its last line: a function ends in `ret`, a tail `jmp`, or
+            // a noreturn `call`/`ud2`/`hlt`, all of which are modelled
+            // explicitly (a `ret` reads the return registers; a marked
+            // sibling-call `jmp` reads its call's arguments; any other
+            // unresolvable `jmp` makes the function unknown; a noreturn call
+            // has no live-out).  The only texts that reach here are
+            // fragments (unit tests, hand-written stubs) whose end is the
+            // end of observation: nothing is live.
             let inn = effects[pos].reads | (out & !effects[pos].writes);
             if out != live_out[pos] || inn != live_in[pos] {
                 live_out[pos] = out;
@@ -2179,16 +2911,51 @@ fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> F
     }
     // Materialise per-line facts; directive/nop lines inherit the facts of
     // the next real line so a query "after line k" is well-defined for any k.
+    let mut span = SpanFacts {
+        live_in: vec![0; n_lines],
+        effect: vec![Effect::default(); n_lines],
+        flags: vec![0; n_lines],
+        frame: vec![0; n_lines],
+        floor,
+        ret_marker: ret_marker.map_or(usize::MAX, |(line, _)| line),
+        rbp_is_frame,
+        track_rsp,
+        hard_opaque,
+        rsp_operands,
+        rbp_operands,
+        distinct_slots_floor: (facts.slots.len() + overflow.len()) as u32,
+        slot_mentions,
+    };
     let mut carry = 0u128;
     for n in (start..end).rev() {
-        let p = line_pos[idx_of(n)];
+        let at = idx_of(n);
+        let p = line_pos[at];
         if p != usize::MAX {
-            facts.live_out[idx_of(n)] = live_out[p];
+            facts.live_out[at] = live_out[p];
             carry = live_in[p];
+            span.effect[at] = effects[p];
+            span.flags[at] = flags[p];
+            span.frame[at] = match slot_ops[p].as_slice().first() {
+                None => 0,
+                Some(&(base, _, _, _)) if opaque => {
+                    if base == REG_RSP {
+                        FRAME_RSP
+                    } else {
+                        FRAME_RBP
+                    }
+                }
+                Some(&(b, o, s, _)) => facts
+                    .slots
+                    .iter()
+                    .position(|&slot| slot == (b, o, s))
+                    .map_or(0, |k| k as u8 + 1),
+            };
         } else {
-            facts.live_out[idx_of(n)] = carry;
+            facts.live_out[at] = carry;
         }
+        span.live_in[at] = carry;
     }
+    facts.span = span;
     facts.known = true;
     facts
 }
@@ -3015,6 +3782,62 @@ mod tests {
         }
     }
 
+    /// The marker also bounds the UPPER regions a call reads: a callee
+    /// reads the upper half of `%ymmN` only when `%ymmN` carries one of its
+    /// arguments.  With one argument register, the 256-bit copies into
+    /// `%ymm2` and `%ymm3` ahead of the call are dead in every region (they
+    /// were kept alive by the upper halves of all eight argument registers,
+    /// whatever the count said), while the argument's own upper half is
+    /// read.  The same holds for a marked sibling call's `jmp`.
+    #[test]
+    fn call_fp_marker_bounds_the_upper_regions_a_call_reads() {
+        for transfer in ["call sink8@PLT", "jmp sink8@PLT\n    # LCCC_TAIL_CALL"] {
+            let (store, _i, lv) = build(&format!(
+                "    vmovaps %ymm0, %ymm2\n\
+                 \x20   vmovaps %ymm1, %ymm3\n\
+                 \x20   vmulps %ymm1, %ymm0, %ymm0\n\
+                 \x20   {transfer}\n\
+                 \x20   # LCCC_CALL_ARGS 0\n\
+                 \x20   # LCCC_CALL_FP 1\n"
+            ));
+            let n = line_of(&store, "vmulps %ymm1");
+            for reg in [1, 2, 3, 7] {
+                assert_eq!(
+                    lv.xmm_live_after(n, reg),
+                    Some(false),
+                    "{transfer} %xmm{reg}"
+                );
+                assert!(
+                    lv.upper_regions_dead_after(n, reg),
+                    "{transfer}: the upper half of %ymm{reg} is no argument"
+                );
+            }
+            assert_eq!(lv.xmm_live_after(n, 0), Some(true), "{transfer}");
+            assert!(
+                !lv.upper_regions_dead_after(n, 0),
+                "{transfer}: the argument travels in all of %ymm0"
+            );
+        }
+    }
+
+    /// Without a marker nothing says which argument registers carry a
+    /// vector: every upper half of `%ymm0..7` stays read.
+    #[test]
+    fn an_unmarked_call_reads_every_argument_upper_region() {
+        let (store, _i, lv) = build(
+            "    vmovaps %ymm0, %ymm2\n\
+             \x20   call *%r11\n",
+        );
+        let n = line_of(&store, "vmovaps %ymm0, %ymm2");
+        for reg in [0, 2, 7] {
+            assert!(!lv.upper_regions_dead_after(n, reg), "%ymm{reg}");
+        }
+        assert!(
+            lv.upper_regions_dead_after(n, 9),
+            "%ymm9 is no argument register"
+        );
+    }
+
     /// The marker sits among sibling markers (`VA`, `CALL_ARGS`, `CHAIN`)
     /// and is skipped by their parsers; it must parse through them too.
     /// The order matches `emit_call_instruction_impl`: CHAIN keeps its
@@ -3385,6 +4208,466 @@ mod tests {
         lv.refresh_at(&store, &infos, n + 1);
         assert_eq!(lv.xmm_live_after(n, 5), Some(true));
     }
+    // ── spliced refresh ───────────────────────────────────────────────────
+
+    /// A function as the compiler emits one: the `ret` read set is published,
+    /// so a local edit can be spliced.
+    fn build_marked(body: &str) -> (LineStore, Vec<LineInfo>, FpLiveness) {
+        let asm = format!("{PRO}# LCCC_RET_XMM 1\n{body}{EPI}");
+        let store = LineStore::new(asm);
+        let infos: Vec<LineInfo> = (0..store.len())
+            .map(|i| classify_line(store.get(i)))
+            .collect();
+        let lv = FpLiveness::new(&store, &infos);
+        (store, infos, lv)
+    }
+
+    fn edit(store: &mut LineStore, infos: &mut [LineInfo], n: usize, text: &str) {
+        replace_line(store, &mut infos[n], n, format!("    {text}"));
+    }
+
+    /// The splice must happen, and must be the analysis of the edited text.
+    #[track_caller]
+    fn assert_spliced(
+        lv: &mut FpLiveness,
+        store: &LineStore,
+        infos: &[LineInfo],
+        lo: usize,
+        hi: usize,
+    ) {
+        assert!(lv.try_refresh_span(store, infos, lo, hi), "must splice");
+        lv.assert_matches_full_analysis(store, infos, lo, hi);
+    }
+
+    /// The splice must be refused, and the fallback must be exact.
+    #[track_caller]
+    fn assert_refused(
+        lv: &mut FpLiveness,
+        store: &LineStore,
+        infos: &[LineInfo],
+        lo: usize,
+        hi: usize,
+    ) {
+        assert!(!lv.try_refresh_span(store, infos, lo, hi), "must refuse");
+        lv.refresh_span(store, infos, lo, hi);
+        lv.assert_matches_full_analysis(store, infos, lo, hi);
+    }
+
+    /// `fold_fp_register_loads`: the load moves into its consumer.
+    #[test]
+    fn span_refresh_splices_a_load_folded_into_its_consumer() {
+        let (mut store, mut infos, mut lv) = build_marked(
+            "    movsd -8(%rbp), %xmm5\n\
+             \x20   mulsd %xmm5, %xmm4\n\
+             \x20   movsd %xmm4, -8(%rbp)\n\
+             \x20   movapd %xmm4, %xmm0\n",
+        );
+        let i = line_of(&store, "movsd -8(%rbp), %xmm5");
+        assert_eq!(lv.xmm_live_after(i, 5), Some(true));
+        mark_nop(&mut infos[i]);
+        edit(&mut store, &mut infos, i + 1, "mulsd -8(%rbp), %xmm4");
+        assert_spliced(&mut lv, &store, &infos, i, i + 1);
+        assert_eq!(lv.xmm_live_after(i, 5), Some(false));
+        assert_eq!(lv.slot_live_after(i, 5, -8, 8), Some(true));
+        assert_eq!(lv.slot_live_after(i + 1, 5, -8, 8), Some(false));
+    }
+
+    /// A store-to-load forward makes the stored register live from the load
+    /// back to the store.  The declared span is the load alone; it grows to
+    /// the store, which read the register already.
+    #[test]
+    fn span_refresh_grows_to_the_store_a_forward_came_from() {
+        let (mut store, mut infos, mut lv) = build_marked(
+            "    movsd %xmm3, -8(%rbp)\n\
+             \x20   addsd %xmm1, %xmm2\n\
+             \x20   mulsd %xmm2, %xmm2\n\
+             \x20   movsd -8(%rbp), %xmm0\n\
+             \x20   addsd -8(%rbp), %xmm0\n\
+             \x20   addsd %xmm2, %xmm0\n",
+        );
+        let store_line = line_of(&store, "movsd %xmm3, -8(%rbp)");
+        let load = line_of(&store, "movsd -8(%rbp), %xmm0");
+        assert_eq!(lv.xmm_live_after(store_line, 3), Some(false));
+        edit(&mut store, &mut infos, load, "movq %xmm3, %xmm0");
+        assert_spliced(&mut lv, &store, &infos, load, load);
+        assert_eq!(lv.xmm_live_after(store_line, 3), Some(true));
+        assert_eq!(lv.xmm_live_after(load - 1, 3), Some(true));
+        assert_eq!(lv.xmm_live_after(load, 3), Some(false));
+    }
+
+    /// Growth stops where another path joins: a label has predecessors the
+    /// splice does not know.
+    #[test]
+    fn span_refresh_does_not_grow_past_a_label() {
+        let (mut store, mut infos, mut lv) = build_marked(
+            "    movsd %xmm3, -8(%rbp)\n\
+             .Ljoin:\n\
+             \x20   movsd -8(%rbp), %xmm0\n\
+             \x20   addsd -8(%rbp), %xmm0\n\
+             \x20   subq $1, %rcx\n\
+             \x20   jne .Ljoin\n",
+        );
+        let load = line_of(&store, "movsd -8(%rbp), %xmm0");
+        edit(&mut store, &mut infos, load, "movq %xmm3, %xmm0");
+        assert_refused(&mut lv, &store, &infos, load, load);
+        assert_eq!(lv.xmm_live_after(load + 3, 3), Some(true));
+    }
+
+    /// `%xmm8` is read only by the edited line, inside a loop.  After the
+    /// edit it is dead in the whole loop, but it passes straight through the
+    /// span from the stale facts after it, so the entry facts look unchanged.
+    #[test]
+    fn span_refresh_refuses_a_loop_sustained_register() {
+        let (mut store, mut infos, mut lv) = build_marked(
+            "    xorpd %xmm0, %xmm0\n\
+             .Lloop:\n\
+             \x20   addsd %xmm8, %xmm0\n\
+             \x20   subq $1, %rcx\n\
+             \x20   jne .Lloop\n",
+        );
+        let n = line_of(&store, "addsd %xmm8, %xmm0");
+        assert_eq!(lv.xmm_live_after(n + 2, 8), Some(true));
+        edit(&mut store, &mut infos, n, "addsd %xmm0, %xmm0");
+        assert_refused(&mut lv, &store, &infos, n, n);
+        assert_eq!(lv.xmm_live_after(n + 2, 8), Some(false));
+    }
+
+    /// The same deletion where the code right after the span reads the
+    /// register first: live there in every solution, so the splice stands.
+    #[test]
+    fn span_refresh_splices_a_lost_read_the_next_line_repeats() {
+        let (store, mut infos, mut lv) = build_marked(
+            "    xorpd %xmm0, %xmm0\n\
+             .Lloop:\n\
+             \x20   addsd %xmm8, %xmm0\n\
+             \x20   mulsd %xmm8, %xmm0\n\
+             \x20   subq $1, %rcx\n\
+             \x20   jne .Lloop\n",
+        );
+        let n = line_of(&store, "addsd %xmm8, %xmm0");
+        mark_nop(&mut infos[n]);
+        assert_spliced(&mut lv, &store, &infos, n, n);
+        assert_eq!(lv.xmm_live_after(n + 3, 8), Some(true));
+    }
+
+    /// The slot table must stay the one a full analysis would build.
+    #[test]
+    fn span_refresh_refuses_a_new_slot_and_the_last_mention_of_one() {
+        let body = "    movsd %xmm3, -8(%rbp)\n\
+                    \x20   movsd -16(%rbp), %xmm0\n\
+                    \x20   addsd -8(%rbp), %xmm0\n";
+        // A slot no line named.
+        let (mut store, mut infos, mut lv) = build_marked(body);
+        let n = line_of(&store, "addsd -8(%rbp), %xmm0");
+        edit(&mut store, &mut infos, n, "addsd -24(%rbp), %xmm0");
+        assert_refused(&mut lv, &store, &infos, n, n);
+        assert_eq!(lv.slot_live_after(n - 1, 5, -24, 8), Some(true));
+        // The only line naming a slot.
+        let (mut store, mut infos, mut lv) = build_marked(body);
+        let n = line_of(&store, "movsd -16(%rbp), %xmm0");
+        edit(&mut store, &mut infos, n, "movq %xmm3, %xmm0");
+        assert_refused(&mut lv, &store, &infos, n, n);
+        // One of two lines naming a slot: spliced.
+        let (mut store, mut infos, mut lv) = build_marked(body);
+        let n = line_of(&store, "addsd -8(%rbp), %xmm0");
+        edit(&mut store, &mut infos, n, "addsd %xmm3, %xmm0");
+        assert_spliced(&mut lv, &store, &infos, n, n);
+    }
+
+    #[test]
+    fn span_refresh_refuses_what_only_a_whole_analysis_can_place() {
+        let body = "    movsd -8(%rbp), %xmm0\n\
+                    \x20   addsd %xmm1, %xmm0\n\
+                    .Lhere:\n\
+                    \x20   movsd %xmm0, -8(%rbp)\n\
+                    \x20   call g\n\
+                    \x20   # LCCC_CALL_FP 0\n\
+                    \x20   movsd -8(%rbp), %xmm0\n";
+        let cases: [(&str, &str); 6] = [
+            // A frame address escapes.
+            ("addsd %xmm1, %xmm0", "leaq -8(%rbp), %rax"),
+            // The frame pointer as a value, beside a frame operand.
+            ("addsd %xmm1, %xmm0", "movq %rbp, -8(%rbp)"),
+            // An indexed frame operand.
+            ("addsd %xmm1, %xmm0", "addsd -8(%rbp,%rax,8), %xmm0"),
+            // The stack pointer moves.
+            ("addsd %xmm1, %xmm0", "subq $16, %rsp"),
+            // Control flow.
+            ("addsd %xmm1, %xmm0", "jmp .Lhere"),
+            ("addsd %xmm1, %xmm0", ".Lnew:"),
+        ];
+        for (old, new) in cases {
+            let (mut store, mut infos, mut lv) = build_marked(body);
+            let n = line_of(&store, old);
+            edit(&mut store, &mut infos, n, new);
+            assert!(!lv.try_refresh_span(&store, &infos, n, n), "{new}");
+        }
+        // A span over a label, a call, a comment, or into the prologue.
+        let (store, infos, mut lv) = build_marked(body);
+        for needle in [
+            ".Lhere:",
+            "call g",
+            "# LCCC_CALL_FP",
+            "# LCCC_RET_XMM",
+            "subq $64",
+        ] {
+            let n = line_of(&store, needle);
+            assert!(!lv.try_refresh_span(&store, &infos, n, n), "{needle}");
+        }
+        // No published `ret` set: the textual one can change with any edit.
+        let (mut store, mut infos, mut lv) = build(body);
+        let n = line_of(&store, "addsd %xmm1, %xmm0");
+        edit(&mut store, &mut infos, n, "addsd %xmm2, %xmm0");
+        assert!(!lv.try_refresh_span(&store, &infos, n, n));
+    }
+
+    /// A deleted line a pass brings back is an instruction the last analysis
+    /// did not see.
+    #[test]
+    fn span_refresh_refuses_a_revived_line() {
+        let (mut store, mut infos, mut lv) = build_marked(
+            "    movsd -8(%rbp), %xmm0\n\
+             \x20   xorpd %xmm1, %xmm1\n\
+             \x20   addsd %xmm1, %xmm0\n\
+             \x20   movsd %xmm0, -8(%rbp)\n",
+        );
+        let n = line_of(&store, "addsd %xmm1, %xmm0");
+        mark_nop(&mut infos[n]);
+        assert_spliced(&mut lv, &store, &infos, n, n);
+        edit(&mut store, &mut infos, n, "addsd %xmm1, %xmm0");
+        assert_refused(&mut lv, &store, &infos, n, n);
+    }
+
+    /// A call without a published FP-argument count reads the argument
+    /// registers staged in the lines before it; an edit there changes what
+    /// the CALL reads.
+    #[test]
+    fn span_refresh_rechecks_the_call_that_sees_the_span() {
+        let body = "    movsd -8(%rbp), %xmm1\n\
+                    \x20   call g\n\
+                    \x20   movsd %xmm0, -8(%rbp)\n";
+        let (mut store, mut infos, mut lv) = build_marked(body);
+        let n = line_of(&store, "movsd -8(%rbp), %xmm1");
+        edit(&mut store, &mut infos, n, "movsd -8(%rbp), %xmm2");
+        assert_refused(&mut lv, &store, &infos, n, n);
+        // The same edit before a call that publishes its count: spliced.
+        let (mut store, mut infos, mut lv) = build_marked(
+            "    movsd -8(%rbp), %xmm1\n\
+             \x20   call g\n\
+             \x20   # LCCC_CALL_FP 2\n\
+             \x20   movsd %xmm0, -8(%rbp)\n",
+        );
+        let n = line_of(&store, "movsd -8(%rbp), %xmm1");
+        edit(&mut store, &mut infos, n, "movsd -8(%rbp), %xmm2");
+        assert_refused(&mut lv, &store, &infos, n, n); // %xmm1 lost its definition above the call
+        edit(&mut store, &mut infos, n, "movsd -8(%rbp), %xmm1");
+        lv.refresh_at(&store, &infos, n);
+        edit(&mut store, &mut infos, n, "movss -8(%rbp), %xmm1");
+        assert_refused(&mut lv, &store, &infos, n, n); // a slot of another width
+    }
+
+    /// Opaque slots stay opaque while a reason for it provably stands, and
+    /// the function is analysed again when the last one may be gone.
+    #[test]
+    fn span_refresh_keeps_an_opaque_frame_only_while_a_reason_stands() {
+        // `%rsp` moves in the body, so `%rsp` operands are untracked.
+        let body = "    subq $16, %rsp\n\
+                    \x20   xorpd %xmm2, %xmm2\n\
+                    \x20   movsd %xmm2, 8(%rsp)\n\
+                    \x20   movsd 8(%rsp), %xmm1\n\
+                    \x20   addsd %xmm1, %xmm0\n\
+                    \x20   addq $16, %rsp\n\
+                    \x20   movsd %xmm0, -8(%rbp)\n";
+        let (mut store, mut infos, mut lv) = build_marked(body);
+        let load = line_of(&store, "movsd 8(%rsp), %xmm1");
+        assert_eq!(lv.slot_live_after(load, 5, -8, 8), Some(true), "opaque");
+        // One of the two `%rsp` operands goes: the other still stands.
+        edit(&mut store, &mut infos, load, "movq %xmm2, %xmm1");
+        assert_spliced(&mut lv, &store, &infos, load, load);
+        // The last one goes: `-8(%rbp)` becomes a tracked slot again.
+        let store_line = line_of(&store, "movsd %xmm2, 8(%rsp)");
+        mark_nop(&mut infos[store_line]);
+        assert_refused(&mut lv, &store, &infos, store_line, store_line);
+        let last = line_of(&store, "movsd %xmm0, -8(%rbp)");
+        assert_eq!(lv.slot_live_after(last, 5, -8, 8), Some(false));
+    }
+
+    /// More slots than the fact vector holds: opaque until fewer than that
+    /// many can remain, counted as a lower bound.
+    #[test]
+    fn span_refresh_counts_down_an_overflowing_slot_table() {
+        let mut body = String::new();
+        for k in 0..MAX_SLOTS + 2 {
+            body.push_str(&format!("    movsd %xmm1, -{}(%rbp)\n", 8 * (k + 1)));
+        }
+        body.push_str("    addsd %xmm1, %xmm0\n");
+        let (store, mut infos, mut lv) = build_marked(&body);
+        let first = line_of(&store, "movsd %xmm1, -8(%rbp)");
+        assert_eq!(lv.slot_live_after(first, 5, -8, 8), Some(true), "opaque");
+        // 50 distinct slots: one may go (49 remain for sure) ...
+        mark_nop(&mut infos[first]);
+        assert_spliced(&mut lv, &store, &infos, first, first);
+        // ... a second leaves 48, which a full analysis tracks.
+        mark_nop(&mut infos[first + 1]);
+        assert_refused(&mut lv, &store, &infos, first + 1, first + 1);
+        assert_eq!(lv.slot_live_after(first + 2, 5, -24, 8), Some(false));
+    }
+
+    /// A call through a frame slot reads it.
+    #[test]
+    fn a_call_through_a_frame_slot_keeps_the_slot_live() {
+        let (store, _i, lv) = build(
+            "    movq %rax, -8(%rbp)\n\
+             \x20   call *-8(%rbp)\n",
+        );
+        let n = line_of(&store, "movq %rax, -8(%rbp)");
+        assert_eq!(lv.slot_live_after(n, 5, -8, 8), Some(true));
+        // `%rbp` the data register is no frame slot.
+        let store2 = LineStore::new(
+            "f:\n.cfi_startproc\n    subq $24, %rsp\n    movq %rax, 8(%rsp)\n    call *%rbp\n    \
+             addq $24, %rsp\n    ret\n.cfi_endproc\n"
+                .to_string(),
+        );
+        let infos2: Vec<LineInfo> = (0..store2.len())
+            .map(|i| classify_line(store2.get(i)))
+            .collect();
+        let lv2 = FpLiveness::new(&store2, &infos2);
+        let n = line_of(&store2, "movq %rax, 8(%rsp)");
+        assert_eq!(
+            lv2.slot_live_after(n, 4, 8, 8),
+            Some(true),
+            "a call reads %rsp slots"
+        );
+        assert_eq!(
+            lv2.slot_live_after(n + 1, 4, 8, 8),
+            Some(false),
+            "but tracks them"
+        );
+    }
+
+    /// The frame pointer stored beside a frame operand is an address escape
+    /// the substring test (`%rbp` outside a memory operand) did not see.
+    #[test]
+    fn a_frame_pointer_stored_to_its_own_frame_escapes() {
+        for escape in [
+            "movq %rbp, -16(%rbp)",
+            "movq %rsp, -16(%rbp)",
+            "movq %rbp, %rax",
+        ] {
+            let (store, _i, lv) = build(&format!(
+                "    movsd %xmm1, -8(%rbp)\n    {escape}\n    addsd %xmm1, %xmm0\n"
+            ));
+            let n = line_of(&store, "movsd %xmm1, -8(%rbp)");
+            assert_eq!(lv.slot_live_after(n, 5, -8, 8), Some(true), "{escape}");
+        }
+        let (store, _i, lv) = build("    movsd %xmm1, -8(%rbp)\n    addsd %xmm1, %xmm0\n");
+        let n = line_of(&store, "movsd %xmm1, -8(%rbp)");
+        assert_eq!(lv.slot_live_after(n, 5, -8, 8), Some(false));
+    }
+
+    /// Random functions, random local edits: whatever `refresh_span` does
+    /// (splice or fall back), the facts are those of a fresh analysis.  A
+    /// random rewrite is far less local than a fold (it reads registers no
+    /// line above defines, names new slots, sits beside calls), so about one
+    /// in five is spliced: 1,065 of the 4,800 here.  The floor only guards
+    /// against the splice path dying silently.
+    #[test]
+    fn span_refresh_equals_a_fresh_analysis_on_random_edits() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |bound: usize| -> usize {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as usize % bound
+        };
+        let plain = |next: &mut dyn FnMut(usize) -> usize, wide_frame: bool| -> String {
+            let x = |next: &mut dyn FnMut(usize) -> usize| format!("%xmm{}", next(10));
+            let slot = |next: &mut dyn FnMut(usize) -> usize| {
+                if wide_frame {
+                    format!("-{}(%rbp)", 8 * (1 + next(60)))
+                } else {
+                    format!("-{}(%rbp)", 8 * (1 + next(4)))
+                }
+            };
+            match next(14) {
+                0 => format!("movsd {}, {}", slot(next), x(next)),
+                1 => format!("movsd {}, {}", x(next), slot(next)),
+                2 => format!("addsd {}, {}", slot(next), x(next)),
+                3 => format!("addsd {}, {}", x(next), x(next)),
+                4 => format!("movapd {}, {}", x(next), x(next)),
+                5 => format!("movq {}, {}", x(next), x(next)),
+                6 => format!("xorpd %xmm{0}, %xmm{0}", next(10)),
+                7 => format!("movss {}, {}", slot(next), x(next)),
+                8 => format!("movaps {}, {}", x(next), slot(next)),
+                9 => format!("vaddsd {}, {}, {}", x(next), x(next), x(next)),
+                10 => format!("vmovapd %ymm{}, %ymm{}", next(10), next(10)),
+                11 => format!("cvtsi2sdq %rax, {}", x(next)),
+                12 => format!("movq %rax, {}", slot(next)),
+                _ => format!("mulsd {}, {}", x(next), x(next)),
+            }
+        };
+        let mut spliced = 0usize;
+        let mut edits = 0usize;
+        for round in 0..120 {
+            let wide_frame = round % 3 == 0; // more than MAX_SLOTS slots: opaque
+            let mut body = String::new();
+            let n_lines = 24 + next(24);
+            let mut labels = 0;
+            for _ in 0..n_lines {
+                match next(16) {
+                    0 => {
+                        body.push_str(&format!(".Lr{round}_{labels}:\n"));
+                        labels += 1;
+                    }
+                    1 if labels > 0 => {
+                        body.push_str(&format!(
+                            "    subq $1, %rcx\n    jne .Lr{round}_{}\n",
+                            next(labels)
+                        ));
+                    }
+                    2 => body.push_str(&format!("    call g\n    # LCCC_CALL_FP {}\n", next(3))),
+                    3 => body.push_str("    call h\n"),
+                    _ => {
+                        body.push_str("    ");
+                        body.push_str(&plain(&mut next, wide_frame));
+                        body.push('\n');
+                    }
+                }
+            }
+            let (mut store, mut infos, mut lv) = build_marked(&body);
+            let first = line_of(&store, "# LCCC_RET_XMM") + 1;
+            let last = line_of(&store, "movq %rbp, %rsp") - 1;
+            for _ in 0..40 {
+                let lo = first + next(last - first + 1);
+                let hi = (lo + next(3)).min(last);
+                for n in lo..=hi {
+                    if infos[n].is_nop()
+                        || !is_spliceable_shape(&infos[n], store.get(n).trim_ascii())
+                    {
+                        continue; // a pass rewrites instructions, not labels or calls
+                    }
+                    if next(3) == 0 {
+                        mark_nop(&mut infos[n]);
+                    } else {
+                        let text = plain(&mut next, wide_frame);
+                        edit(&mut store, &mut infos, n, &text);
+                    }
+                }
+                edits += 1;
+                if lv.try_refresh_span(&store, &infos, lo, hi) {
+                    spliced += 1;
+                } else {
+                    lv.refresh_at(&store, &infos, lo);
+                }
+                lv.assert_matches_full_analysis(&store, &infos, lo, hi);
+            }
+        }
+        assert!(
+            spliced * 8 > edits,
+            "only {spliced} of {edits} random edits were spliced"
+        );
+    }
+
     #[test]
     fn legacy_xmm_def_preserves_live_upper_lanes() {
         for wide in ["ymm", "zmm"] {

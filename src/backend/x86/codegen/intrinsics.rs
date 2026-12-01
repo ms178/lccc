@@ -733,7 +733,6 @@ impl X86Codegen {
     /// allocator unifying the accumulator web; a constant accumulator is the
     /// zero identity. Scratch: ymm0/ymm1 only.
     fn fold_ymm0_into_acc_256(&mut self, dest: &Option<Value>, acc: &Operand, add: &str) {
-        self.state.dirty_upper_ymm = true;
         let Some(d) = dest else {
             return;
         };
@@ -1296,8 +1295,8 @@ impl X86Codegen {
     /// intervenes. WIDTH-EXACT: a 128-bit fold materialises through `%xmm0`
     /// and the SSE store discipline reading ONLY 16 bytes — a 32-byte read
     /// of a 16-byte object could cross a page the program never touched —
-    /// and a VEX.128 load zeroes the upper YMM half, so `dirty_upper_ymm`
-    /// stays clear exactly like every other 128-bit VEX load.
+    /// and a VEX.128 load zeroes the upper YMM half, so no upper half is
+    /// written, exactly as by every other 128-bit VEX load.
     pub(super) fn materialize_pending_memfold(&mut self) {
         let Some(pf) = self.state.pending_vec_memfold.take() else {
             return;
@@ -1316,7 +1315,6 @@ impl X86Codegen {
         } else {
             self.state
                 .emit_fmt(format_args!("    {} {}, %ymm0", pf.mnemonic, pf.mem));
-            self.state.dirty_upper_ymm = true;
             self.avx_store_dest(&Value(pf.val));
         }
         // The value now has a real home; a later deferral is not permitted
@@ -1892,24 +1890,36 @@ impl X86Codegen {
     /// of staging a copy of the live one.
     ///
     /// SSE is destructive: `op a, b` must destroy one operand.  When one of
-    /// them is at its last use (`value_use_counts`, the map the ALU and cast
-    /// emitters already fold on) and lives in a register, destroy THAT one
-    /// and read the other as the source: `op %live, %dying` — legal because
-    /// `sse128_mnemonic_commutative` proved the swap is value-preserving.
+    /// them dies at this instruction and lives in a register, destroy THAT
+    /// one and read the other as the source: `op %live, %dying` — legal
+    /// because `sse128_mnemonic_commutative` proved the swap is
+    /// value-preserving.
     ///
-    /// SLP-vectorized FP loops are the payoff: `c[j] += s * b[j]` used to
-    /// copy the loop-invariant broadcast into scratch every iteration
-    /// (`movdqa %xmm15, %xmm0`) purely to have a destructible operand.
+    /// "Dies at this instruction" is `vector_dying_values`: read once, by an
+    /// instruction of the block that defines it, so that every time the use
+    /// is reached again the definition has run again first.  A use count of
+    /// one is not that.  A broadcast hoisted in front of a loop is read at
+    /// one place and by every iteration, and its register is its home for
+    /// all of them: this form used to add the loaded bytes INTO such a home
+    /// (`paddb %xmm4, %xmm8`, `%xmm8` the hoisted `c - 59` bias of a byte
+    /// classifier) whenever the result had no register of its own, and
+    /// every 16-byte step after the first classified against a bias that
+    /// held the previous step's sum.  The FMA memory-fold emitters hold the
+    /// same rule for the same reason (see `dying_home` there).
+    ///
+    /// SLP-vectorized FP loops are the payoff: in `c[j] += s * b[j]` the
+    /// product is the operand that dies, and the add is computed into it
+    /// instead of into a staged copy.
     ///
     /// Candidates are tried best-first: `args[1]` then `args[0]` (historical
     /// operand order when both are dying), and within that an operand whose
     /// register already IS the destination's home — nothing to destroy,
     /// nothing to move — before one that merely happens to be free.  When
-    /// the destination has no home, any last-use register serves: the result
+    /// the destination has no home, any dying register serves: the result
     /// is claimed there and `finish_lane_dest` materialises the slot.
     ///
     /// Declines (returns false, letting the caller stage through %xmm0) on
-    /// any missing premise: no use count or more than one use, no
+    /// any missing premise: an operand that does not die here, no
     /// materialised register for the dying value, a deferred store still
     /// naming it, both operands resolving to one register, or a destination
     /// allocated to some third register.
@@ -1930,7 +1940,7 @@ impl X86Codegen {
         }
         let dest_home = self.dest_xmm_home_name(dest_ptr);
         for (live, dying) in [(v0, v1), (v1, v0)] {
-            if self.value_use_counts.get(&dying.0).copied() != Some(1) {
+            if !self.state.vector_dying_values.contains(&dying.0) {
                 continue;
             }
             if self.state.pending_vec_store.map(|(p, _, _)| p) == Some(dying.0) {
@@ -2084,17 +2094,7 @@ impl X86Codegen {
     pub(super) fn avx_load_arg_to(&mut self, arg: &Operand, ymm: &'static str) {
         // Every path below leaves 256 bits of `arg` in `ymm` (re-issued fold,
         // home or block-local copy, last-store rename, reload) except the
-        // WIDTH-EXACT 16-byte fold, a VEX.128 load. Arm the epilogue/call
-        // `vzeroupper` once, here, so no path can forget it: `simd_load_arg_to`
-        // and the many direct callers loading a second source into `%ymm1`
-        // do not pass through `avx_load_arg`.
-        let xmm_fold = matches!(
-            (arg, &self.state.pending_vec_memfold),
-            (Operand::Value(v), Some(pf)) if pf.val == v.0 && pf.width == 16
-        );
-        if !xmm_fold {
-            self.state.dirty_upper_ymm = true;
-        }
+        // WIDTH-EXACT 16-byte fold, a VEX.128 load.
         if let Operand::Value(v) = arg {
             // VLFOLD: a consumer path that needs the elided load in a
             // register performs the load itself (from the recorded source
@@ -2102,8 +2102,8 @@ impl X86Codegen {
             // a 128-bit fold re-issues a 16-byte load into the XMM view of
             // the requested register (a 32-byte read of a 16-byte object
             // could cross a page); the upper YMM half then holds nothing
-            // this family reads, so `dirty_upper_ymm` stays clear exactly
-            // like every other VEX.128 load.
+            // this family reads, and nothing is written there, exactly as
+            // by every other VEX.128 load.
             if let Some(pf) = self.state.pending_vec_memfold.clone() {
                 if v.0 == pf.val {
                     self.state.pending_vec_memfold = None;
@@ -2224,8 +2224,6 @@ impl X86Codegen {
         self.state.vec_last_store_reg = false;
     }
     pub(super) fn avx_load_arg(&mut self, arg: &Operand) {
-        // 256-bit loads write the full YMM register: upper halves dirty.
-        self.state.dirty_upper_ymm = true;
         self.avx_load_arg_to(arg, "ymm0");
     }
 
@@ -2268,9 +2266,10 @@ impl X86Codegen {
     /// use. The predicate is `is_all_zero_bits` (bit-exact, so an FP +0.0
     /// can never route here — these are integer-only call sites anyway).
     ///
-    /// The 256-bit form writes the full register and marks the upper half
-    /// dirty (the `VecZeroI64x4`/`VecZeroI32x8` convention: a later legacy
-    /// SSE op on the same register needs the `vzeroupper` hygiene).
+    /// The 256-bit form is written as the 256-bit clear it is; the
+    /// `vzeroupper` placement narrows every such clear to the 128-bit one
+    /// that zeroes the same register and writes no upper half
+    /// (`x86_vzeroupper::narrowed_clear`).
     fn try_zero_splat(&mut self, args: &[Operand], dest: &Option<Value>, avx: bool) -> bool {
         match &args.first() {
             Some(Operand::Const(c)) if c.is_all_zero_bits() => {}
@@ -2280,11 +2279,9 @@ impl X86Codegen {
         self.state.invalidate_vec_peephole();
         if avx && self.avx2_enabled {
             self.state.emit("    vpxor %ymm0, %ymm0, %ymm0");
-            self.state.dirty_upper_ymm = true;
         } else if avx {
             // AVX1: `vxorps %xmm` is legal and VEX.128 zeroes bits 255:128.
             self.state.emit("    vxorps %xmm0, %xmm0, %xmm0");
-            self.state.dirty_upper_ymm = true;
         } else {
             self.state.emit("    pxor %xmm0, %xmm0");
         }
@@ -2654,10 +2651,6 @@ impl X86Codegen {
         if self.state.unused_protected_values.contains(&dest_ptr.0) {
             return;
         }
-        // 256-bit store paths read the full YMM register; the earlier load
-        // already dirtied it, but mark defensively (a broadcast-only body
-        // could reach here through a register-copy path).
-        self.state.dirty_upper_ymm = true;
         if let Some(&reg) = self.reg_assignments.get(&dest_ptr.0) {
             if is_xmm_reg(reg) {
                 let name = phys_reg_name_256(reg);
@@ -3331,10 +3324,16 @@ impl X86Codegen {
                     };
                     self.state.vector_values.insert(d.0);
                     self.state.vec_claim_live_reg(d.0, name);
-                    if wide {
-                        self.state.dirty_upper_ymm = true;
-                    }
                 }
+                return;
+            }
+            // A vector parameter that lives in memory, in the one slot that
+            // is both its parameter object and its home
+            // (`vec_param_slot_shared`): the prologue stored the incoming
+            // argument there, which is this load's source and its
+            // destination.
+            if self.state.vec_param_slot_shared.contains(&d.0) {
+                self.state.vector_values.insert(d.0);
                 return;
             }
         }
@@ -3571,6 +3570,17 @@ impl X86Codegen {
                 if let Some(d) = dest {
                     self.store_rax_to(d);
                 }
+            }
+            // One half of a full adder whose partner is not directly
+            // behind it (dead, or parted from it): the pair is emitted by
+            // the driver (`emit_carry_pair`).
+            IntrinsicOp::Carry(carry) => {
+                let (word, out) = if carry.out {
+                    (None, dest.as_ref())
+                } else {
+                    (dest.as_ref(), None)
+                };
+                self.emit_carry_impl(word, out, *carry, args);
             }
             IntrinsicOp::Pdep32
             | IntrinsicOp::Pdep64
@@ -4597,7 +4607,7 @@ impl X86Codegen {
                 // view. Three operand shapes, cheapest first:
                 //   * a pending 32-byte load: narrow the load to its low 16
                 //     bytes (same address; the low half is at offset 0), so
-                //     no 32-byte read and no `dirty_upper_ymm` arming;
+                //     no 32-byte read and no write of an upper half;
                 //   * a register home: read the XMM alias directly, no
                 //     `vextractf128` and no full YMM copy;
                 //   * anything else: the full 256-bit load then `vextractf128`.
@@ -4918,7 +4928,6 @@ impl X86Codegen {
                 // VEX.256 `vsha512msg2 %ymm1, %ymm0`: both operands are 256-bit.
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
                     self.avx_load_arg(&args[0]);
-                    self.state.dirty_upper_ymm = true;
                     self.avx_load_arg_to(&args[1], "ymm1");
                     self.state.emit("    vsha512msg2 %ymm1, %ymm0");
                     self.avx_store_dest(dptr);
@@ -4931,7 +4940,6 @@ impl X86Codegen {
                 // pool for this op, as it does for SHA256RNDS2.
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
                     self.avx_load_arg(&args[0]);
-                    self.state.dirty_upper_ymm = true;
                     self.avx_load_arg_to(&args[1], "ymm1");
                     let wk = self.vex128_source(&args[2], "xmm2");
                     self.state
@@ -6051,7 +6059,6 @@ impl X86Codegen {
                 // An XMM-homed destination loads directly into its home.
                 let disp = Self::vec_disp_arg(args, 2);
                 let mem = self.vec_mem_operand(&args[0], &args[1], disp);
-                self.state.dirty_upper_ymm = true;
                 let mut loaded_home = false;
                 if let Some(d) = dest {
                     if let Some(&reg) = self.reg_assignments.get(&d.0) {
@@ -6059,12 +6066,6 @@ impl X86Codegen {
                             let name = phys_reg_name_256(reg);
                             self.state
                                 .emit_fmt(format_args!("    vmovupd {}, %{}", mem, name));
-                            // A 256-bit load writes the full YMM: the upper
-                            // halves are dirty and the function epilogue owes
-                            // a `vzeroupper` (this arm used to skip the flag,
-                            // so a loop whose ONLY 256-bit op was a homed load
-                            // left the AVX-SSE transition penalty in place).
-                            self.state.dirty_upper_ymm = true;
                             self.state.vector_values.insert(d.0);
                             self.state.vec_claim_live_reg(d.0, name);
                             self.state.vec_last_store_val = Some(d.0);
@@ -6286,7 +6287,6 @@ impl X86Codegen {
                             let name = phys_reg_name_256(reg);
                             self.state
                                 .emit_fmt(format_args!("    vmovdqu {}, %{}", mem, name));
-                            self.state.dirty_upper_ymm = true;
                             self.state.vector_values.insert(d.0);
                             self.state.vec_claim_live_reg(d.0, name);
                             self.state.vec_last_store_val = Some(d.0);
@@ -6366,7 +6366,6 @@ impl X86Codegen {
                             );
                             self.state
                                 .emit_fmt(format_args!("    vmovdqu {}, %{}", mem, name));
-                            self.state.dirty_upper_ymm = true;
                             self.state.vector_values.insert(d.0);
                             self.state.vec_claim_live_reg(d.0, name);
                             self.state.vec_last_store_val = Some(d.0);
@@ -6403,7 +6402,6 @@ impl X86Codegen {
                             );
                             self.state
                                 .emit_fmt(format_args!("    vmovdqu {}, %{}", mem, name));
-                            self.state.dirty_upper_ymm = true;
                             self.state.vector_values.insert(d.0);
                             self.state.vec_claim_live_reg(d.0, name);
                             self.state.vec_last_store_val = Some(d.0);
@@ -6535,10 +6533,7 @@ impl X86Codegen {
                 let mem = self.vec_mem_operand(&args[1], &args[2], Self::vec_disp_arg(args, 4));
                 // ymm0 = lanes masked to `lane > rhs` (a homed zero splat
                 // folds the load into vpmaxsd), then fold into the
-                // accumulator for every home combination. The 256-bit
-                // writes dirty the upper halves: the fold re-arms the
-                // epilogue vzeroupper.
-                self.state.dirty_upper_ymm = true;
+                // accumulator for every home combination.
                 self.emit_masked_lanes_from_mem(&mem, &args[3], true);
                 self.fold_ymm0_into_acc_256(dest, &args[0], "vpaddd");
             }
@@ -6672,7 +6667,6 @@ impl X86Codegen {
                 // VecZeroI64x4; any IR reaching it silently did nothing.)
                 let disp = Self::vec_disp_arg(args, 2);
                 let mem = self.vec_mem_operand(&args[0], &args[1], disp);
-                self.state.dirty_upper_ymm = true;
                 self.flush_pending_vec_store_impl();
                 self.state.invalidate_vec_peephole();
                 let mut loaded_home = false;
@@ -6717,11 +6711,9 @@ impl X86Codegen {
                         // constant-store seeds unlocked it).
                         self.state
                             .emit_fmt(format_args!("    vpxor %{}, %{}, %{}", name, name, name));
-                        self.state.dirty_upper_ymm = true;
                         self.state.vec_claim_live_reg(d.0, name);
                     } else {
                         self.state.emit("    vpxor %ymm0, %ymm0, %ymm0");
-                        self.state.dirty_upper_ymm = true;
                         self.avx_store_dest(d);
                     }
                 }
@@ -6895,7 +6887,6 @@ impl X86Codegen {
                         }
                     }
                     self.state.emit("    vpbroadcastq %xmm0, %ymm0");
-                    self.state.dirty_upper_ymm = true;
                     if let Some(d) = dest {
                         self.state.vector_values.insert(d.0);
                         self.avx_store_dest(d);
@@ -7857,7 +7848,6 @@ impl X86Codegen {
                         let name = phys_reg_name_256(reg);
                         self.state
                             .emit_fmt(format_args!("    vmovdqu {}, %{}", mem, name));
-                        self.state.dirty_upper_ymm = true;
                         self.state.vec_claim_live_reg(d.0, name);
                         self.state.vec_last_store_val = Some(d.0);
                         self.state.vec_last_store_reg = true;
@@ -7865,7 +7855,6 @@ impl X86Codegen {
                     } else {
                         self.state
                             .emit_fmt(format_args!("    vmovdqu {}, %ymm0", mem));
-                        self.state.dirty_upper_ymm = true;
                         self.avx_store_dest(d);
                     }
                 }
@@ -8500,7 +8489,6 @@ impl X86Codegen {
                             ("xmm0", "ymm0"),
                         );
                     }
-                    self.state.dirty_upper_ymm = true;
                     if let Some(d) = dest {
                         self.state.vector_values.insert(d.0);
                         self.avx_store_dest(d);
@@ -8552,7 +8540,6 @@ impl X86Codegen {
                             ("xmm0", "ymm0"),
                         );
                     }
-                    self.state.dirty_upper_ymm = true;
                     if let Some(d) = dest {
                         self.state.vector_values.insert(d.0);
                         self.avx_store_dest(d);
@@ -9859,7 +9846,6 @@ impl X86Codegen {
                     }
                     self.state.emit("    vcvtdq2pd %xmm0, %ymm0");
                 }
-                self.state.dirty_upper_ymm = true;
                 let direct_dest = dest
                     .and_then(|d| self.reg_assignments.get(&d.0).copied())
                     .filter(|&r| is_xmm_reg(r))
@@ -10159,7 +10145,6 @@ impl X86Codegen {
                         if is_xmm_reg(reg) {
                             let name = phys_reg_name_256(reg);
                             if is8 {
-                                self.state.dirty_upper_ymm = true;
                                 self.state
                                     .emit_fmt(format_args!("    vmovups {}, %{}", mem, name));
                             } else {
@@ -10518,10 +10503,8 @@ impl X86Codegen {
             self.state.emit("    vmovshdup %xmm0, %xmm1");
             self.state.emit("    vaddss %xmm1, %xmm0, %xmm0");
         }
-        self.state.emit("    vzeroupper");
-        // This sequence cleans only its own YMM writes. `dirty_upper_ymm` is
-        // tracked in emission order, not per path, so it must keep any dirt
-        // an earlier-emitted block left on a path that bypasses this one.
+        // The `%ymm0` this wrote is cleaned where control leaves the
+        // function (`x86_vzeroupper`), not behind every use of the kernel.
         self.state.direct_fp_result = Some(dest.0);
     }
 
@@ -10763,7 +10746,6 @@ impl X86Codegen {
                     // is this instruction (the VDEFER single-use window).
                     this.state.pending_vec_store = None;
                 }
-                this.state.dirty_upper_ymm = true;
                 this.state
                     .emit_fmt(format_args!("    {} {}, {}, %{}", form, mem, src2, dst));
                 this.state.pending_vec_memfold = None;
@@ -11136,7 +11118,6 @@ impl X86Codegen {
                 self.state
                     .emit_fmt(format_args!("    vcvtdq2pd {}(%rax), %ymm0", off));
             }
-            self.state.dirty_upper_ymm = true;
             if let Some(one) = &one_reg {
                 self.state
                     .emit_fmt(format_args!("    vdivpd %ymm0, {}, %ymm0", one));
@@ -11283,7 +11264,6 @@ impl X86Codegen {
                 .expect("all-homed fast path requires a destination home"),
         );
         debug_assert_eq!(format!("%{}", name), dest_name);
-        self.state.dirty_upper_ymm = true;
         self.state.vec_claim_live_reg(dest.0, name);
         self.state.vec_last_store_val = Some(dest.0);
         self.state.vec_last_store_reg = true;
@@ -11931,7 +11911,6 @@ impl X86Codegen {
                     "%ymm0".to_string()
                 }
             };
-            self.state.dirty_upper_ymm = true;
             match dest_home {
                 Some(dr) => {
                     let dst = phys_reg_name_256(dr);
@@ -13010,7 +12989,6 @@ impl X86Codegen {
             "emit_avx_shift_imm_256: shift amount {amount} outside the defined range 1..={max_amount}"
         );
         self.state.invalidate_vec_peephole();
-        self.state.dirty_upper_ymm = true;
         // NO VLFOLD here, ever: the VEX.256 immediate-shift encoding is
         // REGISTER-ONLY (the memory form exists solely under EVEX /
         // AVX-512 — see the ISA NOTE on `memfold_consumer_128`). The
@@ -13030,7 +13008,6 @@ impl X86Codegen {
                                 "    {} ${}, %{}, %{}",
                                 avx_inst, amount, n0, nd
                             ));
-                            self.state.dirty_upper_ymm = true;
                             self.state.vec_claim_live_reg(dest_ptr.0, nd);
                             self.state.vec_last_store_val = Some(dest_ptr.0);
                             self.state.vec_last_store_reg = true;
@@ -13376,7 +13353,6 @@ impl X86Codegen {
             "    {} {}, {}, %ymm0, {}",
             inst, mask, tval, dst
         ));
-        self.state.dirty_upper_ymm = true;
         match dest_home {
             Some(name) => {
                 self.state.vec_claim_live_reg(dest.0, name);
@@ -13702,7 +13678,6 @@ impl X86Codegen {
                         let nd = phys_reg_name_256(rd);
                         self.state
                             .emit_fmt(format_args!("    {} %{}, %{}, %{}", avx_inst, n1, n0, nd));
-                        self.state.dirty_upper_ymm = true;
                         self.state.vec_claim_live_reg(dest_ptr.0, nd);
                         self.state.vec_last_store_val = Some(dest_ptr.0);
                         self.state.vec_last_store_reg = true;
@@ -13784,7 +13759,6 @@ impl X86Codegen {
                         if held.is_some() {
                             self.state.pending_vec_store = None;
                         }
-                        self.state.dirty_upper_ymm = true;
                         let dest_home = self
                             .reg_assignments
                             .get(&dest_ptr.0)
@@ -14021,7 +13995,6 @@ impl X86Codegen {
                         .filter(|r| is_xmm_reg(*r))
                     {
                         let n1 = phys_reg_name_256(r1);
-                        self.state.dirty_upper_ymm = true;
                         self.state
                             .emit_fmt(format_args!("    {} {}, %{}, %ymm0", avx_inst, m0, n1));
                         self.state.vec_last_store_reg = false;
@@ -14471,13 +14444,14 @@ mod vector_address_contract_tests {
         }
     }
 
-    /// Every 256-bit route into a YMM scratch arms the epilogue/call
-    /// `vzeroupper`; only the width-exact 16-byte fold (a VEX.128 load) does
-    /// not. Before, only the fold path armed it, so a consumer loading its
-    /// operands through `simd_load_arg_to` (e.g. `_mm256_testc_ps` from two
-    /// folded loads) returned with dirty upper state.
+    /// Every 256-bit route into a YMM scratch writes the register at that
+    /// width, and the text says so; only the width-exact 16-byte fold (a
+    /// VEX.128 load) does not.  (A consumer loading its operands through
+    /// `simd_load_arg_to`, e.g. `_mm256_testc_ps` from two folded loads, used
+    /// to return with the upper state in use: the flag that stood for this
+    /// was armed on the fold path only.)
     #[test]
-    fn every_256_bit_load_route_arms_vzeroupper() {
+    fn every_256_bit_load_route_writes_a_wide_register() {
         use crate::backend::state::PendingVecMemfold;
         let cases: [(&str, fn(&mut X86Codegen)); 4] = [
             ("home copy", |cg| {
@@ -14514,7 +14488,7 @@ mod vector_address_contract_tests {
                 "{name}: {out}"
             );
             assert_eq!(
-                cg.state.dirty_upper_ymm,
+                crate::backend::x86_vzeroupper::writes_wide_register(&out),
                 name != "16-byte fold",
                 "{name}: {out}"
             );
@@ -14757,7 +14731,10 @@ mod vector_address_contract_tests {
             }
             let guard = if zero { v(4) } else { k(1000) };
             cg.emit_intrinsic_impl(&Some(Value(9)), &op, &None, &[v(0), v(1), v(2), guard]);
-            assert!(cg.state.dirty_upper_ymm, "256-bit fold must arm vzeroupper");
+            assert!(
+                crate::backend::x86_vzeroupper::writes_wide_register(&cg.state.out.buf),
+                "a 256-bit fold writes a wide register"
+            );
             cg.state
                 .out
                 .buf
@@ -14862,8 +14839,8 @@ mod vector_address_contract_tests {
             }
             cg.emit_intrinsic_impl(&Some(Value(9)), &op, &None, args);
             assert!(
-                cg.state.dirty_upper_ymm,
-                "YMM accumulator must arm vzeroupper"
+                crate::backend::x86_vzeroupper::writes_wide_register(&cg.state.out.buf),
+                "the accumulator is a YMM register"
             );
             cg.state.out.buf.clone()
         };
@@ -15428,34 +15405,33 @@ mod intrinsic_destination_contract_tests {
         }
     }
 
-    /// The dying-operand form destroys an operand that is at its LAST use,
-    /// in either position, and only then.  Pinned in both directions: the
-    /// positive shapes must emit exactly one instruction into the dying
-    /// value's own register (no copy of the live operand), and every missing
-    /// premise must decline so the caller stages instead.
+    /// The dying-operand form destroys an operand that dies at this
+    /// instruction, in either position, and only then.  Pinned in both
+    /// directions: the positive shapes must emit exactly one instruction
+    /// into the dying value's own register (no copy of the live operand),
+    /// and every missing premise must decline so the caller stages instead.
     #[test]
     fn dying_operand_form_destroys_a_last_use_operand_in_either_position() {
-        // live = v0 in xmm6 (PhysReg 24); dying = v1 in xmm7 (PhysReg 25);
-        // destination v2 is slot-homed (no XMM home).
-        fn setup(uc: [u32; 3]) -> X86Codegen {
+        // v0 in xmm6 (PhysReg 24) and v1 in xmm7 (PhysReg 25); destination
+        // v2 is slot-homed (no XMM home).  `dying` names the operands that
+        // are read once, in the block that defines them.
+        fn setup(dying: &[u32]) -> X86Codegen {
             let mut cg = X86Codegen::new();
             slot_homed(&mut cg, 2);
             cg.reg_assignments.insert(0, PhysReg(24));
             cg.reg_assignments.insert(1, PhysReg(25));
             cg.state.vector_values.insert(0);
             cg.state.vector_values.insert(1);
-            cg.value_use_counts.insert(0, uc[0]);
-            cg.value_use_counts.insert(1, uc[1]);
-            cg.value_use_counts.insert(2, uc[2]);
+            cg.state.vector_dying_values.extend(dying.iter().copied());
             cg
         }
         let args = [Operand::Value(Value(0)), Operand::Value(Value(1))];
 
-        // args[1] is the last use: destroy it (xmm7), read args[0] (xmm6).
-        let mut cg = setup([2, 1, 1]);
+        // args[1] dies here: destroy it (xmm7), read args[0] (xmm6).
+        let mut cg = setup(&[1]);
         assert!(
             cg.emit_sse_dying_operand_form(&Value(2), &args, "paddd"),
-            "last-use args[1] must fire"
+            "a dying args[1] must fire"
         );
         assert_eq!(
             cg.state.out.buf.lines().map(str::trim).collect::<Vec<_>>(),
@@ -15463,12 +15439,12 @@ mod intrinsic_destination_contract_tests {
             "args[1]-dying form: one op into the dying home, then the slot store"
         );
 
-        // args[0] is the last use and the op commutes: destroy args[0] (xmm6),
+        // args[0] dies here and the op commutes: destroy args[0] (xmm6),
         // read args[1] (xmm7) -- the generalisation the candidate loop adds.
-        let mut cg = setup([1, 2, 1]);
+        let mut cg = setup(&[0]);
         assert!(
             cg.emit_sse_dying_operand_form(&Value(2), &args, "paddd"),
-            "last-use args[0] must fire for a commutative op"
+            "a dying args[0] must fire for a commutative op"
         );
         assert_eq!(
             cg.state.out.buf.lines().map(str::trim).collect::<Vec<_>>(),
@@ -15476,8 +15452,8 @@ mod intrinsic_destination_contract_tests {
             "args[0]-dying form must destroy args[0], not copy the live one"
         );
 
-        // No last-use premise on either operand: decline, emit nothing.
-        let mut cg = setup([2, 3, 1]);
+        // Neither operand dies here: decline, emit nothing.
+        let mut cg = setup(&[]);
         assert!(!cg.emit_sse_dying_operand_form(&Value(2), &args, "paddd"));
         assert!(
             cg.state.out.buf.trim().is_empty(),
@@ -15486,7 +15462,7 @@ mod intrinsic_destination_contract_tests {
 
         // Non-commutative mnemonic: swapping operands changes the result, so the
         // form must never fire even with a perfect liveness premise.
-        let mut cg = setup([2, 1, 1]);
+        let mut cg = setup(&[1]);
         assert!(!cg.emit_sse_dying_operand_form(&Value(2), &args, "psubd"));
         assert!(
             cg.state.out.buf.trim().is_empty(),
@@ -15495,16 +15471,59 @@ mod intrinsic_destination_contract_tests {
 
         // Destination homed to a THIRD register: destroying either operand would
         // clobber a register the allocator expects to hold the result.
-        let mut cg = setup([2, 1, 1]);
+        let mut cg = setup(&[1]);
         cg.reg_assignments.insert(2, PhysReg(26));
         assert!(!cg.emit_sse_dying_operand_form(&Value(2), &args, "paddd"));
         assert!(cg.state.out.buf.trim().is_empty());
 
         // Both operands resolving to one register would compute `x op x`.
-        let mut cg = setup([2, 1, 1]);
+        let mut cg = setup(&[1]);
         cg.reg_assignments.insert(0, PhysReg(25));
         assert!(!cg.emit_sse_dying_operand_form(&Value(2), &args, "paddd"));
         assert!(cg.state.out.buf.trim().is_empty());
+    }
+
+    /// One place that reads a value is not the value's last read.  A
+    /// broadcast hoisted in front of a loop is read by the loop's one `paddb`
+    /// in every iteration: its use count is one, its home has to hold it for
+    /// all of them, and the op is staged through the scratch pair instead.
+    #[test]
+    fn dying_operand_form_leaves_a_loop_invariant_operand_its_home() {
+        // v0 = the bytes loaded this iteration (xmm4, read again below),
+        // v1 = the hoisted broadcast (xmm8), v2 = the sum, slot-homed.
+        let mut cg = X86Codegen::new();
+        slot_homed(&mut cg, 2);
+        cg.reg_assignments.insert(0, PhysReg(22));
+        cg.reg_assignments.insert(1, PhysReg(26));
+        cg.state.vector_values.insert(0);
+        cg.state.vector_values.insert(1);
+        // What the emitter used to decide by: each operand's use count.
+        cg.value_use_counts.insert(0, 4);
+        cg.value_use_counts.insert(1, 1);
+        cg.value_use_counts.insert(2, 1);
+        let args = [Operand::Value(Value(0)), Operand::Value(Value(1))];
+        assert!(
+            !cg.emit_sse_dying_operand_form(&Value(2), &args, "paddb"),
+            "a value read at one place by every iteration does not die there"
+        );
+        assert!(cg.state.out.buf.trim().is_empty());
+
+        // The whole emitter: neither operand's register is written.
+        let home_of = |reg: u8| phys_reg_name(PhysReg(reg));
+        let (bytes, bias) = (home_of(22), home_of(26));
+        cg.emit_sse_binary_128(&Value(2), &args, "paddb");
+        let out = cg.state.out.buf.clone();
+        for line in out.lines().map(str::trim) {
+            let written = line.rsplit(", ").next().unwrap_or("");
+            assert!(
+                written != format!("%{bias}") && written != format!("%{bytes}"),
+                "`{line}` writes an operand's home:\n{out}"
+            );
+        }
+        assert!(
+            out.contains("paddb"),
+            "the add is still emitted, staged:\n{out}"
+        );
     }
 
     /// `finish_lane_dest` is the single tail of every non-staging lane form.
@@ -15579,8 +15598,8 @@ mod intrinsic_destination_contract_tests {
             "an all-off masked load must not introduce a memory read: {out}"
         );
         assert!(
-            cg.state.dirty_upper_ymm,
-            "a 512-bit op must request the vzeroupper epilogue"
+            crate::backend::x86_vzeroupper::writes_wide_register(&out),
+            "a 512-bit op writes a wide register: {out}"
         );
     }
 
@@ -15615,8 +15634,8 @@ mod intrinsic_destination_contract_tests {
             "a register-home shortcut would read the wrong bytes: {out}"
         );
         assert!(
-            cg.state.dirty_upper_ymm,
-            "a 256-bit op must request the vzeroupper epilogue"
+            crate::backend::x86_vzeroupper::writes_wide_register(&out),
+            "a 256-bit op writes a wide register: {out}"
         );
     }
 
@@ -16016,7 +16035,6 @@ mod avx_homed_fast_path_tests {
                     phys_reg_name_256(PhysReg(dest)),
                 ),
             );
-            assert!(cg.state.dirty_upper_ymm);
             assert_eq!(cg.state.vec_last_store_val, Some(2));
             assert!(cg.state.vec_last_store_reg);
             assert_eq!(
@@ -16044,7 +16062,6 @@ mod avx_homed_fast_path_tests {
                     "vsubps",
                 ));
                 assert!(cg.state.out.buf.is_empty());
-                assert!(!cg.state.dirty_upper_ymm);
                 assert_eq!(cg.state.vec_last_store_val, None);
             }
         }
@@ -16672,7 +16689,10 @@ mod cast256_low_half_tests {
         let out = emit_cast(&mut cg);
         assert!(out.contains("vmovdqu (%rdi), %xmm0"), "{out}");
         assert!(!out.contains("ymm") && !out.contains("vextract"), "{out}");
-        assert!(!cg.state.dirty_upper_ymm, "{out}");
+        assert!(
+            !crate::backend::x86_vzeroupper::writes_wide_register(&out),
+            "{out}"
+        );
         assert!(cg.state.pending_vec_memfold.is_none(), "{out}");
     }
 
@@ -16701,7 +16721,10 @@ mod cast256_low_half_tests {
         let out = emit_cast(&mut cg);
         assert!(out.contains("%xmm5"), "{out}");
         assert!(!out.contains("%ymm5") && !out.contains("vextract"), "{out}");
-        assert!(!cg.state.dirty_upper_ymm, "{out}");
+        assert!(
+            !crate::backend::x86_vzeroupper::writes_wide_register(&out),
+            "{out}"
+        );
     }
 
     #[test]
@@ -16716,7 +16739,10 @@ mod cast256_low_half_tests {
         let out = emit_cast(&mut cg);
         assert!(out.contains("vmovdqu -64(%rbp), %xmm0"), "{out}");
         assert!(!out.contains("ymm") && !out.contains("vextract"), "{out}");
-        assert!(!cg.state.dirty_upper_ymm, "{out}");
+        assert!(
+            !crate::backend::x86_vzeroupper::writes_wide_register(&out),
+            "{out}"
+        );
     }
 
     #[test]

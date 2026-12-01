@@ -259,27 +259,38 @@ impl RbpRoles {
     }
 }
 
-/// Does `line` name any width of GP family `fam`? Boundary-checked so `%r1`
-/// never matches inside `%r10` and `%r8` never matches inside `%r8b`.
-/// Conservatively `true` for out-of-range families.
+/// Does `line` name any width of GP family `fam`?  Conservatively `true`
+/// for out-of-range families.
+///
+/// One scan of the line: every `%name` in it is given to
+/// [`register_family_fast`], the classifier the rest of the peephole reads
+/// registers with, so there is one answer to "which register is this" and
+/// not a second one kept in a table of names here.  A name is the `%` and
+/// the letters and digits behind it, which is what keeps `%r1` out of
+/// `%r10` and `%r8` out of `%r8b`.
+///
+/// "Any width" includes the second byte of the four legacy families:
+/// `%ah` is bits 8..15 of `%rax`.  The table this function used to search
+/// (`REG_NAMES`, the four low spellings of each family) has no row for
+/// it, so `movzbl %ah, %eax` named no register of its own family -- which
+/// made it a write of `%rax` that does not read `%rax` ([`is_full_write`]):
+/// the end of a rename window and the proof of a dead register, on a line
+/// that reads the very value.
 pub(super) fn line_refs_family(line: &str, fam: RegId) -> bool {
     if fam as usize >= REG_NAMES[0].len() {
         return true;
     }
-    for tier in REG_NAMES.iter() {
-        let name = tier[fam as usize];
-        let mut start = 0;
-        while let Some(pos) = line[start..].find(name) {
-            let abs = start + pos;
-            let end = abs + name.len();
-            let boundary = line
-                .as_bytes()
-                .get(end)
-                .is_none_or(|&c| !(c as char).is_ascii_alphanumeric());
-            if boundary {
-                return true;
-            }
-            start = end;
+    let bytes = line.as_bytes();
+    let mut at = 0;
+    while let Some(offset) = bytes[at..].iter().position(|&byte| byte == b'%') {
+        let start = at + offset;
+        let name_len = bytes[start + 1..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_alphanumeric())
+            .count();
+        at = start + 1 + name_len;
+        if register_family_fast(&line[start..at]) == fam {
+            return true;
         }
     }
     false
@@ -1322,6 +1333,145 @@ pub(super) fn eliminate_move_relays(store: &mut LineStore, infos: &mut [LineInfo
         i += 1;
     }
     changed
+}
+
+/// A multiply by a constant that reads a copy and writes its product over
+/// it reads the copy's source instead, and the copy goes:
+///
+/// ```text
+///     movl  %edi, %edx                  imull $71, %edi, %edx
+///     imull $71, %edx, %edx        ->
+/// ```
+///
+/// The three-operand form names its source apart from its destination, so
+/// the copy was never needed to keep `%S`; it is what the two-operand
+/// habit of the emitters left (29 of them in the 40 benchmark programs,
+/// measured on the final assembly).
+///
+/// Sound when, as for every relay of [`eliminate_move_relays`]:
+/// * the copy is a plain `movl`/`movq` between two distinct general
+///   registers the allocator owns, and neither line is pinned;
+/// * the multiply is the first line behind the copy that names `%D`, and
+///   between the two nothing writes `%S`, nothing has implicit register
+///   traffic, and there is no barrier -- so `%S` still holds the copied
+///   value and no other path reaches the multiply;
+/// * the multiply reads `%D` at a width the copy established
+///   ([`relay_source_for`]: a 64-bit read under a 32-bit copy wants the
+///   upper half of `%S` proven zero);
+/// * the product is a full-width write (`imull`/`imulq`): it overwrites
+///   everything the copy put in `%D`, the multiply being its only reader.
+///
+/// Nothing is asked of liveness: `%S` is only read, and `%D` is as live
+/// behind the multiply as it was, with the same product in it.
+///
+/// Run once, behind the local fixpoints (phase 4f), and not inside them:
+/// where the source dies at the copy, `retarget_producer_into_copy` and the
+/// chain rename compute it in `%D` to begin with and free `%S` altogether,
+/// which this rewrite would only pre-empt -- one copy fewer either way, but
+/// a register more in use here (measured: with this in the relay pass, 11
+/// of the 1674 regression sources grew, by callee-saved pushes and
+/// parameter shuffles).
+pub(super) fn fold_copy_into_constant_multiple(
+    store: &mut LineStore,
+    infos: &mut [LineInfo],
+) -> bool {
+    let len = store.len();
+    let mut changed = false;
+    for i in 0..len {
+        if infos[i].is_nop() || infos[i].pinned {
+            continue;
+        }
+        let mov = infos[i].trimmed(store.get(i));
+        let Some((src_text, dst_text)) = mov
+            .strip_prefix("movq ")
+            .or_else(|| mov.strip_prefix("movl "))
+            .and_then(split_two_operands)
+        else {
+            continue;
+        };
+        let (Some(src_fam), Some(dst_fam)) =
+            (plain_gp_operand(src_text), plain_gp_operand(dst_text))
+        else {
+            continue;
+        };
+        if src_fam == dst_fam {
+            continue;
+        }
+        let copy_w = dest_width(dst_text).unwrap_or(0);
+        let dst_mask = 1u16 << dst_fam;
+        // The first line behind the copy that names %D, if the way to it
+        // is clear.
+        let mut first_use = None;
+        for j in i + 1..len {
+            let info = &infos[j];
+            if info.is_nop() {
+                continue;
+            }
+            let t = info.trimmed(store.get(j));
+            if info.is_barrier() || info.pinned || has_implicit_reg_usage(t) {
+                break;
+            }
+            if info.reg_refs & dst_mask != 0 {
+                first_use = Some(j);
+                break;
+            }
+            if writes_family(info, t, src_fam) {
+                break;
+            }
+        }
+        let Some(j) = first_use else {
+            continue;
+        };
+        let relayed = {
+            let multiply = infos[j].trimmed(store.get(j));
+            let Some((mnemonic, imm, use_src, use_dst)) = imul3_over_itself(multiply, dst_fam)
+            else {
+                continue;
+            };
+            // `%rbp` only where the function's own text proves it a
+            // register of the allocator's (a scan of the function, so it is
+            // asked last, and of the few copies that name it).  The rewrite
+            // writes no `(%rbp)` operand, which is what that proof looks
+            // for, so it holds for the next copy as it did for this one.
+            let rbp_gpr = (src_fam == REG_RBP || dst_fam == REG_RBP)
+                && function_range(store, infos, i)
+                    .is_some_and(|(start, end)| rbp_is_gpr_in_function(store, infos, start, end));
+            if !is_writable_family_gpr(src_fam, rbp_gpr)
+                || !is_writable_family_gpr(dst_fam, rbp_gpr)
+            {
+                continue;
+            }
+            let Some(new_src) =
+                relay_source_for(use_src, dst_fam, src_fam, copy_w, store, infos, i)
+            else {
+                continue;
+            };
+            format!("    {mnemonic} {imm}, {new_src}, {use_dst}")
+        };
+        mark_nop(&mut infos[i]);
+        replace_line(store, &mut infos[j], j, relayed);
+        changed = true;
+    }
+    changed
+}
+
+/// `imul{l,q} $IMM, %F, %F` with both registers of family `fam` at the
+/// instruction's own width: `(mnemonic, immediate, source, destination)`.
+///
+/// Only the 32- and 64-bit forms: `imulw` writes sixteen bits and leaves the
+/// rest of the destination as the copy made it, so the copy is still read.
+fn imul3_over_itself(t: &str, fam: RegId) -> Option<(&str, &str, &str, &str)> {
+    let (mnemonic, rest) = t.split_once(' ')?;
+    let tier = match mnemonic {
+        "imulq" => 0,
+        "imull" => 1,
+        _ => return None,
+    };
+    let mut operands = rest.split(',').map(str::trim_ascii);
+    let (imm, src, dst) = (operands.next()?, operands.next()?, operands.next()?);
+    let name = REG_NAMES[tier][fam as usize];
+    (operands.next().is_none() && imm.starts_with('$') && src == name && dst == name)
+        .then_some((mnemonic, imm, src, dst))
 }
 
 /// `true` when `t`'s destination operand is a BARE REGISTER naming `fam` —
@@ -2511,6 +2661,52 @@ const PURE_PRODUCERS_3OP_PFX: &[crate::backend::peephole_common::Pfx] = &[
     crate::backend::peephole_common::Pfx::new("sarxq "),
 ];
 
+/// A producer that moves out of a vector or a mask register into a general
+/// one, as `(mnemonic and its space, sources, destination)`:
+///
+/// ```text
+///     vmovq %xmm0, %rax            vpextrq $1, %xmm0, %rax
+///     pmovmskb %xmm0, %eax         kmovw %k1, %eax
+///     movmskps %xmm0, %eax         cvttsd2si %xmm0, %eax
+/// ```
+///
+/// Each reads its sources, writes the one general register it names in
+/// full (the 32-bit forms zero-extend) and leaves the flags alone, which is
+/// all a pure producer is. The code generator computes every such result
+/// in `%rax` and copies it to the register the value lives in; retargeted,
+/// the copy is gone.
+///
+/// The source must be a vector or mask register. The same mnemonics with a
+/// general source move the other way (`vmovq %rax, %xmm0`, `kmovw %eax,
+/// %k1`) and have no general destination; with a memory source they are
+/// loads, which are not this function's (`movq (%rax), %rcx` is on the
+/// list above, `kmovw (%rax), %k1` writes a mask register). The width of
+/// the destination is the width of the operation (`cvttsd2si` to `%eax`
+/// and to `%rax` are two conversions), and the caller keeps it.
+fn vector_to_gp_producer(line: &str) -> Option<(&str, &str, &str)> {
+    let (mnemonic, rest) = line.split_once(' ')?;
+    let base = mnemonic.strip_prefix('v').unwrap_or(mnemonic);
+    let (sources, destination) = match base {
+        "movd" | "movq" | "pmovmskb" | "movmskps" | "movmskpd" | "cvtss2si" | "cvtsd2si"
+        | "cvttss2si" | "cvttsd2si" | "cvtss2sil" | "cvtsd2sil" | "cvttss2sil" | "cvttsd2sil"
+        | "cvtss2siq" | "cvtsd2siq" | "cvttss2siq" | "cvttsd2siq" => split_two_operands(rest)?,
+        "pextrb" | "pextrw" | "pextrd" | "pextrq" | "extractps" => split_three_operands_last(rest)?,
+        // The mask moves have no VEX-prefixed spelling of their own.
+        "kmovb" | "kmovw" | "kmovd" | "kmovq" if base.len() == mnemonic.len() => {
+            split_two_operands(rest)?
+        }
+        _ => return None,
+    };
+    // The register the value comes out of is the last source: an immediate
+    // precedes it in the three-operand forms.
+    let from = sources.rsplit(',').next()?.trim_ascii();
+    let out_of_a_register = ["%xmm", "%ymm", "%zmm", "%k"].iter().any(|bank| {
+        from.strip_prefix(bank)
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+    });
+    out_of_a_register.then(|| (&line[..=mnemonic.len()], sources, destination))
+}
+
 /// Split `src1, src2, dst` into `("src1, src2", "dst")`, keeping the sources
 /// verbatim so the caller can re-emit them and still test them for register
 /// references as a group.
@@ -2705,6 +2901,7 @@ fn retarget_producer_into_copy_impl(
                             split_three_operands_last(&prod[p.len()..]).map(|(s, d)| (p, s, d))
                         })
                 })
+                .or_else(|| vector_to_gp_producer(prod))
         else {
             i += 1;
             continue;
@@ -3271,6 +3468,14 @@ pub(super) fn fold_copy_into_lea_base(store: &mut LineStore, infos: &mut [LineIn
     // invites someone to restore it.  The general rule it violates: a codegen
     // delta attributed to a provably dead store is a measurement error, not a
     // compiler quirk, and the fix is to re-measure, not to pin the dead code.
+    //
+    // ONE solution for the whole pass, built at the first candidate that needs
+    // it and kept current with the exact local splice after every fold.  The
+    // pass used to build a whole-FILE `FileLiveness` per candidate, after
+    // applying the candidate's rewrites, only to ask it one question: 984
+    // candidates in a 36,000-line function cost 2.5 s of a 7.3 s compile
+    // (`CCC_TIME_PEEPHOLE`), growing with the square of the function.
+    let mut lv: Option<FileLiveness> = None;
     let mut changed = false;
     let mut i = 0;
     while i < len {
@@ -3443,7 +3648,30 @@ pub(super) fn fold_copy_into_lea_base(store: &mut LineStore, infos: &mut [LineIn
             continue;
         }
 
-        // --- apply, prove, or roll back -----------------------------------
+        // --- prove, apply, or roll back -----------------------------------
+        //
+        // The proof is "%rB is dead after the LEA in the REWRITTEN text": the
+        // dataflow answer there, or one of the two syntactic proofs
+        // (`provably_dead_lv`).  The dataflow answer does not need the
+        // rewritten text.  `last` is the final line the rewrite touches; the
+        // rewritten `li+1..=last` no longer names %rB (the copy is deleted,
+        // every read is renamed, and a line with an implicit register use
+        // aborted the candidate above), so in the rewritten text %rB is live
+        // after the LEA exactly when it is live after `last`.  And it is live
+        // after `last` in the rewritten text exactly when it is in the
+        // original one: a path from there to a read of %rB that crosses no
+        // write of it either avoids the window, and is then the same path in
+        // both texts, or re-enters it at the LEA (nothing branches into a
+        // window: it holds no label), where the two texts agree again -- both
+        // read %rB there if the address names it, and otherwise the original
+        // overwrites it while the rewritten one passes it on to `last`, the
+        // start of a shorter path of the first kind.  So the pre-edit
+        // solution answers the question at `last`, a real instruction in the
+        // original text (a renamed reader, or the copy itself), and a failed
+        // candidate leaves that solution untouched.
+        let last = rewrites.last().map_or(j, |r| r.0);
+        let lv_ref = lv.get_or_insert_with(|| FileLiveness::new(store, infos));
+        let dead_by_dataflow = lv_ref.live_after(last, b_fam) == Some(false);
         let orig_lea = store.get(li).to_string();
         let orig_copy = store.get(j).to_string();
         replace_line(store, &mut infos[li], li, new_lea);
@@ -3451,14 +3679,14 @@ pub(super) fn fold_copy_into_lea_base(store: &mut LineStore, infos: &mut [LineIn
         for &(idx, _, ref new_t) in &rewrites {
             replace_line(store, &mut infos[idx], idx, new_t.clone());
         }
-        let lv2 = FileLiveness::new(store, infos);
-        // The deadness query is anchored at the LEA line, NOT at the copy:
-        // the copy is NOP-marked at this point and `FileLiveness` only marks
-        // real instructions as known, so a query at its index would answer
-        // `None` and silently degrade the proof to its syntactic fallbacks.
-        // Every line between `li` and `j` is a NOP, so "dead after the LEA"
-        // is exactly "dead after the (deleted) copy" on the rewritten text.
-        if provably_dead_lv(&lv2, store, infos, li, b_fam, &[li, j]) {
+        // The syntactic proofs read the rewritten text; of the solution they
+        // use the recorded function bounds only (`family_private_lv`), which
+        // no rewrite moves.
+        if dead_by_dataflow
+            || dead_in_block_after(store, infos, li + 1, b_fam)
+            || family_private_lv(lv_ref, store, infos, li, b_fam, &[li, j])
+        {
+            lv_ref.refresh_span(store, infos, li, last);
             changed = true;
             i = j + 1;
         } else {
@@ -3493,6 +3721,23 @@ const RMW_CONSUMER_OPS: &[&str] = &[
     "xorq ", "addq ", "subq ", "shlq ", "shrq ", "sarq ", "btsl ", "btrl ", "btcl ", "btsq ",
     "btrq ", "btcq ",
 ];
+
+/// One more two-operand consumer, for [`CopyCoalescing::Converged`]: the
+/// multiply (census of the benchmark corpus: xxHash64's `movq %rdx, %r13;
+/// imulq %r10, %r13` round).  It reads both operands and then writes the
+/// product and CF/OF.  Its three-operand form has a destination it does not
+/// read and is no read-modify-write; the consumer test refuses a first
+/// operand with a top-level comma, and [`fold_copy_into_constant_multiple`]
+/// has the form whose source is the copy.
+const LEFTOVER_RMW_CONSUMER_OPS: &[&str] = &["imull ", "imulq "];
+
+/// The one-operand read-modify-writes, for [`CopyCoalescing::Converged`]:
+/// consumers, and lines of the rename window.  Negation and complement read
+/// the register and write it (`neg` the flags of the result as well, `not`
+/// no flag), so on the other family they compute the same from the same
+/// value.  Census: the GF(2) matrix product of zlib-ng's `crc32_combine` is
+/// `movq %rdx, %r10; negl %r10d; andl $POLY, %r10d` once per bit.
+const UNARY_RMW_OPS: &[&str] = &["negl ", "negq ", "notl ", "notq "];
 
 /// Coalesce `mov %S, %D` into the read-modify-write consumer that destinations
 /// `%D`, retargeting the consumer and renaming the following plain-register
@@ -4501,6 +4746,113 @@ fn is_rmw_of_family(t: &str, fam: RegId) -> bool {
     last_top_level_comma(s0.as_bytes()).is_none()
 }
 
+/// The instructions whose operands [`rename_reads_and_addresses`] may
+/// respell: the general-register ones the emitters write with a memory
+/// operand, none of which takes a register it does not name freely.  (A
+/// shift count is `%cl` and nothing else, `in`/`out` take `%dx` and the
+/// accumulator; neither is here, and what reads a register it does not name
+/// at all never reaches the renamer -- the window refuses implicit register
+/// traffic first.)
+const ADDRESS_READERS: &[&str] = &[
+    "mov", "lea", "add", "sub", "and", "or", "xor", "cmp", "test", "imul", "adc", "sbb", "cmov",
+];
+
+/// `t` with every spelling of family `from` respelled on family `to`, for a
+/// line that reads `from` and does not write it, where `from` is part of an
+/// address (`leal 48(%rax), %r8d`, `cmpb (%rdx,%rax), %cl`, `movq %rcx,
+/// 8(%rax)`).
+///
+/// Sound in the rename window of [`coalesce_copy_into_rmw`] for the reason
+/// every other rename there is: `%to` holds the 64-bit value `%from` would,
+/// an address reads its registers whole, and nothing of the line is written
+/// to either register.  `None` -- and the candidate is refused -- for an
+/// instruction outside [`ADDRESS_READERS`], and when a spelling is left that
+/// the rename has no name for (`%ah`: bits 8..15 of a register that has
+/// moved).
+fn rename_reads_and_addresses(t: &str, from: RegId, to: RegId) -> Option<String> {
+    let trimmed = t.trim_ascii_start();
+    if !ADDRESS_READERS.iter().any(|op| trimmed.starts_with(op)) || to == REG_RBP {
+        return None;
+    }
+    let renamed = replace_reg_family(trimmed, from, to);
+    (!line_refs_family(&renamed, from)).then(|| format!("    {renamed}"))
+}
+
+/// `t` with the spellings of family `from` in its source operands -- which
+/// are addresses: the caller has [`fam_written_only_as_dest`] -- respelled
+/// on family `to`, and its destination as it stands.
+fn rename_address_reads(t: &str, from: RegId, to: RegId) -> Option<String> {
+    if to == REG_RBP {
+        return None;
+    }
+    let renamed = replace_reg_family_in_source(t.trim_ascii_start(), from, to)?;
+    let sources = &renamed[..last_top_level_comma(renamed.as_bytes())?];
+    (!line_refs_family(sources, from)).then(|| format!("    {renamed}"))
+}
+
+/// A line that computes a function of `%fam` alone back into `%fam`: one
+/// plain register source and a full-width destination, both of the family
+/// (`tzcntq %rax, %rax`, `movzbl %al, %eax`, `movslq %eax, %rax`).
+///
+/// In the rename window of [`coalesce_copy_into_rmw`] such a line renames
+/// like a read-modify-write: with both operands on the other family it
+/// computes the same result, and the same flags, from the same value.
+///
+/// Renaming the source alone (`tzcntq %r8, %rax`) would end the window a
+/// line earlier and be as correct.  It is not done: `lzcnt`/`tzcnt` have an
+/// output dependency on their destination on Intel cores up to Broadwell
+/// and `popcnt` up to Coffee Lake, which the emitters avoid by counting in
+/// place, and a count into a register last written an iteration ago would
+/// chain the iterations of the loop it is in.
+fn is_self_sourced_unary(t: &str, fam: RegId) -> bool {
+    let trimmed = t.trim_ascii_start();
+    let Some((mnemonic, rest)) = trimmed.split_once(' ') else {
+        return false;
+    };
+    if !matches!(
+        mnemonic,
+        "tzcntl"
+            | "tzcntq"
+            | "lzcntl"
+            | "lzcntq"
+            | "popcntl"
+            | "popcntq"
+            | "movl"
+            | "movzbl"
+            | "movzbq"
+            | "movzwl"
+            | "movzwq"
+            | "movsbl"
+            | "movsbq"
+            | "movswl"
+            | "movswq"
+            | "movslq"
+    ) {
+        return false;
+    }
+    let Some((src, dst)) = split_two_operands(rest.trim_ascii_start()) else {
+        return false;
+    };
+    plain_gp_operand(src) == Some(fam)
+        && plain_gp_operand(dst) == Some(fam)
+        && dest_width(dst).is_some()
+}
+
+/// A one-operand read-modify-write ([`UNARY_RMW_OPS`]) of the full-width
+/// register of family `from`, respelled on family `to` at the same width.
+/// `None` for every other line, a narrower operand included.
+fn rename_unary_rmw(t: &str, from: RegId, to: RegId) -> Option<String> {
+    let trimmed = t.trim_ascii_start();
+    let op = UNARY_RMW_OPS.iter().find(|op| trimmed.starts_with(**op))?;
+    let operand = trimmed[op.len()..].trim_ascii();
+    let tier = match dest_width(operand)? {
+        64 => 0,
+        _ => 1,
+    };
+    (operand == REG_NAMES[tier][from as usize])
+        .then(|| format!("    {op}{}", REG_NAMES[tier][to as usize]))
+}
+
 /// The read-modify-write consumer candidate of the copy at `li`: the next
 /// line that mentions `%S` or `%D` (implicit operands included).  Up to two
 /// lines mentioning NEITHER family may sit in between (the emitters zero a
@@ -4580,8 +4932,51 @@ fn classify_source_mention(
 }
 
 pub(super) fn coalesce_copy_into_rmw(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
+    coalesce_copies(store, infos, CopyCoalescing::Converging)
+}
+
+/// [`coalesce_copy_into_rmw`] over what the local fixpoints and the global
+/// passes left, with the consumers and window lines that are held back from
+/// the fixpoint ([`CopyCoalescing::Converged`]).  Phase 4f.
+pub(super) fn coalesce_leftover_copies(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
+    coalesce_copies(store, infos, CopyCoalescing::Converged)
+}
+
+/// When [`coalesce_copies`] runs, which decides what it may take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyCoalescing {
+    /// Inside the local fixpoint of phase 1: the consumers of
+    /// [`RMW_CONSUMER_OPS`] and a window of plain reads and of the
+    /// two-operand read-modify-writes, as measured there.
+    Converging,
+    /// Once, behind every pass that removes a copy by a better means.
+    /// Adds the consumers of [`LEFTOVER_RMW_CONSUMER_OPS`] and
+    /// [`UNARY_RMW_OPS`], and window lines that are a function of `%D`
+    /// alone ([`is_self_sourced_unary`], the one-operand forms) or form an
+    /// address of it ([`rename_reads_and_addresses`],
+    /// [`rename_address_reads`]).
+    ///
+    /// Why not in the fixpoint: each of these makes a candidate of a copy
+    /// that a later pass removes together with others.  A copy back of what
+    /// the register still holds is deleted by the reuse along a
+    /// single-predecessor path (`ebb_reuse`: LZ4's match mask, homed for a
+    /// compare and taken back to be counted on the arm behind the `jne`);
+    /// a chain `mov; neg; mov; cmp; mov` is computed in its last register
+    /// by the chain rename; a copy between a commutative operation and a
+    /// multiply is what `fuse_load_into_alu` bridges a load over.  Taking
+    /// the first copy of such a group left the rest standing: measured over
+    /// the 1674 regression sources, 19 grew with these in the fixpoint, and
+    /// two of the 40 benchmark programs with them in front of `ebb_reuse`.
+    Converged,
+}
+
+fn coalesce_copies(store: &mut LineStore, infos: &mut [LineInfo], scope: CopyCoalescing) -> bool {
+    let leftovers = scope == CopyCoalescing::Converged;
     let len = store.len();
-    let mut lv = FileLiveness::new(store, infos);
+    // The function's liveness, solved when the first copy has a consumer
+    // to coalesce into and not before: most runs of the fixpoint find none,
+    // and the solve was the cost of the pass on them.
+    let mut liveness: Option<FileLiveness> = None;
     let mut changed = false;
     let mut i = 0;
     while i < len {
@@ -4643,10 +5038,27 @@ pub(super) fn coalesce_copy_into_rmw(store: &mut LineStore, infos: &mut [LineInf
         if has_implicit_reg_usage(&cons) {
             continue;
         }
-        let Some(op) = RMW_CONSUMER_OPS.iter().find(|op| cons.starts_with(**op)) else {
-            continue;
-        };
-        let Some((cons_src, cons_dst)) = split_two_operands(&cons[op.len()..]) else {
+        let two_operand = RMW_CONSUMER_OPS
+            .iter()
+            .chain(LEFTOVER_RMW_CONSUMER_OPS.iter().filter(|_| leftovers))
+            .find(|op| cons.starts_with(**op));
+        let (op, cons_src, cons_dst) = if let Some(op) = two_operand {
+            let Some((src, dst)) = split_two_operands(&cons[op.len()..]) else {
+                continue;
+            };
+            // Three operands: a destination that is written and not read
+            // (`imull $71, %ecx, %edx`), which is no consumer of the copy.
+            if last_top_level_comma(src.as_bytes()).is_some() {
+                continue;
+            }
+            (*op, src, dst)
+        } else if let Some(op) = UNARY_RMW_OPS
+            .iter()
+            .filter(|_| leftovers)
+            .find(|op| cons.starts_with(**op))
+        {
+            (*op, "", cons[op.len()..].trim_ascii())
+        } else {
             continue;
         };
         // Extension copies need an `andl $mask` consumer whose mask kills
@@ -4654,7 +5066,7 @@ pub(super) fn coalesce_copy_into_rmw(store: &mut LineStore, infos: &mut [LineInf
         // (the extension's identity bits), above it the mask forces zero in
         // both. Any other consumer — or an unparseable/wider mask — refuses.
         if let Some(bits) = ext_bits {
-            if *op != "andl " {
+            if op != "andl " {
                 continue;
             }
             let Some(mask) = parse_imm32(cons_src) else {
@@ -4688,7 +5100,7 @@ pub(super) fn coalesce_copy_into_rmw(store: &mut LineStore, infos: &mut [LineInf
         if cons_w > copy_w
             && !(copy_w == 32
                 && ext_bits.is_none()
-                && *op == "shlq "
+                && op == "shlq "
                 && parse_imm32(cons_src).is_some_and(|c| c & 63 == 32)
                 && shift_flags_safe_after(store, infos, j, len))
             && !(copy_w == 32 && ext_bits.is_none() && upper32_zero_at(store, infos, li, s_fam))
@@ -4701,10 +5113,14 @@ pub(super) fn coalesce_copy_into_rmw(store: &mut LineStore, infos: &mut [LineInf
         // candidate. The rollback original is the RAW stored line: restoring
         // the trimmed matcher would strip the line's indentation on the
         // refuse path.
-        let Some(new_cons) = rename_plain_family_reads(&cons, d_fam, s_fam) else {
+        // (A one-operand consumer got here only among the leftovers.)
+        let Some(new_cons) = rename_unary_rmw(&cons, d_fam, s_fam)
+            .or_else(|| rename_plain_family_reads(&cons, d_fam, s_fam))
+        else {
             continue;
         };
         let orig_cons = store.get(j).to_string();
+        let lv = liveness.get_or_insert_with(|| FileLiveness::new(store, infos));
         // The consumer's write unconditionally clobbers the source family,
         // so the source's OLD value must be dead at the copy: dataflow
         // (loop-aware, RET_LIVE-aware) or barrier-conservative block-local
@@ -4724,110 +5140,25 @@ pub(super) fn coalesce_copy_into_rmw(store: &mut LineStore, infos: &mut [LineInf
         if !(matches!(lv.live_after(li, s_fam), Some(false))
             || dead_in_block_after(store, infos, li + 1, s_fam)
             || (is_caller_saved_family(s_fam)
-                && !copy_in_loop(&lv, store, infos, li)
-                && family_private_lv(&lv, store, infos, li, s_fam, &[li])))
+                && !copy_in_loop(lv, store, infos, li)
+                && family_private_lv(lv, store, infos, li, s_fam, &[li])))
         {
             continue;
         }
-        // --- rename window: plain-register reads of %D until the first full
-        // --- redefinition of %D or a barrier. Collect rewrites; abort on
-        // --- anything unrenamable.
-        let d_mask = 1u16 << d_fam;
+        // The reads of the coalesced value behind the consumer move with
+        // it; a line that can neither be renamed nor left refuses the copy.
         let mut rewrites: Vec<(usize, String, String)> = vec![(j, orig_cons, new_cons)];
-        let mut abort = false;
-        // Whether the coalesced value's most recent write was a dword write
-        // (upper half zero): a dword copy back into %S is then the identity.
-        let mut upper_zero = cons_w == 32;
-        // A copy back into the source that the rewrite deletes.
-        let mut dropped_copy_back: Option<usize> = None;
-        let mut k = j + 1;
-        while k < len {
-            if infos[k].is_nop() {
-                k += 1;
-                continue;
-            }
-            if infos[k].pinned || has_implicit_reg_usage(infos[k].trimmed(store.get(k))) {
-                abort = true;
-                break;
-            }
-            if infos[k].is_barrier() {
-                break; // downstream paths are the deadness proof's job
-            }
-            let t = infos[k].trimmed(store.get(k));
-            // The copy BACK into the source (`movl %D, %S` / `movq %D, %S`;
-            // the call-result relay `movl %eax,%r11d; addl M,%r11d; movl
-            // %r11d,%eax`): %S already holds %D's full value, so the qword
-            // copy is the identity, and so is the zero-extending dword copy
-            // when the last write of the value was a dword write; otherwise
-            // it stays as `movl %S, %S`. The window ends here; a later %D read
-            // fails the deadness proof below and rolls everything back.
-            if let Some(qword) = copy_back_width(&t, d_fam, s_fam) {
-                if qword || upper_zero {
-                    dropped_copy_back = Some(k);
-                } else {
-                    let s32 = REG_NAMES[1][s_fam as usize];
-                    rewrites.push((
-                        k,
-                        store.get(k).to_string(),
-                        format!("    movl {s32}, {s32}"),
-                    ));
-                }
-                break;
-            }
-            if line_refs_family(&t, s_fam) {
-                match classify_source_mention(&lv, infos, &t, j, k, s_fam, d_fam) {
-                    SourceMention::EndsWindow => {}
-                    SourceMention::LastRead(new_t) => {
-                        rewrites.push((k, store.get(k).to_string(), new_t));
-                    }
-                    SourceMention::Abort => abort = true,
-                }
-                break;
-            }
-            if infos[k].reg_refs & d_mask == 0 {
-                k += 1;
-                continue;
-            }
-            // %D redefined without reading itself: later reads see the new
-            // def, not our value — the window ends.
-            if is_full_write(&infos[k], &t, d_fam) {
-                break;
-            }
-            // A read-modify-write of %D renames like a read: %S holds %D's
-            // current value (the retargeted consumer established it and every
-            // prior rename preserved it), so the renamed op computes the
-            // identical result and flags from the same values into %S, and
-            // later %D reads (renamed to %S) observe exactly the value they
-            // would have. Pure/partial writes (`movb`, `setcc`), `cmov` and
-            // `xchg` still abort (unmeasured, conservatively kept), as does
-            // anything the renamer cannot spell (memory mentions of %D, a
-            // `%cl` count of the coalesced family).
-            if writes_family(&infos[k], &t, d_fam) {
-                if !is_rmw_of_family(&t, d_fam) {
-                    abort = true;
-                    break;
-                }
-                let Some(new_t) = rename_plain_family_reads(&t, d_fam, s_fam) else {
-                    abort = true;
-                    break;
-                };
-                upper_zero = dest_width(dest_operand_text(&t)) == Some(32);
-                rewrites.push((k, store.get(k).to_string(), new_t));
-                k += 1;
-                continue;
-            }
-            let Some(new_t) = rename_plain_family_reads(&t, d_fam, s_fam) else {
-                abort = true;
-                break;
-            };
-            // Raw stored line (see the consumer note above): a trimmed
-            // rollback original would strip indentation on the refuse path.
-            rewrites.push((k, store.get(k).to_string(), new_t));
-            k += 1;
-        }
-        if abort {
+        let coalesced = Coalesced {
+            j,
+            s_fam,
+            d_fam,
+            dword: cons_w == 32,
+            leftovers,
+        };
+        let Some(dropped_copy_back) = rename_window(store, infos, lv, coalesced, &mut rewrites)
+        else {
             continue;
-        }
+        };
 
         let plan = RmwRewritePlan {
             li,
@@ -4836,12 +5167,162 @@ pub(super) fn coalesce_copy_into_rmw(store: &mut LineStore, infos: &mut [LineInf
             rewrites,
             dropped_copy_back,
         };
-        if apply_and_prove_rmw_rewrite(store, infos, &mut lv, plan) {
-            changed = true;
-            i = j + 1;
-        }
+        // On from the line behind the copy, and not from behind the
+        // consumer: the lines between the two name neither register, and
+        // one of them can be the next copy (`movq %rax, %rdi; movq %rdx,
+        // %r8; xorq %r11, %rdi; xorq %r9, %r8`, the two halves of a 128-bit
+        // comparison).
+        changed |= apply_and_prove_rmw_rewrite(store, infos, lv, plan);
     }
     changed
+}
+
+/// A copy `mov %S, %D` and the consumer at `j` it is coalesced into.
+#[derive(Clone, Copy)]
+struct Coalesced {
+    j: usize,
+    s_fam: RegId,
+    d_fam: RegId,
+    /// The consumer wrote 32 bits, so the upper half of the value is zero.
+    dword: bool,
+    /// [`CopyCoalescing::Converged`].
+    leftovers: bool,
+}
+
+/// The rename window of [`coalesce_copies`]: the lines behind the consumer
+/// that read the coalesced value, respelled on `%S`, up to the first full
+/// redefinition of `%D` or a barrier.  The rewrites (index, stored original,
+/// new text) are added to `rewrites`.
+///
+/// `None` when a line can neither be renamed nor left, which refuses the
+/// candidate; otherwise the copy back into the source that the window ends
+/// at and the rewrite deletes, if there is one.
+fn rename_window(
+    store: &LineStore,
+    infos: &[LineInfo],
+    lv: &FileLiveness,
+    coalesced: Coalesced,
+    rewrites: &mut Vec<(usize, String, String)>,
+) -> Option<Option<usize>> {
+    let Coalesced {
+        j,
+        s_fam,
+        d_fam,
+        dword,
+        leftovers,
+    } = coalesced;
+    let d_mask = 1u16 << d_fam;
+    // Whether the coalesced value's most recent write was a dword write
+    // (upper half zero): a dword copy back into %S is then the identity.
+    let mut upper_zero = dword;
+    let mut k = j + 1;
+    while k < store.len() {
+        if infos[k].is_nop() {
+            k += 1;
+            continue;
+        }
+        if infos[k].pinned || has_implicit_reg_usage(infos[k].trimmed(store.get(k))) {
+            return None;
+        }
+        if infos[k].is_barrier() {
+            break; // downstream paths are the deadness proof's job
+        }
+        let t = infos[k].trimmed(store.get(k));
+        // The copy BACK into the source (`movl %D, %S` / `movq %D, %S`;
+        // the call-result relay `movl %eax,%r11d; addl M,%r11d; movl
+        // %r11d,%eax`): %S already holds %D's full value, so the qword
+        // copy is the identity, and so is the zero-extending dword copy
+        // when the last write of the value was a dword write; otherwise
+        // it stays as `movl %S, %S`. The window ends here; a later %D read
+        // fails the deadness proof and rolls everything back.
+        if let Some(qword) = copy_back_width(&t, d_fam, s_fam) {
+            if qword || upper_zero {
+                return Some(Some(k));
+            }
+            let s32 = REG_NAMES[1][s_fam as usize];
+            rewrites.push((
+                k,
+                store.get(k).to_string(),
+                format!("    movl {s32}, {s32}"),
+            ));
+            break;
+        }
+        if line_refs_family(&t, s_fam) {
+            match classify_source_mention(lv, infos, &t, j, k, s_fam, d_fam) {
+                SourceMention::EndsWindow => {}
+                SourceMention::LastRead(new_t) => {
+                    rewrites.push((k, store.get(k).to_string(), new_t));
+                }
+                SourceMention::Abort => return None,
+            }
+            break;
+        }
+        if infos[k].reg_refs & d_mask == 0 {
+            k += 1;
+            continue;
+        }
+        // %D redefined without reading itself: later reads see the new
+        // def, not our value — the window ends.
+        if is_full_write(&infos[k], &t, d_fam) {
+            break;
+        }
+        // A read-modify-write of %D renames like a read: %S holds %D's
+        // current value (the retargeted consumer established it and every
+        // prior rename preserved it), so the renamed op computes the
+        // identical result and flags from the same values into %S, and
+        // later %D reads (renamed to %S) observe exactly the value they
+        // would have. Pure/partial writes (`movb`, `setcc`), `cmov` and
+        // `xchg` still abort (unmeasured, conservatively kept), as does
+        // anything the renamer cannot spell (a `%cl` count of the coalesced
+        // family; in the fixpoint, memory mentions of %D).
+        //
+        // The one-operand read-modify-writes, by their own renamer (the
+        // two-operand one below has no operand pair to split).
+        if leftovers && let Some(new_t) = rename_unary_rmw(&t, d_fam, s_fam) {
+            upper_zero = dest_width(dest_operand_text(&t)) == Some(32);
+            rewrites.push((k, store.get(k).to_string(), new_t));
+            k += 1;
+            continue;
+        }
+        if writes_family(&infos[k], &t, d_fam) {
+            // A new value for %D read through an address the coalesced
+            // value is part of (`movq (%rdi,%D,8), %D`, `leaq 8(%D), %D`):
+            // the address is formed before the destination is written, so
+            // it is formed of the value where that now is, and the window
+            // ends at the new value as it does at any other redefinition.
+            if leftovers
+                && fam_written_only_as_dest(&t, d_fam)
+                && let Some(new_t) = rename_address_reads(&t, d_fam, s_fam)
+            {
+                rewrites.push((k, store.get(k).to_string(), new_t));
+                break;
+            }
+            // A function of %D alone written back into %D (`tzcntq %D, %D`,
+            // `movzbl %Dl, %Dd`) is a read-modify-write in all but name,
+            // and renames like one.
+            if !is_rmw_of_family(&t, d_fam) && !(leftovers && is_self_sourced_unary(&t, d_fam)) {
+                return None;
+            }
+            let new_t = rename_plain_family_reads(&t, d_fam, s_fam)?;
+            upper_zero = dest_width(dest_operand_text(&t)) == Some(32);
+            rewrites.push((k, store.get(k).to_string(), new_t));
+            k += 1;
+            continue;
+        }
+        // A line that reads %D and does not write it: by operand where
+        // every mention is a register operand, and whole where %D is
+        // (also) part of an address -- among the leftovers only.
+        let new_t = rename_plain_family_reads(&t, d_fam, s_fam).or_else(|| {
+            leftovers
+                .then(|| rename_reads_and_addresses(&t, d_fam, s_fam))
+                .flatten()
+        })?;
+        // Raw stored line (see the consumer's note): a trimmed rollback
+        // original would strip indentation on the refuse path.
+        rewrites.push((k, store.get(k).to_string(), new_t));
+        k += 1;
+    }
+    Some(None)
 }
 
 /// One coalescing candidate of [`coalesce_copy_into_rmw`], ready to apply:
@@ -5096,10 +5577,14 @@ pub(super) fn fold_scaled_index_temp_into_mem(
         }
         let dst_fam = register_family_fast(&dst);
         let consumer = infos[j].trimmed(store.get(j));
-        // A bare-shift producer pairs only with a `leaq` consumer: memory
-        // consumers of a shifted temporary are `fold_shift_into_sib`'s
-        // (its memory-operand arm), and one transform has one owner.
-        if bare_shift && !consumer.starts_with("leaq ") {
+        // A bare-shift producer pairs with a `leaq` consumer, and with a
+        // memory consumer whose address has a register beside `%T`
+        // (`shlq $3, %rsi; movq (%rdi,%rsi), %rax`, what indexing by a
+        // negated or complemented `int` comes to).  The address that is
+        // `%T` alone under a symbol is `fold_shift_into_sib`'s, its
+        // memory-operand arm: one transform has one owner, and that arm
+        // owns no other.
+        if bare_shift && !consumer.starts_with("leaq ") && !shares_its_address(consumer, &dst) {
             i += 1;
             continue;
         }
@@ -5112,8 +5597,15 @@ pub(super) fn fold_scaled_index_temp_into_mem(
             i += 1;
             continue;
         };
+        // With the producer gone `%T` is back at its value from before it,
+        // which nothing behind the consumer may read: either the consumer
+        // writes its own result over `%T` (a load indexed by the register
+        // it loads into, where `%T` is read as the address and then is the
+        // result), or `%T` is dead behind it.
         let owned = [i, shl.unwrap_or(i), j];
-        if !dead.dead_after(store, infos, j, dst_fam, &owned) {
+        if !fam_written_only_as_dest(consumer, dst_fam)
+            && !dead.dead_after(store, infos, j, dst_fam, &owned)
+        {
             i += 1;
             continue;
         }
@@ -5230,6 +5722,22 @@ fn bare_shift_producer(
     ))
 }
 
+/// Whether the address that holds `%T` (`dst`) in `line` has another
+/// register in it: `(%rdi,%T)`, `8(%T,%rcx,4)`, and not `sym(%T)`.
+fn shares_its_address(line: &str, dst: &str) -> bool {
+    let Some(pos) = line.match_indices(dst).map(|(pos, _)| pos).find(|pos| {
+        line.as_bytes()
+            .get(pos + dst.len())
+            .is_none_or(|ch| !ch.is_ascii_alphanumeric())
+    }) else {
+        return false;
+    };
+    let (Some(open), Some(close)) = (line[..pos].rfind('('), line[pos..].find(')')) else {
+        return false;
+    };
+    !line[open..pos].contains(')') && line[open..pos + close].contains(',')
+}
+
 /// Mentions of GP family `fam` in `line`, at every width (high byte too).
 fn gp_family_mentions(line: &str, fam: RegId) -> usize {
     let fam_u = fam as usize;
@@ -5263,9 +5771,12 @@ fn splice_temp_into_mem_operand(
     producer: &SibAddr,
 ) -> Option<String> {
     let is_lea = line.starts_with("lea");
+    // `%T` once, in the address -- or twice, the second time as the
+    // register the line writes its result to without reading it.
+    let mentions = gp_family_mentions(line, dst_fam);
     if line.contains('*')
         || segment_prefix_len_anywhere(line)
-        || gp_family_mentions(line, dst_fam) != 1
+        || !(mentions == 1 || (mentions == 2 && fam_written_only_as_dest(line, dst_fam)))
     {
         return None;
     }
@@ -7641,14 +8152,33 @@ mod tests {
     }
 
     #[test]
-    fn rmw_coalesce_refuses_movl_imulq64_consumer() {
-        // `imulq` is absent from the consumer table (like `salq`): the
-        // candidate never matches, pinning the gap for the table-completion
-        // batch rather than silently folding or refusing downstream.
+    fn rmw_coalesce_folds_movl_imulq64_under_a_proven_zero_upper_half() {
+        // `imulq` is in the consumer table (it was the gap this test used
+        // to pin): the 64-bit product of a 32-bit copy is the product of
+        // the source when the source's upper half is zero, and `orl` has
+        // just written it so.
         let out = run(concat!(
             "foo:\n",
             ".cfi_startproc\n",
             "    orl %r11d, %r10d\n",
+            "    movl %r10d, %r9d\n",
+            "    imulq %rax, %r9\n",
+            "    movq %r9, (%rsi)\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+        ));
+        assert!(!out.contains("%r9"), "{out}");
+        assert!(out.contains("imulq %rax, %r10"), "{out}");
+        assert!(out.contains("movq %r10, (%rsi)"), "{out}");
+    }
+
+    #[test]
+    fn rmw_coalesce_refuses_movl_imulq64_over_an_unknown_upper_half() {
+        // %r10 arrives from the caller: its upper half is anything, and
+        // the copy is what clears it for the 64-bit multiply.
+        let out = run(concat!(
+            "foo:\n",
+            ".cfi_startproc\n",
             "    movl %r10d, %r9d\n",
             "    imulq %rax, %r9\n",
             "    movq %r9, (%rsi)\n",
@@ -9453,6 +9983,151 @@ mod rmw_window_tests {
         (emitted, removed)
     }
 
+    /// The body of `f` behind the pass, without the frame of the fixture.
+    fn body(text: &str) -> Vec<String> {
+        let (emitted, _) = run(text);
+        emitted[3..emitted.len() - 1].to_vec()
+    }
+
+    /// A value moved out of a vector or a mask register is computed in
+    /// `%rax` and copied to where it lives: the producer writes that
+    /// register instead. `%rax` is written again behind the copy, as it is
+    /// behind every result but the last, which is what makes it dead.
+    #[test]
+    fn a_value_out_of_a_vector_or_mask_register_lands_where_it_lives() {
+        for (producer, copy, retargeted) in [
+            ("vmovq %xmm0, %rax", "movq %rax, %rdi", "vmovq %xmm0, %rdi"),
+            ("movd %xmm0, %eax", "movq %rax, %r8", "movd %xmm0, %r8d"),
+            ("vmovd %xmm3, %eax", "movl %eax, %esi", "vmovd %xmm3, %esi"),
+            (
+                "pmovmskb %xmm0, %eax",
+                "movq %rax, %rsi",
+                "pmovmskb %xmm0, %esi",
+            ),
+            (
+                "vpmovmskb %ymm0, %eax",
+                "movl %eax, %r9d",
+                "vpmovmskb %ymm0, %r9d",
+            ),
+            (
+                "movmskps %xmm0, %eax",
+                "movq %rax, %rdx",
+                "movmskps %xmm0, %edx",
+            ),
+            (
+                "vmovmskpd %ymm0, %eax",
+                "movq %rax, %r10",
+                "vmovmskpd %ymm0, %r10d",
+            ),
+            ("kmovw %k1, %eax", "movq %rax, %rsi", "kmovw %k1, %esi"),
+            ("kmovd %k1, %eax", "movl %eax, %r11d", "kmovd %k1, %r11d"),
+            ("kmovq %k1, %rax", "movq %rax, %rdi", "kmovq %k1, %rdi"),
+            (
+                "cvttsd2si %xmm0, %eax",
+                "movq %rax, %rsi",
+                "cvttsd2si %xmm0, %esi",
+            ),
+            (
+                "vcvtss2si %xmm0, %rax",
+                "movq %rax, %r9",
+                "vcvtss2si %xmm0, %r9",
+            ),
+            (
+                "vpextrq $1, %xmm0, %rax",
+                "movq %rax, %r8",
+                "vpextrq $1, %xmm0, %r8",
+            ),
+            (
+                "pextrw $3, %xmm0, %eax",
+                "movq %rax, %rdi",
+                "pextrw $3, %xmm0, %edi",
+            ),
+            (
+                "extractps $2, %xmm0, %eax",
+                "movl %eax, %edx",
+                "extractps $2, %xmm0, %edx",
+            ),
+        ] {
+            let text = format!("    {producer}\n    {copy}\n    xorl %eax, %eax\n    ret");
+            assert_eq!(
+                body(&text),
+                vec![
+                    retargeted.to_string(),
+                    "xorl %eax, %eax".into(),
+                    "ret".into()
+                ],
+                "{producer}; {copy}"
+            );
+        }
+    }
+
+    /// What must stay: a 64-bit result under a copy that keeps half of it
+    /// (the 32-bit form of the producer is another operation), the same
+    /// mnemonics moving INTO a vector or mask register, a load, a store,
+    /// and a result `%rax` still carries behind the copy.
+    #[test]
+    fn a_producer_that_is_not_a_register_to_register_move_out_is_left() {
+        for (producer, copy, then) in [
+            ("vmovq %xmm0, %rax", "movl %eax, %edi", "xorl %eax, %eax"),
+            (
+                "cvttsd2si %xmm0, %rax",
+                "movl %eax, %esi",
+                "xorl %eax, %eax",
+            ),
+            ("kmovq %k1, %rax", "movl %eax, %edi", "xorl %eax, %eax"),
+            ("vmovq %rax, %xmm0", "movq %rax, %rdi", "xorl %eax, %eax"),
+            ("kmovw %eax, %k1", "movq %rax, %rsi", "xorl %eax, %eax"),
+            ("kmovw (%rdi), %k1", "movq %rax, %rsi", "xorl %eax, %eax"),
+            ("kmovw %k1, %k2", "movq %rax, %rsi", "xorl %eax, %eax"),
+            (
+                "vpextrq $1, %xmm0, (%rdi)",
+                "movq %rax, %r8",
+                "xorl %eax, %eax",
+            ),
+            ("pmovmskb %xmm0, %eax", "movq %rax, %rsi", "addl %esi, %eax"),
+        ] {
+            let text = format!("    {producer}\n    {copy}\n    {then}\n    ret");
+            assert_eq!(
+                body(&text),
+                vec![producer.to_string(), copy.into(), then.into(), "ret".into()],
+                "{producer}; {copy}; {then}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_move_out_parser_takes_the_register_forms_only() {
+        use super::vector_to_gp_producer as parse;
+        assert_eq!(parse("kmovw %k1, %eax"), Some(("kmovw ", "%k1", "%eax")));
+        assert_eq!(
+            parse("vpextrd $1, %xmm12, %eax"),
+            Some(("vpextrd ", "$1, %xmm12", "%eax"))
+        );
+        assert_eq!(
+            parse("vmovmskps %ymm0, %eax"),
+            Some(("vmovmskps ", "%ymm0", "%eax"))
+        );
+        for line in [
+            "movq (%rax), %rcx",
+            "movd 8(%rsp), %xmm0",
+            "vmovq %rax, %xmm0",
+            "kmovw %eax, %k1",
+            "kmovw (%rax), %k1",
+            "vkmovw %k1, %eax",
+            "pextrd $1, (%rax), %eax",
+            "kmovw %k, %eax",
+            "kmovw %k1x, %eax",
+            "movzbl %al, %eax",
+            "vpaddd %xmm0, %xmm1, %xmm2",
+            "pmovmskb",
+        ] {
+            assert_eq!(parse(line), None, "{line}");
+        }
+        // A move between two mask registers parses; its destination is not a
+        // general register, which is the caller's test.
+        assert_eq!(parse("kmovw %k1, %k2"), Some(("kmovw ", "%k1", "%k2")));
+    }
+
     #[test]
     fn same_width_rmw_chain_retargets_the_producer_and_the_rmw() {
         // `%r9`/`%r10`, not `%rax`: `ret` implicitly reads the return
@@ -9811,12 +10486,25 @@ mod scaled_index_temp_tests {
             &["    shll $2, %r10d", "    leaq (%rdi, %r10), %rdi"][..],
             // Already scaled.
             &["    shlq $1, %r10", "    leaq (%rdi, %r10, 2), %rdi"][..],
-            // A memory consumer: `fold_shift_into_sib`'s, not this pass's.
-            &["    shlq $3, %r9", "    movq (%rsi, %r9), %rax"][..],
+            // The shifted register alone under a symbol:
+            // `fold_shift_into_sib`'s memory-operand arm, not this pass's.
+            &["    shlq $3, %r9", "    movq tab(%r9), %rax"][..],
         ] {
             let (c, _) = fold(body);
             assert!(!c, "{body:?}");
         }
+    }
+
+    #[test]
+    fn bare_shift_folds_into_a_memory_consumer_beside_a_base() {
+        // This test used to pin the refusal, on the grounds that the memory
+        // consumer was `fold_shift_into_sib`'s -- whose memory-operand arm
+        // takes the sole-base form above and no other, so the form with a
+        // base beside the index had no owner (111 of them were left in the
+        // assembly of the two corpora).
+        let (c, out) = fold(&["    shlq $3, %r9", "    movq (%rsi, %r9), %rax"]);
+        assert!(c);
+        assert_eq!(out, ["movq (%rsi, %r9, 8), %rax", "ret"]);
     }
 
     #[test]
@@ -9931,12 +10619,24 @@ mod scaled_index_temp_tests {
             &["    leaq 8(,%r9,8), %r11", "    leaq (%rdi, %r11), %rax"][..],
             &["    leaq 0(,%r9,8), %r11", "    leaq tab(%rdi, %r11), %rax"],
             &["    leaq 0(,%r9,8), %r11", "    leaq -8(%r11, %rdi), %rax"],
-            &["    leaq 0(,%r9,8), %r11", "    leaq (%rdi, %r11), %r11"],
             &["    leaq 0(,%r9,8), %r11", "    leaq (%r11, %r11), %rax"],
         ] {
             let (c, _) = fold(body);
             assert!(!c, "{body:?}");
         }
+    }
+
+    /// A consumer that writes its result over the temporary reads it as an
+    /// address first: two components, one `lea`, and nothing to ask of the
+    /// temporary's liveness.  (It was declined for naming `%T` twice.)
+    #[test]
+    fn a_consumer_that_overwrites_the_temporary_composes() {
+        let (c, out) = fold(&["    leaq 0(,%r9,8), %r11", "    leaq (%rdi, %r11), %r11"]);
+        assert!(c);
+        assert_eq!(out, ["leaq (%rdi, %r9, 8), %r11", "ret"]);
+        let (c, out) = fold(&["    shlq $2, %r11", "    movl 4(%rdi, %r11), %r11d"]);
+        assert!(c);
+        assert_eq!(out, ["movl 4(%rdi, %r11, 4), %r11d", "ret"]);
     }
 
     /// The whole pipeline reaches GCC's shape from the measured codegen.
@@ -10170,6 +10870,654 @@ mod setcc_zext_kill_tests {
             // Family 11 is %r11 (REG_NAMES order).
             let fam = if body.contains("%ah") { 0 } else { 11 };
             assert!(!dead_after_first(body, fam), "{body}");
+        }
+    }
+}
+
+/// A copy made only to be written over: the instruction behind it works
+/// where the value already is.  Each pass runs alone here, over a function
+/// with the given body, and is held to the exact instructions it leaves --
+/// the whole pipeline has other passes that take some of these shapes
+/// first, and a test through it would pass by watching one of them.
+#[cfg(test)]
+mod in_place_copy_tests {
+    use super::{LineInfo, LineStore};
+
+    type Pass = fn(&mut LineStore, &mut [LineInfo]) -> bool;
+
+    /// The body of `f` behind `pass`, without the frame of the fixture.
+    fn behind(pass: Pass, body: &[&str]) -> Vec<String> {
+        let asm = format!(
+            ".text\nf:\n.cfi_startproc\n    {}\n.cfi_endproc\n",
+            body.join("\n    ")
+        );
+        let mut store = LineStore::new(asm);
+        let mut infos: Vec<_> = (0..store.len())
+            .map(|i| super::classify_line(store.get(i)))
+            .collect();
+        pass(&mut store, &mut infos);
+        let emitted: Vec<String> = (0..store.len())
+            .filter(|&i| !infos[i].is_nop())
+            .map(|i| store.get(i).trim_ascii().to_string())
+            .collect();
+        emitted[3..emitted.len() - 1].to_vec()
+    }
+
+    /// Behind the leftover coalescing of phase 4f.
+    fn coalesced(body: &[&str]) -> Vec<String> {
+        behind(super::coalesce_leftover_copies, body)
+    }
+
+    /// Behind the coalescing as it runs in the fixpoint of phase 1.
+    fn coalesced_in_fixpoint(body: &[&str]) -> Vec<String> {
+        behind(super::coalesce_copy_into_rmw, body)
+    }
+
+    fn relayed(body: &[&str]) -> Vec<String> {
+        behind(super::fold_copy_into_constant_multiple, body)
+    }
+
+    #[test]
+    fn the_fixpoint_leaves_the_leftover_shapes_alone() {
+        // Each of these is coalesced behind the fixpoint (the tests below)
+        // and stands in it: there a later pass may still take the copy
+        // with others.
+        let bodies: [&[&str]; 5] = [
+            // A one-operand consumer.
+            &[
+                "movq %rsi, %r10",
+                "negl %r10d",
+                "addl %r10d, %edi",
+                "movl %edi, %eax",
+                "ret",
+            ],
+            // A multiply as the consumer.
+            &[
+                "movq %rsi, %r10",
+                "imulq %rcx, %r10",
+                "addq %r10, %rdi",
+                "movq %rdi, %rax",
+                "ret",
+            ],
+            // A count of the value onto itself in the window.
+            &[
+                "movq %rsi, %rax",
+                "xorq %rdx, %rax",
+                "tzcntq %rax, %rax",
+                "addq %rax, %rdi",
+                "movq %rdi, %rax",
+                "ret",
+            ],
+            // A complement in the window.
+            &[
+                "movq %rsi, %r10",
+                "andq %rdx, %r10",
+                "notq %r10",
+                "addq %r10, %rdi",
+                "movq %rdi, %rax",
+                "ret",
+            ],
+            // An address formed of the value.
+            &[
+                "movq %rsi, %r10",
+                "andq %rdx, %r10",
+                "movq (%rdi,%r10,8), %rax",
+                "ret",
+            ],
+        ];
+        for body in bodies {
+            assert_eq!(coalesced_in_fixpoint(body), body);
+            assert_eq!(coalesced(body).len(), body.len() - 1, "{body:?}");
+        }
+    }
+
+    #[test]
+    fn an_address_formed_of_the_coalesced_value_is_formed_where_it_is() {
+        for (reader, renamed) in [
+            ("leaq 48(%rax), %r8", "leaq 48(%rsi), %r8"),
+            ("movq %rcx, 8(%rax)", "movq %rcx, 8(%rsi)"),
+            ("cmpb (%rdi,%rax), %cl", "cmpb (%rdi,%rsi), %cl"),
+            ("addq (%rax,%rax,2), %r8", "addq (%rsi,%rsi,2), %r8"),
+            ("movzbl %fs:16(%rax), %r8d", "movzbl %fs:16(%rsi), %r8d"),
+        ] {
+            assert_eq!(
+                coalesced(&[
+                    "movq %rsi, %rax",
+                    "andq %rdx, %rax",
+                    reader,
+                    "movq %r8, %rax",
+                    "ret"
+                ]),
+                ["andq %rdx, %rsi", renamed, "movq %r8, %rax", "ret"],
+                "{reader}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_load_through_the_coalesced_value_into_its_register_ends_the_window() {
+        // Indexing by a negated `int`: `p[-a]`.
+        assert_eq!(
+            coalesced(&[
+                "movq %rsi, %rax",
+                "negl %eax",
+                "movslq %eax, %rax",
+                "movq (%rdi,%rax,8), %rax",
+                "ret",
+            ]),
+            [
+                "negl %esi",
+                "movslq %esi, %rsi",
+                "movq (%rdi,%rsi,8), %rax",
+                "ret"
+            ]
+        );
+        for (producer, renamed) in [
+            ("leaq 8(%rax), %rax", "leaq 8(%rsi), %rax"),
+            ("movl (%rax), %eax", "movl (%rsi), %eax"),
+            ("movzbl 3(%rdi,%rax), %eax", "movzbl 3(%rdi,%rsi), %eax"),
+        ] {
+            assert_eq!(
+                coalesced(&["movq %rsi, %rax", "andq %rdx, %rax", producer, "ret"]),
+                ["andq %rdx, %rsi", renamed, "ret"],
+                "{producer}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_reads_a_register_it_does_not_name_never_reaches_the_renamer() {
+        // `rename_reads_and_addresses` goes by the mnemonic's first letters,
+        // and `mov`, `cmp` and `imul` are also the first letters of
+        // instructions with operands of their own choosing.  The window
+        // refuses those before any renamer is asked; this is that refusal.
+        for implicit in [
+            "movsq",
+            "rep movsb",
+            "cmpsb",
+            "cmpxchgq %rcx, (%rdx)",
+            "lock cmpxchgl %ecx, (%rdx)",
+            "imulq %rcx",
+            "mulq %rcx",
+            "mulxq %rcx, %r8, %r9",
+            "cqto",
+        ] {
+            assert!(super::has_implicit_reg_usage(implicit), "{implicit}");
+        }
+    }
+
+    #[test]
+    fn an_address_the_rename_cannot_spell_keeps_the_copy() {
+        for unspellable in [
+            // A shift counts in %cl and in nothing else.
+            "shlq %cl, (%rdi)",
+            // No register of %rsi's family is bits 8..15 of it.
+            "movb %ch, (%rdi,%rcx)",
+            // Not an instruction the renamer knows the operands of.
+            "xaddq %r8, (%rcx)",
+        ] {
+            let body = [
+                "movq %rsi, %rcx",
+                "andq %rdx, %rcx",
+                unspellable,
+                "movq %rdi, %rcx",
+                "movq %rcx, %rax",
+                "ret",
+            ];
+            assert_eq!(coalesced(&body), body, "{unspellable}");
+        }
+    }
+
+    #[test]
+    fn a_count_of_the_coalesced_value_is_taken_in_place() {
+        // Zstandard's match length: the two words differ, and the number of
+        // equal bytes is the trailing zero count of their difference.  The
+        // loaded word is not read again, so the difference is formed in its
+        // register -- and the count is, too: counted into %rax it would
+        // depend on what %rax held an iteration ago.
+        assert_eq!(
+            coalesced(&[
+                "movq (%rdi), %r8",
+                "movq (%rsi), %r10",
+                "movq %r8, %rax",
+                "xorq %r10, %rax",
+                "tzcntq %rax, %rax",
+                "shrl $3, %eax",
+                "addq %rax, %rdx",
+                "movl %edx, %eax",
+                "ret",
+            ]),
+            [
+                "movq (%rdi), %r8",
+                "movq (%rsi), %r10",
+                "xorq %r10, %r8",
+                "tzcntq %r8, %r8",
+                "shrl $3, %r8d",
+                "addq %r8, %rdx",
+                "movl %edx, %eax",
+                "ret",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_widening_of_the_coalesced_value_onto_itself_renames() {
+        for (widening, renamed) in [
+            ("movzbl %al, %eax", "movzbl %sil, %esi"),
+            ("movzwl %ax, %eax", "movzwl %si, %esi"),
+            ("movsbq %al, %rax", "movsbq %sil, %rsi"),
+            ("movslq %eax, %rax", "movslq %esi, %rsi"),
+            ("movl %eax, %eax", "movl %esi, %esi"),
+            ("popcntq %rax, %rax", "popcntq %rsi, %rsi"),
+            ("lzcntl %eax, %eax", "lzcntl %esi, %esi"),
+        ] {
+            assert_eq!(
+                coalesced(&[
+                    "movq %rsi, %rax",
+                    "andq %rdx, %rax",
+                    widening,
+                    "addq %rax, %rdi",
+                    "movq %rdi, %rax",
+                    "ret",
+                ]),
+                [
+                    "andq %rdx, %rsi",
+                    renamed,
+                    "addq %rsi, %rdi",
+                    "movq %rdi, %rax",
+                    "ret"
+                ],
+                "{widening}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_the_rename_cannot_spell_keeps_the_copy() {
+        for unspellable in [
+            // No register of %rsi's family is bits 8..15 of it.
+            "movzbl %ah, %eax",
+            // Sixteen bits written: the rest of %rax is still the value.
+            "movzbw %al, %ax",
+            // `bsf` leaves its destination alone when the source is zero.
+            "bsfq %rax, %rax",
+        ] {
+            let body = [
+                "movq %rsi, %rax",
+                "andq %rdx, %rax",
+                unspellable,
+                "addq %rax, %rdi",
+                "movq %rdi, %rax",
+                "ret",
+            ];
+            assert_eq!(coalesced(&body), body, "{unspellable}");
+        }
+    }
+
+    #[test]
+    fn negation_and_complement_consume_the_copy() {
+        // zlib-ng's `crc32_combine`: `-(a & 1) & POLY`, once per bit.
+        assert_eq!(
+            coalesced(&[
+                "movq %rsi, %r10",
+                "negl %r10d",
+                "andl $-306674912, %r10d",
+                "xorl %r10d, %edi",
+                "movl %edi, %eax",
+                "ret",
+            ]),
+            [
+                "negl %esi",
+                "andl $-306674912, %esi",
+                "xorl %esi, %edi",
+                "movl %edi, %eax",
+                "ret"
+            ]
+        );
+        for (consumer, renamed) in [
+            ("negq %r10", "negq %rsi"),
+            ("notq %r10", "notq %rsi"),
+            ("notl %r10d", "notl %esi"),
+        ] {
+            assert_eq!(
+                coalesced(&[
+                    "movq %rsi, %r10",
+                    consumer,
+                    "addq %r10, %rdi",
+                    "movq %rdi, %rax",
+                    "ret"
+                ]),
+                [renamed, "addq %rsi, %rdi", "movq %rdi, %rax", "ret"],
+                "{consumer}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_product_and_a_complement_behind_it_work_in_place() {
+        // xxHash64's round: the input word times a prime.
+        assert_eq!(
+            coalesced(&[
+                "movq %rsi, %r10",
+                "imulq %rcx, %r10",
+                "notq %r10",
+                "addq %r10, %rdi",
+                "movq %rdi, %rax",
+                "ret",
+            ]),
+            [
+                "imulq %rcx, %rsi",
+                "notq %rsi",
+                "addq %rsi, %rdi",
+                "movq %rdi, %rax",
+                "ret"
+            ]
+        );
+    }
+
+    #[test]
+    fn what_is_no_consumer_of_the_copy_leaves_it() {
+        for body in [
+            // Three operands: the product is written, the copy not read.
+            [
+                "movl %esi, %r10d",
+                "imull $71, %ecx, %r10d",
+                "addl %r10d, %edi",
+                "movl %edi, %eax",
+                "ret",
+            ],
+            // An extension is a copy only under a mask that clears what it
+            // extended, and a negation is no mask.
+            [
+                "movzbl %sil, %r10d",
+                "negl %r10d",
+                "addl %r10d, %edi",
+                "movl %edi, %eax",
+                "ret",
+            ],
+            // Sixteen bits negated, sixty-four read.
+            [
+                "movq %rsi, %r10",
+                "negw %r10w",
+                "addq %r10, %rdi",
+                "movq %rdi, %rax",
+                "ret",
+            ],
+            // Sixty-four bits negated of a copy of thirty-two: the upper
+            // half of %rsi is whatever the caller left there.
+            [
+                "movl %esi, %r10d",
+                "negq %r10",
+                "addq %r10, %rdi",
+                "movq %rdi, %rax",
+                "ret",
+            ],
+            // The source is read again: it is not the copy's to overwrite.
+            [
+                "movq %rsi, %r10",
+                "negq %r10",
+                "addq %rsi, %r10",
+                "movq %r10, %rax",
+                "ret",
+            ],
+        ] {
+            assert_eq!(coalesced(&body), body);
+        }
+    }
+
+    #[test]
+    fn a_constant_multiple_reads_the_source_of_the_copy() {
+        for (copy, multiply, relayed_multiply) in [
+            (
+                "movl %edi, %edx",
+                "imull $71, %edx, %edx",
+                "imull $71, %edi, %edx",
+            ),
+            (
+                "movq %rdi, %rdx",
+                "imull $-3, %edx, %edx",
+                "imull $-3, %edi, %edx",
+            ),
+            (
+                "movq %rdi, %rdx",
+                "imulq $1000003, %rdx, %rdx",
+                "imulq $1000003, %rdi, %rdx",
+            ),
+        ] {
+            // The source is read again behind the product, which makes no
+            // difference: it is only read.
+            assert_eq!(
+                relayed(&[copy, multiply, "addl %edi, %edx", "movl %edx, %eax", "ret"]),
+                [
+                    relayed_multiply,
+                    "addl %edi, %edx",
+                    "movl %edx, %eax",
+                    "ret"
+                ],
+                "{copy}; {multiply}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wide_multiple_of_a_narrow_copy_wants_the_upper_half_proven_zero() {
+        let unproven = [
+            "movl %edi, %edx",
+            "imulq $71, %rdx, %rdx",
+            "movq %rdx, %rax",
+            "ret",
+        ];
+        assert_eq!(relayed(&unproven), unproven);
+        assert_eq!(
+            relayed(&[
+                "movl (%rsi), %edi",
+                "movl %edi, %edx",
+                "imulq $71, %rdx, %rdx",
+                "movq %rdx, %rax",
+                "ret",
+            ]),
+            [
+                "movl (%rsi), %edi",
+                "imulq $71, %rdi, %rdx",
+                "movq %rdx, %rax",
+                "ret"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_multiple_that_does_not_replace_the_copy_keeps_it() {
+        let bodies: [&[&str]; 3] = [
+            // Sixteen bits of product: the rest of %rdx is still the copy.
+            &[
+                "movq %rdi, %rdx",
+                "imulw $71, %dx, %dx",
+                "movq %rdx, %rax",
+                "ret",
+            ],
+            // The source is written between the copy and its use.
+            &[
+                "movl %edi, %edx",
+                "addl $1, %edi",
+                "imull $71, %edx, %edx",
+                "movl %edx, %eax",
+                "ret",
+            ],
+            // The product is of another register; the copy is dead, which
+            // is another pass's business.
+            &[
+                "movl %edi, %edx",
+                "imull $71, %ecx, %edx",
+                "movl %edx, %eax",
+                "ret",
+            ],
+        ];
+        for body in bodies {
+            assert_eq!(relayed(body), body);
+        }
+    }
+    /// `line_refs_family` as it was -- the four low spellings of the family
+    /// searched for, each ending where a name ends -- with the high byte
+    /// it lacked.
+    fn names_family_by_table(line: &str, fam: u8) -> bool {
+        let f = fam as usize;
+        let high = super::super::helpers::HIGH_BYTE_NAMES.get(f).copied();
+        super::REG_NAMES
+            .iter()
+            .map(|tier| tier[f])
+            .chain(high)
+            .any(|name| {
+                line.match_indices(name).any(|(at, _)| {
+                    line.as_bytes()
+                        .get(at + name.len())
+                        .is_none_or(|byte| !byte.is_ascii_alphanumeric())
+                })
+            })
+    }
+
+    #[test]
+    fn a_register_is_named_by_every_spelling_of_its_family_and_no_other() {
+        let mut names: Vec<&str> = super::REG_NAMES.iter().flatten().copied().collect();
+        names.extend(super::super::helpers::HIGH_BYTE_NAMES);
+        // What is no general register, and what only begins like one.
+        names.extend([
+            "%rip", "%eip", "%st", "%k1", "%cr0", "%cr8", "%dr7", "%db3", "%tr6", "%es", "%cs",
+            "%ss", "%ds", "%fs", "%gs", "%xmm1", "%xmm15", "%ymm9", "%zmm31", "%mm3", "%riz",
+            "%eiz", "%bnd0", "$1", "sym",
+        ]);
+        let mut checked = 0;
+        for a in &names {
+            for b in &names {
+                for line in [
+                    format!("op {a}, {b}"),
+                    format!("op $1, 8({a},{b},8)"),
+                    format!("op %fs:sym({a}), {b}"),
+                    format!("{a}"),
+                ] {
+                    for fam in 0..16 {
+                        assert_eq!(
+                            super::line_refs_family(&line, fam),
+                            names_family_by_table(&line, fam),
+                            "family {fam} in `{line}`"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 400_000, "{checked}");
+    }
+
+    #[test]
+    fn a_read_of_the_second_byte_is_a_read_of_the_register() {
+        for (line, fam) in [
+            ("movzbl %ah, %eax", 0),
+            ("movzbl %ch, %ecx", 1),
+            ("movsbq %dh, %rdx", 2),
+            ("movzbl %bh, %ebx", 3),
+        ] {
+            assert!(super::line_refs_family(line, fam), "{line}");
+            let info = super::classify_line(&format!("    {line}"));
+            assert!(!super::is_full_write(&info, line, fam), "{line}");
+        }
+        // The window that ended at such a line took it for a new value in
+        // %rax and left it reading the old one.
+        let body = [
+            "movq %rsi, %rax",
+            "andq %rdx, %rax",
+            "movzbl %ah, %eax",
+            "movq %rax, (%rdi)",
+            "ret",
+        ];
+        assert_eq!(coalesced(&body), body);
+    }
+    /// A line without the spaces behind its commas: the operand the fold
+    /// composes has none, the lines of the fixtures have.
+    fn tight(line: &str) -> String {
+        line.replace(", ", ",")
+    }
+
+    fn scaled(body: &[&str]) -> Vec<String> {
+        behind(super::fold_scaled_index_temp_into_mem, body)
+            .iter()
+            .map(|line| tight(line))
+            .collect()
+    }
+
+    #[test]
+    fn a_shift_of_an_index_is_the_scale_of_the_address_it_is_in() {
+        for (shift, consumer, folded) in [
+            // `p[-a]`: the index dies at the load.
+            (
+                "shlq $3, %rsi",
+                "movq (%rdi,%rsi), %rax",
+                "movq (%rdi,%rsi,8), %rax",
+            ),
+            // The load is into the index register itself.
+            (
+                "shlq $3, %rax",
+                "movq (%rdi,%rax), %rax",
+                "movq (%rdi,%rax,8), %rax",
+            ),
+            (
+                "shlq $2, %rax",
+                "movl 4(%rdi,%rax), %eax",
+                "movl 4(%rdi,%rax,4), %eax",
+            ),
+            // The shifted register in the base slot of a scale-1 pair.
+            (
+                "shlq $1, %rsi",
+                "movzwl (%rsi,%rdi), %eax",
+                "movzwl (%rdi,%rsi,2), %eax",
+            ),
+            // A store, and a vector load.
+            (
+                "shlq $2, %rsi",
+                "movl %edx, 8(%rdi,%rsi)",
+                "movl %edx, 8(%rdi,%rsi,4)",
+            ),
+            (
+                "shlq $2, %rsi",
+                "movss (%rdi,%rsi), %xmm2",
+                "movss (%rdi,%rsi,4), %xmm2",
+            ),
+        ] {
+            assert_eq!(
+                scaled(&[shift, consumer, "ret"]),
+                [tight(folded), "ret".to_string()],
+                "{shift}; {consumer}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shift_that_something_else_reads_stays() {
+        let bodies: [&[&str]; 4] = [
+            // The shifted index is read again behind the load.
+            &[
+                "shlq $3, %rsi",
+                "movq (%rdi,%rsi), %rax",
+                "addq %rsi, %rax",
+                "ret",
+            ],
+            // It is the value stored as well as the index.
+            &["shlq $3, %rsi", "movq %rsi, (%rdi,%rsi)", "ret"],
+            // The carry of the shift is read.
+            &[
+                "shlq $3, %rsi",
+                "movq (%rdi,%rsi), %rax",
+                "jc .Lcarry",
+                "ret",
+                ".Lcarry:",
+                "ret",
+            ],
+            // Thirty-two bits shifted: the scale of an address is of
+            // sixty-four.
+            &["shll $3, %esi", "movq (%rdi,%rsi), %rax", "ret"],
+        ];
+        for body in bodies {
+            let unchanged: Vec<String> = body.iter().map(|line| tight(line)).collect();
+            assert_eq!(scaled(body), unchanged);
         }
     }
 }

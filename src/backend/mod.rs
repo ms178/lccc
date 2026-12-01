@@ -25,11 +25,15 @@ pub mod stack_protector; // -fstack-protector* IR instrumentation & -mstack-prot
 pub(crate) mod state; // CodegenState, StackSlot, SlotAddr
 pub(crate) mod traits; // ArchCodegen trait with default implementations
 pub(crate) mod x86_common; // Shared x86/i686 register names, condition codes, asm template parsing
+pub(crate) mod x86_late_text; // -mharden-sls=, -mcld, notrack jump tables: rules on the finished x86 text
+pub(crate) mod x86_vzeroupper; // where `vzeroupper` stands: a dataflow over the text of each x86 function
+pub(crate) mod x86_zmm_homes; // 512-bit vector objects that live in zmm16..zmm31 instead of a stack slot
 pub mod zero_call_used_regs; // -fzero-call-used-regs=* post-peephole return-site zeroing
 
 // Register allocation and liveness analysis
 pub(crate) mod live_range; // Linear scan data structures (LiveRange, LinearScanAllocator)
 pub(crate) mod liveness; // Live interval computation
+pub(crate) mod local_escape; // Whether the address of a local stack object leaves its accesses
 pub(crate) mod location_alloc;
 pub(crate) mod narrow_copy; // Bounded aggregate tail copy, shared by both x86 backends
 pub(crate) mod regalloc; // Linear scan register allocator
@@ -79,6 +83,26 @@ pub(crate) struct McountInstrumentation {
     /// `-mnop-mcount`: emit a 5-byte NOP instead of a call. The location is
     /// still recorded in `__mcount_loc` when `record` is also set.
     pub nop: bool,
+    /// `-mfentry-name=NAME`: the function called in place of `__fentry__`.
+    /// Measured on GCC 16.2: `call NAME`, and only where `-mfentry` is in
+    /// force (`-pg -mno-fentry -mfentry-name=foo` still calls `mcount`).
+    pub fentry_name: Option<&'static str>,
+    /// `-mfentry-section=NAME`: the section of the `-mrecord-mcount`
+    /// records in place of `__mcount_loc`. Without `-mrecord-mcount` there
+    /// are no records and the name is not used (GCC 16.2, measured).
+    pub record_section: Option<&'static str>,
+}
+
+impl McountInstrumentation {
+    /// The function a `-mfentry` site calls.
+    pub(crate) fn fentry_symbol(&self) -> &'static str {
+        self.fentry_name.unwrap_or("__fentry__")
+    }
+
+    /// The section the call sites are recorded in.
+    pub(crate) fn record_section_name(&self) -> &'static str {
+        self.record_section.unwrap_or("__mcount_loc")
+    }
 }
 
 /// Invocation-local observations: later shipped IPA retries replace earlier
@@ -100,6 +124,14 @@ pub(crate) struct DebugHomeReport {
 
 pub(crate) type DebugHomes = std::sync::Arc<std::sync::Mutex<DebugHomeReport>>;
 
+/// What code generation has to refuse: errors only it can see, with the
+/// place GCC reports them at. The driver prints them and fails the
+/// compilation. An ordered set, because the x86-64 pipeline generates a
+/// function more than once (interprocedural register allocation retries)
+/// and every round finds the same error.
+pub(crate) type CodegenErrors =
+    std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<(u32, u32, u32, String)>>>;
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DebugHome {
     pub base_register: u8,
@@ -110,6 +142,8 @@ pub(crate) struct DebugHome {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CodegenOptions {
     pub(crate) frame_report: Option<FrameReport>,
+    /// Where code generation reports what it refuses (`CodegenErrors`).
+    pub(crate) codegen_errors: Option<CodegenErrors>,
     pub(crate) debug_homes: Option<DebugHomes>,
     /// Invocation-owned RA/codegen policy, parsed once by the driver before
     /// any per-function backend work starts.
@@ -148,10 +182,15 @@ pub(crate) struct CodegenOptions {
     /// (GCC's `flag_shlib`) it is the compilation-wide input of
     /// `common::tls::select_model`.
     pub(crate) tls_model_floor: Option<crate::common::tls::TlsModel>,
-    /// Whether to replace `ret` with `jmp __x86_return_thunk` (-mfunction-return=thunk-extern)
+    /// Whether a return is `jmp __x86_return_thunk` (-mfunction-return=thunk-extern,
+    /// thunk, thunk-inline; the last two say in `thunks` where the thunk is).
     pub(crate) function_return_thunk: bool,
-    /// Whether to replace indirect calls/jumps with retpoline thunks (-mindirect-branch=thunk-extern)
+    /// Whether an indirect call or jump goes through `__x86_indirect_thunk_REG`
+    /// (-mindirect-branch=thunk-extern, thunk; the second defines them, `thunks`).
     pub(crate) indirect_branch_thunk: bool,
+    /// Where the thunks are that the two options above name, and the CS prefix
+    /// in front of a call to one (`x86_late_text`).
+    pub(crate) thunks: x86_late_text::Thunks,
     /// Whether to expand the full retpoline inline at each indirect branch
     /// site (-mindirect-branch=thunk-inline). Kernel vDSO objects use this:
     /// they run in userspace and cannot reference kernel thunk symbols.
@@ -166,6 +205,16 @@ pub(crate) struct CodegenOptions {
     /// Whether to emit endbr64 at function entry points (-fcf-protection=branch).
     /// Required for Intel CET/IBT (Indirect Branch Tracking).
     pub(crate) cf_protection_branch: bool,
+    /// `-mharden-sls=`: an `int3` behind returns and indirect jumps
+    /// (`x86_late_text`).
+    pub(crate) harden_sls: x86_late_text::HardenSls,
+    /// `-mcld`: `cld` in front of every string instruction the compiler
+    /// writes (`x86_late_text`).
+    pub(crate) cld: bool,
+    /// `-mno-vzeroupper`: no `vzeroupper` is placed where control leaves a
+    /// function with the upper halves of the vector registers in use
+    /// (`x86_vzeroupper`).  The ones a program writes stay.
+    pub(crate) no_vzeroupper: bool,
     /// `-fstack-clash-protection`: probe every 4096-byte page of static and
     /// dynamic stack allocations so a frame cannot jump across a guard page.
     pub(crate) stack_clash_protection: bool,
@@ -496,11 +545,25 @@ fn add_missing_prologue_end(body: &mut [String]) {
 /// the `NAME:` label and the `.cfi_endproc` directly before
 /// `.size NAME, .-NAME`, for NAME in `marked`. Identical directives inside
 /// user inline asm (a hand-written function with its own CFI) are kept.
+///
+/// So does the one annotation the prologue writes for the synthesizer: a
+/// Microsoft-ABI function saves `%rdi`, `%rsi` and `%xmm6..15`, which the
+/// synthesizer cannot tell from an ordinary store, so each save is followed
+/// by `# CFI_NONVOL_SAVE <register> <offset>`.  With unwind tables the
+/// synthesizer turns the line into a `.cfi_offset`; without them nothing
+/// consumed it, and every such function's assembly carried up to twelve
+/// comment lines that the same function with tables does not have
+/// (`check_cfi_invariants.sh`, rule 4, as soon as the corpus held a
+/// Microsoft-ABI function).
 fn strip_fn_boundary_markers(asm: &str, marked: &FxHashSet<String>) -> String {
     let mut out = String::with_capacity(asm.len());
     // Set after `NAME:` of a marked function: the next line should be the
     // generated `.cfi_startproc`.
     let mut expect_start = false;
+    // From `NAME:` of a marked function to its `.size`, outside inline asm:
+    // where a save annotation is the prologue's and not the user's comment.
+    let mut in_marked = false;
+    let mut in_app = false;
     let mut last_line_start: Option<(usize, bool)> = None;
     for line in asm.split_inclusive('\n') {
         let t = line.trim();
@@ -510,18 +573,25 @@ fn strip_fn_boundary_markers(asm: &str, marked: &FxHashSet<String>) -> String {
                 continue;
             }
         }
+        match t {
+            "#APP" => in_app = true,
+            "#NO_APP" => in_app = false,
+            _ if in_marked && !in_app && t.starts_with(cfi_synth::NONVOL_SAVE_MARKER) => continue,
+            _ => {}
+        }
         if let Some(name) = t.strip_suffix(':') {
             expect_start = marked.contains(name);
+            in_marked |= expect_start;
         }
         if let Some(rest) = t.strip_prefix(".size ") {
             if let Some((name, expr)) = rest.split_once(',') {
                 let name = name.trim();
                 let expr = expr.trim();
-                if marked.contains(name)
-                    && expr.strip_prefix(".-") == Some(name)
-                    && let Some((start, true)) = last_line_start
-                {
-                    out.truncate(start);
+                if marked.contains(name) && expr.strip_prefix(".-") == Some(name) {
+                    in_marked = false;
+                    if let Some((start, true)) = last_line_start {
+                        out.truncate(start);
+                    }
                 }
             }
         }
@@ -567,6 +637,17 @@ fn x86_optimize(extra_args: &[String]) -> x86::assembler::Optimize {
 /// as costs no time, or -- optimizing for size -- as far as saves a byte.
 /// Not at all under `LCCC_NO_PEEPHOLE`, which is there to see the text as
 /// the code generator wrote it.
+/// The options that are rules about the finished x86 text.
+fn late_text_rules(opts: &CodegenOptions, ia32: bool) -> x86_late_text::LateText {
+    x86_late_text::LateText {
+        sls: opts.harden_sls,
+        cld: opts.cld,
+        notrack_tables: opts.cf_protection_branch,
+        thunks: opts.thunks,
+        ia32,
+    }
+}
+
 fn generated_optimize(opts: &CodegenOptions) -> x86::assembler::Optimize {
     use x86::assembler::Optimize;
     if std::env::var_os("LCCC_NO_PEEPHOLE").is_some() {
@@ -839,8 +920,12 @@ impl Target {
                     // so it runs under an ISA legal in all of them.
                     cg.publish_peephole_isa();
                     // Escape hatch for bisecting a suspected peephole miscompile:
-                    // LCCC_NO_PEEPHOLE=1 emits the pre-peephole assembly verbatim.
+                    // LCCC_NO_PEEPHOLE=1 emits the pre-peephole assembly as it
+                    // is -- with `vzeroupper` placed, which is no rewrite of
+                    // what the code generator wrote but the rest of it.
                     let asm = if std::env::var_os("LCCC_NO_PEEPHOLE").is_some() {
+                        let mut raw = raw;
+                        x86_vzeroupper::place_vzeroupper(&mut raw, x86_vzeroupper::Markers::Keep);
                         x86::codegen::peephole::strip_volatile_markers(raw)
                     } else {
                         x86::codegen::peephole::peephole_optimize_with_config(
@@ -872,6 +957,11 @@ impl Target {
                             cfi_synth::CfiArch::X86_64,
                         );
                         let asm = insert_fn_entry_locs(asm, &cg.state.fn_entry_locs);
+                        let asm = x86_late_text::apply(
+                            asm,
+                            late_text_rules(opts, false),
+                            &cg.state.ret_pop_frees_ecx,
+                        );
                         break x86::assembler::generated::rewrite(asm, generated_optimize(opts));
                     }
                     if opts.ra_config.debug_ra {
@@ -897,6 +987,12 @@ impl Target {
                     opts.debug_info,
                     source_mgr,
                 );
+                // Where `vzeroupper` stands (`x86_vzeroupper`).  In front of
+                // the peephole here, which reads adjacent lines and is not to
+                // learn the markers: they are taken out again.  It has always
+                // seen the instruction where the code generator put it.
+                let mut raw = raw;
+                x86_vzeroupper::place_vzeroupper(&mut raw, x86_vzeroupper::Markers::Strip);
                 // Same bisection escape hatch as x86-64: LCCC_NO_PEEPHOLE=1
                 // emits the pre-peephole assembly verbatim. Without this the
                 // i686 peepholes could not be ruled out when triaging a
@@ -926,6 +1022,11 @@ impl Target {
                     cfi_synth::CfiArch::I386,
                 );
                 let optimized = insert_fn_entry_locs(optimized, &cg.state.fn_entry_locs);
+                let optimized = x86_late_text::apply(
+                    optimized,
+                    late_text_rules(opts, true),
+                    &cg.state.ret_pop_frees_ecx,
+                );
                 if opts.code16gcc {
                     // 16-bit code, in which every size prefix is the other
                     // way round: as the code generator wrote it.
@@ -1138,6 +1239,29 @@ mod fn_boundary_marker_tests {
             out,
             "g:\n.cfi_startproc\nnop\n.cfi_endproc\n.size g, .-g\n\
              f:\n.cfi_startproc\nnop\n.cfi_endproc\n    ret\n    .size f, .-f\n"
+        );
+    }
+
+    #[test]
+    fn strips_the_save_annotations_of_a_generated_prologue() {
+        // What a Microsoft-ABI prologue writes for the CFI synthesizer is
+        // nobody's without unwind tables.  The same text in inline asm, in a
+        // function the code generator did not write, and behind the function
+        // is the user's comment and stays.
+        let asm = "g:\n    # CFI_NONVOL_SAVE rdi -24\n    ret\n.size g, .-g\n\
+                   f:\n    .cfi_startproc\n    pushq %rdi\n    # CFI_NONVOL_SAVE rdi -24\n\
+                   \x20   movdqu %xmm6, -48(%rbp)\n    # CFI_NONVOL_SAVE xmm6 -64\n\
+                   #APP\n    # CFI_NONVOL_SAVE rsi -32\n#NO_APP\n\
+                   \x20   ret\n    .cfi_endproc\n    .size f, .-f\n\
+                   \x20   # CFI_NONVOL_SAVE rdi -24\n";
+        let out = strip_fn_boundary_markers(asm, &marked(&["f"]));
+        assert_eq!(
+            out,
+            "g:\n    # CFI_NONVOL_SAVE rdi -24\n    ret\n.size g, .-g\n\
+             f:\n    pushq %rdi\n    movdqu %xmm6, -48(%rbp)\n\
+             #APP\n    # CFI_NONVOL_SAVE rsi -32\n#NO_APP\n\
+             \x20   ret\n    .size f, .-f\n\
+             \x20   # CFI_NONVOL_SAVE rdi -24\n"
         );
     }
 }

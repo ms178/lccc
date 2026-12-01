@@ -61,6 +61,7 @@
 //! - select Const(0), a, b => b (constant false condition)
 //! - select Const(nonzero), a, b => a (constant true condition)
 
+use crate::common::fx_hash::FxHashMap;
 use crate::common::types::IrType;
 use crate::ir::instruction::Terminator;
 use crate::ir::reexports::{
@@ -541,7 +542,19 @@ fn simplify_function_with_config(func: &mut IrFunction, fill_use_counts: bool) -
     // 32/64-bit temporary.  The helper rejects truncations (e.g. 0x100 -> u8
     // is zero) and float/pointer conversions with target-specific exceptional
     // semantics.
+    //
+    // A truth value survives EVERY integer conversion, the narrowing ones
+    // too: 0 stays 0 and 1 stays 1 at any width, and `b != 0` is `b`.  So a
+    // branch on a conversion of a comparison is a branch on the comparison
+    // ([`converted_truth_conditions`]).  That is what a condition inlined
+    // from a helper that returns `unsigned char`, `short` or `_Bool` leaves
+    // once its merge is threaded -- the comparison widened to the helper's
+    // `int` arithmetic and narrowed to its return type, or asked `!= 0` --
+    // and the links stood between the test and the passes that read a block
+    // as `Cmp; CondBranch`.
     if !simplify_skip("widened_cond") && std::env::var_os("CCC_NO_WIDENED_COND").is_none() {
+        let converted =
+            converted_truth_conditions(func, &cast_defs, &cmp_defs, &is_boolean, &def_counts);
         for block in &mut func.blocks {
             let Terminator::CondBranch { cond, .. } = &mut block.terminator else {
                 continue;
@@ -551,10 +564,114 @@ fn simplify_function_with_config(func: &mut IrFunction, fill_use_counts: bool) -
             {
                 *cond = narrow;
                 total += 1;
+            } else if let Operand::Value(v) = cond
+                && let Some(&truth) = converted.get(&v.0)
+            {
+                *cond = Operand::Value(truth);
+                total += 1;
             }
         }
     }
     total
+}
+
+/// The truth value `v` stands for, read through what keeps one: `Some(b)`
+/// with `b` exactly 0 or 1 and `v == b`, or `None` when `v` is no truth
+/// value.
+///
+/// A truth value is a comparison, a bit test or a bitwise combination of
+/// such (`is_boolean`).  Two things keep it: an integer cast, of any width
+/// either way (0 stays 0 and 1 stays 1), and `!= 0` asked of one (`(b !=
+/// 0) == b`).  The answer is the innermost truth value reached; `v` itself
+/// when it is one and stands for nothing further.  Every link is defined
+/// once, so the chain names one value, and the walk is bounded.
+fn truth_base(
+    v: Value,
+    cast_defs: &[Option<CastDef>],
+    cmp_defs: &[Option<CmpDef>],
+    is_boolean: &[bool],
+    def_counts: &[u8],
+    depth: usize,
+) -> Option<Value> {
+    let idx = v.0 as usize;
+    if depth > MAX_BOOL_CAST_PEEL || def_counts.get(idx).copied() != Some(1) {
+        return None;
+    }
+    let under = |x: Operand| match x {
+        Operand::Value(x) => truth_base(x, cast_defs, cmp_defs, is_boolean, def_counts, depth + 1),
+        Operand::Const(_) => None,
+    };
+    if let Some(Some(cast)) = cast_defs.get(idx) {
+        // A cast of a truth value is that truth value; a cast of anything
+        // else is no truth value (256 narrows to 0).
+        return (cast.from_ty.is_integer() && cast.to_ty.is_integer())
+            .then(|| under(cast.src))
+            .flatten();
+    }
+    if is_boolean.get(idx).copied() != Some(true) {
+        return None;
+    }
+    if let Some(Some(cmp)) = cmp_defs.get(idx)
+        && cmp.op == IrCmpOp::Ne
+        && cmp.ty.is_integer()
+    {
+        let asked = match (cmp.lhs, cmp.rhs) {
+            (x, Operand::Const(zero)) | (Operand::Const(zero), x) if zero.is_zero() => under(x),
+            _ => None,
+        };
+        if asked.is_some() {
+            return asked;
+        }
+    }
+    Some(v)
+}
+
+/// For each `CondBranch` condition that stands for another truth value
+/// ([`truth_base`]) and is read by nothing but its branch: that truth value.
+///
+/// The one reader is what makes the rewrite a deletion: the outermost link
+/// dies with it, and the links under it die where the branch was their only
+/// reader too.  A conversion something else reads stays, and its branch
+/// with it (the test of a value that is in a register anyway).
+///
+/// Most functions have no such branch, and for them this is one walk over
+/// the terminators; the use counts are taken only when there is a candidate.
+fn converted_truth_conditions(
+    func: &IrFunction,
+    cast_defs: &[Option<CastDef>],
+    cmp_defs: &[Option<CmpDef>],
+    is_boolean: &[bool],
+    def_counts: &[u8],
+) -> FxHashMap<u32, Value> {
+    let mut found: FxHashMap<u32, Value> = FxHashMap::default();
+    for block in &func.blocks {
+        if let Terminator::CondBranch {
+            cond: Operand::Value(v),
+            ..
+        } = &block.terminator
+            && let Some(truth) = truth_base(*v, cast_defs, cmp_defs, is_boolean, def_counts, 0)
+            && truth != *v
+        {
+            found.insert(v.0, truth);
+        }
+    }
+    if found.is_empty() {
+        return found;
+    }
+    let mut readers: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut read = |id: u32| {
+        if found.contains_key(&id) {
+            *readers.entry(id).or_default() += 1;
+        }
+    };
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            inst.for_each_used_value(&mut read);
+        }
+        block.terminator.for_each_used_value(&mut read);
+    }
+    found.retain(|id, _| readers.get(id).copied() == Some(1));
+    found
 }
 
 /// Readers of value operands for the reassociation profitability guard.
@@ -2909,7 +3026,7 @@ struct BinOpDef {
 /// `bittest`, `reassoc`, `cast`, `cast_ident`, `gep`, `cmp`, `select`, `ident`,
 /// `negneg`, `addneg`, `cast_narrow`, `cast_widen`, `cast_same`, `cast_mix`,
 /// `pack_extract`, `rotate_chain`, `widened_cond`, `zeroneg`, `negcast`,
-/// `notcast`, `booldiff`, `cmprange`, `cast_sign_range`.
+/// `notcast`, `booldiff`, `cmprange`, `cast_sign_range`, `rejoin`.
 /// `zeroneg` (`0 - x` => `Neg`), `negcast` (a truncation distributes over a
 /// negate) and `notcast` (a truncation distributes over a complement) are the
 /// pieces of a narrow unary op; each is measured on its own by
@@ -3858,6 +3975,87 @@ fn packed_range_source(
         return None;
     }
     (found != *src).then_some((found, ty))
+}
+
+/// `x`, when `a | b` puts the 128-bit `x` back together from its own two
+/// words: one operand is the low word zero-extended, the other the high word
+/// shifted back into place,
+///
+/// ```text
+///   %lo = trunc64 %x                 %a = zext128 %lo
+///   %hi = trunc64 (%x >> 64)         %b = ext128 %hi << 64
+/// ```
+///
+/// This is what is left of a 16-byte aggregate that a call returned in two
+/// registers and the caller returns in turn, or passes on: the lowering
+/// unpacks the pair into the aggregate's two words in memory and packs the
+/// two words again for the next register pair, and once the words are
+/// forwarded the pack reads the unpack.  `union U { long long q[2]; ... }
+/// f(union U a) { return g(a); }` was eighteen instructions and a 120-byte
+/// frame around the call for it; GCC 16.2 and Clang 23.1.5 write `jmp g`.
+///
+/// Exact for any `x`: the high operand's low 64 bits are zero and its high 64
+/// are `%hi` whatever extension made it 128 bits wide (the shift drops what
+/// the extension added), so only the low operand has to be the *zero*
+/// extension; an arithmetic shift of `x` has the same low 64 bits as a
+/// logical one.  No reader of a new kind is added to `x`: it is read as a
+/// 128-bit integer by the two truncations already.  A 64-bit target only
+/// (i686 models `I128` as its low pair, where a shift by 64 is not this).
+fn rejoined_words(
+    lhs: &Operand,
+    rhs: &Operand,
+    ty: IrType,
+    cast_defs: &[Option<CastDef>],
+    binop_defs: &[Option<BinOpDef>],
+) -> Option<Operand> {
+    if bits_of(ty) != 128 || !ty.is_integer() || crate::common::types::target_is_32bit() {
+        return None;
+    }
+    let defs = BitDefs {
+        cast_defs,
+        binop_defs,
+        value_types: &[],
+    };
+    let wide = |ty: IrType| ty.is_integer() && bits_of(ty) == 128;
+    let word = |ty: IrType| ty.is_integer() && bits_of(ty) == 64;
+    // `trunc64(y)` of a 128-bit `y`: `y`.
+    let truncated = |op: &Operand| -> Option<Operand> {
+        let cast = defs.cast(op)?;
+        (wide(cast.from_ty) && word(cast.to_ty)).then_some(cast.src)
+    };
+    // The low word of `x`, zero-extended: `x`.
+    let low_of = |op: &Operand| -> Option<Operand> {
+        let extended = defs.cast(op)?;
+        if !(word(extended.from_ty) && extended.from_ty.is_unsigned() && wide(extended.to_ty)) {
+            return None;
+        }
+        truncated(&extended.src)
+    };
+    // The high word of `x`, back in the high half: `x`.
+    let high_of = |op: &Operand| -> Option<Operand> {
+        let shifted = defs.binop(op)?;
+        if shifted.op != IrBinOp::Shl
+            || !wide(shifted.ty)
+            || BitDefs::shift(&shifted.rhs, 128) != Some(64)
+        {
+            return None;
+        }
+        let extended = defs.cast(&shifted.lhs)?;
+        if !(word(extended.from_ty) && wide(extended.to_ty)) {
+            return None;
+        }
+        let down = defs.binop(&truncated(&extended.src)?)?;
+        (matches!(down.op, IrBinOp::LShr | IrBinOp::AShr)
+            && wide(down.ty)
+            && BitDefs::shift(&down.rhs, 128) == Some(64))
+        .then_some(down.lhs)
+    };
+    [(lhs, rhs), (rhs, lhs)]
+        .into_iter()
+        .find_map(|(low, high)| {
+            let whole = low_of(low)?;
+            (matches!(whole, Operand::Value(_)) && high_of(high) == Some(whole)).then_some(whole)
+        })
 }
 
 fn bits_of(ty: IrType) -> i64 {
@@ -5955,6 +6153,12 @@ fn simplify_binop(
             if same_value {
                 // x | x => x
                 return Some(Instruction::Copy { dest, src: *lhs });
+            }
+            // (hi(x) << 64) | lo(x) => x
+            if !simplify_skip("rejoin") {
+                if let Some(whole) = rejoined_words(lhs, rhs, ty, cast_defs, binop_defs) {
+                    return Some(Instruction::Copy { dest, src: whole });
+                }
             }
             // Reassociation: (x | C1) | C2 => x | (C1 | C2)
             if let Some(inst) =
@@ -9810,6 +10014,241 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    /// `b0: x = param; t = (x == 13); w = zext t; n = (u8)w; u = n ...;
+    /// br cond ? b1 : b2` -- the comparison widened and narrowed again, as a
+    /// helper that returns `unsigned char` leaves it.
+    fn converted_truth_branch(extra_reader: bool, base_is_truth: bool) -> IrFunction {
+        let mut f = IrFunction::new("f".to_string(), IrType::I32, vec![], false);
+        let v = |id: u32| Operand::Value(Value(id));
+        let mut insts = vec![
+            Instruction::ParamRef {
+                dest: Value(0),
+                param_idx: 0,
+                ty: IrType::I32,
+            },
+            if base_is_truth {
+                Instruction::Cmp {
+                    dest: Value(1),
+                    op: IrCmpOp::Eq,
+                    lhs: v(0),
+                    rhs: Operand::Const(IrConst::I32(13)),
+                    ty: IrType::I32,
+                }
+            } else {
+                // Any integer: 256 narrows to 0.
+                Instruction::BinOp {
+                    dest: Value(1),
+                    op: IrBinOp::Add,
+                    lhs: v(0),
+                    rhs: Operand::Const(IrConst::I32(1)),
+                    ty: IrType::I32,
+                }
+            },
+            Instruction::Cast {
+                dest: Value(2),
+                src: v(1),
+                from_ty: IrType::U8,
+                to_ty: IrType::I64,
+            },
+            Instruction::Cast {
+                dest: Value(3),
+                src: v(2),
+                from_ty: IrType::I32,
+                to_ty: IrType::U8,
+            },
+        ];
+        if extra_reader {
+            insts.push(Instruction::BinOp {
+                dest: Value(4),
+                op: IrBinOp::Add,
+                lhs: v(3),
+                rhs: Operand::Const(IrConst::I32(1)),
+                ty: IrType::I32,
+            });
+        }
+        let ret = |x: i32| BasicBlock {
+            label: BlockId(if x == 10 { 1 } else { 2 }),
+            instructions: vec![],
+            terminator: Terminator::Return(Some(Operand::Const(IrConst::I32(x)))),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        };
+        f.blocks = vec![
+            BasicBlock {
+                label: BlockId(0),
+                instructions: insts,
+                terminator: Terminator::CondBranch {
+                    cond: v(3),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+                source_spans: Vec::new(),
+                source_inline_ids: Vec::new(),
+            },
+            ret(10),
+            ret(20),
+        ];
+        f.next_value_id = 5;
+        f
+    }
+
+    fn branch_condition(f: &IrFunction) -> Operand {
+        match &f.blocks[0].terminator {
+            Terminator::CondBranch { cond, .. } => *cond,
+            other => panic!("no branch: {other:?}"),
+        }
+    }
+
+    /// A truth value survives every integer conversion, so a branch on a
+    /// conversion of a comparison is a branch on the comparison -- when the
+    /// branch is the conversion's one reader, and only for a truth value.
+    #[test]
+    fn a_branch_on_a_conversion_of_a_truth_value_tests_the_truth_value() {
+        let mut f = converted_truth_branch(false, true);
+        assert!(simplify_function(&mut f) > 0);
+        assert_eq!(branch_condition(&f), Operand::Value(Value(1)));
+
+        // Something else reads the narrowed value: it stays, and so does
+        // its branch.
+        let mut f = converted_truth_branch(true, true);
+        simplify_function(&mut f);
+        assert_eq!(branch_condition(&f), Operand::Value(Value(3)));
+
+        // Not a truth value: 255 + 1 narrows to 0, and the branch on the
+        // narrowed value is the only one that knows.
+        let mut f = converted_truth_branch(false, false);
+        simplify_function(&mut f);
+        assert_eq!(branch_condition(&f), Operand::Value(Value(3)));
+
+        // What a helper that returns `_Bool` leaves: the comparison widened,
+        // asked `!= 0`, and that widened and narrowed again.
+        let mut f = converted_truth_branch(false, true);
+        let v = |id: u32| Operand::Value(Value(id));
+        f.blocks[0].instructions.extend([
+            Instruction::Cmp {
+                dest: Value(5),
+                op: IrCmpOp::Ne,
+                lhs: v(2),
+                rhs: Operand::Const(IrConst::I64(0)),
+                ty: IrType::I32,
+            },
+            Instruction::Cast {
+                dest: Value(6),
+                src: v(5),
+                from_ty: IrType::I32,
+                to_ty: IrType::U8,
+            },
+        ]);
+        f.blocks[0].terminator = Terminator::CondBranch {
+            cond: v(6),
+            true_label: BlockId(1),
+            false_label: BlockId(2),
+        };
+        f.next_value_id = 7;
+        assert!(simplify_function(&mut f) > 0);
+        assert_eq!(branch_condition(&f), Operand::Value(Value(1)));
+    }
+
+    #[test]
+    fn the_truth_value_a_chain_of_conversions_stands_for() {
+        let cast = |src: u32, from_ty, to_ty| {
+            Some(CastDef {
+                src: Operand::Value(Value(src)),
+                from_ty,
+                to_ty,
+            })
+        };
+        let ne_zero = |x: u32, zero_first: bool| {
+            let (x, zero) = (Operand::Value(Value(x)), Operand::Const(IrConst::I32(0)));
+            Some(CmpDef {
+                op: IrCmpOp::Ne,
+                lhs: if zero_first { zero } else { x },
+                rhs: if zero_first { x } else { zero },
+                ty: IrType::I32,
+            })
+        };
+        // v1 a comparison of two values; v2 = zext v1; v3 = trunc v2;
+        // v4 = (double)v3; v5 = (int)v4; v6 = trunc of v7, which is no truth
+        // value; v8 = zext of a constant; v9 = (v2 != 0); v10 = zext v9;
+        // v11 = (0 != v10); v12 = (v7 != 0), a truth value of its own;
+        // v13 = (v2 == 0).
+        let mut casts: Vec<Option<CastDef>> = vec![None; 16];
+        casts[2] = cast(1, IrType::U8, IrType::I64);
+        casts[3] = cast(2, IrType::I32, IrType::U8);
+        casts[4] = cast(3, IrType::U8, IrType::F64);
+        casts[5] = cast(4, IrType::F64, IrType::I32);
+        casts[6] = cast(7, IrType::I32, IrType::U8);
+        casts[8] = Some(CastDef {
+            src: Operand::Const(IrConst::I32(1)),
+            from_ty: IrType::I32,
+            to_ty: IrType::I64,
+        });
+        casts[10] = cast(9, IrType::U8, IrType::I64);
+        let mut cmps: Vec<Option<CmpDef>> = vec![None; 16];
+        cmps[1] = Some(CmpDef {
+            op: IrCmpOp::Slt,
+            lhs: Operand::Value(Value(14)),
+            rhs: Operand::Value(Value(15)),
+            ty: IrType::I32,
+        });
+        cmps[9] = ne_zero(2, false);
+        cmps[11] = ne_zero(10, true);
+        cmps[12] = ne_zero(7, false);
+        cmps[13] = Some(CmpDef {
+            op: IrCmpOp::Eq,
+            lhs: Operand::Value(Value(2)),
+            rhs: Operand::Const(IrConst::I32(0)),
+            ty: IrType::I32,
+        });
+        let mut truth = vec![false; 16];
+        for id in [1, 9, 11, 12, 13] {
+            truth[id] = true;
+        }
+        let once = vec![1u8; 16];
+        let base = |v: u32, defs: &[u8]| truth_base(Value(v), &casts, &cmps, &truth, defs, 0);
+        // Conversions, either way, and `!= 0` with the zero on either side.
+        assert_eq!(base(2, &once), Some(Value(1)));
+        assert_eq!(base(3, &once), Some(Value(1)));
+        assert_eq!(base(9, &once), Some(Value(1)));
+        assert_eq!(base(10, &once), Some(Value(1)));
+        assert_eq!(base(11, &once), Some(Value(1)));
+        // A truth value that stands for nothing further is itself: the
+        // comparison of two values, `x != 0` of an integer, and `== 0`,
+        // which is the negation and no link.
+        assert_eq!(base(1, &once), Some(Value(1)));
+        assert_eq!(base(12, &once), Some(Value(12)));
+        assert_eq!(base(13, &once), Some(Value(13)));
+        // Through a float the value is not followed.
+        assert_eq!(base(5, &once), None);
+        assert_eq!(base(4, &once), None);
+        // A narrowed integer, a converted constant, a value of no kind.
+        assert_eq!(base(6, &once), None);
+        assert_eq!(base(8, &once), None);
+        assert_eq!(base(7, &once), None);
+        // A link defined twice names no one value.
+        let mut twice = once.clone();
+        twice[2] = 2;
+        assert_eq!(base(3, &twice), None);
+        assert_eq!(
+            base(9, &twice),
+            Some(Value(9)),
+            "the test of it still is one"
+        );
+        // A chain longer than the bound is not walked to its end.
+        let long = MAX_BOOL_CAST_PEEL + 4;
+        let mut chain: Vec<Option<CastDef>> = vec![None; long + 1];
+        for (id, slot) in chain.iter_mut().enumerate().skip(1) {
+            *slot = cast(id as u32 - 1, IrType::I32, IrType::I64);
+        }
+        let none: Vec<Option<CmpDef>> = vec![None; long + 1];
+        let mut bottom = vec![false; long + 1];
+        bottom[0] = true;
+        let ones = vec![1u8; long + 1];
+        let reach = |from: usize| truth_base(Value(from as u32), &chain, &none, &bottom, &ones, 0);
+        assert_eq!(reach(MAX_BOOL_CAST_PEEL), Some(Value(0)));
+        assert_eq!(reach(MAX_BOOL_CAST_PEEL + 1), None);
     }
 
     #[test]
@@ -14185,6 +14624,142 @@ mod highbit_tests {
         let mut f = guard_fn(IrUnaryOp::CtzNonZero, 31, false);
         assert_eq!(remove_redundant_bitop_guards(&mut f), 0);
         assert_eq!(count_op(&f), IrUnaryOp::CtzNonZero);
+    }
+}
+
+#[cfg(test)]
+mod rejoin_tests {
+    //! `(hi(x) << 64) | lo(x)` is `x` (`rejoined_words`): what is left of a
+    //! two-register aggregate that a call returned and the caller hands on.
+    use super::*;
+    use crate::ir::reexports::{BasicBlock, BlockId, Terminator};
+
+    const WIDE: IrType = IrType::I128;
+
+    /// `%7 = or(shl(ext_hi(trunc64(shr(%0, 64))), 64), ext_lo(trunc64(%0)))`,
+    /// the `or` at index 6; `%0` and `%20` are 128-bit inputs.
+    fn rejoin(lo_ext: IrType, hi_ext: IrType, shr: IrBinOp, swap: bool) -> IrFunction {
+        let cast = |dest: u32, src: u32, from_ty: IrType, to_ty: IrType| Instruction::Cast {
+            dest: Value(dest),
+            src: Operand::Value(Value(src)),
+            from_ty,
+            to_ty,
+        };
+        let bin = |dest: u32, op: IrBinOp, lhs: u32, rhs: Operand| Instruction::BinOp {
+            dest: Value(dest),
+            op,
+            lhs: Operand::Value(Value(lhs)),
+            rhs,
+            ty: WIDE,
+        };
+        let by64 = Operand::Const(IrConst::I64(64));
+        let (or_l, or_r) = if swap { (5, 6) } else { (6, 5) };
+        let mut f = IrFunction::new("f".into(), WIDE, vec![], false);
+        f.blocks.push(BasicBlock {
+            label: BlockId(0),
+            instructions: vec![
+                cast(1, 0, WIDE, IrType::I64),
+                bin(2, shr, 0, by64),
+                cast(3, 2, WIDE, IrType::I64),
+                cast(4, 3, hi_ext, WIDE),
+                cast(5, 1, lo_ext, WIDE),
+                bin(6, IrBinOp::Shl, 4, by64),
+                bin(7, IrBinOp::Or, or_l, Operand::Value(Value(or_r))),
+            ],
+            terminator: Terminator::Return(Some(Operand::Value(Value(7)))),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        });
+        f.next_value_id = 21;
+        f
+    }
+
+    /// What the `or` became: the value it now copies, if it is a copy.
+    fn rejoined(f: &IrFunction) -> Option<Operand> {
+        match &f.blocks[0].instructions[6] {
+            Instruction::Copy {
+                dest: Value(7),
+                src,
+            } => Some(*src),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_two_words_of_a_value_put_back_together_are_the_value() {
+        for swap in [false, true] {
+            for shr in [IrBinOp::LShr, IrBinOp::AShr] {
+                // The high word's extension is shifted out: either kind.
+                for hi_ext in [IrType::U64, IrType::I64] {
+                    let mut f = rejoin(IrType::U64, hi_ext, shr, swap);
+                    simplify_function(&mut f);
+                    assert_eq!(
+                        rejoined(&f),
+                        Some(Operand::Value(Value(0))),
+                        "swap={swap} {shr:?} high extension from {hi_ext:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sign_extended_low_word_is_not_the_low_half() {
+        // Bit 63 of the low word would fill bits 64..128 and be OR-ed into
+        // the high word.
+        let mut f = rejoin(IrType::I64, IrType::U64, IrBinOp::LShr, false);
+        simplify_function(&mut f);
+        assert_eq!(rejoined(&f), None);
+    }
+
+    #[test]
+    fn words_of_two_values_or_at_another_distance_stay_an_or() {
+        // The high word is another value's.
+        let mut f = rejoin(IrType::U64, IrType::U64, IrBinOp::LShr, false);
+        if let Instruction::BinOp { lhs, .. } = &mut f.blocks[0].instructions[1] {
+            *lhs = Operand::Value(Value(20));
+        }
+        simplify_function(&mut f);
+        assert_eq!(rejoined(&f), None, "halves of two values");
+
+        // The high word is taken, or put back, somewhere else.
+        for at in [1, 5] {
+            let mut f = rejoin(IrType::U64, IrType::U64, IrBinOp::LShr, false);
+            if let Instruction::BinOp { rhs, .. } = &mut f.blocks[0].instructions[at] {
+                *rhs = Operand::Const(IrConst::I64(63));
+            }
+            simplify_function(&mut f);
+            assert_eq!(rejoined(&f), None, "shift 63 at {at}");
+        }
+
+        // The low operand is the high word too: `(hi << 64) | hi`.
+        let mut f = rejoin(IrType::U64, IrType::U64, IrBinOp::LShr, false);
+        if let Instruction::Cast { src, .. } = &mut f.blocks[0].instructions[4] {
+            *src = Operand::Value(Value(3));
+        }
+        simplify_function(&mut f);
+        assert_eq!(rejoined(&f), None, "the high word twice");
+
+        // A 32-bit low word leaves bits 32..64 of the value out.
+        let mut f = rejoin(IrType::U64, IrType::U64, IrBinOp::LShr, false);
+        if let Instruction::Cast { to_ty, .. } = &mut f.blocks[0].instructions[0] {
+            *to_ty = IrType::U32;
+        }
+        if let Instruction::Cast { from_ty, .. } = &mut f.blocks[0].instructions[4] {
+            *from_ty = IrType::U32;
+        }
+        simplify_function(&mut f);
+        assert_eq!(rejoined(&f), None, "a 32-bit low word");
+    }
+
+    #[test]
+    fn the_i686_low_pair_model_keeps_the_or() {
+        let saved = crate::common::types::target_ptr_size();
+        crate::common::types::set_target_ptr_size(4);
+        let mut f = rejoin(IrType::U64, IrType::U64, IrBinOp::LShr, false);
+        simplify_function(&mut f);
+        crate::common::types::set_target_ptr_size(saved);
+        assert_eq!(rejoined(&f), None);
     }
 }
 

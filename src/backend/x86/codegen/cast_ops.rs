@@ -183,6 +183,39 @@ impl X86Codegen {
         }
     }
 
+    /// `(long double)x` for a 128-bit integer `x`: `__floattixf` or
+    /// `__floatuntixf` (argument in %rdi:%rsi, result in %st(0)), then the
+    /// result into `dest` as every x87 producer leaves it.
+    fn emit_i128_to_x87_cast(&mut self, dest: &Value, src: &Operand, signed: bool) {
+        self.operand_to_rax_rdx(src);
+        self.state.emit("    movq %rax, %rdi");
+        self.state.emit("    movq %rdx, %rsi");
+        let routine = if signed {
+            "__floattixf"
+        } else {
+            "__floatuntixf"
+        };
+        self.state.emit_fmt(format_args!("    call {routine}@PLT"));
+        self.state.reg_cache.invalidate_all();
+        self.emit_f128_load_finish(dest);
+    }
+
+    /// `(__int128)x` or `(unsigned __int128)x` for a long double `x`:
+    /// `__fixxfti` or `__fixunsxfti`. A long double argument is class MEMORY
+    /// (psABI 3.2.3): sixteen bytes at the top of the stack, which stays
+    /// aligned for the call. Result in %rdx:%rax.
+    fn emit_x87_to_i128_cast(&mut self, dest: &Value, src: &Operand, signed: bool) {
+        // The load first: it may address `src` from %rsp.
+        self.emit_f128_load_to_x87(src);
+        self.state.emit("    subq $16, %rsp");
+        self.state.emit("    fstpt (%rsp)");
+        let routine = if signed { "__fixxfti" } else { "__fixunsxfti" };
+        self.state.emit_fmt(format_args!("    call {routine}@PLT"));
+        self.state.emit("    addq $16, %rsp");
+        self.state.reg_cache.invalidate_all();
+        self.store_rax_rdx_to(dest);
+    }
+
     pub(super) fn emit_cast_instrs_impl(&mut self, from_ty: IrType, to_ty: IrType) {
         self.emit_cast_instrs_x86(from_ty, to_ty);
     }
@@ -253,6 +286,22 @@ impl X86Codegen {
                     return;
                 }
             }
+        }
+        // `__int128` <-> `long double`. A long double is the x87 format on
+        // x86, and libgcc's routines for that format are the `xf` ones:
+        // `__floattixf` returns in %st(0) and `__fixxfti` takes its argument
+        // in memory. The shared path calls the `tf` routines, which are
+        // binary128's (AArch64 and RISC-V long double; `_Float128` here,
+        // which lowering converts with calls of its own): `__floattitf`
+        // left a binary128 image in %xmm0 where an x87 one was then read,
+        // and `(long double)x` of any `__int128 x` was 0.
+        if to_ty == IrType::F128 && is_i128_type(from_ty) {
+            self.emit_i128_to_x87_cast(dest, src, from_ty.is_signed());
+            return;
+        }
+        if from_ty == IrType::F128 && is_i128_type(to_ty) {
+            self.emit_x87_to_i128_cast(dest, src, to_ty.is_signed());
+            return;
         }
         // Intercept casts TO F128: produce full 80-bit x87 value in dest slot.
         if to_ty == IrType::F128 && from_ty != IrType::F128 && !is_i128_type(from_ty) {

@@ -3592,11 +3592,6 @@ impl I686Codegen {
         self.operand_to_eax(arg);
         self.state
             .emit_fmt(format_args!("    vmovdqu (%eax), %{}", ymm));
-        // Every 256-bit operation stages its operands here (or leaves through
-        // `emit_avx_store_dest`): arm the epilogue vzeroupper, as GCC does.
-        if ymm.starts_with('y') {
-            self.state.dirty_upper_ymm = true;
-        }
     }
 
     /// Load a 128-bit operand (an alloca pointer) into an XMM register via
@@ -3618,13 +3613,12 @@ impl I686Codegen {
     /// Needed by every 256-bit FMA3 spelling: the digit permutation decides
     /// which register holds the result (132 -> `%ymm0`, 213 -> `%ymm1`,
     /// 231 -> `%ymm2`), so a store that always names `%ymm0` publishes a stale
-    /// operand for two of the three. The register cache and the upper-state
-    /// bookkeeping are independent of the register name, so they are unchanged.
+    /// operand for two of the three. The register cache is independent of the
+    /// register name, so it is unchanged.
     fn emit_avx_store_dest_from(&mut self, dptr: &Value, src: &'static str) {
         self.operand_to_eax(&Operand::Value(*dptr));
         self.state
             .emit_fmt(format_args!("    vmovdqu %{src}, (%eax)"));
-        self.state.dirty_upper_ymm = true;
         self.state.reg_cache.invalidate_acc();
     }
 
@@ -3643,9 +3637,8 @@ impl I686Codegen {
     ///     which only a 256/512-bit write creates. This path touches `%xmm` at
     ///     VEX.128 width exclusively, and VEX.128 ZEROES the upper halves, so
     ///     no dirty state exists and no penalty is possible. That is also why
-    ///     this arm does not (and must not) set `dirty_upper_ymm` or emit a
-    ///     `vzeroupper`: doing so would add instructions the ABI does not
-    ///     require here.
+    ///     no `vzeroupper` is owed for this arm (`x86_vzeroupper` reads the
+    ///     same fact off the text).
     ///   * The VEX encoding of this store is not observable as a speedup.
     ///     Measured on this host, 2M iterations of load/load/load + vfmadd +
     ///     store, best of 3: legacy store 2 509 152 / 2 533 016 / 2 557 952

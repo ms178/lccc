@@ -171,6 +171,7 @@ pub(super) fn classify_instructions(
     block_space: &mut FxHashMap<usize, i64>,
     max_block_local_space: &mut i64,
     defer_giant: &mut Vec<(u32, i64, i64)>,
+    vector_params: &[VectorParamHome],
 ) {
     let mut collected_values: FxHashSet<u32> = FxHashSet::default();
 
@@ -422,6 +423,7 @@ pub(super) fn classify_instructions(
             max_block_local_space,
             defer_giant,
             share_slots,
+            vector_params,
         );
     }
 
@@ -438,6 +440,14 @@ pub(super) fn classify_instructions(
             } = inst
             {
                 if func.ssp.stack_guard_alloca.is_some() {
+                    continue;
+                }
+                // An object the back end keeps in a register has no memory
+                // and gets no slot.
+                if state.register_homed_allocas.contains(&dest.0) {
+                    continue;
+                }
+                if defer_vector_param_object(state, vector_params, dest, *ty) {
                     continue;
                 }
                 if *semantic_volatile {
@@ -662,6 +672,7 @@ fn classify_ssp_allocas(
     max_block_local_space: &mut i64,
     defer_giant: &mut Vec<(u32, i64, i64)>,
     share_slots: bool,
+    vector_params: &[VectorParamHome],
 ) {
     let param_set: FxHashSet<u32> = func.param_alloca_values.iter().map(|v| v.0).collect();
     let mut addr_taken: FxHashSet<u32> = FxHashSet::default();
@@ -719,6 +730,14 @@ fn classify_ssp_allocas(
                 if func.ssp.stack_guard_alloca == Some(*dest) {
                     continue;
                 }
+                // See the same test in `classify_instructions`: no slot for
+                // an object in a register, with or without a canary.
+                if state.register_homed_allocas.contains(&dest.0) {
+                    continue;
+                }
+                if defer_vector_param_object(state, vector_params, dest, *ty) {
+                    continue;
+                }
                 let is_buffer = !param_set.contains(&dest.0)
                     && (*size > ptr_size
                         || matches!(*ty, IrType::I8 | IrType::U8)
@@ -755,6 +774,195 @@ fn classify_ssp_allocas(
     if !downward {
         *non_local_space = place_stack_guard_late(state, func, assign_slot, *non_local_space);
     }
+}
+
+/// A vector parameter whose value lives in memory: the entry load `value`
+/// of the parameter object `object` (`vector_param_homes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct VectorParamHome {
+    /// The value the entry load defines.
+    pub(super) value: u32,
+    /// The parameter object it loads, which the prologue fills.
+    pub(super) object: u32,
+    /// Size and requested alignment of the object, for the slot it needs
+    /// when it cannot take the value's home after all.
+    pub(super) object_size: i64,
+    pub(super) object_align: i64,
+}
+
+/// The vector twin of the `ParamRef` rule in `classify_instructions`: entry
+/// load -> parameter object, for the vector parameters whose value lives in
+/// memory.
+///
+/// A vector parameter that `vec_ssa` promoted is read by ONE entry load of
+/// its parameter object (`x86_vector_param_loads`).  When the load's value has
+/// an XMM home the prologue hands the incoming register over and the object
+/// is dead.  When it has none -- it is live across a call -- the prologue
+/// stored the register into the object and the load then copied the object
+/// into the value's home: the same bytes held twice, a load and a store to do
+/// it, and 16 or 32 bytes of frame.
+///
+/// Instead the object has no slot of its own.  The value is placed like any
+/// other value -- its tier, its alignment, its copy web and whatever shares
+/// its slot are decided by the rules that decide them for every value -- and
+/// once all homes are final the OBJECT is put where the value lives
+/// (`settle_vector_param_homes`).  The prologue's capture of the argument is
+/// then the value's definition, and the load emits nothing
+/// (`vec_param_slot_shared`).
+///
+/// (The other direction, the value moving into a slot the object owns, is
+/// what this replaced before it was ever released: a value's home is not its
+/// own to choose.  `f4 s = a;` after a call and in front of a loop that
+/// accumulates into `s` makes the value a member of the accumulator's copy
+/// web, `resolve_copy_aliases` moves every member to the root's slot, and the
+/// parameter was then read from a slot nothing had written.)
+///
+/// Why one slot is sound:
+/// * the object is mentioned by that load and by nothing else (the helper's
+///   own condition), so the capture is the only write the object ever sees
+///   and nothing but the load would read a slot of its own;
+/// * the entry block runs once, first (checked here: nothing branches to
+///   it), and the load sits in its prefix behind allocas, `ParamRef`s and
+///   loads of other parameter objects.  The only values defined between the
+///   prologue and the load are those the prefix defines, and none of them
+///   can be dead before the load, for nothing in the prefix reads them.  So
+///   whatever shares the home with this value -- its web, a colour class,
+///   the block-local pool -- is not in it yet when the capture writes it,
+///   and the capture is exactly the definition the load would have been.
+///
+/// Left alone: an over-aligned object (its address is computed, not a slot),
+/// one that lies in the caller's argument area, one the back end keeps in a
+/// register or has no use for, and a load whose value gets no slot.  The
+/// last group repeats `classify_value`'s tests term for term: a candidate is
+/// a value that function places.
+pub(super) fn vector_param_homes(
+    state: &crate::backend::state::CodegenState,
+    func: &IrFunction,
+    ctx: &StackLayoutContext,
+    reg_assigned: &FxHashMap<u32, PhysReg>,
+) -> Vec<VectorParamHome> {
+    if crate::common::types::target_elf_machine() != 62 || state.disable_regalloc {
+        return Vec::new();
+    }
+    let loads = super::regalloc_helpers::x86_vector_param_loads(func);
+    if loads.iter().all(Option::is_none) {
+        return Vec::new();
+    }
+    let Some(entry) = func.blocks.first() else {
+        return Vec::new();
+    };
+    let mut entry_runs_once = true;
+    for block in &func.blocks {
+        block
+            .terminator
+            .for_each_target(|target| entry_runs_once &= target != entry.label);
+        for successor in crate::ir::analysis::asm_goto_successors(block) {
+            entry_runs_once &= successor != entry.label;
+        }
+    }
+    if !entry_runs_once {
+        return Vec::new();
+    }
+    let requested_align: FxHashMap<u32, usize> = entry
+        .instructions
+        .iter()
+        .filter_map(|inst| match inst {
+            Instruction::Alloca { dest, align, .. } => Some((dest.0, *align)),
+            _ => None,
+        })
+        .collect();
+    loads
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, load)| {
+            let (dest, bytes) = load?;
+            let object = func.param_alloca_values.get(index)?.0;
+            let align = *requested_align.get(&object)?;
+            let object_has_a_plain_slot = align <= 16
+                && !ctx.dead_param_allocas.contains(&object)
+                && !state.incoming_byval_slots.contains_key(&object)
+                && !state.register_homed_allocas.contains(&object)
+                && !state.asm_cc_branch_output_ptrs.contains(&object);
+            let value_is_placed = ctx.used_values.contains(&dest.0)
+                && !reg_assigned.contains_key(&dest.0)
+                && !state.never_materialized_values.contains(&dest.0)
+                && !ctx.immediately_consumed.contains(&dest.0);
+            (object_has_a_plain_slot && value_is_placed).then_some(VectorParamHome {
+                value: dest.0,
+                object,
+                object_size: bytes as i64,
+                object_align: align as i64,
+            })
+        })
+        .collect()
+}
+
+/// Whether `dest` is a parameter object that `settle_vector_param_homes`
+/// places.  It is then registered as the object it is and gets no slot yet,
+/// exactly like a dead parameter object.
+fn defer_vector_param_object(
+    state: &mut crate::backend::state::CodegenState,
+    vector_params: &[VectorParamHome],
+    dest: &Value,
+    ty: IrType,
+) -> bool {
+    if !vector_params.iter().any(|param| param.object == dest.0) {
+        return false;
+    }
+    state.alloca_values.insert(dest.0);
+    state.alloca_types.insert(dest.0, ty);
+    true
+}
+
+/// Put each parameter object of `params` where the vector read from it
+/// lives, now that every home is final, and record the loads that therefore
+/// emit nothing (`vec_param_slot_shared`).  See `vector_param_homes`.
+/// Returns the frame space, which grows only in the cases below.
+///
+/// An object gets a slot of its own after all, and its load stays an
+/// ordinary load, when the value has no slot, when its home is already the
+/// home of another parameter of `params`, or when its home is the slot of
+/// some other object.  None of the three follows from the candidate rule --
+/// a candidate is a value `classify_value` places, and two parameters that
+/// are live at once cannot share a slot -- so they are the answer to a fault
+/// elsewhere, and the answer is the code this optimisation replaces rather
+/// than a wrong program.
+pub(super) fn settle_vector_param_homes(
+    state: &mut crate::backend::state::CodegenState,
+    params: &[VectorParamHome],
+    assign_slot: &impl Fn(i64, i64, i64) -> (i64, i64),
+    mut total_space: i64,
+) -> i64 {
+    if params.is_empty() {
+        return total_space;
+    }
+    let object_slots: FxHashSet<i64> = state
+        .alloca_values
+        .iter()
+        .filter_map(|id| state.value_locations.get(id))
+        .map(|slot| slot.0)
+        .collect();
+    let mut homes: FxHashSet<i64> = FxHashSet::default();
+    for param in params {
+        let home = state
+            .value_locations
+            .get(&param.value)
+            .copied()
+            .filter(|home| !object_slots.contains(&home.0) && homes.insert(home.0));
+        match home {
+            Some(home) => {
+                state.value_locations.insert(param.object, home);
+                state.vec_param_slot_shared.insert(param.value);
+            }
+            None => {
+                let (slot, new_space) =
+                    assign_slot(total_space, param.object_size, param.object_align);
+                state.value_locations.insert(param.object, StackSlot(slot));
+                total_space = new_space;
+            }
+        }
+    }
+    total_space
 }
 
 /// Classify a single Alloca instruction into Tier 1 (permanent) or Tier 3 (block-local).
@@ -2227,10 +2435,15 @@ mod scalar_lane_slot_tests {
             source_inline_ids: Vec::new(),
         });
         f.next_value_id = 104;
+        // The lanes of this test live in slots: the configuration of the
+        // kill switch (no register assignment is handed to the layout below).
         let mut state = crate::backend::state::CodegenState::new_with_ra_config(
-            std::sync::Arc::new(crate::backend::regalloc::RaConfig::default()),
+            std::sync::Arc::new(crate::backend::regalloc::RaConfig {
+                no_fp_extract_homes: true,
+                ..Default::default()
+            }),
         );
-        assert!(!state.ra_config.fp_extract_homes);
+        assert!(state.ra_config.no_fp_extract_homes);
         let total = super::super::calculate_stack_space_common(
             &mut state,
             &f,
@@ -2277,5 +2490,505 @@ mod scalar_lane_slot_tests {
         for (i, (lo, hi)) in spans.iter().copied().enumerate() {
             assert_eq!(&memory[lo..hi], &patterns[i].to_le_bytes()[..hi - lo]);
         }
+    }
+}
+
+#[cfg(test)]
+mod vector_param_home_tests {
+    use super::*;
+    use crate::backend::state::CodegenState;
+    use crate::common::types::EightbyteClass::{Sse, SseUp};
+    use crate::ir::reexports::{BasicBlock, BlockId, CallInfo, IntrinsicOp, IrParam};
+
+    fn vector_param(bytes: usize) -> IrParam {
+        IrParam {
+            ty: IrType::Ptr,
+            noalias: false,
+            struct_size: Some(bytes),
+            struct_align: Some(16),
+            param_align: None,
+            struct_eightbyte_classes: if bytes == 16 {
+                vec![Sse, SseUp]
+            } else {
+                vec![Sse, SseUp, SseUp, SseUp]
+            },
+            is_f128_sse: false,
+            fp_agg_class: None,
+        }
+    }
+
+    fn int_param() -> IrParam {
+        IrParam {
+            ty: IrType::I32,
+            noalias: false,
+            struct_size: None,
+            struct_align: None,
+            param_align: None,
+            struct_eightbyte_classes: Vec::new(),
+            is_f128_sse: false,
+            fp_agg_class: None,
+        }
+    }
+
+    fn object(dest: u32, size: usize, align: usize) -> Instruction {
+        Instruction::Alloca {
+            dest: Value(dest),
+            ty: IrType::Ptr,
+            size,
+            align,
+            volatile: false,
+            semantic_volatile: false,
+        }
+    }
+
+    fn load(dest: u32, object: u32) -> Instruction {
+        Instruction::Intrinsic {
+            dest: Some(Value(dest)),
+            op: IntrinsicOp::VecLoadF32x4,
+            dest_ptr: None,
+            args: vec![
+                Operand::Value(Value(object)),
+                Operand::Const(IrConst::I64(0)),
+            ],
+        }
+    }
+
+    fn load_256(dest: u32, object: u32) -> Instruction {
+        Instruction::Intrinsic {
+            dest: Some(Value(dest)),
+            op: IntrinsicOp::VecLoadF32x8,
+            dest_ptr: None,
+            args: vec![
+                Operand::Value(Value(object)),
+                Operand::Const(IrConst::I64(0)),
+            ],
+        }
+    }
+
+    fn add(dest: u32, a: u32, b: u32) -> Instruction {
+        Instruction::Intrinsic {
+            dest: Some(Value(dest)),
+            op: IntrinsicOp::VecAddF32x4,
+            dest_ptr: None,
+            args: vec![Operand::Value(Value(a)), Operand::Value(Value(b))],
+        }
+    }
+
+    fn call() -> Instruction {
+        Instruction::Call {
+            func: "sink".to_string(),
+            info: CallInfo {
+                return_type: IrType::Void,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn copy(dest: u32, src: u32) -> Instruction {
+        Instruction::Copy {
+            dest: Value(dest),
+            src: Operand::Value(Value(src)),
+        }
+    }
+
+    fn block(label: u32, instructions: Vec<Instruction>, terminator: Terminator) -> BasicBlock {
+        BasicBlock {
+            label: BlockId(label),
+            instructions,
+            terminator,
+            source_spans: vec![],
+            source_inline_ids: Vec::new(),
+        }
+    }
+
+    fn function(params: Vec<IrParam>, objects: &[u32], blocks: Vec<BasicBlock>) -> IrFunction {
+        let mut f = IrFunction::new("vector_params".into(), IrType::Void, params, false);
+        f.param_alloca_values = objects.iter().map(|&id| Value(id)).collect();
+        f.blocks = blocks;
+        f.next_value_id = 100;
+        f
+    }
+
+    /// `f4 keep(f4 a, f4 b) { sink(); return a + b; }` after `vec_ssa`.
+    fn keep() -> IrFunction {
+        function(
+            vec![vector_param(16), vector_param(16)],
+            &[0, 1],
+            vec![block(
+                0,
+                vec![
+                    object(0, 16, 16),
+                    object(1, 16, 16),
+                    load(10, 0),
+                    load(11, 1),
+                    call(),
+                    add(5, 10, 11),
+                ],
+                Terminator::Return(Some(Operand::Value(Value(5)))),
+            )],
+        )
+    }
+
+    /// `f4 web(f4 a, int n) { sink(); f4 s = a; do { s += s; sink(); }
+    /// while (n); return s; }`: the parameter is copied into the
+    /// accumulator's web after a call.
+    fn web() -> IrFunction {
+        function(
+            vec![vector_param(16), int_param()],
+            &[0, 1],
+            vec![
+                block(
+                    0,
+                    vec![
+                        object(0, 16, 16),
+                        Instruction::Alloca {
+                            dest: Value(1),
+                            ty: IrType::I32,
+                            size: 4,
+                            align: 0,
+                            volatile: false,
+                            semantic_volatile: false,
+                        },
+                        Instruction::ParamRef {
+                            dest: Value(2),
+                            param_idx: 1,
+                            ty: IrType::I32,
+                        },
+                        load(23, 0),
+                        call(),
+                        copy(21, 23),
+                    ],
+                    Terminator::Branch(BlockId(1)),
+                ),
+                block(
+                    1,
+                    vec![add(15, 21, 21), call(), copy(21, 15)],
+                    Terminator::CondBranch {
+                        cond: Operand::Value(Value(2)),
+                        true_label: BlockId(1),
+                        false_label: BlockId(2),
+                    },
+                ),
+                block(
+                    2,
+                    vec![],
+                    Terminator::Return(Some(Operand::Value(Value(21)))),
+                ),
+            ],
+        )
+    }
+
+    /// Frame slots that grow down from a 16-aligned base, as with `%rbp`.
+    fn assign(space: i64, size: i64, align: i64) -> (i64, i64) {
+        let align = if align > 0 { align.max(8) } else { 8 };
+        let end = (space + ((size + 7) & !7) + align - 1) / align * align;
+        (-end, end)
+    }
+
+    fn layout(func: &IrFunction, reg_assigned: &FxHashMap<u32, PhysReg>) -> (CodegenState, i64) {
+        let mut state = CodegenState::new_with_ra_config(std::sync::Arc::new(
+            crate::backend::regalloc::RaConfig::default(),
+        ));
+        let total = super::super::calculate_stack_space_common(
+            &mut state,
+            func,
+            0,
+            assign,
+            reg_assigned,
+            &[],
+            None,
+        );
+        (state, total)
+    }
+
+    fn slot(state: &CodegenState, value: u32) -> i64 {
+        state
+            .value_locations
+            .get(&value)
+            .unwrap_or_else(|| panic!("value {value} has no slot"))
+            .0
+    }
+
+    /// The contract the emitter relies on: a load that emits nothing reads
+    /// the slot the prologue wrote.
+    fn assert_shared_loads_sit_on_their_objects(state: &CodegenState, func: &IrFunction) {
+        let loads = crate::backend::stack_layout::x86_vector_param_loads(func);
+        for (index, load) in loads.into_iter().enumerate() {
+            let Some((value, _)) = load else { continue };
+            if state.vec_param_slot_shared.contains(&value.0) {
+                assert_eq!(
+                    slot(state, value.0),
+                    slot(state, func.param_alloca_values[index].0),
+                    "the load of parameter {index} emits nothing but is not where the \
+                     prologue stores the argument"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_parameter_that_is_live_across_a_call_lives_in_its_object() {
+        let func = keep();
+        let (state, total) = layout(&func, &FxHashMap::default());
+        let mut shared: Vec<u32> = state.vec_param_slot_shared.iter().copied().collect();
+        shared.sort_unstable();
+        assert_eq!(shared, [10, 11]);
+        assert_shared_loads_sit_on_their_objects(&state, &func);
+        assert_ne!(slot(&state, 10), slot(&state, 11));
+        // Two parameters and the sum: three 16-byte slots, not five.
+        assert_eq!(total, 48);
+        for value in [10, 11] {
+            assert_eq!(
+                slot(&state, value).rem_euclid(16),
+                0,
+                "a vector home is 16-aligned"
+            );
+        }
+    }
+
+    #[test]
+    fn a_parameter_copied_into_a_web_is_stored_where_the_web_lives() {
+        let func = web();
+        let (state, _) = layout(&func, &FxHashMap::default());
+        assert!(state.vec_param_slot_shared.contains(&23));
+        assert_shared_loads_sit_on_their_objects(&state, &func);
+        // The web is one slot, and the object is on it: the prologue's
+        // capture is the accumulator's first value.
+        assert_eq!(slot(&state, 23), slot(&state, 21));
+        assert_eq!(slot(&state, 0), slot(&state, 21));
+    }
+
+    #[test]
+    fn a_256_bit_parameter_is_placed_the_same_way() {
+        let func = function(
+            vec![vector_param(32)],
+            &[0],
+            vec![block(
+                0,
+                vec![
+                    object(0, 32, 0),
+                    load_256(10, 0),
+                    call(),
+                    Instruction::Intrinsic {
+                        dest: Some(Value(5)),
+                        op: IntrinsicOp::VecAddF32x8,
+                        dest_ptr: None,
+                        args: vec![Operand::Value(Value(10)), Operand::Value(Value(10))],
+                    },
+                ],
+                Terminator::Return(Some(Operand::Value(Value(5)))),
+            )],
+        );
+        let (state, _) = layout(&func, &FxHashMap::default());
+        assert!(state.vec_param_slot_shared.contains(&10));
+        assert_shared_loads_sit_on_their_objects(&state, &func);
+    }
+
+    #[test]
+    fn a_parameter_with_a_register_home_is_no_candidate() {
+        let func = keep();
+        let mut reg_assigned: FxHashMap<u32, PhysReg> = FxHashMap::default();
+        reg_assigned.insert(10, PhysReg(22));
+        let (state, _) = layout(&func, &reg_assigned);
+        assert!(!state.vec_param_slot_shared.contains(&10));
+        assert!(!state.value_locations.contains_key(&10));
+        assert!(state.vec_param_slot_shared.contains(&11));
+        assert_shared_loads_sit_on_their_objects(&state, &func);
+    }
+
+    #[test]
+    fn an_over_aligned_object_keeps_a_slot_of_its_own() {
+        let mut func = keep();
+        func.blocks[0].instructions[0] = object(0, 16, 64);
+        let (state, _) = layout(&func, &FxHashMap::default());
+        assert!(!state.vec_param_slot_shared.contains(&10));
+        assert_ne!(slot(&state, 0), slot(&state, 10));
+        assert!(state.vec_param_slot_shared.contains(&11));
+    }
+
+    #[test]
+    fn an_object_that_is_read_twice_keeps_a_slot_of_its_own() {
+        let mut func = keep();
+        func.blocks[0].instructions.push(load(12, 0));
+        func.blocks[0].instructions.push(add(13, 12, 5));
+        func.blocks[0].terminator = Terminator::Return(Some(Operand::Value(Value(13))));
+        let (state, _) = layout(&func, &FxHashMap::default());
+        assert!(state.vec_param_slot_shared.is_empty());
+        assert_ne!(slot(&state, 0), slot(&state, 10));
+    }
+
+    #[test]
+    fn an_unused_load_is_no_candidate() {
+        let mut func = keep();
+        func.blocks[0].instructions[5] = add(5, 11, 11);
+        let (state, _) = layout(&func, &FxHashMap::default());
+        assert!(!state.vec_param_slot_shared.contains(&10));
+        assert!(state.vec_param_slot_shared.contains(&11));
+    }
+
+    fn candidates(func: &IrFunction) -> Vec<VectorParamHome> {
+        let mut state = CodegenState::new_with_ra_config(std::sync::Arc::new(
+            crate::backend::regalloc::RaConfig::default(),
+        ));
+        // The context the layout builds, without the layout.
+        let ctx = super::super::build_layout_context(
+            func,
+            func.blocks.len() >= 2,
+            &FxHashMap::default(),
+            &[],
+            &state.ra_accumulator_values,
+            &None,
+            &state.ra_config,
+        );
+        state.alloca_values.clear();
+        vector_param_homes(&state, func, &ctx, &FxHashMap::default())
+    }
+
+    #[test]
+    fn the_candidates_name_value_object_size_and_alignment() {
+        assert_eq!(
+            candidates(&keep()),
+            [
+                VectorParamHome {
+                    value: 10,
+                    object: 0,
+                    object_size: 16,
+                    object_align: 16,
+                },
+                VectorParamHome {
+                    value: 11,
+                    object: 1,
+                    object_size: 16,
+                    object_align: 16,
+                },
+            ]
+        );
+    }
+
+    /// No pass builds an entry block that is branched to, and the rule does
+    /// not depend on that: the load would then run again and again emit
+    /// nothing, with whatever the home holds by then.
+    #[test]
+    fn an_entry_block_that_runs_again_has_no_candidates() {
+        let mut func = web();
+        func.blocks[1].terminator = Terminator::CondBranch {
+            cond: Operand::Value(Value(2)),
+            true_label: BlockId(0),
+            false_label: BlockId(2),
+        };
+        assert!(candidates(&func).is_empty());
+        assert_eq!(candidates(&web()).len(), 1);
+    }
+
+    #[test]
+    fn only_x86_64_has_candidates() {
+        struct Restore(u16);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::common::types::set_target_elf_machine(self.0);
+            }
+        }
+        let _restore = Restore(crate::common::types::target_elf_machine());
+        for machine in [3, 183, 243] {
+            crate::common::types::set_target_elf_machine(machine);
+            assert!(candidates(&keep()).is_empty(), "machine {machine}");
+        }
+        crate::common::types::set_target_elf_machine(62);
+        assert_eq!(candidates(&keep()).len(), 2);
+    }
+
+    fn param(value: u32, object: u32) -> VectorParamHome {
+        VectorParamHome {
+            value,
+            object,
+            object_size: 16,
+            object_align: 16,
+        }
+    }
+
+    fn state_with(slots: &[(u32, i64)], objects: &[u32]) -> CodegenState {
+        let mut state = CodegenState::new_with_ra_config(std::sync::Arc::new(
+            crate::backend::regalloc::RaConfig::default(),
+        ));
+        for &(value, at) in slots {
+            state.value_locations.insert(value, StackSlot(at));
+        }
+        state.alloca_values.extend(objects.iter().copied());
+        state
+    }
+
+    #[test]
+    fn settling_puts_the_object_on_the_value_and_takes_no_space() {
+        let mut state = state_with(&[(10, -32), (11, -48)], &[0, 1]);
+        let total =
+            settle_vector_param_homes(&mut state, &[param(10, 0), param(11, 1)], &assign, 48);
+        assert_eq!(total, 48);
+        assert_eq!(slot(&state, 0), -32);
+        assert_eq!(slot(&state, 1), -48);
+        assert!(state.vec_param_slot_shared.contains(&10));
+        assert!(state.vec_param_slot_shared.contains(&11));
+    }
+
+    #[test]
+    fn a_value_without_a_slot_leaves_an_ordinary_load_from_a_new_slot() {
+        let mut state = state_with(&[], &[0]);
+        let total = settle_vector_param_homes(&mut state, &[param(10, 0)], &assign, 40);
+        assert!(state.vec_param_slot_shared.is_empty());
+        assert_eq!(slot(&state, 0), -64);
+        assert_eq!(total, 64);
+    }
+
+    #[test]
+    fn two_parameters_never_share_one_home() {
+        let mut state = state_with(&[(10, -32), (11, -32)], &[0, 1]);
+        let total =
+            settle_vector_param_homes(&mut state, &[param(10, 0), param(11, 1)], &assign, 32);
+        assert!(state.vec_param_slot_shared.contains(&10));
+        assert!(!state.vec_param_slot_shared.contains(&11));
+        assert_eq!(slot(&state, 0), -32);
+        assert_eq!(slot(&state, 1), -48);
+        assert_eq!(total, 48);
+    }
+
+    #[test]
+    fn an_object_never_moves_onto_another_object() {
+        // Value 10 sits in the slot of object 7, which is no parameter of
+        // the list.
+        let mut state = state_with(&[(10, -32), (7, -32)], &[0, 7]);
+        let total = settle_vector_param_homes(&mut state, &[param(10, 0)], &assign, 32);
+        assert!(state.vec_param_slot_shared.is_empty());
+        assert_eq!(slot(&state, 0), -48);
+        assert_eq!(total, 48);
+    }
+
+    #[test]
+    fn the_hidden_return_buffer_is_wanted_only_by_a_reader_of_its_pointer() {
+        // Parameter 0 is the hidden pointer: an object nobody placed and no
+        // `ParamRef`.
+        let value_return = function(
+            vec![int_param(), vector_param(32)],
+            &[0, 1],
+            vec![block(
+                0,
+                vec![object(1, 32, 0), load_256(10, 1)],
+                Terminator::Return(Some(Operand::Value(Value(10)))),
+            )],
+        );
+        let state = state_with(&[(1, -32)], &[1]);
+        assert!(!state.hidden_return_pointer_is_read(&value_return));
+
+        // Its object has a slot: the prologue writes the buffer's address
+        // there.
+        let homed = state_with(&[(0, -8)], &[0]);
+        assert!(homed.hidden_return_pointer_is_read(&value_return));
+
+        // A `ParamRef` of it computes the address.
+        let mut read = value_return;
+        read.blocks[0].instructions.push(Instruction::ParamRef {
+            dest: Value(3),
+            param_idx: 0,
+            ty: IrType::Ptr,
+        });
+        assert!(state.hidden_return_pointer_is_read(&read));
     }
 }

@@ -76,6 +76,7 @@ impl X86Arch for X86_64Arch {
             InstructionEncoder as I686Encoder, R_386_8, R_386_16, R_386_32, R_386_PC8, R_386_PC16,
             R_386_PC32, R_386_PLT32,
         };
+        refuse_test_registers(instr)?;
         let mut encoder = I686Encoder::new();
         encoder.offset = 0;
         encoder.encode(instr)?;
@@ -323,9 +324,26 @@ fn translate_i386_relocations(
         .collect()
 }
 
+/// The test registers `%tr0`-`%tr7` are the 386's and the 486's.  The
+/// IA-32 encoder has them, as GNU as does for a 32-bit object; a 64-bit
+/// object is for a processor that never had them, and GNU as knows no such
+/// name there, `.code32` or not.
+fn refuse_test_registers(instr: &Instruction) -> Result<(), String> {
+    use crate::backend::i686::assembler::encoder::{SystemRegister, system_register};
+    for operand in &instr.operands {
+        if let Operand::Register(register) = operand {
+            if let Some(SystemRegister::Test(_)) = system_register(&register.name) {
+                return Err(format!("bad register name `%{}'", register.name));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// One instruction of a `.code16` or `.code16gcc` region of a 64-bit
 /// object: the 32-bit writer's encoding, relocations translated.
 fn real_mode_instruction(instr: &Instruction, gcc_mode: bool) -> Result<EncodeResult, String> {
+    refuse_test_registers(instr)?;
     let encoded =
         crate::backend::i686::assembler::elf_writer::code16_encode_inner(instr, 0, gcc_mode)?;
     Ok(EncodeResult {
@@ -344,6 +362,27 @@ pub type ElfWriter = ElfWriterCore<X86_64Arch>;
 mod tests {
     use super::X86_64Arch;
     use crate::backend::elf_writer_common::X86Arch;
+
+    /// A test register is a name in a 32-bit object only.
+    #[test]
+    fn a_64_bit_object_has_no_test_register() {
+        use crate::backend::x86::assembler::assemble_bytes;
+        for region in [".code32", ".code16", ".code16gcc"] {
+            for line in ["mov %tr6, %eax", "movl %eax, %tr7"] {
+                assert_eq!(
+                    assemble_bytes(&format!("\t{region}\n\t{line}\n"), None).unwrap_err(),
+                    format!(
+                        "bad register name `%{}'",
+                        &line[line.find("tr").unwrap()..][..3]
+                    ),
+                    "{region}: {line}"
+                );
+            }
+            // The control and debug registers are every object's.
+            let text = format!("\t{region}\n\tmov %cr0, %eax\n\tmov %eax, %dr7\n");
+            assert!(assemble_bytes(&text, None).is_ok(), "{region}");
+        }
+    }
 
     /// A mnemonic no encoder has is refused in GNU as's words, with the
     /// statement as it was written. The message used to be the encoders'

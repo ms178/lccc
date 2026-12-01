@@ -7,6 +7,7 @@
 
 use crate::backend::inline_asm::{AsmOperand, AsmOperandKind};
 use crate::common::types::IrType;
+use crate::ir::intrinsics::IntrinsicOp;
 use crate::ir::reexports::BlockId;
 use std::borrow::Cow;
 use std::fmt::Write;
@@ -25,6 +26,81 @@ use std::fmt::Write;
 /// jump to a symbol no label of the function defines, it was a transfer to an
 /// unknown place, and register liveness gave up the whole function.
 pub(crate) const RETURN_THUNK_JUMP: &str = "jmp __x86_return_thunk";
+
+/// The x86-64 SIMD operations whose result is an integer the emitter leaves
+/// in `%rax`: a mask, a lane, a conversion, a test, a sum.
+///
+/// Each of them reads its vector operands into `%xmm0`/`%xmm1` (or their
+/// wider views), computes with those, `%k1` and `%rax`, and hands the result
+/// to `store_rax_to`, which writes a register as readily as a slot. None of
+/// that scratch is a register the allocator gives out, and the result is
+/// written after the last operand is read, so the result may live in a
+/// register, and may take the one an operand dies in.
+///
+/// In a slot, what nearly always follows read the slot back:
+/// `_mm_movemask_epi8(_mm_cmpeq_epi8(a, b)) == 0xffff` was a store and a
+/// compare against memory, with a frame for the slot.
+///
+/// The list is every operation of `X86Codegen::emit_simd_scalar` and the
+/// eleven of `emit_intrinsic_impl` with the same shape; a test beside the
+/// emitters (`integer_result_contract_tests`) runs each one with its result
+/// in a register and holds it to the contract. The i686 emitters are others
+/// and are not on it.
+pub(crate) const X86_64_INTEGER_RESULTS: &[IntrinsicOp] = &[
+    IntrinsicOp::CmpeqEpu8Mask128,
+    IntrinsicOp::CmpeqEpu8Mask256,
+    IntrinsicOp::CmpeqEpu8Mask512,
+    IntrinsicOp::CmpEpi8Mask128,
+    IntrinsicOp::CmpEpi8Mask256,
+    IntrinsicOp::CmpEpi8Mask512,
+    IntrinsicOp::CmpeqEpu16Mask512,
+    IntrinsicOp::CmpEpu16Mask128,
+    IntrinsicOp::CmpEpu16Mask256,
+    IntrinsicOp::CmpEpi16Mask512,
+    IntrinsicOp::CmpEpi16Mask128,
+    IntrinsicOp::CmpEpi16Mask256,
+    IntrinsicOp::CmpeqEpu32Mask512,
+    IntrinsicOp::CmpEpu32Mask128,
+    IntrinsicOp::CmpEpu32Mask256,
+    IntrinsicOp::CmpEpi32Mask512,
+    IntrinsicOp::CmpEpi32Mask128,
+    IntrinsicOp::CmpEpi32Mask256,
+    IntrinsicOp::CmpeqEpu64Mask512,
+    IntrinsicOp::CmpEpu64Mask128,
+    IntrinsicOp::CmpEpu64Mask256,
+    IntrinsicOp::CmpEpi64Mask512,
+    IntrinsicOp::CmpEpi64Mask128,
+    IntrinsicOp::CmpEpi64Mask256,
+    IntrinsicOp::MovemaskPs128,
+    IntrinsicOp::MovemaskPd128,
+    IntrinsicOp::MovemaskPs256,
+    IntrinsicOp::MovemaskPd256,
+    IntrinsicOp::ExtractPs128,
+    IntrinsicOp::CvtSs2Si128,
+    IntrinsicOp::CvtSd2Si128,
+    IntrinsicOp::CvttSs2Si128,
+    IntrinsicOp::CvttSd2Si128,
+    IntrinsicOp::TestzPs128,
+    IntrinsicOp::TestzPs256,
+    IntrinsicOp::ReduceAddEpu32_512,
+    IntrinsicOp::ReduceAddEpu64_512,
+    IntrinsicOp::Pmovmskb128,
+    IntrinsicOp::Pmovmskb256,
+    IntrinsicOp::Testz128,
+    IntrinsicOp::Pextrb128,
+    IntrinsicOp::Pextrw128,
+    IntrinsicOp::Pextrd128,
+    IntrinsicOp::Pextrq128,
+    IntrinsicOp::Cvtsi128Si32,
+    IntrinsicOp::Cvtsi128Si64,
+    IntrinsicOp::Cvtsd2Si64,
+    IntrinsicOp::Cvtss2Si64,
+];
+
+/// Whether `op` is one of [`X86_64_INTEGER_RESULTS`].
+pub(crate) fn x86_64_integer_result_in_accumulator(op: IntrinsicOp) -> bool {
+    X86_64_INTEGER_RESULTS.contains(&op)
+}
 
 /// Packed element shifts saturate by the full count, not its low byte.
 /// Encoding a large/negative C int modulo 256 would incorrectly make 256 an
@@ -1215,4 +1291,108 @@ pub(crate) fn avx1_splat_xmm_lines(lane: SplatLane, x: &str, y: &str) -> Vec<Str
     }
     lines.push(format!("    vinsertf128 $1, %{x}, %{y}, %{y}"));
     lines
+}
+
+// ── The finished text, line by line ──────────────────────────────────────────
+//
+// What the passes over the final assembly of either x86 backend agree on
+// (`peephole::passes::vex_promote`, `x86_vzeroupper`): where a function
+// begins, what a label is, what an instruction is, and which word of a line
+// is the mnemonic.
+
+/// The line that begins a function (or any other object with a global name):
+/// a label that is not an assembler-local `.L` one.
+pub(crate) fn is_function_label(line: &str) -> bool {
+    let t = line.trim_ascii_end();
+    if !t.ends_with(':') || t.starts_with(".L") || t.starts_with(' ') || t.starts_with('\t') {
+        return false;
+    }
+    let name = &t[..t.len() - 1];
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'$' || b == b'@')
+}
+
+/// Instruction line? (not a label, directive, comment, or blank).
+pub(crate) fn is_insn_line(t: &str) -> bool {
+    !t.is_empty() && !t.starts_with('.') && !t.ends_with(':') && !t.starts_with('#')
+}
+
+/// A label line (`foo:` / `.LBB2:`) → its name, else `None`.
+pub(crate) fn label_name(l: &str) -> Option<&str> {
+    let t = l.trim_ascii_end();
+    if !t.ends_with(':') || t.is_empty() || t.contains(' ') || t.contains('\t') {
+        return None;
+    }
+    Some(&t[..t.len() - 1])
+}
+
+/// Decode the compiler's AT&T control-transfer spelling without changing the
+/// original instruction. Prefixes can be stacked and separated by tabs; both
+/// observer classification and CFG successors must use the same opcode.
+pub(crate) fn control_instruction(text: &str) -> (&str, &str) {
+    let mut text = text.trim_ascii();
+    loop {
+        let (mn, operands) = text
+            .split_once(|c: char| c.is_ascii_whitespace())
+            .unwrap_or((text, ""));
+        if !matches!(
+            mn,
+            "bnd"
+                | "notrack"
+                | "lock"
+                | "rep"
+                | "repe"
+                | "repz"
+                | "repne"
+                | "repnz"
+                | "cs"
+                | "ds"
+                | "es"
+                | "fs"
+                | "gs"
+                | "ss"
+                | "cs:"
+                | "ds:"
+                | "es:"
+                | "fs:"
+                | "gs:"
+                | "ss:"
+                | "data16"
+                | "data32"
+                | "addr16"
+                | "addr32"
+                | "addr64"
+                | "rex"
+                | "rex64"
+        ) {
+            return (mn, operands.trim_ascii());
+        }
+        text = operands.trim_ascii_start();
+    }
+}
+
+/// Split an AT&T operand list at top-level commas (parentheses of a memory
+/// operand are never split).
+pub(crate) fn split_operands(s: &str) -> Vec<&str> {
+    let mut out = Vec::with_capacity(3);
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            b',' if depth == 0 => {
+                out.push(s[start..i].trim_ascii());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = s[start..].trim_ascii();
+    if !last.is_empty() {
+        out.push(last);
+    }
+    out
 }

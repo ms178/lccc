@@ -2133,77 +2133,6 @@ pub(super) fn retarget_vex_result(store: &mut LineStore, infos: &mut [LineInfo])
     changed
 }
 
-/// Delete the `vzeroupper` of a function that never WRITES an upper YMM/ZMM
-/// half itself.
-///
-/// The epilogue arms `vzeroupper` whenever a 256-bit register is touched,
-/// including a function whose only 256-bit activity is reading its own
-/// incoming `%ymm` arguments (`void st(v32f *p, v32f v) { *p = v; }` is
-/// `vmovdqu %ymm0, (%rdi); vzeroupper; ret`).  The upper state such a
-/// function returns with is exactly the state it was entered with: every
-/// `%ymm` it reads was written by its caller, which is therefore already
-/// in the dirty state and responsible for its own transition.  GCC and
-/// Clang omit the `vzeroupper` here for the same reason.
-///
-/// Refused -- the whole function is left alone -- when any line writes a
-/// `%ymm`/`%zmm` register (last operand at 256/512 bits, `vzeroall`, an
-/// AVX-512 masked form), contains a `call` (the callee may dirty the state
-/// on this function's behalf), or is pinned (inline asm).  Reads of 256-bit
-/// registers (stores, `vextract*128` into an XMM, `vmovmsk`) are what the
-/// rule exists for.
-pub(super) fn elide_vzeroupper_without_upper_writes(
-    store: &LineStore,
-    infos: &mut [LineInfo],
-) -> bool {
-    let len = store.len();
-    let mut changed = false;
-    let mut j = 0;
-    while j < len {
-        if infos[j].is_nop() || infos[j].pinned || infos[j].trimmed(store.get(j)) != "vzeroupper" {
-            j += 1;
-            continue;
-        }
-        let Some((fstart, fend)) = function_range(store, infos, j) else {
-            j += 1;
-            continue;
-        };
-        let writes_upper = (fstart..fend).any(|n| {
-            if infos[n].is_nop() {
-                return false;
-            }
-            if infos[n].pinned || infos[n].kind == LineKind::Call {
-                return true;
-            }
-            let t = infos[n].trimmed(store.get(n));
-            if t.starts_with('.') || t.ends_with(':') {
-                return false;
-            }
-            let (mn, operands) = split_mn(t);
-            if mn == "vzeroall" || mn.starts_with("call") || operands.contains('{') {
-                return true;
-            }
-            let ops = operand_list(operands);
-            ops.last()
-                .is_some_and(|last| vec_operand(last.trim_ascii()).is_some_and(|(_, w)| w > W128))
-        });
-        if writes_upper {
-            j = fend;
-            continue;
-        }
-        for n in fstart..fend {
-            if !infos[n].is_nop()
-                && !infos[n].pinned
-                && infos[n].trimmed(store.get(n)) == "vzeroupper"
-            {
-                mark_nop(&mut infos[n]);
-                changed = true;
-            }
-        }
-        j = fend;
-    }
-    changed
-}
-
 /// Delete a vector copy whose destination cannot be observed again.
 ///
 /// Asked of [`FpLiveness`], not a textual scan: the oracle models the implicit
@@ -4428,6 +4357,48 @@ mod tests {
         assert_eq!(got, vec!["vaddsd %xmm1, %xmm0, %xmm0", "ret"], "{got:?}");
     }
 
+    /// `_mm_cvtsi128_si32(_mm_add_epi32(a, b))` as the code generator writes
+    /// it: both operands copied to scratch registers, the sum spilled and
+    /// reloaded into `%xmm0` for the `movd`.
+    const SPILLED_INTEGER_RESULT: &str = "\
+low32:
+.cfi_startproc
+    subq $24, %rsp
+    .cfi_def_cfa_offset 32
+    # LCCC_RET_XMM 0
+    # LCCC_RET_XMM_BITS 512
+    # LCCC_RET_RDX 0
+    # LCCC_RET_RAX 1
+    movaps %xmm0, %xmm15
+    movaps %xmm1, %xmm14
+    paddd %xmm14, %xmm15
+    movups %xmm15, 0(%rsp)
+    movdqu 0(%rsp), %xmm0
+    movd %xmm0, %eax
+    movq %rax, %rdi
+    movl %edi, %eax
+    addq $24, %rsp
+    .cfi_def_cfa_offset 8
+    ret
+.cfi_endproc
+.size low32, .-low32
+";
+
+    #[test]
+    fn a_forwarded_reload_closes_its_bracket_before_a_copy_is_propagated() {
+        // Forwarding the reload leaves `movaps %xmm0, %xmm15; paddd %xmm1,
+        // %xmm15; movdqu %xmm15, %xmm0; movd %xmm0, %eax`: a bracket.  Run
+        // behind forwarding, propagation alone reads `%xmm15` in the `movd`
+        // and the copy out goes; the copy in then has nothing to close
+        // against and stays, an instruction GCC 16.2 does not have.
+        let got = insns(&run(SPILLED_INTEGER_RESULT));
+        assert_eq!(
+            got,
+            vec!["paddd %xmm1, %xmm0", "movd %xmm0, %eax", "ret"],
+            "{got:?}"
+        );
+    }
+
     #[test]
     fn a_cancelling_copy_pair_is_deleted() {
         // `__builtin_copysign` ends with exactly this: a copy out and straight
@@ -4636,8 +4607,6 @@ mod tests {
     fn vzeroupper_inside_the_bracket_blocks_it() {
         // Rule 6: it rewrites the upper half of every register without naming
         // any of them, so no mention scan can see what it did.
-        // (The `vaddps` upper write keeps the `vzeroupper` itself alive
-        // past `elide_vzeroupper_without_upper_writes`.)
         let asm = body(
             "    vaddps %ymm5, %ymm5, %ymm5\n    movapd %xmm0, %xmm2\n    vzeroupper\n    movapd %xmm2, %xmm0\n    ret\n",
         );
@@ -5296,66 +5265,6 @@ mod tests {
             4,
             "no form writes a register that holds no role: {got:?}"
         );
-    }
-
-    /// Run just the entry-state `vzeroupper` elision on a full function
-    /// body and report the surviving lines.
-    fn vzeroupper_only(text: &str) -> Vec<String> {
-        let store = LineStore::new(body(text));
-        let mut infos: Vec<LineInfo> = (0..store.len())
-            .map(|i| classify_line(store.get(i)))
-            .collect();
-        elide_vzeroupper_without_upper_writes(&store, &mut infos);
-        (0..store.len())
-            .filter(|&i| !infos[i].is_nop())
-            .map(|i| store.get(i).trim_ascii().to_string())
-            .filter(|t| !t.is_empty() && !t.starts_with('.') && !t.ends_with(':'))
-            .collect()
-    }
-
-    #[test]
-    fn vzeroupper_is_elided_when_the_function_only_reads_incoming_ymm_state() {
-        // A store of a `%ymm` argument: read only, the caller owns the state.
-        assert_eq!(
-            vzeroupper_only("    vmovdqu %ymm0, (%rdi)\n    vzeroupper\n    ret\n"),
-            vec!["vmovdqu %ymm0, (%rdi)", "ret"]
-        );
-        // `vextracti128` into an XMM reads the upper half, writes none.
-        assert_eq!(
-            vzeroupper_only(
-                "    vextracti128 $1, %ymm0, %xmm1\n    vmovd %xmm1, %eax\n    vzeroupper\n    ret\n"
-            )
-            .len(),
-            3
-        );
-        // Any 256-bit write keeps it.
-        assert_eq!(
-            vzeroupper_only("    vaddps %ymm1, %ymm0, %ymm2\n    vmovdqu %ymm2, (%rdi)\n    vzeroupper\n    ret\n")
-                .len(),
-            4
-        );
-        // A call may dirty the state on this function's behalf: kept.
-        assert_eq!(
-            vzeroupper_only("    call g\n    vmovdqu %ymm0, (%rbx)\n    vzeroupper\n    ret\n")
-                .len(),
-            4
-        );
-        // `vzeroall` and masked forms are upper writes: kept.
-        assert_eq!(
-            vzeroupper_only("    vzeroall\n    vzeroupper\n    ret\n").len(),
-            3
-        );
-        assert_eq!(
-            vzeroupper_only("    vmovdqu32 %zmm0, (%rdi){%k1}\n    vzeroupper\n    ret\n").len(),
-            3
-        );
-        // No `.cfi_startproc` bracket: no whole-function claim, kept.
-        let store =
-            LineStore::new("    vmovdqu %ymm0, (%rdi)\n    vzeroupper\n    ret\n".to_string());
-        let mut infos: Vec<LineInfo> = (0..store.len())
-            .map(|i| classify_line(store.get(i)))
-            .collect();
-        assert!(!elide_vzeroupper_without_upper_writes(&store, &mut infos));
     }
 
     /// Run just the result retarget and report the surviving lines.
