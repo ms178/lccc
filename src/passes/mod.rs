@@ -4647,6 +4647,17 @@ pub(crate) fn run_passes(
             }
         }
     }
+    // Bounded read-only early-exit `do-while` loop partial unrolling (-O3,
+    // after `ptr_iv_collapse` has collapsed shared pointer induction variables
+    // onto a single counter so unrolled steps inherit SIB addressing).
+    if opt_level >= 3 && !optimize_for_size && !dis.unroll {
+        let n = module.for_each_function(loop_unroll::unroll_early_exit_loops);
+        if n > 0 {
+            verify::verify_after_pass(module, "early_exit_unroll");
+            simplify::run(module);
+            module.for_each_function(dce::eliminate_dead_code);
+        }
+    }
     // Run memory-recurrence promotion again after CFG and copy cleanup have
     // exposed canonical natural loops.
     if loop_mem_promote {
