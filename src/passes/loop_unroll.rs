@@ -63,7 +63,7 @@ pub(crate) fn unroll_early_exit_loops(func: &mut IrFunction) -> usize {
         let mut did = false;
         let mut two_block: Vec<_> = loops_now
             .iter()
-            .filter(|lp| lp.body.len() == 2 && !loop_is_arx(lp, func))
+            .filter(|lp| lp.body.len() == 2)
             .cloned()
             .collect();
         two_block.sort_by_key(|lp| lp.header);
