@@ -42,6 +42,10 @@ use crate::ir::reexports::{
 mod reduction;
 pub(crate) use reduction::set_enabled as set_reduction_enabled;
 
+#[path = "loop_unroll_early_exit.rs"]
+mod early_exit;
+pub(crate) use early_exit::set_enabled as set_early_exit_enabled;
+
 thread_local! {
     /// Whether Pass B (two-block guard-free unrolling) runs at all — the
     /// documented `CCC_NO_TWO_BLOCK_UNROLL` kill switch that every A/B
@@ -377,6 +381,42 @@ pub(crate) fn unroll_loops(func: &mut IrFunction, phase: UnrollPhase) -> usize {
             two_block.sort_by_key(|lp| lp.header);
             for lp in &two_block {
                 if try_partial_unroll_two_block(func, lp, &cfg) {
+                    count += 1;
+                    did = true;
+                    break;
+                }
+            }
+            if !did || count > 96 {
+                break;
+            }
+        }
+        if count > 0 {
+            return count;
+        }
+    }
+
+    // Pass B2: partial unrolling of bounded read-only early-exit `do-while`
+    // loops (post-vectorize phase only; sequential early-exit guards, zero
+    // speculation; each unrolled loop grows to k+1 blocks so it never repeats).
+    if phase == UnrollPhase::PostVec {
+        loop {
+            let cfg = CfgAnalysis::build(func);
+            let raw = loop_analysis::find_natural_loops(
+                cfg.num_blocks,
+                &cfg.preds,
+                &cfg.succs,
+                &cfg.idom,
+            );
+            let loops_now = loop_analysis::merge_loops_by_header(raw);
+            let mut did = false;
+            let mut two_block: Vec<_> = loops_now
+                .iter()
+                .filter(|lp| lp.body.len() == 2 && !loop_is_arx(lp, func))
+                .cloned()
+                .collect();
+            two_block.sort_by_key(|lp| lp.header);
+            for lp in &two_block {
+                if early_exit::try_unroll(func, lp, &cfg) {
                     count += 1;
                     did = true;
                     break;
