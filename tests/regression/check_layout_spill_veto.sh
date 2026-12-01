@@ -209,7 +209,7 @@ void _start(void) {
 }
 EOF
 cat >"$tmp/measure.py" <<'PY'
-import os, re, subprocess, sys, tempfile
+import re, subprocess, sys
 
 qemu, binary = sys.argv[1], sys.argv[2]
 hexdigits = "0123456789abcdef"
@@ -219,93 +219,91 @@ bytes_re = re.compile("^(?:0x)?([" + hexdigits + "]+):[ ][ ]*([" + hexdigits + "
 addr_re = re.compile("^(?:0x)?([" + hexdigits + "]+):[ ]")
 trace_re = re.compile("^Trace [0-9]+: 0x[" + hexdigits + "]+ \\[[^]/]+/(?:0x)?([" + hexdigits + "]+)/")
 
-fd, log = tempfile.mkstemp()
-os.close(fd)
-try:
-    run = subprocess.run([qemu, "-d", "in_asm,exec,nochain", "-D", log, binary],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=1800)
-    blocks, executed = {}, []
-    current, count = None, 0
-    with open(log, "r", errors="replace") as stream:
-        for line in stream:
-            if line.startswith("----------------"):
-                if current is not None:
-                    blocks[current] = count
-                current, count = None, 0
-            elif line.startswith("IN:"):
-                pass
-            elif line.startswith("Trace "):
-                if current is not None:
-                    blocks[current] = count
-                current, count = None, 0
-                match = trace_re.match(line)
-                if match:
-                    executed.append(int(match[1], 16))
-            else:
-                match = bytes_re.match(line)
-                if match:
-                    if current is None:
-                        # Canonical form: integer value, so a `0x` prefix or
-                        # leading zeros can never make two spellings of the
-                        # same address miss each other.
-                        current = int(match[1], 16)
-                    count += 1
-                elif addr_re.match(line):
-                    # A block-opening line that carries ONLY the address.
-                    # Debian's stripped qemu (`qemu-user` +ds) links no
-                    # disassembler and prints
-                    #     `0x080496c0: | OBJD-T: 5356575583ec5ce8a8fcffff`
-                    # where a full qemu prints `0x080496c0:  53  pushl %ebx`.
-                    # Both lines are one instruction.  Only a line that OPENS a
-                    # block reaches here (`current` is then set, so a block
-                    # cannot be opened twice), and a mid-block address column
-                    # cannot occur because a block's lines run until the next
-                    # separator.
-                    if current is None:
-                        current = int(addr_re.match(line)[1], 16)
-                    count += 1
-    if current is not None:
-        blocks[current] = count
-    total, missing = 0, 0
-    for address in executed:
-        if address in blocks:
-            total += blocks[address]
-        else:
-            missing += 1
-    if not executed:
-        # The emulator refused the image or produced no trace.  That is a
-        # property of the environment (an i386-capable QEMU missing, or an
-        # image it declines), not of the compiler under test, so it is reported
-        # with a distinct status and the caller skips rather than fails.
-        detail = run.stderr.decode("utf-8", "replace").strip().splitlines()
-        print("cannot count: " + (detail[0] if detail else "no trace produced"), file=sys.stderr)
-        sys.exit(3)
-    if missing:
-        # A trace WAS produced but its blocks do not map: the counter itself is
-        # wrong, which is a bug in this gate and must not be skipped.  Report
-        # enough to diagnose it from the CI annotation alone: the first few
-        # addresses on each side, and the raw head of the log.
-        # One line, prefixed with the word the annotation filter selects on:
-        # this is the only channel that survives into the check run, and a
-        # diagnostic that nobody sees is not a diagnostic.
-        head = []
-        with open(log, "r", errors="replace") as stream:
-            for i, line in enumerate(stream):
-                if i >= 6:
-                    break
-                head.append(line.rstrip()[:110])
-        print(
-            "FAIL: measurement incomplete: "
-            f"{missing} of {len(executed)} blocks unmapped; "
-            f"executed={[hex(a) for a in executed[:3]]}; "
-            f"keys={[hex(a) for a in list(blocks)[:3]]}; "
-            "log=" + " | ".join(head),
-            file=sys.stderr,
-        )
-        sys.exit(1)
-    print(total)
-finally:
-    os.unlink(log)
+proc = subprocess.Popen(
+    [qemu, "-d", "in_asm,exec,nochain", binary],
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.PIPE,
+    text=True,
+    errors="replace",
+)
+blocks, exec_counts = {}, {}
+current, count = None, 0
+head = []
+assert proc.stderr is not None
+for line in proc.stderr:
+    if len(head) < 6:
+        head.append(line.rstrip()[:110])
+    if line.startswith("----------------"):
+        if current is not None:
+            blocks[current] = count
+        current, count = None, 0
+    elif line.startswith("IN:"):
+        pass
+    elif line.startswith("Trace "):
+        if current is not None:
+            blocks[current] = count
+        current, count = None, 0
+        match = trace_re.match(line)
+        if match:
+            addr = int(match[1], 16)
+            exec_counts[addr] = exec_counts.get(addr, 0) + 1
+    else:
+        match = bytes_re.match(line)
+        if match:
+            if current is None:
+                # Canonical form: integer value, so a `0x` prefix or
+                # leading zeros can never make two spellings of the
+                # same address miss each other.
+                current = int(match[1], 16)
+            count += 1
+        elif addr_re.match(line):
+            # A block-opening line that carries ONLY the address.
+            # Debian's stripped qemu (`qemu-user` +ds) links no
+            # disassembler and prints
+            #     `0x080496c0: | OBJD-T: 5356575583ec5ce8a8fcffff`
+            # where a full qemu prints `0x080496c0:  53  pushl %ebx`.
+            # Both lines are one instruction.  Only a line that OPENS a
+            # block reaches here (`current` is then set, so a block
+            # cannot be opened twice), and a mid-block address column
+            # cannot occur because a block's lines run until the next
+            # separator.
+            if current is None:
+                current = int(addr_re.match(line)[1], 16)
+            count += 1
+if current is not None:
+    blocks[current] = count
+rc = proc.wait(timeout=1800)
+if not exec_counts:
+    # The emulator refused the image or produced no trace.  That is a
+    # property of the environment (an i386-capable QEMU missing, or an
+    # image it declines), not of the compiler under test, so it is reported
+    # with a distinct status and the caller skips rather than fails.
+    print("cannot count: " + (head[0] if head else "no trace produced"), file=sys.stderr)
+    sys.exit(3)
+if rc != 0:
+    print(f"FAIL: qemu exited with status {rc}", file=sys.stderr)
+    sys.exit(1)
+total = sum(blocks[a] * n for a, n in exec_counts.items() if a in blocks)
+missing = sum(n for a, n in exec_counts.items() if a not in blocks)
+total_execs = sum(exec_counts.values())
+if missing:
+    # A trace WAS produced but its blocks do not map: the counter itself is
+    # wrong, which is a bug in this gate and must not be skipped.  Report
+    # enough to diagnose it from the CI annotation alone: the first few
+    # addresses on each side, and the raw head of the log.
+    # One line, prefixed with the word the annotation filter selects on:
+    # this is the only channel that survives into the check run, and a
+    # diagnostic that nobody sees is not a diagnostic.
+    print(
+        "FAIL: measurement incomplete: "
+        f"{missing} of {total_execs} blocks unmapped; "
+        f"executed={[hex(a) for a in list(exec_counts)[:3]]}; "
+        f"keys={[hex(a) for a in list(blocks)[:3]]}; "
+        "log=" + " | ".join(head),
+        file=sys.stderr,
+    )
+    sys.exit(1)
+print(total)
 PY
 
 # ---------------------------------------------------------------------------

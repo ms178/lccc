@@ -36,6 +36,13 @@ pub(super) const RISCV_CALLEE_SAVED: [PhysReg; 6] = [
 pub(super) const CALL_TEMP_CALLEE_SAVED: [PhysReg; 5] =
     [PhysReg(2), PhysReg(3), PhysReg(4), PhysReg(5), PhysReg(6)];
 
+/// GP physical registers safe as register bases for `const_offset_fold_reg_base_ok`:
+/// `s1..s11` (`1..=11`) and caller-saved `a0..a7` (`12..=19`), strictly disjoint
+/// from emitter scratch (`t0..t6`) and frame pointer (`s0`).
+pub(super) const fn riscv_const_fold_base_reg(reg: PhysReg) -> bool {
+    matches!(reg.0, 1..=19)
+}
+
 /// Map a PhysReg index to its RISC-V register name.
 ///
 /// The allocator-visible GPR space: 1..=11 are the callee-saved s1–s11,
@@ -936,6 +943,15 @@ impl ArchCodegen for RiscvCodegen {
 
     fn get_phys_reg_for_value(&self, val_id: u32) -> Option<PhysReg> {
         self.reg_assignments.get(&val_id).copied()
+    }
+
+    fn const_offset_fold_reg_base_ok(&self, base: &Value) -> bool {
+        if self.state.ra_config.no_folded_index_liveness {
+            return false;
+        }
+        self.reg_assignments
+            .get(&base.0)
+            .is_some_and(|&phys| riscv_const_fold_base_reg(phys))
     }
 
     fn emit_reg_to_reg_move(&mut self, src: PhysReg, dest: PhysReg) {

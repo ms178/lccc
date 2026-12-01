@@ -69,6 +69,10 @@ BFD_TRUNC = b"p.o: relocation R_X86_64_PC32 against symbol `farpc' can not be" \
             b" used; recompile with -fPIC: relocation truncated to fit"
 MOLD_RANGE = b"mold: error: p.o: R_X86_64_PC32 out of range"
 LLD_RANGE = b"ld.lld: error: relocation R_X86_64_PC32 out of range"
+WILD_BOUNDS = (b"wild: error: Failed copying from p.o to output file\n"
+               b"  Caused by:\n"
+               b"    Failed to apply relocation of type R_X86_64_PC32 to symbol `farpc`\n"
+               b"    Relocation 140733189184904 outside of bounds [-2147483648, 2147483648)")
 MOLD_SCRIPT = b"mold: error: t.ld: unknown linker script token"
 
 
@@ -136,6 +140,10 @@ VERDICT_CASES = [
      "mold's spelling: 'out of range' -- the psABI mandates neither"),
     ("exec", "PC32", LLD_RANGE, 1, "refused",
      "lld's spelling: 'out of range'"),
+    ("exec", "PC32", WILD_BOUNDS, 1, "refused",
+     "wild's spelling: 'outside of bounds'"),
+    ("script", "PC32", WILD_BOUNDS, 1, "refused",
+     "wild's spelling on the linker-script path"),
     ("script", "PC32", MOLD_RANGE, 1, "refused",
      "same on the linker-script path"),
     # ── inapplicable: never reached the relocation ──

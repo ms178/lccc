@@ -392,9 +392,16 @@ pub(crate) fn unroll_loops(func: &mut IrFunction, phase: UnrollPhase) -> usize {
     }
 
     // Collect and sort candidates by body size (smallest first = innermost first).
+    let vec_blocks: FxHashSet<usize> = if phase == UnrollPhase::PostVec {
+        collect_vector_intrinsic_blocks(func, &loops)
+    } else {
+        FxHashSet::default()
+    };
     let mut candidates: Vec<UnrollCandidate> = loops
         .iter()
-        .filter(|lp| !loop_is_arx(lp, func))
+        .filter(|lp| {
+            !loop_is_arx(lp, func) && !is_vectorizer_remainder_loop(func, lp, &cfg, &vec_blocks)
+        })
         .filter_map(|lp| analyze_loop(func, lp, &cfg, &all_headers))
         .collect();
     candidates.sort_by_key(|c| c.body_work.len());
@@ -421,6 +428,87 @@ pub(crate) fn unroll_loops(func: &mut IrFunction, phase: UnrollPhase) -> usize {
 }
 
 // ── Eligibility analysis ──────────────────────────────────────────────────────
+
+/// Blocks that either execute a SIMD `Vec*` intrinsic directly (vector loop
+/// body or horizontal reduction epilogue) or belong to a vectorized loop.
+fn collect_vector_intrinsic_blocks(
+    func: &IrFunction,
+    loops: &[loop_analysis::NaturalLoop],
+) -> FxHashSet<usize> {
+    let mut out: FxHashSet<usize> = FxHashSet::default();
+    for (bi, block) in func.blocks.iter().enumerate() {
+        let has_vec = block.instructions.iter().any(|inst| match inst {
+            Instruction::Intrinsic { op, .. } => op.produces_vector_value(),
+            _ => false,
+        });
+        if has_vec {
+            out.insert(bi);
+        }
+    }
+    if !out.is_empty() {
+        for lp in loops {
+            if lp.body.iter().any(|b| out.contains(b)) {
+                out.extend(lp.body.iter().copied());
+            }
+        }
+    }
+    out
+}
+
+/// Detect scalar remainder tail loops emitted immediately downstream of a
+/// vectorized loop: their header IV/reduction phis start at non-constant SSA
+/// values (`vec_iters` / horizontal reduction result) and their runtime trip
+/// count is strictly `< VF` (1, 3, 7, or 15), so 4x/8x runtime unrolling only
+/// bloats code without ever completing an unrolled batch.
+fn is_vectorizer_remainder_loop(
+    func: &IrFunction,
+    lp: &loop_analysis::NaturalLoop,
+    cfg: &CfgAnalysis,
+    vec_blocks: &FxHashSet<usize>,
+) -> bool {
+    if vec_blocks.is_empty() || lp.body.iter().any(|b| vec_blocks.contains(b)) {
+        return false;
+    }
+    let Some(preheader) = loop_analysis::find_preheader(lp.header, &lp.body, &cfg.preds) else {
+        return false;
+    };
+    let pre_label = func.blocks[preheader].label;
+    let has_nonconst_entry_phi = func.blocks[lp.header].instructions.iter().any(|inst| {
+        let Instruction::Phi { incoming, .. } = inst else {
+            return false;
+        };
+        incoming
+            .iter()
+            .any(|(op, b)| *b == pre_label && matches!(op, Operand::Value(_)))
+    });
+    if !has_nonconst_entry_phi {
+        return false;
+    }
+    let mut frontier = vec![preheader];
+    let mut visited: FxHashSet<usize> = FxHashSet::default();
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for cur in frontier {
+            if !visited.insert(cur) {
+                continue;
+            }
+            if vec_blocks.contains(&cur) {
+                return true;
+            }
+            for &p in cfg.preds.row(cur) {
+                let pi = p as usize;
+                if !lp.body.contains(&pi) {
+                    next.push(pi);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    false
+}
 
 /// Would executing this instruction fewer times than the source program
 /// specifies change observable behavior? This is execution-count semantics,
@@ -3384,8 +3472,22 @@ fn try_partial_unroll_two_block(
     // not a reachable decline — "exactly two groups" is complete-unroll
     // territory by construction (pinned by
     // `two_block_small_trips_are_complete_unrolled_not_partial`).
-    let k_pref = if reduction.is_some() || carried_acc {
+    let k_pref = if reduction.is_some() {
         4
+    } else if carried_acc {
+        // Non-associative serial accumulators (e.g. strict IEEE-754 FP sums)
+        // cannot tree-balance across clones, so unrolling only amortizes the
+        // 2-uop loop latch. Keep 4x for tiny bodies (<= 10 IR insns), 2x for
+        // medium (11..=14), and leave expression-heavy FP bodies rolled so
+        // they stay inside the Skylake/Zen loop stream detector without 3-4x
+        // static bloat (libm_round_family::round_family_pass: 80 -> 22 insns).
+        if work_len <= 10 {
+            4
+        } else if work_len <= 14 {
+            2
+        } else {
+            1
+        }
     } else {
         // BB-SLP needs >= 4 consecutive dword stores for one full XMM pack.
         // The generic factor of 2 for a 21..=60-work body leaves only a
@@ -8963,5 +9065,77 @@ mod tests {
             );
         }
         assert_eq!(post_vec_slp_unroll_factor(61), 1);
+    }
+
+    #[test]
+    fn post_vec_skips_scalar_remainder_loop_after_vectorized_loop() {
+        use crate::ir::reexports::IntrinsicOp;
+        // Build a synthetic vectorized loop (bb0 -> bb1(vec loop) -> bb2(epilogue) -> bb3(scalar tail) -> bb4(ret))
+        // and verify `is_vectorizer_remainder_loop` identifies bb3 while leaving standalone loops eligible.
+        let mut func = IrFunction::new("sum_vec_rem".into(), IrType::U64, vec![], false);
+        for i in 0..5 {
+            func.blocks.push(BasicBlock {
+                label: BlockId(i),
+                instructions: Vec::new(),
+                terminator: Terminator::Unreachable,
+                source_spans: Vec::new(),
+                source_inline_ids: Vec::new(),
+            });
+        }
+        // bb0 -> bb1
+        func.blocks[0].terminator = Terminator::Branch(BlockId(1));
+        // bb1: vector loop producing VecZeroI32x8, exits to bb2
+        func.blocks[1].instructions.push(Instruction::Intrinsic {
+            dest: Some(Value(0)),
+            op: IntrinsicOp::VecZeroI32x8,
+            dest_ptr: None,
+            args: vec![],
+        });
+        func.blocks[1].terminator = Terminator::CondBranch {
+            cond: Operand::Const(IrConst::I64(0)),
+            true_label: BlockId(1),
+            false_label: BlockId(2),
+        };
+        // bb2: reduction epilogue -> bb3 (preheader of scalar remainder loop)
+        func.blocks[2].instructions.push(Instruction::Copy {
+            dest: Value(1),
+            src: Operand::Const(IrConst::I64(4)),
+        });
+        func.blocks[2].terminator = Terminator::Branch(BlockId(3));
+        // bb3: scalar remainder header with non-const incoming from bb2
+        func.blocks[3].instructions.push(Instruction::Phi {
+            dest: Value(2),
+            ty: IrType::U64,
+            incoming: vec![
+                (Operand::Value(Value(1)), BlockId(2)),
+                (Operand::Value(Value(3)), BlockId(3)),
+            ],
+        });
+        func.blocks[3].instructions.push(Instruction::BinOp {
+            dest: Value(3),
+            op: IrBinOp::Add,
+            lhs: Operand::Value(Value(2)),
+            rhs: Operand::Const(IrConst::I64(1)),
+            ty: IrType::U64,
+        });
+        func.blocks[3].terminator = Terminator::CondBranch {
+            cond: Operand::Const(IrConst::I64(0)),
+            true_label: BlockId(3),
+            false_label: BlockId(4),
+        };
+        func.blocks[4].terminator = Terminator::Return(Some(Operand::Value(Value(2))));
+        func.next_value_id = 4;
+
+        let cfg = CfgAnalysis::build(&func);
+        let loops = loop_analysis::merge_loops_by_header(loop_analysis::find_natural_loops(
+            cfg.num_blocks,
+            &cfg.preds,
+            &cfg.succs,
+            &cfg.idom,
+        ));
+        let vec_blocks = collect_vector_intrinsic_blocks(&func, &loops);
+        assert!(vec_blocks.contains(&1));
+        let rem_lp = loops.iter().find(|lp| lp.header == 3).expect("rem loop");
+        assert!(is_vectorizer_remainder_loop(&func, rem_lp, &cfg, &vec_blocks));
     }
 }

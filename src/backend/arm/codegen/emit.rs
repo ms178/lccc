@@ -54,6 +54,14 @@ pub(super) const ARM_CALLER_SAVED: [PhysReg; 7] = [
     PhysReg(14),
 ];
 
+/// GP physical registers safe as register bases for `const_offset_fold_reg_base_ok`:
+/// all allocator-managed GP homes (`x4..x8`, `x13..x14`, `x19..x28`), strictly
+/// disjoint from accumulator/staging (`x0..x3`), address/memcpy/F128/IP scratch
+/// (`x9..x12`, `x15..x18`), frame/link (`x29..x30`), and FP/NEON (`32..=55`).
+pub(super) const fn arm_const_fold_base_reg(reg: PhysReg) -> bool {
+    matches!(reg.0, 4..=8 | 13..=14 | 19..=28)
+}
+
 pub(super) fn callee_saved_name(reg: PhysReg) -> &'static str {
     match reg.0 {
         // Caller-saved registers
@@ -2913,6 +2921,15 @@ impl ArchCodegen for ArmCodegen {
     }
     fn supports_indexed_addr(&self) -> bool {
         true
+    }
+
+    fn const_offset_fold_reg_base_ok(&self, base: &Value) -> bool {
+        if self.state.ra_config.no_folded_index_liveness {
+            return false;
+        }
+        self.reg_assignments
+            .get(&base.0)
+            .is_some_and(|&phys| arm_const_fold_base_reg(phys))
     }
 
     /// AArch64 mirror of `indexed_addr` + the `emit_load/store_indexed`

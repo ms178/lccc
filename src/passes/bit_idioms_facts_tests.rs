@@ -1471,3 +1471,120 @@ fn known_bitop_folds_under_branch_facts() {
         );
     }
 }
+
+#[test]
+fn known_bits_add_propagates_unsigned_upper_bound_and_trailing_zeros() {
+    let empty = Facts(vec![]);
+    // `(v0 & 15) + 3` lies in `3..=18` (< 32): bits `5..64` are provably 0.
+    let mut b = Builder::new(IrType::U64);
+    let masked = b.bin(IrBinOp::And, v(0), b.c(15));
+    let sum = b.bin(IrBinOp::Add, masked, b.c(3));
+    b.context_view(
+        |cx, f| {
+            let (kz, ko) = cx.known(sum, IrType::U64, f, 8);
+            assert_eq!(kz & 0xE0, 0xE0, "bits 5..7 must be known zero: {kz:#x}");
+            assert_eq!(ko, 0);
+        },
+        &empty,
+    );
+
+    // `(v0 & ~7) + 8` has 3 low known-zero bits on both operands -> low 3 bits stay 0.
+    let mut b2 = Builder::new(IrType::U64);
+    let aligned = b2.bin(IrBinOp::And, v(0), b2.c(!7u64));
+    let sum2 = b2.bin(IrBinOp::Add, aligned, b2.c(8));
+    b2.context_view(
+        |cx, f| {
+            let (kz, _) = cx.known(sum2, IrType::U64, f, 8);
+            assert_eq!(kz & 7, 7, "low 3 bits must be known zero: {kz:#x}");
+        },
+        &empty,
+    );
+
+    // Unbounded `v0 + 1` can wrap -> no spurious upper-zero bits.
+    let mut b3 = Builder::new(IrType::U64);
+    let unbounded = b3.bin(IrBinOp::Add, v(0), b3.c(1));
+    b3.context_view(
+        |cx, f| {
+            let (kz, ko) = cx.known(unbounded, IrType::U64, f, 8);
+            assert_eq!((kz, ko), (0, 0));
+        },
+        &empty,
+    );
+}
+
+#[test]
+fn bzhi_synthesized_only_for_bounded_single_use_masks_when_bmi2_enabled() {
+    use crate::ir::reexports::{BasicBlock, BlockId, Terminator};
+    let make_brotli_func = |ty: IrType, mask_bits: u64| {
+        let mut b = Builder::new(ty);
+        let step = b.bin(IrBinOp::And, v(1), b.c(mask_bits));
+        let nbits = b.bin(IrBinOp::Add, step, b.c(3));
+        let shl = b.bin(IrBinOp::Shl, b.c(1), nbits);
+        let mask = b.bin(IrBinOp::Sub, shl, b.c(1));
+        let out = b.bin(IrBinOp::And, v(0), mask);
+        let mut f = IrFunction::new("bzhi_cand".into(), ty, vec![], false);
+        f.blocks = vec![BasicBlock {
+            label: BlockId(0),
+            instructions: b.insts,
+            source_spans: vec![],
+            source_inline_ids: Vec::new(),
+            terminator: Terminator::Return(Some(out)),
+        }];
+        f.next_value_id = b.next;
+        f
+    };
+
+    // Positive: `(step & 15) + 3 <= 18 < 64` with BMI2 enabled -> `IrBinOp::Bzhi`.
+    let mut f_ok = make_brotli_func(IrType::U64, 15);
+    assert_eq!(run_with_bmi2(&mut f_ok, true), 1);
+    assert!(
+        f_ok.blocks[0]
+            .instructions
+            .iter()
+            .any(|i| matches!(i, Instruction::BinOp { op: IrBinOp::Bzhi, .. })),
+        "expected Bzhi in {:?}",
+        f_ok.blocks[0].instructions
+    );
+
+    // Negative 1: BMI2 disabled -> must NOT synthesize Bzhi.
+    let mut f_no_bmi2 = make_brotli_func(IrType::U64, 15);
+    assert_eq!(run_with_bmi2(&mut f_no_bmi2, false), 0);
+
+    // Negative 2: per-function `target("no-bmi2")` -> must NOT synthesize Bzhi.
+    let mut f_fn_attr = make_brotli_func(IrType::U64, 15);
+    f_fn_attr.target_features.push("no-bmi2".into());
+    assert_eq!(run_with_bmi2(&mut f_fn_attr, true), 0);
+
+    // Negative 3: 32-bit `(step & 63) + 3` can reach `32..66`, where 32-bit
+    // `bzhil` saturates to `x` instead of masking -> must NOT synthesize Bzhi.
+    let mut f_wide_cnt = make_brotli_func(IrType::U32, 63);
+    assert_eq!(run_with_bmi2(&mut f_wide_cnt, true), 0);
+
+    // Positive 2: `x & ~(-1ULL << (n & 63))` -> `IrBinOp::Bzhi`.
+    let mut b = Builder::new(IrType::U64);
+    let cnt = b.bin(IrBinOp::And, v(1), b.c(63));
+    let neg_shl = b.bin(IrBinOp::Shl, b.c(u64::MAX), cnt);
+    let mask = b.push(|dest| Instruction::UnaryOp {
+        dest,
+        op: IrUnaryOp::Not,
+        src: neg_shl,
+        ty: IrType::U64,
+    });
+    let out = b.bin(IrBinOp::And, v(0), mask);
+    let mut f_not = IrFunction::new("bzhi_not".into(), IrType::U64, vec![], false);
+    f_not.blocks = vec![BasicBlock {
+        label: BlockId(0),
+        instructions: b.insts,
+        source_spans: vec![],
+        source_inline_ids: Vec::new(),
+        terminator: Terminator::Return(Some(out)),
+    }];
+    f_not.next_value_id = b.next;
+    assert_eq!(run_with_bmi2(&mut f_not, true), 1);
+    assert!(
+        f_not.blocks[0]
+            .instructions
+            .iter()
+            .any(|i| matches!(i, Instruction::BinOp { op: IrBinOp::Bzhi, .. }))
+    );
+}

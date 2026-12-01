@@ -357,9 +357,13 @@ impl RiscvCodegen {
             None,
             call_arg_regs,
             Vec::new(),
-            crate::common::fx_hash::FxHashMap::default(),
-            // RISC-V folds constant offsets against allocas only.
-            Vec::new(),
+            // RISC-V folds constant-offset GEPs against register bases (`imm12(base)`);
+            // extend base intervals to the consuming Load/Store instructions.
+            crate::backend::generation::collect_gep_fold_base_links(func),
+            (1u8..=19)
+                .map(crate::backend::regalloc::PhysReg)
+                .filter(|&r| super::emit::riscv_const_fold_base_reg(r))
+                .collect(),
             &self.state.ra_config,
             // Not alias-aware yet: ignored scratch map keeps the pre-alias freshness behavior.
             &mut crate::common::fx_hash::FxHashMap::default(),

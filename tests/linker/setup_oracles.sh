@@ -141,10 +141,8 @@ if want mold; then
   else
     mold_selected="$MOLD_NAME-x86-native"
     mold_receipt="$BIN/$mold_selected.revision"
+    mold_mode_file="$BIN/$mold_selected.mode"
     if ! have "$mold_selected" || [ ! -s "$mold_receipt" ]; then
-      log "building mold $MOLD_REF (cargo features: $MOLD_FEATURES)"
-      command -v cargo >/dev/null || { echo "cargo is required for mold 3.x" >&2; exit 1; }
-      command -v cc >/dev/null || { echo "cc is required to build mold-wrapper.so" >&2; exit 1; }
       MOLD_DIR="$SRC/mold-src$(ref_suffix "$MOLD_REF")"
       if [[ ! -d "$MOLD_DIR/.git" ]]; then
         rm -rf "$MOLD_DIR"
@@ -153,16 +151,37 @@ if want mold; then
       git -C "$MOLD_DIR" fetch --filter=blob:none origin --tags >/dev/null
       checkout_ref "$MOLD_DIR" "$MOLD_REF"
       mold_revision=$(git -C "$MOLD_DIR" rev-parse HEAD)
-      ( cd "$MOLD_DIR" && \
-        RUSTFLAGS="-C target-cpu=native" \
-        cargo build --release --locked -j "$JOBS" -p mold-cli \
-              --no-default-features --features "$MOLD_FEATURES" && \
-        PREFIX="$MOLD_DIR/inst" ./install-mold.sh )
+      if [[ -f "$MOLD_DIR/CMakeLists.txt" && ! -f "$MOLD_DIR/Cargo.toml" ]]; then
+        log "building mold $MOLD_REF (CMake MOLD_TARGETS=X86_64;I386)"
+        command -v cmake >/dev/null || { echo "cmake is required for mold 2.x" >&2; exit 1; }
+        command -v cc >/dev/null || { echo "cc is required for mold 2.x" >&2; exit 1; }
+        ( cd "$MOLD_DIR" && \
+          cmake -S . -B build \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DMOLD_TARGETS="X86_64;I386" \
+                -DMOLD_USE_MIMALLOC=OFF \
+                -DCMAKE_CXX_FLAGS="-O2 $NATIVE" \
+                -DCMAKE_INSTALL_PREFIX="$MOLD_DIR/inst" && \
+          cmake --build build -j "$JOBS" && \
+          cmake --install build )
+        printf '%s\n' "cmake MOLD_TARGETS=X86_64;I386; MOLD_USE_MIMALLOC=OFF" > "$mold_mode_file"
+      else
+        log "building mold $MOLD_REF (cargo features: $MOLD_FEATURES)"
+        command -v cargo >/dev/null || { echo "cargo is required for mold 3.x" >&2; exit 1; }
+        command -v cc >/dev/null || { echo "cc is required to build mold-wrapper.so" >&2; exit 1; }
+        ( cd "$MOLD_DIR" && \
+          RUSTFLAGS="-C target-cpu=native" \
+          cargo build --release --locked -j "$JOBS" -p mold-cli \
+                --no-default-features --features "$MOLD_FEATURES" && \
+          PREFIX="$MOLD_DIR/inst" ./install-mold.sh )
+        printf '%s\n' "features=$MOLD_FEATURES; target-cpu=native" > "$mold_mode_file"
+      fi
       verify_mold_version "$MOLD_DIR/inst/bin/mold"
       install -m755 "$MOLD_DIR/inst/bin/mold" "$BIN/$mold_selected"
       printf '%s\n' "$mold_revision" > "$mold_receipt"
     fi
-    mold_provenance="source $(cat "$mold_receipt"); features=$MOLD_FEATURES; target-cpu=native"
+    mold_mode_text=$(cat "$mold_mode_file" 2>/dev/null || echo "features=$MOLD_FEATURES; target-cpu=native")
+    mold_provenance="source $(cat "$mold_receipt"); $mold_mode_text"
   fi
   verify_mold_version "$BIN/$mold_selected"
   mold_banner=$("$BIN/$mold_selected" --version)
@@ -247,16 +266,42 @@ fi
 # as-is; anything else is built from the release/23.x branch so the oracle
 # tracks the same LLVM major as the pinned Compiler Explorer clang.
 LLD_MAJOR=23
-# `lld --version` output varies by distro ("lld version 23.1.0",
-# "Ubuntu lld version 14.0.6", "LLD 23.1.0"); match the major anywhere.
+# `ld.lld --version` output varies by distro ("lld version 23.1.0",
+# "Debian LLD 23.1.5", "LLD 23.1.6 ..."); note upstream LLVM's generic `lld`
+# driver requires `argv[0] = ld.lld`, so probe `ld.lld` forms first and wrap
+# via `exec` to preserve `$ORIGIN/../lib` RUNPATHs.
+find_matching_lld() {
+  local cand b
+  for cand in \
+      "$(command -v "ld.lld-$LLD_MAJOR" 2>/dev/null || true)" \
+      "$(command -v ld.lld 2>/dev/null || true)" \
+      "$HOME/.cache/lccc/agent-toolchains/bin/ld.lld" \
+      /var/tmp/llvm-"$LLD_MAJOR".*/bin/ld.lld \
+      "$(command -v "lld-$LLD_MAJOR" 2>/dev/null || true)" \
+      "$(command -v lld 2>/dev/null || true)"; do
+    [[ -n $cand && -x $cand ]] || continue
+    b=$("$cand" --version 2>/dev/null | head -1) || b=''
+    if [[ $b =~ (lld|LLD)[^-]*${LLD_MAJOR}\.[0-9] ]]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+lld_provenance=''
 if ! want lld; then
   :
-elif have lld; then
-  log "lld already present: $("$BIN/lld" --version | head -1)"
-elif command -v lld >/dev/null && lld --version 2>/dev/null | grep -Eq "(lld|LLD)[^-]*${LLD_MAJOR}\.[0-9]"; then
-  install -m755 "$(command -v lld)" "$BIN/lld"
-  ln -sf lld "$BIN/ld.lld"
-  log "lld (system): $(lld --version | head -1)"
+elif have ld.lld && "$BIN/ld.lld" --version 2>/dev/null | grep -Eq "(lld|LLD)[^-]*${LLD_MAJOR}\.[0-9]"; then
+  lld_provenance=$("$BIN/ld.lld" --version | head -1)
+  log "lld already present: $lld_provenance"
+elif found_lld=$(find_matching_lld); then
+  found_lld=$(CDPATH= cd -- "$(dirname "$found_lld")" && pwd)/$(basename "$found_lld")
+  printf '#!/bin/bash\nexec %q "$@"\n' "$found_lld" > "$BIN/ld.lld"
+  chmod 755 "$BIN/ld.lld"
+  ln -sfn ld.lld "$BIN/lld"
+  lld_provenance="$("$BIN/ld.lld" --version | head -1) ($found_lld)"
+  log "lld (pre-installed): $lld_provenance"
 else
   log "building lld from LLVM release/${LLD_MAJOR}.x (X86 backend only)"
   command -v cmake >/dev/null || { echo "cmake is required" >&2; exit 1; }
@@ -295,9 +340,14 @@ else
   cmake --build "$SRC/llvm-src/build" --target lld -j "$JOBS"
   cmake --install "$SRC/llvm-src/build" --component lld \
       2>/dev/null || cmake --install "$SRC/llvm-src/build"
-  install -m755 "$SRC/llvm-inst/bin/lld" "$BIN/lld"
-  ln -sf lld "$BIN/ld.lld"
-  log "lld: $(\"$BIN/lld\" --version | head -1)"
+  cat > "$BIN/ld.lld" <<WRAP
+#!/bin/sh
+exec "$SRC/llvm-inst/bin/ld.lld" "\$@"
+WRAP
+  chmod 755 "$BIN/ld.lld"
+  ln -sfn ld.lld "$BIN/lld"
+  lld_provenance="$(git -C "$SRC/llvm-src" rev-parse HEAD 2>/dev/null || echo unknown) (release/${LLD_MAJOR}.x, X86 backend only)"
+  log "lld: $(\"$BIN/ld.lld\" --version | head -1)"
 fi
 
 # Record the resolved oracle revisions so session docs can cite exact
@@ -311,7 +361,9 @@ fi
   for d in "$SRC"/wild-src*; do
     [[ -d "$d/.git" ]] && echo "wild:  $(basename "$d"): $(git -C "$d" describe --tags --always 2>/dev/null) $(git -C "$d" rev-parse --short HEAD 2>/dev/null)"
   done
-  if [[ -d "$SRC/llvm-src/.git" ]]; then
+  if [ -n "$lld_provenance" ]; then
+    echo "lld:   $lld_provenance"
+  elif [[ -d "$SRC/llvm-src/.git" ]]; then
     echo "lld:   $(git -C "$SRC/llvm-src" rev-parse HEAD 2>/dev/null || echo unknown) (release/${LLD_MAJOR}.x, X86 backend only)"
   fi
   echo "binutils (bfd/as reference): $BINUTILS_VERSION"

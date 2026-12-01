@@ -33815,8 +33815,7 @@ fn transform_map_vector(
             cmp_op: &cmp_op,
             minmax_op: &minmax_op,
             blendv_op,
-            sat_sub_op: if !neon
-                && x86_64_vector_intrinsics_available()
+            sat_sub_op: if (neon || x86_64_vector_intrinsics_available())
                 && pattern.elem_ty == IrType::U16
             {
                 Some(if avx2 {

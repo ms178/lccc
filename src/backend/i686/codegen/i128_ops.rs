@@ -542,6 +542,106 @@ impl I686Codegen {
     /// Add/Sub/And/Or/Xor/Mul. Returns false (caller falls back to the i128
     /// path) for shapes it cannot express: `mull` has no immediate form, so
     /// a constant RHS multiplies through %ecx.
+    /// i64 shift/rotate helpers (i686): stage variable shift counts directly
+    /// into `%ecx` BEFORE loading `%eax:%edx`, avoiding 8-byte stack staging.
+    pub(super) fn emit_i64_rotate(
+        &mut self,
+        dest: &Value,
+        is_left: bool,
+        lhs: &Operand,
+        rhs: &Operand,
+    ) {
+        if let Some(raw) = crate::backend::traits::get_const_i128_shift_amount(rhs) {
+            let k = if is_left {
+                raw & 63
+            } else {
+                (64 - (raw & 63)) & 63
+            };
+            self.emit_load_acc_pair(lhs);
+            if k == 32 {
+                self.state.emit("    xchgl %eax, %edx");
+            } else if k > 0 && k < 32 {
+                self.state.emit("    movl %edx, %ecx");
+                emit!(self.state, "    shldl ${}, %eax, %edx", k);
+                emit!(self.state, "    shldl ${}, %ecx, %eax", k);
+            } else if k > 32 {
+                let r = 64 - k;
+                self.state.emit("    movl %eax, %ecx");
+                emit!(self.state, "    shrdl ${}, %edx, %eax", r);
+                emit!(self.state, "    shrdl ${}, %ecx, %edx", r);
+            }
+            self.emit_store_acc_pair(dest);
+            self.state.reg_cache.invalidate_all();
+            return;
+        }
+        let label_id = self.state.next_label_id();
+        let noswap = format!(".Lrot64_noswap_{}", label_id);
+        self.operand_to_ecx(rhs);
+        self.emit_load_acc_pair(lhs);
+        self.state.emit("    testb $32, %cl");
+        emit!(self.state, "    je {}", noswap);
+        self.state.emit("    xchgl %eax, %edx");
+        emit!(self.state, "{}:", noswap);
+        self.state.emit("    pushl %edx");
+        if is_left {
+            self.state.emit("    shldl %cl, %eax, (%esp)");
+            self.state.emit("    shldl %cl, %edx, %eax");
+        } else {
+            self.state.emit("    shrdl %cl, %eax, (%esp)");
+            self.state.emit("    shrdl %cl, %edx, %eax");
+        }
+        self.state.emit("    popl %edx");
+        self.emit_store_acc_pair(dest);
+        self.state.reg_cache.invalidate_all();
+    }
+
+    fn try_emit_i64_shift_fast(
+        &mut self,
+        dest: &Value,
+        op: IrBinOp,
+        lhs: &Operand,
+        rhs: &Operand,
+    ) -> bool {
+        if crate::backend::traits::get_const_i128_shift_amount(rhs).is_some() {
+            return false;
+        }
+        let label_id = self.state.next_label_id();
+        let done = format!(".Lshift64_fast_{}", label_id);
+        self.operand_to_ecx(rhs);
+        self.emit_load_acc_pair(lhs);
+        match op {
+            IrBinOp::Shl => {
+                self.state.emit("    shldl %cl, %eax, %edx");
+                self.state.emit("    shll %cl, %eax");
+                self.state.emit("    testb $32, %cl");
+                emit!(self.state, "    je {}", done);
+                self.state.emit("    movl %eax, %edx");
+                self.state.emit("    xorl %eax, %eax");
+            }
+            IrBinOp::LShr => {
+                self.state.emit("    shrdl %cl, %edx, %eax");
+                self.state.emit("    shrl %cl, %edx");
+                self.state.emit("    testb $32, %cl");
+                emit!(self.state, "    je {}", done);
+                self.state.emit("    movl %edx, %eax");
+                self.state.emit("    xorl %edx, %edx");
+            }
+            IrBinOp::AShr => {
+                self.state.emit("    shrdl %cl, %edx, %eax");
+                self.state.emit("    sarl %cl, %edx");
+                self.state.emit("    testb $32, %cl");
+                emit!(self.state, "    je {}", done);
+                self.state.emit("    movl %edx, %eax");
+                self.state.emit("    sarl $31, %edx");
+            }
+            _ => return false,
+        }
+        emit!(self.state, "{}:", done);
+        self.emit_store_acc_pair(dest);
+        self.state.reg_cache.invalidate_all();
+        true
+    }
+
     pub(super) fn try_emit_i64_binop_fast(
         &mut self,
         dest: &Value,
@@ -551,6 +651,9 @@ impl I686Codegen {
     ) -> bool {
         if std::env::var_os("CCC_NO_I64_FAST").is_some() {
             return false;
+        }
+        if matches!(op, IrBinOp::Shl | IrBinOp::LShr | IrBinOp::AShr) {
+            return self.try_emit_i64_shift_fast(dest, op, lhs, rhs);
         }
         if !matches!(
             op,

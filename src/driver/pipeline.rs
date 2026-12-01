@@ -4013,6 +4013,7 @@ impl Driver {
             // when the backend can fuse (i686 never defers — its backend
             // cannot emit ANDN).
             self.resolved_bmi1(),
+            self.resolved_bmi2(),
             // AVX-512VL (F base implied, GCC semantics) for the ARX
             // vectorizers' rotate-shape choice — mirrors
             // CodegenOptions::avx512vl.  Under `-mno-sse` there is no

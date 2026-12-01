@@ -890,6 +890,40 @@ fn peel_int_cast_chain(
     op
 }
 
+/// Unwrap a non-zero condition carrier: on ILP32 targets (`i686`), a 64-bit
+/// guard `x ? __builtin_clzll(x) : 64` lowers its condition as `Cmp(Ne, x, 0)`
+/// because `Select.cond` is 32-bit. Since `Cmp` produces `0` or `1`, any
+/// integer cast of it preserves truthiness, and `Ne(x, 0)` / `Ugt(x, 0)` /
+/// `Ult(0, x)` hold iff `x != 0`.
+fn peel_nonzero_cond_val(
+    cond: Operand,
+    cast_defs: &[Option<CastDef>],
+    cmp_defs: &[Option<CmpDef>],
+) -> Operand {
+    let is_zero_const = |o: Operand| matches!(o, Operand::Const(c) if c.to_i128() == Some(0));
+    if let Operand::Value(cv) = peel_int_cast_chain(cond, cast_defs, false)
+        && let Some(Some(CmpDef { op, lhs, rhs, ty })) = cmp_defs.get(cv.0 as usize)
+        && ty.is_integer()
+    {
+        match *op {
+            IrCmpOp::Ne if is_zero_const(*rhs) => {
+                return peel_int_cast_chain(*lhs, cast_defs, true);
+            }
+            IrCmpOp::Ne if is_zero_const(*lhs) => {
+                return peel_int_cast_chain(*rhs, cast_defs, true);
+            }
+            IrCmpOp::Ugt if is_zero_const(*rhs) => {
+                return peel_int_cast_chain(*lhs, cast_defs, true);
+            }
+            IrCmpOp::Ult if is_zero_const(*lhs) => {
+                return peel_int_cast_chain(*rhs, cast_defs, true);
+            }
+            _ => {}
+        }
+    }
+    peel_int_cast_chain(cond, cast_defs, true)
+}
+
 /// Redundant zero-guard select elimination for the bit intrinsics.
 ///
 /// `select(cond != 0 → t, else W)` where `t` is a Clz/Ctz result chain over
@@ -1074,9 +1108,10 @@ pub(crate) fn remove_redundant_bitop_guards(func: &mut IrFunction) -> usize {
                     false_val,
                     ty,
                 } => {
+                    let eff_cond = peel_nonzero_cond_val(*cond, &cast_defs, &cmp_defs);
                     if let Some(replacement) = safe_clz_guard_replacement(
                         *dest,
-                        *cond,
+                        eff_cond,
                         *true_val,
                         *false_val,
                         *ty,
@@ -1087,7 +1122,7 @@ pub(crate) fn remove_redundant_bitop_guards(func: &mut IrFunction) -> usize {
                         *inst = replacement;
                         changes += 1;
                     } else if let Some(src) = clz_ctz_zero_guard_replacement(
-                        cond,
+                        &eff_cond,
                         true_val,
                         false_val,
                         &cast_defs,
@@ -1095,7 +1130,7 @@ pub(crate) fn remove_redundant_bitop_guards(func: &mut IrFunction) -> usize {
                     )
                     .or_else(|| {
                         zero_value_replacement(
-                            cond,
+                            &eff_cond,
                             true_val,
                             false_val,
                             *ty,
@@ -1106,7 +1141,7 @@ pub(crate) fn remove_redundant_bitop_guards(func: &mut IrFunction) -> usize {
                     })
                     .or_else(|| {
                         let root = nonzero_guard_refinement(
-                            cond,
+                            &eff_cond,
                             true_val,
                             false_val,
                             &cast_defs,
@@ -3195,13 +3230,14 @@ fn try_simplify_with_types(
             // select(cond != 0 -> clz/ctz(x), else W) => clz/ctz(x): the IR
             // defines Clz(0)/Ctz(0) == width, so the intrinsic arm already
             // produces W for zero and the guarded ternary is redundant.
+            let eff_cond = peel_nonzero_cond_val(*cond, cast_defs, cmp_defs);
             if let Some(replacement) = safe_clz_guard_replacement(
-                *dest, *cond, *true_val, *false_val, *ty, cast_defs, unary_defs, binop_defs,
+                *dest, eff_cond, *true_val, *false_val, *ty, cast_defs, unary_defs, binop_defs,
             ) {
                 return Some(replacement);
             }
             if let Some(t) =
-                clz_ctz_zero_guard_replacement(cond, true_val, false_val, cast_defs, unary_defs)
+                clz_ctz_zero_guard_replacement(&eff_cond, true_val, false_val, cast_defs, unary_defs)
             {
                 return Some(Instruction::Copy {
                     dest: *dest,
@@ -8447,6 +8483,58 @@ mod tests {
         assert_eq!(near(Operand::Value(Value(6))), None);
         // Truncated-condition value id 5 peels to nothing (same-size only).
         assert_eq!(near(Operand::Value(Value(5))), None);
+    }
+
+    #[test]
+    fn test_peel_nonzero_cond_val_unwraps_ilp32_i64_zero_guards() {
+        let mut cast_defs: Vec<Option<CastDef>> = vec![None; 8];
+        // Value(3): I64 Clz(Value(1)) -> Cast to I32 Value(4)
+        cast_defs[4] = Some(CastDef {
+            src: Operand::Value(Value(3)),
+            from_ty: IrType::I64,
+            to_ty: IrType::I32,
+        });
+        // Value(6): widening cast of Cmp result Value(5) (I8 -> I32)
+        cast_defs[6] = Some(CastDef {
+            src: Operand::Value(Value(5)),
+            from_ty: IrType::I8,
+            to_ty: IrType::I32,
+        });
+        let mut unary_defs: Vec<Option<UnaryDef>> = vec![None; 8];
+        unary_defs[3] = Some(UnaryDef {
+            op: IrUnaryOp::Clz,
+            src: Operand::Value(Value(1)),
+            ty: IrType::U64,
+        });
+        for (op, lhs, rhs, should_fold) in [
+            (IrCmpOp::Ne, Operand::Value(Value(1)), Operand::Const(IrConst::I64(0)), true),
+            (IrCmpOp::Ne, Operand::Const(IrConst::I64(0)), Operand::Value(Value(1)), true),
+            (IrCmpOp::Ugt, Operand::Value(Value(1)), Operand::Const(IrConst::I64(0)), true),
+            (IrCmpOp::Ult, Operand::Const(IrConst::I64(0)), Operand::Value(Value(1)), true),
+            (IrCmpOp::Eq, Operand::Value(Value(1)), Operand::Const(IrConst::I64(0)), false),
+            (IrCmpOp::Ne, Operand::Value(Value(1)), Operand::Const(IrConst::I64(1)), false),
+        ] {
+            let mut cmp_defs: Vec<Option<CmpDef>> = vec![None; 8];
+            cmp_defs[5] = Some(CmpDef {
+                op,
+                lhs,
+                rhs,
+                ty: IrType::U64,
+            });
+            let eff = peel_nonzero_cond_val(Operand::Value(Value(6)), &cast_defs, &cmp_defs);
+            let got = clz_ctz_zero_guard_replacement(
+                &eff,
+                &Operand::Value(Value(4)),
+                &Operand::Const(IrConst::I32(64)),
+                &cast_defs,
+                &unary_defs,
+            );
+            assert_eq!(
+                got.is_some(),
+                should_fold,
+                "case ({op:?}, {lhs:?}, {rhs:?}) got {got:?}"
+            );
+        }
     }
 
     #[test]

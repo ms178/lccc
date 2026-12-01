@@ -430,13 +430,17 @@ impl ArmCodegen {
             None,
             call_arg_regs,
             Vec::new(),
-            // ARM emits indexed addressing [base, index, lsl #N] directly at
-            // the Load/Store with no IR-visible use of the index there; the
-            // allocator must keep the index live to the consumer's end.
-            // AArch64 has no segment indexed emitters (ArchCodegen default: false).
-            crate::backend::generation::collect_folded_index_links(func, false),
-            // AArch64 folds constant offsets against allocas only.
-            Vec::new(),
+            // ARM emits both indexed `[base, index, lsl #N]` and register-base
+            // constant-offset `[base, #imm]`/`ldur`/`stur` accesses directly at
+            // the Load/Store with no IR-visible use there; extend both base and
+            // index intervals to the consuming memory instructions.
+            crate::backend::generation::collect_folded_gep_links_all(func, false),
+            super::emit::ARM_CALLEE_SAVED
+                .iter()
+                .chain(super::emit::ARM_CALLER_SAVED.iter())
+                .copied()
+                .filter(|&r| super::emit::arm_const_fold_base_reg(r))
+                .collect(),
             &self.state.ra_config,
             // Not alias-aware yet: ignored scratch map keeps the pre-alias freshness behavior.
             &mut crate::common::fx_hash::FxHashMap::default(),

@@ -202,3 +202,62 @@ printf '%s\\n' "$RUSTFLAGS" >> "$MOLD_TEST_CARGO_LOG.rustflags"
                        "Debian LLD 22.0.1 (LLVM tools 23.1.5 installed)"):
             with self.subTest(banner=banner):
                 self.setup_tools("cache", banner, expect_ok=False)
+
+    def test_rootless_ld_lld_discovery_handles_generic_lld_driver(self):
+        # Upstream LLVM's `lld` rejects `--version` (`lld is a generic driver`),
+        # while `ld.lld --version` prints `LLD 23.1.6 ...`.
+        self.script(self.stub_bin / "lld", "echo 'lld is a generic driver.' >&2\nexit 1\n")
+        self.script(self.stub_bin / "ld.lld", "echo 'LLD 23.1.6 (compatible with GNU linkers)'\n")
+        run = subprocess.run(
+            ["bash", str(self.root / "tests/linker/setup_oracles.sh"), "--only", "lld",
+             "--prefix", str(self.prefix), "-j", "2"],
+            cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        banner = subprocess.check_output([self.prefix / "bin/ld.lld", "--version"], text=True)
+        self.assertIn("LLD 23.1.6", banner)
+        revs = (self.prefix / "bin/ORACLE_REVISIONS.txt").read_text()
+        self.assertIn("LLD 23.1.6", revs)
+
+    def test_cmake_mold_2x_source_fallback_restricts_targets_and_disables_mimalloc(self):
+        cmake_log = self.root / "cmake.log"
+        self.script(self.stub_bin / "cmake", f"""
+set -eu
+printf '%s\\n' "$*" >> '{cmake_log}'
+for arg in "$@"; do
+  case "$arg" in
+    -DCMAKE_INSTALL_PREFIX=*)
+      inst="${{arg#-DCMAKE_INSTALL_PREFIX=}}"
+      mkdir -p "$inst/bin"
+      printf '#!/bin/sh\\necho "mold 2.40.4 cmake-build"\\n' > "$inst/bin/mold"
+      chmod +x "$inst/bin/mold"
+      ;;
+  esac
+done
+""")
+        self.script(self.stub_bin / "git", """
+set -eu
+case " $* " in
+  *' clone '*)
+    for dst in "$@"; do :; done
+    mkdir -p "$dst/.git"
+    printf 'cmake_minimum_required(VERSION 3.16)\\n' > "$dst/CMakeLists.txt"
+    ;;
+  *' rev-parse '*) echo abcdef0123456789abcdef0123456789abcdef01 ;;
+  *' fetch '*|*' checkout '*) ;;
+  *) echo "unexpected git $*" >&2; exit 1 ;;
+esac
+""")
+        run = subprocess.run(
+            ["bash", str(self.root / "tests/linker/setup_oracles.sh"), "--only", "mold",
+             "--prefix", str(self.prefix), "-j", "2"],
+            cwd=self.root,
+            env=dict(self.env, MOLD_REF="v2.40.4", MOLD_PREFER="source"),
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        logged = cmake_log.read_text()
+        self.assertIn("-DMOLD_TARGETS=X86_64;I386", logged)
+        self.assertIn("-DMOLD_USE_MIMALLOC=OFF", logged)
+        revs = (self.prefix / "bin/ORACLE_REVISIONS.txt").read_text()
+        self.assertIn("cmake MOLD_TARGETS=X86_64;I386; MOLD_USE_MIMALLOC=OFF", revs)

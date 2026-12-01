@@ -176,6 +176,30 @@ impl Context<'_> {
                         } & mask;
                         (!n & mask, n)
                     }
+                    IrBinOp::Add => {
+                        let max_a = mask & !a.0;
+                        let max_b = mask & !b.0;
+                        let upper_zero = match max_a.checked_add(max_b) {
+                            Some(0) => mask,
+                            Some(max_sum) if max_sum < mask => {
+                                let width_needed = 64 - max_sum.leading_zeros();
+                                if width_needed >= 64 {
+                                    0
+                                } else {
+                                    !((1u64 << width_needed) - 1) & mask
+                                }
+                            }
+                            _ => 0,
+                        };
+                        let both_zero = a.0 & b.0 & mask;
+                        let tz = (!both_zero).trailing_zeros();
+                        let low_zero = if tz >= 64 {
+                            u64::MAX
+                        } else {
+                            (1u64 << tz) - 1
+                        } & mask;
+                        (upper_zero | low_zero, 0)
+                    }
                     _ => (0, 0),
                 }
             }
@@ -594,7 +618,7 @@ fn fold(
     // The questions this function asks first leave the recognizers behind
     // them the budget they had.
     cx.visits.set(512);
-    if let Some(replacement) = count_observe::fold(inst, cx) {
+    if let Some(replacement) = count_observe::fold_with_facts(inst, cx, facts) {
         return Some(replacement);
     }
     let budget = cx.visits.get();
@@ -1166,8 +1190,132 @@ pub(super) fn diff_branch_disabled() -> bool {
     *FLAG
 }
 
+/// Synthesize BMI2 `Bzhi(x, count)` for `x & ((1 << count) - 1)` and
+/// `x & ~(-1 << count)` when `(count & 0xFF)` is provably `< width` (so
+/// `BZHI`'s 8-bit saturating index agrees bit-for-bit with the shift mask).
+fn fold_bzhi_mask(
+    inst: &Instruction,
+    cx: &Context<'_>,
+    facts: &Facts,
+) -> Option<Vec<Instruction>> {
+    let Instruction::BinOp {
+        dest,
+        op: IrBinOp::And,
+        lhs,
+        rhs,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !matches!(ty, IrType::I32 | IrType::U32 | IrType::I64 | IrType::U64) {
+        return None;
+    }
+    let w = ty.size() * 8;
+    let ring = u64::MAX >> (64 - w);
+    let req_zero: u64 = if w == 64 { 0xC0 } else { 0xE0 };
+    for (x, mask_op) in [(*lhs, *rhs), (*rhs, *lhs)] {
+        let Operand::Value(mv) = mask_op else {
+            continue;
+        };
+        if cx.uses.get(mv.0 as usize) != Some(&1) {
+            continue;
+        }
+        cx.visits.set(256);
+        let (shl_op, want_base) = match cx.def(mask_op) {
+            Some(Instruction::BinOp {
+                op: IrBinOp::Sub,
+                lhs: s,
+                rhs: one,
+                ty: mty,
+                ..
+            }) if same_width_scalar(*mty, *ty) && const_in_ring(*one, w) == Some(1) => (*s, 1u64),
+            Some(Instruction::BinOp {
+                op: IrBinOp::Add,
+                lhs: a,
+                rhs: b,
+                ty: mty,
+                ..
+            }) if same_width_scalar(*mty, *ty) => {
+                if const_in_ring(*b, w) == Some(ring) {
+                    (*a, 1u64)
+                } else if const_in_ring(*a, w) == Some(ring) {
+                    (*b, 1u64)
+                } else {
+                    continue;
+                }
+            }
+            Some(Instruction::UnaryOp {
+                op: IrUnaryOp::Not,
+                src: s,
+                ty: mty,
+                ..
+            }) if same_width_scalar(*mty, *ty) => (*s, ring),
+            Some(Instruction::BinOp {
+                op: IrBinOp::Xor,
+                lhs: a,
+                rhs: b,
+                ty: mty,
+                ..
+            }) if same_width_scalar(*mty, *ty) => {
+                if const_in_ring(*b, w) == Some(ring) {
+                    (*a, ring)
+                } else if const_in_ring(*a, w) == Some(ring) {
+                    (*b, ring)
+                } else {
+                    continue;
+                }
+            }
+            _ => continue,
+        };
+        let Operand::Value(sv) = shl_op else {
+            continue;
+        };
+        if cx.uses.get(sv.0 as usize) != Some(&1) {
+            continue;
+        }
+        let Some(Instruction::BinOp {
+            op: IrBinOp::Shl,
+            lhs: base,
+            rhs: count,
+            ty: sty,
+            ..
+        }) = cx.def(shl_op)
+        else {
+            continue;
+        };
+        if !same_width_scalar(*sty, *ty)
+            || const_in_ring(*base, w) != Some(want_base)
+            || !matches!(count, Operand::Value(_))
+        {
+            continue;
+        }
+        let count_ty = cx
+            .def(*count)
+            .and_then(|d| d.result_type())
+            .unwrap_or(*ty);
+        if !scalar(count_ty) {
+            continue;
+        }
+        let (kz, _) = cx.known(*count, count_ty, facts, 8);
+        if (kz & req_zero) == req_zero {
+            return Some(vec![bin(*dest, IrBinOp::Bzhi, x, *count, *ty)]);
+        }
+    }
+    None
+}
+
 pub(super) fn run(func: &mut IrFunction) -> usize {
+    run_with_bmi2(func, false)
+}
+
+pub(super) fn run_with_bmi2(func: &mut IrFunction, has_bmi2: bool) -> usize {
     use crate::ir::reexports::Terminator;
+    let has_bmi2 = has_bmi2
+        && !func
+            .target_features
+            .iter()
+            .any(|f| matches!(f.as_str(), "-bmi2" | "no-bmi2"));
     if func
         .blocks
         .iter()
@@ -1249,7 +1397,9 @@ pub(super) fn run(func: &mut IrFunction) -> usize {
             let Some(after) = next.checked_add(1) else {
                 return 0;
             };
-            if let Some(replacement) = fold(i, &cx, &facts, Value(next)) {
+            let candidate = fold(i, &cx, &facts, Value(next))
+                .or_else(|| has_bmi2.then(|| fold_bzhi_mask(i, &cx, &facts)).flatten());
+            if let Some(replacement) = candidate {
                 // All but the final root definition are fresh temporaries.
                 // Boolean recipes can introduce two, not merely one.
                 let Ok(temporaries) = u32::try_from(replacement.len().saturating_sub(1)) else {
