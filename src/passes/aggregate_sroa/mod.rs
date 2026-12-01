@@ -205,8 +205,9 @@ fn scalar_memcpy_root(
 ///   pins a whole struct to the stack (measured on brotli's bit reader).
 /// * Otherwise both roots must be known and non-alloca: the original rule.
 ///
-/// The source is allowed to be unknown in the copy-in case: an 8-byte copy
-/// from any pointer is one scalar load, whatever its provenance.
+/// The source is allowed to be unknown in the copy-in case: a copy of up to
+/// 16 bytes from any pointer is one or two scalar load/store pairs, whatever
+/// its provenance.
 ///
 /// `objects` maps each alloca to `(size_in_bytes, is_volatile)`.
 fn scalar_memcpy_lowerable(
@@ -225,10 +226,123 @@ fn scalar_memcpy_lowerable(
     d.is_some() && s.is_some()
 }
 
-/// Replace small memcpy operations with one typed scalar load and store, where
-/// `scalar_memcpy_lowerable` admits them. This avoids materializing tiny copies
-/// as calls or spill-backed temporaries. Whole-object copies and copies out of
-/// an alloca are left to the SROA forms, which key on the `Memcpy` itself.
+/// How a small `memcpy` is lowered: one typed access, or two 8-byte accesses.
+///
+/// `Two(tail)` covers 9 to 16 bytes with the chunks at offsets 0 and `size - 8`.
+/// The chunks overlap in the middle, which is sound because the copy's source
+/// and destination do not overlap (overlapping `memcpy` is undefined) and both
+/// chunks lie entirely inside `[0, size)`, so no byte outside the copy is read
+/// or written. Two chunks are four instructions and no call, versus a `memcpy`
+/// call or a stack temporary for the same bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScalarCopy {
+    One(IrType),
+    Two(usize),
+}
+
+impl ScalarCopy {
+    fn of_size(size: usize) -> Option<Self> {
+        match size {
+            1 => Some(Self::One(IrType::I8)),
+            2 => Some(Self::One(IrType::I16)),
+            4 => Some(Self::One(IrType::I32)),
+            8 => Some(Self::One(IrType::I64)),
+            9..=16 => Some(Self::Two(size - 8)),
+            _ => None,
+        }
+    }
+
+    /// Fresh SSA values the lowering defines.
+    fn values(self) -> u32 {
+        match self {
+            Self::One(_) => 1,
+            Self::Two(_) => 4,
+        }
+    }
+
+    /// The instructions of the lowering. They define `first..first + values()`
+    /// in order, so the caller can allocate that range and no other.
+    fn lower(self, dest: Value, src: Value, first: u32) -> Vec<Instruction> {
+        let seg = AddressSpace::Default;
+        match self {
+            Self::One(ty) => {
+                let load = Value(first);
+                vec![
+                    Instruction::Load {
+                        dest: load,
+                        ptr: src,
+                        ty,
+                        seg_override: seg,
+                        volatile: false,
+                    },
+                    Instruction::Store {
+                        val: Operand::Value(load),
+                        ptr: dest,
+                        ty,
+                        seg_override: seg,
+                        volatile: false,
+                    },
+                ]
+            }
+            Self::Two(tail) => {
+                let src_tail = Value(first);
+                let dest_tail = Value(first + 1);
+                let head_load = Value(first + 2);
+                let tail_load = Value(first + 3);
+                let at_tail = Operand::Const(IrConst::ptr_int(tail as i64));
+                vec![
+                    Instruction::GetElementPtr {
+                        dest: src_tail,
+                        base: src,
+                        offset: at_tail.clone(),
+                        ty: IrType::Ptr,
+                    },
+                    Instruction::GetElementPtr {
+                        dest: dest_tail,
+                        base: dest,
+                        offset: at_tail,
+                        ty: IrType::Ptr,
+                    },
+                    Instruction::Load {
+                        dest: head_load,
+                        ptr: src,
+                        ty: IrType::I64,
+                        seg_override: seg,
+                        volatile: false,
+                    },
+                    Instruction::Store {
+                        val: Operand::Value(head_load),
+                        ptr: dest,
+                        ty: IrType::I64,
+                        seg_override: seg,
+                        volatile: false,
+                    },
+                    Instruction::Load {
+                        dest: tail_load,
+                        ptr: src_tail,
+                        ty: IrType::I64,
+                        seg_override: seg,
+                        volatile: false,
+                    },
+                    Instruction::Store {
+                        val: Operand::Value(tail_load),
+                        ptr: dest_tail,
+                        ty: IrType::I64,
+                        seg_override: seg,
+                        volatile: false,
+                    },
+                ]
+            }
+        }
+    }
+}
+
+/// Replace small memcpy operations with scalar accesses, where
+/// `scalar_memcpy_lowerable` admits them: one typed load/store for 1, 2, 4 and
+/// 8 bytes, two overlapping 8-byte pairs for 9 to 16 bytes (see
+/// [`ScalarCopy`]). This avoids materializing tiny copies as calls or
+/// spill-backed temporaries. Whole-object copies and copies out of an alloca
+/// are left to the SROA forms, which key on the `Memcpy` itself.
 ///
 /// Alignment: `memcpy` permits arbitrarily aligned operands, and the typed
 /// scalar `Load`/`Store` pair emitted here preserves exactly that contract
@@ -262,8 +376,8 @@ fn lower_scalar_memcpy(func: &mut IrFunction) -> usize {
         }
     }
     // Shared by every memcpy root query in this function: `defs`/`allocas`
-    // are immutable snapshots here, and the fresh load ids minted below are
-    // never queried, so one memo serves the whole rewrite.
+    // are immutable snapshots here, and the fresh ids minted below are never
+    // queried, so one memo serves the whole rewrite.
     let mut root_memo: FxHashMap<u32, Option<u32>> = FxHashMap::default();
     let mut changed = 0;
     for block in &mut func.blocks {
@@ -275,16 +389,9 @@ fn lower_scalar_memcpy(func: &mut IrFunction) -> usize {
         let mut spans = Vec::with_capacity(old.len());
         let mut ids = Vec::with_capacity(old.len());
         for (index, inst) in old.into_iter().enumerate() {
-            let Some((dest, src, ty)) = (match &inst {
+            let lowering = match &inst {
                 Instruction::Memcpy { dest, src, size } => {
-                    let ty = match size {
-                        1 => Some(IrType::I8),
-                        2 => Some(IrType::I16),
-                        4 => Some(IrType::I32),
-                        8 => Some(IrType::I64),
-                        _ => None,
-                    };
-                    ty.and_then(|ty| {
+                    ScalarCopy::of_size(*size).and_then(|shape| {
                         let d = scalar_memcpy_root(
                             dest.0,
                             &defs,
@@ -299,11 +406,16 @@ fn lower_scalar_memcpy(func: &mut IrFunction) -> usize {
                             &mut FxHashSet::default(),
                             &mut root_memo,
                         );
-                        scalar_memcpy_lowerable(d, s, *size, &objects).then_some((*dest, *src, ty))
+                        scalar_memcpy_lowerable(d, s, *size, &objects)
+                            .then_some((*dest, *src, shape))
                     })
                 }
                 _ => None,
-            }) else {
+            };
+            // The lowering needs `values()` fresh ids. `next_value_id` is a
+            // u32 namespace: refuse rather than wrap or reuse an id.
+            let fits = lowering.filter(|(_, _, shape)| next.checked_add(shape.values()).is_some());
+            let Some((dest, src, shape)) = fits else {
                 out.push(inst);
                 if has_spans {
                     spans.push(old_spans[index]);
@@ -313,42 +425,17 @@ fn lower_scalar_memcpy(func: &mut IrFunction) -> usize {
                 }
                 continue;
             };
-            // `next_value_id` is a u32 namespace. Refuse the rewrite rather
-            // than wrap or reuse an existing SSA id at the boundary.
-            if next == u32::MAX {
-                out.push(inst);
+            let emitted = shape.lower(dest, src, next);
+            next += shape.values();
+            for _ in 0..emitted.len() {
                 if has_spans {
                     spans.push(old_spans[index]);
                 }
                 if has_ids {
                     ids.push(old_ids[index]);
                 }
-                continue;
             }
-            let load = Value(next);
-            next += 1;
-            out.push(Instruction::Load {
-                dest: load,
-                ptr: src,
-                ty,
-                seg_override: AddressSpace::Default,
-                volatile: false,
-            });
-            out.push(Instruction::Store {
-                val: Operand::Value(load),
-                ptr: dest,
-                ty,
-                seg_override: AddressSpace::Default,
-                volatile: false,
-            });
-            if has_spans {
-                spans.push(old_spans[index]);
-                spans.push(old_spans[index]);
-            }
-            if has_ids {
-                ids.push(old_ids[index]);
-                ids.push(old_ids[index]);
-            }
+            out.extend(emitted);
             changed += 1;
         }
         block.replace_insts_inline(out, spans, ids);
@@ -414,7 +501,7 @@ impl Scan {
     /// The escape set form 4 (`split`) uses: identical to `escapes` except
     /// that a constant library memset's pointer argument does not escape,
     /// because form 4 either rewrites that call as per-field constant stores
-    /// (a whole-object memset) or refuses the object.
+    /// (a memset over whole fields) or refuses the object.
     fn split_escapes(&self) -> &FxHashSet<u32> {
         self.split_escapes.as_ref().unwrap_or(&self.escapes)
     }
@@ -2099,6 +2186,196 @@ mod scalar_memcpy_tests {
                 want,
                 "d={d:?} s={s:?} size={size}"
             );
+        }
+    }
+
+    #[test]
+    fn scalar_copy_shape_covers_exactly_the_lowered_sizes() {
+        for size in 0..=32usize {
+            let shape = ScalarCopy::of_size(size);
+            assert_eq!(
+                shape.is_some(),
+                matches!(size, 1 | 2 | 4 | 8 | 9..=16),
+                "size {size}"
+            );
+            match shape {
+                None => {}
+                Some(ScalarCopy::One(ty)) => {
+                    assert!(matches!(size, 1 | 2 | 4 | 8));
+                    let width = match ty {
+                        IrType::I8 => 1,
+                        IrType::I16 => 2,
+                        IrType::I32 => 4,
+                        IrType::I64 => 8,
+                        other => panic!("unexpected chunk type {other:?}"),
+                    };
+                    assert_eq!(width, size);
+                    assert_eq!(ScalarCopy::One(ty).values(), 1);
+                }
+                Some(ScalarCopy::Two(tail)) => {
+                    // Both 8-byte chunks lie inside [0, size): the tail
+                    // chunk starts at size-8 >= 1 and ends exactly at size.
+                    assert!((9..=16).contains(&size), "size {size}");
+                    assert_eq!(tail + 8, size);
+                    assert_eq!(ScalarCopy::Two(tail).values(), 4);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn twelve_byte_copy_in_lowers_to_two_overlapping_pairs() {
+        // memcpy(&obj, p, 12) into a 32-byte alloca: partial, so lowered.
+        // Fresh ids start after the largest id in use (1), so the lowering
+        // defines 2..=5: source tail, destination tail, two loaded chunks.
+        let (func, changed) = run_lowering(vec![
+            alloca_obj(0, 32, false),
+            param_ptr(1),
+            Instruction::Memcpy {
+                dest: Value(0),
+                src: Value(1),
+                size: 12,
+            },
+        ]);
+        assert_eq!(changed, 1);
+        assert_eq!(func.next_value_id, 6);
+        let insts = &func.blocks[0].instructions;
+        assert_eq!(insts.len(), 8, "{insts:?}");
+        match &insts[2] {
+            Instruction::GetElementPtr {
+                dest: Value(2),
+                base: Value(1),
+                offset,
+                ty: IrType::Ptr,
+            } => assert_eq!(const_i64(offset), Some(4), "{insts:?}"),
+            other => panic!("expected the source tail GEP, got {other:?}"),
+        }
+        assert!(
+            matches!(
+                insts[3],
+                Instruction::GetElementPtr {
+                    dest: Value(3),
+                    base: Value(0),
+                    ty: IrType::Ptr,
+                    ..
+                }
+            ),
+            "{insts:?}"
+        );
+        assert!(matches!(
+            insts[4],
+            Instruction::Load {
+                dest: Value(4),
+                ptr: Value(1),
+                ty: IrType::I64,
+                ..
+            }
+        ));
+        assert!(matches!(
+            insts[5],
+            Instruction::Store {
+                ptr: Value(0),
+                ty: IrType::I64,
+                val: Operand::Value(Value(4)),
+                ..
+            }
+        ));
+        assert!(matches!(
+            insts[6],
+            Instruction::Load {
+                dest: Value(5),
+                ptr: Value(2),
+                ty: IrType::I64,
+                ..
+            }
+        ));
+        assert!(matches!(
+            insts[7],
+            Instruction::Store {
+                ptr: Value(3),
+                ty: IrType::I64,
+                val: Operand::Value(Value(5)),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn value_id_boundary_admits_exactly_the_ids_it_can_name() {
+        // `next_value_id` must stay representable after the copy, so the
+        // exact limit is `next + values <= u32::MAX`. A source at u32::MAX - 5
+        // makes `next` = u32::MAX - 4; the four fresh ids are u32::MAX - 4 ..=
+        // u32::MAX - 1 and `next_value_id` becomes u32::MAX: lowered.
+        let fits = run_lowering(vec![
+            alloca_obj(0, 32, false),
+            param_ptr(u32::MAX - 5),
+            Instruction::Memcpy {
+                dest: Value(0),
+                src: Value(u32::MAX - 5),
+                size: 12,
+            },
+        ]);
+        assert_eq!(fits.1, 1);
+        assert_eq!(fits.0.next_value_id, u32::MAX);
+        // One id further and the namespace would wrap: refuse, keep the call.
+        let refused = run_lowering(vec![
+            alloca_obj(0, 32, false),
+            param_ptr(u32::MAX - 4),
+            Instruction::Memcpy {
+                dest: Value(0),
+                src: Value(u32::MAX - 4),
+                size: 12,
+            },
+        ]);
+        assert_eq!(refused.1, 0);
+        assert!(matches!(
+            refused.0.blocks[0].instructions[2],
+            Instruction::Memcpy { size: 12, .. }
+        ));
+    }
+
+    #[test]
+    fn two_chunk_lowering_keeps_span_and_inline_bookkeeping_aligned() {
+        let mut func = IrFunction::new("wide_copy".to_string(), IrType::Void, vec![], false);
+        func.blocks.push(BasicBlock {
+            label: BlockId(0),
+            instructions: vec![
+                alloca_obj(0, 32, false),
+                param_ptr(1),
+                Instruction::Memcpy {
+                    dest: Value(0),
+                    src: Value(1),
+                    size: 16,
+                },
+            ],
+            terminator: Terminator::Return(None),
+            source_spans: vec![crate::common::source::Span::dummy(); 3],
+            source_inline_ids: vec![5, 5, 7],
+        });
+        assert_eq!(lower_scalar_memcpy(&mut func), 1);
+        let b = &func.blocks[0];
+        assert_eq!(b.instructions.len(), 8);
+        assert_eq!(b.source_inline_ids, vec![5, 5, 7, 7, 7, 7, 7, 7]);
+        assert!(b.inline_ids_consistent());
+    }
+
+    #[test]
+    fn copies_of_other_sizes_keep_their_memcpy() {
+        for size in [3usize, 5, 6, 7, 17, 24, 32] {
+            let (func, changed) = run_lowering(vec![
+                alloca_obj(0, 40, false),
+                param_ptr(1),
+                Instruction::Memcpy {
+                    dest: Value(0),
+                    src: Value(1),
+                    size,
+                },
+            ]);
+            assert_eq!(changed, 0, "size {size}");
+            assert!(matches!(
+                func.blocks[0].instructions[2],
+                Instruction::Memcpy { .. }
+            ));
         }
     }
 }
