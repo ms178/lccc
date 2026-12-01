@@ -98,6 +98,10 @@ CCC_SIMPLIFY_SKIP=notcast "$CCC" -O2 -S "$tmp/shapes.c" -o "$tmp/no_notcast.s"
 # disable both to prove which pass owns the remaining extension/not pair.
 CCC_NO_BIT_SELECT=1 "$CCC" -O2 -S "$tmp/shapes.c" -o "$tmp/no_bit_select.s"
 CCC_NO_BIT_SELECT=1 CCC_SIMPLIFY_SKIP=notcast "$CCC" -O2 -S "$tmp/shapes.c" -o "$tmp/no_notcast_no_select.s"
+# The copy-in-place peephole is a separate owner of the shorter fallback.
+# Turn it off while selection is disabled to pin the staging-copy control.
+CCC_NO_BIT_SELECT=1 CCC_PEEPHOLE_SKIP=copy_in_place \
+    "$CCC" -O2 -S "$tmp/shapes.c" -o "$tmp/no_copy_in_place_no_select.s"
 
 fn_body() { # $1 = asm file, $2 = label; body between the label and ret
     sed -n "/^$2:/,/ret/p" "$1"
@@ -196,16 +200,24 @@ for label in bclear bclearu; do
 done
 # With selection disabled the bit-clear still complements at 32 bits, in BOTH
 # builds: for a 32-bit result the lowering emits `Not_{I32}` itself, so there is
-# no wide complement left for `notcast` to narrow here.  Pinned at 8 either way.
-expect bclear 8 no_bit_select.s
-expect bclearu 8 no_bit_select.s
-expect bclear 8 no_notcast_no_select.s
-for build in no_bit_select.s no_notcast_no_select.s; do
-    if ! has "$(fn_body "$tmp/$build" bclear)" 'notl'; then
-        echo "bclear fallback must complement at 32 bits in $build:" >&2
-        fn_body "$tmp/$build" bclear >&2
-        exit 1
-    fi
+# no wide complement left for `notcast` to narrow here. The x86 `copy_in_place`
+# peephole folds the shift/complement staging into the live destination, taking
+# each fallback from 8 to 6 instructions; disabling that pass restores 8. Pin
+# both sides so this contract attributes the win to the right owner.
+expect bclear 6 no_bit_select.s
+expect bclearu 6 no_bit_select.s
+expect bclear 6 no_notcast_no_select.s
+expect bclearu 6 no_notcast_no_select.s
+expect bclear 8 no_copy_in_place_no_select.s
+expect bclearu 8 no_copy_in_place_no_select.s
+for build in no_bit_select.s no_notcast_no_select.s no_copy_in_place_no_select.s; do
+    for label in bclear bclearu; do
+        if ! has "$(fn_body "$tmp/$build" "$label")" 'notl'; then
+            echo "$label fallback must complement at 32 bits in $build:" >&2
+            fn_body "$tmp/$build" "$label" >&2
+            exit 1
+        fi
+    done
 done
 # `notcast` itself is NOT dead: a sub-word result still truncates, so `(T)~x`
 # arrives as `trunc(Not_{I32}(ext))` -- the lowering change took away the
@@ -374,6 +386,25 @@ for knob in CCC_SIMPLIFY_SKIP=negcast CCC_SIMPLIFY_SKIP=zeroneg CCC_SIMPLIFY_SKI
         exit 1
     fi
 done
+
+# Exercise both bit-clear fallback owners as well as their assembly pins: with
+# bit selection disabled, the live copy-in-place fold and its kill-switch form
+# must both preserve every defined bit-clear result.
+env CCC_NO_BIT_SELECT=1 "$CCC" -O2 "$tmp/exec.c" -o "$tmp/e_no_select"
+"$tmp/e_no_select" > "$tmp/out_no_select"
+if ! cmp -s "$ref" "$tmp/out_no_select"; then
+    echo "CCC_NO_BIT_SELECT changes the narrow-negate answers:" >&2
+    diff "$ref" "$tmp/out_no_select" | sed -n '1,10p' >&2
+    exit 1
+fi
+env CCC_NO_BIT_SELECT=1 CCC_PEEPHOLE_SKIP=copy_in_place \
+    "$CCC" -O2 "$tmp/exec.c" -o "$tmp/e_no_copy_in_place"
+"$tmp/e_no_copy_in_place" > "$tmp/out_no_copy_in_place"
+if ! cmp -s "$ref" "$tmp/out_no_copy_in_place"; then
+    echo "copy_in_place changes the no-bit-select narrow-negate answers:" >&2
+    diff "$ref" "$tmp/out_no_copy_in_place" | sed -n '1,10p' >&2
+    exit 1
+fi
 
 # The oracle: GCC must reach the same answers through the source expression.
 if command -v "${GCC_ORACLE:-gcc-16}" >/dev/null 2>&1; then
