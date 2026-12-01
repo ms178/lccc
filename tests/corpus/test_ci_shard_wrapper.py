@@ -101,6 +101,7 @@ class ShardWrapperTest(unittest.TestCase):
             {
                 "Verify remaining fast local contracts (shard a of 2)",
                 "Verify remaining fast local contracts (shard b of 2)",
+                "Verify the peephole whitespace-invariance gate",
             },
         )
 

@@ -47,7 +47,7 @@ CONSUMERS = {
     'backend-a', 'backend-b', 'backend-c', 'backend-d', 'backend-e',
     'frontend-a', 'frontend-b', 'frontend-c',
     'codegen-a', 'codegen-b',
-    'backend-contracts-a', 'backend-contracts-b',
+    'backend-contracts-a', 'backend-contracts-b', 'backend-contracts-peephole',
 }
 # Jobs that run gates without being artifact consumers.
 PRODUCERS = {'build', 'debug', 'clippy', 'icx-oracle'}
