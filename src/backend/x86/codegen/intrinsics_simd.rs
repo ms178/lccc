@@ -2908,8 +2908,7 @@ impl X86Codegen {
     /// `vdpps $imm, %ymm1, %ymm0, %ymm0`: two independent 128-bit dot products.
     fn emit_avx_dpps_256(&mut self, dest_ptr: &Value, args: &[Operand]) {
         let imm = self.simd_imm(&args[2]);
-        let a = self.ymm_source(&args[0], "ymm0");
-        let b = self.ymm_source(&args[1], "ymm1");
+        let (a, b) = self.ymm_sources_2(&args[0], &args[1]);
         let dst = self.ymm_target(dest_ptr, "ymm0");
         self.state
             .emit_fmt(format_args!("    vdpps ${}, %{}, %{}, %{}", imm, b, a, dst));
@@ -2948,34 +2947,13 @@ impl X86Codegen {
             _ => unreachable!(),
         };
         // SA-11: role placement per digit order; see `FmaRoleOrder`.
-        // Keep per-operand scratch slots (a->ymm0, b->ymm1, c->ymm2) when
-        // operands are unhomed; read/write YMM homes directly when allocated
-        // and non-aliasing.
-        let scratch = ["ymm0", "ymm1", "ymm2"];
         let (rm_idx, vvvv_idx, tied_idx) = match fma_role_order(inst) {
             FmaRoleOrder::RmBVvvvCDstA => (1, 2, 0),
             FmaRoleOrder::RmCVvvvADstB => (2, 0, 1),
             FmaRoleOrder::RmBVvvvADstC => (1, 0, 2),
         };
-        let rm = self.ymm_source(&args[rm_idx], scratch[rm_idx]);
-        let vvvv = self.ymm_source(&args[vvvv_idx], scratch[vvvv_idx]);
-        let tied_home = match &args[tied_idx] {
-            Operand::Value(v) => self.ymm_assigned(v.0),
-            _ => None,
-        };
-        let dst = match self.ymm_assigned(dest_ptr.0) {
-            Some(d) if d != rm && d != vvvv => {
-                if tied_home != Some(d) {
-                    self.avx_load_arg_to(&args[tied_idx], d);
-                }
-                d
-            }
-            _ => {
-                let s = scratch[tied_idx];
-                self.avx_load_arg_to(&args[tied_idx], s);
-                s
-            }
-        };
+        let (rm, vvvv, dst) =
+            self.ymm_tied_sources_3(dest_ptr, &args[rm_idx], &args[vvvv_idx], &args[tied_idx]);
         self.state
             .emit_fmt(format_args!("    {} %{rm}, %{vvvv}, %{dst}", inst));
         self.avx_store_dest_from(dest_ptr, dst);
@@ -3179,8 +3157,18 @@ impl X86Codegen {
             // vinsertf128 (a, b, imm) — b is 128-bit
             Vinsertf128 => {
                 let imm = self.simd_imm(&args[2]);
-                let a = self.ymm_source(&args[0], "ymm0");
-                let b = self.xmm_source(&args[1], "xmm1");
+                let ins_pending = matches!(&args[1], Operand::Value(v)
+                    if self.xmm_assigned(v.0).is_none()
+                        && self.state.pending_vec_store.map(|(p, _, _)| p) == Some(v.0));
+                let (a, b) = if ins_pending {
+                    let b = self.xmm_source(&args[1], "xmm1");
+                    let a = self.ymm_source(&args[0], if b == "xmm0" { "ymm1" } else { "ymm0" });
+                    (a, b)
+                } else {
+                    let a = self.ymm_source(&args[0], "ymm0");
+                    let b = self.xmm_source(&args[1], if a == "ymm1" { "xmm0" } else { "xmm1" });
+                    (a, b)
+                };
                 let dst = self.ymm_target(dest_ptr, "ymm0");
                 self.state.emit_fmt(format_args!(
                     "    vinsertf128 ${}, %{}, %{}, %{}",
@@ -3230,10 +3218,11 @@ impl X86Codegen {
                     "vblendvpd"
                 };
                 // AT&T operand order: %mask (is4), %src2, %src1, %dst.
-                let mask = self.ymm_source(&args[0], "ymm2");
-                let a = self.ymm_source(&args[1], "ymm0");
-                let b = self.ymm_source(&args[2], "ymm1");
+                let (mask, a, b) = self.ymm_sources_3(&args[0], &args[1], &args[2]);
                 let dst = self.ymm_target(dest_ptr, "ymm0");
+                if self.state.pending_vec_store.is_some_and(|(_, r, _)| r == dst) {
+                    self.flush_pending_vec_store_impl();
+                }
                 self.state.emit_fmt(format_args!(
                     "    {} %{}, %{}, %{}, %{}",
                     inst, mask, b, a, dst
@@ -3526,6 +3515,50 @@ mod avx_fp_order_tests {
             "the deferred operand must not be flushed or read from memory: {out}"
         );
     }
+
+    /// A 256-bit FMA3 op whose `vvvv` operand sits deferred in `%ymm0` must
+    /// place `rm` and the tied destination in disjoint scratch registers so
+    /// loading the tied operand never clobbers `%ymm0`.
+    #[test]
+    fn avx_fma_256_does_not_clobber_deferred_vvvv_in_ymm0() {
+        let mut cg = X86Codegen::new();
+        cg.state.vector_values.extend([0, 1, 2, 3]);
+        cg.state.pending_vec_store = Some((2, "ymm0", true));
+        cg.state.vec_last_store_val = Some(2);
+        cg.state.vec_last_store_reg = true;
+        cg.state.vec_last_store_reg_name = Some("ymm0");
+        cg.emit_avx_fma_256(
+            &Value(3),
+            &IntrinsicOp::FmsubPs132v256,
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(1)),
+                Operand::Value(Value(2)),
+            ],
+        );
+        let out = &cg.state.out.buf;
+        assert!(
+            out.contains("vfmsub132ps %ymm1, %ymm0, %ymm2"),
+            "tied operand must not overwrite deferred vvvv in %ymm0: {out}"
+        );
+    }
+
+    /// Resolving identical deferred operands via `ymm_sources_2` must consume
+    /// the pending store once and return the same register for both sides.
+    #[test]
+    fn ymm_sources_2_reuses_register_for_identical_deferred_operands() {
+        let mut cg = X86Codegen::new();
+        cg.state.vector_values.insert(0);
+        cg.state.pending_vec_store = Some((0, "ymm0", true));
+        let (r0, r1) = cg.ymm_sources_2(&Operand::Value(Value(0)), &Operand::Value(Value(0)));
+        assert_eq!((r0, r1), ("ymm0", "ymm0"));
+        assert!(
+            cg.state.out.buf.is_empty(),
+            "duplicate deferred operand must not reload from an unwritten slot: {}",
+            cg.state.out.buf
+        );
+    }
+
     /// A fresh load into a ZMM bank MUST evict every OTHER value's stale
     /// `vec_live_regs` claim.  Regression measured on the 485-case three-way
     /// matrix: `rt_eq_w512_epi8` returned all-ones because operand B's

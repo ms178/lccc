@@ -2110,28 +2110,113 @@ impl X86Codegen {
         scratch
     }
 
+    /// Pick a YMM scratch register from `ymm0..=ymm2` disjoint from `used`.
+    fn pick_free_ymm_scratch(used: &[&str]) -> &'static str {
+        for &cand in &["ymm0", "ymm1", "ymm2"] {
+            if !used.contains(&cand) {
+                return cand;
+            }
+        }
+        unreachable!("three YMM scratch registers cannot all match <= 2 operands")
+    }
+
     /// Resolve two 256-bit operands into registers (`ymm0`/`ymm1` fallbacks)
-    /// without clobbering a pending/last-store `a1` sitting in `%ymm0`.
+    /// without clobbering a pending/last-store operand or colliding on scratch.
     pub(super) fn ymm_sources_2(
         &mut self,
         a0: &Operand,
         a1: &Operand,
     ) -> (&'static str, &'static str) {
-        let a1_in_ymm0 = matches!(a1, Operand::Value(v)
+        if a0 == a1 {
+            let r = self.ymm_source(a0, "ymm0");
+            return (r, r);
+        }
+        let a1_pending = matches!(a1, Operand::Value(v)
             if self.ymm_assigned(v.0).is_none()
-                && (self.state.pending_vec_store.map(|(p, r, _)| (p, r)) == Some((v.0, "ymm0"))
+                && (self.state.pending_vec_store.map(|(p, _, _)| p) == Some(v.0)
                     || (self.state.vec_last_store_reg
-                        && self.state.vec_last_store_val == Some(v.0)
-                        && self.state.vec_last_store_reg_name == Some("ymm0"))));
-        if a1_in_ymm0 {
+                        && self.state.vec_last_store_val == Some(v.0))));
+        if a1_pending {
             let r1 = self.ymm_source(a1, "ymm1");
-            let r0 = self.ymm_source(a0, "ymm0");
+            let r0 = self.ymm_source(a0, if r1 == "ymm0" { "ymm1" } else { "ymm0" });
             (r0, r1)
         } else {
             let r0 = self.ymm_source(a0, "ymm0");
-            let r1 = self.ymm_source(a1, "ymm1");
+            let r1 = self.ymm_source(a1, if r0 == "ymm1" { "ymm0" } else { "ymm1" });
             (r0, r1)
         }
+    }
+
+    /// Resolve three 256-bit source operands into registers without clobbering
+    /// any pending/last-store operand or colliding on scratch registers.
+    pub(super) fn ymm_sources_3(
+        &mut self,
+        a0: &Operand,
+        a1: &Operand,
+        a2: &Operand,
+    ) -> (&'static str, &'static str, &'static str) {
+        let ops = [a0, a1, a2];
+        let mut regs: [Option<&'static str>; 3] = [None; 3];
+        let pending_val = self.state.pending_vec_store.map(|(p, _, _)| p).or_else(|| {
+            if self.state.vec_last_store_reg {
+                self.state.vec_last_store_val
+            } else {
+                None
+            }
+        });
+        if let Some(pv) = pending_val
+            && let Some(i) = ops.iter().position(|op| {
+                matches!(op, Operand::Value(v) if v.0 == pv && self.ymm_assigned(v.0).is_none())
+            })
+        {
+            let r = self.ymm_source(ops[i], "ymm0");
+            for (j, slot) in regs.iter_mut().enumerate() {
+                if ops[j] == ops[i] {
+                    *slot = Some(r);
+                }
+            }
+        }
+        for i in 0..3 {
+            if regs[i].is_some() {
+                continue;
+            }
+            let used: Vec<&str> = regs.iter().flatten().copied().collect();
+            let scratch = Self::pick_free_ymm_scratch(&used);
+            let r = self.ymm_source(ops[i], scratch);
+            for j in i..3 {
+                if ops[j] == ops[i] {
+                    regs[j] = Some(r);
+                }
+            }
+        }
+        (regs[0].unwrap(), regs[1].unwrap(), regs[2].unwrap())
+    }
+
+    /// Resolve a 3-operand 256-bit instruction whose destination is tied to
+    /// `tied_arg` (FMA3, VNNI). Returns `(rm, vvvv, dst)` with `dst` holding
+    /// `tied_arg`'s value and strictly disjoint from both `rm` and `vvvv`.
+    pub(super) fn ymm_tied_sources_3(
+        &mut self,
+        dest_ptr: &Value,
+        rm_arg: &Operand,
+        vvvv_arg: &Operand,
+        tied_arg: &Operand,
+    ) -> (&'static str, &'static str, &'static str) {
+        let (rm, vvvv, tied) = self.ymm_sources_3(rm_arg, vvvv_arg, tied_arg);
+        let dst = match self.ymm_assigned(dest_ptr.0) {
+            Some(d) if d != rm && d != vvvv => d,
+            _ if tied != rm && tied != vvvv && matches!(tied, "ymm0" | "ymm1" | "ymm2") => tied,
+            _ => Self::pick_free_ymm_scratch(&[rm, vvvv]),
+        };
+        if self.state.pending_vec_store.is_some_and(|(_, r, _)| r == dst) {
+            self.flush_pending_vec_store_impl();
+        }
+        if tied != dst {
+            self.state
+                .emit_fmt(format_args!("    vmovdqa %{}, %{}", tied, dst));
+            self.state.vec_evict_bank(dst);
+        }
+        (rm, vvvv, dst)
     }
 
     /// Resolve a 128-bit operand directly to its pending register's XMM view
@@ -2288,6 +2373,9 @@ impl X86Codegen {
             // Value proven live in a YMM register within this block.
             if let Some(held) = self.state.vec_live_ymm(v.0) {
                 if held != ymm {
+                    if self.state.pending_vec_store.is_some_and(|(p, r, _)| p != v.0 && r == ymm) {
+                        self.flush_pending_vec_store_impl();
+                    }
                     self.state
                         .emit_fmt(format_args!("    vmovdqa %{}, %{}", held, ymm));
                     // The move-aside overwrites `ymm`: every OTHER value's
@@ -4792,8 +4880,20 @@ impl X86Codegen {
             }
             IntrinsicOp::Insert128to256 => {
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
-                    let base = self.ymm_source(&args[0], "ymm0");
-                    let ins = self.xmm_source(&args[1], "xmm1");
+                    let ins_pending = matches!(&args[1], Operand::Value(v)
+                        if self.xmm_assigned(v.0).is_none()
+                            && self.state.pending_vec_store.map(|(p, _, _)| p) == Some(v.0));
+                    let (base, ins) = if ins_pending {
+                        let ins = self.xmm_source(&args[1], "xmm1");
+                        let base_scratch = if ins == "xmm0" { "ymm1" } else { "ymm0" };
+                        let base = self.ymm_source(&args[0], base_scratch);
+                        (base, ins)
+                    } else {
+                        let base = self.ymm_source(&args[0], "ymm0");
+                        let ins_scratch = if base == "ymm1" { "xmm0" } else { "xmm1" };
+                        let ins = self.xmm_source(&args[1], ins_scratch);
+                        (base, ins)
+                    };
                     let dst = self.ymm_target(dptr, "ymm0");
                     let lane = self.operand_to_imm_i64(&args[2]) & 1;
                     self.state.emit_fmt(format_args!(
@@ -4961,24 +5061,8 @@ impl X86Codegen {
                             | IntrinsicOp::Dpwssds256
                     );
                     if is256 {
-                        let s1 = self.ymm_source(&args[1], "ymm1");
-                        let s2 = self.ymm_source(&args[2], "ymm2");
-                        let tied_home = match &args[0] {
-                            Operand::Value(v) => self.ymm_assigned(v.0),
-                            _ => None,
-                        };
-                        let dst = match self.ymm_assigned(dptr.0) {
-                            Some(d) if d != s1 && d != s2 => {
-                                if tied_home != Some(d) {
-                                    self.avx_load_arg_to(&args[0], d);
-                                }
-                                d
-                            }
-                            _ => {
-                                self.avx_load_arg_to(&args[0], "ymm0");
-                                "ymm0"
-                            }
-                        };
+                        let (s1, s2, dst) =
+                            self.ymm_tied_sources_3(dptr, &args[1], &args[2], &args[0]);
                         self.state
                             .emit_fmt(format_args!("    {hint}{inst} %{s2}, %{s1}, %{dst}"));
                         self.avx_store_dest_from(dptr, dst);
