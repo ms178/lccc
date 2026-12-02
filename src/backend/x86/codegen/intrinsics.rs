@@ -11114,7 +11114,7 @@ impl X86Codegen {
                     let scratch: &'static str = if src2 == "%ymm0" { "ymm1" } else { "ymm0" };
                     let target: &'static str = dest_home
                         .map(phys_reg_name_256)
-                        .filter(|name| format!("%{name}") != src2)
+                        .filter(|&name| src2.strip_prefix('%') != Some(name))
                         .unwrap_or(scratch);
                     self.avx_load_arg_to(d_arg, target);
                     emit_2xx(
@@ -11200,7 +11200,7 @@ impl X86Codegen {
                     let scratch: &'static str = if src2 == "%ymm0" { "ymm1" } else { "ymm0" };
                     let target: &'static str = dest_home
                         .map(phys_reg_name_256)
-                        .filter(|name| format!("%{name}") != src2)
+                        .filter(|&name| src2.strip_prefix('%') != Some(name))
                         .unwrap_or(scratch);
                     self.avx_load_arg_to(&args[2], target);
                     emit_2xx(
