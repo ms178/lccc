@@ -3604,6 +3604,38 @@ mod avx_fp_order_tests {
         );
     }
 
+    /// Committing a scratch-staged result into a different YMM home (or
+    /// deferring it in a scratch bank) MUST evict any previous value's claim
+    /// on that scratch bank so later reads reload from memory instead of
+    /// reading the clobbered register.
+    #[test]
+    fn avx_store_dest_from_evicts_clobbered_scratch_bank() {
+        use crate::backend::state::StackSlot;
+        let mut cg = X86Codegen::new();
+        cg.state.vector_values.extend([0, 1, 2]);
+        cg.state.value_locations.insert(0, StackSlot(-32));
+        cg.state.value_locations.insert(2, StackSlot(-64));
+        cg.reg_assignments.insert(1, PhysReg(22)); // ymm4
+
+        // Homed destination staged through scratch %ymm0 must evict value 0.
+        cg.state.vec_claim_live_reg(0, "ymm0");
+        cg.avx_store_dest_from(&Value(1), "ymm0");
+        assert!(
+            cg.state.vec_live_ymm(0).is_none(),
+            "homed commit from scratch %ymm0 must evict prior claim on %ymm0"
+        );
+        assert_eq!(cg.state.vec_live_ymm(1), Some("ymm4"));
+
+        // Deferred destination in scratch %ymm0 must also evict prior claim.
+        cg.state.vec_claim_live_reg(0, "ymm0");
+        cg.state.vector_defer_values.insert(2);
+        cg.avx_store_dest_from(&Value(2), "ymm0");
+        assert!(
+            cg.state.vec_live_ymm(0).is_none(),
+            "deferred commit in scratch %ymm0 must evict prior claim on %ymm0"
+        );
+    }
+
     /// A fresh load into a ZMM bank MUST evict every OTHER value's stale
     /// `vec_live_regs` claim.  Regression measured on the 485-case three-way
     /// matrix: `rt_eq_w512_epi8` returned all-ones because operand B's

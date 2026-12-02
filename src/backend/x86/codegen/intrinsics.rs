@@ -438,6 +438,9 @@ impl X86Codegen {
             if is_xmm_reg(reg) {
                 let name = phys_reg_name(reg);
                 if name != xmm {
+                    if vector_reg_bank(xmm) < 3 {
+                        self.state.vec_evict_bank(xmm);
+                    }
                     self.state.emit_fmt(format_args!(
                         "    {} %{}, %{}",
                         self.xmm_move(true),
@@ -2869,14 +2872,24 @@ impl X86Codegen {
     /// behaviour is identical to the %ymm0 spelling.
     pub(super) fn avx_store_dest_from(&mut self, dest_ptr: &Value, src: &'static str) {
         // A result nothing reads (see `unused_protected_values`) has no slot
-        // and no consumer: homing it would be a store to nowhere.
+        // and no consumer: homing it would be a store to nowhere. The
+        // producing op still overwrote scratch `src`, so evict stale claims.
         if self.state.unused_protected_values.contains(&dest_ptr.0) {
+            if vector_reg_bank(src) < 3 {
+                self.state.vec_evict_bank(src);
+            }
             return;
         }
         if let Some(&reg) = self.reg_assignments.get(&dest_ptr.0) {
             if is_xmm_reg(reg) {
                 let name = phys_reg_name_256(reg);
                 if name != src {
+                    // The producing op overwrote scratch `src` before copying
+                    // to `name`: evict any prior value's claim on `src` so a
+                    // later read does not alias `dest_ptr`'s result.
+                    if vector_reg_bank(src) < 3 {
+                        self.state.vec_evict_bank(src);
+                    }
                     self.state
                         .emit_fmt(format_args!("    vmovdqa %{}, %{}", src, name));
                 }
@@ -2927,7 +2940,9 @@ impl X86Codegen {
                     self.state.vec_claim_live_reg(dest_ptr.0, src);
                 } else {
                     // Deferred: the register holds the value and the SLOT IS
-                    // NOT written. Claiming here would let a fold read it.
+                    // NOT written. Claiming here would let a fold read it, but
+                    // any previous value's claim on `src` is now stale.
+                    self.state.vec_evict_bank(src);
                     self.state.pending_vec_store = Some((dest_ptr.0, src, true));
                 }
                 self.state.vec_last_store_slot = Some(slot.0);
@@ -2943,6 +2958,7 @@ impl X86Codegen {
                 .emit_fmt(format_args!("    vmovdqu %{}, (%rax)", src));
             self.state.vec_evict_bank(src);
         } else {
+            self.state.vec_evict_bank(src);
             self.state.pending_vec_store = Some((dest_ptr.0, src, true));
         }
         self.state.vec_last_store_val = Some(dest_ptr.0);
@@ -14141,16 +14157,18 @@ impl X86Codegen {
             if current_held {
                 if let Some(&reg) = self.reg_assignments.get(&invariant.0) {
                     if is_xmm_reg(reg) {
+                        let dst = self.ymm_target(dest_ptr, "ymm0");
                         self.state.emit_fmt(format_args!(
-                            "    {} %{}, %ymm0, %ymm0",
+                            "    {} %{}, %ymm0, %{}",
                             avx_inst,
-                            phys_reg_name_256(reg)
+                            phys_reg_name_256(reg),
+                            dst
                         ));
                         if self.state.pending_vec_store.map(|(p, _, _)| p) == Some(current.0) {
                             self.state.pending_vec_store = None;
                         }
                         self.state.vec_last_store_reg = false;
-                        self.avx_store_dest(dest_ptr);
+                        self.avx_store_dest_from(dest_ptr, dst);
                         return;
                     }
                 }
