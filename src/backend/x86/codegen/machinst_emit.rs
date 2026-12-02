@@ -1092,11 +1092,18 @@ pub fn emit_machinst_with_tune(
             // The pair is data-dependent, so overlapping source/destination
             // regions stay correct. The isel refuses this instruction when
             // the scratch is live, so the clobber is conflict-free here.
+            // Under `-mno-sse2 -msse` (`!isa.simd`), `movdqu` is illegal SSE2;
+            // `movups` transfers the identical 16 raw bytes using SSE1.
             let src_str = fmt_operand(src, OpSize::S64, out);
             let dst_str = fmt_operand(dst, OpSize::S64, out);
             let scratch = freg_name(XMM0_SCRATCH);
-            out.emit_fmt(format_args!("    movdqu {}, %{}", src_str, scratch));
-            out.emit_fmt(format_args!("    movdqu %{}, {}", scratch, dst_str));
+            let mv = if crate::backend::x86::isa::current().simd {
+                "movdqu"
+            } else {
+                "movups"
+            };
+            out.emit_fmt(format_args!("    {} {}, %{}", mv, src_str, scratch));
+            out.emit_fmt(format_args!("    {} %{}, {}", mv, scratch, dst_str));
         }
         MachInst::Movzx {
             src,

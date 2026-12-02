@@ -3639,7 +3639,7 @@ impl X86Codegen {
         let mv = if self.avx2_enabled && !self.no_sse {
             "vmovdqu"
         } else {
-            "movdqu"
+            self.xmm_move(false)
         };
         // (width, offset) per piece; loads are all emitted before any store.
         // At most two pieces ever, because only %rax/%rcx (or %xmm0/%xmm1)
@@ -4255,8 +4255,10 @@ impl X86Codegen {
                     // 16..31 byte copy), so targets without AVX are unaffected.
                     let (ld, st) = if used_ymm {
                         ("    vmovdqu", "    vmovdqu")
-                    } else {
+                    } else if self.isa.simd {
                         ("    movdqu", "    movdqu")
+                    } else {
+                        ("    movups", "    movups")
                     };
                     if offset == 0 {
                         self.state.emit_fmt(format_args!("{} (%rsi), %xmm0", ld));
@@ -4363,7 +4365,7 @@ impl X86Codegen {
             let (mv, r0, r1) = if use_ymm {
                 ("vmovdqu", "%ymm0", "%ymm1")
             } else {
-                ("movdqu", "%xmm0", "%xmm1")
+                (self.xmm_move(false), "%xmm0", "%xmm1")
             };
             // Up to eight vector stores (Clang `MaxStoresPerMemcpy`, GCC
             // `move_by_pieces`) are cheaper straight-line than as a 2–4
@@ -4428,7 +4430,11 @@ impl X86Codegen {
                 } else if remaining >= 16 && !self.no_sse {
                     // Stay in the VEX domain once a YMM register is dirty
                     // (see the small-copy path above for the measurement).
-                    let mv16 = if use_ymm { "vmovdqu" } else { "movdqu" };
+                    let mv16 = if use_ymm {
+                        "vmovdqu"
+                    } else {
+                        self.xmm_move(false)
+                    };
                     self.state
                         .emit_fmt(format_args!("    {} {}(%rsi), %xmm0", mv16, offset));
                     self.state
@@ -4626,7 +4632,7 @@ impl X86Codegen {
             let lo = image as u64;
             let hi = (image >> 64) as u64;
             let lo_imm = lo as i64;
-            if self.seg_wide_scratch_free(u32::MAX) {
+            if self.isa.simd && self.seg_wide_scratch_free(u32::MAX) {
                 self.state
                     .emit_fmt(format_args!("    movabsq ${}, %rax", lo_imm));
                 self.state.emit("    movq %rax, %xmm0");
@@ -4662,12 +4668,18 @@ impl X86Codegen {
             return;
         }
         if let Operand::Value(v) = val {
+            let mv = self.xmm_move(false);
+            let mv_ins = if self.isa.simd {
+                "    movdqu"
+            } else {
+                "    movups"
+            };
             // Source already in an XMM home: one store covers both halves.
             if let Some(&reg) = self.reg_assignments.get(&v.0) {
                 if is_xmm_reg(reg) {
                     let name = phys_reg_name(reg);
                     self.state
-                        .emit_fmt(format_args!("    movdqu %{}, {lo_mem}", name));
+                        .emit_fmt(format_args!("    {mv} %{}, {lo_mem}", name));
                     self.state.reg_cache.invalidate_all();
                     return;
                 }
@@ -4675,11 +4687,9 @@ impl X86Codegen {
             // Slot-homed source: reload both halves through the scratch.
             if let Some(slot) = self.state.get_slot(v.0) {
                 if self.seg_wide_scratch_free(v.0) {
+                    self.state.out.emit_instr_rbp_reg(mv_ins, slot.0, "xmm0");
                     self.state
-                        .out
-                        .emit_instr_rbp_reg("    movdqu", slot.0, "xmm0");
-                    self.state
-                        .emit_fmt(format_args!("    movdqu %xmm0, {lo_mem}"));
+                        .emit_fmt(format_args!("    {mv} %xmm0, {lo_mem}"));
                     self.state.reg_cache.invalidate_acc();
                     return;
                 }
@@ -4713,12 +4723,18 @@ impl X86Codegen {
             self.emit_seg_wide_relocation_error();
             return;
         };
+        let mv = self.xmm_move(false);
+        let mv_ins = if self.isa.simd {
+            "    movdqu"
+        } else {
+            "    movups"
+        };
         // Destination already in an XMM home: one load covers both halves.
         if let Some(&reg) = self.reg_assignments.get(&dest.0) {
             if is_xmm_reg(reg) {
                 let name = phys_reg_name(reg);
                 self.state
-                    .emit_fmt(format_args!("    movdqu {lo_mem}, %{}", name));
+                    .emit_fmt(format_args!("    {mv} {lo_mem}, %{}", name));
                 self.state.reg_cache.invalidate_all();
                 return;
             }
@@ -4726,10 +4742,8 @@ impl X86Codegen {
         if let Some(slot) = self.state.get_slot(dest.0) {
             if self.seg_wide_scratch_free(dest.0) {
                 self.state
-                    .emit_fmt(format_args!("    movdqu {lo_mem}, %xmm0"));
-                self.state
-                    .out
-                    .emit_instr_reg_rbp("    movdqu", "xmm0", slot.0);
+                    .emit_fmt(format_args!("    {mv} {lo_mem}, %xmm0"));
+                self.state.out.emit_instr_reg_rbp(mv_ins, "xmm0", slot.0);
             } else {
                 self.state.emit_fmt(format_args!("    movq {lo_mem}, %rax"));
                 self.state.emit_fmt(format_args!("    movq {hi_mem}, %rdx"));

@@ -307,6 +307,9 @@ pub(crate) fn is_explicit_call(inst: &Instruction) -> bool {
 
 fn collect_alloca_ids(func: &IrFunction) -> FxHashSet<u32> {
     let mut s = FxHashSet::default();
+    for &(v, _) in &func.zmm_homes {
+        s.insert(v);
+    }
     for block in &func.blocks {
         for inst in &block.instructions {
             if let Instruction::Alloca { dest, .. } = inst {

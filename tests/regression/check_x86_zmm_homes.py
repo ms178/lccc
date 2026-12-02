@@ -208,11 +208,11 @@ SHAPES = [
         "    _mm512_mask_storeu_epi8(d, m, _mm512_add_epi32(a, b));\n"
         "}\n",
         [
-            "kmovq %rax, %k1",
+            "kmovq %rcx, %k1",
             "vmovdqu8 MEM, %zmm16{%k1}{z}",
             "vmovdqu64 MEM, %zmm17",
             "vpaddd %zmm17, %zmm16, %zmm16",
-            "kmovq %rax, %k1",
+            "kmovq %rcx, %k1",
             "vmovdqu8 %zmm16, MEM{%k1}",
         ],
     ),

@@ -9,6 +9,9 @@ use super::*;
 /// governed by dedicated allocator machinery.
 pub(super) fn collect_ineligible(func: &IrFunction) -> FxHashSet<u32> {
     let mut bad: FxHashSet<u32> = FxHashSet::default();
+    for &(v, _) in &func.zmm_homes {
+        bad.insert(v);
+    }
     for b in &func.blocks {
         for inst in &b.instructions {
             match inst {

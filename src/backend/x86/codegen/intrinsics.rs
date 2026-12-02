@@ -2914,8 +2914,8 @@ impl X86Codegen {
     /// only ever decide how to SPELL an operand — never whether the slot holds
     /// the value.
     fn vec_arg_register_held(&self, v: u32) -> bool {
-        self.ymm_assigned(v).is_some()
-            || self.state.vec_live_regs.contains_key(&v)
+        self.state.vec_live_regs.contains_key(&v)
+            || self.ymm_assigned(v).is_some()
             || (self.state.vec_last_store_reg && self.state.vec_last_store_val == Some(v))
             || (self.state.sse_last_store_reg && self.state.sse_last_store_val == Some(v))
     }
@@ -3282,16 +3282,16 @@ impl X86Codegen {
         match (self.vex128(), aligned16, kind) {
             (true, true, 0) => "vmovdqa",
             (true, false, 0) => "vmovdqu",
-            (false, true, 0) => "movdqa",
-            (false, false, 0) => "movdqu",
+            (false, true, 0) => if self.isa.simd { "movdqa" } else { "movaps" },
+            (false, false, 0) => if self.isa.simd { "movdqu" } else { "movups" },
             (true, true, 1) => "vmovaps",
             (true, false, 1) => "vmovups",
             (false, true, 1) => "movaps",
             (false, false, 1) => "movups",
             (true, true, _) => "vmovapd",
             (true, false, _) => "vmovupd",
-            (false, true, _) => "movapd",
-            (false, false, _) => "movupd",
+            (false, true, _) => if self.isa.simd { "movapd" } else { "movaps" },
+            (false, false, _) => if self.isa.simd { "movupd" } else { "movups" },
         }
     }
 

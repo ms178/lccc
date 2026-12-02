@@ -4883,7 +4883,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                 | Instruction::AtomicRmw { dest, ty, .. }
                 | Instruction::AtomicCmpxchg { dest, ty, .. }
                 | Instruction::ParamRef { dest, ty, .. } => {
-                    if !is_non_gpr_type(ty, is_32bit) {
+                    if !is_non_gpr_type(ty, is_32bit) && !non_gpr_values.contains(&dest.0) {
                         eligible.insert(dest.0);
                     }
                 }
@@ -11156,7 +11156,10 @@ fn collect_non_gpr_values(func: &IrFunction, is_32bit: bool) -> FxHashSet<u32> {
                     }
                 }
                 Instruction::Intrinsic {
-                    dest: Some(d), op, ..
+                    dest: Some(d),
+                    op,
+                    dest_ptr,
+                    ..
                 } => {
                     use crate::ir::intrinsics::IntrinsicOp;
                     if matches!(
@@ -11196,6 +11199,15 @@ fn collect_non_gpr_values(func: &IrFunction, is_32bit: bool) -> FxHashSet<u32> {
                             | IntrinsicOp::VecHorizontalAddF32x8
                             | IntrinsicOp::VecHorizontalAddF32x4
                     ) || op.produces_vector_value()
+                        // Register-form user SIMD intrinsics (`dest: Some(d)`,
+                        // `dest_ptr: None`, promoted by `vec_ssa` /
+                        // `vector_temp_promotion`) carry 16/32-byte vector
+                        // values in XMM/YMM registers, never GPRs. Excluding
+                        // them here prevents `propagate_copy_web` from leaving
+                        // their phi/Copy webs eligible for GPR allocation
+                        // (which caused `allocate_vector_registers_destructive`
+                        // to skip the phi and codegen to emit `vmovdqu (%gpr)`).
+                        || (dest_ptr.is_none() && op.vector_result_width().is_some())
                         // Scalar intrinsic result typing is shared with the
                         // FP scan. A lane extract must pass BOTH filters;
                         // admitting it only in collect_f64_values is inert.
@@ -25322,5 +25334,46 @@ mod occupied_piece_tests {
                 assert!(w.0 <= w.1 && w.1 > w.0, "({s},{e}) -> {w:?}");
             }
         }
+    }
+
+    #[test]
+    fn collect_non_gpr_values_excludes_register_form_user_simd_phi_webs() {
+        use crate::ir::reexports::{BasicBlock, BlockId, Value};
+        let mut f = IrFunction::new("simd_phi".to_string(), IrType::Void, vec![], false);
+        f.blocks = vec![BasicBlock {
+            label: BlockId(0),
+            instructions: vec![
+                Instruction::Intrinsic {
+                    dest: Some(Value(1)),
+                    op: IntrinsicOp::Setzero256,
+                    dest_ptr: None,
+                    args: vec![],
+                },
+                Instruction::Copy {
+                    dest: Value(2),
+                    src: Operand::Value(Value(1)),
+                },
+                Instruction::Intrinsic {
+                    dest: Some(Value(3)),
+                    op: IntrinsicOp::XorPd256,
+                    dest_ptr: None,
+                    args: vec![Operand::Value(Value(2)), Operand::Value(Value(1))],
+                },
+                Instruction::Copy {
+                    dest: Value(2),
+                    src: Operand::Value(Value(3)),
+                },
+            ],
+            terminator: Terminator::Return(None),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }];
+        let non_gpr = collect_non_gpr_values(&f, false);
+        assert!(non_gpr.contains(&1), "register-form Setzero256 must be non-GPR");
+        assert!(
+            non_gpr.contains(&2),
+            "Copy phi web fed by register-form SIMD must be non-GPR"
+        );
+        assert!(non_gpr.contains(&3), "register-form XorPd256 must be non-GPR");
     }
 }

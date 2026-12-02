@@ -73,8 +73,10 @@ use crate::backend::call_abi::{
 };
 use crate::backend::liveness::instruction_is_call_point;
 use crate::common::fx_hash::{FxHashMap, FxHashSet};
-use crate::common::types::CallingConvention;
+use crate::common::source::Span;
+use crate::common::types::{AddressSpace, CallingConvention, IrType};
 use crate::ir::analysis::{FlatAdj, build_cfg, build_label_map};
+use crate::ir::instruction::{replace_values_in_inst_map, replace_values_in_terminator_map};
 use crate::ir::intrinsics::IntrinsicOp;
 use crate::ir::reexports::{
     BlockId, Instruction, IrFunction, IrModule, Operand, Terminator, Value,
@@ -1330,12 +1332,203 @@ fn colour(
         .collect()
 }
 
+/// Promote plain loads of the hidden `%zmm0` return-pointer parameter alloca
+/// (`param_alloca_values[0]`, never promoted by `mem2reg` because sret lowering
+/// skips `ParamRef(0) + Store`) into a single block-0 `ParamRef(0)` when every
+/// loaded pointer is only used as a whole-64-byte return buffer.
+///
+/// Returns `true` when the IR was rewritten, leaving `param_alloca_values[0]`
+/// dead so `zmm_ret_buffer_param_ref` admits the buffer and stack layout elides
+/// both the 8-byte pointer slot and the 64-byte frame return buffer.
+fn promote_ret_buffer_loads_to_param_ref(
+    func: &mut IrFunction,
+    used_values: &FxHashSet<u32>,
+) -> bool {
+    if func.calling_convention != CallingConvention::Default
+        || func.is_naked
+        || func.blocks.is_empty()
+        || hidden_vector_return_bytes(func.uses_sret, &func.ret_eightbyte_classes) != Some(BYTES)
+    {
+        return false;
+    }
+    let Some(&p0) = func.param_alloca_values.first() else {
+        return false;
+    };
+    if !used_values.contains(&p0.0) {
+        return false;
+    }
+    let p0_is_entry_alloca = func.blocks[0].instructions.iter().any(|inst| {
+        matches!(
+            inst,
+            Instruction::Alloca {
+                dest,
+                volatile: false,
+                semantic_volatile: false,
+                ..
+            } if *dest == p0
+        )
+    });
+    if !p0_is_entry_alloca {
+        return false;
+    }
+
+    let mut loads: Vec<(usize, usize, u32)> = Vec::new();
+    for (bi, block) in func.blocks.iter().enumerate() {
+        for (ii, inst) in block.instructions.iter().enumerate() {
+            if defeats_the_analysis(inst)
+                || matches!(inst, Instruction::ParamRef { param_idx: 0, .. })
+            {
+                return false;
+            }
+            let mut mentions_p0 = false;
+            inst.for_each_used_value(|v| {
+                if v == p0.0 {
+                    mentions_p0 = true;
+                }
+            });
+            if !mentions_p0 {
+                continue;
+            }
+            if let Instruction::Load {
+                dest,
+                ptr,
+                ty: IrType::Ptr,
+                volatile: false,
+                seg_override: AddressSpace::Default,
+            } = inst
+                && *ptr == p0
+            {
+                loads.push((bi, ii, dest.0));
+            } else {
+                return false;
+            }
+        }
+        let mut term_uses_p0 = false;
+        block.terminator.for_each_used_value(|v| {
+            if v == p0.0 {
+                term_uses_p0 = true;
+            }
+        });
+        if term_uses_p0 {
+            return false;
+        }
+    }
+    if loads.is_empty() {
+        return false;
+    }
+
+    // Read-only pre-check: only rewrite when every loaded sret pointer is
+    // strictly a whole-64-byte return buffer (no lane access, no escape) and
+    // is written at least once.
+    let mut counts: FxHashMap<u32, (u32, u32)> = loads.iter().map(|&(_, _, d)| (d, (0, 0))).collect();
+    let mut written = false;
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            inst.for_each_used_value(|v| {
+                if let Some(c) = counts.get_mut(&v) {
+                    c.0 += 1;
+                }
+            });
+            if let Some(whole) = Whole::of(inst, used_values) {
+                if let Some(w) = whole.write
+                    && counts.contains_key(&w.0)
+                {
+                    written = true;
+                }
+                for value in whole
+                    .reads
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .chain(whole.write)
+                {
+                    if let Some(c) = counts.get_mut(&value.0) {
+                        c.1 += 1;
+                    }
+                }
+            }
+        }
+        block.terminator.for_each_used_value(|v| {
+            if let Some(c) = counts.get_mut(&v) {
+                c.0 += 1;
+            }
+        });
+        if let Terminator::Return(Some(Operand::Value(v))) = &block.terminator
+            && let Some(c) = counts.get_mut(&v.0)
+        {
+            c.1 += 1;
+        }
+    }
+    if !written || counts.values().any(|(every, understood)| every != understood) {
+        return false;
+    }
+
+    let rv_id = loads
+        .iter()
+        .find(|&&(_, _, d)| counts.get(&d).is_some_and(|(every, _)| *every > 0))
+        .map_or(loads[0].2, |&(_, _, d)| d);
+    let rv = Value(rv_id);
+
+    // Remove the loads in reverse order so earlier indices stay valid.
+    for &(bi, ii, _) in loads.iter().rev() {
+        func.blocks[bi].remove_inst(ii);
+    }
+
+    // Insert the single canonical `ParamRef(0)` right after block 0's leading
+    // `Alloca`/`ParamRef`/`Phi` prefix.
+    let insert_pos = func.blocks[0]
+        .instructions
+        .iter()
+        .position(|inst| {
+            !matches!(
+                inst,
+                Instruction::Alloca { .. }
+                    | Instruction::ParamRef { .. }
+                    | Instruction::Phi { .. }
+            )
+        })
+        .unwrap_or(func.blocks[0].instructions.len());
+    let span = if func.blocks[0].source_spans.is_empty() {
+        Span::dummy()
+    } else {
+        func.blocks[0].span_at(insert_pos.saturating_sub(1))
+    };
+    func.blocks[0].insert_inst(
+        insert_pos,
+        Instruction::ParamRef {
+            dest: rv,
+            param_idx: 0,
+            ty: IrType::Ptr,
+        },
+        span,
+    );
+
+    if loads.len() > 1 {
+        let remap: FxHashMap<u32, u32> = loads
+            .iter()
+            .filter_map(|&(_, _, d)| (d != rv_id).then_some((d, rv_id)))
+            .collect();
+        if !remap.is_empty() {
+            for block in &mut func.blocks {
+                for inst in &mut block.instructions {
+                    replace_values_in_inst_map(inst, &remap);
+                }
+                replace_values_in_terminator_map(&mut block.terminator, &remap);
+            }
+        }
+    }
+    true
+}
+
 /// Give the 512-bit objects of `func` their registers and turn the copies
 /// that touch one into the instruction that copies a register. Returns the
 /// number of homes.
 fn assign_in_function(func: &mut IrFunction) -> usize {
     func.zmm_homes.clear();
-    let used_values = collect_used_values(func);
+    let mut used_values = collect_used_values(func);
+    if promote_ret_buffer_loads_to_param_ref(func, &used_values) {
+        used_values = collect_used_values(func);
+    }
     let Some(candidates) = candidates(func, &used_values) else {
         return 0;
     };
@@ -1448,9 +1641,7 @@ pub(crate) fn assign(module: &mut IrModule) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::source::Span;
-    use crate::common::types::IrType;
-    use crate::ir::reexports::{BasicBlock, CallInfo, IrConst, Terminator};
+    use crate::ir::reexports::{BasicBlock, CallInfo, IrConst};
 
     const A: u32 = 1;
     const B: u32 = 2;
@@ -2590,5 +2781,145 @@ mod tests {
             "ParamRef(0) return buffer must ZMM-home even when dead param0 alloca stays"
         );
         assert!(homes_hold(&f));
+    }
+
+    #[test]
+    fn sret_load_from_param0_alloca_is_promoted_and_homed() {
+        let p0 = 50u32;
+        let ret_ptr = 51u32;
+        let mut f = function(vec![block(
+            0,
+            vec![
+                Instruction::Alloca {
+                    dest: Value(p0),
+                    ty: IrType::Ptr,
+                    size: 8,
+                    align: 0,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                object(A),
+                object(B),
+                object(C),
+                add(C, A, B),
+                Instruction::Load {
+                    dest: Value(ret_ptr),
+                    ptr: Value(p0),
+                    ty: IrType::Ptr,
+                    volatile: false,
+                    seg_override: AddressSpace::Default,
+                },
+                copy(ret_ptr, C),
+            ],
+            Terminator::Return(Some(Operand::Value(Value(ret_ptr)))),
+        )]);
+        f.uses_sret = true;
+        f.ret_eightbyte_classes = zmm_eightbyte_classes();
+        f.params = vec![
+            crate::ir::module::IrParam {
+                ty: IrType::Ptr,
+                noalias: false,
+                struct_size: None,
+                struct_align: None,
+                param_align: None,
+                struct_eightbyte_classes: Vec::new(),
+                is_f128_sse: false,
+                fp_agg_class: None,
+            },
+            zmm_param(),
+            zmm_param(),
+        ];
+        f.param_alloca_values = vec![Value(p0), Value(A), Value(B)];
+
+        homes(&mut f);
+        assert!(home_of(&f, A).is_some());
+        assert!(home_of(&f, B).is_some());
+        assert!(home_of(&f, ret_ptr).is_some());
+        assert_eq!(home_of(&f, ret_ptr), home_of(&f, C));
+        assert!(
+            f.blocks[0].instructions.iter().any(|i| matches!(
+                i,
+                Instruction::ParamRef {
+                    dest,
+                    param_idx: 0,
+                    ty: IrType::Ptr,
+                } if dest.0 == ret_ptr
+            )),
+            "sret load must be canonicalized into a block-0 ParamRef(0)"
+        );
+        assert!(
+            !f.blocks[0]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, Instruction::Load { ptr, .. } if ptr.0 == p0)),
+            "original Load(param0_alloca) must be removed so param0_alloca becomes dead"
+        );
+        assert!(homes_hold(&f));
+    }
+
+    #[test]
+    fn escaped_param0_alloca_is_not_promoted() {
+        let p0 = 50u32;
+        let ret_ptr = 51u32;
+        let mut f = function(vec![block(
+            0,
+            vec![
+                Instruction::Alloca {
+                    dest: Value(p0),
+                    ty: IrType::Ptr,
+                    size: 8,
+                    align: 0,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::Store {
+                    val: Operand::Value(Value(P)),
+                    ptr: Value(p0),
+                    ty: IrType::Ptr,
+                    volatile: false,
+                    seg_override: AddressSpace::Default,
+                },
+                object(A),
+                object(B),
+                object(C),
+                add(C, A, B),
+                Instruction::Load {
+                    dest: Value(ret_ptr),
+                    ptr: Value(p0),
+                    ty: IrType::Ptr,
+                    volatile: false,
+                    seg_override: AddressSpace::Default,
+                },
+                copy(ret_ptr, C),
+            ],
+            Terminator::Return(Some(Operand::Value(Value(ret_ptr)))),
+        )]);
+        f.uses_sret = true;
+        f.ret_eightbyte_classes = zmm_eightbyte_classes();
+        f.params = vec![
+            crate::ir::module::IrParam {
+                ty: IrType::Ptr,
+                noalias: false,
+                struct_size: None,
+                struct_align: None,
+                param_align: None,
+                struct_eightbyte_classes: Vec::new(),
+                is_f128_sse: false,
+                fp_agg_class: None,
+            },
+            zmm_param(),
+            zmm_param(),
+        ];
+        f.param_alloca_values = vec![Value(p0), Value(A), Value(B)];
+
+        homes(&mut f);
+        assert_eq!(home_of(&f, ret_ptr), None);
+        assert!(
+            !f.blocks[0]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, Instruction::ParamRef { param_idx: 0, .. })),
+            "stored-to param0_alloca must not be promoted to ParamRef(0)"
+        );
     }
 }

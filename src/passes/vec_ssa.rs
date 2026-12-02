@@ -81,7 +81,10 @@ struct Family {
 }
 
 /// Family lookup keyed by the load AND the store opcode.
-fn family_table() -> FxHashMap<IntrinsicOp, Family> {
+/// On SSE1-only x86-64 (`-mno-sse2 -msse`, `sse2_allowed == false`), only the
+/// 4x`f32` family is legal; integer and `f64` 128-bit vector operations require
+/// SSE2 (`movdqu`/`movupd` are illegal under `-mno-sse2`).
+fn family_table_for(sse2_allowed: bool) -> FxHashMap<IntrinsicOp, Family> {
     let mut table = FxHashMap::default();
     let lane_types = [
         IrType::I8,
@@ -96,8 +99,14 @@ fn family_table() -> FxHashMap<IntrinsicOp, Family> {
         IrType::F64,
     ];
     for lane_ty in lane_types {
+        if !sse2_allowed && lane_ty != IrType::F32 {
+            continue;
+        }
         let lane_size = lane_ty.size();
         for bytes in [16usize, 32] {
+            if !sse2_allowed && bytes > 16 {
+                continue;
+            }
             let lanes = bytes / lane_size;
             let Some(fam) = family_for(lane_ty, lanes) else {
                 continue;
@@ -120,6 +129,11 @@ fn family_table() -> FxHashMap<IntrinsicOp, Family> {
         }
     }
     table
+}
+
+#[cfg(test)]
+fn family_table() -> FxHashMap<IntrinsicOp, Family> {
+    family_table_for(true)
 }
 
 fn const_is_zero(op: &Operand) -> bool {
@@ -1854,7 +1868,8 @@ pub(crate) fn promote_vector_allocas(
     base_isa: crate::backend::x86::isa::X86Isa,
     base_avx512vl: bool,
 ) -> usize {
-    let base_table = family_table();
+    let base_sse2 = target != crate::backend::Target::X86_64 || base_isa.simd;
+    let base_table = family_table_for(base_sse2);
     if base_table.is_empty() {
         return 0;
     }
@@ -1875,7 +1890,7 @@ pub(crate) fn promote_vector_allocas(
                 base_isa,
                 base_avx512vl,
                 &feats,
-                |_| promote_one_function(func, &family_table(), canonicalise),
+                |fn_isa| promote_one_function(func, &family_table_for(fn_isa.simd), canonicalise),
             );
         } else {
             total += promote_one_function(func, &base_table, canonicalise);
@@ -3053,5 +3068,17 @@ mod tests {
                 .iter()
                 .any(|i| matches!(i, Instruction::Memcpy { .. }))
         );
+    }
+
+    #[test]
+    fn sse1_only_family_table_excludes_sse2_integer_and_f64_families() {
+        crate::passes::vectorize::set_x86_simd_isa(true, false, false, true, false);
+        let sse1_only = family_table_for(false);
+        assert!(sse1_only.contains_key(&IntrinsicOp::VecLoadF32x4));
+        assert!(sse1_only.contains_key(&IntrinsicOp::VecStoreF32x4));
+        assert!(!sse1_only.contains_key(&IntrinsicOp::VecLoadI32x4));
+        assert!(!sse1_only.contains_key(&IntrinsicOp::VecLoadI64x2));
+        assert!(!sse1_only.contains_key(&IntrinsicOp::VecLoadF64x2));
+        assert!(!sse1_only.contains_key(&IntrinsicOp::VecLoadF32x8));
     }
 }
