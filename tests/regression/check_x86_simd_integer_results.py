@@ -88,15 +88,12 @@ AVX2 = {
     # half (19 instructions).
     "signs4": ("int signs4(__m256d a)\n"
                "{ return _mm256_movemask_pd(a) != 0; }", 1),
-}
-# Open, recorded so that it can only get better: the second operand of the
-# compare is stored and read back as the instruction's memory operand
-# (`vmovdqu %ymm1, 40(%rsp); vcmpps $1, 40(%rsp), %ymm0, %ymm0`), which the
-# store forwarder does not rewrite: a frame, a store, and the `vzeroupper`.
-OPEN = {
+    # CmpPs256 and MovemaskPs256 now participate in whole-vector SSA and direct
+    # YMM emission, eliminating the stack spill/reload of `b`.
     "signs8": ("int signs8(__m256 a, __m256 b)\n"
-               "{ return _mm256_movemask_ps(_mm256_cmp_ps(a, b, 1)); }", 4),
+               "{ return _mm256_movemask_ps(_mm256_cmp_ps(a, b, 1)); }", 1),
 }
+OPEN: dict[str, tuple[str, int]] = {}
 AVX512 = {
     # GCC tests the mask where it is (`kortestw`); lccc moves it out and
     # compares: one instruction, the same number of micro-operations.

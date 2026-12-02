@@ -823,6 +823,80 @@ impl X86Codegen {
         self.emit_evex_binary_512(dest_ptr, args, inst, false);
     }
 
+    /// Ops dispatched through `emit_avx_fp_256_op`: every arm writes its
+    /// destination through `avx_store_dest*` or `sse_store_dest`, so the
+    /// register-result form (`dest: Some, dest_ptr: None`) is self-contained.
+    fn is_avx_fp_256_op(op: &IntrinsicOp) -> bool {
+        use IntrinsicOp::*;
+        matches!(
+            op,
+            DivPs256
+                | MinPs256
+                | MaxPs256
+                | SqrtPs256
+                | DivPd256
+                | MinPd256
+                | MaxPd256
+                | SqrtPd256
+                | CmpPs256
+                | CmpPd256
+                | ShufPs256
+                | ShufPd256
+                | UnpcklPs256
+                | UnpckhPs256
+                | UnpcklPd256
+                | UnpckhPd256
+                | HaddPs256
+                | HsubPs256
+                | AddsubPs256
+                | RoundPs256
+                | RoundPd256
+                | BlendPs256
+                | BlendPd256
+                | BlendvPs256
+                | BlendvPd256
+                | VpermilPs256
+                | VpermilPd256
+                | Vperm2f128
+                | Vinsertf128
+                | Vextractf128
+                | AddsubPd256
+                | DpPs256
+                | RcpPs256
+                | RsqrtPs256
+                | VpermilvarPs128
+                | VpermilvarPd128
+                | Vbroadcastss
+                | Vbroadcastsd
+                | CvtPs2Ep32_256
+                | CvtEp32ToPs256
+                | CvttPs2Ep32_256
+                | CvtPs2Pd256
+                | CvtPd2Ps256
+                | CvtPd2Ep32_256
+                | CvtEp32ToPd256
+                | CvttPd2Ep32_256
+                | VpermilvarPs256
+                | VpermilvarPd256
+                | FmaPs132v256
+                | FmaPs213v256
+                | FmaPs231v256
+                | FmaPd132v256
+                | FmaPd213v256
+                | FmaPd231v256
+                | FmsubPs132v256
+                | FnmaddPs132v256
+                | FnmsubPs132v256
+                | FmaddsubPs132v256
+                | FmsubaddPs132v256
+                | FmsubPd132v256
+                | FnmaddPd132v256
+                | FnmsubPd132v256
+                | FmaddsubPd132v256
+                | FmsubaddPd132v256
+        )
+    }
+
     /// Dispatch for all generic-SIMD IntrinsicOps (512-bit + new FP ops).
     /// Returns true if the op was handled here.
     pub(super) fn emit_simd_op(
@@ -833,10 +907,41 @@ impl X86Codegen {
         args: &[Operand],
     ) -> bool {
         use IntrinsicOp::*;
-        let Some(dptr) = dest_ptr else {
-            // Scalar-result ops use `dest` (lowering already produced the
-            // real operands: dummy/imm dropped, imm re-appended last).
-            return self.emit_simd_scalar(dest, op, args);
+        let dptr = match dest_ptr {
+            Some(dp) => dp,
+            None => {
+                // Scalar-result ops use `dest` (lowering already produced the
+                // real operands: dummy/imm dropped, imm re-appended last).
+                if self.emit_simd_scalar(dest, op, args) {
+                    return true;
+                }
+                // Register-result 256-bit FP/FMA/convert ops (after `vec_ssa`
+                // or `vector_temp_promotion` drops `dest_ptr`): emit directly
+                // into `dest`'s YMM/XMM home or protected slot.
+                if let Some(d) = dest {
+                    if Self::is_avx_fp_256_op(op) {
+                        if self
+                            .state
+                            .value_use_counts
+                            .get(d.0 as usize)
+                            .copied()
+                            .unwrap_or(0)
+                            == 0
+                        {
+                            if std::env::var_os("CCC_DEBUG_SIMD").is_some() {
+                                lccc::cli::stderr_line(format_args!(
+                                    "[SIMD] skipping dead dest {} op {:?}",
+                                    d.0, op
+                                ));
+                            }
+                            return true;
+                        }
+                        self.emit_avx_fp_256_op(d, op, args);
+                        return true;
+                    }
+                }
+                return false;
+            }
         };
         // Dead-dest skip: a vector intrinsic whose result has no uses is
         // dead code (every op reachable here is a pure computation or a
@@ -2360,16 +2465,36 @@ impl X86Codegen {
                     }
                     _ => ("xmm0", "xmm1"),
                 };
-                // A 512-bit operand that lives in a register is compared
-                // there (only the 512-bit forms can meet one).
-                let reg_a = match self.zmm_home_of(&args[0]) {
-                    Some(home) if reg_a == "zmm0" => home,
-                    _ => {
-                        if !self.emit_mask_cmp_global_load(&args[0], reg_a) {
-                            self.simd_load_arg_to(&args[0], reg_a);
+                let reg_a = if reg_a == "zmm0" {
+                    match self.zmm_home_of(&args[0]) {
+                        Some(home) => home,
+                        None => {
+                            if !self.emit_mask_cmp_global_load(&args[0], reg_a) {
+                                self.simd_load_arg_to(&args[0], reg_a);
+                            }
+                            reg_a
                         }
-                        reg_a
                     }
+                } else if reg_a == "ymm0" {
+                    match &args[0] {
+                        Operand::Value(v) => self.ymm_assigned(v.0).unwrap_or_else(|| {
+                            if !self.emit_mask_cmp_global_load(&args[0], reg_a) {
+                                self.simd_load_arg_to(&args[0], reg_a);
+                            }
+                            reg_a
+                        }),
+                        _ => {
+                            if !self.emit_mask_cmp_global_load(&args[0], reg_a) {
+                                self.simd_load_arg_to(&args[0], reg_a);
+                            }
+                            reg_a
+                        }
+                    }
+                } else {
+                    if !self.emit_mask_cmp_global_load(&args[0], reg_a) {
+                        self.simd_load_arg_to(&args[0], reg_a);
+                    }
+                    reg_a
                 };
                 let imm = if args.len() > 2 {
                     self.simd_imm(&args[2])
@@ -2381,6 +2506,9 @@ impl X86Codegen {
                     self.mask_cmp_source_512(&args[1])
                 } else if let Some(mem) = self.mask_cmp_global_mem(&args[1]) {
                     mem
+                } else if reg_b == "ymm1" {
+                    let src = self.ymm_source(&args[1], reg_b);
+                    format!("%{src}")
                 } else {
                     self.simd_load_arg_to(&args[1], reg_b);
                     format!("%{reg_b}")
@@ -2400,11 +2528,11 @@ impl X86Codegen {
             }
             MovemaskPs128 | MovemaskPd128 | MovemaskPs256 | MovemaskPd256 => {
                 let reg = if matches!(op, MovemaskPs256 | MovemaskPd256) {
-                    "ymm0"
+                    self.ymm_source(&args[0], "ymm0")
                 } else {
+                    self.simd_load_arg_to(&args[0], "xmm0");
                     "xmm0"
                 };
-                self.simd_load_arg_to(&args[0], reg);
                 self.state
                     .emit_fmt(format_args!("    {} %{}, %eax", inst, reg));
                 if let Some(d) = dest {
@@ -2434,12 +2562,15 @@ impl X86Codegen {
             }
             TestzPs128 | TestzPs256 => {
                 let (reg0, reg1) = if matches!(op, TestzPs256) {
-                    ("ymm0", "ymm1")
+                    (
+                        self.ymm_source(&args[0], "ymm0"),
+                        self.ymm_source(&args[1], "ymm1"),
+                    )
                 } else {
+                    self.simd_load_arg_to(&args[0], "xmm0");
+                    self.simd_load_arg_to(&args[1], "xmm1");
                     ("xmm0", "xmm1")
                 };
-                self.simd_load_arg_to(&args[0], reg0);
-                self.simd_load_arg_to(&args[1], reg1);
                 self.state
                     .emit_fmt(format_args!("    vtestps %{}, %{}", reg1, reg0));
                 self.state.emit("    sete %al");
@@ -2775,11 +2906,12 @@ impl X86Codegen {
     /// `vdpps $imm, %ymm1, %ymm0, %ymm0`: two independent 128-bit dot products.
     fn emit_avx_dpps_256(&mut self, dest_ptr: &Value, args: &[Operand]) {
         let imm = self.simd_imm(&args[2]);
-        self.avx_load_arg(&args[0]);
-        self.avx_load_arg_to(&args[1], "ymm1");
+        let a = self.ymm_source(&args[0], "ymm0");
+        let b = self.ymm_source(&args[1], "ymm1");
+        let dst = self.ymm_target(dest_ptr, "ymm0");
         self.state
-            .emit_fmt(format_args!("    vdpps ${}, %ymm1, %ymm0, %ymm0", imm));
-        self.avx_store_dest(dest_ptr);
+            .emit_fmt(format_args!("    vdpps ${}, %{}, %{}, %{}", imm, b, a, dst));
+        self.avx_store_dest_from(dest_ptr, dst);
     }
 
     /// `vpermilps`/`vpermilpd` (xmm, variable index): `mnemonic %xmm1, %xmm0, %xmm0`.
@@ -2789,6 +2921,62 @@ impl X86Codegen {
         self.state
             .emit_fmt(format_args!("    {} %xmm1, %xmm0, %xmm0", mnemonic));
         self.sse_store_dest(dest_ptr, "xmm0");
+    }
+
+    /// `vfmadd*/vfmsub*/vfnmadd*/vfnmsub*/vfmaddsub*/vfmsubadd*` 256-bit FMA3.
+    fn emit_avx_fma_256(&mut self, dest_ptr: &Value, op: &IntrinsicOp, args: &[Operand]) {
+        use IntrinsicOp::*;
+        let inst = match op {
+            FmaPs132v256 => "vfmadd132ps",
+            FmaPs213v256 => "vfmadd213ps",
+            FmaPs231v256 => "vfmadd231ps",
+            FmaPd132v256 => "vfmadd132pd",
+            FmaPd213v256 => "vfmadd213pd",
+            FmaPd231v256 => "vfmadd231pd",
+            FmsubPs132v256 => "vfmsub132ps",
+            FnmaddPs132v256 => "vfnmadd132ps",
+            FnmsubPs132v256 => "vfnmsub132ps",
+            FmaddsubPs132v256 => "vfmaddsub132ps",
+            FmsubaddPs132v256 => "vfmsubadd132ps",
+            FmsubPd132v256 => "vfmsub132pd",
+            FnmaddPd132v256 => "vfnmadd132pd",
+            FnmsubPd132v256 => "vfnmsub132pd",
+            FmaddsubPd132v256 => "vfmaddsub132pd",
+            FmsubaddPd132v256 => "vfmsubadd132pd",
+            _ => unreachable!(),
+        };
+        // SA-11: role placement per digit order; see `FmaRoleOrder`.
+        // Keep per-operand scratch slots (a->ymm0, b->ymm1, c->ymm2) when
+        // operands are unhomed; read/write YMM homes directly when allocated
+        // and non-aliasing.
+        let scratch = ["ymm0", "ymm1", "ymm2"];
+        let (rm_idx, vvvv_idx, tied_idx) = match fma_role_order(inst) {
+            FmaRoleOrder::RmBVvvvCDstA => (1, 2, 0),
+            FmaRoleOrder::RmCVvvvADstB => (2, 0, 1),
+            FmaRoleOrder::RmBVvvvADstC => (1, 0, 2),
+        };
+        let rm = self.ymm_source(&args[rm_idx], scratch[rm_idx]);
+        let vvvv = self.ymm_source(&args[vvvv_idx], scratch[vvvv_idx]);
+        let tied_home = match &args[tied_idx] {
+            Operand::Value(v) => self.ymm_assigned(v.0),
+            _ => None,
+        };
+        let dst = match self.ymm_assigned(dest_ptr.0) {
+            Some(d) if d != rm && d != vvvv => {
+                if tied_home != Some(d) {
+                    self.avx_load_arg_to(&args[tied_idx], d);
+                }
+                d
+            }
+            _ => {
+                let s = scratch[tied_idx];
+                self.avx_load_arg_to(&args[tied_idx], s);
+                s
+            }
+        };
+        self.state
+            .emit_fmt(format_args!("    {} %{rm}, %{vvvv}, %{dst}", inst));
+        self.avx_store_dest_from(dest_ptr, dst);
     }
 
     /// 256-bit AVX FP op dispatch (all shapes).
@@ -2838,15 +3026,16 @@ impl X86Codegen {
         };
         // unary
         let unary = |this: &mut Self, inst: &str| {
+            let dst = this.ymm_target(dest_ptr, "ymm0");
             if let Some(m) = this.evex_arg_mem(&args[0]) {
                 this.state
-                    .emit_fmt(format_args!("    {} {}, %ymm0", inst, m));
+                    .emit_fmt(format_args!("    {} {}, %{}", inst, m, dst));
             } else {
-                this.avx_load_arg(&args[0]);
+                let src = this.ymm_source(&args[0], "ymm0");
                 this.state
-                    .emit_fmt(format_args!("    {} %ymm0, %ymm0", inst));
+                    .emit_fmt(format_args!("    {} %{}, %{}", inst, src, dst));
             }
-            this.avx_store_dest(dest_ptr);
+            this.avx_store_dest_from(dest_ptr, dst);
         };
         // Width-changing packed converts do NOT fit the ymm->ymm `unary`
         // helper: VCVTPS2PD/VCVTDQ2PD are 1:2 widening (VEX source is always
@@ -2857,30 +3046,32 @@ impl X86Codegen {
         // size mismatch, so `_mm256_cvtps_pd` and its four siblings did not
         // compile at all.
         let widen = |this: &mut Self, inst: &str| {
+            let dst = this.ymm_target(dest_ptr, "ymm0");
             if let Some(m) = this.evex_arg_mem(&args[0]) {
                 // A VEX widening convert's memory tuple is 16 bytes.
                 this.state
-                    .emit_fmt(format_args!("    {} {}, %ymm0", inst, m));
+                    .emit_fmt(format_args!("    {} {}, %{}", inst, m, dst));
             } else {
-                this.sse_load_arg(&args[0], "xmm0");
+                let src = this.xmm_source(&args[0], "xmm0");
                 this.state
-                    .emit_fmt(format_args!("    {} %xmm0, %ymm0", inst));
+                    .emit_fmt(format_args!("    {} %{}, %{}", inst, src, dst));
             }
-            this.avx_store_dest(dest_ptr);
+            this.avx_store_dest_from(dest_ptr, dst);
         };
         // Both VEX lengths narrow to XMM, so memory operands require the
         // AT&T y suffix to select a 256-bit source rather than an ambiguous
         // unsuffixed 128/256-bit tuple. Register sources encode their width.
         let narrow = |this: &mut Self, inst: &str| {
+            let dst = this.xmm_target(dest_ptr, "xmm0");
             if let Some(m) = this.evex_arg_mem(&args[0]) {
                 this.state
-                    .emit_fmt(format_args!("    {}y {}, %xmm0", inst, m));
+                    .emit_fmt(format_args!("    {}y {}, %{}", inst, m, dst));
             } else {
-                this.avx_load_arg(&args[0]);
+                let src = this.ymm_source(&args[0], "ymm0");
                 this.state
-                    .emit_fmt(format_args!("    {} %ymm0, %xmm0", inst));
+                    .emit_fmt(format_args!("    {} %{}, %{}", inst, src, dst));
             }
-            this.sse_store_dest(dest_ptr, "xmm0");
+            this.sse_store_dest(dest_ptr, dst);
         };
         match op {
             DivPs256 => binary(self, "vdivps", false),
@@ -2935,11 +3126,12 @@ impl X86Codegen {
                     _ => unreachable!(),
                 };
                 let imm = self.simd_imm(&args[2]);
-                self.avx_load_arg(&args[0]);
-                self.avx_load_arg_to(&args[1], "ymm1");
+                let a = self.ymm_source(&args[0], "ymm0");
+                let b = self.ymm_source(&args[1], "ymm1");
+                let dst = self.ymm_target(dest_ptr, "ymm0");
                 self.state
-                    .emit_fmt(format_args!("    {} ${}, %ymm1, %ymm0, %ymm0", inst, imm));
-                self.avx_store_dest(dest_ptr);
+                    .emit_fmt(format_args!("    {} ${}, %{}, %{}, %{}", inst, imm, b, a, dst));
+                self.avx_store_dest_from(dest_ptr, dst);
             }
             // 2-op with imm: vroundps/vroundpd/vpermilps (a, imm)
             RoundPs256 | RoundPd256 | VpermilPs256 | VpermilPd256 => {
@@ -2951,50 +3143,49 @@ impl X86Codegen {
                     _ => unreachable!(),
                 };
                 let imm = self.simd_imm(&args[1]);
+                let dst = self.ymm_target(dest_ptr, "ymm0");
                 if let Some(m) = self.evex_arg_mem(&args[0]) {
                     self.state
-                        .emit_fmt(format_args!("    {} ${}, {}, %ymm0", inst, imm, m));
+                        .emit_fmt(format_args!("    {} ${}, {}, %{}", inst, imm, m, dst));
                 } else {
-                    self.avx_load_arg(&args[0]);
+                    let src = self.ymm_source(&args[0], "ymm0");
                     self.state
-                        .emit_fmt(format_args!("    {} ${}, %ymm0, %ymm0", inst, imm));
+                        .emit_fmt(format_args!("    {} ${}, %{}, %{}", inst, imm, src, dst));
                 }
-                self.avx_store_dest(dest_ptr);
+                self.avx_store_dest_from(dest_ptr, dst);
             }
             // vperm2f128 (a, b, imm)
             Vperm2f128 => {
                 let imm = self.simd_imm(&args[2]);
-                self.avx_load_arg(&args[0]);
-                self.avx_load_arg_to(&args[1], "ymm1");
-                self.state
-                    .emit_fmt(format_args!("    vperm2f128 ${}, %ymm1, %ymm0, %ymm0", imm));
-                self.avx_store_dest(dest_ptr);
+                let a = self.ymm_source(&args[0], "ymm0");
+                let b = self.ymm_source(&args[1], "ymm1");
+                let dst = self.ymm_target(dest_ptr, "ymm0");
+                self.state.emit_fmt(format_args!(
+                    "    vperm2f128 ${}, %{}, %{}, %{}",
+                    imm, b, a, dst
+                ));
+                self.avx_store_dest_from(dest_ptr, dst);
             }
             // vinsertf128 (a, b, imm) — b is 128-bit
             Vinsertf128 => {
                 let imm = self.simd_imm(&args[2]);
-                self.avx_load_arg(&args[0]);
-                self.sse_load_arg(&args[1], "xmm1");
+                let a = self.ymm_source(&args[0], "ymm0");
+                let b = self.xmm_source(&args[1], "xmm1");
+                let dst = self.ymm_target(dest_ptr, "ymm0");
                 self.state.emit_fmt(format_args!(
-                    "    vinsertf128 ${}, %xmm1, %ymm0, %ymm0",
-                    imm
+                    "    vinsertf128 ${}, %{}, %{}, %{}",
+                    imm, b, a, dst
                 ));
-                self.avx_store_dest(dest_ptr);
+                self.avx_store_dest_from(dest_ptr, dst);
             }
             // vextractf128 (a, imm) -> xmm
             Vextractf128 => {
                 let imm = self.simd_imm(&args[1]);
-                self.avx_load_arg(&args[0]);
+                let src = self.ymm_source(&args[0], "ymm0");
+                let dst = self.xmm_target(dest_ptr, "xmm0");
                 self.state
-                    .emit_fmt(format_args!("    vextractf128 ${}, %ymm0, %xmm0", imm));
-                self.state.vec_claim_live_reg(dest_ptr.0, "xmm0");
-                if let Some(m) = self.value_ptr_mem_operand(dest_ptr.0) {
-                    self.state
-                        .emit_fmt(format_args!("    vmovdqu %xmm0, {}", m));
-                } else {
-                    self.value_to_reg(dest_ptr, "rax");
-                    self.state.emit("    vmovdqu %xmm0, (%rax)");
-                }
+                    .emit_fmt(format_args!("    vextractf128 ${}, %{}, %{}", imm, src, dst));
+                self.sse_store_dest(dest_ptr, dst);
             }
             // vbroadcastss/vbroadcastsd (a) — src xmm or mem
             Vbroadcastss | Vbroadcastsd => {
@@ -3003,27 +3194,19 @@ impl X86Codegen {
                 } else {
                     "vbroadcastsd"
                 };
-                // Width-filtered claim, exactly like `avx_load_arg_to`: this
-                // emitter writes `%ymm0` with a VEX.256 broadcast, so the
-                // source must be a `%ymm` register. `vec_live_regs` also
-                // carries `%xmm` claims (128-bit producers) and `%zmm` claims
-                // (EVEX producers), neither of which is a legal VEX.256
-                // source -- a raw read would splice the wrong bank width into
-                // the operand and the emitter does no width check.
-                // The register-source form is AVX2 (`vbroadcastss %xmm, %ymm`);
-                // under plain AVX the splat goes through the AVX1 helper.
+                let dst = self.ymm_target(dest_ptr, "ymm0");
                 let f64_lane = matches!(op, Vbroadcastsd);
                 if let Some(held) = self.state.vec_live_ymm(simd_value_id(&args[0])) {
                     let xmm = held.replacen("ymm", "xmm", 1);
-                    self.emit_vbroadcast_xmm_to_ymm(f64_lane, &xmm, "ymm0");
+                    self.emit_vbroadcast_xmm_to_ymm(f64_lane, &xmm, dst);
                 } else if let Some(m) = self.evex_arg_mem(&args[0]) {
                     self.state
-                        .emit_fmt(format_args!("    {} {}, %ymm0", inst, m));
+                        .emit_fmt(format_args!("    {} {}, %{}", inst, m, dst));
                 } else {
-                    self.sse_load_arg(&args[0], "xmm1");
-                    self.emit_vbroadcast_xmm_to_ymm(f64_lane, "xmm1", "ymm0");
+                    let src = self.xmm_source(&args[0], "xmm1");
+                    self.emit_vbroadcast_xmm_to_ymm(f64_lane, src, dst);
                 }
-                self.avx_store_dest(dest_ptr);
+                self.avx_store_dest_from(dest_ptr, dst);
             }
             // vblendvps/vblendvpd: operands (mask, a, b): mask, b(src2), a(src1,dst)
             BlendvPs256 | BlendvPd256 => {
@@ -3032,62 +3215,23 @@ impl X86Codegen {
                 } else {
                     "vblendvpd"
                 };
-                // The result MUST land in %ymm0: avx_store_dest stores %ymm0,
-                // and the old code computed the blend into %ymm1 then stored
-                // %ymm0 (the mask) instead — blendv returned the mask operand
-                // rather than the blended result. AT&T operand order:
-                //   %mask (is4), %src2, %src1(dst), %dst.
-                self.avx_load_arg_to(&args[0], "ymm2"); // mask
-                self.avx_load_arg_to(&args[1], "ymm0"); // a (src1 = dst)
-                self.avx_load_arg_to(&args[2], "ymm1"); // b (src2)
-                self.state
-                    .emit_fmt(format_args!("    {} %ymm2, %ymm1, %ymm0, %ymm0", inst));
-                self.avx_store_dest(dest_ptr);
+                // AT&T operand order: %mask (is4), %src2, %src1, %dst.
+                let mask = self.ymm_source(&args[0], "ymm2");
+                let a = self.ymm_source(&args[1], "ymm0");
+                let b = self.ymm_source(&args[2], "ymm1");
+                let dst = self.ymm_target(dest_ptr, "ymm0");
+                self.state.emit_fmt(format_args!(
+                    "    {} %{}, %{}, %{}, %{}",
+                    inst, mask, b, a, dst
+                ));
+                self.avx_store_dest_from(dest_ptr, dst);
             }
             // FMA 256 (a, b, c)
             FmaPs132v256 | FmaPs213v256 | FmaPs231v256 | FmaPd132v256 | FmaPd213v256
             | FmaPd231v256 | FmsubPs132v256 | FnmaddPs132v256 | FnmsubPs132v256
             | FmaddsubPs132v256 | FmsubaddPs132v256 | FmsubPd132v256 | FnmaddPd132v256
             | FnmsubPd132v256 | FmaddsubPd132v256 | FmsubaddPd132v256 => {
-                let inst = match op {
-                    FmaPs132v256 => "vfmadd132ps",
-                    FmaPs213v256 => "vfmadd213ps",
-                    FmaPs231v256 => "vfmadd231ps",
-                    FmaPd132v256 => "vfmadd132pd",
-                    FmaPd213v256 => "vfmadd213pd",
-                    FmaPd231v256 => "vfmadd231pd",
-                    FmsubPs132v256 => "vfmsub132ps",
-                    FnmaddPs132v256 => "vfnmadd132ps",
-                    FnmsubPs132v256 => "vfnmsub132ps",
-                    FmaddsubPs132v256 => "vfmaddsub132ps",
-                    FmsubaddPs132v256 => "vfmsubadd132ps",
-                    FmsubPd132v256 => "vfmsub132pd",
-                    FnmaddPd132v256 => "vfnmadd132pd",
-                    FnmsubPd132v256 => "vfnmsub132pd",
-                    FmaddsubPd132v256 => "vfmaddsub132pd",
-                    FmsubaddPd132v256 => "vfmsubadd132pd",
-                    _ => unreachable!(),
-                };
-                // SA-11: role placement per digit order; see `FmaRoleOrder`.
-                let (rm, vvvv, dst): (&'static str, &'static str, &'static str) =
-                    match fma_role_order(inst) {
-                        FmaRoleOrder::RmBVvvvCDstA => ("ymm1", "ymm2", "ymm0"),
-                        FmaRoleOrder::RmCVvvvADstB => ("ymm2", "ymm0", "ymm1"),
-                        FmaRoleOrder::RmBVvvvADstC => ("ymm1", "ymm0", "ymm2"),
-                    };
-                self.avx_load_arg_to(&args[0], "ymm0"); // a
-                self.avx_load_arg_to(&args[1], "ymm1"); // b
-                self.avx_load_arg_to(&args[2], "ymm2"); // c
-                self.state
-                    .emit_fmt(format_args!("    {} %{rm}, %{vvvv}, %{dst}", inst));
-                // Store from the register the permutation actually wrote.
-                // `avx_store_dest` hard-codes `%ymm0`, which is only the
-                // result for the 132 placement: 213 writes `%ymm1` and 231
-                // writes `%ymm2`, so storing `%ymm0` published a STALE
-                // operand. Measured before this fix: every 256-bit 213/231
-                // spelling returned `a` unchanged (a=3,5,7,9 -> 3,5,7,9 where
-                // 22,46,80,122 was owed), because `%ymm0` still held `a`.
-                self.avx_store_dest_from(dest_ptr, dst);
+                self.emit_avx_fma_256(dest_ptr, op, args);
             }
             _ => {}
         }

@@ -2065,6 +2065,82 @@ impl X86Codegen {
         self.sse_store_dest(dest_ptr, "xmm0");
     }
 
+    /// Assigned YMM register home for `value`, if `reg_assignments` holds an XMM/YMM reg.
+    pub(super) fn ymm_assigned(&self, value: u32) -> Option<&'static str> {
+        self.reg_assignments
+            .get(&value)
+            .copied()
+            .filter(|&r| is_xmm_reg(r))
+            .map(phys_reg_name_256)
+    }
+
+    /// Assigned XMM register home for `value`, if `reg_assignments` holds an XMM/YMM reg.
+    pub(super) fn xmm_assigned(&self, value: u32) -> Option<&'static str> {
+        self.reg_assignments
+            .get(&value)
+            .copied()
+            .filter(|&r| is_xmm_reg(r))
+            .map(phys_reg_name)
+    }
+
+    /// Resolve a 256-bit operand directly to its YMM register home when it has
+    /// one (and no pending memory fold); otherwise load it into `scratch`.
+    pub(super) fn ymm_source(&mut self, arg: &Operand, scratch: &'static str) -> &'static str {
+        if let Operand::Value(v) = arg {
+            let is_folded = self
+                .state
+                .pending_vec_memfold
+                .as_ref()
+                .is_some_and(|pf| pf.val == v.0);
+            if !is_folded {
+                if let Some(home) = self.ymm_assigned(v.0) {
+                    if self.state.pending_vec_store.map(|(p, _, _)| p) == Some(v.0) {
+                        self.state.pending_vec_store = None;
+                    } else {
+                        self.flush_pending_vec_store_impl();
+                    }
+                    return home;
+                }
+            }
+        }
+        self.avx_load_arg_to(arg, scratch);
+        scratch
+    }
+
+    /// Resolve a 128-bit operand directly to its XMM register home when it has
+    /// one (and no pending memory fold); otherwise load it into `scratch`.
+    pub(super) fn xmm_source(&mut self, arg: &Operand, scratch: &'static str) -> &'static str {
+        if let Operand::Value(v) = arg {
+            let is_folded = self
+                .state
+                .pending_vec_memfold
+                .as_ref()
+                .is_some_and(|pf| pf.val == v.0);
+            if !is_folded {
+                if let Some(home) = self.xmm_assigned(v.0) {
+                    if self.state.pending_vec_store.map(|(p, _, _)| p) == Some(v.0) {
+                        self.state.pending_vec_store = None;
+                    } else {
+                        self.flush_pending_vec_store_impl();
+                    }
+                    return home;
+                }
+            }
+        }
+        self.sse_load_arg(arg, scratch);
+        scratch
+    }
+
+    /// Target YMM register for `dest_ptr`: its assigned YMM home if any, else `scratch`.
+    pub(super) fn ymm_target(&self, dest_ptr: &Value, scratch: &'static str) -> &'static str {
+        self.ymm_assigned(dest_ptr.0).unwrap_or(scratch)
+    }
+
+    /// Target XMM register for `dest_ptr`: its assigned XMM home if any, else `scratch`.
+    pub(super) fn xmm_target(&self, dest_ptr: &Value, scratch: &'static str) -> &'static str {
+        self.xmm_assigned(dest_ptr.0).unwrap_or(scratch)
+    }
+
     fn emit_avx_packed_shift(&mut self, dptr: &Value, args: &[Operand], inst: &str) {
         let constant = match args[1] {
             Operand::Const(value) => value.to_i64(),
@@ -2073,19 +2149,20 @@ impl X86Codegen {
         if constant.is_none() {
             self.flush_pending_vec_store_impl();
         }
-        self.avx_load_arg(&args[0]);
+        let src = self.ymm_source(&args[0], "ymm0");
+        let dst = self.ymm_target(dptr, "ymm0");
         if let Some(count) = constant {
             let count = crate::backend::x86_common::packed_shift_immediate(count);
             self.state
-                .emit_fmt(format_args!("    {} ${}, %ymm0, %ymm0", inst, count));
+                .emit_fmt(format_args!("    {} ${}, %{}, %{}", inst, count, src, dst));
         } else {
             self.operand_to_reg(&args[1], "rax");
             self.state.vec_evict_bank_except("ymm1", u32::MAX);
             self.state.emit("    vmovd %eax, %xmm1");
             self.state
-                .emit_fmt(format_args!("    {} %xmm1, %ymm0, %ymm0", inst));
+                .emit_fmt(format_args!("    {} %xmm1, %{}, %{}", inst, src, dst));
         }
-        self.avx_store_dest(dptr);
+        self.avx_store_dest_from(dptr, dst);
     }
 
     /// Emit SSE shuffle with immediate: load xmm0, apply `inst $imm, %xmm0, %xmm0`,
@@ -4516,15 +4593,16 @@ impl X86Codegen {
                     } else {
                         "vpabsw"
                     };
+                    let dst = self.ymm_target(dptr, "ymm0");
                     if let Some(mem) = self.vec_arg_mem(&args[0]) {
                         self.state
-                            .emit_fmt(format_args!("    {} {}, %ymm0", inst, mem));
+                            .emit_fmt(format_args!("    {} {}, %{}", inst, mem, dst));
                     } else {
-                        self.avx_load_arg(&args[0]);
+                        let src = self.ymm_source(&args[0], "ymm0");
                         self.state
-                            .emit_fmt(format_args!("    {} %ymm0, %ymm0", inst));
+                            .emit_fmt(format_args!("    {} %{}, %{}", inst, src, dst));
                     }
-                    self.avx_store_dest(dptr);
+                    self.avx_store_dest_from(dptr, dst);
                 }
             }
             IntrinsicOp::Psllidi256
@@ -4557,8 +4635,8 @@ impl X86Codegen {
             }
             IntrinsicOp::Storeu256 | IntrinsicOp::Store256 => {
                 if let Some(dptr) = dest_ptr {
-                    self.avx_load_arg(&args[0]);
-                    self.avx_store_dest(dptr);
+                    let src = self.ymm_source(&args[0], "ymm0");
+                    self.avx_store_dest_from(dptr, src);
                 }
             }
             IntrinsicOp::Broadcast128to256 => {
@@ -4643,14 +4721,15 @@ impl X86Codegen {
             }
             IntrinsicOp::Insert128to256 => {
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
-                    self.avx_load_arg(&args[0]);
-                    self.sse_load_arg(&args[1], "xmm1");
+                    let base = self.ymm_source(&args[0], "ymm0");
+                    let ins = self.xmm_source(&args[1], "xmm1");
+                    let dst = self.ymm_target(dptr, "ymm0");
                     let lane = self.operand_to_imm_i64(&args[2]) & 1;
                     self.state.emit_fmt(format_args!(
-                        "    vinserti128 ${}, %xmm1, %ymm0, %ymm0",
-                        lane
+                        "    vinserti128 ${}, %{}, %{}, %{}",
+                        lane, ins, base, dst
                     ));
-                    self.avx_store_dest(dptr);
+                    self.avx_store_dest_from(dptr, dst);
                 }
             }
             IntrinsicOp::SetEpi8_256
@@ -4811,12 +4890,27 @@ impl X86Codegen {
                             | IntrinsicOp::Dpwssds256
                     );
                     if is256 {
-                        self.avx_load_arg_to(&args[0], "ymm0");
-                        self.avx_load_arg_to(&args[1], "ymm1");
-                        self.avx_load_arg_to(&args[2], "ymm2");
+                        let s1 = self.ymm_source(&args[1], "ymm1");
+                        let s2 = self.ymm_source(&args[2], "ymm2");
+                        let tied_home = match &args[0] {
+                            Operand::Value(v) => self.ymm_assigned(v.0),
+                            _ => None,
+                        };
+                        let dst = match self.ymm_assigned(dptr.0) {
+                            Some(d) if d != s1 && d != s2 => {
+                                if tied_home != Some(d) {
+                                    self.avx_load_arg_to(&args[0], d);
+                                }
+                                d
+                            }
+                            _ => {
+                                self.avx_load_arg_to(&args[0], "ymm0");
+                                "ymm0"
+                            }
+                        };
                         self.state
-                            .emit_fmt(format_args!("    {hint}{inst} %ymm2, %ymm1, %ymm0"));
-                        self.avx_store_dest(dptr);
+                            .emit_fmt(format_args!("    {hint}{inst} %{s2}, %{s1}, %{dst}"));
+                        self.avx_store_dest_from(dptr, dst);
                     } else {
                         self.sse_load_arg(&args[0], "xmm0");
                         self.sse_load_arg(&args[1], "xmm1");
@@ -4865,51 +4959,25 @@ impl X86Codegen {
                         IntrinsicOp::Aesdeclast256 => "vaesdeclast",
                         _ => unreachable!(),
                     };
-                    self.avx_load_arg(&args[0]);
-                    if let Operand::Value(v) = &args[1] {
-                        if let Some(crate::backend::state::SlotAddr::Direct(slot)) =
-                            self.state.resolve_slot_addr(v.0)
-                        {
-                            self.state.emit_fmt(format_args!(
-                                "    vmovdqu {}, %ymm1",
-                                self.slot_ref(slot.0)
-                            ));
-                        } else {
-                            self.operand_to_reg(&args[1], "rcx");
-                            self.state.emit("    vmovdqu (%rcx), %ymm1");
-                        }
-                    } else {
-                        self.operand_to_reg(&args[1], "rcx");
-                        self.state.emit("    vmovdqu (%rcx), %ymm1");
-                    }
+                    let a = self.ymm_source(&args[0], "ymm0");
+                    let b = self.ymm_source(&args[1], "ymm1");
+                    let dst = self.ymm_target(dptr, "ymm0");
                     self.state
-                        .emit_fmt(format_args!("    {} %ymm1, %ymm0, %ymm0", inst));
-                    self.avx_store_dest(dptr);
+                        .emit_fmt(format_args!("    {} %{}, %{}, %{}", inst, b, a, dst));
+                    self.avx_store_dest_from(dptr, dst);
                 }
             }
             IntrinsicOp::Vpclmulqdq256 => {
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
-                    self.avx_load_arg(&args[0]);
-                    if let Operand::Value(v) = &args[1] {
-                        if let Some(crate::backend::state::SlotAddr::Direct(slot)) =
-                            self.state.resolve_slot_addr(v.0)
-                        {
-                            self.state.emit_fmt(format_args!(
-                                "    vmovdqu {}, %ymm1",
-                                self.slot_ref(slot.0)
-                            ));
-                        } else {
-                            self.operand_to_reg(&args[1], "rcx");
-                            self.state.emit("    vmovdqu (%rcx), %ymm1");
-                        }
-                    } else {
-                        self.operand_to_reg(&args[1], "rcx");
-                        self.state.emit("    vmovdqu (%rcx), %ymm1");
-                    }
+                    let a = self.ymm_source(&args[0], "ymm0");
+                    let b = self.ymm_source(&args[1], "ymm1");
+                    let dst = self.ymm_target(dptr, "ymm0");
                     let imm = self.operand_to_imm_i64(&args[2]);
-                    self.state
-                        .emit_fmt(format_args!("    vpclmulqdq ${}, %ymm1, %ymm0, %ymm0", imm));
-                    self.avx_store_dest(dptr);
+                    self.state.emit_fmt(format_args!(
+                        "    vpclmulqdq ${}, %{}, %{}, %{}",
+                        imm, b, a, dst
+                    ));
+                    self.avx_store_dest_from(dptr, dst);
                 }
             }
             IntrinsicOp::Sha512msg1256 => {
@@ -4948,8 +5016,9 @@ impl X86Codegen {
                 }
             }
             IntrinsicOp::Pmovmskb256 => {
-                self.avx_load_arg(&args[0]);
-                self.state.emit("    vpmovmskb %ymm0, %eax");
+                let src = self.ymm_source(&args[0], "ymm0");
+                self.state
+                    .emit_fmt(format_args!("    vpmovmskb %{}, %eax", src));
                 if let Some(d) = dest {
                     self.store_rax_to(d);
                 }
@@ -5140,8 +5209,11 @@ impl X86Codegen {
             IntrinsicOp::Setzero256 => {
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
                     // VEX.128 integer XOR is AVX1 and clears the upper YMM half.
-                    self.state.emit("    vpxor %xmm0, %xmm0, %xmm0");
-                    self.avx_store_dest(dptr);
+                    let xmm = self.xmm_target(dptr, "xmm0");
+                    let ymm = self.ymm_target(dptr, "ymm0");
+                    self.state
+                        .emit_fmt(format_args!("    vpxor %{}, %{}, %{}", xmm, xmm, xmm));
+                    self.avx_store_dest_from(dptr, ymm);
                 }
             }
             IntrinsicOp::Extracti128 => {
@@ -5149,73 +5221,85 @@ impl X86Codegen {
                 // spellings; `sse_store_dest` writes the register-homed result
                 // (`reg_assignments`) or its slot.
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
-                    self.avx_load_arg(&args[0]);
+                    let src = self.ymm_source(&args[0], "ymm0");
+                    let dst = self.xmm_target(dptr, "xmm0");
                     let lane = self.operand_to_imm_i64(&args[1]) & 1;
                     self.state.emit_fmt(format_args!(
-                        "    {} ${}, %ymm0, %xmm0",
+                        "    {} ${}, %{}, %{}",
                         if self.avx2_enabled {
                             "vextracti128"
                         } else {
                             "vextractf128"
                         },
-                        lane
+                        lane,
+                        src,
+                        dst
                     ));
-                    self.sse_store_dest(dptr, "xmm0");
+                    self.sse_store_dest(dptr, dst);
                 }
             }
             IntrinsicOp::LoaduPs256 | IntrinsicOp::LoaduPd256 => {
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
-                    self.avx_load_arg(&args[0]);
-                    self.avx_store_dest(dptr);
+                    let dst = self.ymm_target(dptr, "ymm0");
+                    self.avx_load_arg_to(&args[0], dst);
+                    self.avx_store_dest_from(dptr, dst);
                 }
             }
             IntrinsicOp::StoreuPs256 | IntrinsicOp::StoreuPd256 => {
                 if let Some(dptr) = dest_ptr {
-                    self.avx_load_arg(&args[0]);
-                    self.avx_store_dest(dptr);
+                    let src = self.ymm_source(&args[0], "ymm0");
+                    self.avx_store_dest_from(dptr, src);
                 }
             }
             IntrinsicOp::Permute2x128 => {
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
-                    self.avx_load_arg(&args[0]);
-                    self.avx_load_arg_to(&args[1], "ymm1");
+                    let a = self.ymm_source(&args[0], "ymm0");
+                    let b = self.ymm_source(&args[1], "ymm1");
+                    let dst = self.ymm_target(dptr, "ymm0");
                     let imm = self.operand_to_imm_i64(&args[2]);
-                    self.state
-                        .emit_fmt(format_args!("    vperm2i128 ${}, %ymm1, %ymm0, %ymm0", imm));
-                    self.avx_store_dest(dptr);
+                    self.state.emit_fmt(format_args!(
+                        "    vperm2i128 ${}, %{}, %{}, %{}",
+                        imm, b, a, dst
+                    ));
+                    self.avx_store_dest_from(dptr, dst);
                 }
             }
             IntrinsicOp::Permute4x64 => {
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
-                    self.avx_load_arg(&args[0]);
+                    let src = self.ymm_source(&args[0], "ymm0");
+                    let dst = self.ymm_target(dptr, "ymm0");
                     let imm = self.operand_to_imm_i64(&args[1]);
                     self.state
-                        .emit_fmt(format_args!("    vpermq ${}, %ymm0, %ymm0", imm));
-                    self.avx_store_dest(dptr);
+                        .emit_fmt(format_args!("    vpermq ${}, %{}, %{}", imm, src, dst));
+                    self.avx_store_dest_from(dptr, dst);
                 }
             }
             // VPERMD: dest[i] = src[idx[i] & 7]. AT&T: vpermd %src, %idx, %dest
             // (Intel VPERMD dest, idx, src).
             IntrinsicOp::Permutevar8x32 => {
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
-                    self.avx_load_arg(&args[0]);
-                    self.avx_load_arg_to(&args[1], "ymm1");
-                    self.state.emit("    vpermd %ymm0, %ymm1, %ymm0");
-                    self.avx_store_dest(dptr);
+                    let src = self.ymm_source(&args[0], "ymm0");
+                    let idx = self.ymm_source(&args[1], "ymm1");
+                    let dst = self.ymm_target(dptr, "ymm0");
+                    self.state
+                        .emit_fmt(format_args!("    vpermd %{}, %{}, %{}", src, idx, dst));
+                    self.avx_store_dest_from(dptr, dst);
                 }
             }
             IntrinsicOp::Pshufd256 => {
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
-                    self.avx_load_arg(&args[0]);
+                    let src = self.ymm_source(&args[0], "ymm0");
+                    let dst = self.ymm_target(dptr, "ymm0");
                     let imm = self.operand_to_imm_i64(&args[1]);
                     self.state
-                        .emit_fmt(format_args!("    vpshufd ${}, %ymm0, %ymm0", imm));
-                    self.avx_store_dest(dptr);
+                        .emit_fmt(format_args!("    vpshufd ${}, %{}, %{}", imm, src, dst));
+                    self.avx_store_dest_from(dptr, dst);
                 }
             }
             IntrinsicOp::Pslldqi256 | IntrinsicOp::Psrldqi256 => {
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
-                    self.avx_load_arg(&args[0]);
+                    let src = self.ymm_source(&args[0], "ymm0");
+                    let dst = self.ymm_target(dptr, "ymm0");
                     let imm = self.operand_to_imm_i64(&args[1]) & 0xff;
                     let inst = if matches!(op, IntrinsicOp::Pslldqi256) {
                         "vpslldq"
@@ -5223,8 +5307,8 @@ impl X86Codegen {
                         "vpsrldq"
                     };
                     self.state
-                        .emit_fmt(format_args!("    {} ${}, %ymm0, %ymm0", inst, imm));
-                    self.avx_store_dest(dptr);
+                        .emit_fmt(format_args!("    {} ${}, %{}, %{}", inst, imm, src, dst));
+                    self.avx_store_dest_from(dptr, dst);
                 }
             }
             IntrinsicOp::Psllqi256
@@ -5249,7 +5333,8 @@ impl X86Codegen {
             | IntrinsicOp::Pmovsxbd256
             | IntrinsicOp::Pmovsxwd256 => {
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
-                    self.sse_load_arg(&args[0], "xmm0");
+                    let src = self.xmm_source(&args[0], "xmm0");
+                    let dst = self.ymm_target(dptr, "ymm0");
                     let inst = match op {
                         IntrinsicOp::Pmovzxbw256 => "vpmovzxbw",
                         IntrinsicOp::Pmovzxbd256 => "vpmovzxbd",
@@ -5260,15 +5345,17 @@ impl X86Codegen {
                         _ => unreachable!(),
                     };
                     self.state
-                        .emit_fmt(format_args!("    {} %xmm0, %ymm0", inst));
-                    self.avx_store_dest(dptr);
+                        .emit_fmt(format_args!("    {} %{}, %{}", inst, src, dst));
+                    self.avx_store_dest_from(dptr, dst);
                 }
             }
             IntrinsicOp::Pabsd256 => {
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
-                    self.avx_load_arg(&args[0]);
-                    self.state.emit("    vpabsd %ymm0, %ymm0");
-                    self.avx_store_dest(dptr);
+                    let src = self.ymm_source(&args[0], "ymm0");
+                    let dst = self.ymm_target(dptr, "ymm0");
+                    self.state
+                        .emit_fmt(format_args!("    vpabsd %{}, %{}", src, dst));
+                    self.avx_store_dest_from(dptr, dst);
                 }
             }
 
