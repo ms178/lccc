@@ -3220,7 +3220,11 @@ impl X86Codegen {
                 // AT&T operand order: %mask (is4), %src2, %src1, %dst.
                 let (mask, a, b) = self.ymm_sources_3(&args[0], &args[1], &args[2]);
                 let dst = self.ymm_target(dest_ptr, "ymm0");
-                if self.state.pending_vec_store.is_some_and(|(_, r, _)| r == dst) {
+                if self
+                    .state
+                    .pending_vec_store
+                    .is_some_and(|(_, r, _)| r == dst)
+                {
                     self.flush_pending_vec_store_impl();
                 }
                 self.state.emit_fmt(format_args!(

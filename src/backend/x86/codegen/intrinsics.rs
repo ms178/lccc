@@ -2208,7 +2208,11 @@ impl X86Codegen {
             _ if tied != rm && tied != vvvv && matches!(tied, "ymm0" | "ymm1" | "ymm2") => tied,
             _ => Self::pick_free_ymm_scratch(&[rm, vvvv]),
         };
-        if self.state.pending_vec_store.is_some_and(|(_, r, _)| r == dst) {
+        if self
+            .state
+            .pending_vec_store
+            .is_some_and(|(_, r, _)| r == dst)
+        {
             self.flush_pending_vec_store_impl();
         }
         if tied != dst {
@@ -2373,7 +2377,11 @@ impl X86Codegen {
             // Value proven live in a YMM register within this block.
             if let Some(held) = self.state.vec_live_ymm(v.0) {
                 if held != ymm {
-                    if self.state.pending_vec_store.is_some_and(|(p, r, _)| p != v.0 && r == ymm) {
+                    if self
+                        .state
+                        .pending_vec_store
+                        .is_some_and(|(p, r, _)| p != v.0 && r == ymm)
+                    {
                         self.flush_pending_vec_store_impl();
                     }
                     self.state
