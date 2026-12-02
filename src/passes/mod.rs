@@ -24,6 +24,7 @@ pub(crate) mod arx_vectorize;
 pub(crate) mod backedge_pre;
 pub(crate) mod bit_idioms;
 pub(crate) mod block_layout;
+pub(crate) mod block_order;
 pub(crate) mod bool_thread;
 pub(crate) mod builtin_policy;
 pub(crate) mod byte_load;

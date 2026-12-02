@@ -4514,6 +4514,19 @@ impl Driver {
                             func,
                             dual_layout,
                         );
+                        // The chain appends predecessors to traces: a local,
+                        // forward-only construction that can never move an arm
+                        // body EARLIER than a block already pointing at it.  A
+                        // relocation-aware local search evaluates whole orders
+                        // instead of single edges and is the only way to reach
+                        // those.  It is monotone -- it returns the chain's own
+                        // order when no move lowers the weighted taken-branch
+                        // cost -- so it cannot make a layout worse.  Skipped
+                        // under -Os/-Oz, where RPO's fixed rel8 branch win is
+                        // the priority.
+                        if std::env::var("CCC_NO_ORDER_SEARCH").is_err() {
+                            crate::passes::block_order::optimize_block_order(func);
+                        }
                     }
                 }
             }
