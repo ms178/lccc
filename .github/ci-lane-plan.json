@@ -235,7 +235,7 @@
     "backend-contracts-a": {
       "group": "backend-contracts",
       "mode": "shell",
-      "predicted_gate_seconds": 499.54,
+      "predicted_gate_seconds": 500.16,
       "shards": 2,
       "step": "Verify remaining fast local contracts (shard a of 2)",
       "steps": [
@@ -754,6 +754,10 @@
         {
           "measured_s": 46.98,
           "name": "python3 scripts/test_ci_gate_parity.py"
+        },
+        {
+          "measured_s": 0.62,
+          "name": "python3 tests/regression/check_block_order_search.py --lccc target/fastbuild/lccc"
         }
       ]
     },

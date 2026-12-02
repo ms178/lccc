@@ -69,19 +69,34 @@ printf '%s\n' 'double twice(double x) { return 2.0*x; }' > "$work/i686.c"
 "$CCC" -m32 -O2 -S "$work/i686.c" -o "$work/i686-on.s"
 CCC_DISABLE_PASSES=loop_square,fp_double "$CCC" -m32 -O2 -S "$work/i686.c" -o "$work/i686-off.s"
 cmp "$work/i686-on.s" "$work/i686-off.s"
-# Use a shipped workload to pin the post-allocation opportunity. In the
-# current fastbuild corpus, `binary_trees` retains a conditional edge into an
-# empty branch-only trampoline when jump_thread is disabled and zero when
-# enabled (319 -> 318 instructions). The earlier pins (`lz4_compress`, then
-# `gzip_longest_match`) no longer have the shape after upstream CFG/loop-invert
-# improvements removed their empty trampolines before peepholes run. Measure
-# both sides at the assembly level below; if later CFG work removes this
-# shape too, the negative control fails rather than silently going vacuous.
+# Use a shipped workload to pin the post-allocation opportunity: a conditional
+# edge whose target block is an empty branch-only trampoline, which jump
+# threading must then remove. The pin has moved twice for real reasons
+# (`lz4_compress`, then `gzip_longest_match`, then `binary_trees`): each earlier
+# workload stopped having the shape once upstream CFG work removed its empty
+# trampolines before peepholes ran.
+#
+# `binary_trees` is the one that just went, and the reason is worth recording,
+# because the removal came from the other direction: the block-order local
+# search makes the empty trampoline adjacent to its only target, so it becomes
+# a fall-through and codegen never emits the `jmp` -- the same edge, reached
+# without a branch. Measured on that workload: 1 redundant edge with the search
+# disabled, 0 with it enabled. That is a better outcome than threading the
+# branch, but it leaves this negative control with nothing to observe, and a
+# control that cannot fail is decoration.
+#
+# `strlen_bench` still has the shape after the search, with and without jump
+# threading (1 -> 0). Three workloads retained it in the fastbuild corpus when
+# this was re-pinned (`strlen_bench`, `expat_xml_scan`, `csv_field_sum`), all
+# measuring 1 -> 0; `strlen_bench` is the cheapest of the three to compile.
+# Measure both sides at the assembly level below: if later CFG work removes
+# this shape too, the negative control fails rather than silently going
+# vacuous.
 for mode in on off; do
     skip=""
     [[ $mode != off ]] || skip=jump_thread
     CCC_PEEPHOLE_SKIP="$skip" "$CCC" -O2 -march=x86-64-v3 -S \
-        "$root/tests/benchmark/programs/binary_trees.c" -o "$work/jump-$mode.s"
+        "$root/tests/benchmark/programs/strlen_bench.c" -o "$work/jump-$mode.s"
 done
 python3 - "$work" <<'PY'
 import re, sys

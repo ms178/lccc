@@ -393,6 +393,43 @@ passes; the backend peepholes are documented per backend
   the redefinition* must be a rewritable address use. A `ret` invalidates it
   for x0-x7, which carry the return value.
 
+- **Block-order local search** (`passes/block_order.rs`, `-O1` and up, all
+  four backends) — runs after `block_layout`'s static chain and evaluates whole
+  *orders* rather than single edges, because the chain only appends
+  predecessors to traces and can never move an arm body earlier than a block
+  already pointing at it. The objective is the weighted count of taken
+  branches, where each block's weight is `10^depth` (the same loop-depth
+  estimate `block_layout` uses, so the two passes cannot disagree about which
+  edge is worth buying). The emitter's actual fall-through rules are modelled,
+  not the ideal ones: a `Branch` costs `w` with a `-w` bonus when its target is
+  next; a `CondBranch` costs `2w` with `-w` when **either** arm is next, because
+  `emit_cond_branch_blocks_impl` emits `j<cc>inverted cold` with the hot arm
+  falling in when the hot arm is adjacent and otherwise `j<cc> hot` plus
+  `jmp cold` only when the cold arm is not; a `Switch` costs `(cases + 1) * w`
+  with the default's `-w` only for a compare chain, where the default is
+  genuinely the fall-out.
+
+  A rotation of `k` slots is `k` adjacent swaps, each with an exact three-term
+  delta, so the composite delta is their sum: `rotation_delta` is O(k) where
+  materialising the candidate and re-scoring it was O(blocks) per probe.
+  Measured on switch bodies of 302 and 1002 blocks, 805 us and 9.5 ms became
+  49 us and 163 us, and the 1002-block switch now compiles at parity with the
+  no-search arm instead of 15% slower. A move is accepted only when it lowers
+  the cost by at least `MIN_GAIN` (20 weighted units, about two taken branches
+  of a depth-0 block), which is what stops the search chasing layout changes
+  worth less than the displacement/alignment noise they can cost.
+
+  The symmetric conditional rule is the one that matches the machine, and both
+  asymmetric models were tried and refuted against the emitted text:
+  charging only the false arm made the search reject real wins, and charging
+  only the true arm (`clz_safe_guards.c`'s loop body falls through the *false*
+  arm) cost that workload an instruction. `tests/regression/check_block_order_search.py`
+  pins the property on the assembly for four targets: the search arm's
+  taken-branch count per function never exceeds the chain-only arm's, and the
+  two arms contain the same instruction multiset. `CCC_NO_ORDER_SEARCH=1`
+  selects the chain-only arm, which is what the differential uses as its
+  reference.
+
 - **Dual-layout metric pairs** (`-O1` and up, **all four backends**) — when
   `block_layout`'s static chain cannot predict whether its reordering helps
   (measured: -42 instructions on `linux_rbtree`, +38 on `strlen_bench`), the
