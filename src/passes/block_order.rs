@@ -31,26 +31,31 @@
 //! | terminator | constant | bonus when the next block is ... |
 //! |---|---|---|
 //! | `Branch(l)` | `w` | `l` → `-w` |
-//! | `CondBranch{t,f}` | `2w` | `t` → `-w`; `f` never |
+//! | `CondBranch{t,f}` | `2w` | `t` → `-w`, or `f` → `-w` |
 //! | `Switch{cases,default}` | `(cases+1)·w` | `default` → `-w`, compare chain only |
 //! | `IndirectBranch`, `Return`, `Unreachable` | `0` | — |
 //!
-//! Both entries below were wrong in the first version of this pass, always in
+//! Both entries below were wrong in earlier versions of this pass, always in
 //! the direction of believing a branch was removable when it was not, and both
 //! are now pinned to the emitted instruction stream rather than to what the
 //! emitter arguably ought to do.
 //!
-//! * **`CondBranch` — only the TRUE arm falls through, on every backend.**
-//!   x86-64's `emit_cond_branch_blocks_impl` picks a profile-hot arm
-//!   (`pref_true = take_cond_fallthrough().map(..).unwrap_or(true)`, so solidly
-//!   true without a profile) and emits `j<cc> cold`; i686 emits `jne true` then
-//!   `emit_branch_to_block(false)`; AArch64 emits `cbnz x0, true`; RISC-V emits
-//!   `beqz t0, skip; jump true`.  The x86-64 **fused compare** path does invert
-//!   when the true arm is next, but a layout pass sees a `CondBranch`, not its
-//!   operand, and a non-fused condition never takes that path — so a physically
-//!   next false arm pays `jmp`.  Charging it as free made the search accept
-//!   moves that emitted *more* instructions; `count_zero_intermediate_casts.c`
-//!   caught it, showing the loop exit reached by `jmp` one slot after `jcc`.
+//! * **`CondBranch` — either arm can be the fall-through, but only ONE of
+//!   them.**  `emit_cond_branch_blocks_impl` picks a profile-chosen hot arm
+//!   (`pref_true = take_cond_fallthrough().map(..).unwrap_or(true)`) and emits
+//!   `j<cc> cold` when the hot arm is next, falling into it; otherwise it emits
+//!   `j<cc> hot` and a `jmp cold` only when the cold arm is not next.  So an
+//!   adjacent arm — **whichever it is** — costs one taken branch, and only a
+//!   conditional with neither arm adjacent costs two.  AArch64, RISC-V and
+//!   i686 always fall through to the true arm, which is a special case of the
+//!   same rule.
+//!
+//!   Two earlier attempts got this wrong in opposite directions and the
+//!   instruction count caught both.  Charging only the false arm made the
+//!   search reject real wins.  Charging only the true arm was worse: it made
+//!   the search reject a loop whose body falls through the *false* arm, and
+//!   `clz_safe_guards.c` grew by an instruction.  The model that matches the
+//!   emitted text is the symmetric one.
 //!
 //! * **`Switch` — the default is free only for a compare chain.** The emitter
 //!   picks between a jump table (dense), a balanced tree (AArch64, RISC-V) and
@@ -269,20 +274,26 @@ impl OrderProblem {
                     bonus: pos_of_label.get(&l.0).copied(),
                     bonus_alt: None,
                 },
-                Terminator::CondBranch { true_label, .. } => {
+                Terminator::CondBranch {
+                    true_label,
+                    false_label,
+                    ..
+                } => {
                     let t = pos_of_label.get(&true_label.0).copied();
                     // Both arms naming one block collapses to a single free
                     // adjacency, which the `bonus_alt == None` below already
                     // expresses; no special case is needed because the true
                     // arm is the one that falls through either way.
+                    let f = pos_of_label.get(&false_label.0).copied();
                     Term {
-                        // One taken `j<cc>` plus one taken jump unless the
-                        // fall-through arm is adjacent; two is the worst case.
-                        // The bonus is the TRUE arm; see the module docs.
+                        // `emit_cond_branch_blocks_impl` makes whichever arm is
+                        // adjacent the fall-through and pays one `j<cc>`; only
+                        // when NEITHER is adjacent does it add a `jmp`, giving
+                        // two.  Both arms therefore carry a bonus.
                         base: 2 * w,
                         weight: w,
                         bonus: t,
-                        bonus_alt: None,
+                        bonus_alt: f,
                     }
                 }
                 Terminator::Switch { cases, default, .. } => Term {
@@ -411,17 +422,26 @@ impl OrderProblem {
                 }
             }
 
-            // Rotations, accepted only on a measured improvement. The candidate
-            // order is materialised and scored with `cost_of`, so the delta the
-            // decision uses *is* the delta execution produces -- there is no
-            // second, hand-derived formula to get wrong. It costs `O(blocks)`
-            // per probe and only runs when the swap sweep has stalled, which is
-            // the price of not trusting an algebra I would have to re-derive.
+            // Rotations, accepted only on a measured improvement.
+            //
+            // A rotation of `k` slots *is* `k` adjacent swaps, and each of those
+            // has an exact three-term delta, so the composite delta is their sum
+            // -- `O(k)` per probe, and exact because the deltas telescope.  The
+            // alternative, materialising the candidate and calling `cost_of`,
+            // is `O(blocks)` per probe and made this loop quadratic: a
+            // 1002-block switch spent 9.5 ms and accepted nothing.  The fast
+            // path is pinned to the slow one by
+            // `rotation_delta_matches_the_materialised_cost`, which keeps
+            // `rotated_cost` as an independent oracle.
             for from in first..n {
-                let Some((best, dir)) = self.best_rotation(order, from, RADIUS, first) else {
+                let Some((delta, dir)) = self.best_rotation(order, from, RADIUS, first) else {
                     continue;
                 };
-                if best >= total || total - best < min_gain {
+                if delta >= 0 {
+                    continue;
+                }
+                let gain = (-delta) as u64;
+                if gain < min_gain {
                     continue;
                 }
                 if dir > 0 {
@@ -433,7 +453,7 @@ impl OrderProblem {
                         order.swap(from - 1 - i, from - i);
                     }
                 }
-                total = best;
+                total = (total as i128 + delta) as u64;
                 accepted += 1;
                 progress = true;
             }
@@ -466,31 +486,66 @@ impl OrderProblem {
         accepted
     }
 
-    /// The best strictly-improving rotation of the block at `from`, as
-    /// `(cost after the rotation, signed distance)`; `None` when no rotation
-    /// within `radius` lowers the cost.
+    /// The rotation of the block at `from` that leaves the lowest total cost,
+    /// as `(cost delta, signed distance)`; `None` only when the block cannot
+    /// rotate at all.
+    ///
+    /// It returns the best delta even when that is not an improvement, and the
+    /// caller applies `MIN_GAIN`.  Returning only strictly-negative deltas
+    /// would change which move is chosen when several tie, and a tie is the
+    /// common case inside a run of equal-frequency blocks — a behaviour change,
+    /// not an optimisation.
     fn best_rotation(
         &self,
         order: &mut [usize],
         from: usize,
         radius: usize,
         first: usize,
-    ) -> Option<(u64, isize)> {
+    ) -> Option<(i128, isize)> {
         let n = order.len();
-        let mut best: Option<(u64, isize)> = None;
+        let mut best: Option<(i128, isize)> = None;
         for k in 1..=radius.min(n.saturating_sub(1).saturating_sub(from)) {
-            let c = self.rotated_cost(order, from, k, true);
-            if best.is_none_or(|(bc, _)| c < bc) {
-                best = Some((c, k as isize));
+            let d = self.rotation_delta(order, from, k, true);
+            if best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, k as isize));
             }
         }
         for k in 1..=radius.min(from.saturating_sub(first)) {
-            let c = self.rotated_cost(order, from, k, false);
-            if best.is_none_or(|(bc, _)| c < bc) {
-                best = Some((c, -(k as isize)));
+            let d = self.rotation_delta(order, from, k, false);
+            if best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, -(k as isize)));
             }
         }
         best
+    }
+
+    /// Exact cost delta of rotating the block at `from` by `k` slots.
+    ///
+    /// Applied as the `k` adjacent swaps it is, each priced by the same
+    /// [`Self::swap_delta`] the rest of the search trusts, then undone.  `order`
+    /// is restored before returning.  `O(k)` rather than `O(blocks)`, which is
+    /// what keeps a pass over a 1000-block function linear.
+    fn rotation_delta(&self, order: &mut [usize], from: usize, k: usize, forward: bool) -> i128 {
+        debug_assert!(k > 0 && k < order.len());
+        let mut total = 0i128;
+        if forward {
+            for i in 0..k {
+                total += self.apply_swap(order, from + i);
+            }
+            // Undo in reverse order of application.
+            for i in (0..k).rev() {
+                order.swap(from + i, from + i + 1);
+            }
+        } else {
+            debug_assert!(from >= k);
+            for i in 0..k {
+                total += self.apply_swap(order, from - 1 - i);
+            }
+            for i in (0..k).rev() {
+                order.swap(from - 1 - i, from - i);
+            }
+        }
+        total
     }
 
     /// Cost of `order` with the block at `from` rotated `k` slots forward or
@@ -625,13 +680,16 @@ mod tests {
     // ---- cost model: the conditional -------------------------------------
 
     #[test]
-    fn only_the_true_arm_falls_through() {
-        // Verified against emitted code: `emit_cond_branch_blocks_impl` picks a
-        // profile-hot arm (`pref_true` defaults to true) and jumps to the cold
-        // one, so a physically-next FALSE arm still pays `jmp`:
-        //     .LBB20: cmpl $4096, %r12d
-        //             jb .LBB14        ; true
-        //             jmp .LBB21       ; false, one slot later
+    fn either_adjacent_arm_costs_one_taken_branch() {
+        // `emit_cond_branch_blocks_impl` makes the adjacent arm the fall-through
+        // whichever it is: `if hot_next { j<cc>inverted cold }` with the hot arm
+        // falling in, else `j<cc> hot` plus `jmp cold` only when the cold arm is
+        // not next.  `clz_safe_guards.c` shows the FALSE arm falling through:
+        //     .LBB48: testb $1, %r11b
+        //             jne .LBB50        ; true arm = the loop exit
+        //     .LBB49: <loop body>       ; FALSE arm falls through
+        // A model that granted only the true arm rejected that loop's real win
+        // and cost an instruction.  This pins the symmetric rule.
         // 0: cond(1, 2), 1 -> 3, 2 -> 3, 3: ret.  w = 1 each.
         let p = problem(
             &[
@@ -642,12 +700,17 @@ mod tests {
             ],
             cfg(),
         );
-        // True arm next: b0 pays one jcc; b1 falls into 3; b2 pays its jump.
-        assert_eq!(p.cost_of(&[0, 1, 3, 2]), 2);
-        // False arm next: b0 pays one jcc AND a jmp to the true arm, so the
-        // same layout costs one more.
-        assert_eq!(p.cost_of(&[0, 2, 3, 1]), 3);
-        assert!(p.cost_of(&[0, 2, 3, 1]) > p.cost_of(&[0, 1, 3, 2]));
+        assert_eq!(
+            p.cost_of(&[0, 1, 3, 2]),
+            p.cost_of(&[0, 2, 3, 1]),
+            "either adjacent arm must cost the same one taken branch"
+        );
+        // Neither arm adjacent: one `jcc` plus a `jmp` to the far arm, so the
+        // conditional costs strictly more than when an arm is adjacent.
+        assert!(
+            p.cost_of(&[0, 3, 1, 2]) > p.cost_of(&[0, 1, 3, 2]),
+            "a conditional with neither arm adjacent must cost more"
+        );
     }
 
     #[test]
@@ -885,6 +948,45 @@ mod tests {
              test cannot catch an inexact cost"
         );
         assert_eq!(order, original);
+    }
+
+    #[test]
+    fn rotation_delta_matches_the_materialised_cost() {
+        // The search scores rotations with the `O(k)` incremental delta.  That
+        // is only sound if it equals the cost of the materialised rotation, so
+        // every window of every rotation of a 6-block graph is checked against
+        // the independent `rotated_cost` oracle -- and the order must be
+        // restored each time, or a later probe would score a corrupted layout.
+        let p = problem(
+            &[
+                blk(0, cond(1, 2)),
+                blk(1, cond(3, 4)),
+                blk(2, branch(3)),
+                blk(3, cond(4, 5)),
+                blk(4, branch(5)),
+                blk(5, ret()),
+            ],
+            cfg(),
+        );
+        for start in 0..6u32 {
+            let order0: Vec<usize> = (0..6).map(|i| ((i + start) % 6) as usize).collect();
+            let mut order = order0.clone();
+            let base = p.cost_of(&order);
+            for from in 1..order.len() {
+                for k in 1..=(order.len() - 1 - from) {
+                    let d = p.rotation_delta(&mut order, from, k, true);
+                    assert_eq!(order, order0, "forward {from}/{k} mutated the order");
+                    let want = p.rotated_cost(&mut order, from, k, true) as i128 - base as i128;
+                    assert_eq!(d, want, "forward delta {from}/{k} of {order0:?}");
+                }
+                for k in 1..=from.saturating_sub(1) {
+                    let d = p.rotation_delta(&mut order, from, k, false);
+                    assert_eq!(order, order0, "backward {from}/{k} mutated the order");
+                    let want = p.rotated_cost(&mut order, from, k, false) as i128 - base as i128;
+                    assert_eq!(d, want, "backward delta {from}/{k} of {order0:?}");
+                }
+            }
+        }
     }
 
     #[test]
