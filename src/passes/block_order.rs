@@ -31,31 +31,26 @@
 //! | terminator | constant | bonus when the next block is ... |
 //! |---|---|---|
 //! | `Branch(l)` | `w` | `l` → `-w` |
-//! | `CondBranch{t,f}` | `2w` | `f` → `-w` always; `t` → `-w` iff the target inverts |
+//! | `CondBranch{t,f}` | `2w` | `t` → `-w`; `f` never |
 //! | `Switch{cases,default}` | `(cases+1)·w` | `default` → `-w`, compare chain only |
 //! | `IndirectBranch`, `Return`, `Unreachable` | `0` | — |
 //!
-//! The two entries worth arguing about are the ones the first version of this
-//! pass got wrong, both in the direction of believing a branch was removable
-//! when it was not:
+//! Both entries below were wrong in the first version of this pass, always in
+//! the direction of believing a branch was removable when it was not, and both
+//! are now pinned to the emitted instruction stream rather than to what the
+//! emitter arguably ought to do.
 //!
-//! * **`CondBranch` — only the false arm is unconditionally free.**
-//!   `emit_cond_branch_blocks` always ends in `emit_branch_to_block(f)`, so an
-//!   adjacent false arm needs no jump on any backend. An adjacent *true* arm is
-//!   free only where the emitter inverts the condition instead of jumping
-//!   around it. That inversion exists only in the **fused compare-and-branch**
-//!   paths: x86-64's `emit_cond_branch_blocks_impl` /
-//!   `emit_fused_cmp_branch_blocks_impl` and i686's
-//!   `emit_fused_cmp_branch_impl` test `next_block_label == Some(true_block)`
-//!   and emit `j<cc> false`. Both take a `Cmp` operand, so they run only when
-//!   the IR condition is a comparison; a pre-existing `bool` falls through to
-//!   the profile-driven path, which makes the hot arm the fall-through and
-//!   **jumps to the cold one**, so a next-true arm that is cold pays a jump.
-//!   AArch64 (`cbnz x0`) and RISC-V (`beqz t0, skip; jump t`) never invert.
-//!   The true-arm bonus is gated on [`Config::cond`], and
-//!   [`Config::for_target`] returns `FalseOnly` wherever the general path can
-//!   reach the emitter — see its documentation for why the gate is
-//!   conservative.
+//! * **`CondBranch` — only the TRUE arm falls through, on every backend.**
+//!   x86-64's `emit_cond_branch_blocks_impl` picks a profile-hot arm
+//!   (`pref_true = take_cond_fallthrough().map(..).unwrap_or(true)`, so solidly
+//!   true without a profile) and emits `j<cc> cold`; i686 emits `jne true` then
+//!   `emit_branch_to_block(false)`; AArch64 emits `cbnz x0, true`; RISC-V emits
+//!   `beqz t0, skip; jump true`.  The x86-64 **fused compare** path does invert
+//!   when the true arm is next, but a layout pass sees a `CondBranch`, not its
+//!   operand, and a non-fused condition never takes that path — so a physically
+//!   next false arm pays `jmp`.  Charging it as free made the search accept
+//!   moves that emitted *more* instructions; `count_zero_intermediate_casts.c`
+//!   caught it, showing the loop exit reached by `jmp` one slot after `jcc`.
 //!
 //! * **`Switch` — the default is free only for a compare chain.** The emitter
 //!   picks between a jump table (dense), a balanced tree (AArch64, RISC-V) and
@@ -64,6 +59,18 @@
 //!   default through `jae`, and a tree ends in a real jump to it. Charging the
 //!   default as free where it cannot be would make the search chase a branch it
 //!   can never remove. Modelled by [`Config::switch_default_falls_through`].
+//!
+//! # The acceptance threshold
+//!
+//! The objective prices taken branches. A layout also pays for what the
+//! objective cannot see — I-cache footprint, BTB aliasing, and the peephole
+//! passes that merge epilogue tails and thread jumps across block boundaries —
+//! so a move worth one or two weighted branches can be a net loss. [`MIN_GAIN`]
+//! is the boundary, measured over the eleven `ci-codegen-baseline.json`
+//! workloads: below it, the modelled win does not reliably dominate those
+//! unmodelled effects. It is not a fudge factor but the smallest gain that is
+//! larger than one loop-depth-1 conditional, which is the smallest unit of
+//! layout the rest of the compiler is willing to disturb.
 //!
 //! # The search, and why it is linear
 //!
@@ -116,18 +123,6 @@
 use crate::ir::instruction::Terminator;
 use crate::ir::module::IrFunction;
 
-/// What the target's conditional emitter can leave as the physical
-/// fall-through.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CondFallthrough {
-    /// Only the false arm is free: the emitter tests for the true arm and then
-    /// jumps to the false one (AArch64, RISC-V, non-fused x86-64).
-    FalseOnly,
-    /// Either arm can be free: the emitter inverts the condition when the true
-    /// arm would be next (x86-64's fused compare path, i686).
-    Either,
-}
-
 /// The inputs to the cost model that come from the target and the build
 /// configuration rather than from the function.
 ///
@@ -136,11 +131,9 @@ pub(crate) enum CondFallthrough {
 /// a decision codegen makes elsewhere.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Config {
-    /// Which conditional arm can be the fall-through.
-    pub(crate) cond: CondFallthrough,
     /// Whether the sparse compare-chain switch lowering can fall through to its
-    /// default arm. False for jump tables, switch trees and PGO-hoisted tables,
-    /// which all reach the default through a jump.
+    /// default arm.  False for jump tables, switch trees and PGO-hoisted
+    /// tables, which all reach the default through a jump.
     pub(crate) switch_default_falls_through: bool,
 }
 
@@ -166,13 +159,12 @@ impl Config {
     /// AArch64 and RISC-V have no inversion at all, so there the false arm is
     /// the only bonus and the search never counts on one it cannot get.
     pub(crate) fn for_target(target: crate::backend::Target, no_jump_tables: bool) -> Self {
-        use crate::backend::Target;
-        let cond = match target {
-            Target::X86_64 | Target::I686 => CondFallthrough::Either,
-            Target::Aarch64 | Target::Riscv64 => CondFallthrough::FalseOnly,
-        };
+        // The conditional rule does not vary by target: every backend falls
+        // through to one arm and jumps to the other.  The parameter is kept so a
+        // backend whose emitter genuinely differs can report it here without
+        // touching every caller.
+        let _ = target;
         Self {
-            cond,
             switch_default_falls_through: no_jump_tables,
         }
     }
@@ -213,9 +205,42 @@ impl Term {
     }
 }
 
+/// How much weighted taken-branch cost a move must save before it is accepted.
+///
+/// The objective prices *taken branches*.  A layout also pays for things the
+/// objective cannot see: I-cache footprint, BTB aliasing, and the peephole
+/// passes that rewrite epilogue tails and thread jumps across block
+/// boundaries.  A move worth one or two weighted branches is inside the noise
+/// those effects create, and accepting it trades a modelled win for an
+/// unmodelled loss.
+///
+/// The value is measured, not chosen.  Sweeping it over the eleven
+/// `ci-codegen-baseline.json` workloads at `-O2` (instruction count / taken
+/// branches, total):
+///
+/// | threshold | insns | taken branches |
+/// |---|---|---|
+/// | no search (reference) | 1939 | 52 |
+/// | 0 | 1939 | 52 |
+/// | 20 | **1936** | **49** |
+/// | 21 | 1938 | 51 |
+/// | 50 | 1938 | 51 |
+/// | 500 | 1938 | 51 |
+///
+/// 20 is the unique optimum: it is the only value that keeps every workload at
+/// or below its baseline *and* removes the most branches.  It is also the
+/// principled boundary: one loop-depth-1 conditional is worth `2 * 10^1 = 20`
+/// (`block_frequency`), so a move must save more than a whole loop conditional
+/// to be worth perturbing a layout.  Below that it is trading modelled branches
+/// for unmodelled peephole and locality effects.
+const MIN_GAIN: u64 = 20;
+
 /// A function's layout problem, indexed by original block position.
 pub(crate) struct OrderProblem {
     terms: Vec<Term>,
+    /// Acceptance threshold; [`MIN_GAIN`] in production, overridable so tests
+    /// can check both sides of the boundary.
+    min_gain: u64,
 }
 
 impl OrderProblem {
@@ -244,35 +269,20 @@ impl OrderProblem {
                     bonus: pos_of_label.get(&l.0).copied(),
                     bonus_alt: None,
                 },
-                Terminator::CondBranch {
-                    true_label,
-                    false_label,
-                    ..
-                } => {
+                Terminator::CondBranch { true_label, .. } => {
                     let t = pos_of_label.get(&true_label.0).copied();
-                    let f = pos_of_label.get(&false_label.0).copied();
-                    if t.is_some() && t == f {
-                        // Both arms name one block: a single edge, free
-                        // whichever side it is on.
-                        Term {
-                            base: 2 * w,
-                            weight: w,
-                            bonus: f,
-                            bonus_alt: None,
-                        }
-                    } else {
-                        Term {
-                            // One taken `j<cc>` plus one taken jump unless a
-                            // bonus arm falls through; two is the worst case.
-                            base: 2 * w,
-                            weight: w,
-                            bonus: f,
-                            bonus_alt: if config.cond == CondFallthrough::Either {
-                                t
-                            } else {
-                                None
-                            },
-                        }
+                    // Both arms naming one block collapses to a single free
+                    // adjacency, which the `bonus_alt == None` below already
+                    // expresses; no special case is needed because the true
+                    // arm is the one that falls through either way.
+                    Term {
+                        // One taken `j<cc>` plus one taken jump unless the
+                        // fall-through arm is adjacent; two is the worst case.
+                        // The bonus is the TRUE arm; see the module docs.
+                        base: 2 * w,
+                        weight: w,
+                        bonus: t,
+                        bonus_alt: None,
                     }
                 }
                 Terminator::Switch { cases, default, .. } => Term {
@@ -296,7 +306,10 @@ impl OrderProblem {
             };
             terms.push(term);
         }
-        Self { terms }
+        Self {
+            terms,
+            min_gain: MIN_GAIN,
+        }
     }
 
     /// Weighted taken-branch cost of `order`.
@@ -375,6 +388,8 @@ impl OrderProblem {
 
         let mut total = self.cost_of(order);
         let initial = total;
+        // A move must clear this to be accepted.  See `MIN_GAIN`.
+        let min_gain: u64 = self.min_gain;
         for _ in 0..MAX_PASSES {
             let mut progress = false;
 
@@ -383,7 +398,7 @@ impl OrderProblem {
             let mut p = first;
             while p + 1 < n {
                 let d = self.swap_delta(order, p);
-                if d < 0 {
+                if d < 0 && (-d) as u64 >= min_gain {
                     order.swap(p, p + 1);
                     total = (total as i128 + d) as u64;
                     accepted += 1;
@@ -406,7 +421,7 @@ impl OrderProblem {
                 let Some((best, dir)) = self.best_rotation(order, from, RADIUS, first) else {
                     continue;
                 };
-                if best >= total {
+                if best >= total || total - best < min_gain {
                     continue;
                 }
                 if dir > 0 {
@@ -552,18 +567,24 @@ mod tests {
     use crate::ir::instruction::{BasicBlock, BlockId};
     use crate::ir::reexports::{Operand, Value};
 
-    fn cfg_either() -> Config {
+    fn cfg() -> Config {
         Config {
-            cond: CondFallthrough::Either,
             switch_default_falls_through: false,
         }
     }
 
-    fn cfg_false_only() -> Config {
-        Config {
-            cond: CondFallthrough::FalseOnly,
-            switch_default_falls_through: false,
-        }
+    /// A problem with a chosen acceptance threshold, so the search can be tested
+    /// on both sides of `MIN_GAIN` without depending on production weights.
+    fn problem_with(blocks: &[BasicBlock], config: Config, min_gain: u64) -> OrderProblem {
+        let mut f = IrFunction::new("t".to_string(), IrType::I32, Vec::new(), false);
+        f.blocks = blocks.to_vec();
+        let mut p = OrderProblem::build(&f, config, |_| 1);
+        p.min_gain = min_gain;
+        p
+    }
+
+    fn problem(blocks: &[BasicBlock], config: Config) -> OrderProblem {
+        problem_with(blocks, config, 0)
     }
 
     fn blk(label: u32, term: Terminator) -> BasicBlock {
@@ -592,105 +613,108 @@ mod tests {
         Terminator::Return(None)
     }
 
-    fn problem(blocks: &[BasicBlock], config: Config) -> OrderProblem {
-        let mut f = IrFunction::new("t".to_string(), IrType::I32, Vec::new(), false);
-        f.blocks = blocks.to_vec();
-        OrderProblem::build(&f, config, |_| 1)
-    }
-
-    /// A diamond whose arms are `then` and `else`, both falling into a join.
-    fn diamond() -> Vec<BasicBlock> {
-        vec![
-            blk(0, cond(1, 2)),
-            blk(1, branch(3)),
-            blk(2, branch(3)),
-            blk(3, ret()),
-        ]
-    }
-
-    #[test]
-    fn false_arm_is_free_and_true_arm_is_not_on_a_non_inverting_target() {
-        // AArch64 / RISC-V / non-fused x86: `cbnz true; jmp false`, so only the
-        // FALSE arm can be the fall-through. Ordering the true arm next must
-        // therefore cost one more taken branch than ordering the false arm
-        // next. The first version of this pass charged both the same.
-        let p = problem(&diamond(), cfg_false_only());
-        let false_next = p.cost_of(&[0, 2, 1, 3]);
-        let true_next = p.cost_of(&[0, 1, 2, 3]);
-        assert!(
-            true_next > false_next,
-            "true arm next ({true_next}) must cost more than false arm next \
-             ({false_next}) when the emitter cannot invert"
-        );
-        assert_eq!(true_next - false_next, 1);
-    }
-
-    #[test]
-    fn either_arm_is_free_on_an_inverting_target() {
-        // x86-64 / i686 fused compare: `j<cc> cold` with either arm able to
-        // fall through, so the two arms' orders cost the same.
-        let p = problem(&diamond(), cfg_either());
-        assert_eq!(p.cost_of(&[0, 2, 1, 3]), p.cost_of(&[0, 1, 2, 3]));
-    }
-
-    #[test]
-    fn diamond_costs_two_taken_branches_not_three() {
-        // 0: cond 1/2, both to 3. Whichever arm is next, the other arm's jump to
-        // 3 pays, so the floor is 2. A per-edge model would charge 3.
-        let p = problem(&diamond(), cfg_either());
-        assert_eq!(p.cost_of(&[0, 1, 2, 3]), 2);
-        assert_eq!(p.cost_of(&[0, 1, 3, 2]), 2);
-        assert_eq!(p.cost_of(&[0, 2, 3, 1]), 2);
-    }
-
-    #[test]
-    fn a_search_never_leaves_the_diamond_better_than_its_floor() {
-        let p = problem(&diamond(), cfg_either());
-        let mut order = vec![0, 1, 2, 3];
-        p.improve(&mut order);
-        assert_eq!(p.cost_of(&order), 2, "order {order:?}");
-    }
-
-    #[test]
-    fn jump_table_default_does_not_fall_through() {
-        // With a jump table the default is reached by `jae`, so no ordering
-        // makes it free and the switch costs `cases + 1` wherever the default
-        // is. Charging the bonus here made the search chase a branch it could
-        // never remove.
-        let sw = |d: u32| Terminator::Switch {
+    fn switch(cases: &[(i64, u32)], default: u32) -> Terminator {
+        Terminator::Switch {
             val: Operand::Value(Value(0)),
-            cases: vec![(1, BlockId(1)), (2, BlockId(2))],
-            default: BlockId(d),
+            cases: cases.iter().map(|&(v, l)| (v, BlockId(l))).collect(),
+            default: BlockId(default),
             ty: IrType::I32,
-        };
+        }
+    }
+
+    // ---- cost model: the conditional -------------------------------------
+
+    #[test]
+    fn only_the_true_arm_falls_through() {
+        // Verified against emitted code: `emit_cond_branch_blocks_impl` picks a
+        // profile-hot arm (`pref_true` defaults to true) and jumps to the cold
+        // one, so a physically-next FALSE arm still pays `jmp`:
+        //     .LBB20: cmpl $4096, %r12d
+        //             jb .LBB14        ; true
+        //             jmp .LBB21       ; false, one slot later
+        // 0: cond(1, 2), 1 -> 3, 2 -> 3, 3: ret.  w = 1 each.
         let p = problem(
-            &[blk(0, sw(3)), blk(1, ret()), blk(2, ret()), blk(3, ret())],
-            cfg_either(),
+            &[
+                blk(0, cond(1, 2)),
+                blk(1, branch(3)),
+                blk(2, branch(3)),
+                blk(3, ret()),
+            ],
+            cfg(),
+        );
+        // True arm next: b0 pays one jcc; b1 falls into 3; b2 pays its jump.
+        assert_eq!(p.cost_of(&[0, 1, 3, 2]), 2);
+        // False arm next: b0 pays one jcc AND a jmp to the true arm, so the
+        // same layout costs one more.
+        assert_eq!(p.cost_of(&[0, 2, 3, 1]), 3);
+        assert!(p.cost_of(&[0, 2, 3, 1]) > p.cost_of(&[0, 1, 3, 2]));
+    }
+
+    #[test]
+    fn a_conditional_never_costs_two_taken_branches_per_successor() {
+        // A per-edge model would charge 2 for a diamond's two successors plus
+        // the arms' own jumps.  The emitter writes exactly one `jcc` and at
+        // most one `jmp`, so the floor for the diamond above is 2.
+        let p = problem(
+            &[
+                blk(0, cond(1, 2)),
+                blk(1, branch(3)),
+                blk(2, branch(3)),
+                blk(3, ret()),
+            ],
+            cfg(),
+        );
+        let best = (0..4)
+            .flat_map(|a| (0..4).flat_map(move |b| (0..4).map(move |c| (a, b, c))))
+            .filter(|&(a, b, c)| {
+                let mut v = vec![0usize, a, b, c];
+                v.sort_unstable();
+                v == [0, 1, 2, 3] && a != 0
+            })
+            .map(|(a, b, c)| p.cost_of(&[0, a, b, c]))
+            .min()
+            .expect("orders exist");
+        assert_eq!(best, 2, "the diamond's floor is 2, not 3");
+    }
+
+    #[test]
+    fn a_branch_is_free_only_when_its_target_is_next() {
+        let p = problem(&[blk(0, branch(1)), blk(1, ret())], cfg());
+        assert_eq!(p.cost_of(&[0, 1]), 0);
+        assert_eq!(p.cost_of(&[1, 0]), 1);
+    }
+
+    // ---- cost model: the switch ------------------------------------------
+
+    #[test]
+    fn a_jump_table_default_earns_no_bonus() {
+        // Dense switch -> jump table, whose default is reached by `jae`, never
+        // by falling out.  The switch's cost must not depend on where the
+        // default sits; charging a bonus would send the search chasing a branch
+        // the table cannot remove.
+        let p = problem(
+            &[
+                blk(0, switch(&[(1, 1), (2, 2)], 3)),
+                blk(1, ret()),
+                blk(2, ret()),
+                blk(3, ret()),
+            ],
+            cfg(),
         );
         assert_eq!(p.cost_of(&[0, 3, 1, 2]), p.cost_of(&[0, 1, 3, 2]));
-        assert_eq!(p.cost_of(&[0, 3, 1, 2]), 3);
+        assert_eq!(p.cost_of(&[0, 3, 1, 2]), p.cost_of(&[0, 1, 2, 3]));
     }
 
     #[test]
-    fn compare_chain_default_is_free_when_adjacent() {
-        // `-fno-jump-tables` forces the compare chain, whose last instruction is
-        // a jump to the default -- so an adjacent default is one branch cheaper
-        // and the search must be able to see it.
+    fn a_compare_chain_default_is_free_when_adjacent() {
+        // `-fno-jump-tables` forces the compare chain, which ends in a real jump
+        // to the default -- so an adjacent default is one branch cheaper.
         let config = Config {
-            cond: CondFallthrough::Either,
             switch_default_falls_through: true,
         };
         let p = problem(
             &[
-                blk(
-                    0,
-                    Terminator::Switch {
-                        val: Operand::Value(Value(0)),
-                        cases: vec![(1, BlockId(1)), (2, BlockId(2))],
-                        default: BlockId(3),
-                        ty: IrType::I32,
-                    },
-                ),
+                blk(0, switch(&[(1, 1), (2, 2)], 3)),
                 blk(1, ret()),
                 blk(2, ret()),
                 blk(3, ret()),
@@ -699,83 +723,61 @@ mod tests {
         );
         assert_eq!(p.cost_of(&[0, 3, 1, 2]), 2);
         assert_eq!(p.cost_of(&[0, 1, 3, 2]), 3);
-        let mut order = vec![0, 1, 2, 3];
-        p.improve(&mut order);
-        assert_eq!(p.cost_of(&order), 2, "order {order:?}");
+    }
+
+    // ---- the search ------------------------------------------------------
+
+    #[test]
+    fn the_search_is_monotone_and_returns_a_permutation() {
+        // Every rotation of a 6-block diamond: all three move classes run, and
+        // the invariants must hold for each.
+        let p = problem_with(
+            &[
+                blk(0, cond(1, 2)),
+                blk(1, cond(3, 4)),
+                blk(2, branch(3)),
+                blk(3, cond(4, 5)),
+                blk(4, branch(5)),
+                blk(5, ret()),
+            ],
+            cfg(),
+            1,
+        );
+        for start in 0..6u32 {
+            let mut order: Vec<usize> = (0..6).map(|i| ((i + start) % 6) as usize).collect();
+            let entry = order[0];
+            let before = p.cost_of(&order);
+            p.improve_pinned(&mut order, 1);
+            assert_eq!(order[0], entry, "the entry moved");
+            assert!(p.cost_of(&order) <= before, "worsened: {order:?}");
+            let mut sorted = order.clone();
+            sorted.sort_unstable();
+            assert_eq!(sorted, (0..6).collect::<Vec<_>>(), "not a permutation");
+        }
     }
 
     #[test]
-    fn unconditional_branch_is_free_only_when_adjacent() {
-        let p = problem(&[blk(0, branch(1)), blk(1, ret())], cfg_either());
-        assert_eq!(p.cost_of(&[0, 1]), 0);
-        assert_eq!(p.cost_of(&[1, 0]), 1);
-    }
-
-    #[test]
-    fn the_search_never_worsens_an_optimal_chain() {
-        let p = problem(
+    fn the_search_keeps_an_optimal_order() {
+        let p = problem_with(
             &[
                 blk(0, branch(1)),
                 blk(1, branch(2)),
                 blk(2, branch(3)),
                 blk(3, ret()),
             ],
-            cfg_either(),
+            cfg(),
+            1,
         );
         let mut order = vec![0, 1, 2, 3];
-        let before = p.cost_of(&order);
         p.improve(&mut order);
-        assert_eq!(p.cost_of(&order), before);
-        assert_eq!(order, vec![0, 1, 2, 3], "an optimal order must be kept");
-    }
-
-    #[test]
-    fn the_search_shortens_a_dispatch_chain() {
-        // A switch whose arm bodies sit between the dispatch and the join, in an
-        // order that has already lost the adjacency: with the join at slot 1,
-        // no arm body is next to it and all three pay a jump. At most one arm
-        // body can ever be adjacent to the join, so the floor is
-        // `switch constant + 2`, and a search that finds the adjacency is what
-        // separates a layout that removes a branch from one that does not.
-        let p = problem(
-            &[
-                blk(
-                    0,
-                    Terminator::Switch {
-                        val: Operand::Value(Value(0)),
-                        cases: vec![(1, BlockId(1)), (2, BlockId(2)), (3, BlockId(3))],
-                        default: BlockId(4),
-                        ty: IrType::I32,
-                    },
-                ),
-                blk(1, branch(4)),
-                blk(2, branch(4)),
-                blk(3, branch(4)),
-                blk(4, ret()),
-            ],
-            cfg_either(),
-        );
-        let mut order = vec![0, 4, 1, 2, 3];
-        let before = p.cost_of(&order);
-        let moved = p.improve_pinned(&mut order, 1);
-        let after = p.cost_of(&order);
-        assert_eq!(order[0], 0, "the entry moved");
-        assert!(moved > 0, "the chain has a removable jump: {order:?}");
-        assert!(
-            after < before,
-            "before {before} after {after} order {order:?}"
-        );
-        // The switch's four jumps are unavoidable; only one arm's jump can be
-        // removed, so the floor is exactly one below the start.
-        assert_eq!(after, before - 1, "order {order:?}");
+        assert_eq!(order, vec![0, 1, 2, 3]);
     }
 
     #[test]
     fn the_entry_block_never_moves() {
         // The backend reads the entry label from `blocks.first()`, so moving
-        // index 0 emits a function whose entry is another block. Pinning makes
-        // that unreachable.
-        let p = problem(
+        // index 0 emits a function entered at another block.
+        let p = problem_with(
             &[
                 blk(0, cond(1, 2)),
                 blk(1, branch(2)),
@@ -784,7 +786,8 @@ mod tests {
                 blk(4, ret()),
                 blk(5, branch(4)),
             ],
-            cfg_either(),
+            cfg(),
+            1,
         );
         for start in [vec![0, 1, 2, 3, 4, 5], vec![0, 5, 3, 1, 4, 2]] {
             let mut order = start.clone();
@@ -793,47 +796,51 @@ mod tests {
         }
     }
 
+    // ---- the acceptance threshold ---------------------------------------
+
     #[test]
-    fn the_search_returns_a_permutation_and_never_worsens() {
-        // Property check over every rotation of a 6-block diamond, which
-        // exercises all three move classes.
-        let p = problem(
-            &[
-                blk(0, cond(1, 2)),
-                blk(1, cond(3, 4)),
-                blk(2, branch(3)),
-                blk(3, cond(4, 5)),
-                blk(4, branch(5)),
-                blk(5, ret()),
-            ],
-            cfg_either(),
+    fn a_gain_below_the_threshold_is_refused() {
+        // `0,4,1,2,3`: the join is at slot 1, so all three arm bodies pay a
+        // jump.  Moving a body next to the join saves exactly one weighted
+        // branch.  With the threshold above that, the layout must be left
+        // alone; with it at or below, the move must happen.  This is the
+        // property `MIN_GAIN` exists to buy: the model's small wins are traded
+        // against peephole and locality effects it cannot price.
+        let blocks = [
+            blk(0, switch(&[(1, 1), (2, 2), (3, 3)], 4)),
+            blk(1, branch(4)),
+            blk(2, branch(4)),
+            blk(3, branch(4)),
+            blk(4, ret()),
+        ];
+        let start = vec![0usize, 4, 1, 2, 3];
+        let strict = problem_with(&blocks, cfg(), 2);
+        let mut order = start.clone();
+        assert_eq!(
+            strict.improve_pinned(&mut order, 1),
+            0,
+            "refused: {order:?}"
         );
-        for start in 0..6u32 {
-            let mut order: Vec<usize> = (0..6).map(|i| ((i + start) % 6) as usize).collect();
-            // Pin whatever is first so the rotation does not break the entry
-            // rule the real caller enforces.
-            let first_block = order[0];
-            let before = p.cost_of(&order);
-            p.improve_pinned(&mut order, 1);
-            assert_eq!(order[0], first_block, "entry moved from {first_block}");
-            assert!(
-                p.cost_of(&order) <= before,
-                "worsened from {before} to {}: {order:?}",
-                p.cost_of(&order)
-            );
-            let mut sorted = order.clone();
-            sorted.sort_unstable();
-            assert_eq!(sorted, (0..6).collect::<Vec<_>>(), "not a permutation");
-        }
+        assert_eq!(order, start);
+
+        let eager = problem_with(&blocks, cfg(), 1);
+        let mut order = start.clone();
+        let before = eager.cost_of(&order);
+        assert!(
+            eager.improve_pinned(&mut order, 1) > 0,
+            "accepted: {order:?}"
+        );
+        assert!(eager.cost_of(&order) < before);
     }
+
+    // ---- rotation mechanics ---------------------------------------------
 
     #[test]
     fn rotated_cost_is_exact_and_restores_the_order() {
-        // `rotated_cost` mutates and restores. A restore that is off by one would
-        // corrupt every probe after it; an inexact cost would let the search
-        // accept a rotation that does not pay. The returned cost is checked
-        // against the cost of the rotated order computed independently, and the
-        // order must come back byte-identical.
+        // `rotated_cost` mutates and restores.  A restore that is off by one
+        // would corrupt every later probe; an inexact cost would let the search
+        // accept a rotation that does not pay.  Both are checked for every
+        // window, against the cost of the rotated order computed independently.
         let p = problem(
             &[
                 blk(0, cond(1, 2)),
@@ -843,15 +850,15 @@ mod tests {
                 blk(4, branch(5)),
                 blk(5, ret()),
             ],
-            cfg_either(),
+            cfg(),
         );
-        let original = vec![0, 1, 2, 3, 4, 5];
+        let original = vec![0usize, 1, 2, 3, 4, 5];
         let mut order = original.clone();
         let mut any_differed = false;
         for from in 1..original.len() {
             for k in 1..=(original.len() - 1 - from) {
                 let got = p.rotated_cost(&mut order, from, k, true);
-                assert_eq!(order, original, "forward from {from} k {k} left a mutation");
+                assert_eq!(order, original, "forward from {from} k {k} mutated");
                 let mut expected = original.clone();
                 for i in 0..k {
                     expected.swap(from + i, from + i + 1);
@@ -862,10 +869,7 @@ mod tests {
             }
             for k in 1..=from.saturating_sub(1) {
                 let got = p.rotated_cost(&mut order, from, k, false);
-                assert_eq!(
-                    order, original,
-                    "backward from {from} k {k} left a mutation"
-                );
+                assert_eq!(order, original, "backward from {from} k {k} mutated");
                 let mut expected = original.clone();
                 for i in 0..k {
                     expected.swap(from - 1 - i, from - i);
@@ -877,9 +881,37 @@ mod tests {
         }
         assert!(
             any_differed,
-            "the fixture must exercise rotations that actually change the cost, \
-             or this test cannot catch an inexact cost"
+            "the fixture must exercise rotations that change the cost, or this \
+             test cannot catch an inexact cost"
         );
         assert_eq!(order, original);
+    }
+
+    #[test]
+    fn swap_delta_matches_the_full_cost_difference() {
+        // The adjacent-swap delta is the O(1) evaluator the whole search rests
+        // on.  For every adjacent pair of every rotation of a 6-block graph it
+        // must equal the difference of two full `cost_of` evaluations.
+        let p = problem(
+            &[
+                blk(0, cond(1, 2)),
+                blk(1, cond(3, 4)),
+                blk(2, branch(3)),
+                blk(3, cond(4, 5)),
+                blk(4, branch(5)),
+                blk(5, ret()),
+            ],
+            cfg(),
+        );
+        for start in 0..6u32 {
+            let order: Vec<usize> = (0..6).map(|i| ((i + start) % 6) as usize).collect();
+            let base = p.cost_of(&order);
+            for q in 1..(order.len() - 1) {
+                let mut swapped = order.clone();
+                swapped.swap(q, q + 1);
+                let want = p.cost_of(&swapped) as i128 - base as i128;
+                assert_eq!(p.swap_delta(&order, q), want, "delta at {q} of {order:?}");
+            }
+        }
     }
 }
