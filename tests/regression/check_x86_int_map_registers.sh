@@ -361,13 +361,13 @@ echo "  ok  a constant offset is the displacement its pointee gives it (9 forms$
 
 # --- 5. counterfactual -----------------------------------------------------
 # `CCC_NO_NATIVE_PACKED_MAP` reverts the frontend routing to pointer form,
-# and `CCC_DISABLE_PASSES=vechomefwd` prevents the backend 256-bit home
-# forwarder from promoting those pointer-form ops back into register-form YMM
-# instructions.  Together they recover the pre-fix lowering rather than a
-# hand-edited budget: it must blow the budgets and must NOT change a single
-# value.
+# and `CCC_DISABLE_PASSES=vecssa,vechomefwd` prevents the backend 256-bit SSA
+# and home-forwarding passes from promoting those pointer-form ops back into
+# register-form YMM instructions.  Together they recover the pre-fix lowering
+# rather than a hand-edited budget: it must blow the budgets and must NOT
+# change a single value.
 if [ -z "${CCC_NO_NATIVE_PACKED_MAP-}" ]; then
-    CCC_NO_NATIVE_PACKED_MAP=1 CCC_DISABLE_PASSES=vechomefwd "$CC" "${FLAGS[@]}" -S "$FIXTURE" -o "$WORK/off.s" \
+    CCC_NO_NATIVE_PACKED_MAP=1 CCC_DISABLE_PASSES=vecssa,vechomefwd "$CC" "${FLAGS[@]}" -S "$FIXTURE" -o "$WORK/off.s" \
         2>"$WORK/cc3.log" \
         || { echo "FAIL: cannot emit the counterfactual assembly" >&2
              cat "$WORK/cc3.log" >&2; exit 1; }
@@ -384,7 +384,7 @@ if [ -z "${CCC_NO_NATIVE_PACKED_MAP-}" ]; then
             exit 1
         fi
     done
-    if ! CCC_NO_NATIVE_PACKED_MAP=1 CCC_DISABLE_PASSES=vechomefwd "$CC" "${FLAGS[@]}" "$FIXTURE" -o "$WORK/run_off" 2>/dev/null \
+    if ! CCC_NO_NATIVE_PACKED_MAP=1 CCC_DISABLE_PASSES=vecssa,vechomefwd "$CC" "${FLAGS[@]}" "$FIXTURE" -o "$WORK/run_off" 2>/dev/null \
         || ! "$WORK/run_off" >"$WORK/out_off.txt" 2>&1; then
         echo "FAIL: the pointer fallback changed a value" >&2
         cat "$WORK/out_off.txt" >&2 2>/dev/null || true
