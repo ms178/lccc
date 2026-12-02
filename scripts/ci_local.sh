@@ -3162,6 +3162,15 @@ gate "i686-integer-isa-parity" fast \
 gate "map-i64-two-lane" fast \
     env CCC=target/fastbuild/lccc bash tests/regression/check_map_i64_two_lane.sh
 
+# The block-order search is monotone in its own model, not in the machine.  The
+# gate reads the emitted assembly for four backends and requires the search
+# arm's taken-branch count per function never to exceed the chain-only arm's,
+# and the two arms to contain the same instruction multiset.  This is the only
+# check that would notice a layout model that disagrees with codegen, which is
+# how every defect in that pass was introduced.
+gate "block-order-search" fast \
+    python3 tests/regression/check_block_order_search.py --lccc target/fastbuild/lccc
+
 gate "fortify-diagnose-as" fast \
     bash tests/regression/check_fortify_diagnose_as.sh
 

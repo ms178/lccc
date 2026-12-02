@@ -3,7 +3,7 @@
   "fns_over_300": 232,
   "fns_over_500": 96,
   "ignored_tests": 10,
-  "knob_literals": 575,
+  "knob_literals": 576,
   "knob_names": [
     "CCC_AGGREGATE_SPLIT",
     "CCC_AGG_BYVAL_DEBUG",
@@ -310,6 +310,7 @@
     "CCC_NO_NARROW_CMP_FOLD",
     "CCC_NO_NARROW_VALUE_ELIM",
     "CCC_NO_NATIVE_PACKED_MAP",
+    "CCC_NO_ORDER_SEARCH",
     "CCC_NO_P1_WAVES",
     "CCC_NO_PARAM_DIRECT_HOME",
     "CCC_NO_PEEPHOLE",
@@ -581,8 +582,8 @@
     "LCCC_VOLATILE_SLOT",
     "LCCC_WHY_NOT_VECTORIZE"
   ],
-  "knobs_undocumented": 247,
-  "panic_sites": 856,
-  "panic_sites_hot": 94,
+  "knobs_undocumented": 245,
+  "panic_sites": 855,
+  "panic_sites_hot": 93,
   "unsafe_sites": 27
 }
