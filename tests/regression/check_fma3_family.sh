@@ -68,6 +68,8 @@ for level in -O1 -O2; do
         got=$(grep -cE "^[[:space:]]+${mnemonic}[[:space:]]" "$WORK/body.s")
         if [ "$got" -ne "$want" ]; then
             bad "$level: $fn emits $got '$mnemonic' (want $want)"
+            echo "::error::BODY($fn): $(tr '\n' '|' < "$WORK/body.s" | cut -c1-1800)"
+            echo "::error::FMSUB_ALL: $(grep -nE 'fmsub|loop_kernel' "$ASM" | tr '\n' '|' | cut -c1-1500)"
         fi
     }
 
