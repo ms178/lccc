@@ -25369,11 +25369,17 @@ mod occupied_piece_tests {
             source_inline_ids: Vec::new(),
         }];
         let non_gpr = collect_non_gpr_values(&f, false);
-        assert!(non_gpr.contains(&1), "register-form Setzero256 must be non-GPR");
+        assert!(
+            non_gpr.contains(&1),
+            "register-form Setzero256 must be non-GPR"
+        );
         assert!(
             non_gpr.contains(&2),
             "Copy phi web fed by register-form SIMD must be non-GPR"
         );
-        assert!(non_gpr.contains(&3), "register-form XorPd256 must be non-GPR");
+        assert!(
+            non_gpr.contains(&3),
+            "register-form XorPd256 must be non-GPR"
+        );
     }
 }

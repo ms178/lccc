@@ -2839,6 +2839,7 @@ mod vector_param_home_tests {
             func.blocks.len() >= 2,
             &FxHashMap::default(),
             &[],
+            &state.register_homed_allocas,
             &state.ra_accumulator_values,
             &None,
             &state.ra_config,

@@ -1420,7 +1420,8 @@ fn promote_ret_buffer_loads_to_param_ref(
     // Read-only pre-check: only rewrite when every loaded sret pointer is
     // strictly a whole-64-byte return buffer (no lane access, no escape) and
     // is written at least once.
-    let mut counts: FxHashMap<u32, (u32, u32)> = loads.iter().map(|&(_, _, d)| (d, (0, 0))).collect();
+    let mut counts: FxHashMap<u32, (u32, u32)> =
+        loads.iter().map(|&(_, _, d)| (d, (0, 0))).collect();
     let mut written = false;
     for block in &func.blocks {
         for inst in &block.instructions {
@@ -1435,13 +1436,7 @@ fn promote_ret_buffer_loads_to_param_ref(
                 {
                     written = true;
                 }
-                for value in whole
-                    .reads
-                    .iter()
-                    .flatten()
-                    .copied()
-                    .chain(whole.write)
-                {
+                for value in whole.reads.iter().flatten().copied().chain(whole.write) {
                     if let Some(c) = counts.get_mut(&value.0) {
                         c.1 += 1;
                     }
@@ -1459,7 +1454,11 @@ fn promote_ret_buffer_loads_to_param_ref(
             c.1 += 1;
         }
     }
-    if !written || counts.values().any(|(every, understood)| every != understood) {
+    if !written
+        || counts
+            .values()
+            .any(|(every, understood)| every != understood)
+    {
         return false;
     }
 
@@ -1482,9 +1481,7 @@ fn promote_ret_buffer_loads_to_param_ref(
         .position(|inst| {
             !matches!(
                 inst,
-                Instruction::Alloca { .. }
-                    | Instruction::ParamRef { .. }
-                    | Instruction::Phi { .. }
+                Instruction::Alloca { .. } | Instruction::ParamRef { .. } | Instruction::Phi { .. }
             )
         })
         .unwrap_or(func.blocks[0].instructions.len());

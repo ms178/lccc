@@ -360,13 +360,14 @@ fi
 echo "  ok  a constant offset is the displacement its pointee gives it (9 forms${REFERENCE:+, each as $REFERENCE reads it})"
 
 # --- 5. counterfactual -----------------------------------------------------
-# `CCC_NO_NATIVE_PACKED_MAP` reverts the routing at the one place that makes
-# the decisions, so this is the PRE-FIX lowering rather than a hand-edited
-# budget.  It must blow the budgets and must NOT change a single value: the
-# switch is a quality switch, and a gate that could only ever pass would not
-# be a gate.
+# `CCC_NO_NATIVE_PACKED_MAP` reverts the frontend routing to pointer form,
+# and `CCC_DISABLE_PASSES=vechomefwd` prevents the backend 256-bit home
+# forwarder from promoting those pointer-form ops back into register-form YMM
+# instructions.  Together they recover the pre-fix lowering rather than a
+# hand-edited budget: it must blow the budgets and must NOT change a single
+# value.
 if [ -z "${CCC_NO_NATIVE_PACKED_MAP-}" ]; then
-    CCC_NO_NATIVE_PACKED_MAP=1 "$CC" "${FLAGS[@]}" -S "$FIXTURE" -o "$WORK/off.s" \
+    CCC_NO_NATIVE_PACKED_MAP=1 CCC_DISABLE_PASSES=vechomefwd "$CC" "${FLAGS[@]}" -S "$FIXTURE" -o "$WORK/off.s" \
         2>"$WORK/cc3.log" \
         || { echo "FAIL: cannot emit the counterfactual assembly" >&2
              cat "$WORK/cc3.log" >&2; exit 1; }
@@ -383,7 +384,7 @@ if [ -z "${CCC_NO_NATIVE_PACKED_MAP-}" ]; then
             exit 1
         fi
     done
-    if ! CCC_NO_NATIVE_PACKED_MAP=1 "$CC" "${FLAGS[@]}" "$FIXTURE" -o "$WORK/run_off" 2>/dev/null \
+    if ! CCC_NO_NATIVE_PACKED_MAP=1 CCC_DISABLE_PASSES=vechomefwd "$CC" "${FLAGS[@]}" "$FIXTURE" -o "$WORK/run_off" 2>/dev/null \
         || ! "$WORK/run_off" >"$WORK/out_off.txt" 2>&1; then
         echo "FAIL: the pointer fallback changed a value" >&2
         cat "$WORK/out_off.txt" >&2 2>/dev/null || true
@@ -392,11 +393,12 @@ if [ -z "${CCC_NO_NATIVE_PACKED_MAP-}" ]; then
     echo "  ok  counterfactual: the pre-fix lowering costs 5/9 and computes the same values"
 fi
 
-# The wrapper shapes have their own counterfactual: switching the parameter
-# forwarding off must bring the copies (and the frame) back, otherwise those
-# budgets do not measure the transform they claim to measure.
+# The wrapper shapes have their own counterfactual: switching both aggregate
+# parameter forwarding and `vecssa` Memcpy copy-bridging off must bring the
+# copies (and the frame) back, otherwise those budgets do not measure the
+# transform they claim to measure.
 if [ -z "${CCC_NO_AGG_MEMCPY_FWD-}" ]; then
-    CCC_NO_AGG_MEMCPY_FWD=1 "$CC" "${FLAGS[@]}" -S "$FIXTURE" -o "$WORK/nofwd.s" \
+    CCC_NO_AGG_MEMCPY_FWD=1 CCC_DISABLE_PASSES=vecssa "$CC" "${FLAGS[@]}" -S "$FIXTURE" -o "$WORK/nofwd.s" \
         2>"$WORK/cc4.log" \
         || { echo "FAIL: cannot emit the counterfactual assembly" >&2
              cat "$WORK/cc4.log" >&2; exit 1; }
@@ -412,7 +414,7 @@ if [ -z "${CCC_NO_AGG_MEMCPY_FWD-}" ]; then
             exit 1
         fi
     done
-    if ! CCC_NO_AGG_MEMCPY_FWD=1 "$CC" "${FLAGS[@]}" "$FIXTURE" -o "$WORK/run_nofwd" 2>/dev/null \
+    if ! CCC_NO_AGG_MEMCPY_FWD=1 CCC_DISABLE_PASSES=vecssa "$CC" "${FLAGS[@]}" "$FIXTURE" -o "$WORK/run_nofwd" 2>/dev/null \
         || ! "$WORK/run_nofwd" >"$WORK/out_nofwd.txt" 2>&1 \
         || ! grep -q "PASS" "$WORK/out_nofwd.txt"; then
         echo "FAIL: switching the parameter forwarding off changed a value" >&2
