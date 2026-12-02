@@ -3773,6 +3773,12 @@ jobs:
         python3 scripts/test_ci_lane_split.py
         bash tests/regression/check_f128_sign_intrinsics_strict_fp.sh
         bash tests/regression/check_map_i64_two_lane.sh
+        # The block-order search is monotone in its own model; this gate reads
+        # the emitted instruction stream instead, for four backends, and
+        # requires the search arm's taken-branch count per function never to
+        # exceed the chain-only arm's.  A layout pass that "optimises" into more
+        # branches is otherwise invisible to every value-correctness test.
+        python3 tests/regression/check_block_order_search.py --lccc target/fastbuild/lccc
         # The arguments of `target("...")`: an argument GCC does not know is
         # an error (it was ignored in silence), in GCC's words, on GCC's
         # lines; the fixture's comments are re-measured against GCC 16.2.

@@ -203,6 +203,11 @@ impl Term {
     fn at(&self, next: Option<usize>) -> u64 {
         match next {
             Some(n) if Some(n) == self.bonus || Some(n) == self.bonus_alt => {
+                // Every term that has a bonus has `base >= weight` by
+                // construction (a `Branch` is `w`, a `CondBranch` is `2w`, a
+                // switch is `(cases + 1) * w`), so this cannot underflow -- and
+                // a debug build proves it for every term the pass ever prices.
+                debug_assert!(self.base >= self.weight);
                 self.base - self.weight
             }
             _ => self.base,
