@@ -110,6 +110,26 @@ def taken_branches(lines: list[str]) -> int:
     return taken
 
 
+class TargetUnavailable(Exception):
+    """The driver cannot build this target on this host.
+
+    A cross backend needs headers for its libc on a host without multilib, and
+    the driver reports that as a preprocessor error.  That is an environment
+    fact, not a layout defect, so the target is skipped with a notice rather
+    than failing the shard -- but only when the failure is in headers, never
+    when it is in code.
+    """
+
+
+# A cross target that cannot find its libc headers fails with these words and
+# only these; anything else is a real failure and must stay one.
+_HEADER_FAILURE = (
+    "libc-header-start.h",
+    "bits/types.h",
+    "No such file or directory",
+)
+
+
 def emit(lccc: Path, source: Path, target: str | None, extra_env: dict[str, str]) -> str:
     exe = lccc
     tmp_link: Path | None = None
@@ -128,9 +148,16 @@ def emit(lccc: Path, source: Path, target: str | None, extra_env: dict[str, str]
             env={**__import__("os").environ, **extra_env},
         )
         if run.returncode != 0:
+            stderr = run.stderr
+            if all(any(marker in stderr for marker in (_HEADER_FAILURE[k],))
+                   for k in (0, 1)) and "undefined" not in stderr:
+                raise TargetUnavailable(
+                    f"{target or 'x86-64'}: libc headers for this target are not "
+                    f"installed on this host"
+                )
             raise SystemExit(
                 f"error: {target or 'x86-64'} failed to compile the fixture:\n"
-                f"{run.stderr[:2000]}"
+                f"{stderr[:2000]}"
             )
         return run.stdout
     finally:
@@ -151,9 +178,14 @@ def main() -> int:
 
     failures: list[str] = []
     checked = 0
+    skipped: list[str] = []
     for name in args.target or sorted(TARGETS):
-        search = emit(lccc, FIXTURE, TARGETS[name], {})
-        chain = emit(lccc, FIXTURE, TARGETS[name], {"CCC_NO_ORDER_SEARCH": "1"})
+        try:
+            search = emit(lccc, FIXTURE, TARGETS[name], {})
+            chain = emit(lccc, FIXTURE, TARGETS[name], {"CCC_NO_ORDER_SEARCH": "1"})
+        except TargetUnavailable as why:
+            skipped.append(str(why))
+            continue
 
         fs, fc = split_functions(search), split_functions(chain)
         # Every function in one arm must exist in the other: the pass only
@@ -198,8 +230,14 @@ def main() -> int:
                     )
         del missing
 
+    for why in skipped:
+        print(f"  SKIP {why}")
     print(f"block-order search: {checked} function layouts checked across "
-          f"{len(args.target or TARGETS)} targets")
+          f"{len(args.target or TARGETS) - len(skipped)} targets")
+    if checked == 0:
+        print("  FAIL nothing could be checked; the gate would be vacuous",
+              file=sys.stderr)
+        return 1
     if failures:
         for f in failures:
             print(f"  FAIL {f}", file=sys.stderr)

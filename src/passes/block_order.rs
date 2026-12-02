@@ -392,6 +392,12 @@ impl OrderProblem {
         if first + 1 >= n {
             return 0;
         }
+        // The prefix the caller pinned, captured before anything moves: the
+        // guarantee is that *this* prefix survives, not that it is the
+        // identity.  `optimize_block_order` passes the identity, but the
+        // contract has to hold for any input, and a test that starts from a
+        // rotation exercises exactly that difference.
+        let pinned_prefix = order[..pinned.min(n)].to_vec();
         let mut accepted = 0usize;
         // Rotations are what escape the local minima adjacent swaps cannot
         // reach: a block that must travel past a neighbour it does not beat
@@ -477,8 +483,10 @@ impl OrderProblem {
             "the search must return a permutation of the blocks"
         );
         debug_assert!(
-            (0..pinned).all(|i| order[i] == i),
-            "the pinned prefix must be the input's"
+            order[..pinned.min(n)] == pinned_prefix[..],
+            "the pinned prefix must be the input's: {:?} -> {:?}",
+            pinned_prefix,
+            &order[..pinned.min(n)]
         );
         // The whole search is justified by monotonicity; a debug build proves it
         // on every function instead of asserting it in a comment.
