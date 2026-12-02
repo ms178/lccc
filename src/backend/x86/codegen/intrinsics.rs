@@ -2445,6 +2445,8 @@ impl X86Codegen {
             .emit_fmt(format_args!("    vmovdqu (%rax), %{}", ymm));
         if let Operand::Value(v) = arg {
             self.state.vec_evict_bank_except(ymm, v.0);
+        } else {
+            self.state.vec_evict_bank(ymm);
         }
         self.state.vec_last_store_reg = false;
     }
@@ -11031,12 +11033,42 @@ impl X86Codegen {
                 this.state.vec_last_store_reg = false;
                 this.avx_store_dest_from(dest, dst);
             };
+            let dest_home = self
+                .reg_assignments
+                .get(&dest.0)
+                .copied()
+                .filter(|r| is_xmm_reg(*r));
             // 213: the fold is the addend. Both multiplicands must be
             // free of the fold (an aliased multiplicand would have to be
             // the memory operand AND a register source at once; the
             // matcher's alias-free gate makes this unreachable, the check
             // stays defensive).
             if bias.0 == pv && m0.0 != pv && m1.0 != pv {
+                // ZERO-COPY PREFERENCE (form 213 into dest's own home):
+                // when the allocator coalesced a multiplicand onto `dest`'s
+                // home (e.g. a loop accumulator `acc = fma(acc, k, load)`
+                // whose PHI is not in `vector_dying_values`), emitting
+                // `<fam213> MEM, %src2, %dh` updates `dest` in place with
+                // zero register copies before or after.
+                if let Some(dh) = dest_home {
+                    for (d_op, s_op) in [(m0, m1), (m1, m0)] {
+                        if home(self, d_op) == Some(dh)
+                            && let Some(src2) = home(self, s_op)
+                                .map(|r| format!("%{}", phys_reg_name_256(r)))
+                                .or_else(|| held(self, s_op).map(|h| format!("%{h}")))
+                        {
+                            let consumed = held(self, s_op).is_some();
+                            emit_2xx(
+                                self,
+                                Self::fma_form_reencode(mnemonic, false),
+                                src2,
+                                phys_reg_name_256(dh),
+                                consumed,
+                            );
+                            return;
+                        }
+                    }
+                }
                 // Two orders (the multiplicands commute). PREFERENCE: an
                 // order whose dst-operand dies in its home (zero staging,
                 // the GCC/ICX saxpy shape) beats one that merely resolves
@@ -11076,16 +11108,20 @@ impl X86Codegen {
                     staged = staged.or(Some((src2, consumed, d_arg)));
                 }
                 if let Some((src2, consumed, d_arg)) = staged {
-                    // Stage the dst-operand into the scratch the src2 is
-                    // NOT using (avx_load_arg_to flushes any unrelated
-                    // pending store itself and evicts stale bank claims).
+                    // Stage directly into `dest`'s own home when it does not
+                    // collide with `src2` (saving the trailing copy);
+                    // otherwise stage into the scratch `src2` is not using.
                     let scratch: &'static str = if src2 == "%ymm0" { "ymm1" } else { "ymm0" };
-                    self.avx_load_arg_to(d_arg, scratch);
+                    let target: &'static str = dest_home
+                        .map(phys_reg_name_256)
+                        .filter(|name| format!("%{name}") != src2)
+                        .unwrap_or(scratch);
+                    self.avx_load_arg_to(d_arg, target);
                     emit_2xx(
                         self,
                         Self::fma_form_reencode(mnemonic, false),
                         src2,
-                        scratch,
+                        target,
                         consumed,
                     );
                     return;
@@ -11108,11 +11144,6 @@ impl X86Codegen {
                 // `vmovdqa` (measured: 4 instructions vs GCC's 1, the
                 // `fma_load_a/b/pd` homing-budget failure). Gated on the
                 // DEST home so the write is one the RA already expects.
-                let dest_home = self
-                    .reg_assignments
-                    .get(&dest.0)
-                    .copied()
-                    .filter(|r| is_xmm_reg(*r));
                 if let Some(dh) = dest_home {
                     if home(self, other) == Some(dh) {
                         if let Some(src2) = home(self, bias)
@@ -11130,6 +11161,21 @@ impl X86Codegen {
                     .or_else(|| held(self, other).map(|h| format!("%{h}")));
                 if let Some(src2) = src2 {
                     let consumed = held(self, other).is_some();
+                    // ZERO-COPY PREFERENCE (form 231 into dest's own home):
+                    // e.g. a dot-product/SAXPY loop `acc = fma(load, k, acc)`
+                    // where the accumulator PHI is coalesced onto `dest_home`.
+                    if let Some(dh) = dest_home
+                        && home(self, bias) == Some(dh)
+                    {
+                        emit_2xx(
+                            self,
+                            Self::fma_form_reencode(mnemonic, true),
+                            src2,
+                            phys_reg_name_256(dh),
+                            consumed,
+                        );
+                        return;
+                    }
                     if let Some(dr) = home(self, bias).filter(|&r| dying_home(self, bias, r)) {
                         let dst = phys_reg_name_256(dr);
                         emit_2xx(
@@ -11152,12 +11198,16 @@ impl X86Codegen {
                         return;
                     }
                     let scratch: &'static str = if src2 == "%ymm0" { "ymm1" } else { "ymm0" };
-                    self.avx_load_arg_to(&args[2], scratch);
+                    let target: &'static str = dest_home
+                        .map(phys_reg_name_256)
+                        .filter(|name| format!("%{name}") != src2)
+                        .unwrap_or(scratch);
+                    self.avx_load_arg_to(&args[2], target);
                     emit_2xx(
                         self,
                         Self::fma_form_reencode(mnemonic, true),
                         src2,
-                        scratch,
+                        target,
                         consumed,
                     );
                     return;
@@ -17129,6 +17179,143 @@ mod cast256_low_half_tests {
         assert!(
             !out.contains("-112(%rbp)"),
             "must not read unmaterialized stack slot -112(%rbp):\n{out}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod avx_map_fma_memfold_dest_home_tests {
+    use super::*;
+    use crate::backend::state::PendingVecMemfold;
+
+    fn lines_of(buf: &str) -> Vec<&str> {
+        buf.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('.'))
+            .collect()
+    }
+
+    /// Loop accumulator `acc = fmsub(acc, scale, load(src + i))` where `%acc`
+    /// (PHI, not in `vector_dying_values`) is coalesced onto `dest`'s YMM home:
+    /// must emit one `vfmsub213ps MEM, %scale, %acc` with zero `vmovdqa` copies.
+    #[test]
+    fn fma213_memfold_updates_coalesced_dest_home_in_place() {
+        let mut cg = X86Codegen::new();
+        cg.avx2_enabled = true;
+        cg.reg_assignments.insert(1, PhysReg(33)); // ymm15 (acc_phi)
+        cg.reg_assignments.insert(2, PhysReg(32)); // ymm14 (scale)
+        cg.reg_assignments.insert(4, PhysReg(33)); // ymm15 (dest coalesced)
+        cg.state.pending_vec_memfold = Some(PendingVecMemfold {
+            val: 3,
+            mem: "(%rdi, %rdx, 4)".to_string(),
+            mnemonic: "vmovdqu",
+            width: 32,
+        });
+        let args = [
+            Operand::Value(Value(1)),
+            Operand::Value(Value(2)),
+            Operand::Value(Value(3)),
+        ];
+        cg.emit_avx_map_fma(&Value(4), &args, "vfmsub132ps");
+        assert!(cg.state.pending_vec_memfold.is_none());
+        assert_eq!(
+            lines_of(&cg.state.out.buf),
+            vec!["vfmsub213ps (%rdi, %rdx, 4), %ymm14, %ymm15"]
+        );
+    }
+
+    /// Dot-product / SAXPY loop `acc = fmadd(load(a + i), scale, acc)` where
+    /// the addend `%acc` is coalesced onto `dest`'s YMM home: must emit one
+    /// `vfmadd231ps MEM, %scale, %acc` with zero `vmovdqa` copies.
+    #[test]
+    fn fma231_memfold_updates_coalesced_dest_home_in_place() {
+        let mut cg = X86Codegen::new();
+        cg.avx2_enabled = true;
+        cg.reg_assignments.insert(2, PhysReg(32)); // ymm14 (scale)
+        cg.reg_assignments.insert(3, PhysReg(33)); // ymm15 (acc_phi)
+        cg.reg_assignments.insert(4, PhysReg(33)); // ymm15 (dest coalesced)
+        cg.state.pending_vec_memfold = Some(PendingVecMemfold {
+            val: 1,
+            mem: "(%rdi, %rdx, 4)".to_string(),
+            mnemonic: "vmovdqu",
+            width: 32,
+        });
+        let args = [
+            Operand::Value(Value(1)),
+            Operand::Value(Value(2)),
+            Operand::Value(Value(3)),
+        ];
+        cg.emit_avx_map_fma(&Value(4), &args, "vfmadd132ps");
+        assert!(cg.state.pending_vec_memfold.is_none());
+        assert_eq!(
+            lines_of(&cg.state.out.buf),
+            vec!["vfmadd231ps (%rdi, %rdx, 4), %ymm14, %ymm15"]
+        );
+    }
+
+    /// When `dest`'s home differs from the non-dying dst-operand AND from
+    /// `src2`, staging directly into `dest`'s home saves the trailing copy.
+    #[test]
+    fn fma213_memfold_stages_directly_into_disjoint_dest_home() {
+        let mut cg = X86Codegen::new();
+        cg.avx2_enabled = true;
+        cg.reg_assignments.insert(1, PhysReg(31)); // ymm13 (m0, live-out)
+        cg.reg_assignments.insert(2, PhysReg(32)); // ymm14 (m1)
+        cg.reg_assignments.insert(4, PhysReg(33)); // ymm15 (dest)
+        cg.state.pending_vec_memfold = Some(PendingVecMemfold {
+            val: 3,
+            mem: "(%rdi)".to_string(),
+            mnemonic: "vmovdqu",
+            width: 32,
+        });
+        let args = [
+            Operand::Value(Value(1)),
+            Operand::Value(Value(2)),
+            Operand::Value(Value(3)),
+        ];
+        cg.emit_avx_map_fma(&Value(4), &args, "vfmsub132ps");
+        assert!(cg.state.pending_vec_memfold.is_none());
+        assert_eq!(
+            lines_of(&cg.state.out.buf),
+            vec![
+                "vmovdqa %ymm13, %ymm15",
+                "vfmsub213ps (%rdi), %ymm14, %ymm15",
+            ]
+        );
+    }
+
+    /// When `dest`'s home holds `src2`, direct staging into `dest_home` would
+    /// clobber `src2` before the FMA reads it; staging must use scratch instead
+    /// (unless the commutative swap puts `dest_home` in `d_op`, which here
+    /// `s_op` is the unhomed operand so only one order applies).
+    #[test]
+    fn fma213_memfold_does_not_clobber_src2_aliasing_dest_home() {
+        let mut cg = X86Codegen::new();
+        cg.avx2_enabled = true;
+        cg.state.value_locations.insert(1, StackSlot(-64)); // m0 spilled
+        cg.state.vector_values.insert(1);
+        cg.reg_assignments.insert(2, PhysReg(32)); // ymm14 (m1 = src2)
+        cg.reg_assignments.insert(4, PhysReg(32)); // ymm14 (dest == src2)
+        cg.state.pending_vec_memfold = Some(PendingVecMemfold {
+            val: 3,
+            mem: "(%rdi)".to_string(),
+            mnemonic: "vmovdqu",
+            width: 32,
+        });
+        let args = [
+            Operand::Value(Value(1)),
+            Operand::Value(Value(2)),
+            Operand::Value(Value(3)),
+        ];
+        cg.emit_avx_map_fma(&Value(4), &args, "vfmsub132ps");
+        assert!(cg.state.pending_vec_memfold.is_none());
+        assert_eq!(
+            lines_of(&cg.state.out.buf),
+            vec![
+                "vmovdqu -64(%rbp), %ymm0",
+                "vfmsub213ps (%rdi), %ymm14, %ymm0",
+                "vmovdqa %ymm0, %ymm14",
+            ]
         );
     }
 }

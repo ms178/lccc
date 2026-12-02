@@ -45,7 +45,7 @@ fi
 
 fail=0
 level_fail=0
-bad() { echo "FAIL: $*" >&2; echo "::error::FMA3: $*"; fail=1; level_fail=1; }
+bad() { echo "FAIL: $*" >&2; fail=1; level_fail=1; }
 
 body_of() {
     awk -v fn="$2:" 'index($0, fn) == 1 {inside=1; next}
@@ -56,8 +56,8 @@ body_of() {
 for level in -O1 -O2; do
     level_fail=0
     ASM="$WORK/fixture${level}.s"
-    "$LCCC" "$level" -mavx2 -mfma -S -o "$ASM" "$FIXTURE" 2>"$WORK/serr" ||
-        { echo "FAIL: compile at $level" >&2; echo "::error::FMA3 compile $level: $(head -5 "$WORK/serr" | tr '\n' ' ')"; exit 1; }
+    "$LCCC" "$level" -mavx2 -mfma -S -o "$ASM" "$FIXTURE" ||
+        { echo "FAIL: compile at $level" >&2; exit 1; }
 
     check_op() {
         fn="$1"; mnemonic="$2"; want="$3"
@@ -68,8 +68,6 @@ for level in -O1 -O2; do
         got=$(grep -cE "^[[:space:]]+${mnemonic}[[:space:]]" "$WORK/body.s")
         if [ "$got" -ne "$want" ]; then
             bad "$level: $fn emits $got '$mnemonic' (want $want)"
-            echo "::error::BODY($fn): $(tr '\n' '|' < "$WORK/body.s" | cut -c1-1800)"
-            echo "::error::FMSUB_ALL: $(grep -nE 'fmsub|loop_kernel' "$ASM" | tr '\n' '|' | cut -c1-1500)"
         fi
     }
 
@@ -106,8 +104,15 @@ for level in -O1 -O2; do
     check_op ops_scalar vfnmadd132sd 1
     check_op ops_scalar vfnmsub132sd 1
     check_op ops_scalar vfmadd132sd 1
-    # The loop kernel: still exactly one fused op, no split form beside it.
-    check_op loop_kernel vfmsub132ps 1
+    # The loop kernel: still exactly one fused op (any FMA3 operand order —
+    # 132/213/231 — e.g. folding the addend load `src + i` into r/m selects
+    # `vfmsub213ps`), no split packed mul/add/sub beside it, and zero register-
+    # to-register vector copies at -O2 (in-place coalesced accumulator).
+    check_op loop_kernel 'vfmsub(132|213|231)ps' 1
+    check_op loop_kernel 'v(mul|add|sub)ps' 0
+    if [ "$level" = "-O2" ]; then
+        check_op loop_kernel 'vmovdqa' 0
+    fi
 
     # No split multiply/add/subtract anywhere in the operation functions; that
     # is the signature of the old `__a[i] * __b[i] - __c[i]` lowering.
@@ -163,8 +168,7 @@ if command -v "$REFERENCE" >/dev/null 2>&1; then
     "$WORK/ref.bin" > "$WORK/ref.out" || { echo "FAIL: reference fixture exits non-zero" >&2; exit 1; }
     for level in -O0 -O1 -O2 -O3; do
         if ! cmp -s "$WORK/out$level" "$WORK/ref.out"; then
-            d=$(diff "$WORK/out$level" "$WORK/ref.out" | head -8 | tr '\n' '|' || true)
-            bad "$level: executed output differs from $REFERENCE [$d]"
+            bad "$level: executed output differs from $REFERENCE"
             diff "$WORK/out$level" "$WORK/ref.out" >&2 || true
         fi
     done
