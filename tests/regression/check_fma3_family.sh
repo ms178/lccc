@@ -45,7 +45,7 @@ fi
 
 fail=0
 level_fail=0
-bad() { echo "FAIL: $*" >&2; fail=1; level_fail=1; }
+bad() { echo "FAIL: $*" >&2; echo "::error::FMA3: $*"; fail=1; level_fail=1; }
 
 body_of() {
     awk -v fn="$2:" 'index($0, fn) == 1 {inside=1; next}
@@ -56,8 +56,8 @@ body_of() {
 for level in -O1 -O2; do
     level_fail=0
     ASM="$WORK/fixture${level}.s"
-    "$LCCC" "$level" -mavx2 -mfma -S -o "$ASM" "$FIXTURE" ||
-        { echo "FAIL: compile at $level" >&2; exit 1; }
+    "$LCCC" "$level" -mavx2 -mfma -S -o "$ASM" "$FIXTURE" 2>"$WORK/serr" ||
+        { echo "FAIL: compile at $level" >&2; echo "::error::FMA3 compile $level: $(head -5 "$WORK/serr" | tr '\n' ' ')"; exit 1; }
 
     check_op() {
         fn="$1"; mnemonic="$2"; want="$3"
@@ -161,7 +161,8 @@ if command -v "$REFERENCE" >/dev/null 2>&1; then
     "$WORK/ref.bin" > "$WORK/ref.out" || { echo "FAIL: reference fixture exits non-zero" >&2; exit 1; }
     for level in -O0 -O1 -O2 -O3; do
         if ! cmp -s "$WORK/out$level" "$WORK/ref.out"; then
-            bad "$level: executed output differs from $REFERENCE"
+            d=$(diff "$WORK/out$level" "$WORK/ref.out" | head -8 | tr '\n' '|' || true)
+            bad "$level: executed output differs from $REFERENCE [$d]"
             diff "$WORK/out$level" "$WORK/ref.out" >&2 || true
         fi
     done
