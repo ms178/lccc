@@ -112,6 +112,14 @@ impl X86Codegen {
             // this -- the caller stores the register through its own
             // buffer.
             if self.vector_ret_buffer_bytes > 0 {
+                if self.vector_ret_buffer_bytes == 64 {
+                    if let Some(home) = self.zmm_home_of(val) {
+                        self.state
+                            .emit_fmt(format_args!("    vmovdqa64 %{home}, %zmm0"));
+                        self.emit_epilogue_and_ret_impl(frame_size);
+                        return;
+                    }
+                }
                 self.operand_to_rax(val);
                 let (mov, reg) = super::calls::vector_reg_move(self.vector_ret_buffer_bytes, 0);
                 self.state

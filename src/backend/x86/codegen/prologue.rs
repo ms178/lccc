@@ -4245,6 +4245,19 @@ impl X86Codegen {
                 continue;
             }
 
+            if let ParamClass::F128SseReg { reg_idx, size: 64 } = class {
+                if let Some(param_alloca) = func.param_alloca_values.get(i) {
+                    if let Some(home) = self.zmm_home(param_alloca.0) {
+                        // Incoming `%zmm0`..`%zmm7` and homed `%zmm16`..`%zmm31`
+                        // are disjoint banks, so direct capture never clobbers
+                        // another parameter register.
+                        self.state
+                            .emit_fmt(format_args!("    vmovdqa64 %zmm{reg_idx}, %{home}"));
+                        continue;
+                    }
+                }
+            }
+
             if let (ParamClass::F128SseReg { reg_idx, size }, Some(Some((load_dest, bytes)))) =
                 (class, vector_direct.get(i))
             {
@@ -4984,6 +4997,12 @@ impl X86Codegen {
 
         match class {
             ParamClass::RegReturnBuffer { .. } => {
+                // When the hidden 64-byte return buffer lives in a ZMM home,
+                // every writer targets that register directly and `returns.rs`
+                // moves it into `%zmm0` without materializing a frame address.
+                if self.zmm_homes.contains_key(&dest.0) {
+                    return;
+                }
                 // The hidden return pointer of a `%ymm0`/`%zmm0`-returned
                 // aggregate is the address of the private frame buffer.
                 self.emit_vector_ret_buffer_addr("rax");

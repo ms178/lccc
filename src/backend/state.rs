@@ -2068,10 +2068,13 @@ impl CodegenState {
             .first()
             .is_some_and(|object| self.get_slot(object.0).is_some())
             || func.blocks.iter().any(|block| {
-                block
-                    .instructions
-                    .iter()
-                    .any(|inst| matches!(inst, Instruction::ParamRef { param_idx: 0, .. }))
+                block.instructions.iter().any(|inst| {
+                    matches!(
+                        inst,
+                        Instruction::ParamRef { dest, param_idx: 0, .. }
+                            if !self.register_homed_allocas.contains(&dest.0)
+                    )
+                })
             })
     }
 

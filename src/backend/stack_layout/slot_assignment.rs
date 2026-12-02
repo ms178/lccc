@@ -1311,8 +1311,11 @@ fn classify_value(
 
     let debug_protect = std::env::var("LCCC_DEBUG_PROTECT").is_ok();
 
-    // Skip values codegen will fold away entirely (no code, no slot).
-    if state.never_materialized_values.contains(&dest.0) {
+    // Skip values codegen will fold away entirely (no code, no slot),
+    // including a ZMM-homed hidden 64-byte return-buffer `ParamRef(0)`.
+    if state.never_materialized_values.contains(&dest.0)
+        || state.register_homed_allocas.contains(&dest.0)
+    {
         return;
     }
     // Skip register-assigned values (no stack slot needed).

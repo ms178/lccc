@@ -2125,6 +2125,15 @@ impl X86Codegen {
         // clobbered and the Phase 2b restore would only reload afterwards:
         // restore first (idempotent; the later generic restore is a no-op).
         self.emit_post_call_restore_caller_regs();
+        if bytes == 64 {
+            if let Some(home) = self.zmm_home_of(buffer) {
+                self.state
+                    .emit_fmt(format_args!("    vmovdqa64 %zmm0, %{home}"));
+                self.flush_pending_vec_store_impl();
+                self.state.invalidate_vec_peephole();
+                return;
+            }
+        }
         self.operand_to_rax(buffer);
         let (mov, reg) = vector_reg_move(bytes, 0);
         self.state
@@ -2554,6 +2563,17 @@ impl X86Codegen {
         match size {
             16 => self.sse_load_arg(arg, XMM_ARG_REGS[reg_idx]),
             32 => self.avx_load_arg_to(arg, YMM_ARG_REGS[reg_idx]),
+            64 => {
+                if let Some(home) = self.zmm_home_of(arg) {
+                    self.state
+                        .emit_fmt(format_args!("    vmovdqa64 %{home}, %zmm{reg_idx}"));
+                    return;
+                }
+                self.operand_to_rax(arg);
+                let (mov, reg) = vector_reg_move(size, reg_idx);
+                self.state
+                    .emit_fmt(format_args!("    {mov} (%rax), %{reg}"));
+            }
             _ => {
                 self.operand_to_rax(arg);
                 let (mov, reg) = vector_reg_move(size, reg_idx);

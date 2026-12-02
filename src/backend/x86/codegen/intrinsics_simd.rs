@@ -35,7 +35,7 @@ impl X86Codegen {
     }
 
     /// [`Self::zmm_home`] of an operand.
-    fn zmm_home_of(&self, operand: &Operand) -> Option<&'static str> {
+    pub(super) fn zmm_home_of(&self, operand: &Operand) -> Option<&'static str> {
         match operand {
             Operand::Value(value) => self.zmm_home(value.0),
             Operand::Const(_) => None,
@@ -578,15 +578,16 @@ impl X86Codegen {
     ) {
         self.flush_pending_vec_store_impl();
         self.state.invalidate_vec_peephole();
+        let target = self.zmm_target(dest_ptr);
         if let Some(m) = self.evex_arg_mem(&args[0]) {
             self.state
-                .emit_fmt(format_args!("    {} {}, %zmm0", inst, m));
+                .emit_fmt(format_args!("    {} {}, %{}", inst, m, target));
         } else {
             self.simd_load_arg_to(&args[0], src);
             self.state
-                .emit_fmt(format_args!("    {} %{}, %zmm0", inst, src));
+                .emit_fmt(format_args!("    {} %{}, %{}", inst, src, target));
         }
-        self.evex_store_dest(dest_ptr);
+        self.zmm_commit(dest_ptr, target);
     }
 
     /// 512-bit element shift by a count: `inst $count, src, %zmm0` for a
@@ -762,7 +763,7 @@ impl X86Codegen {
         }
     }
 
-    /// 512-bit insert with immediate: operands (a, b, imm); a = dest AND vvvv,
+    /// 512-bit insert with immediate: operands (a, b, imm); a = vvvv,
     /// b = the (possibly narrower) inserted vector in the r/m field.
     fn emit_evex_insert_512(
         &mut self,
@@ -775,12 +776,13 @@ impl X86Codegen {
         self.state.invalidate_vec_peephole();
         let imm = self.simd_imm(&args[2]);
         self.simd_load_arg_to(&args[1], src_reg); // b (inserted, r/m)
-        self.evex_load_arg_to(&args[0], "zmm0"); // a (vvvv + dest)
+        let base = self.zmm_source(&args[0], "zmm0");
+        let target = self.zmm_target(dest_ptr);
         self.state.emit_fmt(format_args!(
-            "    {} ${}, %{}, %zmm0, %zmm0",
-            inst, imm, src_reg
+            "    {} ${}, %{}, %{}, %{}",
+            inst, imm, src_reg, base, target
         ));
-        self.evex_store_dest(dest_ptr);
+        self.zmm_commit(dest_ptr, target);
     }
 
     /// Width-aware 3-source op with immediate for TernaryLogic256/128.
@@ -1766,18 +1768,22 @@ impl X86Codegen {
         self.flush_pending_vec_store_impl();
         self.state.invalidate_vec_peephole();
         let imm = self.simd_imm(&args[1]);
-        self.evex_load_arg(&args[0]);
+        let src = self.zmm_source(&args[0], "zmm0");
         self.state
-            .emit_fmt(format_args!("    {} ${}, %zmm0, %{}", inst, imm, dst_reg));
-        self.state.vec_claim_live_reg(dest_ptr.0, dst_reg);
-        let m = reg_width_move(dst_reg);
-        if let Some(mem) = self.value_ptr_mem_operand(dest_ptr.0) {
-            self.state
-                .emit_fmt(format_args!("    {} %{}, {}", m, dst_reg, mem));
+            .emit_fmt(format_args!("    {} ${}, %{}, %{}", inst, imm, src, dst_reg));
+        if dst_reg == "ymm0" {
+            self.avx_store_dest(dest_ptr);
         } else {
-            self.value_to_reg(dest_ptr, "rax");
-            self.state
-                .emit_fmt(format_args!("    {} %{}, (%rax)", m, dst_reg));
+            self.state.vec_claim_live_reg(dest_ptr.0, dst_reg);
+            let m = reg_width_move(dst_reg);
+            if let Some(mem) = self.value_ptr_mem_operand(dest_ptr.0) {
+                self.state
+                    .emit_fmt(format_args!("    {} %{}, {}", m, dst_reg, mem));
+            } else {
+                self.value_to_reg(dest_ptr, "rax");
+                self.state
+                    .emit_fmt(format_args!("    {} %{}, (%rax)", m, dst_reg));
+            }
         }
     }
 
@@ -1787,9 +1793,10 @@ impl X86Codegen {
         self.state.invalidate_vec_peephole();
         // args[0] is a pointer to 16/32 bytes.
         self.operand_to_reg(&args[0], "rax");
+        let target = self.zmm_target(dest_ptr);
         self.state
-            .emit_fmt(format_args!("    {} (%rax), %zmm0", inst));
-        self.evex_store_dest(dest_ptr);
+            .emit_fmt(format_args!("    {} (%rax), %{}", inst, target));
+        self.zmm_commit(dest_ptr, target);
     }
 
     /// Broadcast a GPR value into a 512-bit register (vpbroadcastb/w/d/q).
@@ -1820,15 +1827,16 @@ impl X86Codegen {
     fn emit_cast512_256(&mut self, dest_ptr: &Value, args: &[Operand]) {
         self.flush_pending_vec_store_impl();
         self.state.invalidate_vec_peephole();
-        self.evex_load_arg(&args[0]);
-        if let Some(mem) = self.value_ptr_mem_operand(dest_ptr.0) {
+        if let Some(home) = self.zmm_home_of(&args[0]) {
+            // Pure AVX-512F EVEX.512 extraction of low 256 bits (no AVX-512VL
+            // required to name `zmm16..31`).
             self.state
-                .emit_fmt(format_args!("    vmovdqu %ymm0, {}", mem));
-        } else {
-            self.value_to_reg(dest_ptr, "rax");
-            self.state.emit("    vmovdqu %ymm0, (%rax)");
+                .emit_fmt(format_args!("    vextracti64x4 $0, %{}, %ymm0", home));
+            self.avx_store_dest(dest_ptr);
+            return;
         }
-        self.state.vec_claim_live_reg(dest_ptr.0, "ymm0");
+        self.evex_load_arg(&args[0]);
+        self.avx_store_dest(dest_ptr);
     }
 
     /// Narrow -> 512 cast; zeroing the undefined upper lanes is legal.
@@ -1858,18 +1866,32 @@ impl X86Codegen {
     ) {
         self.flush_pending_vec_store_impl();
         self.state.invalidate_vec_peephole();
-        if let Some(mem) = self.evex_arg_mem(&args[0]) {
-            self.state
-                .emit_fmt(format_args!("    {} {}, %{}", inst, mem, dst_reg));
-        } else {
-            self.simd_load_arg_to(&args[0], src_reg);
-            self.state
-                .emit_fmt(format_args!("    {} %{}, %{}", inst, src_reg, dst_reg));
-        }
         if dst_reg == "ymm0" {
+            // Narrowing 512 -> 256: `args[0]` may live in a ZMM home.
+            if let Some(home) = self.zmm_home_of(&args[0]) {
+                self.state
+                    .emit_fmt(format_args!("    {} %{}, %ymm0", inst, home));
+            } else if let Some(mem) = self.evex_arg_mem(&args[0]) {
+                self.state
+                    .emit_fmt(format_args!("    {} {}, %ymm0", inst, mem));
+            } else {
+                self.simd_load_arg_to(&args[0], src_reg);
+                self.state
+                    .emit_fmt(format_args!("    {} %{}, %ymm0", inst, src_reg));
+            }
             self.avx_store_dest(dest_ptr);
         } else {
-            self.evex_store_dest(dest_ptr);
+            // Widening 256 -> 512: `dest_ptr` may live in a ZMM home.
+            let target = self.zmm_target(dest_ptr);
+            if let Some(mem) = self.evex_arg_mem(&args[0]) {
+                self.state
+                    .emit_fmt(format_args!("    {} {}, %{}", inst, mem, target));
+            } else {
+                self.simd_load_arg_to(&args[0], src_reg);
+                self.state
+                    .emit_fmt(format_args!("    {} %{}, %{}", inst, src_reg, target));
+            }
+            self.zmm_commit(dest_ptr, target);
         }
     }
 
@@ -1936,20 +1958,31 @@ impl X86Codegen {
         self.state.invalidate_vec_peephole();
         self.simd_gpr_to_k1(&args[0]);
         self.operand_to_reg(&args[1], "rax");
+        if reg == "zmm0" {
+            let target = self.zmm_target(dest_ptr);
+            self.state
+                .emit_fmt(format_args!("    vmovdqu8 (%rax), %{}{{%k1}}{{z}}", target));
+            self.zmm_commit(dest_ptr, target);
+            return;
+        }
         self.state
             .emit_fmt(format_args!("    vmovdqu8 (%rax), %{}{{%k1}}{{z}}", reg));
-        self.state.vec_claim_live_reg(dest_ptr.0, reg);
-        if let Some(mem) = self.value_ptr_mem_operand(dest_ptr.0) {
-            self.state.emit_fmt(format_args!(
-                "    {} %{}, {}",
-                reg_width_move(reg),
-                reg,
-                mem
-            ));
+        if reg == "ymm0" {
+            self.avx_store_dest(dest_ptr);
         } else {
-            self.value_to_reg(dest_ptr, "rax");
-            self.state
-                .emit_fmt(format_args!("    {} %{}, (%rax)", reg_width_move(reg), reg));
+            self.state.vec_claim_live_reg(dest_ptr.0, reg);
+            if let Some(mem) = self.value_ptr_mem_operand(dest_ptr.0) {
+                self.state.emit_fmt(format_args!(
+                    "    {} %{}, {}",
+                    reg_width_move(reg),
+                    reg,
+                    mem
+                ));
+            } else {
+                self.value_to_reg(dest_ptr, "rax");
+                self.state
+                    .emit_fmt(format_args!("    {} %{}, (%rax)", reg_width_move(reg), reg));
+            }
         }
     }
 
@@ -1958,23 +1991,36 @@ impl X86Codegen {
         self.flush_pending_vec_store_impl();
         self.state.invalidate_vec_peephole();
         // args: (mask, ptr, old) — old provides the merge base.
+        if reg == "zmm0" {
+            let target = self.zmm_tied_target(dest_ptr, &args[2], &[]);
+            self.simd_gpr_to_k1(&args[0]);
+            self.operand_to_reg(&args[1], "rax");
+            self.state
+                .emit_fmt(format_args!("    vmovdqu8 (%rax), %{}{{%k1}}", target));
+            self.zmm_commit(dest_ptr, target);
+            return;
+        }
         self.simd_load_arg_to(&args[2], reg);
         self.simd_gpr_to_k1(&args[0]);
         self.operand_to_reg(&args[1], "rax");
         self.state
             .emit_fmt(format_args!("    vmovdqu8 (%rax), %{}{{%k1}}", reg));
-        self.state.vec_claim_live_reg(dest_ptr.0, reg);
-        if let Some(mem) = self.value_ptr_mem_operand(dest_ptr.0) {
-            self.state.emit_fmt(format_args!(
-                "    {} %{}, {}",
-                reg_width_move(reg),
-                reg,
-                mem
-            ));
+        if reg == "ymm0" {
+            self.avx_store_dest(dest_ptr);
         } else {
-            self.value_to_reg(dest_ptr, "rax");
-            self.state
-                .emit_fmt(format_args!("    {} %{}, (%rax)", reg_width_move(reg), reg));
+            self.state.vec_claim_live_reg(dest_ptr.0, reg);
+            if let Some(mem) = self.value_ptr_mem_operand(dest_ptr.0) {
+                self.state.emit_fmt(format_args!(
+                    "    {} %{}, {}",
+                    reg_width_move(reg),
+                    reg,
+                    mem
+                ));
+            } else {
+                self.value_to_reg(dest_ptr, "rax");
+                self.state
+                    .emit_fmt(format_args!("    {} %{}, (%rax)", reg_width_move(reg), reg));
+            }
         }
     }
 
@@ -1985,25 +2031,33 @@ impl X86Codegen {
         let Some(ptr) = dest_ptr else { return };
         // args: (mask, val) — the destination pointer was moved to dest_ptr.
         self.simd_gpr_to_k1(&args[0]);
-        self.simd_load_arg_to(&args[1], reg);
+        let src = if reg == "zmm0" {
+            self.zmm_source(&args[1], "zmm0")
+        } else {
+            self.simd_load_arg_to(&args[1], reg);
+            reg
+        };
         self.value_to_reg(ptr, "rax");
         self.state
-            .emit_fmt(format_args!("    vmovdqu8 %{}, (%rax){{%k1}}", reg));
+            .emit_fmt(format_args!("    vmovdqu8 %{}, (%rax){{%k1}}", src));
     }
 
-    /// Masked zeroing maddubs: vpmaddubsw %zmm_b, %zmm_a, %zmm0{%k1}{z}.
+    /// Masked zeroing maddubs: vpmaddubsw %zmm_b, %zmm_a, %target{%k1}{z}.
     fn emit_maskz_maddubs_512(&mut self, dest_ptr: &Value, args: &[Operand]) {
         self.flush_pending_vec_store_impl();
         self.state.invalidate_vec_peephole();
         self.simd_gpr_to_k1(&args[0]);
-        self.evex_load_arg_to(&args[1], "zmm1");
-        self.evex_load_arg_to(&args[2], "zmm2");
-        self.state
-            .emit("    vpmaddubsw %zmm2, %zmm1, %zmm0{%k1}{z}");
-        self.evex_store_dest(dest_ptr);
+        let a = self.zmm_source(&args[1], "zmm1");
+        let b = self.zmm_source_rm(&args[2], "zmm2");
+        let target = self.zmm_target(dest_ptr);
+        self.state.emit_fmt(format_args!(
+            "    vpmaddubsw {}, %{}, %{}{{%k1}}{{z}}",
+            b, a, target
+        ));
+        self.zmm_commit(dest_ptr, target);
     }
 
-    /// Masked zeroing broadcast: vpbroadcast* %gpr, %zmm0{%k1}{z}.
+    /// Masked zeroing broadcast: vpbroadcast* %gpr, %target{%k1}{z}.
     fn emit_maskz_set1_512(&mut self, dest_ptr: &Value, args: &[Operand], inst: &str) {
         self.flush_pending_vec_store_impl();
         self.state.invalidate_vec_peephole();
@@ -2014,32 +2068,36 @@ impl X86Codegen {
         } else {
             "eax"
         };
-        self.state
-            .emit_fmt(format_args!("    {} %{}, %zmm0{{%k1}}{{z}}", inst, reg));
-        self.evex_store_dest(dest_ptr);
+        let target = self.zmm_target(dest_ptr);
+        self.state.emit_fmt(format_args!(
+            "    {} %{}, %{}{{%k1}}{{z}}",
+            inst, reg, target
+        ));
+        self.zmm_commit(dest_ptr, target);
     }
 
-    /// Masked zeroing insert: vinserti* $imm, %xmm_src, %zmm_dst, %zmm0{%k1}{z}.
+    /// Masked zeroing insert: vinserti* $imm, %xmm_src, %zmm_base, %target{%k1}{z}.
     fn emit_maskz_insert_512(&mut self, dest_ptr: &Value, args: &[Operand], inst: &str) {
         self.flush_pending_vec_store_impl();
         self.state.invalidate_vec_peephole();
         let imm = self.simd_imm(&args[3]);
         self.simd_gpr_to_k1(&args[0]);
-        self.evex_load_arg_to(&args[1], "zmm1"); // dst base (a)
         let src_reg = if matches!(inst, "vinserti32x8" | "vinserti64x4") {
             "ymm2"
         } else {
             "xmm2"
         };
         self.simd_load_arg_to(&args[2], src_reg); // inserted src (b)
+        let base = self.zmm_source(&args[1], "zmm1"); // dst base (a)
+        let target = self.zmm_target(dest_ptr);
         self.state.emit_fmt(format_args!(
-            "    {} ${}, %{}, %zmm1, %zmm0{{%k1}}{{z}}",
-            inst, imm, src_reg
+            "    {} ${}, %{}, %{}, %{}{{%k1}}{{z}}",
+            inst, imm, src_reg, base, target
         ));
-        self.evex_store_dest(dest_ptr);
+        self.zmm_commit(dest_ptr, target);
     }
 
-    /// Masked zeroing extract: vextracti* $imm, %zmm_src, %xmm0{%k1}{z}.
+    /// Masked zeroing extract: vextracti* $imm, %zmm_src, %dst_reg{%k1}{z}.
     fn emit_maskz_extract(
         &mut self,
         dest_ptr: &Value,
@@ -2051,26 +2109,30 @@ impl X86Codegen {
         self.state.invalidate_vec_peephole();
         let imm = self.simd_imm(&args[2]);
         self.simd_gpr_to_k1(&args[0]);
-        self.simd_load_arg_to(&args[1], "zmm0");
+        let src = self.zmm_source(&args[1], "zmm0");
         self.state.emit_fmt(format_args!(
-            "    {} ${}, %zmm0, %{}{{%k1}}{{z}}",
-            inst, imm, dst_reg
+            "    {} ${}, %{}, %{}{{%k1}}{{z}}",
+            inst, imm, src, dst_reg
         ));
-        self.state.vec_claim_live_reg(dest_ptr.0, dst_reg);
-        if let Some(mem) = self.value_ptr_mem_operand(dest_ptr.0) {
-            self.state.emit_fmt(format_args!(
-                "    {} %{}, {}",
-                reg_width_move(dst_reg),
-                dst_reg,
-                mem
-            ));
+        if dst_reg == "ymm0" {
+            self.avx_store_dest(dest_ptr);
         } else {
-            self.value_to_reg(dest_ptr, "rax");
-            self.state.emit_fmt(format_args!(
-                "    {} %{}, (%rax)",
-                reg_width_move(dst_reg),
-                dst_reg
-            ));
+            self.state.vec_claim_live_reg(dest_ptr.0, dst_reg);
+            if let Some(mem) = self.value_ptr_mem_operand(dest_ptr.0) {
+                self.state.emit_fmt(format_args!(
+                    "    {} %{}, {}",
+                    reg_width_move(dst_reg),
+                    dst_reg,
+                    mem
+                ));
+            } else {
+                self.value_to_reg(dest_ptr, "rax");
+                self.state.emit_fmt(format_args!(
+                    "    {} %{}, (%rax)",
+                    reg_width_move(dst_reg),
+                    dst_reg
+                ));
+            }
         }
     }
 
@@ -4394,6 +4456,9 @@ mod zmm_home_tests {
 
     /// The value of a pointer argument that is not a vector: a count.
     const COUNT: u32 = 4;
+    /// Auxiliary non-512-bit operands (mask, narrow vector, raw pointer).
+    const AUX0: u32 = 5;
+    const AUX1: u32 = 6;
     /// The destination.
     const DEST: u32 = 3;
 
@@ -4411,7 +4476,7 @@ mod zmm_home_tests {
 
     fn codegen(places: &[Place], dest: Option<Place>) -> X86Codegen {
         let mut cg = X86Codegen::new();
-        cg.state.value_use_counts = vec![1; 8];
+        cg.state.value_use_counts = vec![1; 10];
         let put = |cg: &mut X86Codegen, value: u32, place: Place| match place {
             Place::Home(register) => {
                 cg.zmm_homes.insert(value, register);
@@ -4429,8 +4494,10 @@ mod zmm_home_tests {
         if let Some(place) = dest {
             put(&mut cg, DEST, place);
         }
-        // A count that is not a constant is a 32-bit value in a slot.
+        // Non-512-bit helper operands in their own stack slots.
         cg.state.value_locations.insert(COUNT, StackSlot(-8));
+        cg.state.value_locations.insert(AUX0, StackSlot(slot_of(AUX0)));
+        cg.state.value_locations.insert(AUX1, StackSlot(slot_of(AUX1)));
         cg
     }
 
@@ -4528,40 +4595,61 @@ mod zmm_home_tests {
                 }
                 let (mnemonic, rest) = line.split_once(' ').unwrap_or((line, ""));
                 let mut operands = operands(rest);
-                let Some(target) = operands.pop() else {
+                let Some(raw_target) = operands.pop() else {
                     continue;
+                };
+                // Split optional EVEX masking suffix (`{%k1}{z}` or `{%k1}`).
+                let (target, mask_suffix) = match raw_target.find('{') {
+                    Some(pos) => (&raw_target[..pos], &raw_target[pos..]),
+                    None => (raw_target.as_str(), ""),
                 };
                 let mut sources: Vec<String> = operands
                     .iter()
                     .map(|operand| machine.read(operand))
                     .collect();
-                let is_move = matches!(mnemonic, "vmovdqa64" | "vmovdqu64") && sources.len() == 1;
-                let tied = [
-                    "vpternlog",
-                    "vfmadd",
-                    "vfmsub",
-                    "vfnmadd",
-                    "vfnmsub",
-                    "vpdpbusd",
-                ]
-                .iter()
-                .any(|prefix| mnemonic.starts_with(prefix));
-                if tied {
-                    sources.push(machine.read(&target));
+                let is_move = mask_suffix.is_empty()
+                    && matches!(mnemonic, "vmovdqa64" | "vmovdqu64" | "vmovdqu")
+                    && sources.len() == 1;
+                let is_low256_cast = mask_suffix.is_empty()
+                    && mnemonic == "vextracti64x4"
+                    && sources.len() == 2
+                    && sources[0] == "$0";
+                let is_merge_mask = !mask_suffix.is_empty() && !mask_suffix.contains("{z}");
+                let tied = is_merge_mask
+                    || [
+                        "vpternlog",
+                        "vfmadd",
+                        "vfmsub",
+                        "vfnmadd",
+                        "vfnmsub",
+                        "vpdpbusd",
+                    ]
+                    .iter()
+                    .any(|prefix| mnemonic.starts_with(prefix));
+                if tied && register(target).is_some() {
+                    sources.push(machine.read(target));
                 }
                 let value = if is_move {
                     sources.remove(0)
+                } else if is_low256_cast {
+                    sources.remove(1)
                 } else if mnemonic == "leaq" {
                     format!("&{}", machine.place(&operands[0]))
+                } else if !mask_suffix.is_empty() {
+                    format!(
+                        "{mnemonic}{mask_suffix}({}, {})",
+                        sources.join(", "),
+                        machine.read("%k1")
+                    )
                 } else {
                     format!("{mnemonic}({})", sources.join(", "))
                 };
-                match register(&target) {
+                match register(target) {
                     Some(name) => {
                         machine.registers.insert(name, value);
                     }
                     None => {
-                        let place = machine.place(&target);
+                        let place = machine.place(target);
                         machine.memory.push((place, value));
                     }
                 }
@@ -4574,15 +4662,77 @@ mod zmm_home_tests {
         }
     }
 
-    /// The arguments of `op` behind its vector arguments: the immediate,
-    /// the count, the scalar.
-    fn tail(op: IntrinsicOp, variable_count: bool) -> Vec<Operand> {
-        if variable_count {
-            vec![Operand::Value(Value(COUNT))]
-        } else {
-            let _ = op;
-            vec![Operand::Const(IrConst::I64(3))]
-        }
+    fn writes_narrow_or_raw_dest(op: IntrinsicOp) -> bool {
+        use IntrinsicOp::*;
+        matches!(
+            op,
+            ExtractI32x4
+                | ExtractI64x2
+                | ExtractI32x8
+                | ExtractI64x4
+                | Cast512to256
+                | CvtPd2Ps512
+                | CvtPd2Ep32_512
+                | CvttPd2Ep32_512
+                | MaskStoreuEpi8_512
+                | MaskzExtractI32x4
+                | MaskzExtractI64x4
+                | MaskzExtractI64x2
+        )
+    }
+
+    fn has_non_512_operands(op: IntrinsicOp) -> bool {
+        use IntrinsicOp::*;
+        matches!(
+            op,
+            Pmovzxbw512
+                | Pmovzxbd512
+                | Pmovzxbq512
+                | Pmovzxwd512
+                | Pmovzxwq512
+                | Pmovzxdq512
+                | Pmovsxbw512
+                | Pmovsxbd512
+                | Pmovsxbq512
+                | Pmovsxwd512
+                | Pmovsxwq512
+                | Pmovsxdq512
+                | CvtPs2Pd512
+                | CvtEp32_2Pd512
+                | CvtPd2Ps512
+                | CvtPd2Ep32_512
+                | CvttPd2Ep32_512
+                | BroadcastI32x4
+                | BroadcastI64x2
+                | BroadcastI32x8
+                | BroadcastI64x4
+                | Zext128to512
+                | Cast128to512
+                | Cast256to512
+                | Cast512to256
+                | InsertI32x4
+                | InsertI64x2
+                | InsertI32x8
+                | InsertI64x4
+                | ExtractI32x4
+                | ExtractI64x2
+                | ExtractI32x8
+                | ExtractI64x4
+                | ReduceAddEpu32_512
+                | ReduceAddEpu64_512
+                | MaskzLoaduEpi8_512
+                | MaskLoaduEpi8_512
+                | MaskStoreuEpi8_512
+                | MaskzMaddubsEpi16_512
+                | MaskzSet1Epi16_512
+                | MaskzSet1Epi32_512
+                | MaskzSet1Epi64x512
+                | MaskzInsertI64x2
+                | MaskzInsertI32x4
+                | MaskzExtractI32x4
+                | MaskzExtractI64x4
+                | MaskzExtractI64x2
+        )
     }
 
     fn is_shift(op: IntrinsicOp) -> bool {
@@ -4601,6 +4751,71 @@ mod zmm_home_tests {
         )
     }
 
+    /// Build the argument list for `op` placing the `places.len()` 512-bit
+    /// vector arguments at the exact bit positions of `row.vector_args` and
+    /// filling any non-512-bit positions (mask, narrow vector, pointer,
+    /// count, immediate) with deterministic auxiliary operands.
+    fn build_args(op: IntrinsicOp, places: &[Place], variable_count: bool) -> Vec<Operand> {
+        use IntrinsicOp::*;
+        let row = signature(op).expect("a row");
+        match op {
+            InsertI32x4 | InsertI64x2 | InsertI32x8 | InsertI64x4 => vec![
+                Operand::Value(Value(0)),
+                Operand::Value(Value(AUX0)),
+                Operand::Const(IrConst::I64(1)),
+            ],
+            ExtractI32x4 | ExtractI64x2 | ExtractI32x8 | ExtractI64x4 => {
+                vec![Operand::Value(Value(0)), Operand::Const(IrConst::I64(1))]
+            }
+            MaskzLoaduEpi8_512 | MaskzSet1Epi16_512 | MaskzSet1Epi32_512
+            | MaskzSet1Epi64x512 => vec![Operand::Value(Value(AUX0)), Operand::Value(Value(AUX1))],
+            MaskLoaduEpi8_512 => vec![
+                Operand::Value(Value(AUX0)),
+                Operand::Value(Value(AUX1)),
+                Operand::Value(Value(0)),
+            ],
+            MaskStoreuEpi8_512 => vec![Operand::Value(Value(AUX0)), Operand::Value(Value(0))],
+            MaskzMaddubsEpi16_512 => vec![
+                Operand::Value(Value(AUX0)),
+                Operand::Value(Value(0)),
+                Operand::Value(Value(1)),
+            ],
+            MaskzInsertI64x2 | MaskzInsertI32x4 => vec![
+                Operand::Value(Value(AUX0)),
+                Operand::Value(Value(0)),
+                Operand::Value(Value(AUX1)),
+                Operand::Const(IrConst::I64(1)),
+            ],
+            MaskzExtractI32x4 | MaskzExtractI64x4 | MaskzExtractI64x2 => vec![
+                Operand::Value(Value(AUX0)),
+                Operand::Value(Value(0)),
+                Operand::Const(IrConst::I64(1)),
+            ],
+            Pmovzxbw512 | Pmovzxbd512 | Pmovzxbq512 | Pmovzxwd512 | Pmovzxwq512 | Pmovzxdq512
+            | Pmovsxbw512 | Pmovsxbd512 | Pmovsxbq512 | Pmovsxwd512 | Pmovsxwq512 | Pmovsxdq512
+            | CvtPs2Pd512 | CvtEp32_2Pd512 | BroadcastI32x4 | BroadcastI64x2 | BroadcastI32x8
+            | BroadcastI64x4 | Zext128to512 | Cast128to512 | Cast256to512 => {
+                vec![Operand::Value(Value(AUX0))]
+            }
+            _ => {
+                debug_assert_eq!(
+                    u32::from(row.vector_args),
+                    (1u32 << places.len()) - 1,
+                    "{op:?}: unexpected vector_args layout"
+                );
+                let mut args: Vec<Operand> = (0..places.len() as u32)
+                    .map(|value| Operand::Value(Value(value)))
+                    .collect();
+                if variable_count {
+                    args.push(Operand::Value(Value(COUNT)));
+                } else {
+                    args.push(Operand::Const(IrConst::I64(3)));
+                }
+                args
+            }
+        }
+    }
+
     /// Emit `op` with its vector arguments in `places` and its result in
     /// `dest`, and return the text.
     fn emit(
@@ -4610,12 +4825,17 @@ mod zmm_home_tests {
         variable_count: bool,
     ) -> String {
         let row = signature(op).expect("a row");
-        let mut cg = codegen(places, dest.filter(|_| row.writes_dest));
-        let mut args: Vec<Operand> = (0..places.len() as u32)
-            .map(|value| Operand::Value(Value(value)))
-            .collect();
-        args.extend(tail(op, variable_count));
-        let dest_ptr = row.writes_dest.then_some(Value(DEST));
+        let narrow_dest = writes_narrow_or_raw_dest(op);
+        let dest_place = if row.writes_dest {
+            dest
+        } else if narrow_dest {
+            Some(Place::Memory)
+        } else {
+            None
+        };
+        let mut cg = codegen(places, dest_place);
+        let args = build_args(op, places, variable_count);
+        let dest_ptr = (row.writes_dest || narrow_dest).then_some(Value(DEST));
         assert!(
             cg.emit_simd_op(&None, &op, &dest_ptr, &args),
             "{op:?} is not handled by emit_simd_op"
@@ -4625,8 +4845,17 @@ mod zmm_home_tests {
 
     /// What the operation left where its result goes.
     fn result(op: IntrinsicOp, machine: &Machine, dest: Option<Place>) -> String {
+        if writes_narrow_or_raw_dest(op) {
+            assert_eq!(
+                machine.memory.len(),
+                1,
+                "{op:?}: one store of the narrow/masked result: {:?}",
+                machine.memory
+            );
+            return machine.memory[0].1.clone();
+        }
         if !signature(op).expect("a row").writes_dest {
-            // A mask in the accumulator.
+            // A mask or horizontal sum in the accumulator.
             return machine.holds("rax");
         }
         match dest.expect("a destination") {
@@ -4768,11 +4997,8 @@ mod zmm_home_tests {
             }
             let row = signature(op).expect("a row");
             let count = row.vector_args.count_ones() as usize;
-            assert_eq!(
-                u32::from(row.vector_args),
-                (1u32 << count) - 1,
-                "{op:?}: the vector arguments come first"
-            );
+            let narrow_dest = writes_narrow_or_raw_dest(op);
+            let non_512 = has_non_512_operands(op);
             for variable_count in [false, true] {
                 if variable_count && !is_shift(op) {
                     continue;
@@ -4879,10 +5105,15 @@ mod zmm_home_tests {
                         }
                         // Nothing is stored but a result that lives in memory.
                         let stores = machine.memory.len();
-                        let expected = usize::from(row.writes_dest && dest == Place::Memory);
+                        let expected = usize::from(
+                            (row.writes_dest && dest == Place::Memory) || narrow_dest,
+                        );
                         assert_eq!(stores, expected, "stores\n{context}");
-                        // Registers alone name no memory and no scratch.
-                        if homes.len() == count && matches!(dest, Place::Home(_)) && !variable_count
+                        // Pure 512-bit ops with registers alone name no memory and no scratch.
+                        if !non_512
+                            && homes.len() == count
+                            && matches!(dest, Place::Home(_))
+                            && !variable_count
                         {
                             let scratch = text.lines().any(|line| {
                                 operands(line.trim().split_once(' ').map_or("", |(_, rest)| rest))
@@ -4912,27 +5143,47 @@ mod zmm_home_tests {
                         runs += 1;
                     }
                 }
-                if !variable_count && count > 0 {
+                if !non_512 && !variable_count && count > 0 {
                     // One instruction where the registers allow it; a mask
                     // also has to reach the general register.
                     let limit = if row.writes_dest { 1 } else { 3 };
                     assert!(fewest <= limit, "{op:?}: {fewest} instructions at best");
                 }
                 if let (Some(tied), false) = (row.tied, variable_count) {
-                    // The row says which argument the instruction computes
-                    // in: with the result in that argument's register it
-                    // is the instruction alone, anywhere else a move more.
-                    let places = [Place::Home(16), Place::Home(17), Place::Home(18)];
-                    for (dest, lines) in [(16 + tied, 1), (20, 2)] {
-                        let text = emit(op, &places, Some(Place::Home(dest)), false);
-                        assert_eq!(text.lines().count(), lines, "{op:?} -> %zmm{dest}:\n{text}");
-                        assert!(!text.contains("%zmm0"), "{op:?} -> %zmm{dest}:\n{text}");
+                    if count == 3 {
+                        // The row says which argument the instruction computes
+                        // in: with the result in that argument's register it
+                        // is the instruction alone, anywhere else a move more.
+                        let places = [Place::Home(16), Place::Home(17), Place::Home(18)];
+                        for (dest, lines) in [(16 + tied, 1), (20, 2)] {
+                            let text = emit(op, &places, Some(Place::Home(dest)), false);
+                            assert_eq!(
+                                text.lines().count(),
+                                lines,
+                                "{op:?} -> %zmm{dest}:\n{text}"
+                            );
+                            assert!(!text.contains("%zmm0"), "{op:?} -> %zmm{dest}:\n{text}");
+                        }
+                    } else if count == 1 {
+                        // Single-vector tied op (e.g. MaskLoaduEpi8_512): in-place
+                        // destination avoids copying `old`.
+                        let places = [Place::Home(16)];
+                        let in_place = emit(op, &places, Some(Place::Home(16)), false);
+                        let moved = emit(op, &places, Some(Place::Home(20)), false);
+                        assert!(
+                            !in_place.contains("vmovdqa64"),
+                            "{op:?} in-place should not copy:\n{in_place}"
+                        );
+                        assert!(
+                            moved.contains("vmovdqa64 %zmm16, %zmm20"),
+                            "{op:?} out-of-place should copy old:\n{moved}"
+                        );
                     }
                 }
             }
         }
         // Every row in every layout: the loops above are not empty.
-        assert!(runs >= 2000, "{runs} runs");
+        assert!(runs >= 2100, "{runs} runs");
     }
 
     #[test]

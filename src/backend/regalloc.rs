@@ -11049,6 +11049,11 @@ fn propagate_member_depths(depths: &mut FxHashMap<u32, u8>, member_of: &FxHashMa
 /// set (x86 `Vec*` and the AArch64 I64x2 widening family).
 fn collect_non_gpr_values(func: &IrFunction, is_32bit: bool) -> FxHashSet<u32> {
     let mut non_gpr_values: FxHashSet<u32> = FxHashSet::default();
+    // Objects homed in `%zmm16..%zmm31` (including a ZMM-homed hidden 64-byte
+    // return-buffer `ParamRef(0)`) never materialize a pointer in a GPR.
+    for &(object, _) in &func.zmm_homes {
+        non_gpr_values.insert(object);
+    }
 
     // A Copy dest fed by `Const(I64)` on a 32-bit target is ambiguous:
     // `IrConst::from_i64` stores U32/U16/U8 constants zero-extended in an

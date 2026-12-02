@@ -188,6 +188,34 @@ SHAPES = [
             "vmovdqu64 %zmm16, MEM",
         ],
     ),
+    (
+        "by-value 512-bit parameters and return stay in registers",
+        "__m512i f(__m512i a, __m512i b) {\n"
+        "    return _mm512_add_epi32(a, b);\n"
+        "}\n",
+        [
+            "vmovdqa64 %zmm0, %zmm16",
+            "vmovdqa64 %zmm1, %zmm17",
+            "vpaddd %zmm17, %zmm16, %zmm16",
+            "vmovdqa64 %zmm16, %zmm0",
+        ],
+    ),
+    (
+        "masked 512-bit load and store stay in registers",
+        "void f(void *d, const void *x, const void *y, __mmask64 m) {\n"
+        "    __m512i a = _mm512_maskz_loadu_epi8(m, x);\n"
+        "    __m512i b = _mm512_loadu_si512(y);\n"
+        "    _mm512_mask_storeu_epi8(d, m, _mm512_add_epi32(a, b));\n"
+        "}\n",
+        [
+            "kmovq %rax, %k1",
+            "vmovdqu8 MEM, %zmm16{%k1}{z}",
+            "vmovdqu64 MEM, %zmm17",
+            "vpaddd %zmm17, %zmm16, %zmm16",
+            "kmovq %rax, %k1",
+            "vmovdqu8 %zmm16, MEM{%k1}",
+        ],
+    ),
 ]
 
 # The loop of the measurement in the module's header: its body, from the
