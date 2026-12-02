@@ -1,10 +1,19 @@
 //! Load-only unsigned reductions: permit exact-trip partial unrolling, then
-//! balance private additions so a group has only ONE loop-carried add.
+//! balance private associative unsigned ops (`Add`, `Mul`, `And`, `Or`, `Xor`)
+//! so a group has only ONE loop-carried operation.
 //! No FP reassociation, speculative loads, extra iterations or wider accesses.
 use super::*;
 thread_local! { static ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 pub(crate) fn set_enabled(value: bool) {
     ENABLED.with(|v| v.set(value));
+}
+
+#[inline]
+fn is_assoc_unsigned_op(op: IrBinOp) -> bool {
+    matches!(
+        op,
+        IrBinOp::Add | IrBinOp::Mul | IrBinOp::And | IrBinOp::Or | IrBinOp::Xor
+    )
 }
 
 fn reads(i: &Instruction, mut visit: impl FnMut(&Value)) {
@@ -73,11 +82,18 @@ pub(super) fn candidate(f: &IrFunction, header: usize, latch: usize, iv: Value) 
         match i {
             Instruction::BinOp {
                 dest,
-                op: IrBinOp::Add,
-                lhs: Operand::Value(a),
+                op,
+                lhs,
+                rhs,
                 ty: t,
                 ..
-            } if *dest == back && *a == sum && *t == ty => valid_update = true,
+            } if *dest == back
+                && is_assoc_unsigned_op(*op)
+                && *t == ty
+                && (*lhs == Operand::Value(sum) || *rhs == Operand::Value(sum)) =>
+            {
+                valid_update = true
+            }
             Instruction::Load {
                 volatile: false, ..
             } => {}
@@ -89,13 +105,24 @@ pub(super) fn candidate(f: &IrFunction, header: usize, latch: usize, iv: Value) 
 }
 
 /// Construct the replacement before touching the cloned body. All consumed
-/// partial sums must be private, and the original accumulator may occur only
-/// at the head of the chain. The final SSA result and every input stay intact.
+/// partial reductions must be private, share one associative unsigned operator,
+/// and the original accumulator may occur only at the head of the chain. The
+/// final SSA result and every input stay intact.
 pub(super) fn balance(
     body: &mut Vec<Instruction>,
     accumulator: Value,
     root: Value,
     k: usize,
+) -> bool {
+    balance_dir(body, accumulator, root, k, true) || balance_dir(body, accumulator, root, k, false)
+}
+
+fn balance_dir(
+    body: &mut Vec<Instruction>,
+    accumulator: Value,
+    root: Value,
+    k: usize,
+    acc_on_lhs: bool,
 ) -> bool {
     if !matches!(k, 2 | 4) {
         return false;
@@ -104,12 +131,13 @@ pub(super) fn balance(
     let mut inputs = Vec::new();
     let mut current = root;
     let mut ty = None;
+    let mut red_op = None;
     for _ in 0..k {
         let matches: Vec<_> = body.iter().filter(|i| i.dest() == Some(current)).collect();
         let [
             Instruction::BinOp {
-                op: IrBinOp::Add,
-                lhs: Operand::Value(previous),
+                op,
+                lhs,
                 rhs,
                 ty: t,
                 ..
@@ -118,12 +146,21 @@ pub(super) fn balance(
         else {
             return false;
         };
-        if !matches!(t, IrType::U32 | IrType::U64) || ty.is_some_and(|ty| ty != *t) {
+        if !is_assoc_unsigned_op(*op)
+            || !matches!(t, IrType::U32 | IrType::U64)
+            || ty.is_some_and(|ty| ty != *t)
+            || red_op.is_some_and(|ro| ro != *op)
+        {
             return false;
         }
+        let (prev_op, input_op) = if acc_on_lhs { (lhs, rhs) } else { (rhs, lhs) };
+        let Operand::Value(previous) = prev_op else {
+            return false;
+        };
         ty = Some(*t);
+        red_op = Some(*op);
         dests.push(current);
-        inputs.push(*rhs);
+        inputs.push(*input_op);
         current = *previous;
     }
     if current != accumulator {
@@ -144,26 +181,26 @@ pub(super) fn balance(
     }
     dests.reverse();
     inputs.reverse();
-    let Some(t) = ty else {
+    let (Some(t), Some(op)) = (ty, red_op) else {
         return false;
     };
-    let add = |dest, lhs, rhs| Instruction::BinOp {
+    let combine = |dest, lhs, rhs| Instruction::BinOp {
         dest,
-        op: IrBinOp::Add,
+        op,
         lhs,
         rhs,
         ty: t,
     };
-    let mut replacement = vec![add(dests[0], inputs[0], inputs[1])];
+    let mut replacement = vec![combine(dests[0], inputs[0], inputs[1])];
     if k == 4 {
-        replacement.push(add(dests[1], inputs[2], inputs[3]));
-        replacement.push(add(
+        replacement.push(combine(dests[1], inputs[2], inputs[3]));
+        replacement.push(combine(
             dests[2],
             Operand::Value(dests[0]),
             Operand::Value(dests[1]),
         ));
     }
-    replacement.push(add(
+    replacement.push(combine(
         root,
         Operand::Value(accumulator),
         Operand::Value(dests[k - 2]),
@@ -284,5 +321,103 @@ mod tests {
             *lhs = Operand::Value(Value(2));
         }
         assert!(!balance(&mut b, Value(0), Value(13), 4));
+    }
+
+    fn chain_op(k: usize, ty: IrType, op: IrBinOp, acc_on_lhs: bool) -> Vec<Instruction> {
+        (0..k)
+            .map(|j| {
+                let acc = Operand::Value(if j == 0 {
+                    Value(0)
+                } else {
+                    Value(9 + j as u32)
+                });
+                let inp = Operand::Value(Value(1 + j as u32));
+                let (lhs, rhs) = if acc_on_lhs { (acc, inp) } else { (inp, acc) };
+                Instruction::BinOp {
+                    dest: Value(10 + j as u32),
+                    op,
+                    lhs,
+                    rhs,
+                    ty,
+                }
+            })
+            .collect()
+    }
+
+    fn eval_op(body: &[Instruction], seed: u64, ty: IrType) -> u64 {
+        let mut v = [0u64; 32];
+        for (j, x) in v.iter_mut().take(5).enumerate() {
+            *x = seed
+                .rotate_left(j as u32 * 11)
+                .wrapping_mul(0x9e3779b97f4a7c15);
+        }
+        for i in body {
+            if let Instruction::BinOp {
+                dest,
+                op,
+                lhs: Operand::Value(a),
+                rhs: Operand::Value(b),
+                ..
+            } = i
+            {
+                let x = v[a.0 as usize];
+                let y = v[b.0 as usize];
+                let n = match op {
+                    IrBinOp::Add => x.wrapping_add(y),
+                    IrBinOp::Mul => x.wrapping_mul(y),
+                    IrBinOp::And => x & y,
+                    IrBinOp::Or => x | y,
+                    IrBinOp::Xor => x ^ y,
+                    _ => panic!("unexpected op"),
+                };
+                v[dest.0 as usize] = if ty == IrType::U32 {
+                    n as u32 as u64
+                } else {
+                    n
+                };
+            } else {
+                panic!("unexpected instruction");
+            }
+        }
+        v[body.last().unwrap().dest().unwrap().0 as usize]
+    }
+
+    #[test]
+    fn balances_all_associative_unsigned_ops_and_operand_orders() {
+        for op in [
+            IrBinOp::Add,
+            IrBinOp::Mul,
+            IrBinOp::And,
+            IrBinOp::Or,
+            IrBinOp::Xor,
+        ] {
+            for acc_on_lhs in [true, false] {
+                for ty in [IrType::U32, IrType::U64] {
+                    for k in [2, 4] {
+                        let original = chain_op(k, ty, op, acc_on_lhs);
+                        let mut b = original.clone();
+                        assert!(
+                            balance(&mut b, Value(0), Value(9 + k as u32), k),
+                            "failed for {op:?} acc_on_lhs={acc_on_lhs} ty={ty:?} k={k}"
+                        );
+                        for seed in 0..256 {
+                            assert_eq!(eval_op(&original, seed, ty), eval_op(&b, seed, ty));
+                        }
+                        assert_eq!(b.len(), k);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn declines_mixed_operators_transactionally() {
+        let mut b = chain_op(4, IrType::U64, IrBinOp::Xor, true);
+        if let Instruction::BinOp { op, .. } = &mut b[2] {
+            *op = IrBinOp::Add;
+        }
+        let before = format!("{b:?}");
+        assert!(!balance(&mut b, Value(0), Value(13), 4));
+        assert_eq!(format!("{b:?}"), before);
     }
 }

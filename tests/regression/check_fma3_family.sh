@@ -104,8 +104,15 @@ for level in -O1 -O2; do
     check_op ops_scalar vfnmadd132sd 1
     check_op ops_scalar vfnmsub132sd 1
     check_op ops_scalar vfmadd132sd 1
-    # The loop kernel: still exactly one fused op, no split form beside it.
-    check_op loop_kernel vfmsub132ps 1
+    # The loop kernel: still exactly one fused op (any FMA3 operand order —
+    # 132/213/231 — e.g. folding the addend load `src + i` into r/m selects
+    # `vfmsub213ps`), no split packed mul/add/sub beside it, and zero register-
+    # to-register vector copies at -O2 (in-place coalesced accumulator).
+    check_op loop_kernel 'vfmsub(132|213|231)ps' 1
+    check_op loop_kernel 'v(mul|add|sub)ps' 0
+    if [ "$level" = "-O2" ]; then
+        check_op loop_kernel 'vmovdqa' 0
+    fi
 
     # No split multiply/add/subtract anywhere in the operation functions; that
     # is the signature of the old `__a[i] * __b[i] - __c[i]` lowering.

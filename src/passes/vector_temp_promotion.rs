@@ -898,14 +898,179 @@ pub(crate) fn value_consumer_arg_width(op: IntrinsicOp, index: usize) -> Option<
 pub(crate) fn register_operand_arg_width(op: IntrinsicOp, index: usize) -> Option<usize> {
     use IntrinsicOp as O;
     match op {
-        O::Permute2x128 | O::Pshufb256 | O::BlendPs256 | O::Sha512msg2256 | O::VecAddI64x4 => {
-            (index < 2).then_some(32)
-        }
-        // Storeu256/Store256: arg 0 is the stored VALUE; the address is
-        // `dest_ptr`, which the caller rejects when it names the home.
-        O::Permute4x64 | O::Pshufd256 | O::Storeu256 | O::Store256 => (index == 0).then_some(32),
-        O::Extracti128 | O::Cast256to128 => (index == 0).then_some(32),
-        O::Sha512msg1256 => match index {
+        // 256-bit binary (args[0] and args[1] are 32-byte vector values).
+        O::Permute2x128
+        | O::Permutevar8x32
+        | O::Pshufb256
+        | O::BlendPs256
+        | O::BlendPd256
+        | O::Sha512msg2256
+        | O::VecAddI64x4
+        | O::Paddb256
+        | O::Paddw256
+        | O::Paddd256
+        | O::Paddq256
+        | O::Psubb256
+        | O::Psubw256
+        | O::Psubd256
+        | O::Psubq256
+        | O::Psubusw256
+        | O::Psadbw256
+        | O::Pmaddubsw256
+        | O::Pmaddwd256
+        | O::Pmullw256
+        | O::Pmulhw256
+        | O::Pmulld256
+        | O::Pmuludq256
+        | O::Pcmpeqb256
+        | O::Pcmpeqd256
+        | O::Pcmpeqq256
+        | O::Pcmpgtb256
+        | O::Pcmpgtd256
+        | O::Pcmpgtq256
+        | O::Pmaxub256
+        | O::Pminub256
+        | O::Pminsd256
+        | O::Pmaxsd256
+        | O::Pminsb256
+        | O::Pmaxsb256
+        | O::Pminud256
+        | O::Pmaxud256
+        | O::Pxor256
+        | O::Por256
+        | O::Pand256
+        | O::Pandn256
+        | O::Punpcklbw256
+        | O::Punpckhbw256
+        | O::Punpcklwd256
+        | O::Punpckhwd256
+        | O::Punpckldq256
+        | O::Punpckhdq256
+        | O::Punpcklqdq256
+        | O::Punpckhqdq256
+        | O::Packssdw256
+        | O::Packsswb256
+        | O::Packuswb256
+        | O::Phaddw256
+        | O::Phaddd256
+        | O::AddPs256
+        | O::SubPs256
+        | O::MulPs256
+        | O::DivPs256
+        | O::MinPs256
+        | O::MaxPs256
+        | O::AddPd256
+        | O::SubPd256
+        | O::MulPd256
+        | O::DivPd256
+        | O::MinPd256
+        | O::MaxPd256
+        | O::AndPs256
+        | O::OrPs256
+        | O::XorPs256
+        | O::AndNotPs256
+        | O::AndPd256
+        | O::OrPd256
+        | O::XorPd256
+        | O::AndNotPd256
+        | O::HaddPs256
+        | O::HsubPs256
+        | O::AddsubPs256
+        | O::AddsubPd256
+        | O::UnpcklPs256
+        | O::UnpckhPs256
+        | O::UnpcklPd256
+        | O::UnpckhPd256
+        | O::VpermilvarPs256
+        | O::VpermilvarPd256
+        | O::DpPs256
+        | O::CmpPs256
+        | O::CmpPd256
+        | O::ShufPs256
+        | O::ShufPd256
+        | O::Vperm2f128
+        | O::TestzPs256
+        | O::Aesenc256
+        | O::Aesenclast256
+        | O::Aesdec256
+        | O::Aesdeclast256
+        | O::Vpclmulqdq256 => (index < 2).then_some(32),
+        // 256-bit ternary (args[0..3] are 32-byte vector values).
+        O::BlendvPs256
+        | O::BlendvPd256
+        | O::FmaPs132v256
+        | O::FmaPs213v256
+        | O::FmaPs231v256
+        | O::FmaPd132v256
+        | O::FmaPd213v256
+        | O::FmaPd231v256
+        | O::FmsubPs132v256
+        | O::FnmaddPs132v256
+        | O::FnmsubPs132v256
+        | O::FmaddsubPs132v256
+        | O::FmsubaddPs132v256
+        | O::FmsubPd132v256
+        | O::FnmaddPd132v256
+        | O::FnmsubPd132v256
+        | O::FmaddsubPd132v256
+        | O::FmsubaddPd132v256
+        | O::Dpbusd256
+        | O::Dpbusds256
+        | O::Dpwusd256
+        | O::Dpwusds256
+        | O::Dpbssd256
+        | O::Dpbssds256
+        | O::Dpbsud256
+        | O::Dpbsuds256
+        | O::Dpbuud256
+        | O::Dpbuuds256
+        | O::Dpwuud256
+        | O::Dpwuuds256
+        | O::Dpwssd256
+        | O::Dpwssds256 => (index < 3).then_some(32),
+        // 256-bit unary & stores (arg 0 is the 32-byte vector value; for stores
+        // the address is `dest_ptr`, which callers reject when it names a home).
+        O::Permute4x64
+        | O::Pshufd256
+        | O::Storeu256
+        | O::Store256
+        | O::StoreuPs256
+        | O::StoreuPd256
+        | O::Extracti128
+        | O::Vextractf128
+        | O::Cast256to128
+        | O::Pabsb256
+        | O::Pabsw256
+        | O::Pabsd256
+        | O::Psllidi256
+        | O::Psrlidi256
+        | O::Psllwi256
+        | O::Psrlwi256
+        | O::Psllqi256
+        | O::Psrlqi256
+        | O::Psrawi256
+        | O::Psradi256
+        | O::Pslldqi256
+        | O::Psrldqi256
+        | O::SqrtPs256
+        | O::SqrtPd256
+        | O::RcpPs256
+        | O::RsqrtPs256
+        | O::CvtPs2Ep32_256
+        | O::CvtEp32ToPs256
+        | O::CvttPs2Ep32_256
+        | O::CvtPd2Ps256
+        | O::CvtPd2Ep32_256
+        | O::CvttPd2Ep32_256
+        | O::RoundPs256
+        | O::RoundPd256
+        | O::VpermilPs256
+        | O::VpermilPd256
+        | O::Pmovmskb256
+        | O::MovemaskPs256
+        | O::MovemaskPd256 => (index == 0).then_some(32),
+        // Mixed 256-bit + 128-bit operands.
+        O::Sha512msg1256 | O::Insert128to256 | O::Vinsertf128 => match index {
             0 => Some(32),
             1 => Some(16),
             _ => None,
@@ -915,6 +1080,16 @@ pub(crate) fn register_operand_arg_width(op: IntrinsicOp, index: usize) -> Optio
             2 => Some(16),
             _ => None,
         },
+        // 128->256 widening / zero-extension / broadcast (arg 0 is 16 bytes).
+        O::Pmovzxbw256
+        | O::Pmovzxbd256
+        | O::Pmovzxwd256
+        | O::Pmovsxbw256
+        | O::Pmovsxbd256
+        | O::Pmovsxwd256
+        | O::CvtPs2Pd256
+        | O::CvtEp32ToPd256
+        | O::Zext128to256 => (index == 0).then_some(16),
         _ => None,
     }
 }
@@ -922,41 +1097,195 @@ pub(crate) fn register_operand_arg_width(op: IntrinsicOp, index: usize) -> Optio
 /// Ops whose x86 register-result form is SELF-CONTAINED: the emitter writes
 /// the result into `dest`'s register when `dest_ptr` is absent.
 ///
-/// This is a positive allowlist, and it has to be.  The 256-bit FP family
-/// (`MinPs256`, `MaxPs256`, the FMA spellings, ...) is emitted through
-/// `emit_avx_fp_256_op`, which takes the destination POINTER by reference and
-/// has no register-destination path at all; an IR where such an op carries a
-/// `dest` but no `dest_ptr` reaches the backend's fail-closed "unhandled
-/// intrinsic op" panic.  `avx_fp_private` tripped exactly that during
-/// development of this pass, which is why removing a home write is gated on
-/// proof that the register form exists rather than on the mere presence of a
-/// `dest` field.  An op not named here keeps its home: fail closed.
-/// `BlendPs256` is listed because its dispatch arm passes the RESOLVED result
-/// (`result_dest`) to `emit_avx_fp_256_op`, which stores through `avx_store_dest`
-/// and so accepts a register-homed result. The other 256-bit FP spellings
-/// keep their memory form.
+/// This is a positive allowlist shared by `vector_temp_promotion`, `vec_ssa`,
+/// and `regalloc` (`collect_avx256_home_values` / `collect_vector_values`).
+/// Every listed op has been verified to resolve its result via `result_dest`
+/// or `emit_simd_op`'s `is_avx_fp_256_op` path and commit through
+/// `avx_store_dest*` / `sse_store_dest`. An op not named here keeps its
+/// memory form (fail closed).
 pub(crate) fn register_result_form_is_self_contained(op: IntrinsicOp) -> bool {
     use IntrinsicOp::*;
     matches!(
         op,
-        // 256-bit in-lane shuffles and the SHA-512 schedule producers. Each
-        // emitter writes its result through `result_dest` (the register value
-        // when the memory image is retired) and reads its operands through
-        // `avx_load_arg*`/`vex128_source`, so the register result carries the
-        // bytes. Extracti128 is the width-changing 256->128 producer.
+        // 256-bit shuffles, permutes, lane inserts/extracts, and SHA-512.
         Permute2x128
             | Permute4x64
+            | Permutevar8x32
             | Pshufd256
             | Pshufb256
             | BlendPs256
+            | BlendPd256
+            | BlendvPs256
+            | BlendvPd256
             | Extracti128
-            // 256->128 low-half cast: writes its XMM result through `result_dest`
-            // (register home or the memory image), like `Extracti128`.
+            | Vextractf128
+            | Insert128to256
+            | Vinsertf128
+            | Zext128to256
             | Cast256to128
             | Sha512msg1256
             | Sha512msg2256
             | Sha512rnds2256
             | VecAddI64x4
+            // 256-bit packed integer ALU, compares, unpacks, packs, shifts,
+            // widens, VAES, VPCLMULQDQ, and VNNI.
+            | Paddb256
+            | Paddw256
+            | Paddd256
+            | Paddq256
+            | Psubb256
+            | Psubw256
+            | Psubd256
+            | Psubq256
+            | Psubusw256
+            | Psadbw256
+            | Pmaddubsw256
+            | Pmaddwd256
+            | Pmullw256
+            | Pmulhw256
+            | Pmulld256
+            | Pmuludq256
+            | Pcmpeqb256
+            | Pcmpeqd256
+            | Pcmpeqq256
+            | Pcmpgtb256
+            | Pcmpgtd256
+            | Pcmpgtq256
+            | Pmaxub256
+            | Pminub256
+            | Pminsd256
+            | Pmaxsd256
+            | Pminsb256
+            | Pmaxsb256
+            | Pminud256
+            | Pmaxud256
+            | Pabsb256
+            | Pabsw256
+            | Pabsd256
+            | Pxor256
+            | Por256
+            | Pand256
+            | Pandn256
+            | Punpcklbw256
+            | Punpckhbw256
+            | Punpcklwd256
+            | Punpckhwd256
+            | Punpckldq256
+            | Punpckhdq256
+            | Punpcklqdq256
+            | Punpckhqdq256
+            | Packssdw256
+            | Packsswb256
+            | Packuswb256
+            | Phaddw256
+            | Phaddd256
+            | Psllidi256
+            | Psrlidi256
+            | Psllwi256
+            | Psrlwi256
+            | Psllqi256
+            | Psrlqi256
+            | Psrawi256
+            | Psradi256
+            | Pslldqi256
+            | Psrldqi256
+            | Pmovzxbw256
+            | Pmovzxbd256
+            | Pmovzxwd256
+            | Pmovsxbw256
+            | Pmovsxbd256
+            | Pmovsxwd256
+            | Aesenc256
+            | Aesenclast256
+            | Aesdec256
+            | Aesdeclast256
+            | Vpclmulqdq256
+            | Dpbusd256
+            | Dpbusds256
+            | Dpwusd256
+            | Dpwusds256
+            | Dpbssd256
+            | Dpbssds256
+            | Dpbsud256
+            | Dpbsuds256
+            | Dpbuud256
+            | Dpbuuds256
+            | Dpwuud256
+            | Dpwuuds256
+            | Dpwssd256
+            | Dpwssds256
+            // 256-bit packed FP arithmetic, bitwise, compares, converts,
+            // permutes, broadcasts, and FMA3.
+            | AddPs256
+            | SubPs256
+            | MulPs256
+            | DivPs256
+            | MinPs256
+            | MaxPs256
+            | SqrtPs256
+            | RcpPs256
+            | RsqrtPs256
+            | AddPd256
+            | SubPd256
+            | MulPd256
+            | DivPd256
+            | MinPd256
+            | MaxPd256
+            | SqrtPd256
+            | AndPs256
+            | OrPs256
+            | XorPs256
+            | AndNotPs256
+            | AndPd256
+            | OrPd256
+            | XorPd256
+            | AndNotPd256
+            | CmpPs256
+            | CmpPd256
+            | ShufPs256
+            | ShufPd256
+            | UnpcklPs256
+            | UnpckhPs256
+            | UnpcklPd256
+            | UnpckhPd256
+            | HaddPs256
+            | HsubPs256
+            | AddsubPs256
+            | AddsubPd256
+            | DpPs256
+            | RoundPs256
+            | RoundPd256
+            | VpermilPs256
+            | VpermilPd256
+            | VpermilvarPs256
+            | VpermilvarPd256
+            | Vperm2f128
+            | Vbroadcastss
+            | Vbroadcastsd
+            | CvtPs2Ep32_256
+            | CvtEp32ToPs256
+            | CvttPs2Ep32_256
+            | CvtPs2Pd256
+            | CvtEp32ToPd256
+            | CvtPd2Ps256
+            | CvtPd2Ep32_256
+            | CvttPd2Ep32_256
+            | FmaPs132v256
+            | FmaPs213v256
+            | FmaPs231v256
+            | FmaPd132v256
+            | FmaPd213v256
+            | FmaPd231v256
+            | FmsubPs132v256
+            | FnmaddPs132v256
+            | FnmsubPs132v256
+            | FmaddsubPs132v256
+            | FmsubaddPs132v256
+            | FmsubPd132v256
+            | FnmaddPd132v256
+            | FnmsubPd132v256
+            | FmaddsubPd132v256
+            | FmsubaddPd132v256
             // Constant splats (1-bit through 64-bit lanes, 128/256/512-bit).
             | SetEpi8
             | SetEpi16
@@ -1920,6 +2249,7 @@ fn plan_home_forwards(
     allocas: &FxHashMap<u32, AllocaInfo>,
     value_defs: &FxHashMap<u32, (usize, usize)>,
     roots: &FxHashMap<u32, PointerRoot>,
+    allow_result_forward: bool,
 ) -> Vec<HomeForward> {
     let use_index = UseIndex::build(func);
     // Built on first use: most functions have no register-result home at all,
@@ -1971,7 +2301,7 @@ fn plan_home_forwards(
             // load.  Tried first because it proves its own complete use
             // accounting and needs no adjacency; the relay below then only has
             // to handle the read-modify-store triple this shape rejects.
-            if let Some(register) = dest {
+            if allow_result_forward && let Some(register) = dest {
                 // A producer that is itself a direct full-width load has a
                 // canonical MEMORY form (`VecLoad*`), and the load
                 // canonicalizer downstream turns the home round-trip into it;
@@ -2421,7 +2751,7 @@ fn prune_conflicting_plans(
 
 /// Retire compiler-created vector homes by handing the producer's register
 /// value straight to its readers. Returns the number of homes bypassed.
-fn forward_vector_home_results(func: &mut IrFunction) -> usize {
+fn forward_vector_home_results_inner(func: &mut IrFunction, allow_result_forward: bool) -> usize {
     let allocas = collect_allocas(func);
     if allocas.is_empty() {
         return 0;
@@ -2436,7 +2766,7 @@ fn forward_vector_home_results(func: &mut IrFunction) -> usize {
     }
     let PointerRootAnalysis { roots, .. } = pointer_root_analysis(func);
     let plans = prune_conflicting_plans(
-        plan_home_forwards(func, &allocas, &value_defs, &roots),
+        plan_home_forwards(func, &allocas, &value_defs, &roots, allow_result_forward),
         &value_defs,
     );
     if plans.is_empty() {
@@ -2568,13 +2898,26 @@ fn remove_unused_allocas(func: &mut IrFunction) -> usize {
 }
 
 /// Bypass compiler-created vector homes across the module.
-pub(crate) fn forward_vector_homes(module: &mut IrModule) -> usize {
+///
+/// `allow_result_forward` gates the register-result (`dest_ptr: None`) bypass
+/// on targets whose backend supports value-form vector intrinsics (x86-64).
+/// Other targets (e.g. i686) reject value-form vector ops in codegen and keep
+/// only the memory-relay bypass.
+pub(crate) fn forward_vector_homes_for_target(
+    module: &mut IrModule,
+    allow_result_forward: bool,
+) -> usize {
     module
         .functions
         .iter_mut()
         .filter(|func| !func.is_declaration && !func.blocks.is_empty())
-        .map(forward_vector_home_results)
+        .map(|func| forward_vector_home_results_inner(func, allow_result_forward))
         .sum()
+}
+
+#[cfg(test)]
+fn forward_vector_home_results(func: &mut IrFunction) -> usize {
+    forward_vector_home_results_inner(func, true)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

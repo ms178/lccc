@@ -2126,6 +2126,7 @@ pub(crate) fn run_passes(
     loop_unroll::set_reduction_enabled(
         target == crate::backend::Target::X86_64 && !pass_disabled(&disabled, "reduction_unroll"),
     );
+    loop_unroll::set_early_exit_enabled(!pass_disabled(&disabled, "early_exit_unroll"));
     div_by_const::set_exact_enabled(!pass_disabled(&disabled, "exact_signed_div"));
     // Diagnostic kill switches are resolved here, once per translation unit, so
     // no pass reads the environment per call site (the env-read ratchet in
@@ -3440,9 +3441,10 @@ pub(crate) fn run_passes(
         // path (tls_seg_access 2.19× → parity with GCC's tree-predcom).
         // Kill switch `CCC_NO_LOOP_CARRIED_FWD`. -O2+.
         if iter == 0 && opt_level >= 2 && !pass_disabled(&disabled, "loop_carried_forward") {
+            let allow_load_predcom = !pass_disabled(&disabled, "load_predcom");
             let n = timed_pass!(
                 "loop_carried_forward",
-                loop_carried_forward::run_module(module)
+                loop_carried_forward::run_module_with_load_predcom(module, allow_load_predcom)
             );
             if n > 0 {
                 for c in changed.iter_mut() {
@@ -4645,6 +4647,17 @@ pub(crate) fn run_passes(
             }
         }
     }
+    // Bounded read-only early-exit `do-while` loop partial unrolling (-O3,
+    // after `ptr_iv_collapse` has collapsed shared pointer induction variables
+    // onto a single counter so unrolled steps inherit SIB addressing).
+    if opt_level >= 3 && !optimize_for_size && !dis.unroll {
+        let n = module.for_each_function(loop_unroll::unroll_early_exit_loops);
+        if n > 0 {
+            verify::verify_after_pass(module, "early_exit_unroll");
+            simplify::run(module);
+            module.for_each_function(dce::eliminate_dead_code);
+        }
+    }
     // Run memory-recurrence promotion again after CFG and copy cleanup have
     // exposed canonical natural loops.
     if loop_mem_promote {
@@ -4653,8 +4666,11 @@ pub(crate) fn run_passes(
     }
     // Late loop-carried forwarding: IVSR / CFG cleanup expose marching-pointer
     // recurrences that the early run could not normalise.
-    loop_carried_forward::run_module(module);
-    verify::verify_after_pass(module, "loop_carried_forward_late");
+    if !pass_disabled(&disabled, "loop_carried_forward") {
+        let allow_load_predcom = !pass_disabled(&disabled, "load_predcom");
+        loop_carried_forward::run_module_with_load_predcom(module, allow_load_predcom);
+        verify::verify_after_pass(module, "loop_carried_forward_late");
+    }
     // Re-CSE global address webs one last time. The loop passes above
     // (iv_widen, loop_rotate, ivsr/univsr, loop_memory_promote,
     // loop_carried_forward) run AFTER the "post_unroll" global_addr_cse and
@@ -4994,7 +5010,10 @@ pub(crate) fn run_passes(
     // home by handing the producer's register result straight to its readers.
     // Runs before `fuse_vector_loads` so that pass sees the shortened chains.
     if !pass_disabled(&disabled, "vechomefwd") {
-        vector_temp_promotion::forward_vector_homes(module);
+        vector_temp_promotion::forward_vector_homes_for_target(
+            module,
+            target == crate::backend::Target::X86_64,
+        );
         verify::verify_after_pass(module, "vechomefwd");
     }
 

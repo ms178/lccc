@@ -3648,10 +3648,11 @@ impl X86Codegen {
         if func.calling_convention == crate::common::types::CallingConvention::MicrosoftX64
             && !self.no_sse
         {
+            let mv = self.xmm_move(false);
             let base = ((used_regs.len() as i64 * 8 + 15) & !15) + 16;
             for n in 0..10 {
                 self.state.emit_fmt(format_args!(
-                    "    movdqu %xmm{}, {}(%rbp)",
+                    "    {mv} %xmm{}, {}(%rbp)",
                     n + 6,
                     -base - n * 16
                 ));
@@ -3785,12 +3786,17 @@ impl X86Codegen {
                     let skip = self.state.fresh_label("no_fp_save");
                     self.state.emit("    testb %al, %al");
                     self.state.out.emit_jcc_label("    je", &skip);
+                    let mv_ins = if self.isa.simd {
+                        "    movdqu"
+                    } else {
+                        "    movups"
+                    };
                     for i in fp_start..8usize {
                         // rsp-aware emitter: emits `offset(%rbp)` in rbp mode
                         // and `(frame_size + offset)(%rsp)` in FPO mode.
                         let xmm = format!("xmm{}", i);
                         self.state.with_out_checked(|o| {
-                            o.emit_instr_reg_rbp("    movdqu", &xmm, base + 48 + (i as i64) * 16)
+                            o.emit_instr_reg_rbp(mv_ins, &xmm, base + 48 + (i as i64) * 16)
                         });
                     }
                     self.state.out.emit_named_label(&skip);
@@ -3913,11 +3919,16 @@ impl X86Codegen {
             )
         });
         if !self.no_sse {
+            let mv_ins = if self.isa.simd {
+                "    movdqu"
+            } else {
+                "    movups"
+            };
             for i in 0..super::intrinsics::APPLY_ARGS_XMMS {
                 let xmm = format!("xmm{i}");
                 self.state.with_out_checked(|o| {
                     o.emit_instr_reg_rbp(
-                        "    movdqu",
+                        mv_ins,
                         &xmm,
                         base + super::intrinsics::APPLY_ARGS_XMM_OFFSET + 16 * i,
                     )
@@ -3934,10 +3945,11 @@ impl X86Codegen {
         let ms_abi = self.state.func_calling_convention
             == crate::common::types::CallingConvention::MicrosoftX64;
         if ms_abi && !self.no_sse {
+            let mv = self.xmm_move(false);
             let base = ((num_saved * 8 + 15) & !15) + 16;
             for n in 0..10 {
                 self.state.emit_fmt(format_args!(
-                    "    movdqu {}(%rbp), %xmm{}",
+                    "    {mv} {}(%rbp), %xmm{}",
                     -base - n * 16,
                     n + 6
                 ));
@@ -4243,6 +4255,19 @@ impl X86Codegen {
                         .with_out_checked(|o| o.emit_instr_reg_rbp("    movq", "rax", slot.0));
                 }
                 continue;
+            }
+
+            if let ParamClass::F128SseReg { reg_idx, size: 64 } = class {
+                if let Some(param_alloca) = func.param_alloca_values.get(i) {
+                    if let Some(home) = self.zmm_home(param_alloca.0) {
+                        // Incoming `%zmm0`..`%zmm7` and homed `%zmm16`..`%zmm31`
+                        // are disjoint banks, so direct capture never clobbers
+                        // another parameter register.
+                        self.state
+                            .emit_fmt(format_args!("    vmovdqa64 %zmm{reg_idx}, %{home}"));
+                        continue;
+                    }
+                }
             }
 
             if let (ParamClass::F128SseReg { reg_idx, size }, Some(Some((load_dest, bytes)))) =
@@ -4984,6 +5009,12 @@ impl X86Codegen {
 
         match class {
             ParamClass::RegReturnBuffer { .. } => {
+                // When the hidden 64-byte return buffer lives in a ZMM home,
+                // every writer targets that register directly and `returns.rs`
+                // moves it into `%zmm0` without materializing a frame address.
+                if self.zmm_homes.contains_key(&dest.0) {
+                    return;
+                }
                 // The hidden return pointer of a `%ymm0`/`%zmm0`-returned
                 // aggregate is the address of the private frame buffer.
                 self.emit_vector_ret_buffer_addr("rax");

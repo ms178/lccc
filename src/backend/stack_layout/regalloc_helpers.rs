@@ -470,6 +470,40 @@ pub fn run_regalloc_and_merge_clobbers_ipa_with_point_reads(
                             | O::Dpwuuds128
                             | O::Dpwssd128
                             | O::Dpwssds128
+                            // 256-bit VNNI, variable FP blends, and 256-bit FMA3
+                            // stage a third operand in %ymm2 when unhomed.
+                            | O::Dpbusd256
+                            | O::Dpbusds256
+                            | O::Dpwusd256
+                            | O::Dpwusds256
+                            | O::Dpbssd256
+                            | O::Dpbssds256
+                            | O::Dpbsud256
+                            | O::Dpbsuds256
+                            | O::Dpbuud256
+                            | O::Dpbuuds256
+                            | O::Dpwuud256
+                            | O::Dpwuuds256
+                            | O::Dpwssd256
+                            | O::Dpwssds256
+                            | O::BlendvPs256
+                            | O::BlendvPd256
+                            | O::FmaPs132v256
+                            | O::FmaPs213v256
+                            | O::FmaPs231v256
+                            | O::FmaPd132v256
+                            | O::FmaPd213v256
+                            | O::FmaPd231v256
+                            | O::FmsubPs132v256
+                            | O::FnmaddPs132v256
+                            | O::FnmsubPs132v256
+                            | O::FmaddsubPs132v256
+                            | O::FmsubaddPs132v256
+                            | O::FmsubPd132v256
+                            | O::FnmaddPd132v256
+                            | O::FnmsubPd132v256
+                            | O::FmaddsubPd132v256
+                            | O::FmsubaddPd132v256
                             | O::F128Fabs
                             | O::F128Neg
                             | O::F128Copysign

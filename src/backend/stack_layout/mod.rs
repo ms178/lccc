@@ -403,6 +403,7 @@ pub fn calculate_stack_space_common(
         coalesce,
         reg_assigned,
         callee_saved_regs,
+        &state.register_homed_allocas,
         &state.ra_accumulator_values,
         &cached_liveness,
         &state.ra_config,
@@ -785,6 +786,7 @@ fn build_layout_context(
     coalesce: bool,
     reg_assigned: &FxHashMap<u32, PhysReg>,
     callee_saved_regs: &[PhysReg],
+    register_homed_allocas: &FxHashSet<u32>,
     accumulator_values: &FxHashSet<u32>,
     cached_liveness: &Option<super::liveness::LivenessResult>,
     ra_config: &super::regalloc::RaConfig,
@@ -823,6 +825,7 @@ fn build_layout_context(
         &used_values,
         reg_assigned,
         callee_saved_regs,
+        register_homed_allocas,
         ra_config,
     );
 

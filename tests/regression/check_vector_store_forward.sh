@@ -198,18 +198,19 @@ check() {
 }
 
 # Measured, -O2 -mavx2: `on / IR pass off / no forwarding (GCC 16.2)`:
-#   float_256   loop store of a computed 256-bit value   14 / 14 / 18 (13)
+#   float_256   loop store of a computed 256-bit value   14 / 14 / 14 (13)
 #   int_128     one 128-bit integer store                 3 /  3 /  7 (3)
-#   ps_256      single-shot 256-bit float store           4 /  4 /  8 (3, GCC
+#   ps_256      single-shot 256-bit float store           4 /  4 /  4 (3, GCC
 #                                                        omits vzeroupper)
 #   chain_256   loop-invariant splats + forwarded store 22 / 22 / 22 (17)
 #   two_stores  one value read by two whole-vector stores 4 /  8 /  9 (4)
-check float_256 14
+# float_256, ps_256, and chain_256 are budget-only: their 256-bit float
+# results live directly in YMM register homes (`vec_ssa` + `regalloc.rs`), so
+# the frame temporary that either store-forwarding stage would remove no longer
+# exists in any configuration.
+check_budget float_256 14
 check int_128 3
-check ps_256 4
-# chain_256 is budget-only. Its 256-bit result has a YMM register home (the
-# straight-line 256-bit allocator in regalloc.rs), so the frame temporary that
-# either stage would forward does not exist: 22 in every configuration.
+check_budget ps_256 4
 check_budget chain_256 22
 
 # A value read by TWO stores is the multi-reader case: every reader is an

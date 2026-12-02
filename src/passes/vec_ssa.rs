@@ -81,7 +81,10 @@ struct Family {
 }
 
 /// Family lookup keyed by the load AND the store opcode.
-fn family_table() -> FxHashMap<IntrinsicOp, Family> {
+/// On SSE1-only x86-64 (`-mno-sse2 -msse`, `sse2_allowed == false`), only the
+/// 4x`f32` family is legal; integer and `f64` 128-bit vector operations require
+/// SSE2 (`movdqu`/`movupd` are illegal under `-mno-sse2`).
+fn family_table_for(sse2_allowed: bool) -> FxHashMap<IntrinsicOp, Family> {
     let mut table = FxHashMap::default();
     let lane_types = [
         IrType::I8,
@@ -96,8 +99,14 @@ fn family_table() -> FxHashMap<IntrinsicOp, Family> {
         IrType::F64,
     ];
     for lane_ty in lane_types {
+        if !sse2_allowed && lane_ty != IrType::F32 {
+            continue;
+        }
         let lane_size = lane_ty.size();
         for bytes in [16usize, 32] {
+            if !sse2_allowed && bytes > 16 {
+                continue;
+            }
             let lanes = bytes / lane_size;
             let Some(fam) = family_for(lane_ty, lanes) else {
                 continue;
@@ -122,6 +131,11 @@ fn family_table() -> FxHashMap<IntrinsicOp, Family> {
     table
 }
 
+#[cfg(test)]
+fn family_table() -> FxHashMap<IntrinsicOp, Family> {
+    family_table_for(true)
+}
+
 fn const_is_zero(op: &Operand) -> bool {
     matches!(op, Operand::Const(c) if c.to_i64() == Some(0))
 }
@@ -144,6 +158,24 @@ enum Access {
     /// `dest_ptr` is dropped. Memory loads (`Loadu256`/`Load256`) are not
     /// definitions: see `classify_register_operand`.
     Def { value: Value, width: usize },
+    /// Both a register-operand read of `a` (at `positions`) AND a whole-object
+    /// definition of `a` (`dest_ptr = a`, producing `value`), e.g. an in-place
+    /// accumulator update `acc = _mm256_add_epi32(acc, x)`. The rename walk
+    /// rewrites `args` to the reaching SSA value BEFORE pushing `value`, and
+    /// clears `dest_ptr`.
+    ReadAndDef {
+        positions: Vec<(usize, usize)>,
+        value: Value,
+        width: usize,
+    },
+    /// Whole-object `Memcpy { dest, src: a, size }`: reads `a`'s full image.
+    /// If `dest` is also promoted, the copy becomes pure SSA propagation and
+    /// the `Memcpy` is deleted; if `dest` stays in memory, the `Memcpy` is
+    /// rewritten to the family `VecStore*` from `a`'s reaching SSA value.
+    CopyRead { dest: u32, bytes: usize },
+    /// Whole-object `Memcpy { dest: a, src, size }`: defines `a` from `src`.
+    /// Admitted only when `src` is also promoted (enforced by fixpoint).
+    CopyWrite { src: u32, bytes: usize },
 }
 
 /// Family-form access: `VecLoad(a, 0)` or `VecStore(a) <- val` of `fam`.
@@ -195,14 +227,6 @@ fn classify_register_operand(
     a: u32,
 ) -> Option<Access> {
     if *dest_ptr == Some(Value(a)) {
-        // A definition of the whole object. The producer must not also read
-        // the object it writes.
-        if args
-            .iter()
-            .any(|x| matches!(x, Operand::Value(v) if v.0 == a))
-        {
-            return None;
-        }
         // A memory load into the object (`Loadu256`/`Load256`) is not a
         // definition the pass may take over. Its result has no register-home
         // form here, and rewriting it into the family load leaves the
@@ -218,7 +242,20 @@ fn classify_register_operand(
             return None;
         }
         let width = op.vector_result_width()? as usize;
-        return Some(Access::Def { value, width });
+        let mut positions: Vec<(usize, usize)> = Vec::new();
+        for (idx, arg) in args.iter().enumerate() {
+            if matches!(arg, Operand::Value(v) if v.0 == a) {
+                positions.push((idx, register_operand_arg_width(op, idx)?));
+            }
+        }
+        if positions.is_empty() {
+            return Some(Access::Def { value, width });
+        }
+        return Some(Access::ReadAndDef {
+            positions,
+            value,
+            width,
+        });
     }
     // A register-operand read. `dest_ptr` may name a different memory
     // destination; that write is independent of the operand read.
@@ -304,6 +341,23 @@ fn classify(
         {
             classify_call_argument(info, a)
         }
+        Instruction::Memcpy { dest, src, size }
+            if register_operands && matches!(*size, 16 | 32) && dest.0 != src.0 =>
+        {
+            if dest.0 == a {
+                Some(Access::CopyWrite {
+                    src: src.0,
+                    bytes: *size,
+                })
+            } else if src.0 == a {
+                Some(Access::CopyRead {
+                    dest: dest.0,
+                    bytes: *size,
+                })
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }
@@ -317,6 +371,10 @@ struct Candidate {
     /// ONE entry-prefix `VecLoad` of the alloca instead of the family zero,
     /// and the alloca itself stays (the capture's target).
     is_param: bool,
+    /// Source allocas of `Memcpy { dest: self.alloca, src, size }` writes into
+    /// this candidate. Every listed source must survive promotion so the copy
+    /// can be bridged in SSA rather than leaving a dangling read.
+    copy_sources: Vec<u32>,
 }
 
 fn uses_of(inst: &Instruction, a: u32) -> usize {
@@ -364,6 +422,7 @@ fn find_candidates(
                         },
                         def_blocks: FxHashSet::default(),
                         is_param: params.contains(&dest.0),
+                        copy_sources: Vec::new(),
                     },
                 );
                 order.push(dest.0);
@@ -374,9 +433,11 @@ fn find_candidates(
         return Vec::new();
     }
     let mut rejected: FxHashSet<u32> = FxHashSet::default();
-    // Allocas that some instruction reads, and allocas that receive a register
-    // result (`dest_ptr` of an intrinsic whose value is the register product).
-    let mut read_allocas: FxHashSet<u32> = FxHashSet::default();
+    // Allocas with a direct read (`Load`, `ArgRead`, `ReadAndDef`), allocas
+    // that receive a register result (`Def`/`ReadAndDef`), and outgoing
+    // `Memcpy` copy destinations (`a -> dest`) for live-read propagation.
+    let mut direct_read_allocas: FxHashSet<u32> = FxHashSet::default();
+    let mut copy_reads_of: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
     let mut result_home_allocas: FxHashSet<u32> = FxHashSet::default();
     let mut sizes: FxHashMap<u32, usize> = FxHashMap::default();
     for inst in func.blocks.iter().flat_map(|b| b.instructions.iter()) {
@@ -400,10 +461,17 @@ fn find_candidates(
                 let access = classify(inst, a, table, register_operands);
                 match &access {
                     Some(Access::Load { .. }) | Some(Access::ArgRead { .. }) => {
-                        read_allocas.insert(a);
+                        direct_read_allocas.insert(a);
                     }
                     Some(Access::Def { .. }) => {
                         result_home_allocas.insert(a);
+                    }
+                    Some(Access::ReadAndDef { .. }) => {
+                        direct_read_allocas.insert(a);
+                        result_home_allocas.insert(a);
+                    }
+                    Some(Access::CopyRead { dest, .. }) => {
+                        copy_reads_of.entry(a).or_default().push(*dest);
                     }
                     _ => {}
                 }
@@ -457,6 +525,39 @@ fn find_candidates(
                         }
                         shape_ok
                     }
+                    Some(Access::ReadAndDef {
+                        ref positions,
+                        width,
+                        ..
+                    }) => {
+                        // `positions.len()` operand reads + 1 `dest_ptr` write.
+                        let shape_ok = uses_of(inst, a) == positions.len() + 1
+                            && width == size_a
+                            && positions.iter().all(|&(_, w)| w == size_a);
+                        if shape_ok {
+                            if let Some(cand) = cands.get_mut(&a) {
+                                cand.def_blocks.insert(bi);
+                            }
+                        }
+                        shape_ok
+                    }
+                    Some(Access::CopyRead { bytes, .. }) => {
+                        uses_of(inst, a) == 1 && bytes == size_a
+                    }
+                    Some(Access::CopyWrite { src, bytes }) => {
+                        let shape_ok = uses_of(inst, a) == 1
+                            && bytes == size_a
+                            && sizes.get(&src) == Some(&size_a);
+                        if shape_ok {
+                            if let Some(cand) = cands.get_mut(&a) {
+                                cand.def_blocks.insert(bi);
+                                if !cand.copy_sources.contains(&src) {
+                                    cand.copy_sources.push(src);
+                                }
+                            }
+                        }
+                        shape_ok
+                    }
                     None => false,
                 };
                 if !ok {
@@ -470,15 +571,70 @@ fn find_candidates(
             }
         });
     }
+    // Fixpoint closure over `CopyWrite` dependencies and live-read checks:
+    //  1. A candidate with a `CopyWrite { src }` survives only if `src` also
+    //     survives.
+    //  2. A candidate with a register-result `Def` (`result_home_allocas`)
+    //     must have at least one live read — either a direct read, a
+    //     `CopyRead` into a non-promoted destination (becomes `VecStore*`), or
+    //     a `CopyRead` into a promoted destination that itself has a live
+    //     read — so dropping `dest_ptr` never orphans a zero-use value.
+    let mut alive: FxHashSet<u32> = order
+        .iter()
+        .copied()
+        .filter(|a| !rejected.contains(a))
+        .filter(|a| {
+            cands.get(a).is_some_and(|c| {
+                c.family.bytes != 0
+                    || ((c.is_param || !c.def_blocks.is_empty())
+                        && sizes
+                            .get(a)
+                            .and_then(|&sz| image_family(table, sz))
+                            .is_some())
+            })
+        })
+        .collect();
+    loop {
+        let before = alive.len();
+        let snapshot = alive.clone();
+        alive.retain(|a| {
+            cands
+                .get(a)
+                .is_some_and(|c| c.copy_sources.iter().all(|src| snapshot.contains(src)))
+        });
+        let mut live_read: FxHashSet<u32> = FxHashSet::default();
+        for &a in &alive {
+            if direct_read_allocas.contains(&a)
+                || copy_reads_of
+                    .get(&a)
+                    .is_some_and(|ds| ds.iter().any(|d| !alive.contains(d)))
+            {
+                live_read.insert(a);
+            }
+        }
+        loop {
+            let lr_before = live_read.len();
+            for &a in &alive {
+                if !live_read.contains(&a)
+                    && copy_reads_of
+                        .get(&a)
+                        .is_some_and(|ds| ds.iter().any(|d| live_read.contains(d)))
+                {
+                    live_read.insert(a);
+                }
+            }
+            if live_read.len() == lr_before {
+                break;
+            }
+        }
+        alive.retain(|a| !(result_home_allocas.contains(a) && !live_read.contains(a)));
+        if alive.len() == before {
+            break;
+        }
+    }
     order
         .into_iter()
-        .filter(|a| !rejected.contains(a))
-        // A register result written to an alloca that nothing reads is a dead
-        // value. Promoting it leaves a value with no use and no home, which
-        // the codegen cannot store (`value N has no register, stack slot`,
-        // e.g. `_mm256_castpd256_pd128((__m256d){0})`). The alloca stays in
-        // memory, as it does without promotion.
-        .filter(|a| !(result_home_allocas.contains(a) && !read_allocas.contains(a)))
+        .filter(|a| alive.contains(a))
         .filter_map(|a| cands.remove(&a))
         .filter_map(|mut c| {
             // A candidate with no endpoint family of its own (only register
@@ -588,12 +744,21 @@ fn drop_unreachable_candidates(
             });
         }
     }
-    let cands = cands
+    let mut cands: Vec<Candidate> = cands
         .into_iter()
         .enumerate()
         .filter(|(i, _)| !touched_unreachable.contains(i))
         .map(|(_, c)| c)
         .collect();
+    // Re-close `CopyWrite` dependencies in case a copy's source was dropped.
+    loop {
+        let surviving: FxHashSet<u32> = cands.iter().map(|c| c.alloca).collect();
+        let before = cands.len();
+        cands.retain(|c| c.copy_sources.iter().all(|src| surviving.contains(src)));
+        if cands.len() == before {
+            break;
+        }
+    }
     (reachable, cands)
 }
 
@@ -702,6 +867,9 @@ struct RenameWalk {
     arg_edits: Vec<(usize, usize, u32, Value)>,
     /// Register-operand definitions: (block, instruction).
     def_edits: Vec<(usize, usize)>,
+    /// `Memcpy { dest, src, size }` where `src` is promoted and `dest` stays
+    /// in memory: rewrite to `VecStore*(reaching, dest, 0)`.
+    copy_store_edits: Vec<(usize, usize, Value, Value, IntrinsicOp)>,
 }
 
 /// Walks the dominator tree, renaming every promoted load and store of `cands`
@@ -736,6 +904,7 @@ fn rename_walk(
     // Applied before any deletion so the indices stay valid.
     let mut arg_edits: Vec<(usize, usize, u32, Value)> = Vec::new();
     let mut def_edits: Vec<(usize, usize)> = Vec::new();
+    let mut copy_store_edits: Vec<(usize, usize, Value, Value, IntrinsicOp)> = Vec::new();
 
     // Explicit DFS over the dominator tree (no recursion: deep CFGs).
     enum Step {
@@ -777,9 +946,10 @@ fn rename_walk(
                         .collect();
                     // Register-operand reads see the value that reaches this
                     // instruction, i.e. BEFORE its own definition takes effect.
+                    let mut copy_val: Option<Value> = None;
                     for (ci, acc) in &events {
                         match acc {
-                            Access::ArgRead { .. } => {
+                            Access::ArgRead { .. } | Access::ReadAndDef { .. } => {
                                 let cur = reaching_value(
                                     func,
                                     &cands,
@@ -807,14 +977,45 @@ fn rename_walk(
                                 pushed.push(*ci);
                                 delete[b].insert(ii);
                             }
-                            Access::Def { .. } => {}
+                            Access::CopyRead { dest, .. } => {
+                                let cur = reaching_value(
+                                    func,
+                                    &cands,
+                                    &stacks,
+                                    &mut zero_of,
+                                    &mut zero_insts,
+                                    *ci,
+                                );
+                                if cand_index.contains_key(dest) {
+                                    copy_val = Some(resolve(&rename, cur));
+                                } else {
+                                    copy_store_edits.push((
+                                        b,
+                                        ii,
+                                        cur,
+                                        Value(*dest),
+                                        cands[*ci].family.store,
+                                    ));
+                                }
+                            }
+                            Access::Def { .. } | Access::CopyWrite { .. } => {}
                         }
                     }
                     for (ci, acc) in &events {
-                        if let Access::Def { value, .. } = acc {
-                            stacks[*ci].push(*value);
-                            pushed.push(*ci);
-                            def_edits.push((b, ii));
+                        match acc {
+                            Access::Def { value, .. } | Access::ReadAndDef { value, .. } => {
+                                stacks[*ci].push(*value);
+                                pushed.push(*ci);
+                                def_edits.push((b, ii));
+                            }
+                            Access::CopyWrite { .. } => {
+                                if let Some(val) = copy_val {
+                                    stacks[*ci].push(val);
+                                    pushed.push(*ci);
+                                    delete[b].insert(ii);
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -853,6 +1054,7 @@ fn rename_walk(
         delete,
         arg_edits,
         def_edits,
+        copy_store_edits,
     }
 }
 
@@ -899,6 +1101,7 @@ fn promote_function(
         mut delete,
         arg_edits,
         def_edits,
+        copy_store_edits,
     } = rename_walk(
         func,
         table,
@@ -937,6 +1140,19 @@ fn promote_function(
         if let Instruction::Intrinsic { dest_ptr, .. } = &mut func.blocks[b].instructions[ii] {
             *dest_ptr = None;
         }
+    }
+    for (b, ii, cur, dest_val, store_op) in copy_store_edits {
+        let cur = resolve(&rename, cur);
+        func.blocks[b].instructions[ii] = Instruction::Intrinsic {
+            dest: None,
+            op: store_op,
+            dest_ptr: Some(dest_val),
+            args: vec![
+                Operand::Value(cur),
+                Operand::Value(dest_val),
+                Operand::Const(crate::ir::reexports::IrConst::I64(0)),
+            ],
+        };
     }
     // 1. Delete promoted loads/stores and the allocas themselves (parameter
     //    allocas stay: the prologue capture writes them and the entry seed
@@ -1652,7 +1868,8 @@ pub(crate) fn promote_vector_allocas(
     base_isa: crate::backend::x86::isa::X86Isa,
     base_avx512vl: bool,
 ) -> usize {
-    let base_table = family_table();
+    let base_sse2 = target != crate::backend::Target::X86_64 || base_isa.simd;
+    let base_table = family_table_for(base_sse2);
     if base_table.is_empty() {
         return 0;
     }
@@ -1673,7 +1890,7 @@ pub(crate) fn promote_vector_allocas(
                 base_isa,
                 base_avx512vl,
                 &feats,
-                |_| promote_one_function(func, &family_table(), canonicalise),
+                |fn_isa| promote_one_function(func, &family_table_for(fn_isa.simd), canonicalise),
             );
         } else {
             total += promote_one_function(func, &base_table, canonicalise);
@@ -2559,5 +2776,309 @@ mod tests {
         ]);
         assert_eq!(n, 1);
         assert_eq!(returned(&f), 1);
+    }
+
+    fn avx2_family_table() -> FxHashMap<IntrinsicOp, Family> {
+        let mut table = FxHashMap::default();
+        let f32x8 = Family {
+            load: IntrinsicOp::VecLoadF32x8,
+            store: IntrinsicOp::VecStoreF32x8,
+            zero: IntrinsicOp::VecZeroF32x8,
+            lane_ty: IrType::F32,
+            bytes: 32,
+        };
+        table.insert(f32x8.load, f32x8);
+        table.insert(f32x8.store, f32x8);
+        let f32x4 = Family {
+            load: IntrinsicOp::VecLoadF32x4,
+            store: IntrinsicOp::VecStoreF32x4,
+            zero: IntrinsicOp::VecZeroF32x4,
+            lane_ty: IrType::F32,
+            bytes: 16,
+        };
+        table.insert(f32x4.load, f32x4);
+        table.insert(f32x4.store, f32x4);
+        table
+    }
+
+    #[test]
+    fn in_place_read_and_def_accumulator_promotes() {
+        let mut f = IrFunction::new("acc_inplace".into(), IrType::I32, vec![], false);
+        f.blocks.push(block(
+            0,
+            vec![
+                Instruction::Alloca {
+                    dest: Value(1),
+                    size: 32,
+                    ty: IrType::Ptr,
+                    align: 32,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::Alloca {
+                    dest: Value(2),
+                    size: 32,
+                    ty: IrType::Ptr,
+                    align: 32,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                // Init acc = Setzero256; update acc = Paddd256(acc, x); read via Pmovmskb256.
+                Instruction::Intrinsic {
+                    dest: Some(Value(10)),
+                    op: IntrinsicOp::Setzero256,
+                    dest_ptr: Some(Value(1)),
+                    args: vec![],
+                },
+                Instruction::Intrinsic {
+                    dest: Some(Value(11)),
+                    op: IntrinsicOp::Paddd256,
+                    dest_ptr: Some(Value(1)),
+                    args: vec![val(1), val(2)],
+                },
+                Instruction::Intrinsic {
+                    dest: Some(Value(12)),
+                    op: IntrinsicOp::Pmovmskb256,
+                    dest_ptr: None,
+                    args: vec![val(1)],
+                },
+            ],
+            Terminator::Return(Some(val(12))),
+        ));
+        f.param_alloca_values.push(Value(2));
+        f.next_value_id = 20;
+        let table = avx2_family_table();
+        let promoted = promote_function(&mut f, &table, true);
+        assert_eq!(promoted, 2);
+        // `acc`'s alloca (1) is deleted; Paddd256 reads Value(10) directly and has dest_ptr = None.
+        assert!(
+            !f.blocks[0]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, Instruction::Alloca { dest, .. } if dest.0 == 1))
+        );
+        let padd = f.blocks[0]
+            .instructions
+            .iter()
+            .find(|i| {
+                matches!(
+                    i,
+                    Instruction::Intrinsic {
+                        op: IntrinsicOp::Paddd256,
+                        ..
+                    }
+                )
+            })
+            .expect("Paddd256 present");
+        match padd {
+            Instruction::Intrinsic { dest_ptr, args, .. } => {
+                assert!(dest_ptr.is_none());
+                assert_eq!(args[0], val(10));
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn memcpy_copy_bridging_promotes_both_and_deletes_memcpy() {
+        let mut f = IrFunction::new("copy_bridge".into(), IrType::I32, vec![], false);
+        f.blocks.push(block(
+            0,
+            vec![
+                Instruction::Alloca {
+                    dest: Value(1),
+                    size: 32,
+                    ty: IrType::Ptr,
+                    align: 32,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::Alloca {
+                    dest: Value(2),
+                    size: 32,
+                    ty: IrType::Ptr,
+                    align: 32,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::Alloca {
+                    dest: Value(3),
+                    size: 32,
+                    ty: IrType::Ptr,
+                    align: 32,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::Intrinsic {
+                    dest: Some(Value(10)),
+                    op: IntrinsicOp::Paddd256,
+                    dest_ptr: Some(Value(2)),
+                    args: vec![val(1), val(1)],
+                },
+                Instruction::Memcpy {
+                    dest: Value(3),
+                    src: Value(2),
+                    size: 32,
+                },
+                Instruction::Intrinsic {
+                    dest: Some(Value(11)),
+                    op: IntrinsicOp::MovemaskPs256,
+                    dest_ptr: None,
+                    args: vec![val(3)],
+                },
+            ],
+            Terminator::Return(Some(val(11))),
+        ));
+        f.param_alloca_values.push(Value(1));
+        f.next_value_id = 20;
+        let table = avx2_family_table();
+        let promoted = promote_function(&mut f, &table, true);
+        assert_eq!(promoted, 3);
+        assert!(
+            !f.blocks[0]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, Instruction::Memcpy { .. }))
+        );
+        let mm = f.blocks[0]
+            .instructions
+            .iter()
+            .find(|i| {
+                matches!(
+                    i,
+                    Instruction::Intrinsic {
+                        op: IntrinsicOp::MovemaskPs256,
+                        ..
+                    }
+                )
+            })
+            .expect("MovemaskPs256 present");
+        match mm {
+            Instruction::Intrinsic { args, .. } => assert_eq!(args[0], val(10)),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn memcpy_to_memory_rewrites_to_vec_store_and_dead_copy_stays() {
+        // Case 1: promoted src copied into an unpromoted pointer -> VecStore*.
+        let mut f = IrFunction::new("copy_to_mem".into(), IrType::Void, vec![], false);
+        f.blocks.push(block(
+            0,
+            vec![
+                Instruction::Alloca {
+                    dest: Value(1),
+                    size: 32,
+                    ty: IrType::Ptr,
+                    align: 32,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::Alloca {
+                    dest: Value(2),
+                    size: 32,
+                    ty: IrType::Ptr,
+                    align: 32,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::Intrinsic {
+                    dest: Some(Value(10)),
+                    op: IntrinsicOp::Paddd256,
+                    dest_ptr: Some(Value(2)),
+                    args: vec![val(1), val(1)],
+                },
+                Instruction::Memcpy {
+                    dest: Value(99),
+                    src: Value(2),
+                    size: 32,
+                },
+            ],
+            Terminator::Return(None),
+        ));
+        f.param_alloca_values.push(Value(1));
+        f.next_value_id = 100;
+        let table = avx2_family_table();
+        assert_eq!(promote_function(&mut f, &table, true), 2);
+        assert!(
+            !f.blocks[0]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, Instruction::Memcpy { .. }))
+        );
+        assert!(f.blocks[0].instructions.iter().any(|i| matches!(
+            i,
+            Instruction::Intrinsic {
+                dest_ptr: Some(Value(99)),
+                args,
+                ..
+            } if args.first() == Some(&val(10))
+        )));
+
+        // Case 2: dead copy chain (`a` copied to unread `b`) must NOT promote
+        // `a` so no zero-use register-result value is orphaned.
+        let mut dead = IrFunction::new("dead_copy".into(), IrType::Void, vec![], false);
+        dead.blocks.push(block(
+            0,
+            vec![
+                Instruction::Alloca {
+                    dest: Value(1),
+                    size: 32,
+                    ty: IrType::Ptr,
+                    align: 32,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::Alloca {
+                    dest: Value(2),
+                    size: 32,
+                    ty: IrType::Ptr,
+                    align: 32,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::Alloca {
+                    dest: Value(3),
+                    size: 32,
+                    ty: IrType::Ptr,
+                    align: 32,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::Intrinsic {
+                    dest: Some(Value(10)),
+                    op: IntrinsicOp::Paddd256,
+                    dest_ptr: Some(Value(2)),
+                    args: vec![val(1), val(1)],
+                },
+                Instruction::Memcpy {
+                    dest: Value(3),
+                    src: Value(2),
+                    size: 32,
+                },
+            ],
+            Terminator::Return(None),
+        ));
+        dead.param_alloca_values.push(Value(1));
+        dead.next_value_id = 20;
+        assert_eq!(promote_function(&mut dead, &table, true), 1); // only param 1, not 2 or 3
+        assert!(
+            dead.blocks[0]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, Instruction::Memcpy { .. }))
+        );
+    }
+
+    #[test]
+    fn sse1_only_family_table_excludes_sse2_integer_and_f64_families() {
+        crate::passes::vectorize::set_x86_simd_isa(true, false, false, true, false);
+        let sse1_only = family_table_for(false);
+        assert!(sse1_only.contains_key(&IntrinsicOp::VecLoadF32x4));
+        assert!(sse1_only.contains_key(&IntrinsicOp::VecStoreF32x4));
+        assert!(!sse1_only.contains_key(&IntrinsicOp::VecLoadI32x4));
+        assert!(!sse1_only.contains_key(&IntrinsicOp::VecLoadI64x2));
+        assert!(!sse1_only.contains_key(&IntrinsicOp::VecLoadF64x2));
+        assert!(!sse1_only.contains_key(&IntrinsicOp::VecLoadF32x8));
     }
 }

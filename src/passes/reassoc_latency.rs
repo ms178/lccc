@@ -196,9 +196,84 @@ impl Avail {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TreeOp {
+    AddSub,
+    Mul,
+    And,
+    Or,
+    Xor,
+}
+
+impl TreeOp {
+    fn from_binop(op: IrBinOp, ty: IrType) -> Option<Self> {
+        if !matches!(ty, IrType::I32 | IrType::U32 | IrType::I64 | IrType::U64) {
+            return None;
+        }
+        match op {
+            IrBinOp::Add | IrBinOp::Sub => Some(Self::AddSub),
+            IrBinOp::Mul => Some(Self::Mul),
+            IrBinOp::And => Some(Self::And),
+            IrBinOp::Or => Some(Self::Or),
+            IrBinOp::Xor => Some(Self::Xor),
+            _ => None,
+        }
+    }
+
+    fn latency(self) -> u32 {
+        match self {
+            Self::Mul => 3,
+            _ => 1,
+        }
+    }
+
+    /// Combine two signed operands `(o0, neg0)` and `(o1, neg1)` into
+    /// `(op, lhs, rhs, res_neg)` without emitting any extra `Neg` op.
+    /// Commutative results fold a single-use local load onto `rhs`.
+    fn combine(
+        self,
+        o0: Operand,
+        neg0: bool,
+        o1: Operand,
+        neg1: bool,
+        fold_rhs: bool,
+    ) -> (IrBinOp, Operand, Operand, bool) {
+        let ord = |a: Operand, b: Operand| if fold_rhs { (b, a) } else { (a, b) };
+        match self {
+            Self::AddSub => match (neg0, neg1) {
+                (false, false) => {
+                    let (lhs, rhs) = ord(o0, o1);
+                    (IrBinOp::Add, lhs, rhs, false)
+                }
+                (true, true) => {
+                    let (lhs, rhs) = ord(o0, o1);
+                    (IrBinOp::Add, lhs, rhs, true)
+                }
+                (false, true) => (IrBinOp::Sub, o0, o1, false),
+                (true, false) => (IrBinOp::Sub, o1, o0, false),
+            },
+            Self::Mul => {
+                let (lhs, rhs) = ord(o0, o1);
+                (IrBinOp::Mul, lhs, rhs, false)
+            }
+            Self::And => {
+                let (lhs, rhs) = ord(o0, o1);
+                (IrBinOp::And, lhs, rhs, false)
+            }
+            Self::Or => {
+                let (lhs, rhs) = ord(o0, o1);
+                (IrBinOp::Or, lhs, rhs, false)
+            }
+            Self::Xor => {
+                let (lhs, rhs) = ord(o0, o1);
+                (IrBinOp::Xor, lhs, rhs, false)
+            }
+        }
+    }
+}
+
 fn is_reassociable(op: IrBinOp, ty: IrType) -> bool {
-    matches!(op, IrBinOp::Add | IrBinOp::And | IrBinOp::Or | IrBinOp::Xor)
-        && matches!(ty, IrType::I32 | IrType::U32 | IrType::I64 | IrType::U64)
+    TreeOp::from_binop(op, ty).is_some()
 }
 
 fn is_int(ty: IrType) -> bool {
@@ -581,11 +656,12 @@ fn run_round(func: &mut IrFunction) -> usize {
 }
 
 /// One reassociation tree: its nodes (instruction indices, root last) and
-/// its leaves in left-to-right order.
+/// its signed leaves (`neg == true` only for subtracted terms in `AddSub`)
+/// in left-to-right order.
 struct Tree {
     nodes: Vec<usize>,
-    leaves: Vec<Operand>,
-    op: IrBinOp,
+    leaves: Vec<(Operand, bool)>,
+    op: TreeOp,
     ty: IrType,
     root_dest: Value,
 }
@@ -678,9 +754,10 @@ fn rewrite_block(
     }
 
     // Tree membership: a node is interior iff its single use is a node of
-    // the same operator and type in this block.
+    // the same operator family (`AddSub`, `Mul`, `And`, `Or`, `Xor`) and
+    // type in this block.
     let node_key = |inst: &Instruction| match inst {
-        Instruction::BinOp { op, ty, .. } if is_reassociable(*op, *ty) => Some((*op, *ty)),
+        Instruction::BinOp { op, ty, .. } => TreeOp::from_binop(*op, *ty).map(|top| (top, *ty)),
         _ => None,
     };
     let mut user_of: FxHashMap<u32, usize> = FxHashMap::default();
@@ -706,7 +783,7 @@ fn rewrite_block(
 
     let mut trees: Vec<Tree> = Vec::new();
     for (ii, inst) in insts.iter().enumerate() {
-        let Some((op, ty)) = node_key(inst) else {
+        let Some((tree_op, ty)) = node_key(inst) else {
             continue;
         };
         if is_interior(ii) {
@@ -714,25 +791,40 @@ fn rewrite_block(
         }
         // Depth-first over operands, lhs before rhs, so leaves come out in
         // source (left-to-right) order: ties in the greedy keep that order.
-        let Instruction::BinOp { lhs, rhs, .. } = inst else {
-            unreachable!()
+        let Instruction::BinOp {
+            dest: root_dest,
+            op: root_op,
+            lhs,
+            rhs,
+            ..
+        } = inst
+        else {
+            continue;
         };
         let mut nodes = vec![ii];
-        let mut leaves = Vec::new();
-        let mut stack = vec![rhs, lhs];
+        let mut leaves: Vec<(Operand, bool)> = Vec::new();
+        let mut stack: Vec<(&Operand, bool)> = vec![(rhs, *root_op == IrBinOp::Sub), (lhs, false)];
         let mut ok = true;
-        while let Some(o) = stack.pop() {
+        while let Some((o, neg)) = stack.pop() {
             match o {
                 Operand::Value(v) if local.get(&v.0).is_some_and(|&d| is_interior(d)) => {
                     let d = local[&v.0];
                     nodes.push(d);
-                    let Instruction::BinOp { lhs, rhs, .. } = &insts[d] else {
-                        unreachable!()
+                    let Instruction::BinOp {
+                        op: child_op,
+                        lhs,
+                        rhs,
+                        ..
+                    } = &insts[d]
+                    else {
+                        ok = false;
+                        break;
                     };
-                    stack.push(rhs);
-                    stack.push(lhs);
+                    let rhs_neg = if *child_op == IrBinOp::Sub { !neg } else { neg };
+                    stack.push((rhs, rhs_neg));
+                    stack.push((lhs, neg));
                 }
-                _ => leaves.push(o.clone()),
+                _ => leaves.push((o.clone(), neg)),
             }
             if leaves.len() > MAX_LEAVES {
                 ok = false;
@@ -744,7 +836,7 @@ fn rewrite_block(
         }
         if leaves
             .iter()
-            .filter(|o| matches!(o, Operand::Const(_)))
+            .filter(|(o, _)| matches!(o, Operand::Const(_)))
             .count()
             > 1
         {
@@ -754,9 +846,9 @@ fn rewrite_block(
         trees.push(Tree {
             nodes,
             leaves,
-            op,
+            op: tree_op,
             ty,
-            root_dest: inst.dest().unwrap(),
+            root_dest: *root_dest,
         });
     }
     if trees.is_empty() {
@@ -836,15 +928,18 @@ fn rewrite_block(
     };
     let mut rewrites = 0;
     for t in &trees {
-        let root = *t.nodes.last().unwrap();
+        let Some(&root) = t.nodes.last() else {
+            continue;
+        };
         let current = avail[&t.root_dest.0];
+        let op_lat = t.op.latency();
         // Greedy: (avail, seq) min-first; seq keeps ties deterministic and
         // biased to the original left-to-right order.
-        let mut work: Vec<(Avail, usize, Operand, isize)> = t
+        let mut work: Vec<(Avail, usize, Operand, isize, bool)> = t
             .leaves
             .iter()
             .enumerate()
-            .map(|(i, o)| (leaf_avail(o), i, o.clone(), leaf_pos(o)))
+            .map(|(i, (o, neg))| (leaf_avail(o), i, o.clone(), leaf_pos(o), *neg))
             .collect();
         // Only trees on a loop-carried recurrence are worth reshaping: an
         // off-recurrence tree is overlapped across iterations by the
@@ -879,8 +974,8 @@ fn rewrite_block(
             let (first, second) = (work[k0].clone(), work[k1].clone());
             work.remove(k0.max(k1));
             work.remove(k0.min(k1));
-            let (a0, _, o0, p0) = first;
-            let (a1, _, o1, p1) = second;
+            let (a0, _, o0, p0, n0) = first;
+            let (a1, _, o1, p1, n1) = second;
             let dest = if work.is_empty() {
                 t.root_dest
             } else {
@@ -913,26 +1008,30 @@ fn rewrite_block(
                 }
             }
             sunk.sort_unstable();
-            let (lhs, rhs) = if foldable_load(&o0) && !foldable_load(&o1) {
-                (o1, o0)
-            } else {
-                (o0, o1)
-            };
+            let fold_rhs = foldable_load(&o0) && !foldable_load(&o1);
+            let (op, lhs, rhs, res_neg) = t.op.combine(o0, n0, o1, n1, fold_rhs);
             planned.push(NewNode {
                 anchor,
                 root,
                 sunk,
                 inst: Instruction::BinOp {
                     dest,
-                    op: t.op,
+                    op,
                     lhs,
                     rhs,
                     ty: t.ty,
                 },
             });
-            work.push((a0.after(a1, 1), seq, Operand::Value(dest), anchor));
+            work.push((
+                a0.after(a1, op_lat),
+                seq,
+                Operand::Value(dest),
+                anchor,
+                res_neg,
+            ));
             seq += 1;
         }
+        debug_assert!(!work[0].4, "AddSub root must stay non-negated");
         // Accept only a strictly shorter recurrence: local depth alone is
         // not a reason to reshape (see above), so ties keep source shape.
         let new_root = work[0].0;
@@ -2547,5 +2646,284 @@ mod tests {
         );
         assert_eq!(carried.after(free_late, 1), Avail { r: Some(1), l: 10 });
         assert_eq!(Avail::FREE.after(free_late, 1), Avail { r: None, l: 10 });
+    }
+
+    fn eval_body_u32(insts: &[Instruction], acc: u32, a: u32, b: u32, c: u32, root: u32) -> u32 {
+        let mut vals: FxHashMap<u32, u32> = FxHashMap::default();
+        vals.insert(2, acc);
+        vals.insert(5, a);
+        vals.insert(6, b);
+        vals.insert(7, c);
+        let get = |o: &Operand, vals: &FxHashMap<u32, u32>| -> u32 {
+            match o {
+                Operand::Value(v) => *vals.get(&v.0).unwrap_or(&0),
+                Operand::Const(k) => k.to_i128().unwrap_or(0) as u32,
+            }
+        };
+        for inst in insts {
+            if let Instruction::BinOp {
+                dest,
+                op,
+                lhs,
+                rhs,
+                ty: IrType::U32,
+            } = inst
+            {
+                let x = get(lhs, &vals);
+                let y = get(rhs, &vals);
+                let res = match op {
+                    IrBinOp::Add => x.wrapping_add(y),
+                    IrBinOp::Sub => x.wrapping_sub(y),
+                    IrBinOp::Mul => x.wrapping_mul(y),
+                    IrBinOp::And => x & y,
+                    IrBinOp::Or => x | y,
+                    IrBinOp::Xor => x ^ y,
+                    _ => continue,
+                };
+                vals.insert(dest.0, res);
+            }
+        }
+        vals[&root]
+    }
+
+    fn loop_with_body(body_insts: Vec<Instruction>, back_id: u32) -> IrFunction {
+        let mut f = IrFunction::new("t".to_string(), IrType::U32, vec![], false);
+        f.next_value_id = 30;
+        f.next_label = 4;
+        let entry = vec![
+            Instruction::GlobalAddr {
+                dest: Value(9),
+                name: "A".to_string(),
+            },
+            Instruction::GlobalAddr {
+                dest: Value(10),
+                name: "B".to_string(),
+            },
+            Instruction::GlobalAddr {
+                dest: Value(11),
+                name: "C".to_string(),
+            },
+        ];
+        let header = vec![
+            Instruction::Phi {
+                dest: Value(1),
+                ty: IrType::I64,
+                incoming: vec![
+                    (Operand::Const(IrConst::I64(0)), BlockId(0)),
+                    (v(20), BlockId(2)),
+                ],
+            },
+            Instruction::Phi {
+                dest: Value(2),
+                ty: IrType::U32,
+                incoming: vec![
+                    (Operand::Const(IrConst::I32(1)), BlockId(0)),
+                    (v(back_id), BlockId(2)),
+                ],
+            },
+            Instruction::Cmp {
+                dest: Value(4),
+                op: crate::ir::reexports::IrCmpOp::Slt,
+                lhs: v(1),
+                rhs: Operand::Const(IrConst::I64(64)),
+                ty: IrType::I64,
+            },
+        ];
+        let mut body = vec![
+            Instruction::GetElementPtr {
+                dest: Value(12),
+                base: Value(9),
+                offset: v(1),
+                ty: IrType::U32,
+            },
+            Instruction::Load {
+                dest: Value(5),
+                ptr: Value(12),
+                ty: IrType::U32,
+                seg_override: crate::common::types::AddressSpace::Default,
+                volatile: false,
+            },
+            Instruction::GetElementPtr {
+                dest: Value(13),
+                base: Value(10),
+                offset: v(1),
+                ty: IrType::U32,
+            },
+            Instruction::Load {
+                dest: Value(6),
+                ptr: Value(13),
+                ty: IrType::U32,
+                seg_override: crate::common::types::AddressSpace::Default,
+                volatile: false,
+            },
+            Instruction::GetElementPtr {
+                dest: Value(14),
+                base: Value(11),
+                offset: v(1),
+                ty: IrType::U32,
+            },
+            Instruction::Load {
+                dest: Value(7),
+                ptr: Value(14),
+                ty: IrType::U32,
+                seg_override: crate::common::types::AddressSpace::Default,
+                volatile: false,
+            },
+        ];
+        body.extend(body_insts);
+        body.push(bin(
+            20,
+            IrBinOp::Add,
+            v(1),
+            Operand::Const(IrConst::I64(1)),
+            IrType::I64,
+        ));
+        f.blocks = vec![
+            blk(0, entry, Terminator::Branch(BlockId(1))),
+            blk(
+                1,
+                header,
+                Terminator::CondBranch {
+                    cond: v(4),
+                    true_label: BlockId(2),
+                    false_label: BlockId(3),
+                },
+            ),
+            blk(2, body, Terminator::Branch(BlockId(1))),
+            blk(3, vec![], Terminator::Return(Some(v(2)))),
+        ];
+        f
+    }
+
+    #[test]
+    fn mul_recurrence_combines_free_factors_first() {
+        // (((acc * a) * b) * c) -> acc * ((a * b) * c): 9 -> 3 cycle recurrence.
+        let mut f = loop_with_body(
+            vec![
+                bin(15, IrBinOp::Mul, v(2), v(5), IrType::U32),
+                bin(16, IrBinOp::Mul, v(15), v(6), IrType::U32),
+                bin(17, IrBinOp::Mul, v(16), v(7), IrType::U32),
+            ],
+            17,
+        );
+        let orig = f.blocks[2].instructions.clone();
+        assert_eq!(run_function(&mut f), 1);
+        assert_valid(&f);
+        // Root (17) must directly multiply the carried phi (2) with the free product.
+        let Instruction::BinOp {
+            op: IrBinOp::Mul,
+            lhs,
+            rhs,
+            ..
+        } = def(&f, 17)
+        else {
+            panic!("expected Mul root");
+        };
+        assert!(
+            *lhs == v(2) || *rhs == v(2),
+            "carried accumulator must sit at root of Mul tree: {lhs:?}, {rhs:?}"
+        );
+        assert_eq!(run_function(&mut f), 0, "idempotent");
+        for seed in 0u32..512 {
+            let acc = seed.wrapping_mul(2654435761) | 1;
+            let a = seed.rotate_left(7).wrapping_add(13);
+            let b = seed.rotate_left(13).wrapping_add(29);
+            let c = seed.rotate_left(19).wrapping_add(47);
+            assert_eq!(
+                eval_body_u32(&orig, acc, a, b, c, 17),
+                eval_body_u32(&f.blocks[2].instructions, acc, a, b, c, 17)
+            );
+        }
+    }
+
+    #[test]
+    fn mixed_add_sub_recurrences_shorten_chain_with_exact_parity() {
+        // 1. ((acc + a) - b) -> acc + (a - b)
+        // 2. ((acc - a) - b) -> acc - (a + b)
+        // 3. ((a - acc) + b) -> (a + b) - acc
+        // 4. (((acc - a) - b) - c) -> acc - ((a + b) + c)
+        let cases: Vec<(&str, Vec<Instruction>, u32)> = vec![
+            (
+                "add_then_sub",
+                vec![
+                    bin(15, IrBinOp::Add, v(2), v(5), IrType::U32),
+                    bin(16, IrBinOp::Sub, v(15), v(6), IrType::U32),
+                ],
+                16,
+            ),
+            (
+                "sub_then_sub",
+                vec![
+                    bin(15, IrBinOp::Sub, v(2), v(5), IrType::U32),
+                    bin(16, IrBinOp::Sub, v(15), v(6), IrType::U32),
+                ],
+                16,
+            ),
+            (
+                "sub_carried_then_add",
+                vec![
+                    bin(15, IrBinOp::Sub, v(5), v(2), IrType::U32),
+                    bin(16, IrBinOp::Add, v(15), v(6), IrType::U32),
+                ],
+                16,
+            ),
+            (
+                "triple_sub",
+                vec![
+                    bin(15, IrBinOp::Sub, v(2), v(5), IrType::U32),
+                    bin(16, IrBinOp::Sub, v(15), v(6), IrType::U32),
+                    bin(17, IrBinOp::Sub, v(16), v(7), IrType::U32),
+                ],
+                17,
+            ),
+        ];
+        for (name, tree, root) in cases {
+            let mut f = loop_with_body(tree, root);
+            let orig = f.blocks[2].instructions.clone();
+            let orig_len = orig.len();
+            assert_eq!(run_function(&mut f), 1, "{name}: should rewrite");
+            assert_valid(&f);
+            assert_eq!(
+                f.blocks[2].instructions.len(),
+                orig_len,
+                "{name}: exact instruction count parity (zero extra Neg)"
+            );
+            let Instruction::BinOp { lhs, rhs, .. } = def(&f, root) else {
+                panic!("{name}: expected BinOp root");
+            };
+            assert!(
+                *lhs == v(2) || *rhs == v(2),
+                "{name}: carried phi must sit at root (1-cycle recurrence)"
+            );
+            assert_eq!(run_function(&mut f), 0, "{name}: idempotent");
+            for seed in 0u32..512 {
+                let acc = seed.wrapping_mul(2654435761);
+                let a = seed.rotate_left(5).wrapping_add(17);
+                let b = seed.rotate_left(11).wrapping_add(31);
+                let c = seed.rotate_left(17).wrapping_add(53);
+                assert_eq!(
+                    eval_body_u32(&orig, acc, a, b, c, root),
+                    eval_body_u32(&f.blocks[2].instructions, acc, a, b, c, root),
+                    "{name}: bit-exact mismatch at seed {seed}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn off_recurrence_mul_and_sub_keep_source_shape() {
+        // Off-recurrence ((a * b) * c) fed into a single acc + prod must not
+        // reshape the Mul tree.
+        let mut f = loop_with_body(
+            vec![
+                bin(15, IrBinOp::Mul, v(5), v(6), IrType::U32),
+                bin(16, IrBinOp::Mul, v(15), v(7), IrType::U32),
+                bin(17, IrBinOp::Add, v(2), v(16), IrType::U32),
+            ],
+            17,
+        );
+        let before = format!("{:?}", f.blocks);
+        assert_eq!(run_function(&mut f), 0);
+        assert_eq!(format!("{:?}", f.blocks), before);
     }
 }

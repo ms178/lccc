@@ -469,11 +469,12 @@ impl X86Codegen {
         let mut off: i64 = 0;
         let mut remaining = size;
         if !self.no_sse {
+            let mv = self.xmm_move(false);
             while remaining >= 16 {
                 self.state
-                    .emit_fmt(format_args!("    movdqu {}(%rsi), %xmm0", off));
+                    .emit_fmt(format_args!("    {mv} {}(%rsi), %xmm0", off));
                 self.state
-                    .emit_fmt(format_args!("    movdqu %xmm0, {}(%rdi)", off));
+                    .emit_fmt(format_args!("    {mv} %xmm0, {}(%rdi)", off));
                 off += 16;
                 remaining -= 16;
             }
@@ -579,9 +580,10 @@ impl X86Codegen {
         // (4 instructions, 2 loads + 2 stores — the GCC/ICX shape) instead of
         // 6 movq (6 loads/stores).
         if !self.no_sse {
-            self.state.emit("    movdqu (%rsi), %xmm0");
+            let mv = self.xmm_move(false);
+            self.state.emit_fmt(format_args!("    {mv} (%rsi), %xmm0"));
             self.state.emit("    movq 16(%rsi), %rax");
-            self.state.emit("    movdqu %xmm0, (%rdi)");
+            self.state.emit_fmt(format_args!("    {mv} %xmm0, (%rdi)"));
             self.state.emit("    movq %rax, 16(%rdi)");
         } else {
             self.state.emit("    movq (%rsi), %rax");

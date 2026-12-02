@@ -275,12 +275,17 @@ impl X86Codegen {
                         (self.state.get_slot(v.0), self.state.get_slot(dest.0))
                     {
                         if src_slot.0 != dest_slot.0 {
+                            let mv_ins = if self.isa.simd {
+                                "    movdqu"
+                            } else {
+                                "    movups"
+                            };
                             self.state
                                 .out
-                                .emit_instr_rbp_reg("    movdqu", src_slot.0, "xmm0");
+                                .emit_instr_rbp_reg(mv_ins, src_slot.0, "xmm0");
                             self.state
                                 .out
-                                .emit_instr_reg_rbp("    movdqu", "xmm0", dest_slot.0);
+                                .emit_instr_reg_rbp(mv_ins, "xmm0", dest_slot.0);
                         }
                     }
                     return;

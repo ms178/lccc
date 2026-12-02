@@ -8735,6 +8735,7 @@ impl ArchCodegen for X86Codegen {
         {
             self.isa = vec_isa;
             self.no_sse = want_no_sse;
+            super::isel::set_sse_integer_moves(!want_no_sse);
             self.avx2_enabled = vec_isa.ymm;
             self.avx_enabled = vec_isa.avx;
             self.fma_enabled = vec_isa.fma;

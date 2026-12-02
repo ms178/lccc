@@ -31,8 +31,8 @@ import tempfile
 
 REFERENCE = "avx_fp_private checksum=2088761911016512"
 BCAST = re.compile(r"vpbroadcastd %xmm\d+, %ymm\d+")
-LOAD0 = re.compile(r"v(?:movups|movdqu|movdqa)\s+(?:-?\d*\(%[a-z0-9]+\)|\(%[a-z0-9]+\)),\s*%ymm0$")
-BLEND0 = re.compile(r"vblendps \$\d+, %ymm\d+, %ymm0, %ymm0$")
+LOAD_BASE = re.compile(r"v(?:movups|movdqu|movdqa)\s+(?:-?\d*\(%[a-z0-9]+\)|\(%[a-z0-9]+\)),\s*(%ymm\d+)$")
+BLEND = re.compile(r"vblendps \$\d+, %ymm\d+, (%ymm\d+), %ymm\d+$")
 STACK_VEC = re.compile(r"v(?:movups|movdqu|movdqa)\s+(?:%ymm\d+,\s*-?\d*\(%rsp\)|-?\d*\(%rsp\),\s*%ymm\d+)")
 
 
@@ -41,12 +41,22 @@ def check_shape(asm_lines):
     if not hits:
         return "no integer broadcast (`vpbroadcastd`) in the output"
     for b in hits:
-        load = next((j for j in range(b - 1, max(-1, b - 24), -1) if LOAD0.search(asm_lines[j])), None)
+        blend_hit = next(
+            ((j, m) for j in range(b + 1, min(len(asm_lines), b + 12))
+             if (m := BLEND.search(asm_lines[j]))),
+            None,
+        )
+        if blend_hit is None:
+            return f"broadcast at line {b + 1}: no blend reading the base after it"
+        blend, m_blend = blend_hit
+        base_reg = m_blend.group(1)
+        load = next(
+            (j for j in range(b - 1, max(-1, b - 24), -1)
+             if (ml := LOAD_BASE.search(asm_lines[j])) and ml.group(1) == base_reg),
+            None,
+        )
         if load is None:
-            return f"broadcast at line {b + 1}: no base load into %ymm0 before it"
-        blend = next((j for j in range(b + 1, min(len(asm_lines), b + 12)) if BLEND0.search(asm_lines[j])), None)
-        if blend is None:
-            return f"broadcast at line {b + 1}: no blend reading the base from %ymm0 after it"
+            return f"broadcast at line {b + 1}: no base load into {base_reg} before it"
         for j in range(load, blend + 1):
             if STACK_VEC.search(asm_lines[j]):
                 return f"stack round trip of the live base between lines {load + 1} and {blend + 1}: {asm_lines[j].strip()}"
@@ -69,9 +79,9 @@ def check_blend_publish(asm_lines):
     its consumer.  Measured on avx_fp_private: the pre-fix loop stored the
     blend result to 751(%rsp) and then to input[0] before the call.
     """
-    blends = [i for i, l in enumerate(asm_lines) if BLEND0.search(l)]
+    blends = [i for i, l in enumerate(asm_lines) if BLEND.search(l)]
     if not blends:
-        return "no blend into %ymm0 in the output: the check would be vacuous"
+        return "no blend into a %ymm register in the output: the check would be vacuous"
     for b in blends:
         stores = []
         for k in range(b + 1, min(len(asm_lines), b + 24)):

@@ -42,6 +42,45 @@ use crate::ir::reexports::{
 mod reduction;
 pub(crate) use reduction::set_enabled as set_reduction_enabled;
 
+#[path = "loop_unroll_early_exit.rs"]
+mod early_exit;
+pub(crate) use early_exit::set_enabled as set_early_exit_enabled;
+
+/// Partial unrolling of bounded read-only early-exit `do-while` loops.
+/// Runs after `ptr_iv_collapse` so unrolled steps inherit single-index SIB
+/// addressing instead of duplicating per-pointer increments; each unrolled
+/// loop grows from 2 blocks to `k + 1` blocks so the loop terminates cleanly.
+pub(crate) fn unroll_early_exit_loops(func: &mut IrFunction) -> usize {
+    if func.blocks.len() < 2 {
+        return 0;
+    }
+    let mut count = 0usize;
+    loop {
+        let cfg = CfgAnalysis::build(func);
+        let raw =
+            loop_analysis::find_natural_loops(cfg.num_blocks, &cfg.preds, &cfg.succs, &cfg.idom);
+        let loops_now = loop_analysis::merge_loops_by_header(raw);
+        let mut did = false;
+        let mut two_block: Vec<_> = loops_now
+            .iter()
+            .filter(|lp| lp.body.len() == 2)
+            .cloned()
+            .collect();
+        two_block.sort_by_key(|lp| lp.header);
+        for lp in &two_block {
+            if early_exit::try_unroll(func, lp, &cfg) {
+                count += 1;
+                did = true;
+                break;
+            }
+        }
+        if !did || count > 96 {
+            break;
+        }
+    }
+    count
+}
+
 thread_local! {
     /// Whether Pass B (two-block guard-free unrolling) runs at all — the
     /// documented `CCC_NO_TWO_BLOCK_UNROLL` kill switch that every A/B

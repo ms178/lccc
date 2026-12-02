@@ -161,6 +161,7 @@ pub(super) fn find_dead_param_allocas(
     used_values: &FxHashSet<u32>,
     reg_assigned: &FxHashMap<u32, PhysReg>,
     callee_saved_regs: &[PhysReg],
+    register_homed_allocas: &FxHashSet<u32>,
     ra_config: &RaConfig,
 ) -> FxHashSet<u32> {
     let mut dead = FxHashSet::default();
@@ -274,16 +275,17 @@ pub(super) fn find_dead_param_allocas(
                     //   ParamRef.  The x86 id range above covered a0-a4 of
                     //   a leaf only by accident of numbering.
                     let rv = crate::common::types::target_elf_machine() == 243;
-                    let has_stable_home = reg_assigned
-                        .get(&dest_id)
-                        .map(|phys| {
-                            callee_saved_regs.contains(phys)
-                                || (rv && (12..=19).contains(&phys.0))
-                                || (!rv && phys.0 >= 20)
-                                || (!rv && leaf && is_leaf_caller_gpr(*phys))
-                                || (a64 && (4..=15).contains(&phys.0))
-                        })
-                        .unwrap_or(false);
+                    let has_stable_home = register_homed_allocas.contains(&dest_id)
+                        || reg_assigned
+                            .get(&dest_id)
+                            .map(|phys| {
+                                callee_saved_regs.contains(phys)
+                                    || (rv && (12..=19).contains(&phys.0))
+                                    || (!rv && phys.0 >= 20)
+                                    || (!rv && leaf && is_leaf_caller_gpr(*phys))
+                                    || (a64 && (4..=15).contains(&phys.0))
+                            })
+                            .unwrap_or(false);
                     if has_stable_home {
                         dead.insert(pv.0);
                     }

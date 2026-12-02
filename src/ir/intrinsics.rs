@@ -2564,7 +2564,8 @@ impl IntrinsicOp {
             | Pminub256 | Pxor256 | Por256 | Pand256 | Psllidi256 | Psrlidi256
             | Psllwi256 | Psrlwi256 | Broadcast128to256 | Zext128to256
             | Insert128to256 | SetEpi16_256 | SetEpi32_256 | SetEpi64x256 | SetEpi8_256
-            | Dpbusd256 | Dpbssd256 | Dpwuud256 | Aesenc256 | Vpclmulqdq256
+            | Dpbusd256 | Dpbssd256 | Dpwuud256 | Aesenc256 | Aesenclast256 | Aesdec256
+            | Aesdeclast256 | Vpclmulqdq256
             | Sha512msg1256 | Sha512msg2256 | Sha512rnds2256
             | FmaF64x4 | FmaF64x4Hoisted | BroadcastLoadF64 | FmaF64x4SIB | FmaF64x4HoistedSIB | MulAddF64x4HoistedSIB
             | LoadF64x4 | LoadI32x8 | AddF64x4 | MulF64x4 | AddI32x8
@@ -2631,6 +2632,8 @@ impl IntrinsicOp {
             | DpPs256 | RcpPs256 | RsqrtPs256
             | RoundPs256 | RoundPd256 | VpermilPs256 | VpermilPd256
             | VpermilvarPs256 | VpermilvarPd256 | BlendPs256 | BlendPd256
+            | Vperm2f128 | Vinsertf128 | Vbroadcastss | Vbroadcastsd
+            | CvtPs2Ep32_256 | CvtEp32ToPs256 | CvttPs2Ep32_256 | CvtPs2Pd256 | CvtEp32ToPd256
             // The variable blends, the FMA3 forms and the rest of the VNNI
             // dot products write a 32-byte result like every row above; the
             // list had the immediate blends, no FMA and three of the
@@ -2788,7 +2791,8 @@ impl IntrinsicOp {
             // SSE4.1 extrema: 16-byte results like the SSE2 pairs above.
             | Pminud128 | Pmaxud128 | Pminsd128 | Pmaxsd128 | Pminsb128 | Pmaxsb128
             | Punpckldq128 | Punpckhdq128 | Punpcklqdq128 | Punpckhqdq128
-            | Setzero128 | SetzeroPs128 | Extracti128
+            | Setzero128 | SetzeroPs128 | Extracti128 | Vextractf128
+            | CvtPd2Ps256 | CvtPd2Ep32_256 | CvttPd2Ep32_256
             // ARX lane family: 128-bit XMM results (pslld/pshufd/pshufb/
             // pack are x4-lane).
             | VecRotlI32x4 | VecShufdI32x4 | VecShufbI32x4 | VecPackI32x4

@@ -4883,7 +4883,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                 | Instruction::AtomicRmw { dest, ty, .. }
                 | Instruction::AtomicCmpxchg { dest, ty, .. }
                 | Instruction::ParamRef { dest, ty, .. } => {
-                    if !is_non_gpr_type(ty, is_32bit) {
+                    if !is_non_gpr_type(ty, is_32bit) && !non_gpr_values.contains(&dest.0) {
                         eligible.insert(dest.0);
                     }
                 }
@@ -9601,26 +9601,32 @@ fn is_vector_broadcast_op(op: &IntrinsicOp) -> bool {
 ///     `dest_ptr`, comparison) vetoes the value.
 fn collect_avx256_home_values(func: &IrFunction) -> FxHashSet<u32> {
     use crate::ir::intrinsics::IntrinsicOp as O;
-    use crate::passes::vector_temp_promotion::register_operand_arg_width;
+    use crate::passes::vector_temp_promotion::{
+        register_operand_arg_width, register_result_form_is_self_contained,
+    };
 
     let producer_ok = |op: &O| {
         matches!(
             op,
-            O::Permute2x128
-                | O::Permute4x64
-                | O::Pshufd256
-                | O::Pshufb256
-                | O::BlendPs256
-                | O::Extracti128
-                | O::Cast256to128
-                | O::Sha512msg1256
-                | O::Sha512msg2256
-                | O::Sha512rnds2256
-                | O::VecAddI64x4
-                | O::Loadu256
-                | O::Load256
-                | O::Zext128to256
-        )
+            O::Loadu256 | O::Load256 | O::LoaduPs256 | O::LoaduPd256 | O::Zext128to256
+        ) || (register_result_form_is_self_contained(*op)
+            && matches!(op.vector_result_width(), Some(16 | 32))
+            && !matches!(
+                op,
+                O::SetEpi8
+                    | O::SetEpi16
+                    | O::SetEpi32
+                    | O::Setzero128
+                    | O::SetzeroPs128
+                    | O::VecZeroF32x4
+                    | O::VecZeroF32x8
+                    | O::VecZeroF64x2
+                    | O::VecZeroF64x4
+                    | O::VecZeroI32x4
+                    | O::VecZeroI32x8
+                    | O::VecZeroI64x2
+                    | O::VecZeroI64x4
+            ))
     };
     let mut width_of: FxHashMap<u32, usize> = FxHashMap::default();
     for block in &func.blocks {
@@ -9661,7 +9667,25 @@ fn collect_avx256_home_values(func: &IrFunction) -> FxHashSet<u32> {
                             continue;
                         };
                         let legal = register_operand_arg_width(*op, idx) == Some(w)
-                            || (matches!(op, O::VecStoreI64x4) && idx == 0 && w == 32);
+                            || (idx == 0
+                                && ((w == 32
+                                    && matches!(
+                                        op,
+                                        O::VecStoreF32x8
+                                            | O::VecStoreF64x4
+                                            | O::VecStoreI32x8
+                                            | O::VecStoreI64x4
+                                    ))
+                                    || (w == 16
+                                        && matches!(
+                                            op,
+                                            O::VecStoreF32x4
+                                                | O::VecStoreF64x2
+                                                | O::VecStoreI32x4
+                                                | O::VecStoreI64x2
+                                                | O::VecStoreI8x16
+                                                | O::VecStoreI16x8
+                                        ))));
                         if !legal {
                             bad.insert(v.0);
                         }
@@ -11049,6 +11073,11 @@ fn propagate_member_depths(depths: &mut FxHashMap<u32, u8>, member_of: &FxHashMa
 /// set (x86 `Vec*` and the AArch64 I64x2 widening family).
 fn collect_non_gpr_values(func: &IrFunction, is_32bit: bool) -> FxHashSet<u32> {
     let mut non_gpr_values: FxHashSet<u32> = FxHashSet::default();
+    // Objects homed in `%zmm16..%zmm31` (including a ZMM-homed hidden 64-byte
+    // return-buffer `ParamRef(0)`) never materialize a pointer in a GPR.
+    for &(object, _) in &func.zmm_homes {
+        non_gpr_values.insert(object);
+    }
 
     // A Copy dest fed by `Const(I64)` on a 32-bit target is ambiguous:
     // `IrConst::from_i64` stores U32/U16/U8 constants zero-extended in an
@@ -11127,7 +11156,10 @@ fn collect_non_gpr_values(func: &IrFunction, is_32bit: bool) -> FxHashSet<u32> {
                     }
                 }
                 Instruction::Intrinsic {
-                    dest: Some(d), op, ..
+                    dest: Some(d),
+                    op,
+                    dest_ptr,
+                    ..
                 } => {
                     use crate::ir::intrinsics::IntrinsicOp;
                     if matches!(
@@ -11167,6 +11199,15 @@ fn collect_non_gpr_values(func: &IrFunction, is_32bit: bool) -> FxHashSet<u32> {
                             | IntrinsicOp::VecHorizontalAddF32x8
                             | IntrinsicOp::VecHorizontalAddF32x4
                     ) || op.produces_vector_value()
+                        // Register-form user SIMD intrinsics (`dest: Some(d)`,
+                        // `dest_ptr: None`, promoted by `vec_ssa` /
+                        // `vector_temp_promotion`) carry 16/32-byte vector
+                        // values in XMM/YMM registers, never GPRs. Excluding
+                        // them here prevents `propagate_copy_web` from leaving
+                        // their phi/Copy webs eligible for GPR allocation
+                        // (which caused `allocate_vector_registers_destructive`
+                        // to skip the phi and codegen to emit `vmovdqu (%gpr)`).
+                        || (dest_ptr.is_none() && op.vector_result_width().is_some())
                         // Scalar intrinsic result typing is shared with the
                         // FP scan. A lane extract must pass BOTH filters;
                         // admitting it only in collect_f64_values is inert.
@@ -11200,6 +11241,9 @@ fn collect_non_gpr_values(func: &IrFunction, is_32bit: bool) -> FxHashSet<u32> {
 /// clobber XMM without a call_point and still poison the whole function.
 fn collect_x86_reduction_vector_values(func: &IrFunction) -> FxHashSet<u32> {
     use crate::ir::intrinsics::IntrinsicOp as O;
+    use crate::passes::vector_temp_promotion::{
+        register_operand_arg_width, register_result_form_is_self_contained,
+    };
 
     let class_of = |op: &O| -> Option<u8> {
         match op {
@@ -11343,6 +11387,8 @@ fn collect_x86_reduction_vector_values(func: &IrFunction) -> FxHashSet<u32> {
             // classed producer is sound; the copy is the only extra cost.
             O::Loadu256
             | O::Load256
+            | O::LoaduPs256
+            | O::LoaduPd256
             | O::Permute2x128
             | O::Permute4x64
             | O::Pshufd256
@@ -11393,6 +11439,25 @@ fn collect_x86_reduction_vector_values(func: &IrFunction) -> FxHashSet<u32> {
             | O::VecXorI16x8 => Some(10),
             // BB-SLP 128-bit word shifts: class 10 (I16x8 family).
             O::VecShlI16x8 | O::VecLShrI16x8 | O::VecAShrI16x8 => Some(10),
+            // Unified 256-bit (and 256->128) self-contained register producers:
+            // keep `collect_vector_values` in sync with `vector_temp_promotion`
+            // so loop-carried AVX/AVX2/FMA3 webs stay in YMM homes.
+            _ if register_result_form_is_self_contained(*op) => match op.vector_result_width() {
+                Some(32) => Some(8),
+                Some(16)
+                    if matches!(
+                        op,
+                        O::Extracti128
+                            | O::Vextractf128
+                            | O::CvtPd2Ps256
+                            | O::CvtPd2Ep32_256
+                            | O::CvttPd2Ep32_256
+                    ) =>
+                {
+                    Some(7)
+                }
+                _ => None,
+            },
             _ => None,
         }
     };
@@ -11748,6 +11813,8 @@ fn collect_x86_reduction_vector_values(func: &IrFunction) -> FxHashSet<u32> {
                                 // withdrew every vector home of the function.
                                 | O::Loadu256
                                 | O::Load256
+                                | O::LoaduPs256
+                                | O::LoaduPd256
                                 | O::Zext128to256
                                 // 256-bit in-lane shuffles and lane moves (the
                                 // full-block SHA-512 message schedule). Their
@@ -11764,6 +11831,20 @@ fn collect_x86_reduction_vector_values(func: &IrFunction) -> FxHashSet<u32> {
                                 | O::Extracti128
                                 | O::Pshufb256
                                 | O::BlendPs256
+                                | O::StoreuPs256
+                                | O::StoreuPd256
+                                | O::Pmovmskb256
+                                | O::MovemaskPs256
+                                | O::MovemaskPd256
+                                | O::TestzPs256
+                                | O::CmpeqEpu8Mask256
+                                | O::CmpEpi8Mask256
+                                | O::CmpEpu16Mask256
+                                | O::CmpEpi16Mask256
+                                | O::CmpEpu32Mask256
+                                | O::CmpEpi32Mask256
+                                | O::CmpEpu64Mask256
+                                | O::CmpEpi64Mask256
                                 // v12 Fix C: widening reductions consume an
                                 // I64x4 accumulator (whitelisted above). Their
                                 // lowerings confine scratch to ymm0/ymm1 so a
@@ -11927,7 +12008,16 @@ fn collect_x86_reduction_vector_values(func: &IrFunction) -> FxHashSet<u32> {
                                 | O::VecXorF32x8
                                 | O::VecSubF32x8
                                 | O::VecDivF32x8
-                        ) =>
+                        )
+                        && !(register_result_form_is_self_contained(*op)
+                            && !matches!(
+                                op,
+                                O::SetEpi8
+                                    | O::SetEpi16
+                                    | O::SetEpi32
+                                    | O::Setzero128
+                                    | O::SetzeroPs128
+                            )) =>
                 {
                     if std::env::var("CCC_DEBUG_VECWEB").is_ok() {
                         lccc::cli::stderr_line(format_args!(
@@ -11947,7 +12037,10 @@ fn collect_x86_reduction_vector_values(func: &IrFunction) -> FxHashSet<u32> {
     for block in &func.blocks {
         for inst in &block.instructions {
             if let Instruction::Intrinsic {
-                dest: Some(d), op, ..
+                dest: Some(d),
+                dest_ptr: None,
+                op,
+                ..
             } = inst
             {
                 if let Some(class) = class_of(op) {
@@ -12012,10 +12105,21 @@ fn collect_x86_reduction_vector_values(func: &IrFunction) -> FxHashSet<u32> {
                             bad.insert(dest.0);
                         }
                     }
-                    Instruction::Intrinsic { op, args, .. } => {
-                        for arg in args {
+                    Instruction::Intrinsic {
+                        op, args, dest_ptr, ..
+                    } => {
+                        for (idx, arg) in args.iter().enumerate() {
                             if let Operand::Value(v) = arg {
-                                if classes.get(&v.0).is_some_and(|&w| legal_consumer(op, w)) {
+                                let is_dptr = dest_ptr.is_some_and(|p| p.0 == v.0);
+                                if !is_dptr
+                                    && classes.get(&v.0).is_some_and(|&w| {
+                                        let reg_w = register_operand_arg_width(*op, idx);
+                                        legal_consumer(op, w)
+                                            || (matches!(w, 1 | 2 | 5 | 8) && reg_w == Some(32))
+                                            || (matches!(w, 3 | 4 | 6 | 7 | 9 | 10)
+                                                && reg_w == Some(16))
+                                    })
+                                {
                                     allowed.insert(v.0);
                                 }
                             }
@@ -13122,13 +13226,25 @@ fn collect_x86_map_intermediate_values(func: &IrFunction) -> FxHashSet<u32> {
                     // `VecAndI32x8` (`v32i m = a < b; m & x`) reads the home
                     // exactly like an integer producer would.  The width
                     // group never crosses (a YMM home is not an XMM one).
-                    Instruction::Intrinsic { op, .. } => {
+                    Instruction::Intrinsic {
+                        op, args, dest_ptr, ..
+                    } => {
+                        use crate::passes::vector_temp_promotion::register_operand_arg_width;
                         let group: &[u8] = if (1..=3).contains(&class) {
                             &[1, 2, 3]
                         } else {
                             &[4, 5, 6]
                         };
+                        let width = if (1..=3).contains(&class) { 32 } else { 16 };
                         group.iter().any(|&c| legal_consumer(op, c))
+                            || (!dest_ptr.is_some_and(|p| p.0 == value.0)
+                                && args
+                                    .iter()
+                                    .any(|a| matches!(a, Operand::Value(u) if u.0 == value.0))
+                                && args.iter().enumerate().all(|(idx, a)| {
+                                    !matches!(a, Operand::Value(u) if u.0 == value.0)
+                                        || register_operand_arg_width(*op, idx) == Some(width)
+                                }))
                     }
                     // Web transport: `emit_copy_value` moves a homed vector
                     // register to register.  The web poisoning below keeps a
@@ -24946,6 +25062,60 @@ mod avx256_home_tests {
     }
 
     #[test]
+    fn expanded_256_producers_and_consumers_are_admitted() {
+        // Paddd256 -> FmaPs132v256 -> CmpPs256 -> MovemaskPs256 chain.
+        let f = func_of(vec![
+            reg_op(10, O::Paddd256, vec![v(1), v(2)]),
+            reg_op(11, O::FmaPs132v256, vec![v(10), v(1), v(2)]),
+            reg_op(
+                12,
+                O::CmpPs256,
+                vec![v(11), v(1), Operand::Const(IrConst::I64(1))],
+            ),
+            reg_op(13, O::MovemaskPs256, vec![v(12)]),
+        ]);
+        let admitted = collect_avx256_home_values(&f);
+        assert!(admitted.contains(&10));
+        assert!(admitted.contains(&11));
+        assert!(admitted.contains(&12));
+    }
+
+    #[test]
+    fn vnni_and_extract_are_admitted_and_width_checked() {
+        // Dpbusd256 -> Vextractf128 -> VecStoreI64x2 (16B consumer).
+        let f = func_of(vec![
+            reg_op(10, O::Dpbusd256, vec![v(1), v(2), v(3)]),
+            reg_op(
+                11,
+                O::Vextractf128,
+                vec![v(10), Operand::Const(IrConst::I64(1))],
+            ),
+            Instruction::Intrinsic {
+                dest: None,
+                op: O::VecStoreI64x2,
+                dest_ptr: Some(Value(90)),
+                args: vec![v(11), v(90), Operand::Const(IrConst::I64(0))],
+            },
+        ]);
+        let admitted = collect_avx256_home_values(&f);
+        assert!(admitted.contains(&10));
+        assert!(admitted.contains(&11));
+
+        // Passing a 256-bit value into Vinsertf128's 128-bit lane arg (idx 1)
+        // must still be vetoed.
+        let bad = func_of(vec![
+            reg_op(10, O::Paddd256, vec![v(1), v(2)]),
+            reg_op(
+                11,
+                O::Vinsertf128,
+                vec![v(1), v(10), Operand::Const(IrConst::I64(1))],
+            ),
+            store256(11),
+        ]);
+        assert!(!collect_avx256_home_values(&bad).contains(&10));
+    }
+
+    #[test]
     fn copy_use_vetoes_the_home() {
         let f = func_of(vec![
             permute(10, 1),
@@ -25167,5 +25337,52 @@ mod occupied_piece_tests {
                 assert!(w.0 <= w.1 && w.1 > w.0, "({s},{e}) -> {w:?}");
             }
         }
+    }
+
+    #[test]
+    fn collect_non_gpr_values_excludes_register_form_user_simd_phi_webs() {
+        use crate::ir::reexports::{BasicBlock, BlockId, Value};
+        let mut f = IrFunction::new("simd_phi".to_string(), IrType::Void, vec![], false);
+        f.blocks = vec![BasicBlock {
+            label: BlockId(0),
+            instructions: vec![
+                Instruction::Intrinsic {
+                    dest: Some(Value(1)),
+                    op: IntrinsicOp::Setzero256,
+                    dest_ptr: None,
+                    args: vec![],
+                },
+                Instruction::Copy {
+                    dest: Value(2),
+                    src: Operand::Value(Value(1)),
+                },
+                Instruction::Intrinsic {
+                    dest: Some(Value(3)),
+                    op: IntrinsicOp::XorPd256,
+                    dest_ptr: None,
+                    args: vec![Operand::Value(Value(2)), Operand::Value(Value(1))],
+                },
+                Instruction::Copy {
+                    dest: Value(2),
+                    src: Operand::Value(Value(3)),
+                },
+            ],
+            terminator: Terminator::Return(None),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }];
+        let non_gpr = collect_non_gpr_values(&f, false);
+        assert!(
+            non_gpr.contains(&1),
+            "register-form Setzero256 must be non-GPR"
+        );
+        assert!(
+            non_gpr.contains(&2),
+            "Copy phi web fed by register-form SIMD must be non-GPR"
+        );
+        assert!(
+            non_gpr.contains(&3),
+            "register-form XorPd256 must be non-GPR"
+        );
     }
 }

@@ -112,11 +112,15 @@ const MAX_REWRITES: usize = 64;
 /// Fixpoint rounds: a rewrite can expose a chained recurrence
 /// (`a[i] = a[i-1] + a[i-2]` needs two rounds).
 const MAX_ROUNDS: usize = 3;
+/// Cap on load-to-load sliding-window predictive commoning phis added to a
+/// single loop, keeping register pressure bounded on wide stencils.
+const MAX_LOAD_FWD_PER_LOOP: usize = 4;
 
 #[derive(Clone, Copy)]
 struct Env {
     disabled: bool,
     debug: bool,
+    load_predcom: bool,
 }
 
 impl Env {
@@ -124,6 +128,7 @@ impl Env {
         Self {
             disabled: std::env::var_os("CCC_NO_LOOP_CARRIED_FWD").is_some(),
             debug: std::env::var_os("CCC_DEBUG_LOOP_CARRIED_FWD").is_some(),
+            load_predcom: false,
         }
     }
 }
@@ -752,6 +757,16 @@ struct Rewrite {
 }
 
 /// Can store `t` ever overlap load address `l` (any iteration pair)?
+fn roots_disjoint(a: &Option<Root>, b: &Option<Root>) -> bool {
+    match (a, b) {
+        (Some(Root::Global(x)), Some(Root::Global(y))) => x != y,
+        (Some(Root::Alloca(x)), Some(Root::Alloca(y))) => x != y,
+        (Some(Root::Global(_)), Some(Root::Alloca(_)))
+        | (Some(Root::Alloca(_)), Some(Root::Global(_))) => true,
+        _ => false,
+    }
+}
+
 /// Conservative: `true` unless disjointness is proven.
 fn may_overlap(t: &MemOp, l: &Lin, l_size: usize) -> bool {
     let Some(tl) = &t.lin else { return true };
@@ -786,6 +801,175 @@ fn may_overlap(t: &MemOp, l: &Lin, l_size: usize) -> bool {
     d < l_size || t_end > a
 }
 
+/// Can store `t` modify `L_prev(0)` before iteration 0's load, or modify
+/// `L_next(n) == L_prev(n+1)` between `L_next(n)` in iteration `n` and
+/// `L_prev(n+1)` in iteration `n+1`? Conservative: `true` unless disjointness
+/// is proven.
+fn store_interferes_between_load_pair(t: &MemOp, pl: &Lin, nl: &Lin, size: usize) -> bool {
+    if t.volatile {
+        return true;
+    }
+    if !may_overlap(t, pl, size) {
+        return false;
+    }
+    let Some(tl) = &t.lin else {
+        return true;
+    };
+    let t_size = t.ty.size();
+    if t_size == 0 || !tl.same_shape(pl) || tl.stride != pl.stride {
+        return true;
+    }
+    let t_lo = tl.base as i128;
+    let t_hi = t_lo + t_size as i128;
+    let p_lo = pl.base as i128;
+    let p_hi = p_lo + size as i128;
+    let n_lo = nl.base as i128;
+    let n_hi = n_lo + size as i128;
+    // t(0) vs L_prev(0) and t(n+1) vs L_prev(n+1):
+    let hits_prev = t_lo < p_hi && p_lo < t_hi;
+    // t(n) vs L_next(n) (= L_prev(n+1)):
+    let hits_next = t_lo < n_hi && n_lo < t_hi;
+    hits_prev || hits_next
+}
+
+/// Phase 2 of `plan_loop`: sliding-window load-to-load predictive commoning.
+/// When two non-volatile loads access the same affine stream one stride apart
+/// (`L_prev(n+1) == L_next(n)`), `L_next` dominates the latch, no store can
+/// modify the cell between `L_next(n)` and `L_prev(n+1)` (or before
+/// `L_prev(0)`), and loading `L_prev(0)` in the preheader cannot fault, carry
+/// `L_next`'s value around the back edge in a header phi and delete `L_prev`.
+fn plan_load_to_load(
+    cx: &Ctx,
+    sh: &LoopShape,
+    ops: &[MemOp],
+    claimed_loads: &mut FxHashSet<(usize, usize)>,
+    remaining_phis: &mut usize,
+    out: &mut Vec<Rewrite>,
+) {
+    // Shift-register phis only pay off in compact loops with spare GPR budget;
+    // adding carried values across large or already-unrolled loop bodies can
+    // spill to the stack and trade an L1D load for a stack store+load pair.
+    let body_insts: usize = sh
+        .lp
+        .body
+        .iter()
+        .map(|&b| cx.func.blocks[b].instructions.len())
+        .sum();
+    let existing_phis = cx.func.blocks[sh.header]
+        .instructions
+        .iter()
+        .filter(|i| matches!(i, Instruction::Phi { .. }))
+        .count();
+    let predcom_budget = 6usize.saturating_sub(existing_phis);
+    if body_insts > 40 || existing_phis > 4 || predcom_budget == 0 {
+        return;
+    }
+    let phase1_lins: Vec<Lin> = out.iter().map(|rw| rw.lin0.clone()).collect();
+    let max_add = (*remaining_phis)
+        .min(predcom_budget)
+        .min(MAX_LOAD_FWD_PER_LOOP);
+    let mut added_here = 0usize;
+    for (pi, lp) in ops.iter().enumerate() {
+        if added_here >= max_add || *remaining_phis == 0 || out.len() >= MAX_REWRITES {
+            return;
+        }
+        if lp.is_store || lp.volatile || lp.seg != AddressSpace::Default {
+            continue;
+        }
+        if claimed_loads.contains(&(lp.block, lp.idx)) {
+            continue;
+        }
+        let Some(pl) = &lp.lin else { continue };
+        if pl.root.is_none() || pl.stride == 0 {
+            continue;
+        }
+        // Only carry load-to-load shifts on a read-only stream (stencil / FIR)
+        // or on a stream already chain-forwarded from a store (multi-tap IIR).
+        let stream_read_only = !ops.iter().any(|t| {
+            t.is_store
+                && t.lin
+                    .as_ref()
+                    .is_none_or(|tl| !roots_disjoint(&tl.root, &pl.root))
+        });
+        let chained_from_store_fwd = phase1_lins.iter().any(|sl| sl.same_shape(pl));
+        if !stream_read_only && !chained_from_store_fwd {
+            continue;
+        }
+        let size = lp.ty.size();
+        if size == 0 || (pl.stride.unsigned_abs() as usize) < size {
+            continue;
+        }
+        let Some(expected_next_base) = pl.base.checked_add(pl.stride) else {
+            continue;
+        };
+        let Some(ln) = ops.iter().enumerate().find_map(|(ni, cand)| {
+            if ni == pi
+                || cand.is_store
+                || cand.volatile
+                || cand.seg != AddressSpace::Default
+                || cand.ty != lp.ty
+                || !cx.dom.dominates(cand.block, sh.latch)
+            {
+                return None;
+            }
+            let nl = cand.lin.as_ref()?;
+            (nl.same_shape(pl) && nl.base == expected_next_base).then_some(cand)
+        }) else {
+            continue;
+        };
+        let Some(nl) = &ln.lin else { continue };
+        if ops
+            .iter()
+            .any(|t| t.is_store && store_interferes_between_load_pair(t, pl, nl, size))
+        {
+            continue;
+        }
+        if !cx.preheader_load_safe(sh, pl, size, lp.block) {
+            continue;
+        }
+        let Instruction::Load {
+            dest: prev_dest, ..
+        } = cx.inst(lp.block, lp.idx)
+        else {
+            continue;
+        };
+        let Instruction::Load {
+            dest: next_dest, ..
+        } = cx.inst(ln.block, ln.idx)
+        else {
+            continue;
+        };
+        if cx.multi_def.contains(&prev_dest.0) || cx.multi_def.contains(&next_dest.0) {
+            continue;
+        }
+        claimed_loads.insert((lp.block, lp.idx));
+        out.push(Rewrite {
+            load_block: lp.block,
+            load_idx: lp.idx,
+            load_dest: *prev_dest,
+            ty: lp.ty,
+            store_val: Operand::Value(*next_dest),
+            lin0: pl.clone(),
+        });
+        added_here += 1;
+        *remaining_phis -= 1;
+        if cx.env.debug {
+            lccc::cli::stderr_line(format_args!(
+                "[lcfwd] {}: loop@{} forward load b{}i{} -> load b{}i{} ({:?}, stride {}, base {})",
+                cx.func.name,
+                sh.header,
+                ln.block,
+                ln.idx,
+                lp.block,
+                lp.idx,
+                lp.ty,
+                pl.stride,
+                pl.base
+            ));
+        }
+    }
+}
+
 fn plan_loop(cx: &Ctx, sh: &LoopShape, out: &mut Vec<Rewrite>) {
     // Register-pressure guard.
     let carried = cx.func.blocks[sh.header]
@@ -793,7 +977,8 @@ fn plan_loop(cx: &Ctx, sh: &LoopShape, out: &mut Vec<Rewrite>) {
         .iter()
         .filter(|i| matches!(i, Instruction::Phi { .. }))
         .count();
-    if carried > MAX_CARRIED_PHIS {
+    let mut remaining_phis = MAX_CARRIED_PHIS.saturating_sub(carried);
+    if remaining_phis == 0 {
         return;
     }
     let mut ops: Vec<MemOp> = Vec::new();
@@ -847,11 +1032,14 @@ fn plan_loop(cx: &Ctx, sh: &LoopShape, out: &mut Vec<Rewrite>) {
             }
         }
     }
-    if !ops.iter().any(|o| o.is_store) {
+    if !ops.iter().any(|o| !o.is_store) {
         return;
     }
     let mut claimed_loads: FxHashSet<(usize, usize)> = FxHashSet::default();
     for (si, s) in ops.iter().enumerate() {
+        if remaining_phis == 0 {
+            return;
+        }
         if !s.is_store || s.volatile || s.seg != AddressSpace::Default {
             continue;
         }
@@ -944,6 +1132,7 @@ fn plan_loop(cx: &Ctx, sh: &LoopShape, out: &mut Vec<Rewrite>) {
                 store_val: val.clone(),
                 lin0: ll.clone(),
             });
+            remaining_phis -= 1;
             if cx.env.debug {
                 lccc::cli::stderr_line(format_args!(
                     "[lcfwd] {}: loop@{} forward store b{}i{} -> load b{}i{} ({:?}, stride {}, base {})",
@@ -963,6 +1152,9 @@ fn plan_loop(cx: &Ctx, sh: &LoopShape, out: &mut Vec<Rewrite>) {
             }
             break; // one load per store per round
         }
+    }
+    if cx.env.load_predcom && remaining_phis > 0 && out.len() < MAX_REWRITES {
+        plan_load_to_load(cx, sh, &ops, &mut claimed_loads, &mut remaining_phis, out);
     }
 }
 
@@ -1202,20 +1394,36 @@ fn run_round(func: &mut IrFunction, globals: &FxHashMap<String, usize>, env: Env
         return 0;
     }
 
+    // Resolve roots before mutating any block so `defs` and recorded
+    // `load_idx` positions stay exact even when multiple rewrites insert phis
+    // into the same loop header.
+    let resolved_roots: Vec<Vec<Option<Value>>> = plans
+        .iter()
+        .map(|plan| {
+            plan.rewrites
+                .iter()
+                .map(|rw| {
+                    let Instruction::Load { ptr: load_ptr, .. } =
+                        func.blocks[rw.load_block].instructions[rw.load_idx]
+                    else {
+                        return None;
+                    };
+                    root_value(func, &defs, &rw.lin0, load_ptr)
+                })
+                .collect()
+        })
+        .collect();
+
     // Apply. Loads are deleted last, from high to low index, so recorded
     // positions stay valid; renames are applied globally at the end (a
     // load's dest may be another rewrite's store value).
     let mut rename: FxHashMap<u32, Value> = FxHashMap::default();
     let mut deletions: Vec<(usize, usize)> = Vec::new();
+    let mut header_inserted: FxHashMap<usize, usize> = FxHashMap::default();
     let mut applied = 0usize;
-    for plan in plans {
-        for rw in plan.rewrites {
-            let Instruction::Load { ptr: load_ptr, .. } =
-                func.blocks[rw.load_block].instructions[rw.load_idx].clone()
-            else {
-                continue;
-            };
-            let Some(root) = root_value(func, &defs, &rw.lin0, load_ptr) else {
+    for (plan, roots) in plans.into_iter().zip(resolved_roots) {
+        for (rw, root_opt) in plan.rewrites.into_iter().zip(roots) {
+            let Some(root) = root_opt else {
                 if env.debug {
                     lccc::cli::stderr_line(format_args!(
                         "[lcfwd] {}: could not materialise root for load {:?}",
@@ -1252,14 +1460,17 @@ fn run_round(func: &mut IrFunction, globals: &FxHashMap<String, usize>, env: Env
                 },
             );
             // The header phi insertion shifted every recorded index in that
-            // header by one (this rewrite's load and earlier deletions).
+            // header by one (earlier deletions and subsequent loads in the
+            // same header).
+            let inserted = header_inserted.entry(plan.header).or_insert(0);
+            *inserted += 1;
             for d in deletions.iter_mut() {
                 if d.0 == plan.header {
                     d.1 += 1;
                 }
             }
             let load_idx = if rw.load_block == plan.header {
-                rw.load_idx + 1
+                rw.load_idx + *inserted
             } else {
                 rw.load_idx
             };
@@ -1320,10 +1531,20 @@ pub(crate) struct Forwarder {
 impl Forwarder {
     /// `None` under `CCC_NO_LOOP_CARRIED_FWD`.
     pub(crate) fn for_module(module: &IrModule) -> Option<Self> {
-        let env = Env::read();
+        Self::for_module_with_load_predcom(module, false)
+    }
+
+    /// Post-vectorize entry enabling read-only / store-disjoint sliding-window
+    /// load-to-load predictive commoning alongside store-to-load forwarding.
+    pub(crate) fn for_module_with_load_predcom(
+        module: &IrModule,
+        load_predcom: bool,
+    ) -> Option<Self> {
+        let mut env = Env::read();
         if env.disabled {
             return None;
         }
+        env.load_predcom = load_predcom;
         let globals = module
             .globals
             .iter()
@@ -1355,10 +1576,380 @@ impl Forwarder {
     }
 }
 
-/// Module entry.
+/// Module entry (store-to-load forwarding only; safe before vectorization).
 pub(crate) fn run_module(module: &mut IrModule) -> usize {
     let Some(forwarder) = Forwarder::for_module(module) else {
         return 0;
     };
     module.for_each_function(|f| forwarder.run(f))
+}
+
+/// Post-vectorize module entry with optional sliding-window load-to-load
+/// predictive commoning.
+pub(crate) fn run_module_with_load_predcom(module: &mut IrModule, load_predcom: bool) -> usize {
+    let Some(forwarder) = Forwarder::for_module_with_load_predcom(module, load_predcom) else {
+        return 0;
+    };
+    module.for_each_function(|f| forwarder.run(f))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::reexports::{BasicBlock, IrCmpOp, Terminator};
+
+    fn blk(id: u32, instructions: Vec<Instruction>, terminator: Terminator) -> BasicBlock {
+        BasicBlock {
+            label: BlockId(id),
+            instructions,
+            terminator,
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }
+    }
+
+    fn v(id: u32) -> Operand {
+        Operand::Value(Value(id))
+    }
+
+    fn load_i64(dest: u32, ptr: u32) -> Instruction {
+        Instruction::Load {
+            dest: Value(dest),
+            ptr: Value(ptr),
+            ty: IrType::I64,
+            seg_override: AddressSpace::Default,
+            volatile: false,
+        }
+    }
+
+    fn store_i64(ptr: u32, val: Operand) -> Instruction {
+        Instruction::Store {
+            ptr: Value(ptr),
+            val,
+            ty: IrType::I64,
+            seg_override: AddressSpace::Default,
+            volatile: false,
+        }
+    }
+
+    fn gep_i8(dest: u32, base: u32, off: Operand) -> Instruction {
+        Instruction::GetElementPtr {
+            dest: Value(dest),
+            base: Value(base),
+            offset: off,
+            ty: IrType::I8,
+        }
+    }
+
+    fn run_predcom(f: &mut IrFunction, globals: &FxHashMap<String, usize>) -> usize {
+        let env = Env {
+            disabled: false,
+            debug: false,
+            load_predcom: true,
+        };
+        let mut total = 0;
+        for _ in 0..MAX_ROUNDS {
+            let n = run_round(f, globals, env);
+            if n == 0 {
+                break;
+            }
+            total += n;
+        }
+        total
+    }
+
+    /// Build a counted loop over global `A` (1024 bytes) reading `a[i-1], a[i], a[i+1]`
+    /// and accumulating their sum (no stores): 3 loads -> 1 load + 2 shift phis.
+    #[test]
+    fn sliding_window_readonly_stencil_eliminates_two_loads() {
+        let mut f = IrFunction::new("stencil3".to_string(), IrType::I64, vec![], false);
+        f.next_value_id = 40;
+        let preheader = vec![Instruction::GlobalAddr {
+            dest: Value(1),
+            name: "A".to_string(),
+        }];
+        let header = vec![
+            Instruction::Phi {
+                dest: Value(2),
+                ty: IrType::I64,
+                incoming: vec![
+                    (Operand::Const(IrConst::I64(8)), BlockId(0)),
+                    (v(20), BlockId(2)),
+                ],
+            },
+            Instruction::Phi {
+                dest: Value(3),
+                ty: IrType::I64,
+                incoming: vec![
+                    (Operand::Const(IrConst::I64(0)), BlockId(0)),
+                    (v(19), BlockId(2)),
+                ],
+            },
+            Instruction::Cmp {
+                dest: Value(4),
+                op: IrCmpOp::Slt,
+                lhs: v(2),
+                rhs: Operand::Const(IrConst::I64(800)),
+                ty: IrType::I64,
+            },
+        ];
+        let body = vec![
+            Instruction::BinOp {
+                dest: Value(10),
+                op: IrBinOp::Sub,
+                lhs: v(2),
+                rhs: Operand::Const(IrConst::I64(8)),
+                ty: IrType::I64,
+            },
+            gep_i8(11, 1, v(10)),
+            load_i64(12, 11), // a[i - 1]
+            gep_i8(13, 1, v(2)),
+            load_i64(14, 13), // a[i]
+            Instruction::BinOp {
+                dest: Value(15),
+                op: IrBinOp::Add,
+                lhs: v(2),
+                rhs: Operand::Const(IrConst::I64(8)),
+                ty: IrType::I64,
+            },
+            gep_i8(16, 1, v(15)),
+            load_i64(17, 16), // a[i + 1]
+            Instruction::BinOp {
+                dest: Value(18),
+                op: IrBinOp::Add,
+                lhs: v(12),
+                rhs: v(14),
+                ty: IrType::I64,
+            },
+            Instruction::BinOp {
+                dest: Value(21),
+                op: IrBinOp::Add,
+                lhs: v(18),
+                rhs: v(17),
+                ty: IrType::I64,
+            },
+            Instruction::BinOp {
+                dest: Value(19),
+                op: IrBinOp::Add,
+                lhs: v(3),
+                rhs: v(21),
+                ty: IrType::I64,
+            },
+            Instruction::BinOp {
+                dest: Value(20),
+                op: IrBinOp::Add,
+                lhs: v(2),
+                rhs: Operand::Const(IrConst::I64(8)),
+                ty: IrType::I64,
+            },
+        ];
+        f.blocks = vec![
+            blk(0, preheader, Terminator::Branch(BlockId(1))),
+            blk(
+                1,
+                header,
+                Terminator::CondBranch {
+                    cond: v(4),
+                    true_label: BlockId(2),
+                    false_label: BlockId(3),
+                },
+            ),
+            blk(2, body, Terminator::Branch(BlockId(1))),
+            blk(3, vec![], Terminator::Return(Some(v(3)))),
+        ];
+        let mut globals = FxHashMap::default();
+        globals.insert("A".to_string(), 1024usize);
+        let replaced = run_predcom(&mut f, &globals);
+        assert_eq!(replaced, 2, "must replace a[i-1] and a[i] loads");
+        let remaining_loads = f.blocks[2]
+            .instructions
+            .iter()
+            .filter(|i| matches!(i, Instruction::Load { .. }))
+            .count();
+        assert_eq!(remaining_loads, 1, "only leader load a[i+1] remains");
+        let preheader_loads = f.blocks[0]
+            .instructions
+            .iter()
+            .filter(|i| matches!(i, Instruction::Load { .. }))
+            .count();
+        assert_eq!(preheader_loads, 2, "preheader primes a[0] and a[1]");
+    }
+
+    /// Two-tap recurrence `y[i] = y[i-1] + y[i-2]` eliminates BOTH loads in one
+    /// pass via store-to-load (`y[i] -> y[i-1]`) + load-to-load (`y[i-1] -> y[i-2]`).
+    #[test]
+    fn two_tap_recurrence_eliminates_both_loads() {
+        let mut f = IrFunction::new("fib".to_string(), IrType::Void, vec![], false);
+        f.next_value_id = 40;
+        let preheader = vec![Instruction::GlobalAddr {
+            dest: Value(1),
+            name: "Y".to_string(),
+        }];
+        let header = vec![
+            Instruction::Phi {
+                dest: Value(2),
+                ty: IrType::I64,
+                incoming: vec![
+                    (Operand::Const(IrConst::I64(16)), BlockId(0)),
+                    (v(20), BlockId(2)),
+                ],
+            },
+            Instruction::Cmp {
+                dest: Value(4),
+                op: IrCmpOp::Slt,
+                lhs: v(2),
+                rhs: Operand::Const(IrConst::I64(800)),
+                ty: IrType::I64,
+            },
+        ];
+        let body = vec![
+            Instruction::BinOp {
+                dest: Value(10),
+                op: IrBinOp::Sub,
+                lhs: v(2),
+                rhs: Operand::Const(IrConst::I64(16)),
+                ty: IrType::I64,
+            },
+            gep_i8(11, 1, v(10)),
+            load_i64(12, 11), // y[i - 2]
+            Instruction::BinOp {
+                dest: Value(13),
+                op: IrBinOp::Sub,
+                lhs: v(2),
+                rhs: Operand::Const(IrConst::I64(8)),
+                ty: IrType::I64,
+            },
+            gep_i8(14, 1, v(13)),
+            load_i64(15, 14), // y[i - 1]
+            Instruction::BinOp {
+                dest: Value(16),
+                op: IrBinOp::Add,
+                lhs: v(12),
+                rhs: v(15),
+                ty: IrType::I64,
+            },
+            gep_i8(17, 1, v(2)),
+            store_i64(17, v(16)), // y[i] = y[i-2] + y[i-1]
+            Instruction::BinOp {
+                dest: Value(20),
+                op: IrBinOp::Add,
+                lhs: v(2),
+                rhs: Operand::Const(IrConst::I64(8)),
+                ty: IrType::I64,
+            },
+        ];
+        f.blocks = vec![
+            blk(0, preheader, Terminator::Branch(BlockId(1))),
+            blk(
+                1,
+                header,
+                Terminator::CondBranch {
+                    cond: v(4),
+                    true_label: BlockId(2),
+                    false_label: BlockId(3),
+                },
+            ),
+            blk(2, body, Terminator::Branch(BlockId(1))),
+            blk(3, vec![], Terminator::Return(None)),
+        ];
+        let mut globals = FxHashMap::default();
+        globals.insert("Y".to_string(), 1024usize);
+        let replaced = run_predcom(&mut f, &globals);
+        assert_eq!(replaced, 2, "both y[i-1] and y[i-2] loads eliminated");
+        let remaining_loads = f.blocks[2]
+            .instructions
+            .iter()
+            .filter(|i| matches!(i, Instruction::Load { .. }))
+            .count();
+        assert_eq!(remaining_loads, 0, "zero loads left in recurrence body");
+    }
+
+    /// Negative control: when `a[i]` is overwritten AFTER being loaded
+    /// (`x = a[i-1]; y = a[i]; a[i] = x + y`), `a[i-1]` must be forwarded from
+    /// the stored value (`x + y`), NOT from the stale pre-store load `y`.
+    #[test]
+    fn store_at_next_load_blocks_stale_load_forwarding() {
+        let mut f = IrFunction::new("overwrite".to_string(), IrType::Void, vec![], false);
+        f.next_value_id = 40;
+        let preheader = vec![Instruction::GlobalAddr {
+            dest: Value(1),
+            name: "A".to_string(),
+        }];
+        let header = vec![
+            Instruction::Phi {
+                dest: Value(2),
+                ty: IrType::I64,
+                incoming: vec![
+                    (Operand::Const(IrConst::I64(8)), BlockId(0)),
+                    (v(20), BlockId(2)),
+                ],
+            },
+            Instruction::Cmp {
+                dest: Value(4),
+                op: IrCmpOp::Slt,
+                lhs: v(2),
+                rhs: Operand::Const(IrConst::I64(800)),
+                ty: IrType::I64,
+            },
+        ];
+        let body = vec![
+            Instruction::BinOp {
+                dest: Value(10),
+                op: IrBinOp::Sub,
+                lhs: v(2),
+                rhs: Operand::Const(IrConst::I64(8)),
+                ty: IrType::I64,
+            },
+            gep_i8(11, 1, v(10)),
+            load_i64(12, 11), // a[i - 1]
+            gep_i8(13, 1, v(2)),
+            load_i64(14, 13), // old a[i]
+            Instruction::BinOp {
+                dest: Value(15),
+                op: IrBinOp::Add,
+                lhs: v(12),
+                rhs: v(14),
+                ty: IrType::I64,
+            },
+            store_i64(13, v(15)), // a[i] = a[i-1] + old a[i]
+            Instruction::BinOp {
+                dest: Value(20),
+                op: IrBinOp::Add,
+                lhs: v(2),
+                rhs: Operand::Const(IrConst::I64(8)),
+                ty: IrType::I64,
+            },
+        ];
+        f.blocks = vec![
+            blk(0, preheader, Terminator::Branch(BlockId(1))),
+            blk(
+                1,
+                header,
+                Terminator::CondBranch {
+                    cond: v(4),
+                    true_label: BlockId(2),
+                    false_label: BlockId(3),
+                },
+            ),
+            blk(2, body, Terminator::Branch(BlockId(1))),
+            blk(3, vec![], Terminator::Return(None)),
+        ];
+        let mut globals = FxHashMap::default();
+        globals.insert("A".to_string(), 1024usize);
+        let replaced = run_predcom(&mut f, &globals);
+        assert_eq!(replaced, 1, "only a[i-1] forwarded from store");
+        // Verify the newly inserted phi carries v(15) (the stored sum), NOT v(14) (old a[i]).
+        let phi_backs: Vec<Operand> = f.blocks[1]
+            .instructions
+            .iter()
+            .filter_map(|inst| match inst {
+                Instruction::Phi { dest, incoming, .. } if dest.0 != 2 => incoming
+                    .iter()
+                    .find(|(_, l)| *l == BlockId(2))
+                    .map(|(op, _)| op.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(phi_backs, vec![v(15)]);
+    }
 }
