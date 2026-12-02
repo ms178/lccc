@@ -570,17 +570,18 @@ fn find_candidates(
         .copied()
         .filter(|a| !rejected.contains(a))
         .filter(|a| {
-            cands.get(a).is_some_and(|c| {
-                c.family.bytes != 0 || c.is_param || !c.def_blocks.is_empty()
-            })
+            cands
+                .get(a)
+                .is_some_and(|c| c.family.bytes != 0 || c.is_param || !c.def_blocks.is_empty())
         })
         .collect();
     loop {
         let before = alive.len();
+        let snapshot = alive.clone();
         alive.retain(|a| {
             cands
                 .get(a)
-                .is_some_and(|c| c.copy_sources.iter().all(|src| alive.contains(src)))
+                .is_some_and(|c| c.copy_sources.iter().all(|src| snapshot.contains(src)))
         });
         let mut live_read: FxHashSet<u32> = FxHashSet::default();
         for &a in &alive {
@@ -2807,19 +2808,27 @@ mod tests {
         let promoted = promote_function(&mut f, &table, true);
         assert_eq!(promoted, 2);
         // `acc`'s alloca (1) is deleted; Paddd256 reads Value(10) directly and has dest_ptr = None.
-        assert!(!f.blocks[0]
-            .instructions
-            .iter()
-            .any(|i| matches!(i, Instruction::Alloca { dest, .. } if dest.0 == 1)));
+        assert!(
+            !f.blocks[0]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, Instruction::Alloca { dest, .. } if dest.0 == 1))
+        );
         let padd = f.blocks[0]
             .instructions
             .iter()
-            .find(|i| matches!(i, Instruction::Intrinsic { op: IntrinsicOp::Paddd256, .. }))
+            .find(|i| {
+                matches!(
+                    i,
+                    Instruction::Intrinsic {
+                        op: IntrinsicOp::Paddd256,
+                        ..
+                    }
+                )
+            })
             .expect("Paddd256 present");
         match padd {
-            Instruction::Intrinsic {
-                dest_ptr, args, ..
-            } => {
+            Instruction::Intrinsic { dest_ptr, args, .. } => {
                 assert!(dest_ptr.is_none());
                 assert_eq!(args[0], val(10));
             }
@@ -2882,10 +2891,12 @@ mod tests {
         let table = family_table();
         let promoted = promote_function(&mut f, &table, true);
         assert_eq!(promoted, 3);
-        assert!(!f.blocks[0]
-            .instructions
-            .iter()
-            .any(|i| matches!(i, Instruction::Memcpy { .. })));
+        assert!(
+            !f.blocks[0]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, Instruction::Memcpy { .. }))
+        );
         let mm = f.blocks[0]
             .instructions
             .iter()
@@ -2946,10 +2957,12 @@ mod tests {
         f.next_value_id = 100;
         let table = family_table();
         assert_eq!(promote_function(&mut f, &table, true), 2);
-        assert!(!f.blocks[0]
-            .instructions
-            .iter()
-            .any(|i| matches!(i, Instruction::Memcpy { .. })));
+        assert!(
+            !f.blocks[0]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, Instruction::Memcpy { .. }))
+        );
         assert!(f.blocks[0].instructions.iter().any(|i| matches!(
             i,
             Instruction::Intrinsic {
@@ -3006,9 +3019,11 @@ mod tests {
         dead.param_alloca_values.push(Value(1));
         dead.next_value_id = 20;
         assert_eq!(promote_function(&mut dead, &table, true), 1); // only param 1, not 2 or 3
-        assert!(dead.blocks[0]
-            .instructions
-            .iter()
-            .any(|i| matches!(i, Instruction::Memcpy { .. })));
+        assert!(
+            dead.blocks[0]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, Instruction::Memcpy { .. }))
+        );
     }
 }

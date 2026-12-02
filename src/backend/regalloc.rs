@@ -11996,7 +11996,8 @@ fn collect_x86_reduction_vector_values(func: &IrFunction) -> FxHashSet<u32> {
                                 | O::VecXorF32x8
                                 | O::VecSubF32x8
                                 | O::VecDivF32x8
-                        ) && !register_result_form_is_self_contained(*op) =>
+                        )
+                        && !register_result_form_is_self_contained(*op) =>
                 {
                     if std::env::var("CCC_DEBUG_VECWEB").is_ok() {
                         lccc::cli::stderr_line(format_args!(

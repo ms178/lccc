@@ -1874,8 +1874,10 @@ impl X86Codegen {
         self.state.invalidate_vec_peephole();
         let imm = self.simd_imm(&args[1]);
         let src = self.zmm_source(&args[0], "zmm0");
-        self.state
-            .emit_fmt(format_args!("    {} ${}, %{}, %{}", inst, imm, src, dst_reg));
+        self.state.emit_fmt(format_args!(
+            "    {} ${}, %{}, %{}",
+            inst, imm, src, dst_reg
+        ));
         if dst_reg == "ymm0" {
             self.avx_store_dest(dest_ptr);
         } else {
@@ -3129,8 +3131,10 @@ impl X86Codegen {
                 let a = self.ymm_source(&args[0], "ymm0");
                 let b = self.ymm_source(&args[1], "ymm1");
                 let dst = self.ymm_target(dest_ptr, "ymm0");
-                self.state
-                    .emit_fmt(format_args!("    {} ${}, %{}, %{}, %{}", inst, imm, b, a, dst));
+                self.state.emit_fmt(format_args!(
+                    "    {} ${}, %{}, %{}, %{}",
+                    inst, imm, b, a, dst
+                ));
                 self.avx_store_dest_from(dest_ptr, dst);
             }
             // 2-op with imm: vroundps/vroundpd/vpermilps (a, imm)
@@ -3183,8 +3187,10 @@ impl X86Codegen {
                 let imm = self.simd_imm(&args[1]);
                 let src = self.ymm_source(&args[0], "ymm0");
                 let dst = self.xmm_target(dest_ptr, "xmm0");
-                self.state
-                    .emit_fmt(format_args!("    vextractf128 ${}, %{}, %{}", imm, src, dst));
+                self.state.emit_fmt(format_args!(
+                    "    vextractf128 ${}, %{}, %{}",
+                    imm, src, dst
+                ));
                 self.sse_store_dest(dest_ptr, dst);
             }
             // vbroadcastss/vbroadcastsd (a) — src xmm or mem
@@ -4640,8 +4646,12 @@ mod zmm_home_tests {
         }
         // Non-512-bit helper operands in their own stack slots.
         cg.state.value_locations.insert(COUNT, StackSlot(-8));
-        cg.state.value_locations.insert(AUX0, StackSlot(slot_of(AUX0)));
-        cg.state.value_locations.insert(AUX1, StackSlot(slot_of(AUX1)));
+        cg.state
+            .value_locations
+            .insert(AUX0, StackSlot(slot_of(AUX0)));
+        cg.state
+            .value_locations
+            .insert(AUX1, StackSlot(slot_of(AUX1)));
         cg
     }
 
@@ -4911,8 +4921,9 @@ mod zmm_home_tests {
             ExtractI32x4 | ExtractI64x2 | ExtractI32x8 | ExtractI64x4 => {
                 vec![Operand::Value(Value(0)), Operand::Const(IrConst::I64(1))]
             }
-            MaskzLoaduEpi8_512 | MaskzSet1Epi16_512 | MaskzSet1Epi32_512
-            | MaskzSet1Epi64x512 => vec![Operand::Value(Value(AUX0)), Operand::Value(Value(AUX1))],
+            MaskzLoaduEpi8_512 | MaskzSet1Epi16_512 | MaskzSet1Epi32_512 | MaskzSet1Epi64x512 => {
+                vec![Operand::Value(Value(AUX0)), Operand::Value(Value(AUX1))]
+            }
             MaskLoaduEpi8_512 => vec![
                 Operand::Value(Value(AUX0)),
                 Operand::Value(Value(AUX1)),
@@ -5249,9 +5260,8 @@ mod zmm_home_tests {
                         }
                         // Nothing is stored but a result that lives in memory.
                         let stores = machine.memory.len();
-                        let expected = usize::from(
-                            (row.writes_dest && dest == Place::Memory) || narrow_dest,
-                        );
+                        let expected =
+                            usize::from((row.writes_dest && dest == Place::Memory) || narrow_dest);
                         assert_eq!(stores, expected, "stores\n{context}");
                         // Pure 512-bit ops with registers alone name no memory and no scratch.
                         if !non_512

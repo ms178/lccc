@@ -76,7 +76,9 @@ use crate::common::fx_hash::{FxHashMap, FxHashSet};
 use crate::common::types::CallingConvention;
 use crate::ir::analysis::{FlatAdj, build_cfg, build_label_map};
 use crate::ir::intrinsics::IntrinsicOp;
-use crate::ir::reexports::{BlockId, Instruction, IrFunction, IrModule, Operand, Terminator, Value};
+use crate::ir::reexports::{
+    BlockId, Instruction, IrFunction, IrModule, Operand, Terminator, Value,
+};
 
 /// The size of the objects this module homes: one `zmm` register.
 const BYTES: usize = 64;
@@ -1286,7 +1288,11 @@ fn colour(
         order.sort_unstable_by_key(|&at| (graph.first_write[at], at));
     } else {
         order.sort_unstable_by_key(|&at| {
-            (std::cmp::Reverse(graph.weight[at]), graph.first_write[at], at)
+            (
+                std::cmp::Reverse(graph.weight[at]),
+                graph.first_write[at],
+                at,
+            )
         });
     }
 
@@ -2338,13 +2344,7 @@ mod tests {
     fn sysv_zmm_parameters_live_in_distinct_homes_and_refuse_overflow_or_win64() {
         let mut f = function(vec![block(
             0,
-            vec![
-                object(A),
-                object(B),
-                object(C),
-                add(C, A, B),
-                store(P, C),
-            ],
+            vec![object(A), object(B), object(C), add(C, A, B), store(P, C)],
             Terminator::Return(None),
         )]);
         f.params = vec![zmm_param(), zmm_param()];
@@ -2450,7 +2450,10 @@ mod tests {
         // `C` is written by the call's `%zmm0` return after the call -> homed.
         assert!(home_of(&f, A).is_some(), "dead-at-call arg should be homed");
         assert_eq!(home_of(&f, B), None, "live-across-call must stay in memory");
-        assert!(home_of(&f, C).is_some(), "post-call return buffer should be homed");
+        assert!(
+            home_of(&f, C).is_some(),
+            "post-call return buffer should be homed"
+        );
         assert!(homes_hold(&f));
     }
 
