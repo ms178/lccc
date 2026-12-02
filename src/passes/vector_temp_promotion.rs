@@ -994,15 +994,7 @@ pub(crate) fn register_operand_arg_width(op: IntrinsicOp, index: usize) -> Optio
         | O::Aesenclast256
         | O::Aesdec256
         | O::Aesdeclast256
-        | O::Vpclmulqdq256
-        | O::CmpeqEpu8Mask256
-        | O::CmpEpi8Mask256
-        | O::CmpEpu16Mask256
-        | O::CmpEpi16Mask256
-        | O::CmpEpu32Mask256
-        | O::CmpEpi32Mask256
-        | O::CmpEpu64Mask256
-        | O::CmpEpi64Mask256 => (index < 2).then_some(32),
+        | O::Vpclmulqdq256 => (index < 2).then_some(32),
         // 256-bit ternary (args[0..3] are 32-byte vector values).
         O::BlendvPs256
         | O::BlendvPd256
@@ -1097,8 +1089,7 @@ pub(crate) fn register_operand_arg_width(op: IntrinsicOp, index: usize) -> Optio
         | O::Pmovsxwd256
         | O::CvtPs2Pd256
         | O::CvtEp32ToPd256
-        | O::Zext128to256
-        | O::Broadcast128to256 => (index == 0).then_some(16),
+        | O::Zext128to256 => (index == 0).then_some(16),
         _ => None,
     }
 }
@@ -1130,7 +1121,6 @@ pub(crate) fn register_result_form_is_self_contained(op: IntrinsicOp) -> bool {
             | Vextractf128
             | Insert128to256
             | Vinsertf128
-            | Broadcast128to256
             | Zext128to256
             | Cast256to128
             | Sha512msg1256
@@ -2259,6 +2249,7 @@ fn plan_home_forwards(
     allocas: &FxHashMap<u32, AllocaInfo>,
     value_defs: &FxHashMap<u32, (usize, usize)>,
     roots: &FxHashMap<u32, PointerRoot>,
+    allow_result_forward: bool,
 ) -> Vec<HomeForward> {
     let use_index = UseIndex::build(func);
     // Built on first use: most functions have no register-result home at all,
@@ -2310,7 +2301,7 @@ fn plan_home_forwards(
             // load.  Tried first because it proves its own complete use
             // accounting and needs no adjacency; the relay below then only has
             // to handle the read-modify-store triple this shape rejects.
-            if let Some(register) = dest {
+            if allow_result_forward && let Some(register) = dest {
                 // A producer that is itself a direct full-width load has a
                 // canonical MEMORY form (`VecLoad*`), and the load
                 // canonicalizer downstream turns the home round-trip into it;
@@ -2760,7 +2751,7 @@ fn prune_conflicting_plans(
 
 /// Retire compiler-created vector homes by handing the producer's register
 /// value straight to its readers. Returns the number of homes bypassed.
-fn forward_vector_home_results(func: &mut IrFunction) -> usize {
+fn forward_vector_home_results_inner(func: &mut IrFunction, allow_result_forward: bool) -> usize {
     let allocas = collect_allocas(func);
     if allocas.is_empty() {
         return 0;
@@ -2775,7 +2766,7 @@ fn forward_vector_home_results(func: &mut IrFunction) -> usize {
     }
     let PointerRootAnalysis { roots, .. } = pointer_root_analysis(func);
     let plans = prune_conflicting_plans(
-        plan_home_forwards(func, &allocas, &value_defs, &roots),
+        plan_home_forwards(func, &allocas, &value_defs, &roots, allow_result_forward),
         &value_defs,
     );
     if plans.is_empty() {
@@ -2907,13 +2898,26 @@ fn remove_unused_allocas(func: &mut IrFunction) -> usize {
 }
 
 /// Bypass compiler-created vector homes across the module.
-pub(crate) fn forward_vector_homes(module: &mut IrModule) -> usize {
+///
+/// `allow_result_forward` gates the register-result (`dest_ptr: None`) bypass
+/// on targets whose backend supports value-form vector intrinsics (x86-64).
+/// Other targets (e.g. i686) reject value-form vector ops in codegen and keep
+/// only the memory-relay bypass.
+pub(crate) fn forward_vector_homes_for_target(
+    module: &mut IrModule,
+    allow_result_forward: bool,
+) -> usize {
     module
         .functions
         .iter_mut()
         .filter(|func| !func.is_declaration && !func.blocks.is_empty())
-        .map(forward_vector_home_results)
+        .map(|func| forward_vector_home_results_inner(func, allow_result_forward))
         .sum()
+}
+
+#[cfg(test)]
+fn forward_vector_home_results(func: &mut IrFunction) -> usize {
+    forward_vector_home_results_inner(func, true)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

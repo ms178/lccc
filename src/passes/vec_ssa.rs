@@ -570,9 +570,14 @@ fn find_candidates(
         .copied()
         .filter(|a| !rejected.contains(a))
         .filter(|a| {
-            cands
-                .get(a)
-                .is_some_and(|c| c.family.bytes != 0 || c.is_param || !c.def_blocks.is_empty())
+            cands.get(a).is_some_and(|c| {
+                c.family.bytes != 0
+                    || ((c.is_param || !c.def_blocks.is_empty())
+                        && sizes
+                            .get(a)
+                            .and_then(|&sz| image_family(table, sz))
+                            .is_some())
+            })
         })
         .collect();
     loop {
@@ -2758,6 +2763,29 @@ mod tests {
         assert_eq!(returned(&f), 1);
     }
 
+    fn avx2_family_table() -> FxHashMap<IntrinsicOp, Family> {
+        let mut table = FxHashMap::default();
+        let f32x8 = Family {
+            load: IntrinsicOp::VecLoadF32x8,
+            store: IntrinsicOp::VecStoreF32x8,
+            zero: IntrinsicOp::VecZeroF32x8,
+            lane_ty: IrType::F32,
+            bytes: 32,
+        };
+        table.insert(f32x8.load, f32x8);
+        table.insert(f32x8.store, f32x8);
+        let f32x4 = Family {
+            load: IntrinsicOp::VecLoadF32x4,
+            store: IntrinsicOp::VecStoreF32x4,
+            zero: IntrinsicOp::VecZeroF32x4,
+            lane_ty: IrType::F32,
+            bytes: 16,
+        };
+        table.insert(f32x4.load, f32x4);
+        table.insert(f32x4.store, f32x4);
+        table
+    }
+
     #[test]
     fn in_place_read_and_def_accumulator_promotes() {
         let mut f = IrFunction::new("acc_inplace".into(), IrType::I32, vec![], false);
@@ -2804,7 +2832,7 @@ mod tests {
         ));
         f.param_alloca_values.push(Value(2));
         f.next_value_id = 20;
-        let table = family_table();
+        let table = avx2_family_table();
         let promoted = promote_function(&mut f, &table, true);
         assert_eq!(promoted, 2);
         // `acc`'s alloca (1) is deleted; Paddd256 reads Value(10) directly and has dest_ptr = None.
@@ -2888,7 +2916,7 @@ mod tests {
         ));
         f.param_alloca_values.push(Value(1));
         f.next_value_id = 20;
-        let table = family_table();
+        let table = avx2_family_table();
         let promoted = promote_function(&mut f, &table, true);
         assert_eq!(promoted, 3);
         assert!(
@@ -2955,7 +2983,7 @@ mod tests {
         ));
         f.param_alloca_values.push(Value(1));
         f.next_value_id = 100;
-        let table = family_table();
+        let table = avx2_family_table();
         assert_eq!(promote_function(&mut f, &table, true), 2);
         assert!(
             !f.blocks[0]

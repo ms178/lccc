@@ -5010,7 +5010,10 @@ pub(crate) fn run_passes(
     // home by handing the producer's register result straight to its readers.
     // Runs before `fuse_vector_loads` so that pass sees the shortened chains.
     if !pass_disabled(&disabled, "vechomefwd") {
-        vector_temp_promotion::forward_vector_homes(module);
+        vector_temp_promotion::forward_vector_homes_for_target(
+            module,
+            target == crate::backend::Target::X86_64,
+        );
         verify::verify_after_pass(module, "vechomefwd");
     }
 

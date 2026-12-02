@@ -2083,8 +2083,8 @@ impl X86Codegen {
             .map(phys_reg_name)
     }
 
-    /// Resolve a 256-bit operand directly to its YMM register home when it has
-    /// one (and no pending memory fold); otherwise load it into `scratch`.
+    /// Resolve a 256-bit operand directly to its pending register or YMM home
+    /// when available (and no pending memory fold); otherwise load into `scratch`.
     pub(super) fn ymm_source(&mut self, arg: &Operand, scratch: &'static str) -> &'static str {
         if let Operand::Value(v) = arg {
             let is_folded = self
@@ -2093,12 +2093,15 @@ impl X86Codegen {
                 .as_ref()
                 .is_some_and(|pf| pf.val == v.0);
             if !is_folded {
+                if let Some((p, reg, wide)) = self.state.pending_vec_store
+                    && p == v.0
+                    && wide
+                    && reg.starts_with("ymm")
+                {
+                    self.state.pending_vec_store = None;
+                    return reg;
+                }
                 if let Some(home) = self.ymm_assigned(v.0) {
-                    if self.state.pending_vec_store.map(|(p, _, _)| p) == Some(v.0) {
-                        self.state.pending_vec_store = None;
-                    } else {
-                        self.flush_pending_vec_store_impl();
-                    }
                     return home;
                 }
             }
@@ -2107,8 +2110,33 @@ impl X86Codegen {
         scratch
     }
 
-    /// Resolve a 128-bit operand directly to its XMM register home when it has
-    /// one (and no pending memory fold); otherwise load it into `scratch`.
+    /// Resolve two 256-bit operands into registers (`ymm0`/`ymm1` fallbacks)
+    /// without clobbering a pending/last-store `a1` sitting in `%ymm0`.
+    pub(super) fn ymm_sources_2(
+        &mut self,
+        a0: &Operand,
+        a1: &Operand,
+    ) -> (&'static str, &'static str) {
+        let a1_in_ymm0 = matches!(a1, Operand::Value(v)
+            if self.ymm_assigned(v.0).is_none()
+                && (self.state.pending_vec_store.map(|(p, r, _)| (p, r)) == Some((v.0, "ymm0"))
+                    || (self.state.vec_last_store_reg
+                        && self.state.vec_last_store_val == Some(v.0)
+                        && self.state.vec_last_store_reg_name == Some("ymm0"))));
+        if a1_in_ymm0 {
+            let r1 = self.ymm_source(a1, "ymm1");
+            let r0 = self.ymm_source(a0, "ymm0");
+            (r0, r1)
+        } else {
+            let r0 = self.ymm_source(a0, "ymm0");
+            let r1 = self.ymm_source(a1, "ymm1");
+            (r0, r1)
+        }
+    }
+
+    /// Resolve a 128-bit operand directly to its pending register's XMM view
+    /// or XMM home when available (and no pending memory fold); otherwise load
+    /// into `scratch`.
     pub(super) fn xmm_source(&mut self, arg: &Operand, scratch: &'static str) -> &'static str {
         if let Operand::Value(v) = arg {
             let is_folded = self
@@ -2117,18 +2145,36 @@ impl X86Codegen {
                 .as_ref()
                 .is_some_and(|pf| pf.val == v.0);
             if !is_folded {
-                if let Some(home) = self.xmm_assigned(v.0) {
-                    if self.state.pending_vec_store.map(|(p, _, _)| p) == Some(v.0) {
+                if let Some((p, reg, _)) = self.state.pending_vec_store
+                    && p == v.0
+                {
+                    let xmm = match reg {
+                        "ymm0" | "xmm0" => Some("xmm0"),
+                        "ymm1" | "xmm1" => Some("xmm1"),
+                        r if r.starts_with("xmm") => Some(r),
+                        _ => None,
+                    };
+                    if let Some(xmm) = xmm {
                         self.state.pending_vec_store = None;
-                    } else {
-                        self.flush_pending_vec_store_impl();
+                        return xmm;
                     }
+                }
+                if let Some(home) = self.xmm_assigned(v.0) {
                     return home;
                 }
             }
         }
         self.sse_load_arg(arg, scratch);
         scratch
+    }
+
+    /// Whether `arg` is already held in an assigned XMM/YMM home or in a live
+    /// scratch/deferred vector register, so memory folding must be bypassed.
+    pub(super) fn operand_is_reg_or_pending(&self, arg: &Operand) -> bool {
+        matches!(arg, Operand::Value(v)
+            if self.ymm_assigned(v.0).is_some()
+                || self.state.pending_vec_store.map(|(p, _, _)| p) == Some(v.0)
+                || (self.state.vec_last_store_reg && self.state.vec_last_store_val == Some(v.0)))
     }
 
     /// Target YMM register for `dest_ptr`: its assigned YMM home if any, else `scratch`.
@@ -2868,7 +2914,8 @@ impl X86Codegen {
     /// only ever decide how to SPELL an operand — never whether the slot holds
     /// the value.
     fn vec_arg_register_held(&self, v: u32) -> bool {
-        self.state.vec_live_regs.contains_key(&v)
+        self.ymm_assigned(v).is_some()
+            || self.state.vec_live_regs.contains_key(&v)
             || (self.state.vec_last_store_reg && self.state.vec_last_store_val == Some(v))
             || (self.state.sse_last_store_reg && self.state.sse_last_store_val == Some(v))
     }
@@ -4959,8 +5006,7 @@ impl X86Codegen {
                         IntrinsicOp::Aesdeclast256 => "vaesdeclast",
                         _ => unreachable!(),
                     };
-                    let a = self.ymm_source(&args[0], "ymm0");
-                    let b = self.ymm_source(&args[1], "ymm1");
+                    let (a, b) = self.ymm_sources_2(&args[0], &args[1]);
                     let dst = self.ymm_target(dptr, "ymm0");
                     self.state
                         .emit_fmt(format_args!("    {} %{}, %{}, %{}", inst, b, a, dst));
@@ -4969,8 +5015,7 @@ impl X86Codegen {
             }
             IntrinsicOp::Vpclmulqdq256 => {
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
-                    let a = self.ymm_source(&args[0], "ymm0");
-                    let b = self.ymm_source(&args[1], "ymm1");
+                    let (a, b) = self.ymm_sources_2(&args[0], &args[1]);
                     let dst = self.ymm_target(dptr, "ymm0");
                     let imm = self.operand_to_imm_i64(&args[2]);
                     self.state.emit_fmt(format_args!(
@@ -5253,8 +5298,7 @@ impl X86Codegen {
             }
             IntrinsicOp::Permute2x128 => {
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
-                    let a = self.ymm_source(&args[0], "ymm0");
-                    let b = self.ymm_source(&args[1], "ymm1");
+                    let (a, b) = self.ymm_sources_2(&args[0], &args[1]);
                     let dst = self.ymm_target(dptr, "ymm0");
                     let imm = self.operand_to_imm_i64(&args[2]);
                     self.state.emit_fmt(format_args!(
@@ -5278,8 +5322,7 @@ impl X86Codegen {
             // (Intel VPERMD dest, idx, src).
             IntrinsicOp::Permutevar8x32 => {
                 if let Some(dptr) = result_dest(dest, dest_ptr) {
-                    let src = self.ymm_source(&args[0], "ymm0");
-                    let idx = self.ymm_source(&args[1], "ymm1");
+                    let (src, idx) = self.ymm_sources_2(&args[0], &args[1]);
                     let dst = self.ymm_target(dptr, "ymm0");
                     self.state
                         .emit_fmt(format_args!("    vpermd %{}, %{}, %{}", src, idx, dst));
@@ -14003,6 +14046,12 @@ impl X86Codegen {
                     // Width-exact: `vec_home_reg_256` only ever yields "ymmN"
                     // names recorded by 32-byte stores, so all 32 bytes the
                     // instruction will read are present in the register.
+                    if this.state.pending_vec_store.map(|(p, _, _)| p) == Some(v.0) {
+                        return None;
+                    }
+                    if let Some(reg) = this.ymm_assigned(v.0) {
+                        return Some(VecArgSrc::Reg(reg));
+                    }
                     if let Some(reg) = this.state.vec_home_reg_256(v.0) {
                         return Some(VecArgSrc::Reg(reg));
                     }
@@ -15885,8 +15934,8 @@ mod intrinsic_destination_contract_tests {
         );
         let out = cg.state.out.buf.clone();
         assert!(
-            out.contains("vextracti128 $1, %ymm0, %xmm0")
-                || out.contains("vextractf128 $1, %ymm0, %xmm0"),
+            out.contains("vextracti128 $1, %ymm0, %xmm")
+                || out.contains("vextractf128 $1, %ymm0, %xmm"),
             "SSA-form Extracti128 emitted no lane extract: {out}"
         );
     }

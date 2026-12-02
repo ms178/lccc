@@ -11997,7 +11997,15 @@ fn collect_x86_reduction_vector_values(func: &IrFunction) -> FxHashSet<u32> {
                                 | O::VecSubF32x8
                                 | O::VecDivF32x8
                         )
-                        && !register_result_form_is_self_contained(*op) =>
+                        && !(register_result_form_is_self_contained(*op)
+                            && !matches!(
+                                op,
+                                O::SetEpi8
+                                    | O::SetEpi16
+                                    | O::SetEpi32
+                                    | O::Setzero128
+                                    | O::SetzeroPs128
+                            )) =>
                 {
                     if std::env::var("CCC_DEBUG_VECWEB").is_ok() {
                         lccc::cli::stderr_line(format_args!(
@@ -12017,7 +12025,10 @@ fn collect_x86_reduction_vector_values(func: &IrFunction) -> FxHashSet<u32> {
     for block in &func.blocks {
         for inst in &block.instructions {
             if let Instruction::Intrinsic {
-                dest: Some(d), op, ..
+                dest: Some(d),
+                dest_ptr: None,
+                op,
+                ..
             } = inst
             {
                 if let Some(class) = class_of(op) {

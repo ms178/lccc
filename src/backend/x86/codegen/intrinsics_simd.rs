@@ -3029,7 +3029,9 @@ impl X86Codegen {
         // unary
         let unary = |this: &mut Self, inst: &str| {
             let dst = this.ymm_target(dest_ptr, "ymm0");
-            if let Some(m) = this.evex_arg_mem(&args[0]) {
+            if !this.operand_is_reg_or_pending(&args[0])
+                && let Some(m) = this.evex_arg_mem(&args[0])
+            {
                 this.state
                     .emit_fmt(format_args!("    {} {}, %{}", inst, m, dst));
             } else {
@@ -3049,7 +3051,9 @@ impl X86Codegen {
         // compile at all.
         let widen = |this: &mut Self, inst: &str| {
             let dst = this.ymm_target(dest_ptr, "ymm0");
-            if let Some(m) = this.evex_arg_mem(&args[0]) {
+            if !this.operand_is_reg_or_pending(&args[0])
+                && let Some(m) = this.evex_arg_mem(&args[0])
+            {
                 // A VEX widening convert's memory tuple is 16 bytes.
                 this.state
                     .emit_fmt(format_args!("    {} {}, %{}", inst, m, dst));
@@ -3065,7 +3069,9 @@ impl X86Codegen {
         // unsuffixed 128/256-bit tuple. Register sources encode their width.
         let narrow = |this: &mut Self, inst: &str| {
             let dst = this.xmm_target(dest_ptr, "xmm0");
-            if let Some(m) = this.evex_arg_mem(&args[0]) {
+            if !this.operand_is_reg_or_pending(&args[0])
+                && let Some(m) = this.evex_arg_mem(&args[0])
+            {
                 this.state
                     .emit_fmt(format_args!("    {}y {}, %{}", inst, m, dst));
             } else {
@@ -3128,8 +3134,7 @@ impl X86Codegen {
                     _ => unreachable!(),
                 };
                 let imm = self.simd_imm(&args[2]);
-                let a = self.ymm_source(&args[0], "ymm0");
-                let b = self.ymm_source(&args[1], "ymm1");
+                let (a, b) = self.ymm_sources_2(&args[0], &args[1]);
                 let dst = self.ymm_target(dest_ptr, "ymm0");
                 self.state.emit_fmt(format_args!(
                     "    {} ${}, %{}, %{}, %{}",
@@ -3148,7 +3153,9 @@ impl X86Codegen {
                 };
                 let imm = self.simd_imm(&args[1]);
                 let dst = self.ymm_target(dest_ptr, "ymm0");
-                if let Some(m) = self.evex_arg_mem(&args[0]) {
+                if !self.operand_is_reg_or_pending(&args[0])
+                    && let Some(m) = self.evex_arg_mem(&args[0])
+                {
                     self.state
                         .emit_fmt(format_args!("    {} ${}, {}, %{}", inst, imm, m, dst));
                 } else {
@@ -3161,8 +3168,7 @@ impl X86Codegen {
             // vperm2f128 (a, b, imm)
             Vperm2f128 => {
                 let imm = self.simd_imm(&args[2]);
-                let a = self.ymm_source(&args[0], "ymm0");
-                let b = self.ymm_source(&args[1], "ymm1");
+                let (a, b) = self.ymm_sources_2(&args[0], &args[1]);
                 let dst = self.ymm_target(dest_ptr, "ymm0");
                 self.state.emit_fmt(format_args!(
                     "    vperm2f128 ${}, %{}, %{}, %{}",
@@ -3205,7 +3211,9 @@ impl X86Codegen {
                 if let Some(held) = self.state.vec_live_ymm(simd_value_id(&args[0])) {
                     let xmm = held.replacen("ymm", "xmm", 1);
                     self.emit_vbroadcast_xmm_to_ymm(f64_lane, &xmm, dst);
-                } else if let Some(m) = self.evex_arg_mem(&args[0]) {
+                } else if !self.operand_is_reg_or_pending(&args[0])
+                    && let Some(m) = self.evex_arg_mem(&args[0])
+                {
                     self.state
                         .emit_fmt(format_args!("    {} {}, %{}", inst, m, dst));
                 } else {
@@ -3505,12 +3513,17 @@ mod avx_fp_order_tests {
             out.contains("vcvtps2pd"),
             "the convert must still be emitted: {out}"
         );
-        // A folded memory operand would be `vcvtps2pd <mem>, %ymm0`; the only
-        // sound form here is the register one, `%xmm0, %ymm0`.
+        // A folded memory operand would be `vcvtps2pd <mem>, %ymmN`; the only
+        // sound form here reads the deferred register `%xmm0` directly into
+        // `%ymm7` (the destination's assigned home) with no slot flush/read.
         assert!(
-            out.contains("vcvtps2pd %xmm0, %ymm0"),
-            "the convert must read the deferred value from the register, \
-             not from its never-written slot: {out}"
+            out.contains("vcvtps2pd %xmm0, %ymm7"),
+            "the convert must read the deferred value from the register directly \
+             into the destination home, not from its never-written slot: {out}"
+        );
+        assert!(
+            !out.contains("(%rax)") && !out.contains("(%rbp)"),
+            "the deferred operand must not be flushed or read from memory: {out}"
         );
     }
     /// A fresh load into a ZMM bank MUST evict every OTHER value's stale

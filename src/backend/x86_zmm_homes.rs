@@ -763,24 +763,24 @@ fn zmm_param_allocas(func: &IrFunction) -> FxHashSet<u32> {
 }
 
 /// The unique block-0 `ParamRef(0)` standing in for the hidden `%zmm0` return
-/// buffer of a 64-byte vector-returning x86-64 SysV function, when no
-/// parameter-0 alloca exists to take its address.
-pub(crate) fn zmm_ret_buffer_param_ref(func: &IrFunction) -> Option<u32> {
+/// buffer of a 64-byte vector-returning x86-64 SysV function, when no live
+/// parameter-0 alloca takes its address (`mem2reg` leaves the dead parameter
+/// `Alloca` instruction in block 0 after promoting it, so check liveness in
+/// `used_values` rather than `Alloca` presence).
+pub(crate) fn zmm_ret_buffer_param_ref(
+    func: &IrFunction,
+    used_values: &FxHashSet<u32>,
+) -> Option<u32> {
     if func.calling_convention != CallingConvention::Default
         || func.is_naked
         || hidden_vector_return_bytes(func.uses_sret, &func.ret_eightbyte_classes) != Some(BYTES)
     {
         return None;
     }
-    if let Some(param0_alloca) = func.param_alloca_values.first() {
-        let has_param0_alloca = func.blocks.iter().any(|b| {
-            b.instructions
-                .iter()
-                .any(|i| matches!(i, Instruction::Alloca { dest, .. } if dest == param0_alloca))
-        });
-        if has_param0_alloca {
-            return None;
-        }
+    if let Some(param0_alloca) = func.param_alloca_values.first()
+        && used_values.contains(&param0_alloca.0)
+    {
+        return None;
     }
     let mut found: Option<(usize, u32)> = None;
     for (bi, block) in func.blocks.iter().enumerate() {
@@ -841,7 +841,7 @@ fn candidates(func: &IrFunction, used_values: &FxHashSet<u32>) -> Option<Candida
         mentioned.remove(&guard.0);
         entry_def_values.remove(&guard.0);
     }
-    let ret_buffer_val = zmm_ret_buffer_param_ref(func);
+    let ret_buffer_val = zmm_ret_buffer_param_ref(func, used_values);
     if let Some(rv) = ret_buffer_val {
         mentioned.insert(rv, (0, 0));
     }
@@ -1391,7 +1391,7 @@ pub(crate) fn homes_hold(func: &IrFunction) -> bool {
         return true;
     }
     let used_values = collect_used_values(func);
-    let ret_buffer_val = zmm_ret_buffer_param_ref(func);
+    let ret_buffer_val = zmm_ret_buffer_param_ref(func, &used_values);
     let homed = |value: u32| func.zmm_home(value).is_some();
     for block in &func.blocks {
         for inst in &block.instructions {
@@ -2200,7 +2200,7 @@ mod tests {
                 src: Value(A),
                 size: 64,
             },
-            op(IntrinsicOp::Cast512to256, 61, &[A]),
+            op(IntrinsicOp::Loadu256, 61, &[A]),
             op(IntrinsicOp::Psllidi512, 62, &[P, A]),
         ] {
             let mut edited = f.clone();
@@ -2541,6 +2541,53 @@ mod tests {
         assert!(
             home_of(&f, 17).is_some(),
             "hot loop accumulator must win a register under spill pressure"
+        );
+        assert!(homes_hold(&f));
+    }
+
+    #[test]
+    fn ret_buffer_param_ref_homes_even_when_dead_param0_alloca_remains() {
+        // Mirrors post-mem2reg IR: `param_alloca_values[0]` still has its dead
+        // 8-byte `Alloca` in block 0, while the function writes the 64-byte
+        // return directly through `ParamRef(0)`.
+        let mut f = function(vec![block(
+            0,
+            vec![
+                Instruction::Alloca {
+                    dest: Value(50),
+                    size: 8,
+                    ty: IrType::Ptr,
+                    align: 8,
+                    volatile: false,
+                    semantic_volatile: false,
+                },
+                Instruction::ParamRef {
+                    dest: Value(51),
+                    param_idx: 0,
+                    ty: IrType::Ptr,
+                },
+                object(A),
+                load(A, P),
+                add(51, A, A),
+            ],
+            Terminator::Return(None),
+        )]);
+        f.uses_sret = true;
+        f.ret_eightbyte_classes = vec![
+            crate::common::types::EightbyteClass::Sse,
+            crate::common::types::EightbyteClass::SseUp,
+            crate::common::types::EightbyteClass::SseUp,
+            crate::common::types::EightbyteClass::SseUp,
+            crate::common::types::EightbyteClass::SseUp,
+            crate::common::types::EightbyteClass::SseUp,
+            crate::common::types::EightbyteClass::SseUp,
+            crate::common::types::EightbyteClass::SseUp,
+        ];
+        f.param_alloca_values.push(Value(50));
+        let assigned = homes(&mut f);
+        assert!(
+            assigned.iter().any(|(v, _)| *v == 51),
+            "ParamRef(0) return buffer must ZMM-home even when dead param0 alloca stays"
         );
         assert!(homes_hold(&f));
     }
