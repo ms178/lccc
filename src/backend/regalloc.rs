@@ -13226,7 +13226,9 @@ fn collect_x86_map_intermediate_values(func: &IrFunction) -> FxHashSet<u32> {
                     // `VecAndI32x8` (`v32i m = a < b; m & x`) reads the home
                     // exactly like an integer producer would.  The width
                     // group never crosses (a YMM home is not an XMM one).
-                    Instruction::Intrinsic { op, args, .. } => {
+                    Instruction::Intrinsic {
+                        op, args, dest_ptr, ..
+                    } => {
                         use crate::passes::vector_temp_promotion::register_operand_arg_width;
                         let group: &[u8] = if (1..=3).contains(&class) {
                             &[1, 2, 3]
@@ -13235,9 +13237,10 @@ fn collect_x86_map_intermediate_values(func: &IrFunction) -> FxHashSet<u32> {
                         };
                         let width = if (1..=3).contains(&class) { 32 } else { 16 };
                         group.iter().any(|&c| legal_consumer(op, c))
-                            || (args
-                                .iter()
-                                .any(|a| matches!(a, Operand::Value(u) if u.0 == value.0))
+                            || (!dest_ptr.is_some_and(|p| p.0 == value.0)
+                                && args
+                                    .iter()
+                                    .any(|a| matches!(a, Operand::Value(u) if u.0 == value.0))
                                 && args.iter().enumerate().all(|(idx, a)| {
                                     !matches!(a, Operand::Value(u) if u.0 == value.0)
                                         || register_operand_arg_width(*op, idx) == Some(width)

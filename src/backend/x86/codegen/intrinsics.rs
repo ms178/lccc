@@ -2192,17 +2192,17 @@ impl X86Codegen {
         (regs[0].unwrap(), regs[1].unwrap(), regs[2].unwrap())
     }
 
-    /// Resolve a 3-operand 256-bit instruction whose destination is tied to
-    /// `tied_arg` (FMA3, VNNI). Returns `(rm, vvvv, dst)` with `dst` holding
-    /// `tied_arg`'s value and strictly disjoint from both `rm` and `vvvv`.
-    pub(super) fn ymm_tied_sources_3(
+    /// Select a destination YMM register for a 3-operand tied instruction
+    /// (FMA3, VNNI) whose sources have already been resolved into `(rm, vvvv,
+    /// tied)`. The returned register holds `tied`'s value and is strictly
+    /// disjoint from both `rm` and `vvvv`.
+    pub(super) fn ymm_tied_dest(
         &mut self,
         dest_ptr: &Value,
-        rm_arg: &Operand,
-        vvvv_arg: &Operand,
-        tied_arg: &Operand,
-    ) -> (&'static str, &'static str, &'static str) {
-        let (rm, vvvv, tied) = self.ymm_sources_3(rm_arg, vvvv_arg, tied_arg);
+        rm: &'static str,
+        vvvv: &'static str,
+        tied: &'static str,
+    ) -> &'static str {
         let dst = match self.ymm_assigned(dest_ptr.0) {
             Some(d) if d != rm && d != vvvv => d,
             _ if tied != rm && tied != vvvv && matches!(tied, "ymm0" | "ymm1" | "ymm2") => tied,
@@ -2220,7 +2220,7 @@ impl X86Codegen {
                 .emit_fmt(format_args!("    vmovdqa %{}, %{}", tied, dst));
             self.state.vec_evict_bank(dst);
         }
-        (rm, vvvv, dst)
+        dst
     }
 
     /// Resolve a 128-bit operand directly to its pending register's XMM view
@@ -2376,6 +2376,9 @@ impl X86Codegen {
             );
             // Value proven live in a YMM register within this block.
             if let Some(held) = self.state.vec_live_ymm(v.0) {
+                if self.state.pending_vec_store.map(|(p, _, _)| p) == Some(v.0) {
+                    self.state.pending_vec_store = None;
+                }
                 if held != ymm {
                     if self
                         .state
@@ -2938,6 +2941,7 @@ impl X86Codegen {
             self.value_to_reg(dest_ptr, "rax");
             self.state
                 .emit_fmt(format_args!("    vmovdqu %{}, (%rax)", src));
+            self.state.vec_evict_bank(src);
         } else {
             self.state.pending_vec_store = Some((dest_ptr.0, src, true));
         }
@@ -5069,8 +5073,8 @@ impl X86Codegen {
                             | IntrinsicOp::Dpwssds256
                     );
                     if is256 {
-                        let (s1, s2, dst) =
-                            self.ymm_tied_sources_3(dptr, &args[1], &args[2], &args[0]);
+                        let (acc, s1, s2) = self.ymm_sources_3(&args[0], &args[1], &args[2]);
+                        let dst = self.ymm_tied_dest(dptr, s2, s1, acc);
                         self.state
                             .emit_fmt(format_args!("    {hint}{inst} %{s2}, %{s1}, %{dst}"));
                         self.avx_store_dest_from(dptr, dst);
@@ -5409,7 +5413,16 @@ impl X86Codegen {
             IntrinsicOp::StoreuPs256 | IntrinsicOp::StoreuPd256 => {
                 if let Some(dptr) = dest_ptr {
                     let src = self.ymm_source(&args[0], "ymm0");
-                    self.avx_store_dest_from(dptr, src);
+                    self.state.vec_live_regs.remove(&dptr.0);
+                    if let Some(mem) = self.value_ptr_mem_operand(dptr.0) {
+                        self.state
+                            .emit_fmt(format_args!("    vmovdqu %{}, {}", src, mem));
+                    } else {
+                        self.value_to_reg(dptr, "rax");
+                        self.state
+                            .emit_fmt(format_args!("    vmovdqu %{}, (%rax)", src));
+                    }
+                    self.state.vec_last_store_reg = false;
                 }
             }
             IntrinsicOp::Permute2x128 => {

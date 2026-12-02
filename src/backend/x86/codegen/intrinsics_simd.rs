@@ -2946,14 +2946,16 @@ impl X86Codegen {
             FmsubaddPd132v256 => "vfmsubadd132pd",
             _ => unreachable!(),
         };
-        // SA-11: role placement per digit order; see `FmaRoleOrder`.
-        let (rm_idx, vvvv_idx, tied_idx) = match fma_role_order(inst) {
-            FmaRoleOrder::RmBVvvvCDstA => (1, 2, 0),
-            FmaRoleOrder::RmCVvvvADstB => (2, 0, 1),
-            FmaRoleOrder::RmBVvvvADstC => (1, 0, 2),
+        // SA-11: resolve (a, b, c) in operand order so unhomed operands keep
+        // their canonical scratch roles (a->ymm0, b->ymm1, c->ymm2) while
+        // deferred or homed operands stay in place without clobbering.
+        let (a, b, c) = self.ymm_sources_3(&args[0], &args[1], &args[2]);
+        let (rm, vvvv, tied) = match fma_role_order(inst) {
+            FmaRoleOrder::RmBVvvvCDstA => (b, c, a),
+            FmaRoleOrder::RmCVvvvADstB => (c, a, b),
+            FmaRoleOrder::RmBVvvvADstC => (b, a, c),
         };
-        let (rm, vvvv, dst) =
-            self.ymm_tied_sources_3(dest_ptr, &args[rm_idx], &args[vvvv_idx], &args[tied_idx]);
+        let dst = self.ymm_tied_dest(dest_ptr, rm, vvvv, tied);
         self.state
             .emit_fmt(format_args!("    {} %{rm}, %{vvvv}, %{dst}", inst));
         self.avx_store_dest_from(dest_ptr, dst);
@@ -2999,6 +3001,7 @@ impl X86Codegen {
             self.state.invalidate_vec_scratch_peephole();
             self.state.vec_evict_bank("ymm0");
             self.state.vec_evict_bank("ymm1");
+            self.state.vec_evict_bank("ymm2");
         }
         // binary 3-op
         let binary = |this: &mut Self, inst: &str, commutative: bool| {
@@ -3525,8 +3528,13 @@ mod avx_fp_order_tests {
     /// loading the tied operand never clobbers `%ymm0`.
     #[test]
     fn avx_fma_256_does_not_clobber_deferred_vvvv_in_ymm0() {
+        use crate::backend::state::StackSlot;
         let mut cg = X86Codegen::new();
         cg.state.vector_values.extend([0, 1, 2, 3]);
+        cg.state.value_locations.insert(0, StackSlot(-32));
+        cg.state.value_locations.insert(1, StackSlot(-64));
+        cg.state.value_locations.insert(2, StackSlot(-96));
+        cg.state.value_locations.insert(3, StackSlot(-128));
         cg.state.pending_vec_store = Some((2, "ymm0", true));
         cg.state.vec_last_store_val = Some(2);
         cg.state.vec_last_store_reg = true;
@@ -3542,8 +3550,41 @@ mod avx_fp_order_tests {
         );
         let out = &cg.state.out.buf;
         assert!(
-            out.contains("vfmsub132ps %ymm1, %ymm0, %ymm2"),
+            out.contains("vfmsub132ps %ymm2, %ymm0, %ymm1"),
             "tied operand must not overwrite deferred vvvv in %ymm0: {out}"
+        );
+        assert!(
+            !out.contains("-96(%rbp)"),
+            "deferred operand must not be flushed or reloaded from memory: {out}"
+        );
+    }
+
+    /// When the destination's assigned YMM home aliases `vvvv` (or `rm`),
+    /// `emit_avx_fma_256` must stage the tied operand in a disjoint scratch
+    /// register before writing back so `vvvv`/`rm` is not clobbered.
+    #[test]
+    fn avx_fma_256_does_not_clobber_homed_vvvv_matching_dest() {
+        let mut cg = X86Codegen::new();
+        cg.state.vector_values.extend([0, 1, 2, 3]);
+        cg.reg_assignments.insert(0, PhysReg(21)); // ymm3 (a / tied)
+        cg.reg_assignments.insert(1, PhysReg(22)); // ymm4 (b / rm)
+        cg.reg_assignments.insert(2, PhysReg(23)); // ymm5 (c / vvvv)
+        cg.reg_assignments.insert(3, PhysReg(23)); // ymm5 (dest aliases c)
+        cg.emit_avx_fma_256(
+            &Value(3),
+            &IntrinsicOp::FmsubPd132v256,
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(1)),
+                Operand::Value(Value(2)),
+            ],
+        );
+        let out = &cg.state.out.buf;
+        assert!(
+            out.contains("vmovdqa %ymm3, %ymm0")
+                && out.contains("vfmsub132pd %ymm4, %ymm5, %ymm0")
+                && out.contains("vmovdqa %ymm0, %ymm5"),
+            "dest aliasing vvvv must stage through scratch before writing back: {out}"
         );
     }
 
