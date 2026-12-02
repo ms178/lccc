@@ -2761,7 +2761,7 @@ mod tests {
     #[test]
     fn in_place_read_and_def_accumulator_promotes() {
         let mut f = IrFunction::new("acc_inplace".into(), IrType::I32, vec![], false);
-        f.blocks.push(bb(
+        f.blocks.push(block(
             0,
             vec![
                 Instruction::Alloca {
@@ -2839,7 +2839,7 @@ mod tests {
     #[test]
     fn memcpy_copy_bridging_promotes_both_and_deletes_memcpy() {
         let mut f = IrFunction::new("copy_bridge".into(), IrType::I32, vec![], false);
-        f.blocks.push(bb(
+        f.blocks.push(block(
             0,
             vec![
                 Instruction::Alloca {
@@ -2920,7 +2920,7 @@ mod tests {
     fn memcpy_to_memory_rewrites_to_vec_store_and_dead_copy_stays() {
         // Case 1: promoted src copied into an unpromoted pointer -> VecStore*.
         let mut f = IrFunction::new("copy_to_mem".into(), IrType::Void, vec![], false);
-        f.blocks.push(bb(
+        f.blocks.push(block(
             0,
             vec![
                 Instruction::Alloca {
@@ -2975,7 +2975,7 @@ mod tests {
         // Case 2: dead copy chain (`a` copied to unread `b`) must NOT promote
         // `a` so no zero-use register-result value is orphaned.
         let mut dead = IrFunction::new("dead_copy".into(), IrType::Void, vec![], false);
-        dead.blocks.push(bb(
+        dead.blocks.push(block(
             0,
             vec![
                 Instruction::Alloca {
