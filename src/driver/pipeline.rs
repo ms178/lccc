@@ -4525,7 +4525,13 @@ impl Driver {
                         // under -Os/-Oz, where RPO's fixed rel8 branch win is
                         // the priority.
                         if std::env::var("CCC_NO_ORDER_SEARCH").is_err() {
-                            crate::passes::block_order::optimize_block_order(func);
+                            crate::passes::block_order::optimize_block_order(
+                                func,
+                                crate::passes::block_order::Config::for_target(
+                                    self.target,
+                                    self.no_jump_tables,
+                                ),
+                            );
                         }
                     }
                 }

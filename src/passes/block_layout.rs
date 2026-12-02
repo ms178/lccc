@@ -1179,6 +1179,36 @@ fn is_instruction_line(line: &str) -> bool {
         && !t.ends_with(':')
 }
 
+/// Loop nesting depth of every block: one level per natural loop a block is
+/// in. Shared by every consumer of the layout's frequency estimate so the block
+/// chain builder and the block-order search cannot disagree about which block is
+/// hot -- two copies of this walk would be two chances to drift.
+///
+/// Entries past `func.blocks.len()` are `0`: a natural loop body can name a
+/// block id the function no longer has after dead-block elimination, and
+/// indexing the result with such an id must not panic.
+pub(crate) fn layout_loop_depths(func: &IrFunction) -> Vec<u32> {
+    let n = func.blocks.len();
+    let cfg = crate::ir::analysis::CfgAnalysis::build(func);
+    let loops = crate::passes::loop_analysis::merge_loops_by_header(
+        crate::passes::loop_analysis::find_natural_loops(
+            cfg.num_blocks,
+            &cfg.preds,
+            &cfg.succs,
+            &cfg.idom,
+        ),
+    );
+    let mut depth = vec![0u32; n];
+    for lp in &loops {
+        for &b in &lp.body {
+            if b < n {
+                depth[b] += 1;
+            }
+        }
+    }
+    depth
+}
+
 /// How often a block at loop nesting `depth` runs, as the layout estimates it:
 /// ten times per level, and a decade less for a block only an asm goto's
 /// label leads to (`reached_only_through_asm_goto_labels`) -- never, in a
@@ -1190,6 +1220,12 @@ fn block_frequency(depth: u32, out_of_line: bool) -> u64 {
     } else {
         frequency
     }
+}
+
+/// [`block_frequency`]'s estimate for a block that is not out of line: the
+/// value the block-order search weights with.
+pub(crate) fn layout_block_frequency(depth: u32) -> u64 {
+    block_frequency(depth, false)
 }
 
 /// Static cost of the block transitions a LAYOUT leaves without a
