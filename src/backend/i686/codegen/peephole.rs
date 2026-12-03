@@ -6539,23 +6539,21 @@ fn line_reg_use_def(store: &LineStore, infos: &[LineInfo], idx: usize) -> (u16, 
 /// preserves its upper three bytes. A whole-register merge-read would be safe
 /// but would unnecessarily disable the existing narrow-compare folds.
 fn gpr_byte_lanes(families: u16) -> u32 {
-    let mut lanes = 0;
-    for reg in 0..=REG_GP_MAX {
-        if families & (1u16 << reg) != 0 {
-            lanes |= 0xfu32 << (4 * reg);
-        }
-    }
-    lanes
+    // Spread eight family bits to nibble low bits, then fill each selected
+    // nibble. Constant work instead of eight branches at every line/query.
+    let mut bits = u32::from(families & 0xff);
+    bits = (bits | (bits << 12)) & 0x000f_000f;
+    bits = (bits | (bits << 6)) & 0x0303_0303;
+    bits = (bits | (bits << 3)) & 0x1111_1111;
+    bits * 15
 }
 
 fn gpr_lane_families(lanes: u32) -> u16 {
-    let mut families = 0;
-    for reg in 0..=REG_GP_MAX {
-        if lanes & (0xfu32 << (4 * reg)) != 0 {
-            families |= 1u16 << reg;
-        }
-    }
-    families
+    // OR each nibble down to its low bit, then undo the spreading above.
+    let mut bits = (lanes | (lanes >> 1) | (lanes >> 2) | (lanes >> 3)) & 0x1111_1111;
+    bits = (bits | (bits >> 3)) & 0x0303_0303;
+    bits = (bits | (bits >> 6)) & 0x000f_000f;
+    ((bits | (bits >> 12)) & 0xff) as u16
 }
 
 fn gp_operand_byte_lanes(operand: &str) -> Option<u32> {
@@ -6578,14 +6576,19 @@ fn gp_operand_byte_lanes(operand: &str) -> Option<u32> {
 }
 
 fn line_gpr_byte_use_def(store: &LineStore, infos: &[LineInfo], idx: usize) -> (u32, u32) {
-    let (uses, defs) = line_reg_use_def(store, infos, idx);
-    let fallback = (gpr_byte_lanes(uses), gpr_byte_lanes(defs));
+    // MOV/SETcc/zero-idiom rows are exact without the general oracle. Do
+    // not pay its eight-family scan, implicit-operands decode and merge
+    // analysis only to discard that answer on every common data move.
+    let fallback = || {
+        let (uses, defs) = line_reg_use_def(store, infos, idx);
+        (gpr_byte_lanes(uses), gpr_byte_lanes(defs))
+    };
     if infos[idx].kind == LineKind::InlineAsm {
-        return fallback;
+        return fallback();
     }
     let line = trimmed(store, &infos[idx], idx);
     let Some((mn, operands)) = line.split_once(' ') else {
-        return fallback;
+        return fallback();
     };
     if matches!(infos[idx].kind, LineKind::SetCC { .. }) {
         if let Some(dest) = gp_operand_byte_lanes(operands.trim()) {
@@ -6593,11 +6596,11 @@ fn line_gpr_byte_use_def(store: &LineStore, infos: &[LineInfo], idx: usize) -> (
         }
     }
     let Some((src, dst)) = operands.rsplit_once(',') else {
-        return fallback;
+        return fallback();
     };
     let (src, dst) = (src.trim(), dst.trim());
     let Some(writes) = gp_operand_byte_lanes(dst) else {
-        return fallback;
+        return fallback();
     };
     if matches!(mn, "xorl" | "xorw" | "xorb" | "subl" | "subw" | "subb") && src == dst {
         return (0, writes);
@@ -6621,7 +6624,7 @@ fn line_gpr_byte_use_def(store: &LineStore, infos: &[LineInfo], idx: usize) -> (
         };
         return (reads, writes);
     }
-    fallback
+    fallback()
 }
 
 fn direct_jump_target(line: &str) -> Option<&str> {
@@ -18200,6 +18203,16 @@ mod tests {
             assert_eq!(gpr_lane_families(gpr_byte_lanes(families)), families);
         }
         assert_eq!(gpr_byte_lanes(255), u32::MAX);
+        // Exhaust every four-nibble pattern in both halves, independently
+        // checking projection against the plain definition (not its inverse).
+        for low in 0..=u32::from(u16::MAX) {
+            for lanes in [low, low << 16, low | ((!low & 0xffff) << 16)] {
+                let expected = (0..8).fold(0u16, |mask, reg| {
+                    mask | (u16::from(lanes & (0xf << (4 * reg)) != 0) << reg)
+                });
+                assert_eq!(gpr_lane_families(lanes), expected);
+            }
+        }
         for (op, reads, writes) in [
             ("movw 4(%eax,%ecx,2), %dx", 0x00ff, 0x0300),
             ("movb %ah, %cl", 0x0002, 0x0010),
