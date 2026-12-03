@@ -148,7 +148,7 @@ impl Context<'_> {
                     (tb.0 & fb.0, tb.1 & fb.1)
                 }
             },
-            Some(Instruction::UnaryOp { op, src, ty: t, .. }) if same_width_scalar(*t, ty) => {
+            Some(Instruction::UnaryOp { op, ty: t, .. }) if same_width_scalar(*t, ty) => {
                 match op {
                     IrUnaryOp::Parity => (mask ^ 1, 0),
                     IrUnaryOp::Popcount
@@ -156,10 +156,14 @@ impl Context<'_> {
                     | IrUnaryOp::ClzNonZero
                     | IrUnaryOp::Ctz
                     | IrUnaryOp::CtzNonZero => {
-                        let sw = self
-                            .def(*src)
-                            .and_then(|d| d.result_type())
-                            .map_or(w, |st| st.size() * 8);
+                        // The back ends scan at the operation's own `ty` (the
+                        // mnemonic is chosen from it), so that width -- `w`,
+                        // which `same_width_scalar` made equal to it -- is the
+                        // bound on the count. The type of whatever produced
+                        // the source is not: a narrower source reaches the
+                        // scan extended, and a 64-bit CLZ of a value that was
+                        // computed in 32 bits can still answer 63.
+                        let sw = w;
                         let max_val = match op {
                             IrUnaryOp::ClzNonZero | IrUnaryOp::CtzNonZero => sw.saturating_sub(1),
                             _ => sw,
@@ -1366,8 +1370,13 @@ fn fold_bzhi_mask(inst: &Instruction, cx: &Context<'_>, facts: &Facts) -> Option
                 ty: mty,
                 ..
             }) if mty.is_integer() && mty.size() * 8 == mw => {
+                // `mask = a ^ ring` is `~a`, so the BZHI shape is
+                // `~(-1 << count) == (1 << count) - 1` and the shifted base is
+                // the all-ones `ring`.  `(1 << count) ^ ring` is `~(1 << count)`
+                // -- "clear one bit", NOT a low-bits mask -- and must never
+                // reach the BZHI rewrite.
                 if const_in_ring(*b, mw) == Some(ring) {
-                    (*a, 1u64)
+                    (*a, ring)
                 } else if const_in_ring(*a, mw) == Some(ring) {
                     (*b, ring)
                 } else {
@@ -1421,15 +1430,22 @@ fn fold_bzhi_mask(inst: &Instruction, cx: &Context<'_>, facts: &Facts) -> Option
         if !scalar(count_ty) {
             continue;
         }
-        let req_zero: u64 = if signed_shl_ext {
-            0xF0
-        } else if sw == 64 {
-            0xC0
-        } else {
-            0xE0
-        };
+        // BZHI reads its index modulo 256, so the count must be provably
+        // below the mask width. A sign-extended `1 << count` needs the
+        // stricter `count < 31`: at `count == 31` the 32-bit shift result is
+        // negative and its 64-bit sign extension is not a low-bits mask. That
+        // is `(kz & 0xE0) == 0xE0` (below 32) plus at least one of bits 0..=4
+        // known zero (not 31), which admits every `count & 30`-style index the
+        // old `count < 16` bound refused.
         let (kz, _) = cx.known(*count, count_ty, facts, 8);
-        if (kz & req_zero) == req_zero {
+        let count_in_range = if signed_shl_ext {
+            (kz & 0xE0) == 0xE0 && (kz & 0x1F) != 0
+        } else if sw == 64 {
+            (kz & 0xC0) == 0xC0
+        } else {
+            (kz & 0xE0) == 0xE0
+        };
+        if count_in_range {
             return Some(vec![bin(*dest, IrBinOp::Bzhi, x, *count, *ty)]);
         }
     }

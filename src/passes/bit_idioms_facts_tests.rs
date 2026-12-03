@@ -1592,3 +1592,217 @@ fn bzhi_synthesized_only_for_bounded_single_use_masks_when_bmi2_enabled() {
         }
     )));
 }
+
+/// The Xor arm of `fold_bzhi_mask` sees `mask = a ^ ring` (an all-ones
+/// constant), which is `~a`.  Only `a == ring << count` makes that a low-bits
+/// mask; `a == 1 << count` makes it `~(1 << count)` -- "clear one bit" -- and
+/// BZHI would compute a different value.
+#[test]
+fn bzhi_xor_ring_arm_requires_an_all_ones_shifted_base() {
+    use crate::ir::reexports::{BasicBlock, BlockId, Terminator};
+    let finish = |b: Builder, name: &str, out: Operand| {
+        let mut f = IrFunction::new(name.into(), IrType::U64, vec![], false);
+        f.blocks = vec![BasicBlock {
+            label: BlockId(0),
+            instructions: b.insts,
+            source_spans: vec![],
+            source_inline_ids: Vec::new(),
+            terminator: Terminator::Return(Some(out)),
+        }];
+        f.next_value_id = b.next;
+        f
+    };
+    let has_bzhi = |f: &IrFunction| {
+        f.blocks[0].instructions.iter().any(|i| {
+            matches!(
+                i,
+                Instruction::BinOp {
+                    op: IrBinOp::Bzhi,
+                    ..
+                }
+            )
+        })
+    };
+
+    // Negative: `x & ((1ULL << (n & 63)) ^ ~0ULL)` == `x & ~(1ULL << n)`.
+    // For x = 0b1011, n = 2 the source is 0b1011 and BZHI(x, 2) is 0b0011.
+    let mut b = Builder::new(IrType::U64);
+    let cnt = b.bin(IrBinOp::And, v(1), b.c(63));
+    let one_shl = b.bin(IrBinOp::Shl, b.c(1), cnt);
+    let mask = b.bin(IrBinOp::Xor, one_shl, b.c(u64::MAX));
+    let out = b.bin(IrBinOp::And, v(0), mask);
+    let mut f_clear = finish(b, "bzhi_xor_clear", out);
+    run_with_bmi2(&mut f_clear, true);
+    assert!(
+        !has_bzhi(&f_clear),
+        "clear-one-bit mask became BZHI: {:?}",
+        f_clear.blocks[0].instructions
+    );
+
+    // The operand order must not matter: `ring ^ (1 << n)` is the same value.
+    let mut b = Builder::new(IrType::U64);
+    let cnt = b.bin(IrBinOp::And, v(1), b.c(63));
+    let one_shl = b.bin(IrBinOp::Shl, b.c(1), cnt);
+    let mask = b.bin(IrBinOp::Xor, b.c(u64::MAX), one_shl);
+    let out = b.bin(IrBinOp::And, v(0), mask);
+    let mut f_clear_swapped = finish(b, "bzhi_xor_clear_swapped", out);
+    run_with_bmi2(&mut f_clear_swapped, true);
+    assert!(
+        !has_bzhi(&f_clear_swapped),
+        "clear-one-bit mask became BZHI: {:?}",
+        f_clear_swapped.blocks[0].instructions
+    );
+
+    // Positive control: `x & ((~0ULL << (n & 63)) ^ ~0ULL)` == `x & ~(~0ULL << n)`
+    // is the low-bits mask, and BZHI is exact for it.
+    let mut b = Builder::new(IrType::U64);
+    let cnt = b.bin(IrBinOp::And, v(1), b.c(63));
+    let ring_shl = b.bin(IrBinOp::Shl, b.c(u64::MAX), cnt);
+    let mask = b.bin(IrBinOp::Xor, ring_shl, b.c(u64::MAX));
+    let out = b.bin(IrBinOp::And, v(0), mask);
+    let mut f_low = finish(b, "bzhi_xor_low", out);
+    run_with_bmi2(&mut f_low, true);
+    assert!(
+        has_bzhi(&f_low),
+        "low-bits mask did not become BZHI: {:?}",
+        f_low.blocks[0].instructions
+    );
+}
+
+/// A peeled 32-bit shift widened to 64 bits is a low-bits mask only while the
+/// 32-bit `1 << count` is non-negative: `count <= 30` for the sign-extending
+/// cast (`count == 31` is INT_MIN, whose 64-bit extension is not a low mask),
+/// `count <= 31` for the zero-extending one.
+#[test]
+fn bzhi_peeled_32_bit_shift_admits_counts_up_to_its_sign_limit() {
+    use crate::ir::reexports::{BasicBlock, BlockId, Terminator};
+    let build = |name: &str, from_ty: IrType, count_mask: i32| {
+        let mut b = Builder::new(IrType::U64);
+        let cnt = b.push(|dest| {
+            bin(
+                dest,
+                IrBinOp::And,
+                v(1),
+                Operand::Const(IrConst::I32(count_mask)),
+                IrType::I32,
+            )
+        });
+        let shl = b.push(|dest| {
+            bin(
+                dest,
+                IrBinOp::Shl,
+                Operand::Const(IrConst::I32(1)),
+                cnt,
+                IrType::I32,
+            )
+        });
+        let ext = b.push(|dest| Instruction::Cast {
+            dest,
+            src: shl,
+            from_ty,
+            to_ty: IrType::I64,
+        });
+        let mask = b.bin(IrBinOp::Sub, ext, b.c(1));
+        let out = b.bin(IrBinOp::And, v(0), mask);
+        let mut f = IrFunction::new(name.into(), IrType::U64, vec![], false);
+        f.blocks = vec![BasicBlock {
+            label: BlockId(0),
+            instructions: b.insts,
+            source_spans: vec![],
+            source_inline_ids: Vec::new(),
+            terminator: Terminator::Return(Some(out)),
+        }];
+        f.next_value_id = b.next;
+        f
+    };
+    let has_bzhi = |f: &IrFunction| {
+        f.blocks[0].instructions.iter().any(|i| {
+            matches!(
+                i,
+                Instruction::BinOp {
+                    op: IrBinOp::Bzhi,
+                    ..
+                }
+            )
+        })
+    };
+
+    // Sign-extending: `n & 30` is at most 30 -> BZHI.
+    let mut f30 = build("bzhi_sext_30", IrType::I32, 30);
+    run_with_bmi2(&mut f30, true);
+    assert!(
+        has_bzhi(&f30),
+        "count <= 30 must fold: {:?}",
+        f30.blocks[0].instructions
+    );
+
+    // Sign-extending: `n & 31` can be 31, where the mask is 0xFFFFFFFF7FFFFFFF.
+    let mut f31s = build("bzhi_sext_31", IrType::I32, 31);
+    run_with_bmi2(&mut f31s, true);
+    assert!(
+        !has_bzhi(&f31s),
+        "count == 31 sign-extends to a non-mask: {:?}",
+        f31s.blocks[0].instructions
+    );
+
+    // Zero-extending: 31 is fine (0x80000000 - 1 is the low 31 bits), 63 is not.
+    let mut f31u = build("bzhi_zext_31", IrType::U32, 31);
+    run_with_bmi2(&mut f31u, true);
+    assert!(
+        has_bzhi(&f31u),
+        "count <= 31 must fold: {:?}",
+        f31u.blocks[0].instructions
+    );
+    let mut f63u = build("bzhi_zext_63", IrType::U32, 63);
+    run_with_bmi2(&mut f63u, true);
+    assert!(
+        !has_bzhi(&f63u),
+        "count can exceed the 32-bit shift: {:?}",
+        f63u.blocks[0].instructions
+    );
+}
+
+#[test]
+fn count_bounds_follow_the_width_the_operation_reads() {
+    // POPCOUNT / CLZ scan at the `UnaryOp`'s own `ty`, so that width bounds
+    // the result.  The width of whatever produced the source does not: a
+    // narrower source reaches the scan extended.
+    let mut b = Builder::new(IrType::U64);
+    let narrow = b.push(|dest| bin(dest, IrBinOp::Add, v(0), v(1), IrType::I32));
+    let pop = b.push(|dest| Instruction::UnaryOp {
+        dest,
+        op: IrUnaryOp::Popcount,
+        src: narrow,
+        ty: IrType::U64,
+    });
+    // A 64-bit count is 0..=64: bits 0..=6 unknown, the rest zero.
+    assert_eq!(
+        b.known(pop, IrType::U64, &Facts(vec![])),
+        (u64::MAX & !0x7f, 0)
+    );
+    let clz = b.push(|dest| Instruction::UnaryOp {
+        dest,
+        op: IrUnaryOp::ClzNonZero,
+        src: narrow,
+        ty: IrType::U64,
+    });
+    // A nonzero 64-bit value has at most 63 leading zeros: bit 6 is reachable.
+    assert_eq!(
+        b.known(clz, IrType::U64, &Facts(vec![])),
+        (u64::MAX & !0x3f, 0)
+    );
+
+    // The operation's own width still bounds a same-width source.
+    let mut b = Builder::new(IrType::U32);
+    let wide = b.push(|dest| bin(dest, IrBinOp::Add, v(0), v(1), IrType::U32));
+    let pop = b.push(|dest| Instruction::UnaryOp {
+        dest,
+        op: IrUnaryOp::Popcount,
+        src: wide,
+        ty: IrType::U32,
+    });
+    assert_eq!(
+        b.known(pop, IrType::U32, &Facts(vec![])),
+        (0xffff_ffff & !0x3f, 0)
+    );
+}

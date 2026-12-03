@@ -4025,16 +4025,21 @@ pub(crate) fn lower_surviving_popcount_predicates(
                     ty,
                     ..
                 } if ty.is_integer() && matches!(ty.size(), 1 | 2 | 4 | 8) => {
-                    let src_ty = match src {
+                    // The rewrite runs at the width POPCOUNT reads its operand
+                    // at -- `ty` -- not at the source value's own type.  A
+                    // narrower source reaches POPCOUNT extended, and a
+                    // sign-extended one would answer differently at its own
+                    // width (`0x80000000` has one bit as I32 and 33 as I64).
+                    let src_is_integer = match src {
                         Operand::Value(sv) => defs
                             .get(sv.0 as usize)
                             .and_then(|d| d.as_ref())
                             .and_then(|d| d.result_type())
-                            .unwrap_or(*ty),
-                        Operand::Const(_) => *ty,
+                            .is_none_or(|t| t.is_integer()),
+                        Operand::Const(_) => true,
                     };
-                    if src_ty.is_integer() && matches!(src_ty.size(), 1 | 2 | 4 | 8) {
-                        return Some((*src, src_ty.to_unsigned()));
+                    if src_is_integer {
+                        return Some((*src, ty.to_unsigned()));
                     }
                     return None;
                 }

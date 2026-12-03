@@ -17,19 +17,23 @@
 //!      memory loads, zero jump tables, zero indirect branches.
 //!    - For general `{v0, v1}` with arbitrary `default`, emits two `Select`s.
 //!
-//! 2. **2-bit / 4-bit / 8-bit Affine-Packed Immediate LUT (`span * k <= word_bits`,
+//! 2. **2-bit / 4-bit / 8-bit Affine-Packed Immediate LUT (`span * k <= 64`,
 //!    `k in {2, 4, 8}`)**:
 //!    When all in-range constants lie within `[base, base + (2^k - 1)]`, packs
-//!    all `span` `k`-bit unsigned deltas into a single 64-bit (or 32-bit on
-//!    ILP32) immediate constant:
+//!    all `span` `k`-bit unsigned deltas into one 64-bit immediate constant
+//!    (`span * k <= 32` is a single ILP32 word; `32 < span * k <= 64` is a
+//!    split-dword pair, see below):
 //!      `shift = idx << log2(k)`
 //!      `delta = (packed >>_u shift) & ((1 << k) - 1)`
 //!      `in_val = base + delta`
 //!      `res = Select(in_range, in_val, default_val)`
-//!    `LShr` is total: its count is reduced modulo the word width. In range,
-//!    `shift < span * k <= word_bits`, so the selected entry is exact. Out of
-//!    range, the final select discards the extracted value. No index clamp is
-//!    needed, and extraction remains independent of the range comparison.
+//!    In range, `shift < span * k <= 64`, so the selected entry is exact. Out
+//!    of range, the final select discards the extracted value. No index clamp
+//!    is needed, and extraction remains independent of the range comparison.
+//!    On ILP32 a 33..=64-bit table is two dwords: the index selects the dword
+//!    (`idx < 32 / k`) and is masked to its half before shifting, so the shift
+//!    amount stays below the word width and the lookup does not depend on how
+//!    a backend treats an over-wide count.
 //!
 //! Pass name for `CCC_DISABLE_PASSES`: `"switch_lut"`.
 
@@ -131,13 +135,12 @@ pub(crate) fn run_function(func: &mut IrFunction, is_32bit: bool) -> usize {
     if func.blocks.len() < 2 {
         return 0;
     }
-    let word_bits: u64 = if is_32bit { 32 } else { 64 };
     let mut next_vid = func.max_value_id().saturating_add(1);
     let mut changes = 0usize;
     let definitions = SwitchDefinitions::collect(func);
 
     loop {
-        let Some(plan) = find_next_plan(func, word_bits, &definitions) else {
+        let Some(plan) = find_next_plan(func, &definitions) else {
             break;
         };
         apply_plan(func, plan, is_32bit, &mut next_vid);
@@ -150,11 +153,7 @@ pub(crate) fn run_function(func: &mut IrFunction, is_32bit: bool) -> usize {
     changes
 }
 
-fn find_next_plan(
-    func: &IrFunction,
-    word_bits: u64,
-    definitions: &SwitchDefinitions,
-) -> Option<SwitchPlan> {
+fn find_next_plan(func: &IrFunction, definitions: &SwitchDefinitions) -> Option<SwitchPlan> {
     // Return paths can change after a plan; rebuild this memo each iteration.
     let mut returns = FxHashMap::default();
     let mut label_to_idx: FxHashMap<BlockId, usize> =
@@ -218,7 +217,6 @@ fn find_next_plan(
             cases,
             *default,
             *sw_ty,
-            word_bits,
             &label_to_idx,
             &pred_edges,
             definitions,
@@ -239,7 +237,6 @@ fn analyze_switch(
     cases: &[(i64, BlockId)],
     default: BlockId,
     sw_ty: IrType,
-    word_bits: u64,
     label_to_idx: &FxHashMap<BlockId, usize>,
     pred_edges: &FxHashMap<BlockId, usize>,
     definitions: &SwitchDefinitions,
@@ -321,7 +318,7 @@ fn analyze_switch(
         table[offset as usize] = cv;
     }
 
-    let encoding = choose_encoding(&table, def_val, word_bits)?;
+    let encoding = choose_encoding(&table, def_val)?;
     let narrow_val = if matches!(&encoding, LutEncoding::TwoVal { .. }) {
         promoted_narrow_source(definitions, val, sw_ty, cases)
     } else {
@@ -585,7 +582,7 @@ fn try_collect_join_phi(
     None
 }
 
-fn choose_encoding(table: &[i64], def_val: i64, word_bits: u64) -> Option<LutEncoding> {
+fn choose_encoding(table: &[i64], def_val: i64) -> Option<LutEncoding> {
     let span = table.len() as u64;
     if span == 0 || span > 64 {
         return None;
@@ -638,10 +635,11 @@ fn choose_encoding(table: &[i64], def_val: i64, word_bits: u64) -> Option<LutEnc
     } else {
         return None;
     };
+    // A packed table may span 64 bits: on LP64 that is one word, on ILP32 the
+    // emitter splits it into two dwords (`emit_packed_lookup`).
     if span.checked_mul(bits_per_entry)? > 64 {
         return None;
     }
-    let _ = word_bits;
     let entry_mask = (1u64 << bits_per_entry) - 1;
     let mut packed = 0u64;
     for (i, &v) in table.iter().enumerate() {
@@ -1167,6 +1165,35 @@ fn emit_packed_lookup(
     def_val: i64,
     next_vid: &mut u32,
 ) -> Value {
+    // A table of up to 64 packed bits does not fit one ILP32 word, so it is
+    // split into two dwords: the index selects the dword, and the entry is
+    // shifted out of the selected dword.  Masking the index to its half keeps
+    // the shift amount strictly below the word width, so the lookup is exact
+    // under ANY shift-count semantics (the x86 backends mask the count to five
+    // bits, which made the unmasked form accidentally right; the IR itself
+    // promises nothing about an over-wide count, and one `and` buys a
+    // well-defined lookup).
+    let total_bits = table_span << shift_log2;
+    let split = is_32bit && total_bits > 32;
+    let half_entries = 32u64 >> shift_log2;
+    let shift_src = if split {
+        let in_half = fresh(next_vid);
+        push_inst(
+            block,
+            tracked,
+            span,
+            Instruction::BinOp {
+                dest: in_half,
+                op: IrBinOp::And,
+                lhs: idx,
+                rhs: make_word_const(half_entries - 1, is_32bit),
+                ty: word_ty,
+            },
+        );
+        Operand::Value(in_half)
+    } else {
+        idx
+    };
     let shift_amt = fresh(next_vid);
     push_inst(
         block,
@@ -1175,19 +1202,17 @@ fn emit_packed_lookup(
         Instruction::BinOp {
             dest: shift_amt,
             op: IrBinOp::Shl,
-            lhs: idx,
+            lhs: shift_src,
             rhs: make_word_const(shift_log2 as u64, is_32bit),
             ty: word_ty,
         },
     );
-    let total_bits = table_span << shift_log2;
-    let packed_word = if is_32bit && total_bits > 32 {
+    let packed_word = if split {
         let lo32 = packed as u32;
         let hi32 = (packed >> 32) as u32;
         if lo32 == hi32 {
-            Operand::Const(IrConst::I32(lo32 as i32))
+            make_word_const(lo32 as u64, is_32bit)
         } else {
-            let half_entries = 32u64 >> shift_log2;
             let in_lo = fresh(next_vid);
             push_inst(
                 block,
@@ -1197,8 +1222,8 @@ fn emit_packed_lookup(
                     dest: in_lo,
                     op: IrCmpOp::Ult,
                     lhs: idx,
-                    rhs: Operand::Const(IrConst::I32(half_entries as i32)),
-                    ty: IrType::U32,
+                    rhs: make_word_const(half_entries, is_32bit),
+                    ty: word_ty,
                 },
             );
             let chosen = fresh(next_vid);
@@ -1209,9 +1234,9 @@ fn emit_packed_lookup(
                 Instruction::Select {
                     dest: chosen,
                     cond: Operand::Value(in_lo),
-                    true_val: Operand::Const(IrConst::I32(lo32 as i32)),
-                    false_val: Operand::Const(IrConst::I32(hi32 as i32)),
-                    ty: IrType::U32,
+                    true_val: make_word_const(lo32 as u64, is_32bit),
+                    false_val: make_word_const(hi32 as u64, is_32bit),
+                    ty: word_ty,
                 },
             );
             Operand::Value(chosen)
@@ -1938,6 +1963,49 @@ mod tests {
                 .count(),
             1,
             "{insts:#?}"
+        );
+        // The shift amount must be provably below the word width: `Shl` of an
+        // index masked to its half, never the raw index.  `k = 4` here, so the
+        // half holds 8 entries and the mask is 7.
+        let shr = insts
+            .iter()
+            .find_map(|i| match i {
+                Instruction::BinOp {
+                    op: IrBinOp::LShr,
+                    rhs: Operand::Value(amt),
+                    ..
+                } => Some(*amt),
+                _ => None,
+            })
+            .expect("packed lookup must shift");
+        let shl_lhs = insts
+            .iter()
+            .find_map(|i| match i {
+                Instruction::BinOp {
+                    dest,
+                    op: IrBinOp::Shl,
+                    lhs: Operand::Value(src),
+                    ..
+                } if *dest == shr => Some(*src),
+                _ => None,
+            })
+            .expect("the shift amount must be `index << log2(k)`");
+        let masked = insts.iter().any(|i| {
+            matches!(
+                i,
+                Instruction::BinOp {
+                    dest,
+                    op: IrBinOp::And,
+                    lhs: Operand::Value(_),
+                    rhs: Operand::Const(IrConst::I32(7)),
+                    ty: IrType::U32,
+                    ..
+                } if *dest == shl_lhs
+            )
+        });
+        assert!(
+            masked,
+            "split-dword shift amount must be masked to its half: {insts:#?}"
         );
     }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Differential gate for folding a redundant self-TEST into a sign-only
-# conditional move (x86-64) or conditional branch (i686).
+# conditional move (x86-64 and i686).
 #
 #   arithmetic result; test R,R; cmovge/cmovl   -> cmovns/cmovs, TEST gone
 #   arithmetic result; test R,R; jl/jge          -> js/jns, TEST gone
@@ -190,9 +190,12 @@ else
 fi
 
 # ------------------------------------------------------------------ i686 ----
-# The 32-bit backend lowers the same source to branches rather than CMOVs.
-# The identical algebraic law applies to `jl`/`jge`, with a CFG proof that no
-# later path reads the producer's divergent CF/OF/AF before a complete writer.
+# The 32-bit backend lowers the same source to a branch.  The identical
+# algebraic law applies to `jl`/`jge`, with a CFG proof that no later path
+# reads the producer's divergent CF/OF/AF before a complete writer; the
+# select-diamond fold then makes the branchless select out of what is left
+# (`subl; js` -> `subl; movl $0, %eax; cmovs`), so i686 reaches the same
+# shape as x86-64 and as the oracles.
 if timeout 120 "$lccc" -O2 -fwrapv -m32 -S "$FIXTURE" -o "$harness/lccc-i686-O2.s" \
     >"$harness/lccc-i686-O2.compile.log" 2>&1; then
     if timeout 120 env CCC_NO_I686_SIGN_JCC=1 "$lccc" -O2 -fwrapv -m32 -S "$FIXTURE" \
@@ -201,13 +204,16 @@ if timeout 120 "$lccc" -O2 -fwrapv -m32 -S "$FIXTURE" -o "$harness/lccc-i686-O2.
             || fail "i686 kill switch did not restore nonnegative_difference's TEST"
         ! function_has "$harness/lccc-i686-O2.s" nonnegative_difference 'testl' \
             || fail "i686 nonnegative_difference still contains a redundant TEST"
-        # This backend lowers both the `>= 0` and `< 0` selects to a `jl` with
-        # swapped arms, so both consume the sign flag as `js`.  The `jge` ->
-        # `jns` spelling is pinned separately by the i686 peephole unit test.
-        function_has "$harness/lccc-i686-O2.s" nonnegative_difference 'js ' \
-            || fail "i686 nonnegative_difference must use js"
-        function_has "$harness/lccc-i686-O2.s" negative_difference 'js ' \
-            || fail "i686 negative_difference must use js"
+        ! function_has "$harness/lccc-i686-O2.s" negative_difference 'testl' \
+            || fail "i686 negative_difference still contains a redundant TEST"
+        # Both selects consume the producer's own sign flag: `cmovns` keeps
+        # the difference when it is nonnegative, `cmovs` when it is negative.
+        # The `jl`/`jge` -> `js`/`jns` spelling of the sign fold itself is
+        # pinned separately by the i686 peephole unit tests.
+        function_has "$harness/lccc-i686-O2.s" nonnegative_difference 'cmovns' \
+            || fail "i686 nonnegative_difference must use cmovns"
+        function_has "$harness/lccc-i686-O2.s" negative_difference 'cmovs' \
+            || fail "i686 negative_difference must use cmovs"
         function_has "$harness/lccc-i686-O2.s" positive_difference 'testl' \
             || fail "i686 strict-positive control must keep its TEST"
     else

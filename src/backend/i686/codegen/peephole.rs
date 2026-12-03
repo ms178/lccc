@@ -8418,59 +8418,102 @@ fn eliminate_redundant_test_i686(store: &mut LineStore, infos: &mut [LineInfo]) 
 /// TEST would install).  All other conditions, width mismatches, redefinitions,
 /// barriers and unknown flag readers refuse conservatively.
 ///
-/// The i686 backend lowers ternary selections to branches, not CMOVs, so this
-/// is the 32-bit twin of the x86-64 `fold_arithmetic_test_sign_cmov` pass.  It
-/// runs after the exact logical self-test eliminator (which already removes the
-/// TEST for `and`/`or`/`xor`) and before the sext/test fusion, with its own
-/// kill switch so an A/B can attribute the rewrite on its own.
+/// The i686 backend lowers ternary selections to branches, and the
+/// select-diamond fold (`fold_select_diamond_cmov`) later turns the cheap ones
+/// into CMOV/SETCC sequences, so the consumer of TEST's flags is a conditional
+/// branch, a conditional move or a byte set.  This is the 32-bit twin of the
+/// x86-64 `fold_arithmetic_test_sign_cmov` pass.  It runs after the exact
+/// logical self-test eliminator (which already removes the TEST for
+/// `and`/`or`/`xor`) and before the sext/test fusion, with its own kill switch
+/// so an A/B can attribute the rewrite on its own.
 ///
-/// Proof obligation after the branch: deleting TEST exposes the arithmetic
-/// producer's CF/OF/AF.  A bounded CFG walk from BOTH successors must reach a
-/// complete flag writer or a return without meeting another flag reader or an
+/// The select-diamond fold leaves its own `movl $0, %D` / false-arm move
+/// between the TEST and the CMOV it emits, so the scan bridges a bounded run of
+/// flag-neutral instructions (never a barrier) to reach the consumer.
+///
+/// Proof obligation after the consumer: deleting TEST exposes the arithmetic
+/// producer's CF/OF/AF.  A bounded CFG walk from EVERY successor of the
+/// consumer (both arms of a branch, the fall-through of a CMOV/SETCC) must reach
+/// a complete flag writer or a return without meeting another flag reader or an
 /// unresolvable edge.  This is stricter than the x86-64 ZF/SF/PF consumer
-/// licence and is cheap because i686 branches stay inside small generated
-/// blocks; it keeps the default-deny model of this module intact.
+/// licence and is cheap because i686 blocks stay small; it keeps the
+/// default-deny model of this module intact.
+/// Parse `testl %R, %R` -> the tested GP family.  A byte/word form is
+/// refused: the sign bit would live at a different position.
+fn sign_fold_self_test_reg(s: &str) -> Option<RegId> {
+    let rest = s.strip_prefix("testl ")?;
+    let comma = crate::backend::peephole_common::last_top_level_comma(rest.as_bytes())?;
+    let a = rest[..comma].trim();
+    let b = rest[comma + 1..].trim();
+    if a != b || !a.starts_with('%') || a.contains('(') {
+        return None;
+    }
+    let fam = register_family(a);
+    (fam <= REG_GP_MAX && fam != REG_ESP).then_some(fam)
+}
+
+/// Parse a result-producing ALU op -> (destination family, exact-flags).
+/// `exact` is true for `and`/`or`/`xor`, whose CF and OF are cleared
+/// exactly as TEST clears them; false for `add`/`sub`/`inc`/`dec`/`neg`,
+/// which agree with TEST only on ZF/SF/PF.
+fn sign_fold_arithmetic_writer(s: &str) -> Option<(RegId, bool)> {
+    let (mnem, rest) = s.split_once(' ')?;
+    let exact = match mnem {
+        "subl" | "addl" | "incl" | "decl" | "negl" => false,
+        "andl" | "orl" | "xorl" => true,
+        _ => return None,
+    };
+    let dest = if matches!(mnem, "incl" | "decl" | "negl") {
+        rest.trim()
+    } else {
+        let comma = crate::backend::peephole_common::last_top_level_comma(rest.as_bytes())?;
+        rest[comma + 1..].trim()
+    };
+    if !dest.starts_with('%') || dest.contains('(') {
+        return None;
+    }
+    let fam = register_family(dest);
+    (fam <= REG_GP_MAX && fam != REG_ESP).then_some((fam, exact))
+}
+
+/// Whether the sign fold rewrites a consumer of condition `cc` whose TEST
+/// follows a producer with `exact` flags: every sign-only predicate, plus the
+/// strict ones when the producer's CF/OF already match TEST's.
+fn sign_fold_consumes(cc: &str, exact: bool) -> bool {
+    let canonical = match cc {
+        "nge" => "l",
+        "nl" => "ge",
+        "nle" => "g",
+        "ng" => "le",
+        other => other,
+    };
+    matches!(canonical, "l" | "ge") || (exact && matches!(canonical, "g" | "le"))
+}
+
+/// The redundant self-TEST the sign fold consumes, at line `test_idx`: a
+/// `testl %R, %R` whose immediately preceding real instruction is an
+/// arithmetic writer of `%R` (a barrier, a label or any other writer between
+/// the two ends the proof).  Returns the producer's `exact` flag.
+fn sign_foldable_test(store: &LineStore, infos: &[LineInfo], test_idx: usize) -> Option<bool> {
+    let fam = sign_fold_self_test_reg(trimmed(store, &infos[test_idx], test_idx))?;
+    let mut p = test_idx;
+    while p > 0 {
+        p -= 1;
+        if steps_over_line(store, infos, p) {
+            continue;
+        }
+        break;
+    }
+    if p >= test_idx || infos[p].is_barrier() {
+        return None;
+    }
+    let (pfam, exact) = sign_fold_arithmetic_writer(trimmed(store, &infos[p], p))?;
+    (pfam == fam).then_some(exact)
+}
+
 fn fold_arithmetic_test_sign_jcc_i686(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
     if std::env::var_os("CCC_NO_I686_SIGN_JCC").is_some() {
         return false;
-    }
-
-    /// Parse `testl %R, %R` -> the tested GP family.  A byte/word form is
-    /// refused: the sign bit would live at a different position.
-    fn self_test_l(s: &str) -> Option<RegId> {
-        let rest = s.strip_prefix("testl ")?;
-        let comma = crate::backend::peephole_common::last_top_level_comma(rest.as_bytes())?;
-        let a = rest[..comma].trim();
-        let b = rest[comma + 1..].trim();
-        if a != b || !a.starts_with('%') || a.contains('(') {
-            return None;
-        }
-        let fam = register_family(a);
-        (fam <= REG_GP_MAX && fam != REG_ESP).then_some(fam)
-    }
-
-    /// Parse a result-producing ALU op -> (destination family, exact-flags).
-    /// `exact` is true for `and`/`or`/`xor`, whose CF and OF are cleared
-    /// exactly as TEST clears them; false for `add`/`sub`/`inc`/`dec`/`neg`,
-    /// which agree with TEST only on ZF/SF/PF.
-    fn arithmetic_result_writer(s: &str) -> Option<(RegId, bool)> {
-        let (mnem, rest) = s.split_once(' ')?;
-        let exact = match mnem {
-            "subl" | "addl" | "incl" | "decl" | "negl" => false,
-            "andl" | "orl" | "xorl" => true,
-            _ => return None,
-        };
-        let dest = if matches!(mnem, "incl" | "decl" | "negl") {
-            rest.trim()
-        } else {
-            let comma = crate::backend::peephole_common::last_top_level_comma(rest.as_bytes())?;
-            rest[comma + 1..].trim()
-        };
-        if !dest.starts_with('%') || dest.contains('(') {
-            return None;
-        }
-        let fam = register_family(dest);
-        (fam <= REG_GP_MAX && fam != REG_ESP).then_some((fam, exact))
     }
 
     /// A writer that redefines EVERY arithmetic flag, so the CF/OF/AF
@@ -8505,16 +8548,83 @@ fn fold_arithmetic_test_sign_jcc_i686(store: &mut LineStore, infos: &mut [LineIn
             || matches!(m, "cltd" | "cwtl" | "cbtw" | "cld" | "std")
     }
 
-    /// From a conditional jump, prove neither successor reads the producer's
-    /// flags before a complete writer or a return.  The walk follows direct
-    /// unconditional jumps, resolves labels inside the enclosing function and
-    /// refuses indirect/unknown edges.  A later conditional jump, SETCC or
-    /// CMOV is a reader and vetoes; a partial writer (INC/DEC/NEG) does not end
-    /// the walk because it leaves CF alive.
-    fn no_later_flag_reader(store: &LineStore, infos: &[LineInfo], jcc: usize) -> bool {
+    /// The instruction whose flags the rewrite makes observable: a conditional
+    /// branch, a two-operand conditional move, or a byte set.  Every variant
+    /// carries the condition letters plus the text that follows them, so the
+    /// rewrite only swaps the condition.  A CMOV also carries its AT&T operand
+    /// size suffix (`cmovgel` is `ge` + `l`), which must survive the rewrite.
+    #[derive(Clone, Copy)]
+    enum Consumer<'a> {
+        Jcc {
+            cc: &'a str,
+            target: &'a str,
+        },
+        Cmov {
+            cc: &'a str,
+            suffix: &'a str,
+            rest: &'a str,
+        },
+        Setcc {
+            cc: &'a str,
+            rest: &'a str,
+        },
+    }
+
+    /// Parse the flag consumer.  A CMOV must be the two-operand form with a
+    /// plain GP destination (the three-operand VEX form has no i686 spelling);
+    /// a SETCC must name a plain byte register.  Memory sources are fine --
+    /// only the condition and the destination matter to this rewrite.
+    fn parse_consumer(s: &str) -> Option<Consumer<'_>> {
+        if let Some((cc, target)) = parse_condjmp(s) {
+            return Some(Consumer::Jcc { cc, target });
+        }
+        let (mnem, rest) = s.split_once(' ')?;
+        let rest = rest.trim_ascii_start();
+        if let Some(cc) = mnem.strip_prefix("cmov") {
+            // `cmovgel` is condition `ge` with the 32-bit suffix; `cmovnl` is
+            // the unsuffixed alias `nl`.  A trailing `l`/`w` is a size suffix
+            // only when what precedes it is itself a condition code.
+            let (cc, suffix) = match cc.strip_suffix(['l', 'w']) {
+                Some(base) if FLAG_CONDS.contains(&base) => (base, &cc[base.len()..]),
+                _ => (cc, ""),
+            };
+            if !FLAG_CONDS.contains(&cc) {
+                return None;
+            }
+            let comma = crate::backend::peephole_common::last_top_level_comma(rest.as_bytes())?;
+            let src = rest[..comma].trim();
+            let dst = rest[comma + 1..].trim();
+            if src.is_empty() || !dst.starts_with('%') || dst.contains('(') {
+                return None;
+            }
+            return Some(Consumer::Cmov { cc, suffix, rest });
+        }
+        if let Some(cc) = parse_setcc(s) {
+            if !rest.starts_with('%') || rest.contains('(') {
+                return None;
+            }
+            return Some(Consumer::Setcc { cc, rest });
+        }
+        None
+    }
+
+    /// From the consumer of TEST's flags, prove that no path leaving it reads
+    /// the producer's flags before a complete writer or a return.  The walk
+    /// follows direct unconditional jumps, resolves labels inside the
+    /// enclosing function and refuses indirect/unknown edges.  A later
+    /// conditional jump, SETCC or CMOV is a reader and vetoes; a partial
+    /// writer (INC/DEC/NEG) does not end the walk because it leaves CF alive.
+    /// `anchor` is the consumer line; `taken` is the branch target of a
+    /// conditional jump and `None` for the fall-through-only CMOV/SETCC.
+    fn no_later_flag_reader(
+        store: &LineStore,
+        infos: &[LineInfo],
+        anchor: usize,
+        taken: Option<&str>,
+    ) -> bool {
         let Some(&(fs, fe)) = function_extents(store, infos)
             .iter()
-            .find(|&&(s, e)| s <= jcc && jcc < e)
+            .find(|&&(s, e)| s <= anchor && anchor < e)
         else {
             return false;
         };
@@ -8533,15 +8643,14 @@ fn fold_arithmetic_test_sign_jcc_i686(store: &mut LineStore, infos: &mut [LineIn
                 .find(|(name, _)| *name == target)
                 .map(|(_, i)| *i)
         };
-        let jtext = trimmed(store, &infos[jcc], jcc);
-        let Some((_, taken)) = parse_condjmp(jtext) else {
-            return false;
-        };
-        let Some(taken_idx) = resolve(taken) else {
-            return false;
-        };
         let mut seen = vec![false; fe - fs];
-        let mut work = vec![jcc + 1, taken_idx];
+        let mut work = vec![anchor + 1];
+        if let Some(target) = taken {
+            let Some(taken_idx) = resolve(target) else {
+                return false;
+            };
+            work.push(taken_idx);
+        }
         while let Some(mut n) = work.pop() {
             while n < fe {
                 if seen[n - fs] {
@@ -8609,77 +8718,82 @@ fn fold_arithmetic_test_sign_jcc_i686(store: &mut LineStore, infos: &mut [LineIn
             i += 1;
             continue;
         }
-        let Some(fam) = self_test_l(trimmed(store, &infos[i], i)) else {
+        let Some(exact) = sign_foldable_test(store, infos, i) else {
             i += 1;
             continue;
         };
-        // The producer must be the immediately preceding real instruction; a
-        // barrier, label or any other writer between the two ends the proof.
-        let mut p = i;
-        while p > 0 {
-            p -= 1;
-            if steps_over_line(store, infos, p) {
+        // The consumer of TEST's flags is the first real instruction after it,
+        // across a bounded run of flag-neutral, non-barrier lines: the
+        // select-diamond fold puts its `movl $0, %D` / false-arm move between
+        // the TEST and the CMOV it emits.
+        let mut j = i + 1;
+        let mut bridged = 0usize;
+        while j < len {
+            if steps_over_line(store, infos, j) {
+                j += 1;
+                continue;
+            }
+            if bridged < 4 && !infos[j].is_barrier() && flag_neutral(trimmed(store, &infos[j], j)) {
+                bridged += 1;
+                j += 1;
                 continue;
             }
             break;
-        }
-        if p >= i || infos[p].is_barrier() {
-            i += 1;
-            continue;
-        }
-        let pt = trimmed(store, &infos[p], p);
-        let Some((pfam, exact)) = arithmetic_result_writer(pt) else {
-            i += 1;
-            continue;
-        };
-        if pfam != fam {
-            i += 1;
-            continue;
-        }
-        // The first real instruction after TEST must be the conditional branch.
-        let mut j = i + 1;
-        while j < len && steps_over_line(store, infos, j) {
-            j += 1;
         }
         if j >= len {
             break;
         }
         let jt = trimmed(store, &infos[j], j);
-        let Some((cc, target)) = parse_condjmp(jt) else {
+        let Some(consumer) = parse_consumer(jt) else {
             i += 1;
             continue;
         };
-        let canonical = match cc {
-            "nge" => "l",
-            "nl" => "ge",
-            "nle" => "g",
-            "ng" => "le",
-            other => other,
+        let cc = match consumer {
+            Consumer::Jcc { cc, .. } | Consumer::Cmov { cc, .. } | Consumer::Setcc { cc, .. } => cc,
         };
-        let replacement = match (exact, canonical) {
-            (_, "l") => "s",
-            (_, "ge") => "ns",
-            (true, "g") => "g",
-            (true, "le") => "le",
+        if !sign_fold_consumes(cc, exact) {
+            i += 1;
+            continue;
+        }
+        let replacement = match cc {
+            "l" | "nge" => "s",
+            "ge" | "nl" => "ns",
+            "g" | "nle" => "g",
+            "le" | "ng" => "le",
             _ => {
                 i += 1;
                 continue;
             }
         };
-        if !no_later_flag_reader(store, infos, j) {
+        let taken = match consumer {
+            Consumer::Jcc { target, .. } => Some(target),
+            Consumer::Cmov { .. } | Consumer::Setcc { .. } => None,
+        };
+        if !no_later_flag_reader(store, infos, j, taken) {
             i += 1;
             continue;
         }
-        let target = target.to_string();
+        let new_line = match consumer {
+            Consumer::Jcc { target, .. } => format!("    j{replacement} {target}"),
+            Consumer::Cmov { suffix, rest, .. } => format!("    cmov{replacement}{suffix} {rest}"),
+            Consumer::Setcc { rest, .. } => format!("    set{replacement} {rest}"),
+        };
+        // Everything borrowed from `store` is consumed above; the classification
+        // below may re-read the replaced line.
+        let is_jcc = matches!(consumer, Consumer::Jcc { .. });
         infos[i].kind = LineKind::Nop;
-        store.replace(j, format!("    j{replacement} {target}"));
-        infos[j] = LineInfo {
-            kind: LineKind::CondJmp,
-            trim_start: 4,
-            has_indirect_mem: false,
-            ebp_offset: EBP_OFFSET_NONE,
-            inert_dir: false,
-            ebp_gpr: false,
+        store.replace(j, new_line);
+        infos[j] = if is_jcc {
+            LineInfo {
+                kind: LineKind::CondJmp,
+                trim_start: 4,
+                has_indirect_mem: false,
+                ebp_offset: EBP_OFFSET_NONE,
+                inert_dir: false,
+                ebp_gpr: false,
+            }
+        } else {
+            classify_line_ctx(store.get(j), infos[j].ebp_gpr)
         };
         changed = true;
         i = j + 1;
@@ -15548,11 +15662,28 @@ fn try_fold_select_diamond(
             .split_ascii_whitespace()
             .next()
             .unwrap_or("");
+        // A producer must DEFINE every flag the condition reads.  `cmp`/`test`
+        // define them all; `bt` defines CF alone, so it admits carry-only
+        // conditions; a result-producing ALU op defines all of them except
+        // that `inc`/`dec` leave CF untouched.  The ALU case is what the sign
+        // fold's rewrite leaves behind (`subl; testl %R, %R; jl` becomes
+        // `subl; js`), so a sign-tested select reaches the branchless form
+        // with the same flag state the branch read -- and a diamond whose
+        // producer was an ALU op all along folds too.
+        let alu_defines_cond =
+            if flag_stem(prod_mn, &["add", "sub", "and", "or", "xor", "neg"]).is_some() {
+                true
+            } else if flag_stem(prod_mn, &["inc", "dec"]).is_some() {
+                !CF_CONDS.contains(&cc.as_str())
+            } else {
+                false
+            };
         if matches!(
             prod_mn,
             "cmpl" | "cmpw" | "cmpb" | "testl" | "testw" | "testb"
         ) || (matches!(prod_mn, "btl" | "btw")
             && matches!(cc.as_str(), "c" | "nc" | "b" | "ae" | "nb" | "nae"))
+            || alu_defines_cond
         {
             break true;
         }
@@ -16072,6 +16203,15 @@ pub fn peephole_optimize(asm: String) -> String {
     clock.mark("p06");
     let global_changed = global_changed | fuse_compare_and_branch(&mut store, &mut infos);
     let global_changed = global_changed | fuse_setcc_branch(&mut store, &mut infos);
+    // The sign-only self-TEST fold runs BEFORE the diamond fold.  It deletes
+    // the redundant `testl %R, %R` an arithmetic producer left behind and
+    // leaves `subl; js` -- a diamond over an ALU producer, which the fold
+    // below turns into `subl; movl $0, %D; cmovs %R, %D`: branchless, reading
+    // the producer's own sign flag.  Run after the diamond fold instead, the
+    // immediate-true arm would invert the condition (`ge` -> `le`), and `le`
+    // is not sign-only, so the TEST could not be deleted at all.
+    let global_changed =
+        global_changed | fold_arithmetic_test_sign_jcc_i686(&mut store, &mut infos);
     // Select-diamond → cmov (cross-pollinated from x86-64's cmov select
     // lowering). Runs after the compare/branch fusions so the flag producer
     // is already in its final cmp/test form; the dead-move cleanup below then
@@ -16095,11 +16235,6 @@ pub fn peephole_optimize(asm: String) -> String {
     let global_changed = global_changed | narrow_dead_and_to_testb(&mut store, &mut infos);
 
     let global_changed = global_changed | eliminate_redundant_test_i686(&mut store, &mut infos);
-    // The 32-bit sign-only twin runs after the exact logical self-test fold:
-    // logical producers are already gone, arithmetic producers still carry a
-    // redundant TEST that the branch below can consume directly.
-    let global_changed =
-        global_changed | fold_arithmetic_test_sign_jcc_i686(&mut store, &mut infos);
     let global_changed = global_changed | fuse_sext_testb(&mut store, &mut infos);
     clock.mark("p09");
     let global_changed = global_changed | collapse_slot_rmw_i686(&mut store, &mut infos);
@@ -16118,6 +16253,9 @@ pub fn peephole_optimize(asm: String) -> String {
             changed2 |= eliminate_dead_reg_moves(&store, &mut infos);
             changed2 |= eliminate_dead_stores(&store, &mut infos);
             changed2 |= fuse_setcc_branch(&mut store, &mut infos);
+            // Same order as Phase 2: the sign fold exposes the ALU-producer
+            // diamond the cmov fold wants.
+            changed2 |= fold_arithmetic_test_sign_jcc_i686(&mut store, &mut infos);
             changed2 |= fold_select_diamond_cmov(&mut store, &mut infos);
             changed2 |= fold_load_copy_relay_i686(&mut store, &mut infos);
             changed2 |= fold_memory_operands(&mut store, &mut infos);
@@ -16128,7 +16266,6 @@ pub fn peephole_optimize(asm: String) -> String {
             changed2 |= narrow_dead_and_to_testb(&mut store, &mut infos);
 
             changed2 |= eliminate_redundant_test_i686(&mut store, &mut infos);
-            changed2 |= fold_arithmetic_test_sign_jcc_i686(&mut store, &mut infos);
             changed2 |= fuse_sext_testb(&mut store, &mut infos);
             clock.mark("loop2-iter");
             pass_count2 += 1;
@@ -17922,6 +18059,40 @@ mod tests {
     }
 
     #[test]
+    fn select_diamond_alu_producer_folds() {
+        // What the sign fold leaves behind once it has deleted the redundant
+        // self-TEST: `subl; js` over an immediate arm.  The producer defines
+        // every flag the condition reads, so the diamond folds and the cmov
+        // reads the SAME flags the branch read.
+        let asm = "f:\n.cfi_startproc\n    subl %esi, %edx\n    js .Lt\n    movl %edx, %eax\n    jmp .Le\n.Lt:\n    xorl %eax, %eax\n.Le:\n    ret\n.cfi_endproc\n.size f, .-f\n";
+        let out = run_cmov_fold(asm);
+        assert!(out.contains("movl $0, %eax"), "{out}");
+        assert!(out.contains("cmovnsl %edx, %eax"), "{out}");
+        assert!(!out.contains("js .Lt"), "{out}");
+
+        // The inverted arm order keeps the condition sign-only as well.
+        let inv = "f:\n.cfi_startproc\n    subl %esi, %edx\n    js .Lt\n    xorl %eax, %eax\n    jmp .Le\n.Lt:\n    movl %edx, %eax\n.Le:\n    ret\n.cfi_endproc\n.size f, .-f\n";
+        let out_inv = run_cmov_fold(inv);
+        assert!(out_inv.contains("cmovsl %edx, %eax"), "{out_inv}");
+
+        // Logical producers define every flag exactly as TEST would.
+        let and = asm.replace("    subl %esi, %edx\n", "    andl $7, %edx\n");
+        let out2 = run_cmov_fold(&and);
+        assert!(out2.contains("cmovnsl %edx, %eax"), "{out2}");
+
+        // INC/DEC leave CF untouched, so a CARRY condition after them is not
+        // theirs: refused.  A non-carry condition is fine.
+        let inc_carry = asm
+            .replace("    subl %esi, %edx\n", "    incl %edx\n")
+            .replace("js .Lt", "jb .Lt");
+        let out3 = run_cmov_fold(&inc_carry);
+        assert!(!out3.contains("cmov"), "{out3}");
+        let inc_sign = asm.replace("    subl %esi, %edx\n", "    decl %edx\n");
+        let out4 = run_cmov_fold(&inc_sign);
+        assert!(out4.contains("cmovnsl %edx, %eax"), "{out4}");
+    }
+
+    #[test]
     fn select_diamond_true_equals_dest_is_refused() {
         // TRUE == %D: after the false move writes %D, cmov %D,%D would read
         // the false value. Must NOT fold.
@@ -17991,12 +18162,25 @@ mod tests {
     }
 
     #[test]
-    fn select_diamond_non_cmp_producer_is_refused() {
-        // The flag producer is an arithmetic op, not a cmp/test: this pass
-        // conservatively refuses (a later extension may admit it).
-        let asm = "f:\n    subl %esi, %ebx\n    jg .Lt\n    movl %esi, %eax\n    jmp .Le\n.Lt:\n    movl %ebx, %eax\n.Le:\n    ret\n";
-        let out = run_cmov_fold(asm);
-        assert!(!out.contains("cmov"), "{out}");
+    fn select_diamond_unmodeled_producer_is_refused() {
+        // A result-producing ALU op is a producer (see
+        // `select_diamond_alu_producer_folds`): the cmov reads the same flags
+        // the branch read, and nothing between them touches EFLAGS.
+        let alu = "f:\n    subl %esi, %ebx\n    jg .Lt\n    movl %esi, %eax\n    jmp .Le\n.Lt:\n    movl %ebx, %eax\n.Le:\n    ret\n";
+        let out = run_cmov_fold(alu);
+        assert!(out.contains("movl %esi, %eax"), "{out}");
+        assert!(out.contains("cmovgl %ebx, %eax"), "{out}");
+
+        // A producer whose flags the condition reads are NOT all defined
+        // stays refused: `bsf` leaves SF/PF/OF undefined, and a shift by more
+        // than one leaves OF undefined.
+        for producer in ["bsfl %ecx, %ebx", "shll $2, %ebx"] {
+            let asm = format!(
+                "f:\n    {producer}\n    jg .Lt\n    movl %esi, %eax\n    jmp .Le\n.Lt:\n    movl %ebx, %eax\n.Le:\n    ret\n"
+            );
+            let out = run_cmov_fold(&asm);
+            assert!(!out.contains("cmov"), "{producer}: {out}");
+        }
     }
 
     #[test]
@@ -27776,9 +27960,23 @@ mod sign_test_jcc_tests {
         )
     }
 
+    /// The full pipeline with the select-diamond fold switched off, so a test
+    /// pins what the SIGN fold alone contributes to a diamond.  The kill
+    /// switch is process state, so the caller must hold the `env_isolate`
+    /// window (see `test_support`).
+    fn run_full_without_diamond(body: &str) -> String {
+        let _guard = crate::test_support::EnvGuard::set("CCC_NO_I686_SELECT_CMOV", "1");
+        run_full(body)
+    }
+
     #[test]
     fn arithmetic_negative_branch_consumes_the_sign_flag() {
-        let out = run_full(&base_body("l"));
+        if !crate::test_support::env_isolate(
+            "backend::i686::codegen::peephole::sign_test_jcc_tests::arithmetic_negative_branch_consumes_the_sign_flag",
+        ) {
+            return;
+        }
+        let out = run_full_without_diamond(&base_body("l"));
         assert!(!out.contains("testl %edx, %edx"), "{out}");
         assert!(out.contains("js .Ltrue"), "{out}");
         assert!(!out.contains("jl .Ltrue"), "{out}");
@@ -27786,9 +27984,42 @@ mod sign_test_jcc_tests {
 
     #[test]
     fn arithmetic_nonnegative_branch_consumes_the_inverted_sign_flag() {
-        let out = run_full(&base_body("ge"));
+        if !crate::test_support::env_isolate(
+            "backend::i686::codegen::peephole::sign_test_jcc_tests::arithmetic_nonnegative_branch_consumes_the_inverted_sign_flag",
+        ) {
+            return;
+        }
+        let out = run_full_without_diamond(&base_body("ge"));
         assert!(!out.contains("testl %edx, %edx"), "{out}");
         assert!(out.contains("jns .Ltrue"), "{out}");
+    }
+
+    /// The whole pipeline: the sign fold deletes the TEST, and the diamond
+    /// fold then makes the branchless select out of the ALU producer.  Both
+    /// arm orders keep a sign-only condition, so neither keeps a TEST.
+    #[test]
+    fn a_sign_diamond_becomes_a_sign_cmov() {
+        let out = run_full(&base_body("l"));
+        assert!(!out.contains("testl"), "{out}");
+        assert!(out.contains("movl $0, %eax"), "{out}");
+        assert!(out.contains("cmovnsl %edx, %eax"), "{out}");
+        assert!(!out.contains("js .Ltrue"), "{out}");
+        assert!(!out.contains("jl .Ltrue"), "{out}");
+
+        let out = run_full(&base_body("ge"));
+        assert!(!out.contains("testl"), "{out}");
+        assert!(out.contains("cmovsl %edx, %eax"), "{out}");
+        assert!(!out.contains("jns .Ltrue"), "{out}");
+    }
+
+    /// The strict-positive control: `g` needs ZF as well as SF, and SUB's ZF
+    /// is only as good as TEST's when it did not overflow, so the TEST stays
+    /// -- and the diamond still folds, on the TEST's flags.
+    #[test]
+    fn a_strict_diamond_keeps_its_test_and_still_folds() {
+        let out = run_full(&base_body("g"));
+        assert!(out.contains("testl %edx, %edx"), "{out}");
+        assert!(out.contains("cmovlel %edx, %eax"), "{out}");
     }
 
     #[test]
@@ -27888,6 +28119,84 @@ mod sign_test_jcc_tests {
         ));
         assert!(!changed, "{out}");
         assert!(out.contains("testl %edx, %edx"), "{out}");
+    }
+
+    /// The select-diamond fold leaves `movl $0, %D` between the TEST and the
+    /// CMOV it emits.  The consumer is found across that flag-neutral run, so
+    /// the folded register-arm diamond loses its redundant TEST too.
+    #[test]
+    fn a_cmov_consumer_behind_the_false_arm_move_consumes_the_sign_flag() {
+        let body = "    subl %esi, %edx\n    testl %edx, %edx\n    movl $0, %eax\n    cmovgel %edx, %eax\n    ret\n";
+        let (changed, out) = run_pass(&format!(
+            ".text\nf:\n.cfi_startproc\n{body}\n.cfi_endproc\n.size f, .-f\n"
+        ));
+        assert!(changed, "{out}");
+        assert!(!out.contains("testl"), "{out}");
+        // `cmovge` after TEST is `cmovns`: OF is zero in both.  The operand
+        // size suffix survives the rewrite.
+        assert!(out.contains("cmovnsl %edx, %eax"), "{out}");
+        assert!(out.contains("movl $0, %eax"), "{out}");
+    }
+
+    /// The same for a boolean diamond lowered to `movl $0` + SETCC.
+    #[test]
+    fn a_setcc_consumer_behind_the_false_arm_move_consumes_the_sign_flag() {
+        let body = "    subl %esi, %edx\n    testl %edx, %edx\n    movl $0, %eax\n    setge %al\n    ret\n";
+        let (changed, out) = run_pass(&format!(
+            ".text\nf:\n.cfi_startproc\n{body}\n.cfi_endproc\n.size f, .-f\n"
+        ));
+        assert!(changed, "{out}");
+        assert!(!out.contains("testl"), "{out}");
+        assert!(out.contains("setns %al"), "{out}");
+    }
+
+    /// A CMOV/SETCC consumer has no second successor: the walk proves the
+    /// fall-through path only, and any flag reader on it vetoes.
+    #[test]
+    fn a_later_cmov_vetoes_the_cmov_consumer_fold() {
+        let body = "    subl %esi, %edx\n    testl %edx, %edx\n    movl $0, %eax\n    cmovgel %edx, %eax\n    cmovnel %ecx, %esi\n    ret\n";
+        let (changed, out) = run_pass(&format!(
+            ".text\nf:\n.cfi_startproc\n{body}\n.cfi_endproc\n.size f, .-f\n"
+        ));
+        assert!(!changed, "{out}");
+        assert!(out.contains("testl %edx, %edx"), "{out}");
+    }
+
+    /// A flag writer between the TEST and the consumer is not a bridge: the
+    /// consumer would read that writer's flags, not TEST's.
+    #[test]
+    fn a_flag_writer_between_test_and_consumer_is_not_bridged() {
+        let body = "    subl %esi, %edx\n    testl %edx, %edx\n    addl $1, %ecx\n    cmovgel %edx, %eax\n    ret\n";
+        let (changed, out) = run_pass(&format!(
+            ".text\nf:\n.cfi_startproc\n{body}\n.cfi_endproc\n.size f, .-f\n"
+        ));
+        assert!(!changed, "{out}");
+        assert!(out.contains("testl %edx, %edx"), "{out}");
+    }
+
+    /// A label between the TEST and the consumer may be entered with other
+    /// flags, so the consumer is not the TEST's.
+    #[test]
+    fn a_label_between_test_and_consumer_is_not_bridged() {
+        let body =
+            "    subl %esi, %edx\n    testl %edx, %edx\n.Ljoin:\n    cmovgel %edx, %eax\n    ret\n";
+        let (changed, out) = run_pass(&format!(
+            ".text\nf:\n.cfi_startproc\n{body}\n.cfi_endproc\n.size f, .-f\n"
+        ));
+        assert!(!changed, "{out}");
+        assert!(out.contains("testl %edx, %edx"), "{out}");
+    }
+
+    /// Full pipeline, register arms: the diamond folds to a CMOV first, and
+    /// the sign fold then removes the TEST it left behind.
+    #[test]
+    fn a_register_arm_diamond_keeps_the_cmov_and_loses_the_test() {
+        let out = run_full(
+            "    subl %esi, %edx\n    testl %edx, %edx\n    jl .Ltrue\n    movl %esi, %eax\n    jmp .Lend\n.Ltrue:\n    movl %edx, %eax\n.Lend:\n    ret\n",
+        );
+        assert!(!out.contains("testl"), "{out}");
+        assert!(out.contains("cmovsl %edx, %eax"), "{out}");
+        assert!(!out.contains("jl .Ltrue"), "{out}");
     }
 }
 
