@@ -142,8 +142,39 @@ impl Context<'_> {
             }) if same_width_scalar(*t, ty) => match self.truth(*cond, facts, depth - 1) {
                 Some(true) => self.known(*true_val, ty, facts, depth - 1),
                 Some(false) => self.known(*false_val, ty, facts, depth - 1),
-                None => (0, 0),
+                None => {
+                    let tb = self.known(*true_val, ty, facts, depth - 1);
+                    let fb = self.known(*false_val, ty, facts, depth - 1);
+                    (tb.0 & fb.0, tb.1 & fb.1)
+                }
             },
+            Some(Instruction::UnaryOp { op, src, ty: t, .. }) if same_width_scalar(*t, ty) => {
+                match op {
+                    IrUnaryOp::Parity => (mask ^ 1, 0),
+                    IrUnaryOp::Popcount
+                    | IrUnaryOp::Clz
+                    | IrUnaryOp::ClzNonZero
+                    | IrUnaryOp::Ctz
+                    | IrUnaryOp::CtzNonZero => {
+                        let sw = self
+                            .def(*src)
+                            .and_then(|d| d.result_type())
+                            .map_or(w, |st| st.size() * 8);
+                        let max_val = match op {
+                            IrUnaryOp::ClzNonZero | IrUnaryOp::CtzNonZero => sw.saturating_sub(1),
+                            _ => sw,
+                        } as u64;
+                        let bits_used = 64 - max_val.leading_zeros();
+                        let low_mask = if bits_used >= 64 {
+                            u64::MAX
+                        } else {
+                            (1u64 << bits_used) - 1
+                        };
+                        ((mask ^ (low_mask & mask)) & mask, 0)
+                    }
+                    _ => (0, 0),
+                }
+            }
             Some(Instruction::BinOp {
                 op,
                 lhs,
@@ -166,6 +197,18 @@ impl Context<'_> {
                                 ((a.0 << n) | (mask ^ ((mask << n) & mask))) & mask,
                                 (a.1 << n) & mask,
                             )
+                        }
+                    }
+                    IrBinOp::AShr if fixed_shift_count(*rhs, w).is_some() => {
+                        let n = fixed_shift_count(*rhs, w).unwrap_or(0);
+                        let sign_bit = 1u64 << (w - 1);
+                        let fill = mask ^ (mask >> n);
+                        if (a.0 & sign_bit) != 0 {
+                            ((a.0 >> n) | fill, a.1 >> n)
+                        } else if (a.1 & sign_bit) != 0 {
+                            (a.0 >> n, (a.1 >> n) | fill)
+                        } else {
+                            (a.0 >> n, a.1 >> n)
                         }
                     }
                     IrBinOp::Add | IrBinOp::Sub if a.0 | a.1 == mask && b.0 | b.1 == mask => {
@@ -542,6 +585,60 @@ fn fold_known_bitop(
     cx: &Context<'_>,
     facts: &Facts,
 ) -> Option<Vec<Instruction>> {
+    if let Instruction::Cast {
+        dest,
+        src,
+        from_ty,
+        to_ty,
+    } = inst
+        && scalar(*from_ty)
+        && scalar(*to_ty)
+        && from_ty.size() < to_ty.size()
+        && let Some(Instruction::Cast {
+            src: orig,
+            from_ty: orig_ty,
+            to_ty: mid_ty,
+            ..
+        }) = cx.def(*src)
+        && *mid_ty == *from_ty
+        && same_width_scalar(*orig_ty, *to_ty)
+    {
+        let w = to_ty.size() * 8;
+        let nw = from_ty.size() * 8;
+        let mask = u64::MAX >> (64 - w);
+        let nmask = u64::MAX >> (64 - nw);
+        let upper = mask ^ nmask;
+        let (kz, ko) = cx.known(*orig, *to_ty, facts, 8);
+        let same_rep = *orig_ty == *to_ty || (kz & (1u64 << (w - 1))) != 0;
+        if same_rep {
+            if from_ty.is_unsigned() && (kz & upper) == upper {
+                return Some(copy(*dest, *orig));
+            }
+            if from_ty.is_signed() {
+                let sign_and_upper = upper | (1u64 << (nw - 1));
+                if (kz & sign_and_upper) == sign_and_upper
+                    || (ko & sign_and_upper) == sign_and_upper
+                {
+                    return Some(copy(*dest, *orig));
+                }
+            }
+        }
+    }
+    if let Instruction::BinOp {
+        dest,
+        op: IrBinOp::AShr,
+        lhs,
+        rhs,
+        ty,
+    } = inst
+        && scalar(*ty)
+    {
+        let w = ty.size() * 8;
+        let (kz, _) = cx.known(*lhs, *ty, facts, 8);
+        if (kz & (1u64 << (w - 1))) != 0 {
+            return Some(vec![bin(*dest, IrBinOp::LShr, *lhs, *rhs, *ty)]);
+        }
+    }
     if facts.0.is_empty() {
         return None;
     }
@@ -1204,34 +1301,53 @@ fn fold_bzhi_mask(inst: &Instruction, cx: &Context<'_>, facts: &Facts) -> Option
         return None;
     }
     let w = ty.size() * 8;
-    let ring = u64::MAX >> (64 - w);
-    let req_zero: u64 = if w == 64 { 0xC0 } else { 0xE0 };
-    for (x, mask_op) in [(*lhs, *rhs), (*rhs, *lhs)] {
-        let Operand::Value(mv) = mask_op else {
+    for (x, raw_mask_op) in [(*lhs, *rhs), (*rhs, *lhs)] {
+        let Operand::Value(raw_mv) = raw_mask_op else {
             continue;
         };
-        if cx.uses.get(mv.0 as usize) != Some(&1) {
+        if cx.uses.get(raw_mv.0 as usize) != Some(&1) {
             continue;
         }
+        // Peel an optional zero-extending U32 -> 64-bit Cast on the mask.
+        let (mask_op, mw) = match cx.def(raw_mask_op) {
+            Some(Instruction::Cast {
+                src: Operand::Value(inner_v),
+                from_ty: IrType::U32,
+                to_ty,
+                ..
+            }) if w == 64
+                && same_width_scalar(*to_ty, *ty)
+                && cx.uses.get(inner_v.0 as usize) == Some(&1) =>
+            {
+                (Operand::Value(*inner_v), 32usize)
+            }
+            _ => (raw_mask_op, w),
+        };
+        let ring = u64::MAX >> (64 - mw);
         cx.visits.set(256);
-        let (shl_op, want_base) = match cx.def(mask_op) {
+        let (raw_shl_op, want_base) = match cx.def(mask_op) {
             Some(Instruction::BinOp {
                 op: IrBinOp::Sub,
                 lhs: s,
                 rhs: one,
                 ty: mty,
                 ..
-            }) if same_width_scalar(*mty, *ty) && const_in_ring(*one, w) == Some(1) => (*s, 1u64),
+            }) if mty.is_integer()
+                && mty.size() * 8 == mw
+                && const_in_ring(*one, mw) == Some(1) =>
+            {
+                (*s, 1u64)
+            }
             Some(Instruction::BinOp {
                 op: IrBinOp::Add,
                 lhs: a,
                 rhs: b,
                 ty: mty,
                 ..
-            }) if same_width_scalar(*mty, *ty) => {
-                if const_in_ring(*b, w) == Some(ring) {
+            }) if mty.is_integer() && mty.size() * 8 == mw => {
+                if const_in_ring(*b, mw) == Some(ring) {
                     (*a, 1u64)
-                } else if const_in_ring(*a, w) == Some(ring) {
+                } else if const_in_ring(*a, mw) == Some(ring) {
                     (*b, 1u64)
                 } else {
                     continue;
@@ -1242,17 +1358,17 @@ fn fold_bzhi_mask(inst: &Instruction, cx: &Context<'_>, facts: &Facts) -> Option
                 src: s,
                 ty: mty,
                 ..
-            }) if same_width_scalar(*mty, *ty) => (*s, ring),
+            }) if mty.is_integer() && mty.size() * 8 == mw => (*s, ring),
             Some(Instruction::BinOp {
                 op: IrBinOp::Xor,
                 lhs: a,
                 rhs: b,
                 ty: mty,
                 ..
-            }) if same_width_scalar(*mty, *ty) => {
-                if const_in_ring(*b, w) == Some(ring) {
-                    (*a, ring)
-                } else if const_in_ring(*a, w) == Some(ring) {
+            }) if mty.is_integer() && mty.size() * 8 == mw => {
+                if const_in_ring(*b, mw) == Some(ring) {
+                    (*a, 1u64)
+                } else if const_in_ring(*a, mw) == Some(ring) {
                     (*b, ring)
                 } else {
                     continue;
@@ -1260,12 +1376,30 @@ fn fold_bzhi_mask(inst: &Instruction, cx: &Context<'_>, facts: &Facts) -> Option
             }
             _ => continue,
         };
-        let Operand::Value(sv) = shl_op else {
+        let Operand::Value(raw_sv) = raw_shl_op else {
             continue;
         };
-        if cx.uses.get(sv.0 as usize) != Some(&1) {
+        if cx.uses.get(raw_sv.0 as usize) != Some(&1) {
             continue;
         }
+        // Peel an optional U32/I32 -> 64-bit Cast on `1 << count` when `want_base == 1`
+        // (`(uint64_t)(1u << count) - 1`, valid for `count < 32`, or `< 31` if signed).
+        let (shl_op, sw, signed_shl_ext) = match cx.def(raw_shl_op) {
+            Some(Instruction::Cast {
+                src: Operand::Value(inner_sv),
+                from_ty: from_s @ (IrType::U32 | IrType::I32),
+                to_ty,
+                ..
+            }) if mw == 64
+                && want_base == 1
+                && to_ty.is_integer()
+                && to_ty.size() * 8 == 64
+                && cx.uses.get(inner_sv.0 as usize) == Some(&1) =>
+            {
+                (Operand::Value(*inner_sv), 32usize, from_s.is_signed())
+            }
+            _ => (raw_shl_op, mw, false),
+        };
         let Some(Instruction::BinOp {
             op: IrBinOp::Shl,
             lhs: base,
@@ -1276,8 +1410,9 @@ fn fold_bzhi_mask(inst: &Instruction, cx: &Context<'_>, facts: &Facts) -> Option
         else {
             continue;
         };
-        if !same_width_scalar(*sty, *ty)
-            || const_in_ring(*base, w) != Some(want_base)
+        if !sty.is_integer()
+            || sty.size() * 8 != sw
+            || const_in_ring(*base, sw) != Some(want_base)
             || !matches!(count, Operand::Value(_))
         {
             continue;
@@ -1286,6 +1421,13 @@ fn fold_bzhi_mask(inst: &Instruction, cx: &Context<'_>, facts: &Facts) -> Option
         if !scalar(count_ty) {
             continue;
         }
+        let req_zero: u64 = if signed_shl_ext {
+            0xF0
+        } else if sw == 64 {
+            0xC0
+        } else {
+            0xE0
+        };
         let (kz, _) = cx.known(*count, count_ty, facts, 8);
         if (kz & req_zero) == req_zero {
             return Some(vec![bin(*dest, IrBinOp::Bzhi, x, *count, *ty)]);

@@ -6327,7 +6327,21 @@ fn propagate_reg_copies(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                     .split_ascii_whitespace()
                     .next()
                     .is_some_and(|mn| mn.starts_with("xchg"));
-                let new_line = if is_xchg {
+                // Never break a self-clearing zero idiom (`xorl %eax, %eax` or
+                // `subl %eax, %eax`) into `xorl %src, %eax`: the self-xor has
+                // no true input dependency, keeps `movl %src, %eax` dead, and
+                // preserves `SelectArmOp::Imm(0)` for `try_fold_select_diamond`.
+                let is_self_zero = {
+                    if let Some((mn, rest)) = line.split_once(' ')
+                        && matches!(mn, "xorl" | "xorw" | "xorb" | "subl" | "subw" | "subb")
+                        && let Some((a_op, b_op)) = rest.split_once(',')
+                    {
+                        a_op.trim() == b_op.trim()
+                    } else {
+                        false
+                    }
+                };
+                let new_line = if is_xchg || is_self_zero {
                     None
                 } else if is_flag_only_cmp {
                     replace_att_operand_reg(store.get(j), dst_name, src_name, true)
@@ -15297,6 +15311,98 @@ fn else_hoist_diamonds(asm: String) -> String {
 //
 // Kill switch: CCC_NO_I686_SELECT_CMOV.
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelectArmOp {
+    Reg {
+        src: RegId,
+        dst: RegId,
+        size: MoveSize,
+    },
+    Imm {
+        imm: i32,
+        dst: RegId,
+        size: MoveSize,
+        clobbers_flags: bool,
+    },
+}
+
+impl SelectArmOp {
+    fn dst_and_size(self) -> (RegId, MoveSize) {
+        match self {
+            Self::Reg { dst, size, .. } | Self::Imm { dst, size, .. } => (dst, size),
+        }
+    }
+
+    fn clobbers_flags(self) -> bool {
+        matches!(
+            self,
+            Self::Imm {
+                clobbers_flags: true,
+                ..
+            }
+        )
+    }
+}
+
+fn invert_select_cc(cc: &str) -> Option<&'static str> {
+    invert_cc(cc).or(match cc {
+        "nae" => Some("ae"),
+        "nb" => Some("b"),
+        "nbe" => Some("be"),
+        "na" => Some("a"),
+        "nge" => Some("ge"),
+        "nl" => Some("l"),
+        "ng" => Some("g"),
+        "nle" => Some("le"),
+        "pe" => Some("po"),
+        "po" => Some("pe"),
+        _ => None,
+    })
+}
+
+/// Parse a select-arm move `mov{l,w} %src|$imm, %dst` or `xorl %dst, %dst`.
+fn parse_select_arm_op(text: &str) -> Option<SelectArmOp> {
+    if let Some((src, dst, size)) = parse_select_arm_mov(text) {
+        return Some(SelectArmOp::Reg { src, dst, size });
+    }
+    let (mn, rest) = text.split_once(' ')?;
+    let (lhs, dst) = rest.split_once(',')?;
+    let lhs = lhs.trim();
+    let dst = dst.trim();
+    if !dst.starts_with('%') || dst.contains('(') {
+        return None;
+    }
+    let df = register_family(dst);
+    if df == REG_NONE || df > REG_GP_MAX {
+        return None;
+    }
+    if mn == "xorl" && lhs == dst && dst == reg32_name(df) {
+        return Some(SelectArmOp::Imm {
+            imm: 0,
+            dst: df,
+            size: MoveSize::L,
+            clobbers_flags: true,
+        });
+    }
+    let size = match mn {
+        "movl" if dst == reg32_name(df) => MoveSize::L,
+        "movw" if narrow_reg_name(df, MoveSize::W) == Some(dst) => MoveSize::W,
+        _ => return None,
+    };
+    let raw_imm = lhs.strip_prefix('$')?;
+    let imm = match size {
+        MoveSize::L => raw_imm.parse::<i32>().ok()?,
+        MoveSize::W => i32::from(raw_imm.parse::<i16>().ok()?),
+        MoveSize::B => return None,
+    };
+    Some(SelectArmOp::Imm {
+        imm,
+        dst: df,
+        size,
+        clobbers_flags: false,
+    })
+}
+
 /// Parse a select-arm move `mov{l,w} %src, %dst` into (src family, dst family,
 /// width). Refuses memory operands, immediates, byte width, and any spelling
 /// whose width does not match the mnemonic.
@@ -15414,50 +15520,69 @@ fn try_fold_select_diamond(
     if !FLAG_CONDS.contains(&cc) {
         return false;
     }
+    let cc = cc.to_string();
     let true_label = true_label.to_string();
 
-    // Producer: the previous significant line must be a pure flag-writing
-    // compare/test. These write no GP register, so the false move's sources
-    // are exactly what the original false path would have read.
+    // Producer: walk backwards across at most 4 flag-preserving register moves
+    // (`setcc`, `mov*`, `leal`) to reach a pure flag-writing compare/test (or
+    // `bt` for CF-only conditions). Nothing before `a` is reordered by this
+    // rewrite (`cmov` is emitted after `a`), so intervening flag-preserving
+    // instructions execute identically on both paths.
     let mut p = a;
-    while p > fstart {
-        p -= 1;
-        if !infos[p].is_steppable() && infos[p].kind != LineKind::Empty {
-            break;
+    let mut skipped_flag_free = 0usize;
+    let prod_ok = loop {
+        while p > fstart {
+            p -= 1;
+            if !infos[p].is_steppable() && infos[p].kind != LineKind::Empty {
+                break;
+            }
         }
-    }
-    if p == a || infos[p].is_steppable() || infos[p].kind == LineKind::Empty {
-        return false;
-    }
-    if infos[p].kind == LineKind::InlineAsm {
-        return false;
-    }
-    let prod_mn = trimmed(store, &infos[p], p)
-        .split_ascii_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_string();
-    if !matches!(
-        prod_mn.as_str(),
-        "cmpl" | "cmpw" | "cmpb" | "testl" | "testw" | "testb"
-    ) {
+        if p == a
+            || infos[p].is_steppable()
+            || infos[p].kind == LineKind::Empty
+            || infos[p].kind == LineKind::InlineAsm
+        {
+            break false;
+        }
+        let prod_mn = trimmed(store, &infos[p], p)
+            .split_ascii_whitespace()
+            .next()
+            .unwrap_or("");
+        if matches!(
+            prod_mn,
+            "cmpl" | "cmpw" | "cmpb" | "testl" | "testw" | "testb"
+        ) || (matches!(prod_mn, "btl" | "btw")
+            && matches!(cc.as_str(), "c" | "nc" | "b" | "ae" | "nb" | "nae"))
+        {
+            break true;
+        }
+        let preserves_flags = matches!(
+            infos[p].kind,
+            LineKind::SetCC { .. } | LineKind::Move { .. }
+        ) || (matches!(infos[p].kind, LineKind::Other { .. })
+            && matches!(
+                prod_mn,
+                "movl" | "movw" | "movb" | "movzbl" | "movzwl" | "movsbl" | "movswl" | "leal"
+            ));
+        if preserves_flags && skipped_flag_free < 4 && p > fstart {
+            skipped_flag_free += 1;
+            continue;
+        }
+        break false;
+    };
+    if !prod_ok {
         return false;
     }
 
-    // b: false arm — mov{l,w} FALSE, %D.
+    // b: false arm — mov{l,w} FALSE, %D (or xorl %D, %D).
     let b = next_sig(infos, a + 1, fend);
     if b >= fend || infos[b].kind == LineKind::InlineAsm {
         return false;
     }
-    // `parse_select_arm_mov` yields only Copy fields; no owned copy is needed.
-    let Some((fs, fd, size)) = parse_select_arm_mov(trimmed(store, &infos[b], b)) else {
+    let Some(false_arm) = parse_select_arm_op(trimmed(store, &infos[b], b)) else {
         return false;
     };
-    // %esp is never a select destination (a conditional stack-pointer write is
-    // not something the codegen emits). %ebp IS allowed: the i686 allocator
-    // uses it as a callee-saved GPR when no frame pointer is established, and
-    // the original diamond's `movl X,%ebp` already proves it is a GPR here —
-    // the codegen never homes a select in a live frame pointer.
+    let (fd, size) = false_arm.dst_and_size();
     if fd == REG_ESP {
         return false;
     }
@@ -15467,8 +15592,6 @@ fn try_fold_select_diamond(
     if c >= fend || infos[c].kind != LineKind::Jmp {
         return false;
     }
-    // The borrow is converted to an owned label on the next line, so the line
-    // itself never needed a copy.
     let Some(end_label) = parse_jmp_target(trimmed(store, &infos[c], c)) else {
         return false;
     };
@@ -15491,11 +15614,11 @@ fn try_fold_select_diamond(
     if e >= fend || infos[e].kind == LineKind::InlineAsm {
         return false;
     }
-    // `parse_select_arm_mov` yields only Copy fields; no owned copy is needed.
-    let Some((ts, td, tsize)) = parse_select_arm_mov(trimmed(store, &infos[e], e)) else {
+    let Some(true_arm) = parse_select_arm_op(trimmed(store, &infos[e], e)) else {
         return false;
     };
-    if td != fd || tsize != size || ts == fd {
+    let (td, tsize) = true_arm.dst_and_size();
+    if td != fd || tsize != size {
         return false;
     }
 
@@ -15507,35 +15630,199 @@ fn try_fold_select_diamond(
     if trimmed(store, &infos[f], f) != format!("{end_label}:") {
         return false;
     }
-
-    // The true label must have exactly one reference (this jCC), module-wide.
+    if (false_arm.clobbers_flags() || true_arm.clobbers_flags())
+        && flags_live_after(store, infos, f, false)
+    {
+        return false;
+    }
     if label_has_other_ref(store, infos, &true_label, a, d) {
         return false;
     }
 
-    // All guards passed. Build the cmov at the width of the arms.
-    let (src_name, dst_name, suffix) = match size {
-        MoveSize::L => (reg32_name(ts), reg32_name(fd), "l"),
-        MoveSize::W => {
-            let (Some(sn), Some(dn)) = (
-                narrow_reg_name(ts, MoveSize::W),
-                narrow_reg_name(fd, MoveSize::W),
-            ) else {
+    apply_select_diamond_rewrite(
+        store,
+        infos,
+        (a, b, c, d, e),
+        (f, fend),
+        &cc,
+        false_arm,
+        true_arm,
+    )
+}
+
+/// Find a caller-saved GPR (`%eax`, `%ecx`, `%edx`) distinct from `exclude`
+/// that is provably overwritten by a full 32-bit write within 8 straight-line
+/// instructions after `after_idx` before any read of that register.
+fn find_dead_scratch_after(
+    store: &LineStore,
+    infos: &[LineInfo],
+    after_idx: usize,
+    fend: usize,
+    exclude: RegId,
+) -> Option<RegId> {
+    for cand in [REG_EAX, REG_ECX, REG_EDX] {
+        if cand == exclude {
+            continue;
+        }
+        let mut idx = after_idx + 1;
+        let mut steps = 0usize;
+        while idx < fend && steps < 8 {
+            if infos[idx].is_nop()
+                || infos[idx].kind == LineKind::Empty
+                || is_debug_location(store, infos, idx)
+            {
+                idx += 1;
+                continue;
+            }
+            if infos[idx].is_barrier() || infos[idx].kind == LineKind::InlineAsm {
+                break;
+            }
+            steps += 1;
+            let line = trimmed(store, &infos[idx], idx);
+            let (reads, _) = line_reg_use_def(store, infos, idx);
+            if (reads & (1u16 << cand)) != 0 {
+                // Self-zero `xorl %cand, %cand` overwrites without reading.
+                let is_cand_zero = if let Some((mn, rest)) = line.split_once(' ')
+                    && mn == "xorl"
+                    && let Some((lo, ro)) = rest.split_once(',')
+                {
+                    lo.trim() == reg32_name(cand) && ro.trim() == reg32_name(cand)
+                } else {
+                    false
+                };
+                if is_cand_zero {
+                    return Some(cand);
+                }
+                break;
+            }
+            let full_overwrite = match infos[idx].kind {
+                LineKind::Move { dst, src } => dst == cand && src != cand,
+                LineKind::LoadEbp { reg, .. } | LineKind::Pop { reg } => reg == cand,
+                LineKind::Other { dest_reg } if dest_reg == cand => {
+                    let mn = line.split_ascii_whitespace().next().unwrap_or("");
+                    matches!(
+                        mn,
+                        "movl" | "movzbl" | "movzwl" | "movsbl" | "movswl" | "leal"
+                    ) && line.ends_with(reg32_name(cand))
+                }
+                _ => false,
+            };
+            if full_overwrite {
+                return Some(cand);
+            }
+            idx += 1;
+        }
+    }
+    None
+}
+
+fn apply_select_diamond_rewrite(
+    store: &mut LineStore,
+    infos: &mut [LineInfo],
+    (a, b, c, d, e): (usize, usize, usize, usize, usize),
+    (f, fend): (usize, usize),
+    cc: &str,
+    false_arm: SelectArmOp,
+    true_arm: SelectArmOp,
+) -> bool {
+    let (fd, size) = false_arm.dst_and_size();
+    let reg_and_dst = |r: RegId| -> Option<(&'static str, &'static str, &'static str)> {
+        match size {
+            MoveSize::L => Some((reg32_name(r), reg32_name(fd), "l")),
+            MoveSize::W => Some((
+                narrow_reg_name(r, MoveSize::W)?,
+                narrow_reg_name(fd, MoveSize::W)?,
+                "w",
+            )),
+            MoveSize::B => None,
+        }
+    };
+    let mut new_a: Option<String> = None;
+    let (new_b, new_c): (Option<String>, String) = match (false_arm, true_arm) {
+        (SelectArmOp::Reg { src: fs, .. }, SelectArmOp::Reg { src: ts, .. }) => {
+            if ts == fd {
+                return false;
+            }
+            let Some((src_name, dst_name, suffix)) = reg_and_dst(ts) else {
                 return false;
             };
-            (sn, dn, "w")
+            if fs == fd {
+                infos[b].kind = LineKind::Nop;
+            }
+            (None, format!("    cmov{cc}{suffix} {src_name}, {dst_name}"))
         }
-        MoveSize::B => return false,
+        (SelectArmOp::Imm { imm: f_imm, .. }, SelectArmOp::Reg { src: ts, .. }) => {
+            if ts == fd {
+                return false;
+            }
+            let Some((src_name, dst_name, suffix)) = reg_and_dst(ts) else {
+                return false;
+            };
+            (
+                Some(format!("    mov{suffix} ${f_imm}, {dst_name}")),
+                format!("    cmov{cc}{suffix} {src_name}, {dst_name}"),
+            )
+        }
+        (SelectArmOp::Reg { src: fs, .. }, SelectArmOp::Imm { imm: t_imm, .. }) => {
+            if fs == fd {
+                return false;
+            }
+            let Some(inv_cc) = invert_select_cc(cc) else {
+                return false;
+            };
+            let Some((src_name, dst_name, suffix)) = reg_and_dst(fs) else {
+                return false;
+            };
+            (
+                Some(format!("    mov{suffix} ${t_imm}, {dst_name}")),
+                format!("    cmov{inv_cc}{suffix} {src_name}, {dst_name}"),
+            )
+        }
+        (SelectArmOp::Imm { imm: f_imm, .. }, SelectArmOp::Imm { imm: t_imm, .. }) => {
+            if size != MoveSize::L {
+                return false;
+            }
+            if (f_imm == 0 && t_imm == 1) || (f_imm == 1 && t_imm == 0) {
+                let Some(byte_dst) = narrow_reg_name(fd, MoveSize::B) else {
+                    return false;
+                };
+                let set_cc = if f_imm == 0 {
+                    cc
+                } else {
+                    let Some(inv) = invert_select_cc(cc) else {
+                        return false;
+                    };
+                    inv
+                };
+                let dst_name = reg32_name(fd);
+                (
+                    Some(format!("    movl $0, {dst_name}")),
+                    format!("    set{set_cc} {byte_dst}"),
+                )
+            } else if let Some(scratch) = find_dead_scratch_after(store, infos, f, fend, fd) {
+                let dst_name = reg32_name(fd);
+                let scratch_name = reg32_name(scratch);
+                new_a = Some(format!("    movl ${f_imm}, {dst_name}"));
+                (
+                    Some(format!("    movl ${t_imm}, {scratch_name}")),
+                    format!("    cmov{cc}l {scratch_name}, {dst_name}"),
+                )
+            } else {
+                return false;
+            }
+        }
     };
-    let cmov = format!("    cmov{cc}{suffix} {src_name}, {dst_name}");
-
-    // Rewrite: drop the jCC, keep (or drop a self-move) false arm, turn the
-    // jmp into the cmov, drop the true label and true arm, keep the join.
-    infos[a].kind = LineKind::Nop;
-    if fs == fd {
-        infos[b].kind = LineKind::Nop;
+    if let Some(a_str) = new_a {
+        store.replace(a, a_str);
+        infos[a] = classify_line_ctx(store.get(a), infos[a].ebp_gpr);
+    } else {
+        infos[a].kind = LineKind::Nop;
     }
-    store.replace(c, cmov);
+    if let Some(b_str) = new_b {
+        store.replace(b, b_str);
+        infos[b] = classify_line_ctx(store.get(b), infos[b].ebp_gpr);
+    }
+    store.replace(c, new_c);
     infos[c] = classify_line_ctx(store.get(c), infos[c].ebp_gpr);
     infos[d].kind = LineKind::Nop;
     infos[e].kind = LineKind::Nop;
@@ -17600,6 +17887,38 @@ mod tests {
         let out = run_cmov_fold(asm);
         assert!(out.contains("cmovgl %ebx, %eax"), "{out}");
         assert!(!out.contains("movl %eax, %eax"), "{out}");
+    }
+
+    #[test]
+    fn select_diamond_bt_and_imm_arms_fold() {
+        // CF-producing `btl` + `(Reg, Imm)` arm -> `movl $t_imm, %D; cmov{!cc} %fs, %D`.
+        let bt_reg_imm = "f:\n    btl %ecx, %edx\n    jb .Lt\n    movl %esi, %eax\n    jmp .Le\n.Lt:\n    movl $42, %eax\n.Le:\n    ret\n";
+        let out = run_cmov_fold(bt_reg_imm);
+        assert!(out.contains("movl $42, %eax"), "{out}");
+        assert!(out.contains("cmovael %esi, %eax"), "{out}");
+
+        // `xorl %eax, %eax` zero arm + register arm -> `movl $0, %eax; cmovg %ebx, %eax`.
+        let xor_zero = "f:\n    cmpl %esi, %ebx\n    jg .Lt\n    xorl %eax, %eax\n    jmp .Le\n.Lt:\n    movl %ebx, %eax\n.Le:\n    ret\n";
+        let out2 = run_cmov_fold(xor_zero);
+        assert!(out2.contains("movl $0, %eax"), "{out2}");
+        assert!(out2.contains("cmovgl %ebx, %eax"), "{out2}");
+
+        // Boolean `(0, 1)` diamond on byte-addressable GPR -> `movl $0, %eax; setb %al`.
+        let bool_bt = "f:\n    btl %ecx, %edx\n    jb .Lt\n    movl $0, %eax\n    jmp .Le\n.Lt:\n    movl $1, %eax\n.Le:\n    ret\n";
+        let out3 = run_cmov_fold(bool_bt);
+        assert!(out3.contains("movl $0, %eax"), "{out3}");
+        assert!(out3.contains("setb %al"), "{out3}");
+
+        // Flag-preserving `setc + movzbl` between `btl` and `jc` + `(Imm, Imm)`
+        // with `%eax` overwritten right after `.Le:` -> `movl $7, %ecx; movl $42, %eax; cmovcl %eax, %ecx`.
+        let bt_imm_imm = "f:\n    btl %ebx, %eax\n    setc %al\n    movzbl %al, %eax\n    jc .Lt\n    movl $7, %ecx\n    jmp .Le\n.Lt:\n    movl $42, %ecx\n.Le:\n    testl %esi, %esi\n    movl $7, %eax\n    cmovnel %ecx, %eax\n    ret\n";
+        let out4 = run_cmov_fold(bt_imm_imm);
+        assert!(out4.contains("cmovcl %eax, %ecx"), "{out4}");
+
+        // `btl` leaves ZF undefined, so `je` after `btl` must NOT fold.
+        let bt_zf = "f:\n    btl %ecx, %edx\n    je .Lt\n    movl %esi, %eax\n    jmp .Le\n.Lt:\n    movl %ebx, %eax\n.Le:\n    ret\n";
+        let out4 = run_cmov_fold(bt_zf);
+        assert!(!out4.contains("cmov"), "{out4}");
     }
 
     #[test]

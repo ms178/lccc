@@ -3942,6 +3942,277 @@ pub(crate) fn recognize_function_with_bmi2(
     changes + observe::run(func, &defs) + demand::run(func) + facts::run_with_bmi2(func, has_bmi2)
 }
 
+/// Lower surviving single-use `Popcount(x)` predicates after all `facts::run`
+/// and `observe::run` iterations have completed:
+/// - `Popcount(x) <= 1` / `< 2` -> `(x & (x - 1)) == 0`
+/// - `Popcount(x) > 1`  / `>= 2` -> `(x & (x - 1)) != 0`
+/// - `Popcount(x) == 0` / `!= 0` -> `x == 0` / `x != 0`
+/// - When `!has_gp_popcnt`:
+///   `Popcount(x) == 1` / `!= 1` -> `(x ^ (x - 1)) >_u / <=_u (x - 1)`
+pub(crate) fn lower_surviving_popcount_predicates(
+    func: &mut IrFunction,
+    has_gp_popcnt: bool,
+) -> usize {
+    if func
+        .blocks
+        .iter()
+        .any(|b| !b.source_spans.is_empty() && b.source_spans.len() != b.instructions.len())
+    {
+        return 0;
+    }
+    let mut next_val = func.sound_next_value_id();
+    if next_val >= 4_000_000 {
+        return 0;
+    }
+    let cap = (next_val as usize).saturating_add(1);
+    let mut use_counts = vec![0u32; cap];
+    let mut defs: Vec<Option<Instruction>> = vec![None; cap];
+    let mut def_counts = vec![0u8; cap];
+    let mut add_use = |id: u32| {
+        if let Some(slot) = use_counts.get_mut(id as usize) {
+            *slot = slot.saturating_add(1);
+        }
+    };
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Some(d) = inst.dest()
+                && let Some(slot) = def_counts.get_mut(d.0 as usize)
+            {
+                *slot = slot.saturating_add(1);
+                if *slot == 1 {
+                    defs[d.0 as usize] = Some(inst.clone());
+                } else {
+                    defs[d.0 as usize] = None;
+                }
+            }
+            inst.for_each_used_value(&mut add_use);
+        }
+        block.terminator.for_each_used_value(&mut add_use);
+    }
+
+    #[derive(Clone, Copy)]
+    enum PopPredKind {
+        IsZero(bool),
+        AtMostOne(bool),
+        ExactOne(bool),
+    }
+
+    let peel_popcount = |mut op: Operand| -> Option<(Operand, IrType)> {
+        for _ in 0..4 {
+            let Operand::Value(v) = op else {
+                return None;
+            };
+            if use_counts.get(v.0 as usize) != Some(&1) || def_counts.get(v.0 as usize) != Some(&1)
+            {
+                return None;
+            }
+            match defs.get(v.0 as usize)?.as_ref()? {
+                Instruction::Copy { src, .. } => op = *src,
+                Instruction::Cast {
+                    src,
+                    from_ty,
+                    to_ty,
+                    ..
+                } if from_ty.is_integer()
+                    && to_ty.is_integer()
+                    && matches!(to_ty.size(), 1 | 2 | 4 | 8) =>
+                {
+                    op = *src;
+                }
+                Instruction::UnaryOp {
+                    op: IrUnaryOp::Popcount,
+                    src,
+                    ty,
+                    ..
+                } if ty.is_integer() && matches!(ty.size(), 1 | 2 | 4 | 8) => {
+                    let src_ty = match src {
+                        Operand::Value(sv) => defs
+                            .get(sv.0 as usize)
+                            .and_then(|d| d.as_ref())
+                            .and_then(|d| d.result_type())
+                            .unwrap_or(*ty),
+                        Operand::Const(_) => *ty,
+                    };
+                    if src_ty.is_integer() && matches!(src_ty.size(), 1 | 2 | 4 | 8) {
+                        return Some((*src, src_ty.to_unsigned()));
+                    }
+                    return None;
+                }
+                _ => return None,
+            }
+        }
+        None
+    };
+
+    let const_signed_or_unsigned = |op: Operand, ty: IrType, signed: bool| -> Option<i128> {
+        let w = ty.size() * 8;
+        let bits = const_in_ring(op, w)?;
+        if signed {
+            let shift = 64 - w;
+            Some((((bits << shift) as i64) >> shift) as i128)
+        } else {
+            Some(bits as i128)
+        }
+    };
+
+    let classify = |cmp_op: IrCmpOp, k: i128| -> Option<PopPredKind> {
+        match (cmp_op, k) {
+            (IrCmpOp::Eq, 0)
+            | (IrCmpOp::Ule, 0)
+            | (IrCmpOp::Sle, 0)
+            | (IrCmpOp::Ult, 1)
+            | (IrCmpOp::Slt, 1) => Some(PopPredKind::IsZero(true)),
+            (IrCmpOp::Ne, 0)
+            | (IrCmpOp::Ugt, 0)
+            | (IrCmpOp::Sgt, 0)
+            | (IrCmpOp::Uge, 1)
+            | (IrCmpOp::Sge, 1) => Some(PopPredKind::IsZero(false)),
+            (IrCmpOp::Ule, 1) | (IrCmpOp::Sle, 1) | (IrCmpOp::Ult, 2) | (IrCmpOp::Slt, 2) => {
+                Some(PopPredKind::AtMostOne(true))
+            }
+            (IrCmpOp::Ugt, 1) | (IrCmpOp::Sgt, 1) | (IrCmpOp::Uge, 2) | (IrCmpOp::Sge, 2) => {
+                Some(PopPredKind::AtMostOne(false))
+            }
+            (IrCmpOp::Eq, 1) if !has_gp_popcnt => Some(PopPredKind::ExactOne(true)),
+            (IrCmpOp::Ne, 1) if !has_gp_popcnt => Some(PopPredKind::ExactOne(false)),
+            _ => None,
+        }
+    };
+
+    let mut plans: Vec<(usize, usize, Vec<Instruction>)> = Vec::new();
+    for (bi, block) in func.blocks.iter().enumerate() {
+        for (ii, inst) in block.instructions.iter().enumerate() {
+            if let Instruction::Cmp {
+                dest,
+                op,
+                lhs,
+                rhs,
+                ty,
+            } = inst
+                && ty.is_integer()
+                && matches!(ty.size(), 1 | 2 | 4 | 8)
+            {
+                let swap_op = |c: IrCmpOp| match c {
+                    IrCmpOp::Eq => IrCmpOp::Eq,
+                    IrCmpOp::Ne => IrCmpOp::Ne,
+                    IrCmpOp::Ult => IrCmpOp::Ugt,
+                    IrCmpOp::Ule => IrCmpOp::Uge,
+                    IrCmpOp::Ugt => IrCmpOp::Ult,
+                    IrCmpOp::Uge => IrCmpOp::Ule,
+                    IrCmpOp::Slt => IrCmpOp::Sgt,
+                    IrCmpOp::Sle => IrCmpOp::Sge,
+                    IrCmpOp::Sgt => IrCmpOp::Slt,
+                    IrCmpOp::Sge => IrCmpOp::Sle,
+                };
+                let cand = if let Some((x, uty)) = peel_popcount(*lhs) {
+                    let signed = matches!(
+                        op,
+                        IrCmpOp::Slt | IrCmpOp::Sle | IrCmpOp::Sgt | IrCmpOp::Sge
+                    );
+                    const_signed_or_unsigned(*rhs, *ty, signed)
+                        .and_then(|k| classify(*op, k).map(|kind| (*dest, x, uty, kind)))
+                } else if let Some((x, uty)) = peel_popcount(*rhs) {
+                    let sop = swap_op(*op);
+                    let signed = matches!(
+                        sop,
+                        IrCmpOp::Slt | IrCmpOp::Sle | IrCmpOp::Sgt | IrCmpOp::Sge
+                    );
+                    const_signed_or_unsigned(*lhs, *ty, signed)
+                        .and_then(|k| classify(sop, k).map(|kind| (*dest, x, uty, kind)))
+                } else {
+                    None
+                };
+                let Some((dest, x, uty, kind)) = cand else {
+                    continue;
+                };
+                if next_val.checked_add(3).is_none() {
+                    continue;
+                }
+                let zero = Operand::Const(IrConst::from_i64(0, uty));
+                let one = Operand::Const(IrConst::from_i64(1, uty));
+                let rep = match kind {
+                    PopPredKind::IsZero(eq_zero) => vec![Instruction::Cmp {
+                        dest,
+                        op: if eq_zero { IrCmpOp::Eq } else { IrCmpOp::Ne },
+                        lhs: x,
+                        rhs: zero,
+                        ty: uty,
+                    }],
+                    PopPredKind::AtMostOne(at_most_one) => {
+                        let xm1 = Value(next_val);
+                        let clr = Value(next_val + 1);
+                        next_val += 2;
+                        vec![
+                            Instruction::BinOp {
+                                dest: xm1,
+                                op: IrBinOp::Sub,
+                                lhs: x,
+                                rhs: one,
+                                ty: uty,
+                            },
+                            Instruction::BinOp {
+                                dest: clr,
+                                op: IrBinOp::And,
+                                lhs: x,
+                                rhs: Operand::Value(xm1),
+                                ty: uty,
+                            },
+                            Instruction::Cmp {
+                                dest,
+                                op: if at_most_one {
+                                    IrCmpOp::Eq
+                                } else {
+                                    IrCmpOp::Ne
+                                },
+                                lhs: Operand::Value(clr),
+                                rhs: zero,
+                                ty: uty,
+                            },
+                        ]
+                    }
+                    PopPredKind::ExactOne(eq_one) => {
+                        let xm1 = Value(next_val);
+                        let xr = Value(next_val + 1);
+                        next_val += 2;
+                        vec![
+                            Instruction::BinOp {
+                                dest: xm1,
+                                op: IrBinOp::Sub,
+                                lhs: x,
+                                rhs: one,
+                                ty: uty,
+                            },
+                            Instruction::BinOp {
+                                dest: xr,
+                                op: IrBinOp::Xor,
+                                lhs: x,
+                                rhs: Operand::Value(xm1),
+                                ty: uty,
+                            },
+                            Instruction::Cmp {
+                                dest,
+                                op: if eq_one { IrCmpOp::Ugt } else { IrCmpOp::Ule },
+                                lhs: Operand::Value(xr),
+                                rhs: Operand::Value(xm1),
+                                ty: uty,
+                            },
+                        ]
+                    }
+                };
+                plans.push((bi, ii, rep));
+            }
+        }
+    }
+    let changes = plans.len();
+    for (bi, ii, rep) in plans.into_iter().rev() {
+        func.blocks[bi].splice_inst(ii, rep);
+    }
+    if changes > 0 {
+        func.next_value_id = next_val;
+    }
+    changes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6647,3 +6918,206 @@ mod facts;
 
 #[path = "bit_idioms_bytes.rs"]
 mod bytes;
+
+#[cfg(test)]
+mod split_scan_and_popcount_pred_tests {
+    use super::*;
+    use crate::ir::reexports::{BasicBlock, BlockId, Terminator, Value};
+
+    fn single_block_fn(insts: Vec<Instruction>, ret: Value, max_id: u32) -> IrFunction {
+        let mut func = IrFunction::new("test".to_string(), IrType::I32, vec![], false);
+        func.blocks.push(BasicBlock {
+            label: BlockId(0),
+            instructions: insts,
+            terminator: Terminator::Return(Some(Operand::Value(ret))),
+            source_spans: vec![],
+            source_inline_ids: vec![],
+        });
+        func.next_value_id = max_id;
+        func
+    }
+
+    #[test]
+    fn merges_split_u64_ctz_into_wide_ctz() {
+        crate::common::types::set_target_ptr_size(8);
+        let insts = vec![
+            Instruction::ParamRef {
+                dest: Value(0),
+                param_idx: 0,
+                ty: IrType::U64,
+            },
+            Instruction::Cast {
+                dest: Value(1),
+                src: Operand::Value(Value(0)),
+                from_ty: IrType::U64,
+                to_ty: IrType::U32,
+            },
+            Instruction::UnaryOp {
+                dest: Value(2),
+                op: IrUnaryOp::Ctz,
+                src: Operand::Value(Value(1)),
+                ty: IrType::U32,
+            },
+            Instruction::BinOp {
+                dest: Value(3),
+                op: IrBinOp::LShr,
+                lhs: Operand::Value(Value(0)),
+                rhs: Operand::Const(IrConst::I32(32)),
+                ty: IrType::U64,
+            },
+            Instruction::Cast {
+                dest: Value(4),
+                src: Operand::Value(Value(3)),
+                from_ty: IrType::U64,
+                to_ty: IrType::U32,
+            },
+            Instruction::UnaryOp {
+                dest: Value(5),
+                op: IrUnaryOp::Ctz,
+                src: Operand::Value(Value(4)),
+                ty: IrType::U32,
+            },
+            Instruction::BinOp {
+                dest: Value(6),
+                op: IrBinOp::Add,
+                lhs: Operand::Value(Value(5)),
+                rhs: Operand::Const(IrConst::I32(32)),
+                ty: IrType::I32,
+            },
+            Instruction::Select {
+                dest: Value(7),
+                cond: Operand::Value(Value(1)),
+                true_val: Operand::Value(Value(2)),
+                false_val: Operand::Value(Value(6)),
+                ty: IrType::I32,
+            },
+        ];
+        let mut func = single_block_fn(insts, Value(7), 8);
+        assert!(facts::run(&mut func) > 0);
+        assert!(func.blocks[0].instructions.iter().any(|i| matches!(
+            i,
+            Instruction::UnaryOp {
+                op: IrUnaryOp::Ctz,
+                src: Operand::Value(Value(0)),
+                ty: IrType::U64,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn elides_narrow_roundtrip_cast_across_select_and_ashr() {
+        let insts = vec![
+            Instruction::ParamRef {
+                dest: Value(0),
+                param_idx: 0,
+                ty: IrType::U8,
+            },
+            Instruction::Cast {
+                dest: Value(1),
+                src: Operand::Value(Value(0)),
+                from_ty: IrType::U8,
+                to_ty: IrType::I32,
+            },
+            Instruction::BinOp {
+                dest: Value(2),
+                op: IrBinOp::AShr,
+                lhs: Operand::Value(Value(1)),
+                rhs: Operand::Const(IrConst::I32(6)),
+                ty: IrType::I32,
+            },
+            Instruction::Cast {
+                dest: Value(3),
+                src: Operand::Value(Value(2)),
+                from_ty: IrType::I32,
+                to_ty: IrType::U8,
+            },
+            Instruction::Cast {
+                dest: Value(4),
+                src: Operand::Value(Value(3)),
+                from_ty: IrType::U8,
+                to_ty: IrType::I32,
+            },
+        ];
+        let mut func = single_block_fn(insts, Value(4), 5);
+        assert!(facts::run(&mut func) > 0);
+        assert!(func.blocks[0].instructions.iter().any(|i| matches!(
+            i,
+            Instruction::BinOp {
+                dest: Value(2),
+                op: IrBinOp::LShr,
+                ..
+            }
+        )));
+        assert!(func.blocks[0].instructions.iter().any(|i| matches!(
+            i,
+            Instruction::Copy {
+                dest: Value(4),
+                src: Operand::Value(Value(2)),
+            }
+        )));
+    }
+
+    #[test]
+    fn lowers_surviving_popcount_predicates_respecting_gp_popcnt() {
+        let build = || {
+            let insts = vec![
+                Instruction::ParamRef {
+                    dest: Value(0),
+                    param_idx: 0,
+                    ty: IrType::U64,
+                },
+                Instruction::UnaryOp {
+                    dest: Value(1),
+                    op: IrUnaryOp::Popcount,
+                    src: Operand::Value(Value(0)),
+                    ty: IrType::U64,
+                },
+                Instruction::Cast {
+                    dest: Value(2),
+                    src: Operand::Value(Value(1)),
+                    from_ty: IrType::U64,
+                    to_ty: IrType::I32,
+                },
+                Instruction::Cmp {
+                    dest: Value(3),
+                    op: IrCmpOp::Eq,
+                    lhs: Operand::Value(Value(2)),
+                    rhs: Operand::Const(IrConst::I32(1)),
+                    ty: IrType::I32,
+                },
+                Instruction::UnaryOp {
+                    dest: Value(4),
+                    op: IrUnaryOp::Popcount,
+                    src: Operand::Value(Value(0)),
+                    ty: IrType::U64,
+                },
+                Instruction::Cmp {
+                    dest: Value(5),
+                    op: IrCmpOp::Ule,
+                    lhs: Operand::Value(Value(4)),
+                    rhs: Operand::Const(IrConst::I64(1)),
+                    ty: IrType::U64,
+                },
+                Instruction::BinOp {
+                    dest: Value(6),
+                    op: IrBinOp::Or,
+                    lhs: Operand::Value(Value(3)),
+                    rhs: Operand::Value(Value(5)),
+                    ty: IrType::I32,
+                },
+            ];
+            single_block_fn(insts, Value(6), 7)
+        };
+        let mut with_popcnt = build();
+        assert_eq!(
+            lower_surviving_popcount_predicates(&mut with_popcnt, true),
+            1
+        );
+        let mut without_popcnt = build();
+        assert_eq!(
+            lower_surviving_popcount_predicates(&mut without_popcnt, false),
+            2
+        );
+    }
+}

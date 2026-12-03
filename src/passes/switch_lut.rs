@@ -638,9 +638,10 @@ fn choose_encoding(table: &[i64], def_val: i64, word_bits: u64) -> Option<LutEnc
     } else {
         return None;
     };
-    if span.checked_mul(bits_per_entry)? > word_bits {
+    if span.checked_mul(bits_per_entry)? > 64 {
         return None;
     }
+    let _ = word_bits;
     let entry_mask = (1u64 << bits_per_entry) - 1;
     let mut packed = 0u64;
     for (i, &v) in table.iter().enumerate() {
@@ -924,8 +925,8 @@ fn apply_plan(func: &mut IrFunction, plan: SwitchPlan, is_32bit: bool, next_vid:
                 base,
                 def_val,
             } => emit_packed_lookup(
-                block, tracked, span, is_32bit, word_ty, res_ty, in_range, idx, packed, shift_log2,
-                entry_mask, base, def_val, next_vid,
+                block, tracked, span, is_32bit, word_ty, res_ty, plan.span, in_range, idx, packed,
+                shift_log2, entry_mask, base, def_val, next_vid,
             ),
         };
 
@@ -1156,6 +1157,7 @@ fn emit_packed_lookup(
     is_32bit: bool,
     word_ty: IrType,
     res_ty: IrType,
+    table_span: u64,
     in_range: Value,
     idx: Operand,
     packed: u64,
@@ -1178,6 +1180,45 @@ fn emit_packed_lookup(
             ty: word_ty,
         },
     );
+    let total_bits = table_span << shift_log2;
+    let packed_word = if is_32bit && total_bits > 32 {
+        let lo32 = packed as u32;
+        let hi32 = (packed >> 32) as u32;
+        if lo32 == hi32 {
+            Operand::Const(IrConst::I32(lo32 as i32))
+        } else {
+            let half_entries = 32u64 >> shift_log2;
+            let in_lo = fresh(next_vid);
+            push_inst(
+                block,
+                tracked,
+                span,
+                Instruction::Cmp {
+                    dest: in_lo,
+                    op: IrCmpOp::Ult,
+                    lhs: idx,
+                    rhs: Operand::Const(IrConst::I32(half_entries as i32)),
+                    ty: IrType::U32,
+                },
+            );
+            let chosen = fresh(next_vid);
+            push_inst(
+                block,
+                tracked,
+                span,
+                Instruction::Select {
+                    dest: chosen,
+                    cond: Operand::Value(in_lo),
+                    true_val: Operand::Const(IrConst::I32(lo32 as i32)),
+                    false_val: Operand::Const(IrConst::I32(hi32 as i32)),
+                    ty: IrType::U32,
+                },
+            );
+            Operand::Value(chosen)
+        }
+    } else {
+        make_word_const(packed, is_32bit)
+    };
     let shr = fresh(next_vid);
     push_inst(
         block,
@@ -1186,7 +1227,7 @@ fn emit_packed_lookup(
         Instruction::BinOp {
             dest: shr,
             op: IrBinOp::LShr,
-            lhs: make_word_const(packed, is_32bit),
+            lhs: packed_word,
             rhs: Operand::Value(shift_amt),
             ty: word_ty,
         },
@@ -1837,5 +1878,66 @@ mod tests {
             })
             .count();
         assert_eq!(bittests, 2, "{:#?}", func.blocks[0]);
+    }
+
+    #[test]
+    fn packed_wide_64bit_table_splits_into_two_dwords_on_ilp32() {
+        let vals: [i32; 16] = [3, 7, 1, 12, 5, 9, 2, 15, 6, 11, 4, 14, 0, 10, 8, 13];
+        let mut func = IrFunction::new("packed16".into(), IrType::I32, vec![], false);
+        let mut blocks = Vec::with_capacity(18);
+        let cases: Vec<(i64, BlockId)> = (0..16).map(|i| (i as i64, BlockId(i + 1))).collect();
+        blocks.push(BasicBlock {
+            label: BlockId(0),
+            instructions: vec![Instruction::ParamRef {
+                dest: Value(0),
+                param_idx: 0,
+                ty: IrType::U32,
+            }],
+            terminator: Terminator::Switch {
+                val: Operand::Value(Value(0)),
+                cases,
+                default: BlockId(17),
+                ty: IrType::U32,
+            },
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        });
+        for (i, &v) in vals.iter().enumerate() {
+            blocks.push(block(
+                (i + 1) as u32,
+                Terminator::Return(Some(Operand::Const(IrConst::I32(v)))),
+            ));
+        }
+        blocks.push(block(
+            17,
+            Terminator::Return(Some(Operand::Const(IrConst::I32(16)))),
+        ));
+        func.blocks = blocks;
+        func.next_value_id = 1;
+        assert_eq!(run_function(&mut func, true), 1);
+        let insts = &func.blocks[0].instructions;
+        assert_eq!(
+            insts
+                .iter()
+                .filter(|i| matches!(i, Instruction::Select { .. }))
+                .count(),
+            2,
+            "ILP32 64-bit packed LUT must select dword half + out-of-range default: {insts:#?}"
+        );
+        assert_eq!(
+            insts
+                .iter()
+                .filter(|i| matches!(
+                    i,
+                    Instruction::BinOp {
+                        op: IrBinOp::LShr,
+                        ty: IrType::U32,
+                        ..
+                    }
+                ))
+                .count(),
+            1,
+            "{insts:#?}"
+        );
     }
 }

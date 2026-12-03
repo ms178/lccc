@@ -543,37 +543,53 @@ impl I686Codegen {
     /// path) for shapes it cannot express: `mull` has no immediate form, so
     /// a constant RHS multiplies through %ecx.
     /// Load 64-bit `lhs` into `%eax:%edx` and shift/rotate count `rhs` into
-    /// `%ecx` without clobbering either operand when one is register-homed in
-    /// the other's target register (`%ecx` vs `%eax`/`%edx`).
+    /// `%ecx` without clobbering either operand when one is register-homed or
+    /// parked in the other's target register (`%ecx` vs `%eax`/`%edx`).
     fn stage_i64_pair_and_ecx(&mut self, lhs: &Operand, rhs: &Operand) {
-        let lhs_in_ecx = matches!(
+        let is_narrow_in_reg = |op: &Operand, r: u8| {
+            matches!(
+                op,
+                Operand::Value(v)
+                    if !self.state.wide_values.contains(&v.0)
+                        && self.reg_assignments.get(&v.0).copied()
+                            == Some(crate::backend::regalloc::PhysReg(r))
+            )
+        };
+        let lhs_in_ecx = is_narrow_in_reg(lhs, 4);
+        let lhs_in_acc_no_home = matches!(
             lhs,
             Operand::Value(v)
-                if self.state.get_slot(v.0).is_none()
-                    && self.reg_assignments.get(&v.0).copied()
-                        == Some(crate::backend::regalloc::PhysReg(4))
+                if !self.state.wide_values.contains(&v.0)
+                    && !self.reg_assignments.contains_key(&v.0)
+                    && self.state.get_slot(v.0).is_none()
         );
-        if !lhs_in_ecx {
+        if !lhs_in_ecx && !lhs_in_acc_no_home {
             self.operand_to_ecx(rhs);
             self.emit_load_acc_pair(lhs);
             return;
         }
-        let rhs_reg = match rhs {
-            Operand::Value(v) if self.state.get_slot(v.0).is_none() => {
-                self.reg_assignments.get(&v.0).copied()
+        let rhs_in_edx = is_narrow_in_reg(rhs, 5);
+        if lhs_in_acc_no_home {
+            if rhs_in_edx {
+                self.state.emit("    movl %edx, %ecx");
+                self.state.emit("    xorl %edx, %edx");
+            } else {
+                self.state.emit("    movl %eax, %edx");
+                self.operand_to_ecx(rhs);
+                self.state.emit("    movl %edx, %eax");
+                self.state.emit("    xorl %edx, %edx");
             }
-            _ => None,
-        };
-        if let Some(phys) = rhs_reg
-            && matches!(phys.0, 5 | 6)
-        {
-            let rname = super::emit::phys_reg_name(phys);
-            emit!(self.state, "    pushl %{}", rname);
-            self.emit_load_acc_pair(lhs);
-            self.state.emit("    popl %ecx");
+            return;
+        }
+        if rhs_in_edx {
+            self.state.emit("    movl %ecx, %eax");
+            self.state.emit("    movl %edx, %ecx");
+            self.state.emit("    xorl %edx, %edx");
         } else {
-            self.emit_load_acc_pair(lhs);
+            self.state.emit("    movl %ecx, %edx");
             self.operand_to_ecx(rhs);
+            self.state.emit("    movl %edx, %eax");
+            self.state.emit("    xorl %edx, %edx");
         }
     }
 
@@ -928,7 +944,15 @@ impl I686Codegen {
     pub(super) fn emit_load_acc_pair_impl(&mut self, op: &Operand) {
         match op {
             Operand::Value(v) => {
-                if let Some(slot) = self.state.get_slot(v.0) {
+                if !self.state.wide_values.contains(&v.0)
+                    && let Some(phys) = self.reg_assignments.get(&v.0).copied()
+                {
+                    if phys.0 != 6 {
+                        let reg = super::emit::phys_reg_name(phys);
+                        emit!(self.state, "    movl %{}, %eax", reg);
+                    }
+                    self.state.emit("    xorl %edx, %edx");
+                } else if let Some(slot) = self.state.get_slot(v.0) {
                     let sr0 = self.slot_ref(slot);
                     emit!(self.state, "    movl {}, %eax", sr0);
                     if self.state.wide_values.contains(&v.0) {
@@ -937,9 +961,8 @@ impl I686Codegen {
                     } else {
                         self.state.emit("    xorl %edx, %edx");
                     }
-                } else if let Some(phys) = self.reg_assignments.get(&v.0).copied() {
-                    let reg = super::emit::phys_reg_name(phys);
-                    emit!(self.state, "    movl %{}, %eax", reg);
+                } else {
+                    // Narrow no-home accumulator value already resides in `%eax`.
                     self.state.emit("    xorl %edx, %edx");
                 }
             }

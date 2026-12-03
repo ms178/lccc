@@ -309,22 +309,22 @@ impl ArmCodegen {
             self.state.emit("    mov x10, x0");
             return "x10".to_string();
         };
-        // Non-zero offset: x10 = base + offset. x10 is the designated
-        // scratch for address formation in this backend (never allocated).
+        // Non-zero offset: all callers emit `ldr d/q` or `str q`, which
+        // natively encode `[Xn, Xm]`, unscaled `[-256, 255]`, and 16B-aligned
+        // scaled immediates `[0, 32752]` without staging an `add x10` first.
         match (
             base_phys,
             self.operand_reg(off).filter(|r| !is_arm_fp_phys(*r)),
         ) {
             (Some(b), Some(o)) => {
-                self.state.emit_fmt(format_args!(
-                    "    add x10, {}, {}",
-                    callee_saved_name(b),
-                    callee_saved_name(o)
-                ));
+                return format!("{}, {}", callee_saved_name(b), callee_saved_name(o));
             }
             (Some(b), None) => {
                 if let Operand::Const(c) = off {
                     let k = c.to_i64().unwrap_or(0);
+                    if (-256..=255).contains(&k) || (k >= 0 && k % 16 == 0 && k <= 32752) {
+                        return format!("{}, #{}", callee_saved_name(b), k);
+                    }
                     if (0..=4095).contains(&k) {
                         self.state.emit_fmt(format_args!(
                             "    add x10, {}, #{}",
@@ -335,21 +335,25 @@ impl ArmCodegen {
                     }
                 }
                 self.operand_to_x0(off);
-                self.state
-                    .emit_fmt(format_args!("    add x10, {}, x0", callee_saved_name(b)));
+                self.state.reg_cache.invalidate_acc();
+                return format!("{}, x0", callee_saved_name(b));
             }
-            (None, _) => {
+            (None, Some(o)) => {
+                self.operand_to_x0(base);
+                self.state.emit("    mov x10, x0");
+                self.state.reg_cache.invalidate_acc();
+                return format!("x10, {}", callee_saved_name(o));
+            }
+            (None, None) => {
                 // Base not register-resident: build base in x10 first, then
-                // add the offset through x0 (operand_to_x0 may clobber x0
-                // only — x10 survives).
+                // form `[x10, x0]` (operand_to_x0 may clobber x0 only — x10 survives).
                 self.operand_to_x0(base);
                 self.state.emit("    mov x10, x0");
                 self.operand_to_x0(off);
-                self.state.emit("    add x10, x10, x0");
+                self.state.reg_cache.invalidate_acc();
+                return "x10, x0".to_string();
             }
         }
-        self.state.reg_cache.invalidate_acc();
-        "x10".to_string()
     }
 
     /// Emit the non-fused two-wide accumulator operation with a hoisted factor.
