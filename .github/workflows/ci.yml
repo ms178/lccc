@@ -3610,6 +3610,15 @@ jobs:
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
     - name: Install the GCC 16.2 oracle
       run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
+    # Keep the historical 23.1.5 baseline/receipts intact. New performance
+    # comparisons use the separately SHA-verified current LLVM release.
+    - name: Cache the Clang 23.1.6 comparison slice
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/llvm-oracle-23.1.6
+        key: lccc-llvm-slice-${{ runner.os }}-${{ hashFiles('scripts/restore_llvm_oracle_slice.py') }}
+    - name: Install and verify Clang 23.1.6, LLD and sanitizer runtimes
+      run: python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
     - name: Verify the lane's oracle toolchain
       run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2 --clang-version 23.1.5 --require gcc,multilib,valgrind,pyyaml,gdb,qemu,mold
     - name: Select GCC 16 for legacy oracle invocations
@@ -4113,7 +4122,7 @@ jobs:
         python3 tests/regression/check_debug_acceptance_parity.py --self-test
         python3 tests/regression/check_debug_acceptance_parity.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --lccc-arm target/fastbuild/lccc-arm --lccc-riscv target/fastbuild/lccc-riscv --gcc gcc-16 --json target/debug-acceptance-parity.json
         python3 tests/regression/check_count_observations.py --clang "${CLANG:-clang-23}"
-        python3 tests/regression/check_loop_closed_form.py --clang "${CLANG:-clang-23}"
+        python3 tests/regression/check_loop_closed_form.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --cross
         # Downward counter loops: `subl $1, %R; testl %R, %R; jne` keeps one
         # instruction of pure overhead unless the consumer walk proves ZF is
         # the only flag read.  Pins both directions (folded for ZF-only
@@ -4205,6 +4214,15 @@ jobs:
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
     - name: Install the GCC 16.2 oracle
       run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
+    # Keep the historical 23.1.5 baseline/receipts intact. New performance
+    # comparisons use the separately SHA-verified current LLVM release.
+    - name: Cache the Clang 23.1.6 comparison slice
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/llvm-oracle-23.1.6
+        key: lccc-llvm-slice-${{ runner.os }}-${{ hashFiles('scripts/restore_llvm_oracle_slice.py') }}
+    - name: Install and verify Clang 23.1.6, LLD and sanitizer runtimes
+      run: python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
     - name: Verify the lane's oracle toolchain
       run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2 --clang-version 23.1.5 --require gcc,multilib,valgrind,pyyaml,gdb,qemu,mold
     - name: Select GCC 16 for legacy oracle invocations
@@ -5196,6 +5214,15 @@ jobs:
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
     - name: Install the Clang 23.1.5 oracle
       run: bash scripts/ci_install_clang_oracle.sh
+    # Keep the historical 23.1.5 baseline/receipts intact. New performance
+    # comparisons use the separately SHA-verified current LLVM release.
+    - name: Cache the Clang 23.1.6 comparison slice
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/llvm-oracle-23.1.6
+        key: lccc-llvm-slice-${{ runner.os }}-${{ hashFiles('scripts/restore_llvm_oracle_slice.py') }}
+    - name: Install and verify Clang 23.1.6, LLD and sanitizer runtimes
+      run: python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
     - name: Verify the lane's oracle toolchain
       run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2 --clang-version 23.1.5 --require gcc,multilib,valgrind,pyyaml,gdb,qemu,mold
     - name: Select exact modern oracles for vendor comparisons
@@ -5222,6 +5249,15 @@ jobs:
         "$binary" --version | tee intel-evidence/version.txt
         "$binary" -E -dM -x c /dev/null > intel-evidence/macros.txt
         sha256sum "$binary" > intel-evidence/binary.sha256
+    - name: Affine loop proof on all targets and the exact three requested oracles
+      run: |
+        set -euo pipefail
+        trap 'status=$?; if [ "$status" -ne 0 ]; then python3 scripts/ci_annotate_log.py --title "Affine loop oracles" intel-evidence/loop-closed-form.log; fi; exit "$status"' EXIT
+        cp "$HOME/.cache/lccc/llvm-oracle-23.1.6/.lccc-llvm-slice.json" intel-evidence/clang-23.1.6-install.json
+        python3 tests/regression/check_loop_closed_form.py \
+          --gcc "$GCC16" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+          --icx "$LCCC_ICX_BIN" --cross --report intel-evidence/loop-closed-form.json \
+          2>&1 | tee intel-evidence/loop-closed-form.log
     - name: Native ELF selection across GCC, Clang and authenticated ICX objects
       run: |
         set -euo pipefail

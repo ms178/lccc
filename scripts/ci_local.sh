@@ -2417,7 +2417,9 @@ pragma_pack_underflow() {
 }
 gate "pragma-pack-underflow" fast pragma_pack_underflow
 gate "count-observations" fast python3 tests/regression/check_count_observations.py --clang "${CLANG:-clang-23}"
-gate "loop-closed-form" fast python3 tests/regression/check_loop_closed_form.py --clang "${CLANG:-clang-23}"
+# Keep the historical baseline cache intact; the new comparison is exact 23.1.6.
+gate "loop-closed-form-oracle" fast python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
+gate "loop-closed-form" fast python3 tests/regression/check_loop_closed_form.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --cross
 gate "llvm-scalar-logic" fast python3 tests/regression/check_llvm_scalar_logic.py
 gate "llvm-ring-identities" fast python3 tests/regression/check_llvm_ring_identities.py
 gate "llvm-predicate-relations" fast python3 tests/regression/check_llvm_predicate_relations.py
