@@ -65,6 +65,14 @@ are correctness results, not target-hardware performance measurements.
    interpreter checks all 49 lhs/count GPR-home pairs and four narrow/wide
    combinations: **196 cases**, including home aliasing.
 
+A subsequent hosted run exposed a standalone-probe integration defect: its
+extracted x86 classifier did not include the shared parser's module. The probe
+now extracts the actual `last_top_level_comma` implementation under its real
+module path. Its independently reviewed fixture grew from 23 to 50 cases,
+covering indexed IMUL arities and widths; all 50 pass with warnings denied.
+The production decoder fix was not reverted, copied into a separate substitute,
+or exempted from CI.
+
 No assertion was disabled to obtain the passing results. Conservative refusals
 remain for unproved cases; instruction-count and ablation controls still require
 the intended positive optimizations.

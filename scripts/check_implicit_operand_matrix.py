@@ -25,6 +25,14 @@ for name in [
     start = text.index('fn ' + name + '(')
     end = text.index('\n}\n', start) + 3
     functions.append(text[start:end])
+# Preserve the production module path and parser implementation. Indexed IMUL
+# needs top-level operand separation; substituting a local comma test here
+# would validate a different classifier from the one the compiler executes.
+shared = (ROOT / 'src/backend/peephole_common.rs').read_text()
+start = shared.index('fn last_top_level_comma(')
+end = shared.index('\n}\n', start) + 3
+functions.append('mod backend { pub mod peephole_common { pub(crate) ' +
+                 shared[start:end] + '\n} }')
 cases = [(fields[0], *map(int, fields[1:])) for fields in (line.split('\t') for line in (ROOT / 'tests/fixtures/implicit_operands.tsv').read_text().splitlines())]
 body = ['fn main() { let mut failures = 0;']
 for asm, reads, writes, full in cases:

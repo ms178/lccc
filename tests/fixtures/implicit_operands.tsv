@@ -21,3 +21,30 @@ popal	16	255	255
 mulb %bl	1	1	0
 sysretq	2050	0	0
 rdmsr	2	5	5
+imulw (%rsi)	1	5	0
+imulw (%rsi), %cx	0	0	0
+imulw $7, (%rsi), %cx	0	0	0
+imulw 8(%rsi,%rdi,4)	1	5	0
+imulw 8(%rsi,%rdi,4), %cx	0	0	0
+imulw $7, 8(%rsi,%rdi,4), %cx	0	0	0
+imulw 8(,%rdi,4)	1	5	0
+imulw 8(,%rdi,4), %cx	0	0	0
+imulw $7, 8(,%rdi,4), %cx	0	0	0
+imull (%rsi)	1	5	5
+imull (%rsi), %ecx	0	0	0
+imull $7, (%rsi), %ecx	0	0	0
+imull 8(%rsi,%rdi,4)	1	5	5
+imull 8(%rsi,%rdi,4), %ecx	0	0	0
+imull $7, 8(%rsi,%rdi,4), %ecx	0	0	0
+imull 8(,%rdi,4)	1	5	5
+imull 8(,%rdi,4), %ecx	0	0	0
+imull $7, 8(,%rdi,4), %ecx	0	0	0
+imulq (%rsi)	1	5	5
+imulq (%rsi), %rcx	0	0	0
+imulq $7, (%rsi), %rcx	0	0	0
+imulq 8(%rsi,%rdi,4)	1	5	5
+imulq 8(%rsi,%rdi,4), %rcx	0	0	0
+imulq $7, 8(%rsi,%rdi,4), %rcx	0	0	0
+imulq 8(,%rdi,4)	1	5	5
+imulq 8(,%rdi,4), %rcx	0	0	0
+imulq $7, 8(,%rdi,4), %rcx	0	0	0
