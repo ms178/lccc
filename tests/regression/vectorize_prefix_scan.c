@@ -47,6 +47,25 @@ NI uint32_t scan_fixed257(uint32_t *d, const uint32_t *a, uint32_t s) {
     for (int i = 0; i < 257; ++i) { s += a[i]; d[i] = s; }
     return s;
 }
+/* One function can contain several scans. Later seeds consume earlier live-outs;
+ * a sibling map or volatile loop must neither suppress nor be absorbed by them. */
+NI uint32_t scan_two_loops(uint32_t *d, const uint32_t *a, int n, uint32_t s) {
+    for (int i = 0; i < n; ++i) { s += a[i]; d[i] = s; }
+    s ^= UINT32_C(0x6123785);
+    for (int j = 0; j < n; ++j) { s ^= d[j]; d[j] = s; }
+    return s;
+}
+NI uint32_t scan_map_between(uint32_t *d, const uint32_t *a, uint32_t *m, int n, uint32_t s) {
+    for (int i = 0; i < n; ++i) { s += a[i]; d[i] = s; }
+    for (int j = 0; j < n; ++j) { m[j] = a[j] + 3u; }
+    for (int k = 0; k < n; ++k) { s ^= d[k]; d[k] = s; }
+    return s;
+}
+NI uint32_t scan_after_volatile(uint32_t *d, const uint32_t *a, volatile uint32_t *m, int n, uint32_t s) {
+    for (int i = 0; i < n; ++i) { s += a[i]; m[i] = s; }
+    for (int j = 0; j < n; ++j) { s ^= a[j]; d[j] = s; }
+    return s;
+}
 /* Negative legality witnesses. */
 SCAN(scan_sub32, uint32_t, int, -, 0)
 NI uint32_t scan_volatile(uint32_t *d, const volatile uint32_t *a, int n, uint32_t s) {
@@ -171,6 +190,35 @@ static void separate_arrays(void) {
     uint32_t got = scan_fixed257(actual + 8, input, 13);
     verify("scan_fixed257", got, want, actual, expected, sizeof(actual));
 }
+static void sibling_loops(void) {
+    static uint32_t actual[288], expected[288], input[288], map[288], expected_map[288];
+    for (int n = -1; n <= 257; ++n) {
+        uint32_t seed = UINT32_C(0xb927593d) + (uint32_t)n;
+        fill(input, sizeof(input), (unsigned)n);
+        fill(actual, sizeof(actual), seed); memcpy(expected, actual, sizeof(actual));
+        uint32_t want = reference(expected + 8, input, n, seed, 32, 0, ADD, 0, 0);
+        want = reference(expected + 8, expected + 8, n, want ^ UINT32_C(0x6123785), 32, 0, XOR, 0, 0);
+        uint32_t got = scan_two_loops(actual + 8, input, n, seed);
+        verify("sibling-scans", got, want, actual, expected, sizeof(actual));
+
+        fill(actual, sizeof(actual), seed); memcpy(expected, actual, sizeof(actual));
+        fill(map, sizeof(map), seed + 1); memcpy(expected_map, map, sizeof(map));
+        want = reference(expected + 8, input, n, seed, 32, 0, ADD, 0, 0);
+        for (int i = 0; i < n; ++i) ((volatile uint32_t *)expected_map)[i + 8] = ((const volatile uint32_t *)input)[i] + 3u;
+        want = reference(expected + 8, expected + 8, n, want, 32, 0, XOR, 0, 0);
+        got = scan_map_between(actual + 8, input, map + 8, n, seed);
+        verify("scan-map-scan", got, want, actual, expected, sizeof(actual));
+        verify("sibling-map", got, want, map, expected_map, sizeof(map));
+
+        fill(actual, sizeof(actual), seed); memcpy(expected, actual, sizeof(actual));
+        fill(map, sizeof(map), seed + 1); memcpy(expected_map, map, sizeof(map));
+        want = reference(expected_map + 8, input, n, seed, 32, 0, ADD, 0, 0);
+        want = reference(expected + 8, input, n, want, 32, 0, XOR, 0, 0);
+        got = scan_after_volatile(actual + 8, input, map + 8, n, seed);
+        verify("scan-after-volatile", got, want, actual, expected, sizeof(actual));
+        verify("volatile-sibling", got, want, map, expected_map, sizeof(map));
+    }
+}
 static void overlapping_arrays(void) {
     static uint32_t actual[2048], expected[2048];
     for (int n = 0; n <= 257; ++n) {
@@ -229,7 +277,7 @@ static void guard_pages(void) {
 }
 #endif
 int main(void) {
-    separate_arrays(); overlapping_arrays();
+    separate_arrays(); overlapping_arrays(); sibling_loops();
 #ifndef PREFIX_SCAN_FREESTANDING
     guard_pages();
 #endif

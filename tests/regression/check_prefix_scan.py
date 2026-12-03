@@ -27,10 +27,13 @@ POSITIVE = {
     "scan_add_size", "scan_add_long", "scan_add_start3", "scan_exadd32", "scan_exxor32",
     "scan_exor32", "scan_exadd16", "scan_exadds16", "scan_inplace", "scan_restrict", "scan_fixed257",
 }
+SCAN_COUNTS = {name: 1 for name in POSITIVE}
+SCAN_COUNTS.update({"scan_two_loops": 2, "scan_map_between": 2, "scan_after_volatile": 1})
+POSITIVE = set(SCAN_COUNTS)
 NEGATIVE = {"scan_sub32", "scan_volatile", "scan_store_before_load", "scan_truncated_address", "scan_conditional"}
 TRACE = re.compile(r"^\[VEC-SCAN\] fn=(\S+) ", re.MULTILINE)
 COMMON = ["-fno-strict-aliasing", "-Wall", "-Wextra", "-Werror"]
-EXPECTED = "prefix-scan 9ee1bca6f67002de 20376"
+EXPECTED = "prefix-scan 785f06caf3167df2 21671"
 
 
 def run(command: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
@@ -49,7 +52,7 @@ def clean_env() -> dict[str, str]:
 
 def validate_trace(stderr: str, enabled: bool) -> None:
     got = Counter(TRACE.findall(stderr))
-    want = Counter({name: 1 for name in POSITIVE}) if enabled else Counter()
+    want = Counter(SCAN_COUNTS) if enabled else Counter()
     if got != want:
         raise ValueError(f"scan firing/refusal mismatch: expected {dict(want)}, got {dict(got)}")
 
@@ -86,7 +89,7 @@ def codegen(compiler: str, flags: list[str], arch: str, enabled: bool, tmp: Path
 
 
 def self_test() -> None:
-    valid = "\n".join(f"[VEC-SCAN] fn={name} U32 Add inclusive prefix, Distance guard" for name in sorted(POSITIVE))
+    valid = "\n".join(f"[VEC-SCAN] fn={name} U32 Add inclusive prefix, Distance guard" for name in sorted(POSITIVE) for _ in range(SCAN_COUNTS[name]))
     validate_trace(valid, True)
     validate_trace("", False)
     for broken, enabled in [("", True), (valid, False), (valid + "\n" + valid.splitlines()[0], True),
@@ -166,7 +169,7 @@ def main() -> None:
             if got != EXPECTED:
                 raise ValueError(f"{name}: checksum {got!r}, expected {EXPECTED!r}")
             report["runtime"].append({"compiler": args.compiler, "arch": arch, "mode": name})
-            report["codegen"].append({"mode": name, "transforms": len(POSITIVE) if enabled else 0})
+            report["codegen"].append({"mode": name, "transforms": sum(SCAN_COUNTS.values()) if enabled else 0})
             print(f"prefix-scan {name} PASS ({EXPECTED})", flush=True)
         if args.cross:
             assembler = args.assembler or args.clang

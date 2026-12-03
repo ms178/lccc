@@ -531,3 +531,86 @@ fn scan_profitability_thresholds_are_target_specific() {
         }
     }
 }
+
+#[test]
+fn scan_sibling_loops_refresh_cfg_without_reprocessing_generated_tails() {
+    use crate::ir::instruction::{replace_values_in_inst_map, replace_values_in_terminator_map};
+    // Twelve loops stress iteration rather than recursive re-entry. Every seed
+    // after the first depends on the preceding scan's exact scalar live-out.
+    let mut f = IrFunction::new("sibling_scans".into(), IrType::U32, vec![], false);
+    for i in 0..12u32 {
+        let mut part = plain();
+        let values: FxHashMap<u32, u32> = (0..17).map(|v| (v, v + i * 32)).collect();
+        for block in &mut part.blocks {
+            block.label.0 += i * 4;
+            for inst in &mut block.instructions {
+                replace_values_in_inst_map(inst, &values);
+                crate::passes::loop_unroll::rename_inst_dest(inst, &values);
+                if let Instruction::Phi { incoming, .. } = inst {
+                    for (_, label) in incoming {
+                        label.0 += i * 4;
+                    }
+                }
+            }
+            replace_values_in_terminator_map(&mut block.terminator, &values);
+            match &mut block.terminator {
+                Terminator::Branch(label) => label.0 += i * 4,
+                Terminator::CondBranch {
+                    true_label,
+                    false_label,
+                    ..
+                } => {
+                    true_label.0 += i * 4;
+                    false_label.0 += i * 4;
+                }
+                Terminator::Return(_) => {}
+                other => panic!("unexpected fixture terminator: {other:?}"),
+            }
+        }
+        if let Some(last) = f.blocks.last_mut() {
+            last.terminator = Terminator::Branch(part.blocks[0].label);
+            if let Instruction::Copy { src, .. } = &mut part.blocks[0].instructions[3] {
+                *src = Operand::Value(Value((i - 1) * 32 + 5));
+            }
+        }
+        f.blocks.extend(part.blocks);
+    }
+    f.next_value_id = 12 * 32;
+    f.next_label = 12 * 4;
+    let cfg = CfgAnalysis::build(&f);
+    assert_eq!(
+        super::super::vectorize_with_analysis_mode(
+            &mut f,
+            &cfg,
+            true,
+            true,
+            false,
+            FpContract::default(),
+            &ModuleSymbolFacts::default()
+        ),
+        12
+    );
+    assert_eq!(f.blocks.len(), 12 * 8);
+    let mut violations = vec![];
+    crate::passes::verify::verify_function(&f, "sibling scans", &mut violations);
+    assert!(violations.is_empty(), "{violations:?}");
+    let cfg = CfgAnalysis::build(&f);
+    let before = format!("{f:?}");
+    assert_eq!(
+        super::super::vectorize_with_analysis_mode(
+            &mut f,
+            &cfg,
+            true,
+            true,
+            false,
+            FpContract::default(),
+            &ModuleSymbolFacts::default()
+        ),
+        0
+    );
+    assert_eq!(
+        format!("{f:?}"),
+        before,
+        "packed loops and scalar tails must not be rescheduled"
+    );
+}

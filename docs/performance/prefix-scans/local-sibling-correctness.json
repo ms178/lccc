@@ -1,0 +1,128 @@
+{
+  "oracles": {
+    "gcc-16": "gcc-16 (GCC) 16.2.0"
+  },
+  "checksum": "prefix-scan 785f06caf3167df2 21671",
+  "runtime": [
+    {
+      "compiler": "gcc-16",
+      "arch": "x86_64",
+      "mode": "oracle"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "x86_64",
+      "mode": "sse2"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "x86_64",
+      "mode": "avx2"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "x86_64",
+      "mode": "o3"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "x86_64",
+      "mode": "ablation"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "x86_64",
+      "mode": "master-off"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "x86_64",
+      "mode": "loop-off"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "x86_64",
+      "mode": "slp-off"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "x86_64",
+      "mode": "no-simd"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "i686",
+      "mode": "i686"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc-arm",
+      "arch": "aarch64",
+      "mode": "-O2 on"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc-arm",
+      "arch": "aarch64",
+      "mode": "-O3 on"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc-arm",
+      "arch": "aarch64",
+      "mode": "-O2 off"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc-riscv",
+      "arch": "riscv64",
+      "mode": "-O2 on"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc-riscv",
+      "arch": "riscv64",
+      "mode": "-O3 on"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc-riscv",
+      "arch": "riscv64",
+      "mode": "-O2 off"
+    }
+  ],
+  "codegen": [
+    {
+      "mode": "sse2",
+      "transforms": 27
+    },
+    {
+      "mode": "avx2",
+      "transforms": 27
+    },
+    {
+      "mode": "o3",
+      "transforms": 27
+    },
+    {
+      "mode": "ablation",
+      "transforms": 0
+    },
+    {
+      "mode": "master-off",
+      "transforms": 0
+    },
+    {
+      "mode": "loop-off",
+      "transforms": 0
+    },
+    {
+      "mode": "slp-off",
+      "transforms": 27
+    },
+    {
+      "mode": "no-simd",
+      "transforms": 0
+    },
+    {
+      "mode": "i686",
+      "transforms": 0
+    }
+  ],
+  "cross": "freestanding self-check under QEMU; not timings",
+  "assembler_only": "clang version 23.1.5 (https://github.com/llvm/llvm-project 392dfff97d29b59d77e5cac6d4b6ef2585fe7117)"
+}

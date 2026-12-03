@@ -699,7 +699,8 @@ fn vectorize_with_analysis_mode(
         return 0;
     }
 
-    let loops = loop_analysis::find_natural_loops(num_blocks, &cfg.preds, &cfg.succs, &cfg.idom);
+    let mut loops =
+        loop_analysis::find_natural_loops(num_blocks, &cfg.preds, &cfg.succs, &cfg.idom);
 
     if debug {
         lccc::cli::stderr_line(format_args!(
@@ -740,14 +741,43 @@ fn vectorize_with_analysis_mode(
     // function.  Placing the gate in this shared ladder also covers the
     // TwoWide/NEON entry, which reaches this function directly without
     // `vectorize_function_mode`'s prelude.
-    let volatile_blocks = volatile_access_block_flags(func);
+    let mut volatile_blocks = volatile_access_block_flags(func);
 
-    // Process innermost loops (loops that don't contain other loops).
-    for (idx, loop_info) in loops.iter().enumerate() {
+    // Visit each ORIGINAL header once. A successful rewrite may change the
+    // dominator tree, predecessors and loop forest, so refresh before the
+    // next candidate. Do not recurse or enqueue generated vector/remainder
+    // loops: that can repeatedly version a scalar tail. Returning after the
+    // first scan was not sufficient either: the main pipeline runs this
+    // unrestricted ladder only on iter=0, and the late rerun excludes scans.
+    let headers: Vec<_> = loops
+        .iter()
+        .map(|lp| func.blocks[lp.header].label)
+        .collect();
+    let mut refreshed_cfg = None;
+    let mut analyzed_changes = 0;
+    for (idx, header) in headers.into_iter().enumerate() {
+        if total_changes != analyzed_changes {
+            let next_cfg = CfgAnalysis::build(func);
+            loops = loop_analysis::find_natural_loops(
+                func.blocks.len(),
+                &next_cfg.preds,
+                &next_cfg.succs,
+                &next_cfg.idom,
+            );
+            volatile_blocks = volatile_access_block_flags(func);
+            refreshed_cfg = Some(next_cfg);
+            analyzed_changes = total_changes;
+        }
+        let cfg = refreshed_cfg.as_ref().unwrap_or(cfg);
+        let Some(loop_info) = loops
+            .iter()
+            .find(|lp| func.blocks[lp.header].label == header)
+        else {
+            continue;
+        };
         // Check if this is an innermost loop (no other loop nests strictly inside it).
-        let is_innermost = !loops.iter().enumerate().any(|(other_idx, other)| {
-            idx != other_idx
-                && other.body.len() < loop_info.body.len()
+        let is_innermost = !loops.iter().any(|other| {
+            other.body.len() < loop_info.body.len()
                 && other.body.iter().all(|b| loop_info.body.contains(b))
         });
 
@@ -836,9 +866,8 @@ fn vectorize_with_analysis_mode(
             && (neon || x86_64_vector_intrinsics_available())
             && prefix_scan::try_transform(func, loop_info, cfg, symbol_facts, neon, debug) > 0
         {
-            // The transform adds predecessors/blocks. Return so the driver's
-            // next iteration builds a fresh CFG, never reuse this snapshot.
-            return total_changes + 1;
+            total_changes += 1;
+            continue;
         }
 
         // Try to vectorize this loop - first try matmul, then try reduction

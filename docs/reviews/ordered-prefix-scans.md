@@ -47,7 +47,7 @@ Relevant inspected implementation points:
 | `lib/Transforms/Vectorize/LoopVectorize.cpp`, `isOutsideLoopWorkProfitable`, lines 6954–7069 | Runtime checks and exit work contribute to the minimum profitable trip count. | Short-trip guard (initially 16 elements); benchmark small lengths as well as throughput. No unconditional vector setup on zero/negative trips. |
 | `lib/Analysis/LoopAccessAnalysis.cpp`, lines 181–300 | Pointer extent/step/trip proofs use checked arithmetic and distinguish accessible bytes from a recurrence's numeric bound. | No widened memory access beyond the scalar footprint; 16-bit inputs load exactly eight bytes. Bound scaling cannot wrap. |
 | `lib/Transforms/Scalar/IndVarSimplify.cpp`, lines 270–384 | Exit dominance, exact representability and the final increment's overflow matter, not just the initial IV. | Admit only the modeled `<`/unit-step form and preserve comparison signedness. Reject narrowing arithmetic before pointer-width extension. |
-| `lib/Transforms/Utils/LoopUtils.cpp`, lines 2070–2094 | Exit replacements must preserve SSA/LCSSA and invalidate dependent analysis. | Construct before mutation; add scalar resume inputs explicitly and return for a fresh CFG snapshot. |
+| `lib/Transforms/Utils/LoopUtils.cpp`, lines 2070–2094 | Exit replacements must preserve SSA/LCSSA and invalidate dependent analysis. | Construct before mutation; add scalar resume inputs explicitly and refresh the CFG before visiting the next original header. |
 | `include/llvm/Analysis/IVDescriptors.h` | Declaration context for recurrence/induction descriptors (downloaded for cross-reference). | Keep recognition facts separate from lowering; no claim of a general LLVM-style VPlan infrastructure. |
 
 ## Alternatives and tradeoffs
@@ -264,3 +264,34 @@ resume/live-out repair, memory extent and profitability choices. This remains
 a bounded source audit, not a claim to have audited every LLVM optimization or
 beaten an LLVM-main binary. Final-head hosted exact-vendor receipts/CI still
 need to be collected after this tuning commit.
+
+## Multi-loop scheduling audit
+
+A new two-scan witness reproduced a missed optimization: only one scan emitted
+`[VEC-SCAN]`. The first scan returned to avoid stale CFG data, but the driver
+runs the unrestricted vectorizer only in iteration zero; the late-minmax rerun
+cannot finish the remaining scans. This was not a wrong-result reproduction.
+
+The ladder now visits a bounded list of **original header labels**, refreshing
+CFG/dominance, loop membership and volatile-access facts after a successful
+rewrite before analyzing the next header. The same invalidation discipline
+also covers a sibling map/reduction preceding a scan. Generated vector loops
+and scalar tails are never added to the worklist. This avoids recursive
+re-entry, repeated scalar-tail versioning, and relying on a nonexistent later
+unrestricted pass. There is no extra CFG rebuild when no transform fires.
+
+Regressions include a twelve-scan SSA fixture with dependent seeds (all twelve
+transform, verified IR, a second pass changes nothing), two runtime scans with
+an inter-scan seed expression, a scan/map/scan function, and a preceding
+volatile recurrence. The exact trace contract now requires **27 transforms in
+25 functions**, with the original five refused functions still scalar. All
+native modes now produce `prefix-scan 785f06caf3167df2 21671`; cross-target
+freestanding self-checks also pass. Historical receipts retain their original
+checksum and source revision rather than being relabeled as final evidence.
+
+Validation after this fix: **19/19 focused tests; 236/236 vectorizer-module
+units; nine native and six cross configurations; neighboring ISA and dead-tail
+contracts; native Memcheck (zero errors/leaks); strict Clippy/fmt/census/parity
+and lane plan: PASS**. The 236-module-unit count includes the 12 scan matcher
+and algebra tests; it is not an additional disjoint test count. No full local
+CI suite was run. Hosted final-head validation remains the delivery gate.
