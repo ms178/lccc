@@ -718,7 +718,6 @@ fn classify_implicit_operands(s: &str) -> (u8, u8) {
         m = m2;
         rest = r2;
     }
-    let has_comma = rest.contains(',');
     // Fast path, ported from the x86-64 oracle: the highest-frequency
     // mnemonics of a stack-machine backend name every register they touch, so
     // the table lookup below is pure overhead for them. This matters because
@@ -738,7 +737,11 @@ fn classify_implicit_operands(s: &str) -> (u8, u8) {
         }
         _ => {}
     }
-    let (table_reads, table_writes) = implicit_operand_table(m, has_comma);
+    // A SIB address contains commas too: `imull (%esi,%edi,4)` is still
+    // the one-operand widening form, with implicit EAX input and EDX output.
+    let has_operand_separator =
+        crate::backend::peephole_common::last_top_level_comma(rest.as_bytes()).is_some();
+    let (table_reads, table_writes) = implicit_operand_table(m, has_operand_separator);
     (reads | table_reads, writes | table_writes)
 }
 
@@ -750,7 +753,7 @@ fn classify_implicit_operands(s: &str) -> (u8, u8) {
 /// 300-line review threshold this tree ratchets. Membership is exact per the
 /// ISA: a mnemonic absent from this table costs a missed veto (a conservative
 /// pass keeps a line it could have removed), never a wrong answer.
-fn implicit_operand_table(m: &str, has_comma: bool) -> (u8, u8) {
+fn implicit_operand_table(m: &str, has_operand_separator: bool) -> (u8, u8) {
     const EAX: u8 = 1 << REG_EAX;
     const ECX: u8 = 1 << REG_ECX;
     const EDX: u8 = 1 << REG_EDX;
@@ -775,7 +778,7 @@ fn implicit_operand_table(m: &str, has_comma: bool) -> (u8, u8) {
         }
         // imul with a single operand is the widening form (edx:eax); the
         // two/three-operand forms name every register they touch.
-        "imul" | "imulw" | "imull" if !has_comma => (EAX, EAX | EDX),
+        "imul" | "imulw" | "imull" if !has_operand_separator => (EAX, EAX | EDX),
         // BMI2 mulx reads %edx implicitly; both destinations are explicit.
         "mulx" | "mulxl" | "mulxq" => (EDX, 0),
         // String instructions: %esi source, %edi destination, %eax data.  The
@@ -788,12 +791,12 @@ fn implicit_operand_table(m: &str, has_comma: bool) -> (u8, u8) {
         // lengths from the strings themselves, but over-declaring the read is
         // the safe direction for every consumer of this table.
         "pcmpistri" | "pcmpestri" => (EAX | EDX, ECX),
-        "insb" | "insw" | "insl" | "insd" => (EDX, EDI),
+        "insb" | "insw" | "insl" | "insd" => (EDX | EDI, EDI),
         "outsb" | "outsw" | "outsl" | "outsd" => (EDX | ESI, ESI),
         "in" | "inb" | "inw" | "inl" | "ind" => (EDX, EAX),
         "out" | "outb" | "outw" | "outl" | "outd" => (EAX | EDX, 0),
         // Serialising / system instructions with fixed register interfaces.
-        "cpuid" => (EAX, EAX | EBX | ECX | EDX),
+        "cpuid" => (EAX | ECX, EAX | EBX | ECX | EDX),
         "rdtsc" => (0, EAX | EDX),
         // rdtscp additionally returns the TSC_AUX in %ecx; rdtsc does not.
         "rdtscp" => (0, EAX | ECX | EDX),
@@ -823,7 +826,7 @@ fn implicit_operand_table(m: &str, has_comma: bool) -> (u8, u8) {
         // XADD/ADC-style register RMW is explicit-text; only the memory form
         // has no implicit register half, so nothing is added here.
         // Misc legacy: table lookup, flags <-> %ah, counted loops.
-        "xlat" | "xlatb" => (EBX, EAX),
+        "xlat" | "xlatb" => (EAX | EBX, EAX),
         "lahf" => (0, EAX),
         "sahf" => (EAX, 0),
         "loop" | "loope" | "loopz" | "loopne" | "loopnz" => (ECX, ECX),
@@ -6327,7 +6330,21 @@ fn propagate_reg_copies(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                     .split_ascii_whitespace()
                     .next()
                     .is_some_and(|mn| mn.starts_with("xchg"));
-                let new_line = if is_xchg {
+                // Never break a self-clearing zero idiom (`xorl %eax, %eax` or
+                // `subl %eax, %eax`) into `xorl %src, %eax`: the self-xor has
+                // no true input dependency, keeps `movl %src, %eax` dead, and
+                // preserves `SelectArmOp::Imm(0)` for `try_fold_select_diamond`.
+                let is_self_zero = {
+                    if let Some((mn, rest)) = line.split_once(' ')
+                        && matches!(mn, "xorl" | "xorw" | "xorb" | "subl" | "subw" | "subb")
+                        && let Some((a_op, b_op)) = rest.split_once(',')
+                    {
+                        a_op.trim() == b_op.trim()
+                    } else {
+                        false
+                    }
+                };
+                let new_line = if is_xchg || is_self_zero {
                     None
                 } else if is_flag_only_cmp {
                     replace_att_operand_reg(store.get(j), dst_name, src_name, true)
@@ -6431,7 +6448,16 @@ fn line_reg_use_def(store: &LineStore, infos: &[LineInfo], idx: usize) -> (u16, 
         }
         LineKind::Other { dest_reg } if dest_reg <= REG_GP_MAX => {
             let mnemonic = line.split_ascii_whitespace().next().unwrap_or("");
-            let comma_count = line.bytes().filter(|&b| b == b',').count();
+            // Count only operand separators, never commas inside SIB
+            // addressing. A two-operand IMUL reads its old destination.
+            let three_operand_imul = mnemonic.starts_with("imul")
+                && crate::backend::peephole_common::last_top_level_comma(line.as_bytes())
+                    .is_some_and(|last| {
+                        crate::backend::peephole_common::last_top_level_comma(
+                            &line.as_bytes()[..last],
+                        )
+                        .is_some()
+                    });
             let zero_idiom = mnemonic.starts_with("xor")
                 && line.split_once(',').is_some_and(|(lhs, rhs)| {
                     let lhs = lhs.split_ascii_whitespace().last().unwrap_or("");
@@ -6439,7 +6465,7 @@ fn line_reg_use_def(store: &LineStore, infos: &[LineInfo], idx: usize) -> (u16, 
                 });
             let write_only = mnemonic.starts_with("mov")
                 || mnemonic.starts_with("lea")
-                || (mnemonic.starts_with("imul") && comma_count >= 2)
+                || three_operand_imul
                 || zero_idiom;
             let read_modify_write = mnemonic.starts_with("add")
                 || mnemonic.starts_with("sub")
@@ -6456,7 +6482,7 @@ fn line_reg_use_def(store: &LineStore, infos: &[LineInfo], idx: usize) -> (u16, 
                 || mnemonic.starts_with("shr")
                 || mnemonic.starts_with("sar")
                 || mnemonic.starts_with("sal")
-                || (mnemonic.starts_with("imul") && comma_count < 2);
+                || (mnemonic.starts_with("imul") && !three_operand_imul);
             if write_only || read_modify_write {
                 defs |= bit(dest_reg);
             }
@@ -6499,7 +6525,118 @@ fn line_reg_use_def(store: &LineStore, infos: &[LineInfo], idx: usize) -> (u16, 
             }
         }
     }
+    // The oracle tracks whole GPR families. An explicit byte/word write is
+    // a merge with the old upper bits, NOT a kill of the parent register.
+    // This matters even for a write-only load, SETcc, or self-XOR: treating
+    // `movw slot, %ax` as a fresh EAX made the select-diamond scratch finder
+    // overwrite live high bits, and also made CFG liveness drop their def.
+    // Full-register zero/sign extensions still kill the old value normally.
+    let dest = line
+        .rsplit_once(',')
+        .map(|(_, dst)| dst.trim())
+        .or_else(|| line.split_ascii_whitespace().last());
+    if let Some(dest) = dest {
+        let reg = register_family(dest);
+        if reg <= REG_GP_MAX && defs & bit(reg) != 0 && dest != reg32_name(reg) {
+            uses |= bit(reg);
+        }
+    }
     (uses, defs)
+}
+
+/// Four byte lanes per GPR, for the backward liveness solver. Keeping the
+/// public queries at family granularity is enough for retargeting, but the
+/// solver must distinguish a partial write from a subsequent narrow read:
+/// `setb %al; movzbl %al,%eax` kills the old EAX, whereas `setb %al; ret`
+/// preserves its upper three bytes. A whole-register merge-read would be safe
+/// but would unnecessarily disable the existing narrow-compare folds.
+fn gpr_byte_lanes(families: u16) -> u32 {
+    // Spread eight family bits to nibble low bits, then fill each selected
+    // nibble. Constant work instead of eight branches at every line/query.
+    let mut bits = u32::from(families & 0xff);
+    bits = (bits | (bits << 12)) & 0x000f_000f;
+    bits = (bits | (bits << 6)) & 0x0303_0303;
+    bits = (bits | (bits << 3)) & 0x1111_1111;
+    bits * 15
+}
+
+fn gpr_lane_families(lanes: u32) -> u16 {
+    // OR each nibble down to its low bit, then undo the spreading above.
+    let mut bits = (lanes | (lanes >> 1) | (lanes >> 2) | (lanes >> 3)) & 0x1111_1111;
+    bits = (bits | (bits >> 3)) & 0x0303_0303;
+    bits = (bits | (bits >> 6)) & 0x000f_000f;
+    ((bits | (bits >> 12)) & 0xff) as u16
+}
+
+fn gp_operand_byte_lanes(operand: &str) -> Option<u32> {
+    let reg = register_family(operand);
+    if reg > REG_GP_MAX || !operand.starts_with('%') {
+        return None;
+    }
+    let lanes = if operand == reg32_name(reg) {
+        0xf
+    } else if narrow_reg_name(reg, MoveSize::W) == Some(operand) {
+        0x3
+    } else if narrow_reg_name(reg, MoveSize::B) == Some(operand) {
+        0x1
+    } else if matches!(operand, "%ah" | "%ch" | "%dh" | "%bh") {
+        0x2
+    } else {
+        return None;
+    };
+    Some(lanes << (4 * reg))
+}
+
+fn line_gpr_byte_use_def(store: &LineStore, infos: &[LineInfo], idx: usize) -> (u32, u32) {
+    // MOV/SETcc/zero-idiom rows are exact without the general oracle. Do
+    // not pay its eight-family scan, implicit-operands decode and merge
+    // analysis only to discard that answer on every common data move.
+    let fallback = || {
+        let (uses, defs) = line_reg_use_def(store, infos, idx);
+        (gpr_byte_lanes(uses), gpr_byte_lanes(defs))
+    };
+    if infos[idx].kind == LineKind::InlineAsm {
+        return fallback();
+    }
+    let line = trimmed(store, &infos[idx], idx);
+    let Some((mn, operands)) = line.split_once(' ') else {
+        return fallback();
+    };
+    if matches!(infos[idx].kind, LineKind::SetCC { .. }) {
+        if let Some(dest) = gp_operand_byte_lanes(operands.trim()) {
+            return (0, dest);
+        }
+    }
+    let Some((src, dst)) = operands.rsplit_once(',') else {
+        return fallback();
+    };
+    let (src, dst) = (src.trim(), dst.trim());
+    let Some(writes) = gp_operand_byte_lanes(dst) else {
+        return fallback();
+    };
+    if matches!(mn, "xorl" | "xorw" | "xorb" | "subl" | "subw" | "subb") && src == dst {
+        return (0, writes);
+    }
+    if matches!(
+        mn,
+        "movl" | "movw" | "movb" | "movzbl" | "movzwl" | "movsbl" | "movswl" | "movzbw" | "movsbw"
+    ) {
+        let reads = if let Some(lanes) = gp_operand_byte_lanes(src) {
+            lanes
+        } else {
+            // A memory address reads its base/index at full width. Immediates
+            // mention no GPR. Never infer a narrow address from the data size.
+            let mut families = 0;
+            for reg in 0..=REG_GP_MAX {
+                if line_references_reg_explicit(src, reg) {
+                    families |= 1u16 << reg;
+                }
+            }
+            gpr_byte_lanes(families)
+        };
+        return (reads, writes);
+    }
+    fallback()
 }
 
 fn direct_jump_target(line: &str) -> Option<&str> {
@@ -6869,21 +7006,21 @@ fn compute_gpr_live_out_hypothetical(
     for i in start..end {
         let is_nop = infos[i].is_nop();
         let (mut uses, defs) = if is_nop {
-            (0u16, 0u16)
+            (0u32, 0u32)
         } else {
-            line_reg_use_def(store, infos, i)
+            line_gpr_byte_use_def(store, infos, i)
         };
         if let Some((lo, hi, mask)) = neutral {
             if (lo..=hi).contains(&i) {
-                uses &= !mask;
+                uses &= !gpr_byte_lanes(mask);
             }
         }
         if matches!(infos[i].kind, LineKind::Ret | LineKind::RetN) {
             if return_uses_edx {
-                uses |= 1u16 << REG_EDX;
+                uses |= 0xfu32 << (4 * REG_EDX);
             }
             if return_uses_ecx {
-                uses |= 1u16 << REG_ECX;
+                uses |= 0xfu32 << (4 * REG_ECX);
             }
         }
         let target = match infos[i].kind {
@@ -6914,8 +7051,8 @@ fn compute_gpr_live_out_hypothetical(
             _ => &[],
         }
     };
-    let mut live_in = vec![0u16; n];
-    let mut live_out = vec![0u16; n];
+    let mut live_in = vec![0u32; n];
+    let mut live_out = vec![0u32; n];
     let mut progress = true;
     while progress {
         progress = false;
@@ -6932,12 +7069,12 @@ fn compute_gpr_live_out_hypothetical(
             }
             let fallthrough = (local + 1 < n).then_some(local + 1);
             let target = targets[local];
-            let mut out = 0u16;
+            let mut out = 0u32;
             match infos[i].kind {
                 LineKind::Ret | LineKind::RetN => {}
                 LineKind::JmpIndirect => {
                     // See above: jump tables / tail calls — stay conservative.
-                    out = GprLiveness::ALL;
+                    out = u32::MAX;
                 }
                 LineKind::Jmp => {
                     if let Some(target) = target {
@@ -6945,14 +7082,14 @@ fn compute_gpr_live_out_hypothetical(
                     } else {
                         // External direct jumps are tail calls.  Their ABI
                         // arguments may occupy any regparm register.
-                        out = GprLiveness::ALL;
+                        out = u32::MAX;
                     }
                 }
                 LineKind::CondJmp => {
                     if let Some(target) = target {
                         out |= live_in[target];
                     } else {
-                        out = GprLiveness::ALL;
+                        out = u32::MAX;
                     }
                     if let Some(next) = fallthrough {
                         out |= live_in[next];
@@ -6975,7 +7112,7 @@ fn compute_gpr_live_out_hypothetical(
             }
         }
     }
-    live_out
+    live_out.into_iter().map(gpr_lane_families).collect()
 }
 
 /// Classify a `Cmp`-kind line as a compare of register `rn` that can be
@@ -8404,59 +8541,102 @@ fn eliminate_redundant_test_i686(store: &mut LineStore, infos: &mut [LineInfo]) 
 /// TEST would install).  All other conditions, width mismatches, redefinitions,
 /// barriers and unknown flag readers refuse conservatively.
 ///
-/// The i686 backend lowers ternary selections to branches, not CMOVs, so this
-/// is the 32-bit twin of the x86-64 `fold_arithmetic_test_sign_cmov` pass.  It
-/// runs after the exact logical self-test eliminator (which already removes the
-/// TEST for `and`/`or`/`xor`) and before the sext/test fusion, with its own
-/// kill switch so an A/B can attribute the rewrite on its own.
+/// The i686 backend lowers ternary selections to branches, and the
+/// select-diamond fold (`fold_select_diamond_cmov`) later turns the cheap ones
+/// into CMOV/SETCC sequences, so the consumer of TEST's flags is a conditional
+/// branch, a conditional move or a byte set.  This is the 32-bit twin of the
+/// x86-64 `fold_arithmetic_test_sign_cmov` pass.  It runs after the exact
+/// logical self-test eliminator (which already removes the TEST for
+/// `and`/`or`/`xor`) and before the sext/test fusion, with its own kill switch
+/// so an A/B can attribute the rewrite on its own.
 ///
-/// Proof obligation after the branch: deleting TEST exposes the arithmetic
-/// producer's CF/OF/AF.  A bounded CFG walk from BOTH successors must reach a
-/// complete flag writer or a return without meeting another flag reader or an
+/// The select-diamond fold leaves its own `movl $0, %D` / false-arm move
+/// between the TEST and the CMOV it emits, so the scan bridges a bounded run of
+/// flag-neutral instructions (never a barrier) to reach the consumer.
+///
+/// Proof obligation after the consumer: deleting TEST exposes the arithmetic
+/// producer's CF/OF/AF.  A bounded CFG walk from EVERY successor of the
+/// consumer (both arms of a branch, the fall-through of a CMOV/SETCC) must reach
+/// a complete flag writer or a return without meeting another flag reader or an
 /// unresolvable edge.  This is stricter than the x86-64 ZF/SF/PF consumer
-/// licence and is cheap because i686 branches stay inside small generated
-/// blocks; it keeps the default-deny model of this module intact.
+/// licence and is cheap because i686 blocks stay small; it keeps the
+/// default-deny model of this module intact.
+/// Parse `testl %R, %R` -> the tested GP family.  A byte/word form is
+/// refused: the sign bit would live at a different position.
+fn sign_fold_self_test_reg(s: &str) -> Option<RegId> {
+    let rest = s.strip_prefix("testl ")?;
+    let comma = crate::backend::peephole_common::last_top_level_comma(rest.as_bytes())?;
+    let a = rest[..comma].trim();
+    let b = rest[comma + 1..].trim();
+    if a != b || !a.starts_with('%') || a.contains('(') {
+        return None;
+    }
+    let fam = register_family(a);
+    (fam <= REG_GP_MAX && fam != REG_ESP).then_some(fam)
+}
+
+/// Parse a result-producing ALU op -> (destination family, exact-flags).
+/// `exact` is true for `and`/`or`/`xor`, whose CF and OF are cleared
+/// exactly as TEST clears them; false for `add`/`sub`/`inc`/`dec`/`neg`,
+/// which agree with TEST only on ZF/SF/PF.
+fn sign_fold_arithmetic_writer(s: &str) -> Option<(RegId, bool)> {
+    let (mnem, rest) = s.split_once(' ')?;
+    let exact = match mnem {
+        "subl" | "addl" | "incl" | "decl" | "negl" => false,
+        "andl" | "orl" | "xorl" => true,
+        _ => return None,
+    };
+    let dest = if matches!(mnem, "incl" | "decl" | "negl") {
+        rest.trim()
+    } else {
+        let comma = crate::backend::peephole_common::last_top_level_comma(rest.as_bytes())?;
+        rest[comma + 1..].trim()
+    };
+    if !dest.starts_with('%') || dest.contains('(') {
+        return None;
+    }
+    let fam = register_family(dest);
+    (fam <= REG_GP_MAX && fam != REG_ESP).then_some((fam, exact))
+}
+
+/// Whether the sign fold rewrites a consumer of condition `cc` whose TEST
+/// follows a producer with `exact` flags: every sign-only predicate, plus the
+/// strict ones when the producer's CF/OF already match TEST's.
+fn sign_fold_consumes(cc: &str, exact: bool) -> bool {
+    let canonical = match cc {
+        "nge" => "l",
+        "nl" => "ge",
+        "nle" => "g",
+        "ng" => "le",
+        other => other,
+    };
+    matches!(canonical, "l" | "ge") || (exact && matches!(canonical, "g" | "le"))
+}
+
+/// The redundant self-TEST the sign fold consumes, at line `test_idx`: a
+/// `testl %R, %R` whose immediately preceding real instruction is an
+/// arithmetic writer of `%R` (a barrier, a label or any other writer between
+/// the two ends the proof).  Returns the producer's `exact` flag.
+fn sign_foldable_test(store: &LineStore, infos: &[LineInfo], test_idx: usize) -> Option<bool> {
+    let fam = sign_fold_self_test_reg(trimmed(store, &infos[test_idx], test_idx))?;
+    let mut p = test_idx;
+    while p > 0 {
+        p -= 1;
+        if steps_over_line(store, infos, p) {
+            continue;
+        }
+        break;
+    }
+    if p >= test_idx || infos[p].is_barrier() {
+        return None;
+    }
+    let (pfam, exact) = sign_fold_arithmetic_writer(trimmed(store, &infos[p], p))?;
+    (pfam == fam).then_some(exact)
+}
+
 fn fold_arithmetic_test_sign_jcc_i686(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
     if std::env::var_os("CCC_NO_I686_SIGN_JCC").is_some() {
         return false;
-    }
-
-    /// Parse `testl %R, %R` -> the tested GP family.  A byte/word form is
-    /// refused: the sign bit would live at a different position.
-    fn self_test_l(s: &str) -> Option<RegId> {
-        let rest = s.strip_prefix("testl ")?;
-        let comma = crate::backend::peephole_common::last_top_level_comma(rest.as_bytes())?;
-        let a = rest[..comma].trim();
-        let b = rest[comma + 1..].trim();
-        if a != b || !a.starts_with('%') || a.contains('(') {
-            return None;
-        }
-        let fam = register_family(a);
-        (fam <= REG_GP_MAX && fam != REG_ESP).then_some(fam)
-    }
-
-    /// Parse a result-producing ALU op -> (destination family, exact-flags).
-    /// `exact` is true for `and`/`or`/`xor`, whose CF and OF are cleared
-    /// exactly as TEST clears them; false for `add`/`sub`/`inc`/`dec`/`neg`,
-    /// which agree with TEST only on ZF/SF/PF.
-    fn arithmetic_result_writer(s: &str) -> Option<(RegId, bool)> {
-        let (mnem, rest) = s.split_once(' ')?;
-        let exact = match mnem {
-            "subl" | "addl" | "incl" | "decl" | "negl" => false,
-            "andl" | "orl" | "xorl" => true,
-            _ => return None,
-        };
-        let dest = if matches!(mnem, "incl" | "decl" | "negl") {
-            rest.trim()
-        } else {
-            let comma = crate::backend::peephole_common::last_top_level_comma(rest.as_bytes())?;
-            rest[comma + 1..].trim()
-        };
-        if !dest.starts_with('%') || dest.contains('(') {
-            return None;
-        }
-        let fam = register_family(dest);
-        (fam <= REG_GP_MAX && fam != REG_ESP).then_some((fam, exact))
     }
 
     /// A writer that redefines EVERY arithmetic flag, so the CF/OF/AF
@@ -8491,16 +8671,83 @@ fn fold_arithmetic_test_sign_jcc_i686(store: &mut LineStore, infos: &mut [LineIn
             || matches!(m, "cltd" | "cwtl" | "cbtw" | "cld" | "std")
     }
 
-    /// From a conditional jump, prove neither successor reads the producer's
-    /// flags before a complete writer or a return.  The walk follows direct
-    /// unconditional jumps, resolves labels inside the enclosing function and
-    /// refuses indirect/unknown edges.  A later conditional jump, SETCC or
-    /// CMOV is a reader and vetoes; a partial writer (INC/DEC/NEG) does not end
-    /// the walk because it leaves CF alive.
-    fn no_later_flag_reader(store: &LineStore, infos: &[LineInfo], jcc: usize) -> bool {
+    /// The instruction whose flags the rewrite makes observable: a conditional
+    /// branch, a two-operand conditional move, or a byte set.  Every variant
+    /// carries the condition letters plus the text that follows them, so the
+    /// rewrite only swaps the condition.  A CMOV also carries its AT&T operand
+    /// size suffix (`cmovgel` is `ge` + `l`), which must survive the rewrite.
+    #[derive(Clone, Copy)]
+    enum Consumer<'a> {
+        Jcc {
+            cc: &'a str,
+            target: &'a str,
+        },
+        Cmov {
+            cc: &'a str,
+            suffix: &'a str,
+            rest: &'a str,
+        },
+        Setcc {
+            cc: &'a str,
+            rest: &'a str,
+        },
+    }
+
+    /// Parse the flag consumer.  A CMOV must be the two-operand form with a
+    /// plain GP destination (the three-operand VEX form has no i686 spelling);
+    /// a SETCC must name a plain byte register.  Memory sources are fine --
+    /// only the condition and the destination matter to this rewrite.
+    fn parse_consumer(s: &str) -> Option<Consumer<'_>> {
+        if let Some((cc, target)) = parse_condjmp(s) {
+            return Some(Consumer::Jcc { cc, target });
+        }
+        let (mnem, rest) = s.split_once(' ')?;
+        let rest = rest.trim_ascii_start();
+        if let Some(cc) = mnem.strip_prefix("cmov") {
+            // `cmovgel` is condition `ge` with the 32-bit suffix; `cmovnl` is
+            // the unsuffixed alias `nl`.  A trailing `l`/`w` is a size suffix
+            // only when what precedes it is itself a condition code.
+            let (cc, suffix) = match cc.strip_suffix(['l', 'w']) {
+                Some(base) if FLAG_CONDS.contains(&base) => (base, &cc[base.len()..]),
+                _ => (cc, ""),
+            };
+            if !FLAG_CONDS.contains(&cc) {
+                return None;
+            }
+            let comma = crate::backend::peephole_common::last_top_level_comma(rest.as_bytes())?;
+            let src = rest[..comma].trim();
+            let dst = rest[comma + 1..].trim();
+            if src.is_empty() || !dst.starts_with('%') || dst.contains('(') {
+                return None;
+            }
+            return Some(Consumer::Cmov { cc, suffix, rest });
+        }
+        if let Some(cc) = parse_setcc(s) {
+            if !rest.starts_with('%') || rest.contains('(') {
+                return None;
+            }
+            return Some(Consumer::Setcc { cc, rest });
+        }
+        None
+    }
+
+    /// From the consumer of TEST's flags, prove that no path leaving it reads
+    /// the producer's flags before a complete writer or a return.  The walk
+    /// follows direct unconditional jumps, resolves labels inside the
+    /// enclosing function and refuses indirect/unknown edges.  A later
+    /// conditional jump, SETCC or CMOV is a reader and vetoes; a partial
+    /// writer (INC/DEC/NEG) does not end the walk because it leaves CF alive.
+    /// `anchor` is the consumer line; `taken` is the branch target of a
+    /// conditional jump and `None` for the fall-through-only CMOV/SETCC.
+    fn no_later_flag_reader(
+        store: &LineStore,
+        infos: &[LineInfo],
+        anchor: usize,
+        taken: Option<&str>,
+    ) -> bool {
         let Some(&(fs, fe)) = function_extents(store, infos)
             .iter()
-            .find(|&&(s, e)| s <= jcc && jcc < e)
+            .find(|&&(s, e)| s <= anchor && anchor < e)
         else {
             return false;
         };
@@ -8519,15 +8766,14 @@ fn fold_arithmetic_test_sign_jcc_i686(store: &mut LineStore, infos: &mut [LineIn
                 .find(|(name, _)| *name == target)
                 .map(|(_, i)| *i)
         };
-        let jtext = trimmed(store, &infos[jcc], jcc);
-        let Some((_, taken)) = parse_condjmp(jtext) else {
-            return false;
-        };
-        let Some(taken_idx) = resolve(taken) else {
-            return false;
-        };
         let mut seen = vec![false; fe - fs];
-        let mut work = vec![jcc + 1, taken_idx];
+        let mut work = vec![anchor + 1];
+        if let Some(target) = taken {
+            let Some(taken_idx) = resolve(target) else {
+                return false;
+            };
+            work.push(taken_idx);
+        }
         while let Some(mut n) = work.pop() {
             while n < fe {
                 if seen[n - fs] {
@@ -8595,77 +8841,82 @@ fn fold_arithmetic_test_sign_jcc_i686(store: &mut LineStore, infos: &mut [LineIn
             i += 1;
             continue;
         }
-        let Some(fam) = self_test_l(trimmed(store, &infos[i], i)) else {
+        let Some(exact) = sign_foldable_test(store, infos, i) else {
             i += 1;
             continue;
         };
-        // The producer must be the immediately preceding real instruction; a
-        // barrier, label or any other writer between the two ends the proof.
-        let mut p = i;
-        while p > 0 {
-            p -= 1;
-            if steps_over_line(store, infos, p) {
+        // The consumer of TEST's flags is the first real instruction after it,
+        // across a bounded run of flag-neutral, non-barrier lines: the
+        // select-diamond fold puts its `movl $0, %D` / false-arm move between
+        // the TEST and the CMOV it emits.
+        let mut j = i + 1;
+        let mut bridged = 0usize;
+        while j < len {
+            if steps_over_line(store, infos, j) {
+                j += 1;
+                continue;
+            }
+            if bridged < 4 && !infos[j].is_barrier() && flag_neutral(trimmed(store, &infos[j], j)) {
+                bridged += 1;
+                j += 1;
                 continue;
             }
             break;
-        }
-        if p >= i || infos[p].is_barrier() {
-            i += 1;
-            continue;
-        }
-        let pt = trimmed(store, &infos[p], p);
-        let Some((pfam, exact)) = arithmetic_result_writer(pt) else {
-            i += 1;
-            continue;
-        };
-        if pfam != fam {
-            i += 1;
-            continue;
-        }
-        // The first real instruction after TEST must be the conditional branch.
-        let mut j = i + 1;
-        while j < len && steps_over_line(store, infos, j) {
-            j += 1;
         }
         if j >= len {
             break;
         }
         let jt = trimmed(store, &infos[j], j);
-        let Some((cc, target)) = parse_condjmp(jt) else {
+        let Some(consumer) = parse_consumer(jt) else {
             i += 1;
             continue;
         };
-        let canonical = match cc {
-            "nge" => "l",
-            "nl" => "ge",
-            "nle" => "g",
-            "ng" => "le",
-            other => other,
+        let cc = match consumer {
+            Consumer::Jcc { cc, .. } | Consumer::Cmov { cc, .. } | Consumer::Setcc { cc, .. } => cc,
         };
-        let replacement = match (exact, canonical) {
-            (_, "l") => "s",
-            (_, "ge") => "ns",
-            (true, "g") => "g",
-            (true, "le") => "le",
+        if !sign_fold_consumes(cc, exact) {
+            i += 1;
+            continue;
+        }
+        let replacement = match cc {
+            "l" | "nge" => "s",
+            "ge" | "nl" => "ns",
+            "g" | "nle" => "g",
+            "le" | "ng" => "le",
             _ => {
                 i += 1;
                 continue;
             }
         };
-        if !no_later_flag_reader(store, infos, j) {
+        let taken = match consumer {
+            Consumer::Jcc { target, .. } => Some(target),
+            Consumer::Cmov { .. } | Consumer::Setcc { .. } => None,
+        };
+        if !no_later_flag_reader(store, infos, j, taken) {
             i += 1;
             continue;
         }
-        let target = target.to_string();
+        let new_line = match consumer {
+            Consumer::Jcc { target, .. } => format!("    j{replacement} {target}"),
+            Consumer::Cmov { suffix, rest, .. } => format!("    cmov{replacement}{suffix} {rest}"),
+            Consumer::Setcc { rest, .. } => format!("    set{replacement} {rest}"),
+        };
+        // Everything borrowed from `store` is consumed above; the classification
+        // below may re-read the replaced line.
+        let is_jcc = matches!(consumer, Consumer::Jcc { .. });
         infos[i].kind = LineKind::Nop;
-        store.replace(j, format!("    j{replacement} {target}"));
-        infos[j] = LineInfo {
-            kind: LineKind::CondJmp,
-            trim_start: 4,
-            has_indirect_mem: false,
-            ebp_offset: EBP_OFFSET_NONE,
-            inert_dir: false,
-            ebp_gpr: false,
+        store.replace(j, new_line);
+        infos[j] = if is_jcc {
+            LineInfo {
+                kind: LineKind::CondJmp,
+                trim_start: 4,
+                has_indirect_mem: false,
+                ebp_offset: EBP_OFFSET_NONE,
+                inert_dir: false,
+                ebp_gpr: false,
+            }
+        } else {
+            classify_line_ctx(store.get(j), infos[j].ebp_gpr)
         };
         changed = true;
         i = j + 1;
@@ -15297,6 +15548,98 @@ fn else_hoist_diamonds(asm: String) -> String {
 //
 // Kill switch: CCC_NO_I686_SELECT_CMOV.
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelectArmOp {
+    Reg {
+        src: RegId,
+        dst: RegId,
+        size: MoveSize,
+    },
+    Imm {
+        imm: i32,
+        dst: RegId,
+        size: MoveSize,
+        clobbers_flags: bool,
+    },
+}
+
+impl SelectArmOp {
+    fn dst_and_size(self) -> (RegId, MoveSize) {
+        match self {
+            Self::Reg { dst, size, .. } | Self::Imm { dst, size, .. } => (dst, size),
+        }
+    }
+
+    fn clobbers_flags(self) -> bool {
+        matches!(
+            self,
+            Self::Imm {
+                clobbers_flags: true,
+                ..
+            }
+        )
+    }
+}
+
+fn invert_select_cc(cc: &str) -> Option<&'static str> {
+    invert_cc(cc).or(match cc {
+        "nae" => Some("ae"),
+        "nb" => Some("b"),
+        "nbe" => Some("be"),
+        "na" => Some("a"),
+        "nge" => Some("ge"),
+        "nl" => Some("l"),
+        "ng" => Some("g"),
+        "nle" => Some("le"),
+        "pe" => Some("po"),
+        "po" => Some("pe"),
+        _ => None,
+    })
+}
+
+/// Parse a select-arm move `mov{l,w} %src|$imm, %dst` or `xorl %dst, %dst`.
+fn parse_select_arm_op(text: &str) -> Option<SelectArmOp> {
+    if let Some((src, dst, size)) = parse_select_arm_mov(text) {
+        return Some(SelectArmOp::Reg { src, dst, size });
+    }
+    let (mn, rest) = text.split_once(' ')?;
+    let (lhs, dst) = rest.split_once(',')?;
+    let lhs = lhs.trim();
+    let dst = dst.trim();
+    if !dst.starts_with('%') || dst.contains('(') {
+        return None;
+    }
+    let df = register_family(dst);
+    if df == REG_NONE || df > REG_GP_MAX {
+        return None;
+    }
+    if mn == "xorl" && lhs == dst && dst == reg32_name(df) {
+        return Some(SelectArmOp::Imm {
+            imm: 0,
+            dst: df,
+            size: MoveSize::L,
+            clobbers_flags: true,
+        });
+    }
+    let size = match mn {
+        "movl" if dst == reg32_name(df) => MoveSize::L,
+        "movw" if narrow_reg_name(df, MoveSize::W) == Some(dst) => MoveSize::W,
+        _ => return None,
+    };
+    let raw_imm = lhs.strip_prefix('$')?;
+    let imm = match size {
+        MoveSize::L => raw_imm.parse::<i32>().ok()?,
+        MoveSize::W => i32::from(raw_imm.parse::<i16>().ok()?),
+        MoveSize::B => return None,
+    };
+    Some(SelectArmOp::Imm {
+        imm,
+        dst: df,
+        size,
+        clobbers_flags: false,
+    })
+}
+
 /// Parse a select-arm move `mov{l,w} %src, %dst` into (src family, dst family,
 /// width). Refuses memory operands, immediates, byte width, and any spelling
 /// whose width does not match the mnemonic.
@@ -15414,50 +15757,86 @@ fn try_fold_select_diamond(
     if !FLAG_CONDS.contains(&cc) {
         return false;
     }
+    let cc = cc.to_string();
     let true_label = true_label.to_string();
 
-    // Producer: the previous significant line must be a pure flag-writing
-    // compare/test. These write no GP register, so the false move's sources
-    // are exactly what the original false path would have read.
+    // Producer: walk backwards across at most 4 flag-preserving register moves
+    // (`setcc`, `mov*`, `leal`) to reach a pure flag-writing compare/test (or
+    // `bt` for CF-only conditions). Nothing before `a` is reordered by this
+    // rewrite (`cmov` is emitted after `a`), so intervening flag-preserving
+    // instructions execute identically on both paths.
     let mut p = a;
-    while p > fstart {
-        p -= 1;
-        if !infos[p].is_steppable() && infos[p].kind != LineKind::Empty {
-            break;
+    let mut skipped_flag_free = 0usize;
+    let prod_ok = loop {
+        while p > fstart {
+            p -= 1;
+            if !infos[p].is_steppable() && infos[p].kind != LineKind::Empty {
+                break;
+            }
         }
-    }
-    if p == a || infos[p].is_steppable() || infos[p].kind == LineKind::Empty {
-        return false;
-    }
-    if infos[p].kind == LineKind::InlineAsm {
-        return false;
-    }
-    let prod_mn = trimmed(store, &infos[p], p)
-        .split_ascii_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_string();
-    if !matches!(
-        prod_mn.as_str(),
-        "cmpl" | "cmpw" | "cmpb" | "testl" | "testw" | "testb"
-    ) {
+        if p == a
+            || infos[p].is_steppable()
+            || infos[p].kind == LineKind::Empty
+            || infos[p].kind == LineKind::InlineAsm
+        {
+            break false;
+        }
+        let prod_mn = trimmed(store, &infos[p], p)
+            .split_ascii_whitespace()
+            .next()
+            .unwrap_or("");
+        // A producer must DEFINE every flag the condition reads.  `cmp`/`test`
+        // define them all; `bt` defines CF alone, so it admits carry-only
+        // conditions; a result-producing ALU op defines all of them except
+        // that `inc`/`dec` leave CF untouched.  The ALU case is what the sign
+        // fold's rewrite leaves behind (`subl; testl %R, %R; jl` becomes
+        // `subl; js`), so a sign-tested select reaches the branchless form
+        // with the same flag state the branch read -- and a diamond whose
+        // producer was an ALU op all along folds too.
+        let alu_defines_cond =
+            if flag_stem(prod_mn, &["add", "sub", "and", "or", "xor", "neg"]).is_some() {
+                true
+            } else if flag_stem(prod_mn, &["inc", "dec"]).is_some() {
+                !CF_CONDS.contains(&cc.as_str())
+            } else {
+                false
+            };
+        if matches!(
+            prod_mn,
+            "cmpl" | "cmpw" | "cmpb" | "testl" | "testw" | "testb"
+        ) || (matches!(prod_mn, "btl" | "btw")
+            && matches!(cc.as_str(), "c" | "nc" | "b" | "ae" | "nb" | "nae"))
+            || alu_defines_cond
+        {
+            break true;
+        }
+        let preserves_flags = matches!(
+            infos[p].kind,
+            LineKind::SetCC { .. } | LineKind::Move { .. }
+        ) || (matches!(infos[p].kind, LineKind::Other { .. })
+            && matches!(
+                prod_mn,
+                "movl" | "movw" | "movb" | "movzbl" | "movzwl" | "movsbl" | "movswl" | "leal"
+            ));
+        if preserves_flags && skipped_flag_free < 4 && p > fstart {
+            skipped_flag_free += 1;
+            continue;
+        }
+        break false;
+    };
+    if !prod_ok {
         return false;
     }
 
-    // b: false arm — mov{l,w} FALSE, %D.
+    // b: false arm — mov{l,w} FALSE, %D (or xorl %D, %D).
     let b = next_sig(infos, a + 1, fend);
     if b >= fend || infos[b].kind == LineKind::InlineAsm {
         return false;
     }
-    // `parse_select_arm_mov` yields only Copy fields; no owned copy is needed.
-    let Some((fs, fd, size)) = parse_select_arm_mov(trimmed(store, &infos[b], b)) else {
+    let Some(false_arm) = parse_select_arm_op(trimmed(store, &infos[b], b)) else {
         return false;
     };
-    // %esp is never a select destination (a conditional stack-pointer write is
-    // not something the codegen emits). %ebp IS allowed: the i686 allocator
-    // uses it as a callee-saved GPR when no frame pointer is established, and
-    // the original diamond's `movl X,%ebp` already proves it is a GPR here —
-    // the codegen never homes a select in a live frame pointer.
+    let (fd, size) = false_arm.dst_and_size();
     if fd == REG_ESP {
         return false;
     }
@@ -15467,8 +15846,6 @@ fn try_fold_select_diamond(
     if c >= fend || infos[c].kind != LineKind::Jmp {
         return false;
     }
-    // The borrow is converted to an owned label on the next line, so the line
-    // itself never needed a copy.
     let Some(end_label) = parse_jmp_target(trimmed(store, &infos[c], c)) else {
         return false;
     };
@@ -15491,11 +15868,11 @@ fn try_fold_select_diamond(
     if e >= fend || infos[e].kind == LineKind::InlineAsm {
         return false;
     }
-    // `parse_select_arm_mov` yields only Copy fields; no owned copy is needed.
-    let Some((ts, td, tsize)) = parse_select_arm_mov(trimmed(store, &infos[e], e)) else {
+    let Some(true_arm) = parse_select_arm_op(trimmed(store, &infos[e], e)) else {
         return false;
     };
-    if td != fd || tsize != size || ts == fd {
+    let (td, tsize) = true_arm.dst_and_size();
+    if td != fd || tsize != size {
         return false;
     }
 
@@ -15507,35 +15884,204 @@ fn try_fold_select_diamond(
     if trimmed(store, &infos[f], f) != format!("{end_label}:") {
         return false;
     }
-
-    // The true label must have exactly one reference (this jCC), module-wide.
+    if (false_arm.clobbers_flags() || true_arm.clobbers_flags())
+        && flags_live_after(store, infos, f, false)
+    {
+        return false;
+    }
     if label_has_other_ref(store, infos, &true_label, a, d) {
         return false;
     }
 
-    // All guards passed. Build the cmov at the width of the arms.
-    let (src_name, dst_name, suffix) = match size {
-        MoveSize::L => (reg32_name(ts), reg32_name(fd), "l"),
-        MoveSize::W => {
-            let (Some(sn), Some(dn)) = (
-                narrow_reg_name(ts, MoveSize::W),
-                narrow_reg_name(fd, MoveSize::W),
-            ) else {
+    apply_select_diamond_rewrite(
+        store,
+        infos,
+        (a, b, c, d, e),
+        (f, fend),
+        &cc,
+        false_arm,
+        true_arm,
+    )
+}
+
+/// Find a caller-saved GPR (`%eax`, `%ecx`, `%edx`) distinct from `exclude`
+/// that is provably overwritten by a full 32-bit write within 8 straight-line
+/// instructions after `after_idx` before any read of that register.
+fn find_dead_scratch_after(
+    store: &LineStore,
+    infos: &[LineInfo],
+    after_idx: usize,
+    fend: usize,
+    exclude: RegId,
+) -> Option<RegId> {
+    for cand in [REG_EAX, REG_ECX, REG_EDX] {
+        if cand == exclude {
+            continue;
+        }
+        let mut idx = after_idx + 1;
+        let mut steps = 0usize;
+        while idx < fend && steps < 8 {
+            if infos[idx].is_nop()
+                || infos[idx].kind == LineKind::Empty
+                || is_debug_location(store, infos, idx)
+            {
+                idx += 1;
+                continue;
+            }
+            if infos[idx].is_barrier() || infos[idx].kind == LineKind::InlineAsm {
+                break;
+            }
+            steps += 1;
+            let line = trimmed(store, &infos[idx], idx);
+            let (reads, _) = line_reg_use_def(store, infos, idx);
+            if (reads & (1u16 << cand)) != 0 {
+                // Self-zero `xorl %cand, %cand` overwrites without reading.
+                let is_cand_zero = if let Some((mn, rest)) = line.split_once(' ')
+                    && mn == "xorl"
+                    && let Some((lo, ro)) = rest.split_once(',')
+                {
+                    lo.trim() == reg32_name(cand) && ro.trim() == reg32_name(cand)
+                } else {
+                    false
+                };
+                if is_cand_zero {
+                    return Some(cand);
+                }
+                break;
+            }
+            let full_overwrite = match infos[idx].kind {
+                LineKind::Move { dst, src } => dst == cand && src != cand,
+                LineKind::LoadEbp {
+                    reg,
+                    size: MoveSize::L,
+                    ..
+                }
+                | LineKind::Pop { reg } => reg == cand,
+                LineKind::Other { dest_reg } if dest_reg == cand => {
+                    let mn = line.split_ascii_whitespace().next().unwrap_or("");
+                    matches!(
+                        mn,
+                        "movl" | "movzbl" | "movzwl" | "movsbl" | "movswl" | "leal"
+                    ) && line.ends_with(reg32_name(cand))
+                }
+                _ => false,
+            };
+            if full_overwrite {
+                return Some(cand);
+            }
+            idx += 1;
+        }
+    }
+    None
+}
+
+fn apply_select_diamond_rewrite(
+    store: &mut LineStore,
+    infos: &mut [LineInfo],
+    (a, b, c, d, e): (usize, usize, usize, usize, usize),
+    (f, fend): (usize, usize),
+    cc: &str,
+    false_arm: SelectArmOp,
+    true_arm: SelectArmOp,
+) -> bool {
+    let (fd, size) = false_arm.dst_and_size();
+    let reg_and_dst = |r: RegId| -> Option<(&'static str, &'static str, &'static str)> {
+        match size {
+            MoveSize::L => Some((reg32_name(r), reg32_name(fd), "l")),
+            MoveSize::W => Some((
+                narrow_reg_name(r, MoveSize::W)?,
+                narrow_reg_name(fd, MoveSize::W)?,
+                "w",
+            )),
+            MoveSize::B => None,
+        }
+    };
+    let mut new_a: Option<String> = None;
+    let (new_b, new_c): (Option<String>, String) = match (false_arm, true_arm) {
+        (SelectArmOp::Reg { src: fs, .. }, SelectArmOp::Reg { src: ts, .. }) => {
+            if ts == fd {
+                return false;
+            }
+            let Some((src_name, dst_name, suffix)) = reg_and_dst(ts) else {
                 return false;
             };
-            (sn, dn, "w")
+            if fs == fd {
+                infos[b].kind = LineKind::Nop;
+            }
+            (None, format!("    cmov{cc}{suffix} {src_name}, {dst_name}"))
         }
-        MoveSize::B => return false,
+        (SelectArmOp::Imm { imm: f_imm, .. }, SelectArmOp::Reg { src: ts, .. }) => {
+            if ts == fd {
+                return false;
+            }
+            let Some((src_name, dst_name, suffix)) = reg_and_dst(ts) else {
+                return false;
+            };
+            (
+                Some(format!("    mov{suffix} ${f_imm}, {dst_name}")),
+                format!("    cmov{cc}{suffix} {src_name}, {dst_name}"),
+            )
+        }
+        (SelectArmOp::Reg { src: fs, .. }, SelectArmOp::Imm { imm: t_imm, .. }) => {
+            if fs == fd {
+                return false;
+            }
+            let Some(inv_cc) = invert_select_cc(cc) else {
+                return false;
+            };
+            let Some((src_name, dst_name, suffix)) = reg_and_dst(fs) else {
+                return false;
+            };
+            (
+                Some(format!("    mov{suffix} ${t_imm}, {dst_name}")),
+                format!("    cmov{inv_cc}{suffix} {src_name}, {dst_name}"),
+            )
+        }
+        (SelectArmOp::Imm { imm: f_imm, .. }, SelectArmOp::Imm { imm: t_imm, .. }) => {
+            if size != MoveSize::L {
+                return false;
+            }
+            if (f_imm == 0 && t_imm == 1) || (f_imm == 1 && t_imm == 0) {
+                let Some(byte_dst) = narrow_reg_name(fd, MoveSize::B) else {
+                    return false;
+                };
+                let set_cc = if f_imm == 0 {
+                    cc
+                } else {
+                    let Some(inv) = invert_select_cc(cc) else {
+                        return false;
+                    };
+                    inv
+                };
+                let dst_name = reg32_name(fd);
+                (
+                    Some(format!("    movl $0, {dst_name}")),
+                    format!("    set{set_cc} {byte_dst}"),
+                )
+            } else if let Some(scratch) = find_dead_scratch_after(store, infos, f, fend, fd) {
+                let dst_name = reg32_name(fd);
+                let scratch_name = reg32_name(scratch);
+                new_a = Some(format!("    movl ${f_imm}, {dst_name}"));
+                (
+                    Some(format!("    movl ${t_imm}, {scratch_name}")),
+                    format!("    cmov{cc}l {scratch_name}, {dst_name}"),
+                )
+            } else {
+                return false;
+            }
+        }
     };
-    let cmov = format!("    cmov{cc}{suffix} {src_name}, {dst_name}");
-
-    // Rewrite: drop the jCC, keep (or drop a self-move) false arm, turn the
-    // jmp into the cmov, drop the true label and true arm, keep the join.
-    infos[a].kind = LineKind::Nop;
-    if fs == fd {
-        infos[b].kind = LineKind::Nop;
+    if let Some(a_str) = new_a {
+        store.replace(a, a_str);
+        infos[a] = classify_line_ctx(store.get(a), infos[a].ebp_gpr);
+    } else {
+        infos[a].kind = LineKind::Nop;
     }
-    store.replace(c, cmov);
+    if let Some(b_str) = new_b {
+        store.replace(b, b_str);
+        infos[b] = classify_line_ctx(store.get(b), infos[b].ebp_gpr);
+    }
+    store.replace(c, new_c);
     infos[c] = classify_line_ctx(store.get(c), infos[c].ebp_gpr);
     infos[d].kind = LineKind::Nop;
     infos[e].kind = LineKind::Nop;
@@ -15785,6 +16331,15 @@ pub fn peephole_optimize(asm: String) -> String {
     clock.mark("p06");
     let global_changed = global_changed | fuse_compare_and_branch(&mut store, &mut infos);
     let global_changed = global_changed | fuse_setcc_branch(&mut store, &mut infos);
+    // The sign-only self-TEST fold runs BEFORE the diamond fold.  It deletes
+    // the redundant `testl %R, %R` an arithmetic producer left behind and
+    // leaves `subl; js` -- a diamond over an ALU producer, which the fold
+    // below turns into `subl; movl $0, %D; cmovs %R, %D`: branchless, reading
+    // the producer's own sign flag.  Run after the diamond fold instead, the
+    // immediate-true arm would invert the condition (`ge` -> `le`), and `le`
+    // is not sign-only, so the TEST could not be deleted at all.
+    let global_changed =
+        global_changed | fold_arithmetic_test_sign_jcc_i686(&mut store, &mut infos);
     // Select-diamond → cmov (cross-pollinated from x86-64's cmov select
     // lowering). Runs after the compare/branch fusions so the flag producer
     // is already in its final cmp/test form; the dead-move cleanup below then
@@ -15808,11 +16363,6 @@ pub fn peephole_optimize(asm: String) -> String {
     let global_changed = global_changed | narrow_dead_and_to_testb(&mut store, &mut infos);
 
     let global_changed = global_changed | eliminate_redundant_test_i686(&mut store, &mut infos);
-    // The 32-bit sign-only twin runs after the exact logical self-test fold:
-    // logical producers are already gone, arithmetic producers still carry a
-    // redundant TEST that the branch below can consume directly.
-    let global_changed =
-        global_changed | fold_arithmetic_test_sign_jcc_i686(&mut store, &mut infos);
     let global_changed = global_changed | fuse_sext_testb(&mut store, &mut infos);
     clock.mark("p09");
     let global_changed = global_changed | collapse_slot_rmw_i686(&mut store, &mut infos);
@@ -15831,6 +16381,9 @@ pub fn peephole_optimize(asm: String) -> String {
             changed2 |= eliminate_dead_reg_moves(&store, &mut infos);
             changed2 |= eliminate_dead_stores(&store, &mut infos);
             changed2 |= fuse_setcc_branch(&mut store, &mut infos);
+            // Same order as Phase 2: the sign fold exposes the ALU-producer
+            // diamond the cmov fold wants.
+            changed2 |= fold_arithmetic_test_sign_jcc_i686(&mut store, &mut infos);
             changed2 |= fold_select_diamond_cmov(&mut store, &mut infos);
             changed2 |= fold_load_copy_relay_i686(&mut store, &mut infos);
             changed2 |= fold_memory_operands(&mut store, &mut infos);
@@ -15841,7 +16394,6 @@ pub fn peephole_optimize(asm: String) -> String {
             changed2 |= narrow_dead_and_to_testb(&mut store, &mut infos);
 
             changed2 |= eliminate_redundant_test_i686(&mut store, &mut infos);
-            changed2 |= fold_arithmetic_test_sign_jcc_i686(&mut store, &mut infos);
             changed2 |= fuse_sext_testb(&mut store, &mut infos);
             clock.mark("loop2-iter");
             pass_count2 += 1;
@@ -17603,6 +18155,253 @@ mod tests {
     }
 
     #[test]
+    fn select_diamond_bt_and_imm_arms_fold() {
+        // CF-producing `btl` + `(Reg, Imm)` arm -> `movl $t_imm, %D; cmov{!cc} %fs, %D`.
+        let bt_reg_imm = "f:\n    btl %ecx, %edx\n    jb .Lt\n    movl %esi, %eax\n    jmp .Le\n.Lt:\n    movl $42, %eax\n.Le:\n    ret\n";
+        let out = run_cmov_fold(bt_reg_imm);
+        assert!(out.contains("movl $42, %eax"), "{out}");
+        assert!(out.contains("cmovael %esi, %eax"), "{out}");
+
+        // `xorl %eax, %eax` zero arm + register arm -> `movl $0, %eax; cmovg %ebx, %eax`.
+        let xor_zero = "f:\n    cmpl %esi, %ebx\n    jg .Lt\n    xorl %eax, %eax\n    jmp .Le\n.Lt:\n    movl %ebx, %eax\n.Le:\n    ret\n";
+        let out2 = run_cmov_fold(xor_zero);
+        assert!(out2.contains("movl $0, %eax"), "{out2}");
+        assert!(out2.contains("cmovgl %ebx, %eax"), "{out2}");
+
+        // Boolean `(0, 1)` diamond on byte-addressable GPR -> `movl $0, %eax; setb %al`.
+        let bool_bt = "f:\n    btl %ecx, %edx\n    jb .Lt\n    movl $0, %eax\n    jmp .Le\n.Lt:\n    movl $1, %eax\n.Le:\n    ret\n";
+        let out3 = run_cmov_fold(bool_bt);
+        assert!(out3.contains("movl $0, %eax"), "{out3}");
+        assert!(out3.contains("setb %al"), "{out3}");
+
+        // Flag-preserving `setc + movzbl` between `btl` and `jc` + `(Imm, Imm)`
+        // with `%eax` overwritten right after `.Le:` -> `movl $7, %ecx; movl $42, %eax; cmovcl %eax, %ecx`.
+        let bt_imm_imm = "f:\n    btl %ebx, %eax\n    setc %al\n    movzbl %al, %eax\n    jc .Lt\n    movl $7, %ecx\n    jmp .Le\n.Lt:\n    movl $42, %ecx\n.Le:\n    testl %esi, %esi\n    movl $7, %eax\n    cmovnel %ecx, %eax\n    ret\n";
+        let out4 = run_cmov_fold(bt_imm_imm);
+        assert!(out4.contains("cmovcl %eax, %ecx"), "{out4}");
+
+        // `btl` leaves ZF undefined, so `je` after `btl` must NOT fold.
+        let bt_zf = "f:\n    btl %ecx, %edx\n    je .Lt\n    movl %esi, %eax\n    jmp .Le\n.Lt:\n    movl %ebx, %eax\n.Le:\n    ret\n";
+        let out4 = run_cmov_fold(bt_zf);
+        assert!(!out4.contains("cmov"), "{out4}");
+    }
+
+    #[test]
+    fn indexed_imul_and_implicit_inputs_match_the_isa() {
+        let eax = 1u8 << REG_EAX;
+        let ecx = 1u8 << REG_ECX;
+        let edx = 1u8 << REG_EDX;
+        let ebx = 1u8 << REG_EBX;
+        let edi = 1u8 << REG_EDI;
+        for (mn, dst) in [("imulw", "%cx"), ("imull", "%ecx")] {
+            for address in ["(%esi)", "8(%esi,%edi,4)", "8(,%edi,4)"] {
+                let one = format!("{mn} {address}");
+                assert_eq!(classify_implicit_operands(&one), (eax, eax | edx), "{one}");
+                for other in [
+                    format!("{mn} {address}, {dst}"),
+                    format!("{mn} $7, {address}, {dst}"),
+                ] {
+                    assert_eq!(classify_implicit_operands(&other), (0, 0), "{other}");
+                }
+            }
+        }
+        for (op, reads, writes) in [
+            ("cpuid", eax | ecx, eax | ebx | ecx | edx),
+            ("xlat", eax | ebx, eax),
+            ("xlatb", eax | ebx, eax),
+            ("insb", edx | edi, edi),
+            ("insw", edx | edi, edi),
+            ("insl", edx | edi, edi),
+            ("insd", edx | edi, edi),
+        ] {
+            assert_eq!(classify_implicit_operands(op), (reads, writes), "{op}");
+        }
+    }
+
+    #[test]
+    fn indexed_imul_keeps_its_destination_input_live() {
+        let ecx = 1u16 << REG_ECX;
+        let edx = 1u16 << REG_EDX;
+        let esi = 1u16 << REG_ESI;
+        let edi = 1u16 << REG_EDI;
+        for (op, reads) in [
+            ("imull (%esi,%edi,4), %ecx", ecx | esi | edi),
+            ("imull 4(,%edi,4), %ecx", ecx | edi),
+            ("imull (%esi), %ecx", ecx | esi),
+            ("imull (%ecx,%edi,4), %ecx", ecx | edi),
+            ("imull $7, (%esi,%edi,4), %ecx", esi | edi),
+            ("imull $7, %edx, %ecx", edx),
+            ("imull $7, %ecx, %ecx", ecx),
+        ] {
+            let store = LineStore::new(format!(
+                "f:\n    movl $7, %ecx\n    {op}\n    movl %ecx, %eax\n    ret\n.size f, .-f\n"
+            ));
+            let infos = classify_all(&store);
+            assert_eq!(line_reg_use_def(&store, &infos, 2), (reads, ecx), "{op}");
+            assert_eq!(
+                GprLiveness::compute(&store, &infos).dead_after(1, REG_ECX),
+                reads & ecx == 0,
+                "old destination multiplicand: {op}"
+            );
+        }
+    }
+
+    #[test]
+    fn partial_gp_writes_do_not_make_the_parent_register_dead() {
+        // A byte/word destination merges with the old high bits. The common
+        // liveness oracle must not model it as a kill of the entire GPR.
+        for op in [
+            "movw 4(%esp), %ax",
+            "movb 4(%esp), %al",
+            "movb 4(%esp), %ah",
+            "movw $7, %ax",
+            "movb %cl, %al",
+            "movzbw %cl, %ax",
+            "sete %al",
+            "xorb %al, %al",
+            "xorw %ax, %ax",
+        ] {
+            let asm = format!("f:\n    movl $305419896, %eax\n    {op}\n    ret\n.size f, .-f\n");
+            let store = LineStore::new(asm);
+            let infos = classify_all(&store);
+            let live = GprLiveness::compute(&store, &infos);
+            assert!(!live.dead_after(1, REG_EAX), "upper bits lost across {op}");
+        }
+    }
+
+    #[test]
+    fn partial_gp_writes_have_exact_byte_lanes_and_full_width_addresses() {
+        for families in 0..=255 {
+            assert_eq!(gpr_lane_families(gpr_byte_lanes(families)), families);
+        }
+        assert_eq!(gpr_byte_lanes(255), u32::MAX);
+        // Exhaust every four-nibble pattern in both halves, independently
+        // checking projection against the plain definition (not its inverse).
+        for low in 0..=u32::from(u16::MAX) {
+            for lanes in [low, low << 16, low | ((!low & 0xffff) << 16)] {
+                let expected = (0..8).fold(0u16, |mask, reg| {
+                    mask | (u16::from(lanes & (0xf << (4 * reg)) != 0) << reg)
+                });
+                assert_eq!(gpr_lane_families(lanes), expected);
+            }
+        }
+        for (op, reads, writes) in [
+            ("movw 4(%eax,%ecx,2), %dx", 0x00ff, 0x0300),
+            ("movb %ah, %cl", 0x0002, 0x0010),
+            ("movsbw %ch, %dx", 0x0020, 0x0300),
+            ("setg %ah", 0x0000, 0x0002),
+            ("movl %eax, %edx", 0x000f, 0x0f00),
+            ("movzbl %al, %eax", 0x0001, 0x000f),
+            ("movzwl %ax, %eax", 0x0003, 0x000f),
+            ("xorw %dx, %dx", 0x0000, 0x0300),
+            ("movb $1, %al", 0x0000, 0x0001),
+        ] {
+            let store = LineStore::new(format!("    {op}\n"));
+            let infos = classify_all(&store);
+            assert_eq!(
+                line_gpr_byte_use_def(&store, &infos, 0),
+                (reads, writes),
+                "{op}"
+            );
+        }
+    }
+
+    #[test]
+    fn partial_gp_writes_only_kill_the_bytes_later_read() {
+        for (write, read, old_is_dead) in [
+            ("setb %al", "movzbl %al, %eax", true),
+            ("setb %ah", "movzbl %al, %eax", false),
+            ("setb %al", "movzwl %ax, %eax", false),
+            ("movw $7, %ax", "movzwl %ax, %eax", true),
+            ("movw $7, %ax", "movl %eax, %eax", false),
+        ] {
+            let asm = format!(
+                "f:\n    movl $305419896, %eax\n    {write}\n    {read}\n    ret\n.size f, .-f\n"
+            );
+            let store = LineStore::new(asm);
+            let infos = classify_all(&store);
+            assert_eq!(
+                GprLiveness::compute(&store, &infos).dead_after(1, REG_EAX),
+                old_is_dead,
+                "{write}; {read}"
+            );
+        }
+        let store = LineStore::new(
+            "f:\n    movl $305419896, %eax\n    testl %ecx, %ecx\n    je .Lkeep\n    setb %al\n    movzbl %al, %eax\n    ret\n.Lkeep:\n    movw 4(%esp), %ax\n    ret\n.size f, .-f\n".to_string()
+        );
+        let infos = classify_all(&store);
+        assert!(!GprLiveness::compute(&store, &infos).dead_after(1, REG_EAX));
+    }
+
+    #[test]
+    fn partial_gp_writes_cannot_supply_a_select_scratch() {
+        for op in [
+            "movw 4(%esp), %ax",
+            "movb 4(%esp), %al",
+            "movb 4(%esp), %ah",
+        ] {
+            let asm = format!(
+                "f:\n    cmpl %esi, %ebx\n    jg .Lt\n    movl $7, %ecx\n    jmp .Le\n.Lt:\n    movl $42, %ecx\n.Le:\n    {op}\n    addl %edx, %eax\n    addl %ecx, %eax\n    ret\n.size f, .-f\n"
+            );
+            // EAX's high bits and EDX are both live. ECX is the select's
+            // destination, so no caller-saved scratch is available.
+            let out = run_cmov_fold(&asm);
+            assert!(!out.contains("cmov"), "{op}: {out}");
+            assert!(out.contains("jg .Lt"), "{op}: {out}");
+        }
+    }
+
+    #[test]
+    fn partial_gp_writes_control_full_overwrites_still_supply_scratch() {
+        for op in [
+            "movl 4(%esp), %eax",
+            "movzbl 4(%esp), %eax",
+            "movswl 4(%esp), %eax",
+        ] {
+            let asm = format!(
+                "f:\n    cmpl %esi, %ebx\n    jg .Lt\n    movl $7, %ecx\n    jmp .Le\n.Lt:\n    movl $42, %ecx\n.Le:\n    {op}\n    addl %edx, %eax\n    addl %ecx, %eax\n    ret\n.size f, .-f\n"
+            );
+            let out = run_cmov_fold(&asm);
+            assert!(out.contains("cmovgl %eax, %ecx"), "{op}: {out}");
+            assert!(!out.contains("jg .Lt"), "{op}: {out}");
+        }
+    }
+
+    #[test]
+    fn select_diamond_alu_producer_folds() {
+        // What the sign fold leaves behind once it has deleted the redundant
+        // self-TEST: `subl; js` over an immediate arm.  The producer defines
+        // every flag the condition reads, so the diamond folds and the cmov
+        // reads the SAME flags the branch read.
+        let asm = "f:\n.cfi_startproc\n    subl %esi, %edx\n    js .Lt\n    movl %edx, %eax\n    jmp .Le\n.Lt:\n    xorl %eax, %eax\n.Le:\n    ret\n.cfi_endproc\n.size f, .-f\n";
+        let out = run_cmov_fold(asm);
+        assert!(out.contains("movl $0, %eax"), "{out}");
+        assert!(out.contains("cmovnsl %edx, %eax"), "{out}");
+        assert!(!out.contains("js .Lt"), "{out}");
+
+        // The inverted arm order keeps the condition sign-only as well.
+        let inv = "f:\n.cfi_startproc\n    subl %esi, %edx\n    js .Lt\n    xorl %eax, %eax\n    jmp .Le\n.Lt:\n    movl %edx, %eax\n.Le:\n    ret\n.cfi_endproc\n.size f, .-f\n";
+        let out_inv = run_cmov_fold(inv);
+        assert!(out_inv.contains("cmovsl %edx, %eax"), "{out_inv}");
+
+        // Logical producers define every flag exactly as TEST would.
+        let and = asm.replace("    subl %esi, %edx\n", "    andl $7, %edx\n");
+        let out2 = run_cmov_fold(&and);
+        assert!(out2.contains("cmovnsl %edx, %eax"), "{out2}");
+
+        // INC/DEC leave CF untouched, so a CARRY condition after them is not
+        // theirs: refused.  A non-carry condition is fine.
+        let inc_carry = asm
+            .replace("    subl %esi, %edx\n", "    incl %edx\n")
+            .replace("js .Lt", "jb .Lt");
+        let out3 = run_cmov_fold(&inc_carry);
+        assert!(!out3.contains("cmov"), "{out3}");
+        let inc_sign = asm.replace("    subl %esi, %edx\n", "    decl %edx\n");
+        let out4 = run_cmov_fold(&inc_sign);
+        assert!(out4.contains("cmovnsl %edx, %eax"), "{out4}");
+    }
+
+    #[test]
     fn select_diamond_true_equals_dest_is_refused() {
         // TRUE == %D: after the false move writes %D, cmov %D,%D would read
         // the false value. Must NOT fold.
@@ -17672,12 +18471,25 @@ mod tests {
     }
 
     #[test]
-    fn select_diamond_non_cmp_producer_is_refused() {
-        // The flag producer is an arithmetic op, not a cmp/test: this pass
-        // conservatively refuses (a later extension may admit it).
-        let asm = "f:\n    subl %esi, %ebx\n    jg .Lt\n    movl %esi, %eax\n    jmp .Le\n.Lt:\n    movl %ebx, %eax\n.Le:\n    ret\n";
-        let out = run_cmov_fold(asm);
-        assert!(!out.contains("cmov"), "{out}");
+    fn select_diamond_unmodeled_producer_is_refused() {
+        // A result-producing ALU op is a producer (see
+        // `select_diamond_alu_producer_folds`): the cmov reads the same flags
+        // the branch read, and nothing between them touches EFLAGS.
+        let alu = "f:\n    subl %esi, %ebx\n    jg .Lt\n    movl %esi, %eax\n    jmp .Le\n.Lt:\n    movl %ebx, %eax\n.Le:\n    ret\n";
+        let out = run_cmov_fold(alu);
+        assert!(out.contains("movl %esi, %eax"), "{out}");
+        assert!(out.contains("cmovgl %ebx, %eax"), "{out}");
+
+        // A producer whose flags the condition reads are NOT all defined
+        // stays refused: `bsf` leaves SF/PF/OF undefined, and a shift by more
+        // than one leaves OF undefined.
+        for producer in ["bsfl %ecx, %ebx", "shll $2, %ebx"] {
+            let asm = format!(
+                "f:\n    {producer}\n    jg .Lt\n    movl %esi, %eax\n    jmp .Le\n.Lt:\n    movl %ebx, %eax\n.Le:\n    ret\n"
+            );
+            let out = run_cmov_fold(&asm);
+            assert!(!out.contains("cmov"), "{producer}: {out}");
+        }
     }
 
     #[test]
@@ -22318,7 +23130,8 @@ f:
             classify_implicit_operands("cpuid").1,
             eax | 1 << REG_EBX | 1 << REG_ECX | 1 << REG_EDX
         );
-        assert_eq!(classify_implicit_operands("cpuid").0, eax);
+        // CPUID consumes the subleaf in ECX as well as the leaf in EAX.
+        assert_eq!(classify_implicit_operands("cpuid").0, eax | 1 << REG_ECX);
         // ia32 int $0x80: the handler's contract is unknown — fail closed.
         let all_args = 1 << REG_EAX
             | 1 << REG_EBX
@@ -27459,6 +28272,14 @@ mod sign_test_jcc_tests {
 
     #[test]
     fn arithmetic_negative_branch_consumes_the_sign_flag() {
+        if !crate::test_support::env_isolate(
+            "backend::i686::codegen::peephole::sign_test_jcc_tests::arithmetic_negative_branch_consumes_the_sign_flag",
+        ) {
+            return;
+        }
+        // Keep mutation in the isolated test body, not in a reusable helper
+        // whose callers could accidentally run in the shared test process.
+        let _guard = crate::test_support::EnvGuard::set("CCC_NO_I686_SELECT_CMOV", "1");
         let out = run_full(&base_body("l"));
         assert!(!out.contains("testl %edx, %edx"), "{out}");
         assert!(out.contains("js .Ltrue"), "{out}");
@@ -27467,9 +28288,43 @@ mod sign_test_jcc_tests {
 
     #[test]
     fn arithmetic_nonnegative_branch_consumes_the_inverted_sign_flag() {
+        if !crate::test_support::env_isolate(
+            "backend::i686::codegen::peephole::sign_test_jcc_tests::arithmetic_nonnegative_branch_consumes_the_inverted_sign_flag",
+        ) {
+            return;
+        }
+        let _guard = crate::test_support::EnvGuard::set("CCC_NO_I686_SELECT_CMOV", "1");
         let out = run_full(&base_body("ge"));
         assert!(!out.contains("testl %edx, %edx"), "{out}");
         assert!(out.contains("jns .Ltrue"), "{out}");
+    }
+
+    /// The whole pipeline: the sign fold deletes the TEST, and the diamond
+    /// fold then makes the branchless select out of the ALU producer.  Both
+    /// arm orders keep a sign-only condition, so neither keeps a TEST.
+    #[test]
+    fn a_sign_diamond_becomes_a_sign_cmov() {
+        let out = run_full(&base_body("l"));
+        assert!(!out.contains("testl"), "{out}");
+        assert!(out.contains("movl $0, %eax"), "{out}");
+        assert!(out.contains("cmovnsl %edx, %eax"), "{out}");
+        assert!(!out.contains("js .Ltrue"), "{out}");
+        assert!(!out.contains("jl .Ltrue"), "{out}");
+
+        let out = run_full(&base_body("ge"));
+        assert!(!out.contains("testl"), "{out}");
+        assert!(out.contains("cmovsl %edx, %eax"), "{out}");
+        assert!(!out.contains("jns .Ltrue"), "{out}");
+    }
+
+    /// The strict-positive control: `g` needs ZF as well as SF, and SUB's ZF
+    /// is only as good as TEST's when it did not overflow, so the TEST stays
+    /// -- and the diamond still folds, on the TEST's flags.
+    #[test]
+    fn a_strict_diamond_keeps_its_test_and_still_folds() {
+        let out = run_full(&base_body("g"));
+        assert!(out.contains("testl %edx, %edx"), "{out}");
+        assert!(out.contains("cmovlel %edx, %eax"), "{out}");
     }
 
     #[test]
@@ -27569,6 +28424,84 @@ mod sign_test_jcc_tests {
         ));
         assert!(!changed, "{out}");
         assert!(out.contains("testl %edx, %edx"), "{out}");
+    }
+
+    /// The select-diamond fold leaves `movl $0, %D` between the TEST and the
+    /// CMOV it emits.  The consumer is found across that flag-neutral run, so
+    /// the folded register-arm diamond loses its redundant TEST too.
+    #[test]
+    fn a_cmov_consumer_behind_the_false_arm_move_consumes_the_sign_flag() {
+        let body = "    subl %esi, %edx\n    testl %edx, %edx\n    movl $0, %eax\n    cmovgel %edx, %eax\n    ret\n";
+        let (changed, out) = run_pass(&format!(
+            ".text\nf:\n.cfi_startproc\n{body}\n.cfi_endproc\n.size f, .-f\n"
+        ));
+        assert!(changed, "{out}");
+        assert!(!out.contains("testl"), "{out}");
+        // `cmovge` after TEST is `cmovns`: OF is zero in both.  The operand
+        // size suffix survives the rewrite.
+        assert!(out.contains("cmovnsl %edx, %eax"), "{out}");
+        assert!(out.contains("movl $0, %eax"), "{out}");
+    }
+
+    /// The same for a boolean diamond lowered to `movl $0` + SETCC.
+    #[test]
+    fn a_setcc_consumer_behind_the_false_arm_move_consumes_the_sign_flag() {
+        let body = "    subl %esi, %edx\n    testl %edx, %edx\n    movl $0, %eax\n    setge %al\n    ret\n";
+        let (changed, out) = run_pass(&format!(
+            ".text\nf:\n.cfi_startproc\n{body}\n.cfi_endproc\n.size f, .-f\n"
+        ));
+        assert!(changed, "{out}");
+        assert!(!out.contains("testl"), "{out}");
+        assert!(out.contains("setns %al"), "{out}");
+    }
+
+    /// A CMOV/SETCC consumer has no second successor: the walk proves the
+    /// fall-through path only, and any flag reader on it vetoes.
+    #[test]
+    fn a_later_cmov_vetoes_the_cmov_consumer_fold() {
+        let body = "    subl %esi, %edx\n    testl %edx, %edx\n    movl $0, %eax\n    cmovgel %edx, %eax\n    cmovnel %ecx, %esi\n    ret\n";
+        let (changed, out) = run_pass(&format!(
+            ".text\nf:\n.cfi_startproc\n{body}\n.cfi_endproc\n.size f, .-f\n"
+        ));
+        assert!(!changed, "{out}");
+        assert!(out.contains("testl %edx, %edx"), "{out}");
+    }
+
+    /// A flag writer between the TEST and the consumer is not a bridge: the
+    /// consumer would read that writer's flags, not TEST's.
+    #[test]
+    fn a_flag_writer_between_test_and_consumer_is_not_bridged() {
+        let body = "    subl %esi, %edx\n    testl %edx, %edx\n    addl $1, %ecx\n    cmovgel %edx, %eax\n    ret\n";
+        let (changed, out) = run_pass(&format!(
+            ".text\nf:\n.cfi_startproc\n{body}\n.cfi_endproc\n.size f, .-f\n"
+        ));
+        assert!(!changed, "{out}");
+        assert!(out.contains("testl %edx, %edx"), "{out}");
+    }
+
+    /// A label between the TEST and the consumer may be entered with other
+    /// flags, so the consumer is not the TEST's.
+    #[test]
+    fn a_label_between_test_and_consumer_is_not_bridged() {
+        let body =
+            "    subl %esi, %edx\n    testl %edx, %edx\n.Ljoin:\n    cmovgel %edx, %eax\n    ret\n";
+        let (changed, out) = run_pass(&format!(
+            ".text\nf:\n.cfi_startproc\n{body}\n.cfi_endproc\n.size f, .-f\n"
+        ));
+        assert!(!changed, "{out}");
+        assert!(out.contains("testl %edx, %edx"), "{out}");
+    }
+
+    /// Full pipeline, register arms: the diamond folds to a CMOV first, and
+    /// the sign fold then removes the TEST it left behind.
+    #[test]
+    fn a_register_arm_diamond_keeps_the_cmov_and_loses_the_test() {
+        let out = run_full(
+            "    subl %esi, %edx\n    testl %edx, %edx\n    jl .Ltrue\n    movl %esi, %eax\n    jmp .Lend\n.Ltrue:\n    movl %edx, %eax\n.Lend:\n    ret\n",
+        );
+        assert!(!out.contains("testl"), "{out}");
+        assert!(out.contains("cmovsl %edx, %eax"), "{out}");
+        assert!(!out.contains("jl .Ltrue"), "{out}");
     }
 }
 

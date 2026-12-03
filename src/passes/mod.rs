@@ -78,6 +78,7 @@ pub(crate) mod loop_align;
 pub(crate) mod loop_analysis;
 pub(crate) mod loop_bound;
 pub(crate) mod loop_carried_forward;
+pub(crate) mod loop_closed_form;
 pub(crate) mod loop_idiom;
 pub(crate) mod loop_idiom_fill;
 pub(crate) mod loop_invert;
@@ -4161,6 +4162,28 @@ pub(crate) fn run_passes(
             }
         }
 
+        // Closed-form exit-value replacement for innermost side-effect-free
+        // finite affine counting loops exposed once inlining, bit_idioms, and
+        // DCE strip their bodies down to pure counter increments. Runs right
+        // before cfg_simplify2 so the bypassed loop blocks are removed on the
+        // spot and the next fixpoint round folds the materialized constants.
+        if opt_level >= 2
+            && !dis.dce
+            && !dis.cfg
+            && !pass_disabled(&disabled, "loop_closed_form")
+            && should_run!(10, 4, 7, 9)
+        {
+            let n = timed_pass!(
+                "loop_closed_form",
+                run_on_visited(module, &dirty, &mut changed, loop_closed_form::run_function)
+            );
+            if n > 0 {
+                verify::verify_after_pass(module, "loop_closed_form");
+                total_changes += n;
+                total_changes_excl_dce += n;
+            }
+        }
+
         // Phase 10: CFG simplification again
         // Upstream: constfold (constant branches), dce (dead blocks), if_convert
         if !dis.cfg && should_run!(10, 4, 7, 9) {
@@ -4282,6 +4305,26 @@ pub(crate) fn run_passes(
 
         // Prepare dirty set for next iteration: only re-visit functions that changed.
         std::mem::swap(&mut dirty, &mut changed);
+    }
+
+    // Lower surviving single-use Popcount(x) predicates (`<= 1`, `> 1`, and on
+    // targets without scalar GP POPCNT `== 1` / `!= 1`) now that all fixpoint
+    // `facts::run` / `observe::run` iterations have finished observing Popcount.
+    if opt_level >= 2 && !pass_disabled(&disabled, "bit_idioms") {
+        let has_gp_popcnt = matches!(
+            target,
+            crate::backend::Target::X86_64 | crate::backend::Target::I686
+        ) && loop_idiom_capabilities.native_popcount;
+        let pop_pred_changes = module.for_each_function(|func| {
+            let n = bit_idioms::lower_surviving_popcount_predicates(func, has_gp_popcnt);
+            if n > 0 {
+                let _ = dce::eliminate_dead_code(func);
+            }
+            n
+        });
+        if pop_pred_changes > 0 {
+            verify::verify_after_pass(module, "popcount_predicates");
+        }
     }
 
     // The branches a way in decides, behind the rounds: the threads of the

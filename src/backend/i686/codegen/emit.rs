@@ -2612,7 +2612,10 @@ impl I686Codegen {
             }
             self.state.reg_cache.invalidate_acc();
         } else {
-            self.state.reg_cache.invalidate_acc();
+            // Ephemeral no-home accumulator value: downstream consumers read
+            // `%eax` directly when neither a register home nor a stack slot exists.
+            self.state.emit("    movd %xmm0, %eax");
+            self.state.park_acc(dest.0, false);
         }
         true
     }

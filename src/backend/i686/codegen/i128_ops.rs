@@ -543,37 +543,60 @@ impl I686Codegen {
     /// path) for shapes it cannot express: `mull` has no immediate form, so
     /// a constant RHS multiplies through %ecx.
     /// Load 64-bit `lhs` into `%eax:%edx` and shift/rotate count `rhs` into
-    /// `%ecx` without clobbering either operand when one is register-homed in
-    /// the other's target register (`%ecx` vs `%eax`/`%edx`).
+    /// `%ecx` without clobbering either operand when one is register-homed or
+    /// parked in the other's target register (`%ecx` vs `%eax`/`%edx`).
     fn stage_i64_pair_and_ecx(&mut self, lhs: &Operand, rhs: &Operand) {
+        // Match the pair loader's register-home preference exactly. A wide
+        // value with a proven zero high half is just as vulnerable to an
+        // ECX overwrite as a narrow value in that register.
         let lhs_in_ecx = matches!(
             lhs,
             Operand::Value(v)
-                if self.state.get_slot(v.0).is_none()
+                if self.pair_can_use_gpr_home(v.0)
                     && self.reg_assignments.get(&v.0).copied()
                         == Some(crate::backend::regalloc::PhysReg(4))
         );
-        if !lhs_in_ecx {
+        let lhs_in_acc_no_home = matches!(
+            lhs,
+            Operand::Value(v)
+                if !self.state.wide_values.contains(&v.0)
+                    && !self.reg_assignments.contains_key(&v.0)
+                    && self.state.get_slot(v.0).is_none()
+        );
+        if !lhs_in_ecx && !lhs_in_acc_no_home {
             self.operand_to_ecx(rhs);
             self.emit_load_acc_pair(lhs);
             return;
         }
-        let rhs_reg = match rhs {
-            Operand::Value(v) if self.state.get_slot(v.0).is_none() => {
-                self.reg_assignments.get(&v.0).copied()
+        // operand_to_ecx reads a register home first, regardless of width;
+        // preserve that count before using EDX as the lhs staging register.
+        let rhs_in_edx = matches!(
+            rhs,
+            Operand::Value(v)
+                if self.reg_assignments.get(&v.0).copied()
+                    == Some(crate::backend::regalloc::PhysReg(5))
+        );
+        if lhs_in_acc_no_home {
+            if rhs_in_edx {
+                self.state.emit("    movl %edx, %ecx");
+                self.state.emit("    xorl %edx, %edx");
+            } else {
+                self.state.emit("    movl %eax, %edx");
+                self.operand_to_ecx(rhs);
+                self.state.emit("    movl %edx, %eax");
+                self.state.emit("    xorl %edx, %edx");
             }
-            _ => None,
-        };
-        if let Some(phys) = rhs_reg
-            && matches!(phys.0, 5 | 6)
-        {
-            let rname = super::emit::phys_reg_name(phys);
-            emit!(self.state, "    pushl %{}", rname);
-            self.emit_load_acc_pair(lhs);
-            self.state.emit("    popl %ecx");
+            return;
+        }
+        if rhs_in_edx {
+            self.state.emit("    movl %ecx, %eax");
+            self.state.emit("    movl %edx, %ecx");
+            self.state.emit("    xorl %edx, %edx");
         } else {
-            self.emit_load_acc_pair(lhs);
+            self.state.emit("    movl %ecx, %edx");
             self.operand_to_ecx(rhs);
+            self.state.emit("    movl %edx, %eax");
+            self.state.emit("    xorl %edx, %edx");
         }
     }
 
@@ -925,23 +948,47 @@ impl I686Codegen {
         self.state.emit("    xorl %edx, %edx");
     }
 
+    fn pair_can_use_gpr_home(&self, value_id: u32) -> bool {
+        !self.state.wide_values.contains(&value_id) || self.zext_wide_values.contains(&value_id)
+    }
+
     pub(super) fn emit_load_acc_pair_impl(&mut self, op: &Operand) {
         match op {
             Operand::Value(v) => {
-                if let Some(slot) = self.state.get_slot(v.0) {
+                // A single 32-bit home can only stand for a 64-bit value when
+                // the high half is provably zero (`zext_wide_values`); every
+                // other wide value is a slot pair or the `%eax:%edx` park.
+                let is_wide = self.state.wide_values.contains(&v.0);
+                let single_home = self.pair_can_use_gpr_home(v.0);
+                let phys = self.reg_assignments.get(&v.0).copied();
+                if let Some(phys) = phys.filter(|_| single_home) {
+                    if phys.0 != 6 {
+                        let reg = super::emit::phys_reg_name(phys);
+                        emit!(self.state, "    movl %{}, %eax", reg);
+                    }
+                    self.state.emit("    xorl %edx, %edx");
+                } else if let Some(slot) = self.state.get_slot(v.0) {
                     let sr0 = self.slot_ref(slot);
                     emit!(self.state, "    movl {}, %eax", sr0);
-                    if self.state.wide_values.contains(&v.0) {
+                    if is_wide {
                         let sr4 = self.slot_ref_offset(slot, 4);
                         emit!(self.state, "    movl {}, %edx", sr4);
                     } else {
                         self.state.emit("    xorl %edx, %edx");
                     }
-                } else if let Some(phys) = self.reg_assignments.get(&v.0).copied() {
-                    let reg = super::emit::phys_reg_name(phys);
-                    emit!(self.state, "    movl %{}, %eax", reg);
+                } else if single_home {
+                    // Narrow no-home value: the accumulator cache parks it in
+                    // `%eax`, so only the high half needs clearing.  A
+                    // zero-extended wide value gets the same treatment -- its
+                    // high half is zero by construction, wherever the low
+                    // half is.
                     self.state.emit("    xorl %edx, %edx");
                 }
+                // Any other wide no-home value lives in the `%eax:%edx` park:
+                // its producer left the pair there (`emit_copy_value`'s
+                // slot-less branch, or `emit_store_acc_pair_impl`, which
+                // stores nothing without a slot).  Clobbering `%edx` here
+                // would drop the high half of the value being loaded.
             }
             Operand::Const(IrConst::Zero) => {
                 self.state.emit("    xorl %eax, %eax");
@@ -1610,5 +1657,149 @@ mod carrier_cmp_tests {
         b[15] = 0x80;
         assert_eq!(carrier_image(&IrConst::LongDouble(-0.0, b)), i128::MIN);
         assert_eq!(carrier_image(&IrConst::Zero), 0);
+    }
+}
+
+#[cfg(test)]
+mod acc_pair_load_tests {
+    use super::*;
+    use crate::backend::regalloc::PhysReg;
+
+    fn lines(cg: &I686Codegen) -> Vec<String> {
+        cg.state
+            .out
+            .buf
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// A wide value with neither a slot nor a home is the `%eax:%edx` park:
+    /// its producer left the pair there and the loader is the consumer, so it
+    /// must emit nothing.  Zeroing `%edx` here (the pre-fix behavior) loaded
+    /// the low half only and silently truncated every such temporary.
+    #[test]
+    fn a_parked_wide_value_keeps_both_halves() {
+        let mut cg = I686Codegen::new();
+        cg.state.wide_values.insert(7);
+        cg.emit_load_acc_pair(&Operand::Value(Value(7)));
+        assert_eq!(lines(&cg), Vec::<String>::new());
+    }
+
+    /// The narrow counterpart is parked in `%eax` alone, so the loader clears
+    /// the high half and nothing else.
+    #[test]
+    fn a_parked_narrow_value_zeroes_only_the_high_half() {
+        let mut cg = I686Codegen::new();
+        cg.emit_load_acc_pair(&Operand::Value(Value(7)));
+        assert_eq!(lines(&cg), ["xorl %edx, %edx"]);
+    }
+
+    /// A zero-extended wide temporary has a provably zero high half, so the
+    /// loader may clear `%edx` without trusting the park.
+    #[test]
+    fn a_parked_zero_extended_wide_value_zeroes_the_high_half() {
+        let mut cg = I686Codegen::new();
+        cg.state.wide_values.insert(7);
+        cg.zext_wide_values.insert(7);
+        cg.emit_load_acc_pair(&Operand::Value(Value(7)));
+        assert_eq!(lines(&cg), ["xorl %edx, %edx"]);
+    }
+
+    /// A register-homed narrow value is loaded from its home; an `%eax` home
+    /// needs no move.
+    #[test]
+    fn a_homed_narrow_value_loads_from_its_home() {
+        for (home, expected) in [
+            (0u8, vec!["movl %ebx, %eax", "xorl %edx, %edx"]),
+            (6u8, vec!["xorl %edx, %edx"]),
+        ] {
+            let mut cg = I686Codegen::new();
+            cg.reg_assignments.insert(7, PhysReg(home));
+            cg.emit_load_acc_pair(&Operand::Value(Value(7)));
+            assert_eq!(lines(&cg), expected, "home {home}");
+        }
+    }
+
+    /// A slotted wide value reads both halves of its 8-byte slot; a slotted
+    /// narrow value reads the low half and clears `%edx`.
+    #[test]
+    fn a_slotted_value_reads_the_halves_its_width_has() {
+        let mut cg = I686Codegen::new();
+        cg.state.value_locations.insert(7, StackSlot(-32));
+        cg.state.wide_values.insert(7);
+        cg.state.value_locations.insert(8, StackSlot(-40));
+        cg.emit_load_acc_pair(&Operand::Value(Value(7)));
+        cg.emit_load_acc_pair(&Operand::Value(Value(8)));
+        let lo = cg.slot_ref(StackSlot(-32));
+        let hi = cg.slot_ref_offset(StackSlot(-32), 4);
+        let narrow = cg.slot_ref(StackSlot(-40));
+        assert_eq!(
+            lines(&cg),
+            [
+                format!("movl {lo}, %eax"),
+                format!("movl {hi}, %edx"),
+                format!("movl {narrow}, %eax"),
+                "xorl %edx, %edx".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn pair_shift_staging_respects_zero_extended_register_homes() {
+        // The pair loader accepts a single GPR for both narrow values and
+        // proven-zero-extended wide values. Staging must honor the same home
+        // priority, especially when ECX and EDX exchange lhs/count roles.
+        let names = ["%ebx", "%esi", "%edi", "%ebp", "%ecx", "%edx", "%eax"];
+        let initial = [0x7654_3210u32, 17, 31, 63, 0x8000_0001, 7, 0xffff_ffff];
+        for lhs_home in 0..7 {
+            for rhs_home in 0..7 {
+                for wide_lhs in [false, true] {
+                    for wide_rhs in [false, true] {
+                        let mut cg = I686Codegen::new();
+                        cg.reg_assignments.insert(7, PhysReg(lhs_home as u8));
+                        cg.reg_assignments.insert(8, PhysReg(rhs_home as u8));
+                        for (id, wide) in [(7, wide_lhs), (8, wide_rhs)] {
+                            if wide {
+                                cg.state.wide_values.insert(id);
+                                cg.zext_wide_values.insert(id);
+                            }
+                        }
+                        cg.stage_i64_pair_and_ecx(
+                            &Operand::Value(Value(7)),
+                            &Operand::Value(Value(8)),
+                        );
+                        let emitted = lines(&cg);
+                        let mut values = initial;
+                        for line in &emitted {
+                            let (mnemonic, rest) = line.split_once(' ').unwrap();
+                            let (src, dst) = rest.split_once(',').unwrap();
+                            let s = names.iter().position(|&r| r == src.trim()).unwrap();
+                            let d = names.iter().position(|&r| r == dst.trim()).unwrap();
+                            values[d] = match mnemonic {
+                                "movl" => values[s],
+                                "xorl" if s == d => 0,
+                                _ => panic!("unexpected staging instruction: {line}"),
+                            };
+                        }
+                        assert_eq!(
+                            (values[6], values[5], values[4]),
+                            (initial[lhs_home], 0, initial[rhs_home]),
+                            "lhs={lhs_home}/wide={wide_lhs}, rhs={rhs_home}/wide={wide_rhs}: {emitted:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A constant keeps loading both halves exactly.
+    #[test]
+    fn a_pair_constant_loads_both_halves() {
+        let mut cg = I686Codegen::new();
+        cg.emit_load_acc_pair(&Operand::Const(IrConst::I64(0x1_0000_0005)));
+        assert_eq!(lines(&cg), ["movl $5, %eax", "movl $1, %edx"]);
     }
 }

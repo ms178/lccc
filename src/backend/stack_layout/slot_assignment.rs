@@ -2179,8 +2179,8 @@ pub(super) fn resolve_copy_aliases(
 /// Copy instructions for 64-bit values (F64, I64, U64) need 8-byte copies
 /// (two movl instructions) instead of the default 4-byte. The initial
 /// wide_values set only includes typed instructions; phi elimination creates
-/// Copy chains where the destination has no type info. We propagate using
-/// fixpoint iteration to handle cycles from phi copies.
+/// Copy chains where the destination has no type info. A worklist visits
+/// each copy/alias edge once in each direction, including cycles.
 pub(super) fn propagate_wide_values(
     state: &mut crate::backend::state::CodegenState,
     func: &IrFunction,
@@ -2192,6 +2192,91 @@ pub(super) fn propagate_wide_values(
 
     let is_wide_ty =
         |ty: IrType| matches!(ty, IrType::F64 | IrType::I64 | IrType::U64 | IrType::D64);
+
+    // A value whose own producer yields a scalar that fits one register is
+    // never a pair, whatever a consuming instruction's declared type claims.
+    //
+    // `Cast { from_ty: U64, to_ty: U8 }` of a comparison result is the shape
+    // that reaches here: simplification removes the zero-extension between a
+    // comparison and its truncation (`c = (u8)(u64)(a < b)`) but leaves the
+    // truncation's `from_ty` at the removed extension's width, and the
+    // use-context marking below then types the I8 boolean as a pair. The
+    // register allocator homes such a value in ONE GPR (`collect_non_gpr_values`
+    // classifies by the defining instruction), so the mark is unsatisfiable
+    // by construction: the i686 pair loader skips a register home for a
+    // non-`zext_wide_values` wide value and reads whatever `%eax` holds
+    // instead (carry-chain fuzz seed 12, `-O2 -m32`, f0: a stray
+    // `movzbl %al, %eax` after a wide select's pair store). The mark is also
+    // pointless for a truncating cast, which only ever needs the low word.
+    //
+    // `Copy` destinations inherit the evidence: a copy of a narrow value is
+    // narrow, and it is the copy that a wide consumer usually names. A
+    // phi-eliminated web may copy from several sources, so a destination is
+    // narrow only when EVERY definition is (one wide or untyped definition
+    // keeps the pair). In particular, a constant Copy has no result type:
+    // ignoring that edge would lose the high half of `phi(narrow, 1<<40)`.
+    let mut typed_wide: FxHashSet<u32> = FxHashSet::default();
+    let mut typed_narrow: FxHashSet<u32> = FxHashSet::default();
+    let mut untyped_defs: FxHashSet<u32> = FxHashSet::default();
+    let mut copy_sources: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    let mut copy_dests: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Some(dest) = inst.dest() {
+                match inst.result_type() {
+                    Some(ty) if is_wide_ty(ty) => {
+                        typed_wide.insert(dest.0);
+                    }
+                    Some(_) => {
+                        typed_narrow.insert(dest.0);
+                    }
+                    None => {
+                        if !matches!(
+                            inst,
+                            Instruction::Copy {
+                                src: Operand::Value(_),
+                                ..
+                            }
+                        ) {
+                            untyped_defs.insert(dest.0);
+                        }
+                    }
+                }
+            }
+            if let Instruction::Copy {
+                dest,
+                src: Operand::Value(src),
+            } = inst
+            {
+                copy_sources.entry(dest.0).or_default().push(src.0);
+                copy_dests.entry(src.0).or_default().push(dest.0);
+            }
+        }
+    }
+    let mut narrow_defined: FxHashSet<u32> = typed_narrow
+        .into_iter()
+        .filter(|id| {
+            !typed_wide.contains(id) && !untyped_defs.contains(id) && !copy_sources.contains_key(id)
+        })
+        .collect();
+    let mut narrow_source_count: FxHashMap<u32, usize> = FxHashMap::default();
+    let mut work: Vec<u32> = narrow_defined.iter().copied().collect();
+    while let Some(id) = work.pop() {
+        let Some(dests) = copy_dests.get(&id) else {
+            continue;
+        };
+        for &d in dests {
+            if narrow_defined.contains(&d) || typed_wide.contains(&d) || untyped_defs.contains(&d) {
+                continue;
+            }
+            let seen = narrow_source_count.entry(d).or_insert(0);
+            *seen += 1;
+            if *seen == copy_sources.get(&d).map_or(0, Vec::len) {
+                narrow_defined.insert(d);
+                work.push(d);
+            }
+        }
+    }
 
     for block in &func.blocks {
         for inst in &block.instructions {
@@ -2289,46 +2374,35 @@ pub(super) fn propagate_wide_values(
         }
     }
 
-    if state.wide_values.is_empty() {
-        return;
-    }
-
-    let mut copy_edges: Vec<(u32, u32)> = Vec::new();
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            if let Instruction::Copy {
-                dest,
-                src: Operand::Value(src_val),
-            } = inst
+    if !state.wide_values.is_empty() {
+        // Reuse the adjacency maps, adding stable aliases only AFTER the
+        // directional narrow proof. Wide use evidence travels both ways.
+        for (&dest_id, &root_id) in copy_alias {
+            copy_sources.entry(dest_id).or_default().push(root_id);
+            copy_dests.entry(root_id).or_default().push(dest_id);
+        }
+        work.extend(state.wide_values.iter().copied());
+        while let Some(id) = work.pop() {
+            for &neighbor in copy_sources
+                .get(&id)
+                .into_iter()
+                .flatten()
+                .chain(copy_dests.get(&id).into_iter().flatten())
             {
-                copy_edges.push((dest.0, src_val.0));
-                copy_edges.push((src_val.0, dest.0));
+                if state.wide_values.insert(neighbor) {
+                    work.push(neighbor);
+                }
             }
         }
-    }
-    // Also propagate through copy aliases in both directions.
-    for (&dest_id, &root_id) in copy_alias {
-        copy_edges.push((dest_id, root_id));
-        copy_edges.push((root_id, dest_id));
-    }
-
-    if copy_edges.is_empty() {
-        return;
+        // No iteration cap: a reverse-ordered chain needs one round per
+        // edge under a flat fixpoint scan. Stopping after 100 rounds used to
+        // silently truncate the unvisited tail of an otherwise wide web.
+        // Each value is queued once here, so cycles terminate in O(V + E).
     }
 
-    // Fixpoint iteration: propagate wide status until stable.
-    let mut changed = true;
-    let mut iters = 0;
-    while changed && iters < 100 {
-        changed = false;
-        iters += 1;
-        for &(dest_id, src_id) in &copy_edges {
-            if state.wide_values.contains(&src_id) && !state.wide_values.contains(&dest_id) {
-                state.wide_values.insert(dest_id);
-                changed = true;
-            }
-        }
-    }
+    // Last word: the producer's own type. A use-context mark (including one
+    // that arrived through a Copy edge above) never overrides it.
+    state.wide_values.retain(|v| !narrow_defined.contains(v));
 }
 
 /// Place deferred giant objects at the deepest addresses of the frame.
@@ -2994,5 +3068,318 @@ mod vector_param_home_tests {
             ty: IrType::Ptr,
         });
         assert!(state.hidden_return_pointer_is_read(&read));
+    }
+}
+
+#[cfg(test)]
+mod wide_value_tests {
+    use super::*;
+    use crate::backend::state::CodegenState;
+    use crate::common::types::{self, AddressSpace};
+    use crate::ir::reexports::{BasicBlock, BlockId, IrBinOp, IrCmpOp};
+
+    struct TargetGuard(usize, bool);
+    impl Drop for TargetGuard {
+        fn drop(&mut self) {
+            types::set_target_ptr_size(self.0);
+            types::set_target_small_slots(self.1);
+        }
+    }
+
+    fn block(instructions: Vec<Instruction>) -> BasicBlock {
+        BasicBlock {
+            label: BlockId(0),
+            instructions,
+            terminator: Terminator::Return(None),
+            source_spans: vec![],
+            source_inline_ids: Vec::new(),
+        }
+    }
+
+    fn load(dest: u32, ptr: u32, ty: IrType) -> Instruction {
+        Instruction::Load {
+            dest: Value(dest),
+            ptr: Value(ptr),
+            ty,
+            seg_override: AddressSpace::Default,
+            volatile: false,
+        }
+    }
+
+    fn state() -> CodegenState {
+        CodegenState::new_with_ra_config(std::sync::Arc::new(
+            crate::backend::regalloc::RaConfig::default(),
+        ))
+    }
+
+    /// `c = (u8)(u64)(a < b)` with the comparison feeding a wide select and
+    /// the truncation: the use-context marks would type the boolean as a
+    /// pair, the producer's own type (`Cmp` -> I8) says otherwise.
+    #[test]
+    fn a_comparison_is_never_a_pair_whatever_a_cast_claims() {
+        let _restore = TargetGuard(types::target_ptr_size(), types::target_small_slots());
+        types::set_target_ptr_size(4);
+        types::set_target_small_slots(true);
+
+        let mut f = IrFunction::new("f0".into(), IrType::Void, Vec::new(), false);
+        f.blocks = vec![block(vec![
+            load(1, 100, IrType::U64),
+            load(2, 101, IrType::U64),
+            Instruction::Cmp {
+                dest: Value(3),
+                op: IrCmpOp::Ult,
+                lhs: Operand::Value(Value(1)),
+                rhs: Operand::Value(Value(2)),
+                ty: IrType::U64,
+            },
+            Instruction::Select {
+                dest: Value(4),
+                cond: Operand::Value(Value(3)),
+                true_val: Operand::Const(IrConst::I64(-1)),
+                false_val: Operand::Const(IrConst::I64(0)),
+                ty: IrType::U64,
+            },
+            Instruction::Cast {
+                dest: Value(5),
+                src: Operand::Value(Value(3)),
+                from_ty: IrType::U64,
+                to_ty: IrType::U8,
+            },
+            Instruction::Copy {
+                dest: Value(6),
+                src: Operand::Value(Value(3)),
+            },
+            Instruction::Store {
+                val: Operand::Value(Value(6)),
+                ptr: Value(102),
+                ty: IrType::U64,
+                seg_override: AddressSpace::Default,
+                volatile: false,
+            },
+        ])];
+        f.next_value_id = 200;
+
+        let mut st = state();
+        propagate_wide_values(&mut st, &f, &FxHashMap::default());
+        // The boolean and its copy stay single-register values.
+        assert!(!st.wide_values.contains(&3));
+        assert!(!st.wide_values.contains(&5));
+        assert!(!st.wide_values.contains(&6));
+        // The genuinely wide values keep the mark.
+        assert!(st.wide_values.contains(&1));
+        assert!(st.wide_values.contains(&2));
+        assert!(st.wide_values.contains(&4));
+    }
+
+    /// A copy of a wide value is wide; the reverse edge must not survive a
+    /// later prune of the narrow producer either.
+    #[test]
+    fn wide_status_survives_copies_of_wide_values() {
+        let _restore = TargetGuard(types::target_ptr_size(), types::target_small_slots());
+        types::set_target_ptr_size(4);
+        types::set_target_small_slots(true);
+
+        let mut f = IrFunction::new("f1".into(), IrType::Void, Vec::new(), false);
+        f.blocks = vec![block(vec![
+            load(1, 100, IrType::U64),
+            Instruction::Copy {
+                dest: Value(2),
+                src: Operand::Value(Value(1)),
+            },
+            Instruction::Copy {
+                dest: Value(3),
+                src: Operand::Value(Value(2)),
+            },
+            Instruction::BinOp {
+                dest: Value(4),
+                op: IrBinOp::Add,
+                lhs: Operand::Value(Value(3)),
+                rhs: Operand::Const(IrConst::I64(1)),
+                ty: IrType::U64,
+            },
+        ])];
+        f.next_value_id = 200;
+
+        let mut st = state();
+        propagate_wide_values(&mut st, &f, &FxHashMap::default());
+        for id in [1, 2, 3, 4] {
+            assert!(st.wide_values.contains(&id), "value {id}");
+        }
+    }
+
+    /// A phi-eliminated web that copies from a boolean on one edge and a real
+    /// 64-bit value on the other stays a pair: one wide source is enough.
+    #[test]
+    fn a_mixed_copy_web_keeps_the_pair() {
+        let _restore = TargetGuard(types::target_ptr_size(), types::target_small_slots());
+        types::set_target_ptr_size(4);
+        types::set_target_small_slots(true);
+
+        let mut f = IrFunction::new("f3".into(), IrType::Void, Vec::new(), false);
+        f.blocks = vec![block(vec![
+            load(1, 100, IrType::U64),
+            load(2, 101, IrType::U64),
+            Instruction::Cmp {
+                dest: Value(3),
+                op: IrCmpOp::Ult,
+                lhs: Operand::Value(Value(1)),
+                rhs: Operand::Value(Value(2)),
+                ty: IrType::U64,
+            },
+            Instruction::Copy {
+                dest: Value(4),
+                src: Operand::Value(Value(3)),
+            },
+            Instruction::Copy {
+                dest: Value(4),
+                src: Operand::Value(Value(1)),
+            },
+            Instruction::Store {
+                val: Operand::Value(Value(4)),
+                ptr: Value(102),
+                ty: IrType::U64,
+                seg_override: AddressSpace::Default,
+                volatile: false,
+            },
+        ])];
+        f.next_value_id = 200;
+
+        let mut st = state();
+        propagate_wide_values(&mut st, &f, &FxHashMap::default());
+        assert!(!st.wide_values.contains(&3));
+        assert!(st.wide_values.contains(&4));
+    }
+
+    /// The evidence reaches through a chain of copies.
+    #[test]
+    fn narrow_evidence_reaches_through_a_copy_chain() {
+        let _restore = TargetGuard(types::target_ptr_size(), types::target_small_slots());
+        types::set_target_ptr_size(4);
+        types::set_target_small_slots(true);
+
+        let mut f = IrFunction::new("f4".into(), IrType::Void, Vec::new(), false);
+        f.blocks = vec![block(vec![
+            load(1, 100, IrType::U64),
+            load(2, 101, IrType::U64),
+            Instruction::Cmp {
+                dest: Value(3),
+                op: IrCmpOp::Ult,
+                lhs: Operand::Value(Value(1)),
+                rhs: Operand::Value(Value(2)),
+                ty: IrType::U64,
+            },
+            Instruction::Copy {
+                dest: Value(4),
+                src: Operand::Value(Value(3)),
+            },
+            Instruction::Copy {
+                dest: Value(5),
+                src: Operand::Value(Value(4)),
+            },
+            Instruction::Cast {
+                dest: Value(6),
+                src: Operand::Value(Value(5)),
+                from_ty: IrType::U64,
+                to_ty: IrType::U8,
+            },
+        ])];
+        f.next_value_id = 200;
+
+        let mut st = state();
+        propagate_wide_values(&mut st, &f, &FxHashMap::default());
+        for id in [3, 4, 5] {
+            assert!(!st.wide_values.contains(&id), "value {id}");
+        }
+        assert!(!st.wide_values.contains(&6));
+    }
+
+    #[test]
+    fn a_constant_edge_does_not_prove_a_copy_web_narrow() {
+        let _restore = TargetGuard(types::target_ptr_size(), types::target_small_slots());
+        types::set_target_ptr_size(4);
+        let mut f = IrFunction::new("constant_edge".into(), IrType::U64, vec![], false);
+        f.blocks = vec![block(vec![
+            load(1, 100, IrType::U32),
+            Instruction::Copy {
+                dest: Value(2),
+                src: Operand::Value(Value(1)),
+            },
+            Instruction::Copy {
+                dest: Value(2),
+                src: Operand::Const(IrConst::I64(1i64 << 40)),
+            },
+        ])];
+        f.blocks[0].terminator = Terminator::Return(Some(Operand::Value(Value(2))));
+        let mut st = state();
+        propagate_wide_values(&mut st, &f, &FxHashMap::default());
+        assert!(!st.wide_values.contains(&1));
+        assert!(
+            st.wide_values.contains(&2),
+            "the constant's high half must survive"
+        );
+    }
+
+    #[test]
+    fn a_narrow_definition_cannot_hide_a_wide_copy_definition() {
+        let _restore = TargetGuard(types::target_ptr_size(), types::target_small_slots());
+        types::set_target_ptr_size(4);
+        let mut f = IrFunction::new("multiple_defs".into(), IrType::U64, vec![], false);
+        f.blocks = vec![block(vec![
+            load(1, 100, IrType::U32),
+            load(2, 101, IrType::U64),
+            Instruction::Copy {
+                dest: Value(1),
+                src: Operand::Value(Value(2)),
+            },
+        ])];
+        f.blocks[0].terminator = Terminator::Return(Some(Operand::Value(Value(1))));
+        let mut st = state();
+        propagate_wide_values(&mut st, &f, &FxHashMap::default());
+        assert!(st.wide_values.contains(&1));
+        assert!(st.wide_values.contains(&2));
+    }
+
+    #[test]
+    fn long_reversed_copy_chains_and_alias_cycles_reach_a_true_fixpoint() {
+        let _restore = TargetGuard(types::target_ptr_size(), types::target_small_slots());
+        types::set_target_ptr_size(4);
+        for reversed in [false, true] {
+            let mut copies: Vec<_> = (1..=320)
+                .map(|id| Instruction::Copy {
+                    dest: Value(id),
+                    src: Operand::Value(Value(id - 1)),
+                })
+                .collect();
+            if reversed {
+                copies.reverse();
+            }
+            copies.push(load(0, 1000, IrType::U64));
+            let mut f = IrFunction::new("long_web".into(), IrType::Void, vec![], false);
+            f.blocks = vec![block(copies)];
+            // The alias-only tail closes back onto the Copy chain.
+            let mut aliases: FxHashMap<_, _> = (321..=640).map(|id| (id, id - 1)).collect();
+            aliases.insert(320, 640);
+            let mut st = state();
+            propagate_wide_values(&mut st, &f, &aliases);
+            for id in 0..=640 {
+                assert!(st.wide_values.contains(&id), "reversed={reversed}, v{id}");
+            }
+        }
+    }
+
+    /// 64-bit targets never mark anything.
+    #[test]
+    fn sixty_four_bit_targets_mark_nothing() {
+        let _restore = TargetGuard(types::target_ptr_size(), types::target_small_slots());
+        types::set_target_ptr_size(8);
+        types::set_target_small_slots(true);
+
+        let mut f = IrFunction::new("f2".into(), IrType::Void, Vec::new(), false);
+        f.blocks = vec![block(vec![load(1, 100, IrType::U64)])];
+        f.next_value_id = 200;
+
+        let mut st = state();
+        propagate_wide_values(&mut st, &f, &FxHashMap::default());
+        assert!(st.wide_values.is_empty());
     }
 }

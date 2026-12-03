@@ -145,6 +145,72 @@ fn imm_disp(text: &str) -> Option<i64> {
     body.parse::<i64>().ok()
 }
 
+/// Re-issue defined bit-count (`tzcnt`/`lzcnt`/`popcnt`) or three-address GP
+/// (`bzhi`/`andn`/`shlx`/`shrx`/`sarx`/`rorx`/`bextr`/`pdep`/`pext`/3-op
+/// `imul`) roots directly into `%rax`/`%eax`.
+fn reissue_count_or_vex3_root(
+    mnem: &str,
+    src: &str,
+    natural_tier: usize,
+    dst_tier: usize,
+    force_32: bool,
+) -> Option<String> {
+    if matches!(
+        mnem,
+        "tzcntl" | "tzcntq" | "lzcntl" | "lzcntq" | "popcntl" | "popcntq"
+    ) {
+        let is_q = mnem.ends_with('q');
+        let expected_tier = usize::from(!is_q);
+        if natural_tier != expected_tier || src.contains(',') {
+            return None;
+        }
+        if is_q && plain_gp_operand(src).is_some_and(|f| width_tier(src, f) == Some(1)) {
+            return None;
+        }
+        if !is_q && plain_gp_operand(src).is_some_and(|f| width_tier(src, f) == Some(0)) {
+            return None;
+        }
+        // Even under `force_32`, a 64-bit `q`-form count lies in `[0, 64]`, so
+        // `%rax` already has bits 63..32 == 0 without a truncating `movl`.
+        return Some(format!("    {mnem} {src}, {}", rax_alias(expected_tier)));
+    }
+    if matches!(
+        mnem,
+        "bzhil"
+            | "bzhiq"
+            | "andnl"
+            | "andnq"
+            | "shlxl"
+            | "shlxq"
+            | "shrxl"
+            | "shrxq"
+            | "sarxl"
+            | "sarxq"
+            | "rorxl"
+            | "rorxq"
+            | "bextrl"
+            | "bextrq"
+            | "pdepl"
+            | "pdepq"
+            | "pextl"
+            | "pextq"
+            | "imull"
+            | "imulq"
+    ) && src.contains(',')
+    {
+        if mnem.starts_with("imul") && !src.trim_ascii_start().starts_with('$') {
+            return None;
+        }
+        let is_q = mnem.ends_with('q');
+        let expected_tier = usize::from(!is_q);
+        if natural_tier != expected_tier || (force_32 && is_q) {
+            return None;
+        }
+        return Some(format!("    {mnem} {src}, {}", rax_alias(dst_tier)));
+    }
+    None
+}
+
 /// Re-issue `root` with `%rax` as the destination, or `None` when the root
 /// needs more than the one instruction the return copy is worth.  `text` is the
 /// root line without any trailing comment; `d_fam` is the chain family.
@@ -227,35 +293,16 @@ fn reissue_root(text: &str, d_fam: RegId, force_32: bool) -> Option<String> {
         return Some(format!("    {out_mnem} {out_src}, {}", rax_alias(dst_tier)));
     }
 
-    // Trailing-zero count: a three-address bit-scan written fresh from the
-    // source and defined for every input (tzcnt answers the operand width
-    // when the source is 0), so relocating its destination to the return
-    // alias is the same operation -- `tzcntl %edi, %esi; movl %esi, %eax`
-    // becomes `tzcntl %edi, %eax`. `bsf` stays out: its destination is
-    // architecturally undefined for a zero source, so the destination
-    // register would be observable; `lzcnt`/`bsr` have no demand-gate
-    // evidence yet.
-    if matches!(mnem, "tzcntl" | "tzcntq") {
-        // Width-down (`force_32`) may relabel only the 32-bit count: a
-        // `tzcntq` answer is NOT the low 32 bits of itself (when the low
-        // half is zero the count lives in the upper half), so `tzcntq`
-        // declines instead of becoming a `tzcntl` of the low half. A
-        // `tzcntl` root already answers in [0, 32], which fits every
-        // truncating copy. Source spellings must agree with the mnemonic;
-        // native codegen always produces those, so a disagreement is a
-        // fail-closed decline rather than a rewrite.
-        if mnem == "tzcntq" {
-            if force_32 {
-                return None;
-            }
-            if plain_gp_operand(src).is_some_and(|f| width_tier(src, f) == Some(1)) {
-                return None;
-            }
-        } else if plain_gp_operand(src).is_some_and(|f| width_tier(src, f) == Some(0)) {
-            return None;
-        }
-        let out_mnem = if force_32 { "tzcntl" } else { mnem };
-        return Some(format!("    {out_mnem} {src}, {}", rax_alias(dst_tier)));
+    // Defined bit-count roots (`tzcnt`, `lzcnt`, `popcnt`): all three write
+    // their destination fresh after reading their source and answer in
+    // `[0, width]` for every input (`bsf`/`bsr` stay out because a zero source
+    // leaves their destination architecturally undefined). Crucially, even a
+    // 64-bit `q`-form count lies in `[0, 64]`, so bits 63..32 of its 64-bit
+    // result are architecturally zero — re-issuing `tzcntq %rdi, %r9; movl
+    // %r9d, %eax` (`force_32`) as `tzcntq %rdi, %rax` produces the exact same
+    // 64-bit `%rax` image as the truncating 32-bit return copy.
+    if let Some(out) = reissue_count_or_vex3_root(mnem, src, natural_tier, dst_tier, force_32) {
+        return Some(out);
     }
 
     // FP -> integer truncation: written fresh from an XMM register or memory
@@ -1403,6 +1450,32 @@ mod tests {
         assert!(!out.contains("movq %rdi, %rax"), "{out}");
         assert!(out.contains("imulq %rdi, %rax"), "{out}");
         assert!(out.contains("addq $5, %rax"), "middle renamed:\n{out}");
+    }
+
+    #[test]
+    fn bmi2_and_bit_count_roots_retarget_into_return_register() {
+        let bzhi = run_home(&frame(concat!(
+            "    bzhiq %rsi, %rax, %r9\n",
+            "    movq %r9, %rax\n",
+            "    ret\n",
+        )));
+        assert!(bzhi.contains("bzhiq %rsi, %rax, %rax"), "{bzhi}");
+        assert!(!bzhi.contains("movq %r9, %rax"), "{bzhi}");
+
+        let lz64_ret_i32 = run_home(&frame(concat!(
+            "    lzcntq %rdi, %r9\n",
+            "    movl %r9d, %eax\n",
+            "    ret\n",
+        )));
+        assert!(lz64_ret_i32.contains("lzcntq %rdi, %rax"), "{lz64_ret_i32}");
+        assert!(!lz64_ret_i32.contains("movl %r9d, %eax"), "{lz64_ret_i32}");
+
+        let bzhi_trunc = run_home(&frame(concat!(
+            "    bzhiq %rsi, %rdi, %r9\n",
+            "    movl %r9d, %eax\n",
+            "    ret\n",
+        )));
+        assert!(bzhi_trunc.contains("movl %r9d, %eax"), "{bzhi_trunc}");
     }
 
     #[test]

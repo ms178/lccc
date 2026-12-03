@@ -525,7 +525,12 @@ impl ArmCodegen {
                                 }
                                 SlotAddr::Indirect(slot) => {
                                     self.emit_load_ptr_from_slot_impl(slot, base.0);
-                                    if offset > 0 && offset % scale == 0 && offset / scale <= 4095 {
+                                    if offset == 0 {
+                                        self.state.emit_fmt(format_args!("    str {}, [x9]", fp));
+                                    } else if offset > 0
+                                        && offset % scale == 0
+                                        && offset / scale <= 4095
+                                    {
                                         self.state.emit_fmt(format_args!(
                                             "    str {}, [x9, #{}]",
                                             fp, offset
@@ -536,15 +541,19 @@ impl ArmCodegen {
                                             fp, offset
                                         ));
                                     } else {
-                                        if offset != 0 {
-                                            self.emit_add_offset_to_addr_reg_impl(offset);
-                                        }
+                                        self.emit_add_offset_to_addr_reg_impl(offset);
                                         self.state.emit_fmt(format_args!("    str {}, [x9]", fp));
                                     }
                                 }
                                 SlotAddr::Reg(reg) => {
                                     let r = callee_saved_name(reg);
-                                    if offset > 0 && offset % scale == 0 && offset / scale <= 4095 {
+                                    if offset == 0 {
+                                        self.state
+                                            .emit_fmt(format_args!("    str {}, [{}]", fp, r));
+                                    } else if offset > 0
+                                        && offset % scale == 0
+                                        && offset / scale <= 4095
+                                    {
                                         self.state.emit_fmt(format_args!(
                                             "    str {}, [{}, #{}]",
                                             fp, r, offset

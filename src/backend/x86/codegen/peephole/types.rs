@@ -3014,7 +3014,11 @@ pub(super) fn classify_implicit_operands(b: &[u8]) -> (u16, u16) {
         b"mul" | b"mulw" | b"mull" | b"mulq" => (RAX, RAX | RDX),
         // imul with a single operand is the widening form (rax:rdx); the
         // two/three-operand forms name every register they touch.
-        b"imul" | b"imulw" | b"imull" | b"imulq" if !rest.contains(&b',') => (RAX, RAX | RDX),
+        b"imul" | b"imulw" | b"imull" | b"imulq"
+            if crate::backend::peephole_common::last_top_level_comma(rest).is_none() =>
+        {
+            (RAX, RAX | RDX)
+        }
         // BMI2 mulx reads %rdx implicitly; both destinations are explicit.
         b"mulx" | b"mulxl" | b"mulxq" => (RDX, 0),
         // String instructions: %rsi source, %rdi destination, %rax data.  The
@@ -3404,6 +3408,25 @@ mod implicit_oracle_tests {
         // The two/three-operand forms name every register they touch.
         assert_eq!(touches("    imulq %rcx, %rax"), 0);
         assert_eq!(touches("    imulq $5, %rcx, %rax"), 0);
+    }
+
+    #[test]
+    fn indexed_imul_does_not_hide_its_implicit_pair() {
+        for (mn, dst) in [("imulw", "%cx"), ("imull", "%ecx"), ("imulq", "%rcx")] {
+            for address in ["(%rsi)", "8(%rsi,%rdi,4)", "8(,%rdi,4)"] {
+                let one = format!("{mn} {address}");
+                assert_eq!(reads(&one), RAX, "{one}");
+                assert_eq!(writes(&one), RAX | RDX, "{one}");
+                let full = if mn == "imulw" { 0 } else { RAX | RDX };
+                assert_eq!(implicit_r_w_full(one.as_bytes()).2, full, "{one}");
+                for other in [
+                    format!("{mn} {address}, {dst}"),
+                    format!("{mn} $7, {address}, {dst}"),
+                ] {
+                    assert_eq!(touches(&other), 0, "{other}");
+                }
+            }
+        }
     }
 
     #[test]

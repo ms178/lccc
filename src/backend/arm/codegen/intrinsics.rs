@@ -298,58 +298,79 @@ impl ArmCodegen {
     /// x86's lowering honors the offset; this helper is the ARM equivalent.
     ///
     /// A constant 0 offset keeps the fast path (base register used as-is).
-    fn vec_addr_from_args(&mut self, base: &Operand, offset: Option<&Operand>) -> String {
+    ///
+    /// `size` is the access width in bytes.  A constant offset is encodable
+    /// two ways: the scaled unsigned immediate `size * 0..=4095` (`ldr`/`str`)
+    /// and the unscaled signed immediate `-256..=255` (`ldur`/`stur` only --
+    /// `ldr`/`str` have no unscaled form, so the caller must pick the mnemonic
+    /// to match).  The flag returned first is `true` for the unscaled form.
+    fn vec_addr_from_args(
+        &mut self,
+        base: &Operand,
+        offset: Option<&Operand>,
+        size: i64,
+    ) -> (bool, String) {
         let base_phys = self.operand_reg(base).filter(|r| !is_arm_fp_phys(*r));
         let Some(off) = offset.filter(|o| !matches!(o, Operand::Const(c) if c.to_i64() == Some(0)))
         else {
             if let Some(r) = base_phys {
-                return callee_saved_name(r).to_string();
+                return (false, callee_saved_name(r).to_string());
             }
             self.operand_to_x0(base);
             self.state.emit("    mov x10, x0");
-            return "x10".to_string();
+            return (false, "x10".to_string());
         };
-        // Non-zero offset: x10 = base + offset. x10 is the designated
-        // scratch for address formation in this backend (never allocated).
+        // Non-zero offset: `[Xn, Xm]`, a scaled immediate `[Xn, #size*k]` or an
+        // unscaled one `[Xn, #simm9]` are all single instructions, so no `add
+        // x10` staging is needed for them.
         match (
             base_phys,
             self.operand_reg(off).filter(|r| !is_arm_fp_phys(*r)),
         ) {
             (Some(b), Some(o)) => {
-                self.state.emit_fmt(format_args!(
-                    "    add x10, {}, {}",
-                    callee_saved_name(b),
-                    callee_saved_name(o)
-                ));
+                return (
+                    false,
+                    format!("{}, {}", callee_saved_name(b), callee_saved_name(o)),
+                );
             }
             (Some(b), None) => {
                 if let Operand::Const(c) = off {
                     let k = c.to_i64().unwrap_or(0);
+                    if k > 0 && k % size == 0 && k / size <= 4095 {
+                        return (false, format!("{}, #{}", callee_saved_name(b), k));
+                    }
+                    if (-256..=255).contains(&k) {
+                        return (true, format!("{}, #{}", callee_saved_name(b), k));
+                    }
                     if (0..=4095).contains(&k) {
                         self.state.emit_fmt(format_args!(
                             "    add x10, {}, #{}",
                             callee_saved_name(b),
                             k
                         ));
-                        return "x10".to_string();
+                        return (false, "x10".to_string());
                     }
                 }
                 self.operand_to_x0(off);
-                self.state
-                    .emit_fmt(format_args!("    add x10, {}, x0", callee_saved_name(b)));
+                self.state.reg_cache.invalidate_acc();
+                return (false, format!("{}, x0", callee_saved_name(b)));
             }
-            (None, _) => {
+            (None, Some(o)) => {
+                self.operand_to_x0(base);
+                self.state.emit("    mov x10, x0");
+                self.state.reg_cache.invalidate_acc();
+                return (false, format!("x10, {}", callee_saved_name(o)));
+            }
+            (None, None) => {
                 // Base not register-resident: build base in x10 first, then
-                // add the offset through x0 (operand_to_x0 may clobber x0
-                // only — x10 survives).
+                // form `[x10, x0]` (operand_to_x0 may clobber x0 only — x10 survives).
                 self.operand_to_x0(base);
                 self.state.emit("    mov x10, x0");
                 self.operand_to_x0(off);
-                self.state.emit("    add x10, x10, x0");
+                self.state.reg_cache.invalidate_acc();
+                return (false, "x10, x0".to_string());
             }
         }
-        self.state.reg_cache.invalidate_acc();
-        "x10".to_string()
     }
 
     /// Emit the non-fused two-wide accumulator operation with a hoisted factor.
@@ -876,8 +897,9 @@ impl ArmCodegen {
 
             IntrinsicOp::VecLoadWidenI32ToI64x2 => {
                 if let Some(d) = dest {
-                    let addr = self.vec_addr_from_args(&args[0], args.get(1));
-                    self.state.emit_fmt(format_args!("    ldr d0, [{}]", addr));
+                    let (unscaled, addr) = self.vec_addr_from_args(&args[0], args.get(1), 8);
+                    let mnem = if unscaled { "ldur" } else { "ldr" };
+                    self.state.emit_fmt(format_args!("    {mnem} d0, [{addr}]"));
                     if let Some(name) = self.assigned_vector_reg(d.0) {
                         self.state.vector_values.insert(d.0);
                         self.state
@@ -1004,15 +1026,16 @@ impl ArmCodegen {
             | IntrinsicOp::VecLoadI32x4
             | IntrinsicOp::VecLoadI64x2 => {
                 if let Some(d) = dest {
-                    let addr = self.vec_addr_from_args(&args[0], args.get(1));
+                    let (unscaled, addr) = self.vec_addr_from_args(&args[0], args.get(1), 16);
+                    let mnem = if unscaled { "ldur" } else { "ldr" };
                     if let Some(name) = self.assigned_vector_reg(d.0) {
                         // Load directly into the assigned register (no copy).
                         self.state.vector_values.insert(d.0);
                         let qname = name.replacen('v', "q", 1);
                         self.state
-                            .emit_fmt(format_args!("    ldr {}, [{}]", qname, addr));
+                            .emit_fmt(format_args!("    {mnem} {}, [{addr}]", qname));
                     } else {
-                        self.state.emit_fmt(format_args!("    ldr q0, [{}]", addr));
+                        self.state.emit_fmt(format_args!("    {mnem} q0, [{addr}]"));
                         self.store_vector_value_128(d, "q0");
                     }
                 }
@@ -1162,23 +1185,23 @@ impl ArmCodegen {
                 // Store one 128-bit vector to dest_ptr.
                 if let &Some(ptr) = dest_ptr {
                     let src = self.load_vector_value_128(&args[0], "q0");
-                    let addr = if args.len() >= 3 {
-                        self.vec_addr_from_args(&args[1], args.get(2))
+                    let (unscaled, addr) = if args.len() >= 3 {
+                        self.vec_addr_from_args(&args[1], args.get(2), 16)
                     } else {
                         let base_phys = self
                             .operand_reg(&Operand::Value(ptr))
                             .filter(|r| !is_arm_fp_phys(*r));
                         if let Some(reg) = base_phys {
-                            callee_saved_name(reg).to_string()
+                            (false, callee_saved_name(reg).to_string())
                         } else {
                             self.operand_to_x0(&Operand::Value(ptr));
-                            "x0".to_string()
+                            (false, "x0".to_string())
                         }
                     };
+                    let mnem = if unscaled { "stur" } else { "str" };
                     self.state.emit_fmt(format_args!(
-                        "    str {}, [{}]",
-                        src.replacen('v', "q", 1),
-                        addr
+                        "    {mnem} {}, [{addr}]",
+                        src.replacen('v', "q", 1)
                     ));
                 }
             }
@@ -2292,5 +2315,129 @@ mod neon_128_vector_intrinsics_tests {
             );
             assert!(shuf.contains(needle), "imm={imm:#x}:\n{shuf}");
         }
+    }
+}
+
+/// `ldr`/`str` encode only the scaled unsigned immediate (`size * 0..=4095`);
+/// an unscaled offset in `-256..=255` is `ldur`/`stur`.  These tests pin the
+/// mnemonic for every offset class and run each emission through lccc's own
+/// AArch64 assembler, so a mis-spelled addressing mode fails here rather than
+/// in the gas-based CI contract.
+#[cfg(test)]
+mod vec_addr_mode_tests {
+    use super::*;
+    use crate::backend::regalloc::PhysReg;
+    use crate::ir::reexports::IrConst;
+
+    fn codegen() -> ArmCodegen {
+        let mut cg = ArmCodegen::new();
+        cg.reg_assignments.insert(1, PhysReg(9)); // base  -> x9
+        cg.reg_assignments.insert(2, PhysReg(11)); // offset value -> x11
+        cg.reg_assignments.insert(3, PhysReg(40)); // vector -> v16
+        cg
+    }
+
+    fn check(cg: &ArmCodegen, op: IntrinsicOp) -> String {
+        let text = cg.state.out.buf.clone();
+        assert!(!text.contains("brk"), "{op:?} emitted brk:\n{text}");
+        crate::backend::arm::assembler::assemble_bytes(&format!(".text\n{text}"), None)
+            .unwrap_or_else(|e| panic!("{op:?} failed AArch64 assembly ({e}):\n{text}"));
+        text
+    }
+
+    fn load(op: IntrinsicOp, offset: Operand) -> String {
+        let mut cg = codegen();
+        cg.emit_intrinsic_arm(
+            &Some(Value(3)),
+            &op,
+            &None,
+            &[Operand::Value(Value(1)), offset],
+        );
+        check(&cg, op)
+    }
+
+    fn store(offset: Operand) -> String {
+        let op = IntrinsicOp::VecStoreI32x4;
+        let mut cg = codegen();
+        cg.emit_intrinsic_arm(
+            &None,
+            &op,
+            &Some(Value(1)),
+            &[Operand::Value(Value(3)), Operand::Value(Value(1)), offset],
+        );
+        check(&cg, op)
+    }
+
+    fn k(n: i64) -> Operand {
+        Operand::Const(IrConst::I64(n))
+    }
+
+    #[test]
+    fn sixteen_byte_accesses_scale_by_sixteen() {
+        let t = load(IntrinsicOp::VecLoadI32x4, k(32));
+        assert!(t.contains("ldr q16, [x9, #32]"), "{t}");
+        let t = load(IntrinsicOp::VecLoadI32x4, k(65520));
+        assert!(t.contains("ldr q16, [x9, #65520]"), "{t}");
+        // Not a multiple of 16: unscaled, and only `ldur` encodes it.
+        let t = load(IntrinsicOp::VecLoadI32x4, k(4));
+        assert!(t.contains("ldur q16, [x9, #4]"), "{t}");
+        let t = load(IntrinsicOp::VecLoadI32x4, k(-16));
+        assert!(t.contains("ldur q16, [x9, #-16]"), "{t}");
+        let t = load(IntrinsicOp::VecLoadI32x4, k(-256));
+        assert!(t.contains("ldur q16, [x9, #-256]"), "{t}");
+        let t = load(IntrinsicOp::VecLoadI32x4, k(255));
+        assert!(t.contains("ldur q16, [x9, #255]"), "{t}");
+    }
+
+    #[test]
+    fn eight_byte_accesses_scale_by_eight() {
+        let t = load(IntrinsicOp::VecLoadWidenI32ToI64x2, k(8));
+        assert!(t.contains("ldr d0, [x9, #8]"), "{t}");
+        let t = load(IntrinsicOp::VecLoadWidenI32ToI64x2, k(32760));
+        assert!(t.contains("ldr d0, [x9, #32760]"), "{t}");
+        // A multiple of 8 would scale for `d` but not for `q`: still `ldr`.
+        let t = load(IntrinsicOp::VecLoadWidenI32ToI64x2, k(16));
+        assert!(t.contains("ldr d0, [x9, #16]"), "{t}");
+        let t = load(IntrinsicOp::VecLoadWidenI32ToI64x2, k(4));
+        assert!(t.contains("ldur d0, [x9, #4]"), "{t}");
+        let t = load(IntrinsicOp::VecLoadWidenI32ToI64x2, k(-8));
+        assert!(t.contains("ldur d0, [x9, #-8]"), "{t}");
+    }
+
+    #[test]
+    fn stores_mirror_the_loads() {
+        let t = store(k(48));
+        assert!(t.contains("str q16, [x9, #48]"), "{t}");
+        let t = store(k(-16));
+        assert!(t.contains("stur q16, [x9, #-16]"), "{t}");
+        let t = store(k(8));
+        assert!(t.contains("stur q16, [x9, #8]"), "{t}");
+    }
+
+    #[test]
+    fn out_of_range_offsets_are_materialized() {
+        // Scaled range exhausted: stage through x10.
+        let t = load(IntrinsicOp::VecLoadI32x4, k(65536));
+        assert!(t.contains("ldr q16, [x9, x0]"), "{t}");
+        // In `add`'s range but neither scaled (not a multiple of 16) nor
+        // unscaled (above 255): one add.
+        let t = load(IntrinsicOp::VecLoadI32x4, k(4004));
+        assert!(t.contains("add x10, x9, #4004"), "{t}");
+        assert!(t.contains("ldr q16, [x10]"), "{t}");
+        // Beyond `add`'s range: the constant goes through x0.
+        let t = load(IntrinsicOp::VecLoadI32x4, k(-300));
+        assert!(t.contains("ldr q16, [x9, x0]"), "{t}");
+    }
+
+    #[test]
+    fn register_offsets_and_zero_offsets_stay_scaled() {
+        let t = load(IntrinsicOp::VecLoadI32x4, Operand::Value(Value(2)));
+        assert!(t.contains("ldr q16, [x9, x11]"), "{t}");
+        let t = load(IntrinsicOp::VecLoadI32x4, k(0));
+        assert!(t.contains("ldr q16, [x9]"), "{t}");
+        // A register offset that happens to be the base register itself is
+        // still a register offset.
+        let t = load(IntrinsicOp::VecLoadI32x4, Operand::Value(Value(1)));
+        assert!(t.contains("ldr q16, [x9, x9]"), "{t}");
     }
 }
