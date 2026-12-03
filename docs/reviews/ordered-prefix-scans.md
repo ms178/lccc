@@ -1,0 +1,163 @@
+# Ordered integer prefix scans: design and adversarial review
+
+Status: first validated implementation, further tuning/hosted validation pending; this is a self-review, not independent
+engineering approval. New work after merged PR #1225. Final-head hosted CI and
+exact-vendor measurements must be appended before delivery.
+
+## Scope and invariant
+
+The first implementation handles one-stream inclusive `+`, `^`, `|`, `&` dword
+scans and exclusive `+`, `^`, `|` scans, including unsigned/signed halfword
+extension, signed/unsigned 32/64-bit runtime bounds, constant nonnegative starts,
+nonzero seeds, and returned final accumulators. The original loop is the scalar
+fallback and remainder. Floating-point scans, exclusive AND, other recurrence
+operators, multiple streams/effects, truncating addresses and internal branches
+are intentionally not admitted.
+
+Four local prefixes are computed with two doubling steps, then combined with
+the previous group's broadcast carry. Modular addition is associative; XOR/OR
+have zero identity. AND uses idempotent duplication rather than zero padding.
+Every stored result equals its scalar prefix; the incoming seed is included
+exactly once. The final SIMD carry is extracted only at vector exit. The kernel
+never horizontal-reduces an observable running accumulator.
+
+An exclusive scan must load before storing. `d[i] = s; s += a[i]` is NOT the
+usual in-place exclusive scan: if `d == a`, the load observes the just-written
+seed. The matcher rejects that order rather than assuming pointers differ.
+
+## Pinned LLVM source audit
+
+Reviewed revision: [`864daa3cd51b6af5ea3b43a7b87b1885221a15e7`](https://github.com/llvm/llvm-project/commit/864daa3cd51b6af5ea3b43a7b87b1885221a15e7),
+LLVM main metadata dated 2026-12-03T21:36:17Z. Nine files were fetched through
+GitHub's contents API, with blob IDs and SHA-256 recorded in the research
+manifest. This is a source audit, **not a benchmark of a compiler built from
+that LLVM-main revision**. The requested binary comparator is Clang 23.1.6.
+No LLVM source code was copied into the implementation.
+
+Relevant inspected implementation points:
+
+| File (under `llvm/`) | Reviewed behavior | LCCC decision |
+|---|---|---|
+| `lib/Analysis/IVDescriptors.cpp`, `AddReductionVar`, lines 466–620 | Ordinary reduction chains constrain all uses; only stores to an invariant address can represent a final reduction. | A varying-address store of every prefix needs a separate transform. Never weaken the existing reduction use checks. |
+| `lib/Analysis/IVDescriptors.cpp`, `isFixedOrderRecurrence`, lines 1177–1283 | Fixed-order recurrences require preheader/latch shape and reject a cycle when sinking reaches the previous value. | A self-dependent scan is not a previous-element splice. Prove the scan algebra and its carry separately. |
+| `lib/Transforms/Vectorize/LoopVectorizationLegality.cpp`, lines 868–964 | Reduction, induction and fixed-order recurrence classification are separate legality cases; unknown header phis fail closed. | Require exactly the modeled IV and accumulator; reject every additional carried state. |
+| `lib/Transforms/Vectorize/VPlanRecipes.cpp`, lines 3680–3794 | Ordered reductions and ordinary reductions use distinct recipes and scalar/vector chain contracts. | Keep integer scan state vector-homed, but preserve each prefix, not merely an ordered final sum. No FP reassociation. |
+| `lib/Transforms/Vectorize/VPlanTransforms.cpp`, lines 4796–4904 | First-order recurrence exit repair distinguishes last and penultimate values and repairs scalar resume phis. | Resume the unchanged scalar loop with the exact next IV and final carry; keep all existing exit uses. |
+| `lib/Transforms/Vectorize/LoopVectorize.cpp`, planning around lines 4990–5100 | Width candidates, costed plans, and epilogue decisions are separate from legality. | Use one auditable 128-bit plan first; measure it against scalar ablation before adding wider/unrolled variants. |
+| `lib/Transforms/Vectorize/LoopVectorize.cpp`, `isOutsideLoopWorkProfitable`, lines 6954–7069 | Runtime checks and exit work contribute to the minimum profitable trip count. | Short-trip guard (initially 16 elements); benchmark small lengths as well as throughput. No unconditional vector setup on zero/negative trips. |
+| `lib/Analysis/LoopAccessAnalysis.cpp`, lines 181–300 | Pointer extent/step/trip proofs use checked arithmetic and distinguish accessible bytes from a recurrence's numeric bound. | No widened memory access beyond the scalar footprint; 16-bit inputs load exactly eight bytes. Bound scaling cannot wrap. |
+| `lib/Transforms/Scalar/IndVarSimplify.cpp`, lines 270–384 | Exit dominance, exact representability and the final increment's overflow matter, not just the initial IV. | Admit only the modeled `<`/unit-step form and preserve comparison signedness. Reject narrowing arithmetic before pointer-width extension. |
+| `lib/Transforms/Utils/LoopUtils.cpp`, lines 2070–2094 | Exit replacements must preserve SSA/LCSSA and invalidate dependent analysis. | Construct before mutation; add scalar resume inputs explicitly and return for a fresh CFG snapshot. |
+| `include/llvm/Analysis/IVDescriptors.h` | Declaration context for recurrence/induction descriptors (downloaded for cross-reference). | Keep recognition facts separate from lowering; no claim of a general LLVM-style VPlan infrastructure. |
+
+## Alternatives and tradeoffs
+
+* **Ordinary reduction or fixed-order splice:** rejected for the semantic
+  reasons above. A final checksum alone would not expose losing intermediate
+  outputs, so the runtime gate compares complete arrays and return values.
+* **Scalar unrolling:** retains the serial recurrence on every element.
+  The SIMD local-prefix DAG makes only one combine and one lane splat per four
+  elements depend on the preceding group.
+* **AVX2 eight-lane scan:** lane-local shifts do not propagate across the
+  128-bit boundary; the extra half-carry/shuffle and register pressure must be
+  measured, not assumed superior. The first plan uses SSE2/NEON-sized vectors
+  even under AVX2, with VEX.128 instructions where allowed.
+* **One opaque fused scan intrinsic:** would hide the dataflow from existing
+  SSA/vector/register optimization. Instead the pass uses existing lane
+  arithmetic/shuffle/extract operations, adding a generic byte shift and two
+  exact halfword-widening loads with explicit memory/register metadata.
+* **Full loop cloning for alias versioning:** unnecessary. Short/alias-failed
+  paths enter the existing scalar header at its original seed/start; vector
+  exit enters it at the exact next element and carry.
+* **Masking an overreading input:** rejected. A mask after a full-width load
+  cannot make inaccessible or independently observable bytes safe.
+
+## Memory, integer and allocation audit
+
+* Equal-width input/output: reject exactly forward byte distances 1–15. This
+  preserves in-place, backwards overlap and safe larger dependence distances.
+  The guard is byte-exact; it does not silently assume partial overlap is
+  aligned. The unit test enumerates the four-iteration read/write schedule.
+* Widening streams: require a reviewed distinct-object/restrict proof or
+  disjoint full vector-prefix ranges. Different SSA IDs are not disjointness.
+  Distance arithmetic avoids forming potentially overflowing end pointers.
+* SIMD reads cover exactly 16 input bytes for dwords or eight for halfwords;
+  stores cover exactly 16 bytes. No mask, gap read, or speculative tail load.
+* Limits/seeds must dominate the preheader. Source bases must dominate it or
+  be rematerializable global addresses. Every instruction/effect is accounted
+  for and every body definition's use ownership is checked.
+* Shift counts and loop constants use exact integer conversion. No I128
+  truncation is used as a trip-count proof. 64-bit bounds have an additional
+  runtime scale-fit guard; unsupported enormous extents stay scalar.
+* Before mutation: unique definitions/labels, loop CFG, checked fresh-value
+  budget, checked labels, and complete temporary blocks. Rejection preserves
+  every function field and allocation cursor, including near-u32::MAX cases.
+* Common vectorizer gates remain authoritative: FP environment, innermost
+  loops, named spaces, volatile memory, PGO, ISA permission and CLI policy.
+  `CCC_DISABLE_PASSES=prefix_scan` provides isolated attribution. i686/RV64 do
+  not receive unsupported intrinsics; they retain scalar code.
+
+## Initial validation and findings (not final-head evidence)
+
+* Native runtime: 20,376 cases per configuration, checksum
+  `prefix-scan 9ee1bca6f67002de 20376`; baseline SSE2, AVX2, O3, isolated ablation,
+  master/loop/SLP policy combinations, no-SIMD and i686 all matched GCC 16.2.
+* AArch64 and RV64: freestanding, self-checking QEMU runs passed O2/O3 and
+  pass-disabled configurations. QEMU supplies correctness, not timing data.
+* Guard-page tests cover lengths 0–79 for dwords and signed/unsigned halfwords;
+  arrays also cover negative/zero trips, every short tail, seeded overflow and
+  258 lengths across forward/backward/in-place overlap.
+* Initial units: 12 passed, one failed. The failure exposed missing
+  `vector_values` publication in the new x86 direct-home widening emitter.
+  Production setup had masked it. Fixed at the emitter, not by weakening the
+  test; the rerun passed all 13 targeted units.
+* A suspected VEX-on-SSE2 fallback did **not** reproduce. Inspection proved
+  its last-store predicate was always cleared at helper entry. Removed that
+  unreachable, wrongly encoded branch; the normal pending-source loader is
+  retained and tested. Do not report this as a reproduced illegal instruction.
+* The normal optimized monolithic Rust test build was killed (SIGKILL).
+  Production binaries still use normal O1 fastbuild with one job and 4 GiB
+  swap. Targeted test execution used fastbuild with opt-level/debug 0 and
+  debug assertions enabled to reduce test-harness codegen memory. This does
+  not disable tests or correctness checks; hosted CI is the final gate.
+* Initial local AVX2 tuning: five rotated/reversed samples, at least 40 ms
+  calibration, CPU affinity, identical GCC driver object, separate kernel TUs,
+  no LTO. Across five types and lengths 16/64/1024/16384, candidate/ablation
+  speedups were 1.13–2.45x and GCC/candidate 1.14–2.52x. These are provisional
+  synthetic workload results, not application-wide improvements. Exact Clang
+  and ICX evidence is still required. No universal superiority claim.
+
+## Delivery gates still required
+
+Final-head targeted units/build/lint, expanded red-team review, measured tuning,
+exact GCC 16.2 / Clang 23.1.6 / authenticated latest ICX 2026.2 hosted runtime and
+paired timing receipts, green GitHub CI, rebase on current main, and regenerated
+`ms178-1.patch` with an archived snapshot. The sandbox's Clang release download
+redirect is blocked and local ICX is absent; neither is replaced by an older
+local compiler. No full local CI suite is run.
+
+## First validated checkpoint
+
+Production O1 fastbuild (one job, 4 GiB swap): PASS. All 13 targeted Rust
+units: PASS with assertions enabled. The full new native/cross correctness
+matrix passed again after the emitter fixes. Strict all-target fastbuild
+Clippy: PASS, 75 policy lint names probed, zero unknown names and no warnings.
+Formatting, CI/local command parity (660 commands/61 contracts), and lane-plan
+integrity: PASS. These are targeted checks, not a full local CI run.
+
+The audit census increase of six is explicit, not a silent ratchet bypass:
+`packed_op` has one unreachable arm for an impossible post-admission operator;
+the ARM internal-only intrinsic decoder adds three checked integer conversions
+and two malformed-immediate rejections. None is reachable from a user builtin:
+the typed operations have no frontend spelling. Rejecting malformed internal IR
+is deliberate, rather than silently using a zero offset/shift. The audited
+baseline records 855 -> 861 total sites; hot/frontend panic sites remain 93 and
+all other census limits are unchanged. Consolidating these internal contracts
+is follow-up design work, not claimed as eliminated technical debt.
+
+The first SSE2 length sweep also passed checksum comparison (five samples,
+60 ms calibration). For lengths 16/17/20/32/64/1024/16384 all five tested scan
+types improved over ablation (1.07–1.97x). Below 16, the scalar fallback has
+small overhead and some noisy regressions; this supports retaining a guard,
+not a claim that every input size wins. A final repeated threshold/alternative
+study and hosted exact-vendor results remain pending.

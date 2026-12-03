@@ -2155,6 +2155,7 @@ pub(crate) fn run_passes(
         log: std::env::var("CCC_SSA_PARAM_LOG").is_ok(),
     });
     vectorize::set_strict_recip_pack_enabled(!pass_disabled(&disabled, "strict_recip_pack"));
+    vectorize::set_prefix_scan_enabled(!pass_disabled(&disabled, "prefix_scan"));
     vectorize::set_byte_count_normalize_enabled(!pass_disabled(&disabled, "byte_count_normalize"));
     // Snapshot the map policy switches once, like the other pass-pipeline
     // knobs.  Both the pre-unroll constant-trip entry and the main vectorizer

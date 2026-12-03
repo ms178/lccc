@@ -548,6 +548,9 @@ impl RiscvCodegen {
             | IntrinsicOp::VecLoadI32x8
             | IntrinsicOp::VecLoadStrided2I32x8
             | IntrinsicOp::VecLoadStrided2I32x4
+            | IntrinsicOp::VecShlBytesI32x4
+            | IntrinsicOp::VecLoadWidenU16ToI32x4
+            | IntrinsicOp::VecLoadWidenI16ToI32x4
             | IntrinsicOp::VecLoadStrided2CompactI32x4
             | IntrinsicOp::VecLoadI32x4
             | IntrinsicOp::VecAddF64x4

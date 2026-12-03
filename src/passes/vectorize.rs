@@ -101,6 +101,12 @@ mod byte_sum_tests;
 mod cond_store_safety_tests;
 #[path = "vectorize_generator_map.rs"]
 mod generator_map;
+#[path = "vectorize_prefix_scan.rs"]
+mod prefix_scan;
+
+pub(crate) fn set_prefix_scan_enabled(enabled: bool) {
+    prefix_scan::set_enabled(enabled);
+}
 #[path = "vectorize_strict_recip.rs"]
 mod strict_recip;
 #[path = "vectorize_strided_i32_reduce.rs"]
@@ -821,6 +827,18 @@ fn vectorize_with_analysis_mode(
                 total_changes += transform_map_vector(func, &pattern, false, false, fp_contract);
             }
             continue;
+        }
+
+        // A scan stores every intermediate recurrence value. It cannot use
+        // the ordinary unordered reduction matcher. Keep this entry AFTER
+        // all common legality/ISA/PGO gates and out of the late-minmax rerun.
+        if !late_minmax_only()
+            && (neon || x86_64_vector_intrinsics_available())
+            && prefix_scan::try_transform(func, loop_info, cfg, symbol_facts, debug) > 0
+        {
+            // The transform adds predecessors/blocks. Return so the driver's
+            // next iteration builds a fresh CFG, never reuse this snapshot.
+            return total_changes + 1;
         }
 
         // Try to vectorize this loop - first try matmul, then try reduction

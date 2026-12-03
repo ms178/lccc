@@ -583,7 +583,7 @@
     "LCCC_WHY_NOT_VECTORIZE"
   ],
   "knobs_undocumented": 245,
-  "panic_sites": 855,
+  "panic_sites": 861,
   "panic_sites_hot": 93,
   "unsafe_sites": 27
 }

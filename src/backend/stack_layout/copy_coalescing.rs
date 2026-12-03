@@ -1672,6 +1672,8 @@ pub(crate) fn is_raw_reader_intrinsic(op: &crate::ir::intrinsics::IntrinsicOp) -
             | O::VecLoadI8x16
             | O::VecLoadWidenU8ToI32x4
             | O::VecLoadI32x4Pair
+            | O::VecLoadWidenU16ToI32x4
+            | O::VecLoadWidenI16ToI32x4
             | O::VecLoadWidenI32ToI64x2
             | O::VecHorizontalAddF64x2
             | O::VecHorizontalAddF64x4
@@ -1785,6 +1787,7 @@ fn is_two_operand_binary(op: &crate::ir::intrinsics::IntrinsicOp) -> bool {
             | O::VecRotlI32x4
             | O::VecShufbI32x4
             | O::VecShufdI32x4
+            | O::VecShlBytesI32x4
             | O::Psubusb128
             | O::Psubsb128
             | O::Por128
@@ -2054,6 +2057,7 @@ fn is_vec_ssa_producer(op: &crate::ir::intrinsics::IntrinsicOp) -> bool {
             | O::VecRotlI32x4
             | O::VecShufbI32x4
             | O::VecShufdI32x4
+            | O::VecShlBytesI32x4
             | O::VecPackI32x4
             // Counting-reduction producers (vpsadbw/vpaddq groups, the
             // horizontal exit's scalar is not a vector value).
@@ -2185,6 +2189,8 @@ fn is_vec_ssa_producer(op: &crate::ir::intrinsics::IntrinsicOp) -> bool {
             | O::VecPackF64x2
             | O::VecLoadWidenU8ToI32x4
             | O::VecLoadI32x4Pair
+            | O::VecLoadWidenU16ToI32x4
+            | O::VecLoadWidenI16ToI32x4
             | O::VecPackI32x4Pair
             | O::VecZeroI64x2
             | O::VecZeroI64x4
@@ -2375,6 +2381,8 @@ pub(crate) fn is_pure_vec_load(op: &crate::ir::intrinsics::IntrinsicOp) -> bool 
             | O::VecLoadI64x2
             | O::VecLoadWidenU8ToI32x4
             | O::VecLoadI32x4Pair
+            | O::VecLoadWidenU16ToI32x4
+            | O::VecLoadWidenI16ToI32x4
             | O::VecLoadI64x4
             | O::VecLoadI16x8
             | O::VecLoadI8x16
