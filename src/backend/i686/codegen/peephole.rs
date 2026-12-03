@@ -6513,7 +6513,115 @@ fn line_reg_use_def(store: &LineStore, infos: &[LineInfo], idx: usize) -> (u16, 
             }
         }
     }
+    // The oracle tracks whole GPR families. An explicit byte/word write is
+    // a merge with the old upper bits, NOT a kill of the parent register.
+    // This matters even for a write-only load, SETcc, or self-XOR: treating
+    // `movw slot, %ax` as a fresh EAX made the select-diamond scratch finder
+    // overwrite live high bits, and also made CFG liveness drop their def.
+    // Full-register zero/sign extensions still kill the old value normally.
+    let dest = line
+        .rsplit_once(',')
+        .map(|(_, dst)| dst.trim())
+        .or_else(|| line.split_ascii_whitespace().last());
+    if let Some(dest) = dest {
+        let reg = register_family(dest);
+        if reg <= REG_GP_MAX && defs & bit(reg) != 0 && dest != reg32_name(reg) {
+            uses |= bit(reg);
+        }
+    }
     (uses, defs)
+}
+
+/// Four byte lanes per GPR, for the backward liveness solver. Keeping the
+/// public queries at family granularity is enough for retargeting, but the
+/// solver must distinguish a partial write from a subsequent narrow read:
+/// `setb %al; movzbl %al,%eax` kills the old EAX, whereas `setb %al; ret`
+/// preserves its upper three bytes. A whole-register merge-read would be safe
+/// but would unnecessarily disable the existing narrow-compare folds.
+fn gpr_byte_lanes(families: u16) -> u32 {
+    let mut lanes = 0;
+    for reg in 0..=REG_GP_MAX {
+        if families & (1u16 << reg) != 0 {
+            lanes |= 0xfu32 << (4 * reg);
+        }
+    }
+    lanes
+}
+
+fn gpr_lane_families(lanes: u32) -> u16 {
+    let mut families = 0;
+    for reg in 0..=REG_GP_MAX {
+        if lanes & (0xfu32 << (4 * reg)) != 0 {
+            families |= 1u16 << reg;
+        }
+    }
+    families
+}
+
+fn gp_operand_byte_lanes(operand: &str) -> Option<u32> {
+    let reg = register_family(operand);
+    if reg > REG_GP_MAX || !operand.starts_with('%') {
+        return None;
+    }
+    let lanes = if operand == reg32_name(reg) {
+        0xf
+    } else if narrow_reg_name(reg, MoveSize::W) == Some(operand) {
+        0x3
+    } else if narrow_reg_name(reg, MoveSize::B) == Some(operand) {
+        0x1
+    } else if matches!(operand, "%ah" | "%ch" | "%dh" | "%bh") {
+        0x2
+    } else {
+        return None;
+    };
+    Some(lanes << (4 * reg))
+}
+
+fn line_gpr_byte_use_def(store: &LineStore, infos: &[LineInfo], idx: usize) -> (u32, u32) {
+    let (uses, defs) = line_reg_use_def(store, infos, idx);
+    let fallback = (gpr_byte_lanes(uses), gpr_byte_lanes(defs));
+    if infos[idx].kind == LineKind::InlineAsm {
+        return fallback;
+    }
+    let line = trimmed(store, &infos[idx], idx);
+    let Some((mn, operands)) = line.split_once(' ') else {
+        return fallback;
+    };
+    if matches!(infos[idx].kind, LineKind::SetCC { .. }) {
+        if let Some(dest) = gp_operand_byte_lanes(operands.trim()) {
+            return (0, dest);
+        }
+    }
+    let Some((src, dst)) = operands.rsplit_once(',') else {
+        return fallback;
+    };
+    let (src, dst) = (src.trim(), dst.trim());
+    let Some(writes) = gp_operand_byte_lanes(dst) else {
+        return fallback;
+    };
+    if matches!(mn, "xorl" | "xorw" | "xorb" | "subl" | "subw" | "subb") && src == dst {
+        return (0, writes);
+    }
+    if matches!(
+        mn,
+        "movl" | "movw" | "movb" | "movzbl" | "movzwl" | "movsbl" | "movswl" | "movzbw" | "movsbw"
+    ) {
+        let reads = if let Some(lanes) = gp_operand_byte_lanes(src) {
+            lanes
+        } else {
+            // A memory address reads its base/index at full width. Immediates
+            // mention no GPR. Never infer a narrow address from the data size.
+            let mut families = 0;
+            for reg in 0..=REG_GP_MAX {
+                if line_references_reg_explicit(src, reg) {
+                    families |= 1u16 << reg;
+                }
+            }
+            gpr_byte_lanes(families)
+        };
+        return (reads, writes);
+    }
+    fallback
 }
 
 fn direct_jump_target(line: &str) -> Option<&str> {
@@ -6883,21 +6991,21 @@ fn compute_gpr_live_out_hypothetical(
     for i in start..end {
         let is_nop = infos[i].is_nop();
         let (mut uses, defs) = if is_nop {
-            (0u16, 0u16)
+            (0u32, 0u32)
         } else {
-            line_reg_use_def(store, infos, i)
+            line_gpr_byte_use_def(store, infos, i)
         };
         if let Some((lo, hi, mask)) = neutral {
             if (lo..=hi).contains(&i) {
-                uses &= !mask;
+                uses &= !gpr_byte_lanes(mask);
             }
         }
         if matches!(infos[i].kind, LineKind::Ret | LineKind::RetN) {
             if return_uses_edx {
-                uses |= 1u16 << REG_EDX;
+                uses |= 0xfu32 << (4 * REG_EDX);
             }
             if return_uses_ecx {
-                uses |= 1u16 << REG_ECX;
+                uses |= 0xfu32 << (4 * REG_ECX);
             }
         }
         let target = match infos[i].kind {
@@ -6928,8 +7036,8 @@ fn compute_gpr_live_out_hypothetical(
             _ => &[],
         }
     };
-    let mut live_in = vec![0u16; n];
-    let mut live_out = vec![0u16; n];
+    let mut live_in = vec![0u32; n];
+    let mut live_out = vec![0u32; n];
     let mut progress = true;
     while progress {
         progress = false;
@@ -6946,12 +7054,12 @@ fn compute_gpr_live_out_hypothetical(
             }
             let fallthrough = (local + 1 < n).then_some(local + 1);
             let target = targets[local];
-            let mut out = 0u16;
+            let mut out = 0u32;
             match infos[i].kind {
                 LineKind::Ret | LineKind::RetN => {}
                 LineKind::JmpIndirect => {
                     // See above: jump tables / tail calls — stay conservative.
-                    out = GprLiveness::ALL;
+                    out = u32::MAX;
                 }
                 LineKind::Jmp => {
                     if let Some(target) = target {
@@ -6959,14 +7067,14 @@ fn compute_gpr_live_out_hypothetical(
                     } else {
                         // External direct jumps are tail calls.  Their ABI
                         // arguments may occupy any regparm register.
-                        out = GprLiveness::ALL;
+                        out = u32::MAX;
                     }
                 }
                 LineKind::CondJmp => {
                     if let Some(target) = target {
                         out |= live_in[target];
                     } else {
-                        out = GprLiveness::ALL;
+                        out = u32::MAX;
                     }
                     if let Some(next) = fallthrough {
                         out |= live_in[next];
@@ -6989,7 +7097,7 @@ fn compute_gpr_live_out_hypothetical(
             }
         }
     }
-    live_out
+    live_out.into_iter().map(gpr_lane_families).collect()
 }
 
 /// Classify a `Cmp`-kind line as a compare of register `rn` that can be
@@ -15828,7 +15936,12 @@ fn find_dead_scratch_after(
             }
             let full_overwrite = match infos[idx].kind {
                 LineKind::Move { dst, src } => dst == cand && src != cand,
-                LineKind::LoadEbp { reg, .. } | LineKind::Pop { reg } => reg == cand,
+                LineKind::LoadEbp {
+                    reg,
+                    size: MoveSize::L,
+                    ..
+                }
+                | LineKind::Pop { reg } => reg == cand,
                 LineKind::Other { dest_reg } if dest_reg == cand => {
                     let mn = line.split_ascii_whitespace().next().unwrap_or("");
                     matches!(
@@ -18056,6 +18169,117 @@ mod tests {
         let bt_zf = "f:\n    btl %ecx, %edx\n    je .Lt\n    movl %esi, %eax\n    jmp .Le\n.Lt:\n    movl %ebx, %eax\n.Le:\n    ret\n";
         let out4 = run_cmov_fold(bt_zf);
         assert!(!out4.contains("cmov"), "{out4}");
+    }
+
+    #[test]
+    fn partial_gp_writes_do_not_make_the_parent_register_dead() {
+        // A byte/word destination merges with the old high bits. The common
+        // liveness oracle must not model it as a kill of the entire GPR.
+        for op in [
+            "movw 4(%esp), %ax",
+            "movb 4(%esp), %al",
+            "movb 4(%esp), %ah",
+            "movw $7, %ax",
+            "movb %cl, %al",
+            "movzbw %cl, %ax",
+            "sete %al",
+            "xorb %al, %al",
+            "xorw %ax, %ax",
+        ] {
+            let asm = format!("f:\n    movl $305419896, %eax\n    {op}\n    ret\n.size f, .-f\n");
+            let store = LineStore::new(asm);
+            let infos = classify_all(&store);
+            let live = GprLiveness::compute(&store, &infos);
+            assert!(!live.dead_after(1, REG_EAX), "upper bits lost across {op}");
+        }
+    }
+
+    #[test]
+    fn partial_gp_writes_have_exact_byte_lanes_and_full_width_addresses() {
+        for families in 0..=255 {
+            assert_eq!(gpr_lane_families(gpr_byte_lanes(families)), families);
+        }
+        assert_eq!(gpr_byte_lanes(255), u32::MAX);
+        for (op, reads, writes) in [
+            ("movw 4(%eax,%ecx,2), %dx", 0x00ff, 0x0300),
+            ("movb %ah, %cl", 0x0002, 0x0010),
+            ("movsbw %ch, %dx", 0x0020, 0x0300),
+            ("setg %ah", 0x0000, 0x0002),
+            ("movl %eax, %edx", 0x000f, 0x0f00),
+            ("movzbl %al, %eax", 0x0001, 0x000f),
+            ("movzwl %ax, %eax", 0x0003, 0x000f),
+            ("xorw %dx, %dx", 0x0000, 0x0300),
+            ("movb $1, %al", 0x0000, 0x0001),
+        ] {
+            let store = LineStore::new(format!("    {op}\n"));
+            let infos = classify_all(&store);
+            assert_eq!(
+                line_gpr_byte_use_def(&store, &infos, 0),
+                (reads, writes),
+                "{op}"
+            );
+        }
+    }
+
+    #[test]
+    fn partial_gp_writes_only_kill_the_bytes_later_read() {
+        for (write, read, old_is_dead) in [
+            ("setb %al", "movzbl %al, %eax", true),
+            ("setb %ah", "movzbl %al, %eax", false),
+            ("setb %al", "movzwl %ax, %eax", false),
+            ("movw $7, %ax", "movzwl %ax, %eax", true),
+            ("movw $7, %ax", "movl %eax, %eax", false),
+        ] {
+            let asm = format!(
+                "f:\n    movl $305419896, %eax\n    {write}\n    {read}\n    ret\n.size f, .-f\n"
+            );
+            let store = LineStore::new(asm);
+            let infos = classify_all(&store);
+            assert_eq!(
+                GprLiveness::compute(&store, &infos).dead_after(1, REG_EAX),
+                old_is_dead,
+                "{write}; {read}"
+            );
+        }
+        let store = LineStore::new(
+            "f:\n    movl $305419896, %eax\n    testl %ecx, %ecx\n    je .Lkeep\n    setb %al\n    movzbl %al, %eax\n    ret\n.Lkeep:\n    movw 4(%esp), %ax\n    ret\n.size f, .-f\n".to_string()
+        );
+        let infos = classify_all(&store);
+        assert!(!GprLiveness::compute(&store, &infos).dead_after(1, REG_EAX));
+    }
+
+    #[test]
+    fn partial_gp_writes_cannot_supply_a_select_scratch() {
+        for op in [
+            "movw 4(%esp), %ax",
+            "movb 4(%esp), %al",
+            "movb 4(%esp), %ah",
+        ] {
+            let asm = format!(
+                "f:\n    cmpl %esi, %ebx\n    jg .Lt\n    movl $7, %ecx\n    jmp .Le\n.Lt:\n    movl $42, %ecx\n.Le:\n    {op}\n    addl %edx, %eax\n    addl %ecx, %eax\n    ret\n.size f, .-f\n"
+            );
+            // EAX's high bits and EDX are both live. ECX is the select's
+            // destination, so no caller-saved scratch is available.
+            let out = run_cmov_fold(&asm);
+            assert!(!out.contains("cmov"), "{op}: {out}");
+            assert!(out.contains("jg .Lt"), "{op}: {out}");
+        }
+    }
+
+    #[test]
+    fn partial_gp_writes_control_full_overwrites_still_supply_scratch() {
+        for op in [
+            "movl 4(%esp), %eax",
+            "movzbl 4(%esp), %eax",
+            "movswl 4(%esp), %eax",
+        ] {
+            let asm = format!(
+                "f:\n    cmpl %esi, %ebx\n    jg .Lt\n    movl $7, %ecx\n    jmp .Le\n.Lt:\n    movl $42, %ecx\n.Le:\n    {op}\n    addl %edx, %eax\n    addl %ecx, %eax\n    ret\n.size f, .-f\n"
+            );
+            let out = run_cmov_fold(&asm);
+            assert!(out.contains("cmovgl %eax, %ecx"), "{op}: {out}");
+            assert!(!out.contains("jg .Lt"), "{op}: {out}");
+        }
     }
 
     #[test]
