@@ -1,0 +1,179 @@
+{
+  "commit": "8a357ed98b96cd41987c6cfa3679149952963277",
+  "check_id": 144581713182,
+  "check_url": "https://github.com/ms178/lccc/actions/runs/47196878204/job/144581713182",
+  "conclusion": "success",
+  "evidence": {
+    "Count observation paired timings": {
+      "scope": "synthetic isolated calls, two TUs, no LTO",
+      "baseline": {
+        "kind": "same-binary ablation",
+        "disabled_passes": "bit_idioms"
+      },
+      "versions": {
+        "candidate": "lccc (a high performance Claude's C Compiler fork, GCC-compatible) 16.2.0",
+        "baseline": "lccc (a high performance Claude's C Compiler fork, GCC-compatible) 16.2.0",
+        "gcc": "gcc-16 (GCC) 16.2.0",
+        "clang": "clang version 23.1.6 (https://github.com/llvm/llvm-project 5b10d2d74929eae78912771222c9855af97496f4)",
+        "icx": "Intel(R) oneAPI DPC++/C++ Compiler 2026.2.1 (2026.2.1.20261118)"
+      },
+      "host": {
+        "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.39",
+        "cpu_model": "INTEL(R) XEON(R) PLATINUM 8573C",
+        "affinity": [
+          0,
+          1,
+          2,
+          3
+        ]
+      },
+      "pairs": 9,
+      "rounds": 268435456,
+      "cases": {
+        "bounded-popcount": {
+          "checksum": "0000000010000000",
+          "median_s": {
+            "candidate": 0.5939795099999969,
+            "baseline": 0.9096764660000076,
+            "gcc": 0.5382114010000123,
+            "clang": 0.5437106710000421,
+            "icx": 0.5439523200000167
+          },
+          "baseline_over_candidate": 1.5314946907848932,
+          "short_sample_warning": false
+        },
+        "zero-preimage": {
+          "checksum": "0000000000400000",
+          "median_s": {
+            "candidate": 0.612645845999964,
+            "baseline": 0.9072995410000431,
+            "gcc": 0.5786434689999851,
+            "clang": 0.6179773800000703,
+            "icx": 0.617619139999988
+          },
+          "baseline_over_candidate": 1.4809527346409144,
+          "short_sample_warning": false
+        },
+        "nonzero-implication": {
+          "checksum": "0000000004000000",
+          "median_s": {
+            "candidate": 0.6972315120000303,
+            "baseline": 0.9126506029999746,
+            "gcc": 0.6290547879999622,
+            "clang": 0.6555543450000414,
+            "icx": 0.6555302430000438
+          },
+          "baseline_over_candidate": 1.3089635039328729,
+          "short_sample_warning": false
+        }
+      }
+    },
+    "Count observation evidence": {
+      "oracles": {
+        "/home/runner/.cache/lccc/gcc-oracle/16.2/bin/gcc-16": "gcc-16 (GCC) 16.2.0",
+        "/home/runner/.cache/lccc/llvm-oracle-23.1.6/bin/clang": "clang version 23.1.6 (https://github.com/llvm/llvm-project 5b10d2d74929eae78912771222c9855af97496f4)",
+        "/home/runner/work/_temp/intel-icx-2026.2/opt/intel/oneapi/compiler/2026.2/bin/icx": "Intel(R) oneAPI DPC++/C++ Compiler 2026.2.1 (2026.2.1.20261118)"
+      },
+      "native_forms": 51,
+      "runtime_modes": 8,
+      "checksum": "245f21e2c05c4eb8 139776",
+      "representative_counts": {
+        "co_cap64": {
+          "on": 2,
+          "off": 27,
+          "/home/runner/.cache/lccc/gcc-oracle/16.2/bin/gcc-16": 2,
+          "/home/runner/.cache/lccc/llvm-oracle-23.1.6/bin/clang": 2,
+          "/home/runner/work/_temp/intel-icx-2026.2/opt/intel/oneapi/compiler/2026.2/bin/icx": 2
+        },
+        "co_inverse64": {
+          "on": 2,
+          "off": 28,
+          "/home/runner/.cache/lccc/gcc-oracle/16.2/bin/gcc-16": 2,
+          "/home/runner/.cache/lccc/llvm-oracle-23.1.6/bin/clang": 2,
+          "/home/runner/work/_temp/intel-icx-2026.2/opt/intel/oneapi/compiler/2026.2/bin/icx": 2
+        },
+        "co_div64": {
+          "on": 11,
+          "off": 32,
+          "/home/runner/.cache/lccc/gcc-oracle/16.2/bin/gcc-16": 13,
+          "/home/runner/.cache/lccc/llvm-oracle-23.1.6/bin/clang": 8,
+          "/home/runner/work/_temp/intel-icx-2026.2/opt/intel/oneapi/compiler/2026.2/bin/icx": 8
+        },
+        "co_nonzero64": {
+          "on": 6,
+          "off": 27,
+          "/home/runner/.cache/lccc/gcc-oracle/16.2/bin/gcc-16": 10,
+          "/home/runner/.cache/lccc/llvm-oracle-23.1.6/bin/clang": 6,
+          "/home/runner/work/_temp/intel-icx-2026.2/opt/intel/oneapi/compiler/2026.2/bin/icx": 6
+        }
+      },
+      "timing_claim": false
+    },
+    "Affine loop evidence": {
+      "oracles": {
+        "/home/runner/.cache/lccc/gcc-oracle/16.2/bin/gcc-16": "gcc-16 (GCC) 16.2.0",
+        "/home/runner/.cache/lccc/llvm-oracle-23.1.6/bin/clang": "clang version 23.1.6 (https://github.com/llvm/llvm-project 5b10d2d74929eae78912771222c9855af97496f4)",
+        "/home/runner/work/_temp/intel-icx-2026.2/opt/intel/oneapi/compiler/2026.2/bin/icx": "Intel(R) oneAPI DPC++/C++ Compiler 2026.2.1 (2026.2.1.20261118)"
+      },
+      "runtime_modes": 40,
+      "targets": [
+        "aarch64",
+        "i686",
+        "riscv64",
+        "x86_64"
+      ],
+      "x86_64_O2": {
+        "cf_wrap_up": {
+          "on": 2,
+          "off": 7,
+          "/home/runner/.cache/lccc/gcc-oracle/16.2/bin/gcc-16": 2,
+          "/home/runner/.cache/lccc/llvm-oracle-23.1.6/bin/clang": 2,
+          "/home/runner/work/_temp/intel-icx-2026.2/opt/intel/oneapi/compiler/2026.2/bin/icx": 2
+        },
+        "cf_wrap_down": {
+          "on": 2,
+          "off": 7,
+          "/home/runner/.cache/lccc/gcc-oracle/16.2/bin/gcc-16": 2,
+          "/home/runner/.cache/lccc/llvm-oracle-23.1.6/bin/clang": 2,
+          "/home/runner/work/_temp/intel-icx-2026.2/opt/intel/oneapi/compiler/2026.2/bin/icx": 2
+        },
+        "cf_signed_cross": {
+          "on": 2,
+          "off": 7,
+          "/home/runner/.cache/lccc/gcc-oracle/16.2/bin/gcc-16": 2,
+          "/home/runner/.cache/lccc/llvm-oracle-23.1.6/bin/clang": 2,
+          "/home/runner/work/_temp/intel-icx-2026.2/opt/intel/oneapi/compiler/2026.2/bin/icx": 2
+        },
+        "cf_long_odd": {
+          "on": 2,
+          "off": 7,
+          "/home/runner/.cache/lccc/gcc-oracle/16.2/bin/gcc-16": 2,
+          "/home/runner/.cache/lccc/llvm-oracle-23.1.6/bin/clang": 2,
+          "/home/runner/work/_temp/intel-icx-2026.2/opt/intel/oneapi/compiler/2026.2/bin/icx": 2
+        },
+        "cf_long_even": {
+          "on": 2,
+          "off": 7,
+          "/home/runner/.cache/lccc/gcc-oracle/16.2/bin/gcc-16": 2,
+          "/home/runner/.cache/lccc/llvm-oracle-23.1.6/bin/clang": 2,
+          "/home/runner/work/_temp/intel-icx-2026.2/opt/intel/oneapi/compiler/2026.2/bin/icx": 2
+        },
+        "cf_long_64": {
+          "on": 3,
+          "off": 7,
+          "/home/runner/.cache/lccc/gcc-oracle/16.2/bin/gcc-16": 3,
+          "/home/runner/.cache/lccc/llvm-oracle-23.1.6/bin/clang": 3,
+          "/home/runner/work/_temp/intel-icx-2026.2/opt/intel/oneapi/compiler/2026.2/bin/icx": 3
+        },
+        "cf_full_orbit": {
+          "on": 2,
+          "off": 6,
+          "/home/runner/.cache/lccc/gcc-oracle/16.2/bin/gcc-16": 2,
+          "/home/runner/.cache/lccc/llvm-oracle-23.1.6/bin/clang": 2,
+          "/home/runner/work/_temp/intel-icx-2026.2/opt/intel/oneapi/compiler/2026.2/bin/icx": 2
+        }
+      },
+      "timing_claim": false
+    }
+  }
+}
