@@ -12,13 +12,12 @@
 //! - SSE scalar float math (sqrt, fabs) for F32/F64
 
 use super::emit::{X86Codegen, is_xmm_reg, phys_reg_name, phys_reg_name_256};
+use crate::backend::common::checked_vec_control;
 use crate::backend::regalloc::PhysReg;
 use crate::backend::state::{StackSlot, vector_reg_bank};
 use crate::common::types::IrType;
 use crate::ir::reexports::{IntrinsicOp, IrConst, Operand, Value, packed_var_shift_mnemonic};
 
-/// Decode bounded internal vector controls without truncating wide constants.
-/// A malformed producer must fail closed, not silently change a shuffle/store.
 /// The `__builtin_apply_args` block on x86-64: the six SysV integer argument
 /// registers (the four Microsoft ones are among them), `%rax` for the `%al`
 /// vector-register count of a variadic call, then `%xmm0`-`%xmm7`.
@@ -51,20 +50,6 @@ pub(super) fn function_saves_apply_args(func: &crate::ir::reexports::IrFunction)
             )
         })
     })
-}
-
-fn checked_vec_control(
-    arg: Option<&Operand>,
-    range: std::ops::RangeInclusive<i64>,
-    name: &str,
-) -> i64 {
-    let value = match arg {
-        Some(Operand::Const(c)) => c.to_i128().and_then(|v| i64::try_from(v).ok()),
-        _ => None,
-    };
-    value
-        .filter(|v| range.contains(v))
-        .unwrap_or_else(|| panic!("invalid {name}: expected an integer constant in {range:?}"))
 }
 
 /// Result destination of a value-producing intrinsic.  Source-level `_mm_`
@@ -7470,7 +7455,19 @@ impl X86Codegen {
                 );
                 self.flush_pending_vec_store_impl();
                 self.state.invalidate_vec_peephole();
-                let mem = self.vec_mem_operand(&args[0], &args[1], Self::vec_disp_arg(args, 2));
+                if matches!(&args[1], Operand::Const(_)) {
+                    checked_vec_control(args.get(1), i64::MIN..=i64::MAX, "widening load offset");
+                }
+                let disp = if args.len() == 3 {
+                    checked_vec_control(
+                        args.get(2),
+                        i64::MIN..=i64::MAX,
+                        "widening load displacement",
+                    )
+                } else {
+                    0
+                };
+                let mem = self.vec_mem_operand(&args[0], &args[1], disp);
                 if let Some(d) = dest {
                     self.state.vector_values.insert(d.0);
                     let home = self.dest_xmm_home_name(d);
@@ -17379,6 +17376,44 @@ mod prefix_scan_emitter_tests {
             !text.lines().any(|line| line.trim_start().starts_with('v')),
             "SSE2 emitted VEX: {text}"
         );
+    }
+
+    #[test]
+    fn scan_widening_offsets_fail_closed_without_truncation() {
+        for args in [
+            vec![
+                Operand::Value(Value(0)),
+                Operand::Const(IrConst::I128((1i128 << 80) + 8)),
+            ],
+            vec![
+                Operand::Value(Value(0)),
+                Operand::Const(IrConst::I64(0)),
+                Operand::Const(IrConst::I128((1i128 << 80) + 8)),
+            ],
+            vec![
+                Operand::Value(Value(0)),
+                Operand::Const(IrConst::I64(0)),
+                Operand::Value(Value(2)),
+            ],
+        ] {
+            let mut cg = X86Codegen::new();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cg.emit_intrinsic_impl(
+                    &Some(Value(1)),
+                    &IntrinsicOp::VecLoadWidenU16ToI32x4,
+                    &None,
+                    &args,
+                );
+            }));
+            assert!(
+                result.is_err(),
+                "malformed offset/displacement accepted: {args:?}"
+            );
+            assert!(
+                cg.state.out.buf.is_empty(),
+                "malformed intrinsic emitted a partial result"
+            );
+        }
     }
 
     #[test]

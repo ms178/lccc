@@ -161,3 +161,64 @@ types improved over ablation (1.07–1.97x). Below 16, the scalar fallback has
 small overhead and some noisy regressions; this supports retaining a guard,
 not a claim that every input size wins. A final repeated threshold/alternative
 study and hosted exact-vendor results remain pending.
+
+## Red-team follow-up after the first push
+
+New adversarial tests failed before the follow-up fixes:
+
+* The AArch64 byte-shift decoder accepted `(1 << 80) + 4` as four bytes.
+  The shared exact integer-control decoder now rejects wide/floating/dynamic
+  controls instead of truncating them; widening offsets/displacements use it
+  on both ISAs. These are malformed-IR contract tests, not a claim that valid
+  C generated this input. Nonzero positive/negative and register-plus-constant
+  AArch64 displacements now have direct encoding tests.
+* Parameter preloading conflated a pure load with a bit-preserving load.
+  A 16-byte result does not imply 16 input bytes or unchanged bits: pair loads
+  zero their high lanes and widening loads extend narrow lanes. Parameter
+  capture now has a separate full-width/bit-preserving allowlist. The new
+  regression uses legal argument layouts, including the existing pair load;
+  no widening or pair conversion may disappear into an ABI capture/shared
+  slot. This is a metadata contract repair, not a demonstrated source-C crash.
+* One new displacement test originally used x86 pool-style PhysReg numbering
+  on ARM. Corrected the test to ARM's architectural IDs; the correctly scaled
+  address emission itself did not fail.
+
+All **17** targeted scan/metadata/emitter units now pass. Production O1
+fastbuild and the entire new native/cross gate pass after these repairs.
+Sharing the existing control decoder and carrying an already-validated packed
+opcode in the plan removes all six newly counted abort sites: the census is
+back to the original **855**, with no weakened check and no baseline increase.
+
+The first hosted run exposed a packaging mistake: the separate-TU timing
+driver was placed among standalone benchmark programs. Regression/benchmark
+corpora correctly rejected its unresolved kernel externs. Move the driver to
+`tests/benchmark/fixtures/`, retaining its dedicated two-TU gate, rather than
+skip/allowlist the failure. The new exact-oracle scan correctness step itself
+passed with GCC 16.2.0, Clang 23.1.6 and ICX 2026.2.1 on head a15d994. Hosted
+results include losses against Clang at some short lengths; no universal
+superiority is established. The initial large timing annotation was truncated
+by GitHub; follow-up reporting emits one complete, bounded receipt per row.
+
+An inverse-based exclusive scan (inclusive sum minus the current input, or
+inclusive XOR XOR the current input) replaces a shift plus carry combine with
+one operation. Randomized lane proof and all runtime modes pass. Keep/revert
+this schedule according to the saved-checkpoint paired measurements; OR has
+no inverse and retains shift-plus-carry construction.
+
+### Inverse-schedule measurement and acceptance
+
+Saved initial checkpoint a15d994 vs follow-up compiler, nine rotated/reversed
+pairs, >=100 ms calibration, identical driver and source, binary hashes in the
+raw receipts (`local-inverse-{avx2,sse2}.json`):
+
+* AVX2 exclusive add: throughput at 64/1024/16384 elements improves roughly
+  4%/10%/11%; 16/20-element calls regress about 9%/6% vs the first scan plan,
+  while still beating scalar ablation. This is a real tradeoff, not a uniform
+  win. Shorter scalar paths are statistically close/noisy.
+* SSE2 exclusive add: 16/20/64/1024/16384 improve roughly
+  3%/8%/17%/19%/19% over the first plan.
+
+Retain the inverse schedule for its long-scan throughput and SSE2 improvement;
+no size-specific loop cloning is added just to win two tiny AVX2 points.
+Final-head exact-vendor receipts remain the delivery gate. All 16 neighboring
+vector-parameter-home tests and the existing bounded-control tests pass too.

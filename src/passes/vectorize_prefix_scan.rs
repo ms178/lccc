@@ -136,6 +136,7 @@ struct Plan {
     acc: Value,
     seed: Operand,
     op: IrBinOp,
+    packed: IntrinsicOp,
     exclusive: bool,
     src_ty: IrType,
     src: Stream,
@@ -418,12 +419,16 @@ fn analyze(
     else {
         return None;
     };
-    if ab != b
-        || *ty != acc_ty
-        || !matches!(op, IrBinOp::Add | IrBinOp::Xor | IrBinOp::Or | IrBinOp::And)
-    {
+    if ab != b || *ty != acc_ty {
         return None;
     }
+    let packed = match op {
+        IrBinOp::Add => IntrinsicOp::VecAddI32x4,
+        IrBinOp::Xor => IntrinsicOp::VecXorI32x4,
+        IrBinOp::Or => IntrinsicOp::VecOrI32x4,
+        IrBinOp::And => IntrinsicOp::VecAndI32x4,
+        _ => return None,
+    };
     let source = match (lhs, rhs) {
         (Operand::Value(a), Operand::Value(v)) if *a == acc => *v,
         (Operand::Value(v), Operand::Value(a)) if *a == acc => *v,
@@ -560,6 +565,7 @@ fn analyze(
         acc,
         seed,
         op: *op,
+        packed,
         exclusive,
         src_ty: *src_ty,
         src,
@@ -640,16 +646,6 @@ impl Builder {
         } else {
             stream.base
         }
-    }
-}
-
-fn packed_op(op: IrBinOp) -> IntrinsicOp {
-    match op {
-        IrBinOp::Add => IntrinsicOp::VecAddI32x4,
-        IrBinOp::Xor => IntrinsicOp::VecXorI32x4,
-        IrBinOp::Or => IntrinsicOp::VecOrI32x4,
-        IrBinOp::And => IntrinsicOp::VecAndI32x4,
-        _ => unreachable!("scan plan has only associative dword operations"),
     }
 }
 
@@ -825,10 +821,11 @@ fn lower(func: &mut IrFunction, p: &Plan) -> Option<()> {
         IrType::U16 => IntrinsicOp::VecLoadWidenU16ToI32x4,
         _ => IntrinsicOp::VecLoadI32x4,
     };
-    let mut prefix = build.vec(
+    let input = build.vec(
         load_op,
         vec![Operand::Value(src), Operand::Value(src_offset)],
     );
+    let mut prefix = input;
     for bytes in [4, 8] {
         let shifted = if p.op == IrBinOp::And {
             // Duplicating an existing prefix instead of identity padding is
@@ -847,12 +844,12 @@ fn lower(func: &mut IrFunction, p: &Plan) -> Option<()> {
             )
         };
         prefix = build.vec(
-            packed_op(p.op),
+            p.packed,
             vec![Operand::Value(prefix), Operand::Value(shifted)],
         );
     }
     let inclusive = build.vec(
-        packed_op(p.op),
+        p.packed,
         vec![Operand::Value(prefix), Operand::Value(carry)],
     );
     build.insts.push(Instruction::Intrinsic {
@@ -861,13 +858,25 @@ fn lower(func: &mut IrFunction, p: &Plan) -> Option<()> {
         dest_ptr: None,
         args: vec![Operand::Value(inclusive), k(255)],
     });
-    let stored = if p.exclusive {
+    let stored = if p.exclusive && matches!(p.op, IrBinOp::Add | IrBinOp::Xor) {
+        // Invertible operations can remove the current input from each
+        // inclusive prefix. One sub/xor replaces a shift PLUS another carry
+        // combine. OR has no inverse and must keep identity-padding below.
+        build.vec(
+            if p.op == IrBinOp::Add {
+                IntrinsicOp::VecSubI32x4
+            } else {
+                IntrinsicOp::VecXorI32x4
+            },
+            vec![Operand::Value(inclusive), Operand::Value(input)],
+        )
+    } else if p.exclusive {
         let shifted = build.vec(
             IntrinsicOp::VecShlBytesI32x4,
             vec![Operand::Value(prefix), k(4)],
         );
         build.vec(
-            packed_op(p.op),
+            p.packed,
             vec![Operand::Value(shifted), Operand::Value(carry)],
         )
     } else {

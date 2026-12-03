@@ -4,6 +4,7 @@
 //! F128: IEEE 754 binary128 via compiler-rt/libgcc soft-float libcalls.
 
 use super::emit::{ArmCodegen, arm_fp_name, arm_vector_name, callee_saved_name, is_arm_fp_phys};
+use crate::backend::common::checked_vec_control;
 use crate::backend::traits::ArchCodegen;
 use crate::common::types::IrType;
 use crate::ir::reexports::{IntrinsicOp, Operand, Value};
@@ -1025,16 +1026,30 @@ impl ArmCodegen {
                 if let Some(d) = dest {
                     // Keep exact 8-byte address scaling, not Q-load scaling.
                     // A later address fold may add a constant displacement.
-                    let disp = match args.get(2) {
-                        None => 0,
-                        Some(Operand::Const(c)) => c.to_i64().expect("widening load displacement"),
-                        _ => panic!("widening load displacement must be constant"),
+                    let disp = if args.len() == 3 {
+                        checked_vec_control(
+                            args.get(2),
+                            i64::MIN..=i64::MAX,
+                            "widening load displacement",
+                        )
+                    } else {
+                        0
+                    };
+                    let offset = if matches!(&args[1], Operand::Const(_)) {
+                        Some(checked_vec_control(
+                            args.get(1),
+                            i64::MIN..=i64::MAX,
+                            "widening load offset",
+                        ))
+                    } else {
+                        None
                     };
                     let (unscaled, addr) = if disp == 0 {
                         self.vec_addr_from_args(&args[0], args.get(1), 8)
-                    } else if let Operand::Const(c) = &args[1] {
-                        let offset = c.to_i64().expect("widening load offset").wrapping_add(disp);
-                        let combined = Operand::Const(crate::ir::reexports::IrConst::I64(offset));
+                    } else if let Some(offset) = offset {
+                        let combined = Operand::Const(crate::ir::reexports::IrConst::I64(
+                            offset.wrapping_add(disp),
+                        ));
                         self.vec_addr_from_args(&args[0], Some(&combined), 8)
                     } else {
                         self.operand_to_x0(&args[0]);
@@ -1709,11 +1724,7 @@ impl ArmCodegen {
             }
             IntrinsicOp::VecShlBytesI32x4 => {
                 assert!(args.len() == 2, "byte shift arguments");
-                let bytes = match &args[1] {
-                    Operand::Const(c) => c.to_i64().expect("byte shift integer count"),
-                    _ => panic!("byte shift constant count"),
-                };
-                assert!((1..=16).contains(&bytes), "byte shift count out of range");
+                let bytes = checked_vec_control(args.get(1), 1..=16, "byte shift count");
                 if let Some(d) = dest {
                     let a = self.load_vector_value_128(&args[0], "q0");
                     let home = self.assigned_vector_reg(d.0);
@@ -2525,6 +2536,98 @@ mod prefix_scan_emitter_tests {
     use super::*;
     use crate::backend::regalloc::PhysReg;
     use crate::ir::reexports::IrConst;
+
+    #[test]
+    fn scan_neon_controls_reject_wide_constants_instead_of_truncating() {
+        for (op, args) in [
+            (
+                IntrinsicOp::VecShlBytesI32x4,
+                vec![
+                    Operand::Value(Value(0)),
+                    Operand::Const(IrConst::I128((1i128 << 80) + 4)),
+                ],
+            ),
+            (
+                IntrinsicOp::VecLoadWidenU16ToI32x4,
+                vec![
+                    Operand::Value(Value(0)),
+                    Operand::Const(IrConst::I64(0)),
+                    Operand::Const(IrConst::I128((1i128 << 80) + 8)),
+                ],
+            ),
+            (
+                IntrinsicOp::VecLoadWidenI16ToI32x4,
+                vec![
+                    Operand::Value(Value(0)),
+                    Operand::Const(IrConst::I128((1i128 << 80) + 8)),
+                    Operand::Const(IrConst::I64(8)),
+                ],
+            ),
+        ] {
+            let mut cg = ArmCodegen::new();
+            cg.reg_assignments.insert(0, PhysReg(0));
+            cg.reg_assignments.insert(1, PhysReg(40));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cg.emit_intrinsic_arm(&Some(Value(1)), &op, &None, &args);
+            }));
+            assert!(
+                result.is_err(),
+                "{op:?} silently truncated a wide control: {}",
+                cg.state.out.buf
+            );
+            assert!(
+                cg.state.out.buf.is_empty(),
+                "malformed intrinsic emitted a partial result"
+            );
+        }
+    }
+
+    #[test]
+    fn scan_neon_widening_displacements_are_eight_byte_scaled() {
+        for op in [
+            IntrinsicOp::VecLoadWidenU16ToI32x4,
+            IntrinsicOp::VecLoadWidenI16ToI32x4,
+        ] {
+            for (offset, disp, expected) in [
+                (Operand::Const(IrConst::I64(0)), 8, "ldr d16, [x19, #8]"),
+                (Operand::Const(IrConst::I64(8)), 1, "ldur d16, [x19, #9]"),
+                (Operand::Const(IrConst::I64(0)), -8, "ldur d16, [x19, #-8]"),
+                (Operand::Const(IrConst::I64(16)), -8, "ldr d16, [x19, #8]"),
+                (
+                    Operand::Const(IrConst::I64(0)),
+                    32760,
+                    "ldr d16, [x19, #32760]",
+                ),
+                (Operand::Value(Value(2)), 7, "ldr d16, [x0]"),
+            ] {
+                let mut cg = ArmCodegen::new();
+                cg.reg_assignments.insert(0, PhysReg(19));
+                cg.reg_assignments.insert(1, PhysReg(40));
+                cg.reg_assignments.insert(2, PhysReg(20));
+                cg.emit_intrinsic_arm(
+                    &Some(Value(1)),
+                    &op,
+                    &None,
+                    &[
+                        Operand::Value(Value(0)),
+                        offset,
+                        Operand::Const(IrConst::I64(disp)),
+                    ],
+                );
+                assert!(
+                    cg.state.out.buf.contains(expected),
+                    "expected {expected}: {}",
+                    cg.state.out.buf
+                );
+                assert!(cg.state.vector_values.contains(&1));
+                crate::backend::arm::assembler::assemble_bytes(
+                    &format!(".text\n{}", cg.state.out.buf),
+                    None,
+                )
+                .expect("displaced widening encoding");
+            }
+        }
+    }
 
     #[test]
     fn scan_byte_shifts_and_exact_widening_loads_encode_on_neon() {

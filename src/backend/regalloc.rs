@@ -9011,7 +9011,7 @@ fn vecreg_compute_arg_count(op: &IntrinsicOp) -> Option<usize> {
         | O::Pinsrq128
         | O::VecRotlI32x4
         | O::VecShufdI32x4
-            | O::VecShlBytesI32x4
+        | O::VecShlBytesI32x4
         // BB-SLP packed lane shifts: one vector operand plus a
         // constant immediate (the immediate never names a Value).
         | O::VecShlI16x16
@@ -11594,7 +11594,7 @@ fn collect_x86_reduction_vector_values(func: &IrFunction) -> FxHashSet<u32> {
                     // across them.
                     | O::VecRotlI32x4
                     | O::VecShufdI32x4
-            | O::VecShlBytesI32x4
+                    | O::VecShlBytesI32x4
                     | O::VecSubI32x4
                     | O::VecAndI32x4
                     | O::VecXorI32x4
@@ -12835,7 +12835,7 @@ fn x86_map_intrinsic_class(op: &crate::ir::intrinsics::IntrinsicOp) -> Option<u8
         | O::VecBlendvI32x4
      | O::VecRotlI32x4
         | O::VecShufdI32x4
-            | O::VecShlBytesI32x4
+        | O::VecShlBytesI32x4
         | O::VecShufbI32x4
         | O::VecPackI32x4
         | O::VecAddI8x16
@@ -12913,8 +12913,8 @@ fn x86_map_intrinsic_class(op: &crate::ir::intrinsics::IntrinsicOp) -> Option<u8
         | O::VecWidenByteFieldsI32x4
         | O::VecLoadWidenU8ToI32x4
         | O::VecLoadI32x4Pair
-            | O::VecLoadWidenU16ToI32x4
-            | O::VecLoadWidenI16ToI32x4
+        | O::VecLoadWidenU16ToI32x4
+        | O::VecLoadWidenI16ToI32x4
         | O::VecPackI32x4Pair => Some(6),
         _ => None,
     }
@@ -13159,7 +13159,7 @@ fn collect_x86_map_intermediate_values(func: &IrFunction) -> FxHashSet<u32> {
                     | O::VecStoreI32x4
                     | O::VecRotlI32x4
                     | O::VecShufdI32x4
-            | O::VecShlBytesI32x4
+                    | O::VecShlBytesI32x4
                     | O::VecShufbI32x4
                     | O::VecExtractLaneI32x4
                     // BB-SLP 128-bit packed lane shifts: VEX.128

@@ -448,6 +448,19 @@ fn scan_lane_algebra_matches_all_prefixes_and_carry() {
                     combine(op, seed, p[2]),
                 ];
                 assert_eq!(ex, [seed, expected[0], expected[1], expected[2]]);
+                if op == IrBinOp::Add || op == IrBinOp::Xor {
+                    let inverse = std::array::from_fn::<_, 4, _>(|i| {
+                        if op == IrBinOp::Add {
+                            actual[i].wrapping_sub(a[i])
+                        } else {
+                            actual[i] ^ a[i]
+                        }
+                    });
+                    assert_eq!(
+                        inverse, ex,
+                        "inverse exclusive scan must include the original seed once"
+                    );
+                }
             }
         }
     }
