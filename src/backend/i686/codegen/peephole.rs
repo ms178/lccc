@@ -718,7 +718,6 @@ fn classify_implicit_operands(s: &str) -> (u8, u8) {
         m = m2;
         rest = r2;
     }
-    let has_comma = rest.contains(',');
     // Fast path, ported from the x86-64 oracle: the highest-frequency
     // mnemonics of a stack-machine backend name every register they touch, so
     // the table lookup below is pure overhead for them. This matters because
@@ -738,7 +737,11 @@ fn classify_implicit_operands(s: &str) -> (u8, u8) {
         }
         _ => {}
     }
-    let (table_reads, table_writes) = implicit_operand_table(m, has_comma);
+    // A SIB address contains commas too: `imull (%esi,%edi,4)` is still
+    // the one-operand widening form, with implicit EAX input and EDX output.
+    let has_operand_separator =
+        crate::backend::peephole_common::last_top_level_comma(rest.as_bytes()).is_some();
+    let (table_reads, table_writes) = implicit_operand_table(m, has_operand_separator);
     (reads | table_reads, writes | table_writes)
 }
 
@@ -750,7 +753,7 @@ fn classify_implicit_operands(s: &str) -> (u8, u8) {
 /// 300-line review threshold this tree ratchets. Membership is exact per the
 /// ISA: a mnemonic absent from this table costs a missed veto (a conservative
 /// pass keeps a line it could have removed), never a wrong answer.
-fn implicit_operand_table(m: &str, has_comma: bool) -> (u8, u8) {
+fn implicit_operand_table(m: &str, has_operand_separator: bool) -> (u8, u8) {
     const EAX: u8 = 1 << REG_EAX;
     const ECX: u8 = 1 << REG_ECX;
     const EDX: u8 = 1 << REG_EDX;
@@ -775,7 +778,7 @@ fn implicit_operand_table(m: &str, has_comma: bool) -> (u8, u8) {
         }
         // imul with a single operand is the widening form (edx:eax); the
         // two/three-operand forms name every register they touch.
-        "imul" | "imulw" | "imull" if !has_comma => (EAX, EAX | EDX),
+        "imul" | "imulw" | "imull" if !has_operand_separator => (EAX, EAX | EDX),
         // BMI2 mulx reads %edx implicitly; both destinations are explicit.
         "mulx" | "mulxl" | "mulxq" => (EDX, 0),
         // String instructions: %esi source, %edi destination, %eax data.  The
@@ -788,12 +791,12 @@ fn implicit_operand_table(m: &str, has_comma: bool) -> (u8, u8) {
         // lengths from the strings themselves, but over-declaring the read is
         // the safe direction for every consumer of this table.
         "pcmpistri" | "pcmpestri" => (EAX | EDX, ECX),
-        "insb" | "insw" | "insl" | "insd" => (EDX, EDI),
+        "insb" | "insw" | "insl" | "insd" => (EDX | EDI, EDI),
         "outsb" | "outsw" | "outsl" | "outsd" => (EDX | ESI, ESI),
         "in" | "inb" | "inw" | "inl" | "ind" => (EDX, EAX),
         "out" | "outb" | "outw" | "outl" | "outd" => (EAX | EDX, 0),
         // Serialising / system instructions with fixed register interfaces.
-        "cpuid" => (EAX, EAX | EBX | ECX | EDX),
+        "cpuid" => (EAX | ECX, EAX | EBX | ECX | EDX),
         "rdtsc" => (0, EAX | EDX),
         // rdtscp additionally returns the TSC_AUX in %ecx; rdtsc does not.
         "rdtscp" => (0, EAX | ECX | EDX),
@@ -823,7 +826,7 @@ fn implicit_operand_table(m: &str, has_comma: bool) -> (u8, u8) {
         // XADD/ADC-style register RMW is explicit-text; only the memory form
         // has no implicit register half, so nothing is added here.
         // Misc legacy: table lookup, flags <-> %ah, counted loops.
-        "xlat" | "xlatb" => (EBX, EAX),
+        "xlat" | "xlatb" => (EAX | EBX, EAX),
         "lahf" => (0, EAX),
         "sahf" => (EAX, 0),
         "loop" | "loope" | "loopz" | "loopne" | "loopnz" => (ECX, ECX),
@@ -6445,7 +6448,16 @@ fn line_reg_use_def(store: &LineStore, infos: &[LineInfo], idx: usize) -> (u16, 
         }
         LineKind::Other { dest_reg } if dest_reg <= REG_GP_MAX => {
             let mnemonic = line.split_ascii_whitespace().next().unwrap_or("");
-            let comma_count = line.bytes().filter(|&b| b == b',').count();
+            // Count only operand separators, never commas inside SIB
+            // addressing. A two-operand IMUL reads its old destination.
+            let three_operand_imul = mnemonic.starts_with("imul")
+                && crate::backend::peephole_common::last_top_level_comma(line.as_bytes())
+                    .is_some_and(|last| {
+                        crate::backend::peephole_common::last_top_level_comma(
+                            &line.as_bytes()[..last],
+                        )
+                        .is_some()
+                    });
             let zero_idiom = mnemonic.starts_with("xor")
                 && line.split_once(',').is_some_and(|(lhs, rhs)| {
                     let lhs = lhs.split_ascii_whitespace().last().unwrap_or("");
@@ -6453,7 +6465,7 @@ fn line_reg_use_def(store: &LineStore, infos: &[LineInfo], idx: usize) -> (u16, 
                 });
             let write_only = mnemonic.starts_with("mov")
                 || mnemonic.starts_with("lea")
-                || (mnemonic.starts_with("imul") && comma_count >= 2)
+                || three_operand_imul
                 || zero_idiom;
             let read_modify_write = mnemonic.starts_with("add")
                 || mnemonic.starts_with("sub")
@@ -6470,7 +6482,7 @@ fn line_reg_use_def(store: &LineStore, infos: &[LineInfo], idx: usize) -> (u16, 
                 || mnemonic.starts_with("shr")
                 || mnemonic.starts_with("sar")
                 || mnemonic.starts_with("sal")
-                || (mnemonic.starts_with("imul") && comma_count < 2);
+                || (mnemonic.starts_with("imul") && !three_operand_imul);
             if write_only || read_modify_write {
                 defs |= bit(dest_reg);
             }
@@ -18175,6 +18187,66 @@ mod tests {
     }
 
     #[test]
+    fn indexed_imul_and_implicit_inputs_match_the_isa() {
+        let eax = 1u8 << REG_EAX;
+        let ecx = 1u8 << REG_ECX;
+        let edx = 1u8 << REG_EDX;
+        let ebx = 1u8 << REG_EBX;
+        let edi = 1u8 << REG_EDI;
+        for (mn, dst) in [("imulw", "%cx"), ("imull", "%ecx")] {
+            for address in ["(%esi)", "8(%esi,%edi,4)", "8(,%edi,4)"] {
+                let one = format!("{mn} {address}");
+                assert_eq!(classify_implicit_operands(&one), (eax, eax | edx), "{one}");
+                for other in [
+                    format!("{mn} {address}, {dst}"),
+                    format!("{mn} $7, {address}, {dst}"),
+                ] {
+                    assert_eq!(classify_implicit_operands(&other), (0, 0), "{other}");
+                }
+            }
+        }
+        for (op, reads, writes) in [
+            ("cpuid", eax | ecx, eax | ebx | ecx | edx),
+            ("xlat", eax | ebx, eax),
+            ("xlatb", eax | ebx, eax),
+            ("insb", edx | edi, edi),
+            ("insw", edx | edi, edi),
+            ("insl", edx | edi, edi),
+            ("insd", edx | edi, edi),
+        ] {
+            assert_eq!(classify_implicit_operands(op), (reads, writes), "{op}");
+        }
+    }
+
+    #[test]
+    fn indexed_imul_keeps_its_destination_input_live() {
+        let ecx = 1u16 << REG_ECX;
+        let edx = 1u16 << REG_EDX;
+        let esi = 1u16 << REG_ESI;
+        let edi = 1u16 << REG_EDI;
+        for (op, reads) in [
+            ("imull (%esi,%edi,4), %ecx", ecx | esi | edi),
+            ("imull 4(,%edi,4), %ecx", ecx | edi),
+            ("imull (%esi), %ecx", ecx | esi),
+            ("imull (%ecx,%edi,4), %ecx", ecx | edi),
+            ("imull $7, (%esi,%edi,4), %ecx", esi | edi),
+            ("imull $7, %edx, %ecx", edx),
+            ("imull $7, %ecx, %ecx", ecx),
+        ] {
+            let store = LineStore::new(format!(
+                "f:\n    movl $7, %ecx\n    {op}\n    movl %ecx, %eax\n    ret\n.size f, .-f\n"
+            ));
+            let infos = classify_all(&store);
+            assert_eq!(line_reg_use_def(&store, &infos, 2), (reads, ecx), "{op}");
+            assert_eq!(
+                GprLiveness::compute(&store, &infos).dead_after(1, REG_ECX),
+                reads & ecx == 0,
+                "old destination multiplicand: {op}"
+            );
+        }
+    }
+
+    #[test]
     fn partial_gp_writes_do_not_make_the_parent_register_dead() {
         // A byte/word destination merges with the old high bits. The common
         // liveness oracle must not model it as a kill of the entire GPR.
@@ -23058,7 +23130,8 @@ f:
             classify_implicit_operands("cpuid").1,
             eax | 1 << REG_EBX | 1 << REG_ECX | 1 << REG_EDX
         );
-        assert_eq!(classify_implicit_operands("cpuid").0, eax);
+        // CPUID consumes the subleaf in ECX as well as the leaf in EAX.
+        assert_eq!(classify_implicit_operands("cpuid").0, eax | 1 << REG_ECX);
         // ia32 int $0x80: the handler's contract is unknown — fail closed.
         let all_args = 1 << REG_EAX
             | 1 << REG_EBX

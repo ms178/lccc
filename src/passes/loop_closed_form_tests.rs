@@ -604,6 +604,40 @@ fn rotated_full_u64_orbit_has_two_to_64_steps_not_zero_backedges() {
 }
 
 #[test]
+fn exhausted_fresh_value_ids_refuse_without_editing() {
+    for rotated in [false, true] {
+        for watermark in [u32::MAX - 1, u32::MAX] {
+            let mut f = counting_loop(rotated, 0, 1, 9, IrCmpOp::Ult);
+            f.next_value_id = watermark;
+            refuses(f);
+        }
+        // The cache may be stale: scan actual definitions before deciding
+        // that the fresh values will fit, not just the low cached watermark.
+        let mut stale = counting_loop(rotated, 0, 1, 9, IrCmpOp::Ult);
+        stale.blocks[0].insert_insts(
+            0,
+            vec![Instruction::Copy {
+                dest: Value(u32::MAX),
+                src: c(1, IrType::U32),
+            }],
+            Span::dummy(),
+        );
+        refuses(stale);
+
+        // Sufficient space near the limit is not itself a reason to refuse.
+        let mut fits = counting_loop(rotated, 0, 1, 9, IrCmpOp::Ult);
+        fits.next_value_id = u32::MAX - 4;
+        assert_eq!(run_function(&mut fits), 1);
+        let mut defined = FxHashSet::default();
+        for inst in fits.blocks.iter().flat_map(|b| &b.instructions) {
+            if let Some(dest) = inst.dest() {
+                assert!(defined.insert(dest.0), "fresh ID reused: {dest:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn variable_trip_counts_are_not_guessed() {
     let mut start = counting_loop(false, 0, 1, 9, IrCmpOp::Ult);
     if let Instruction::Phi { incoming, .. } = &mut start.blocks[1].instructions[0] {

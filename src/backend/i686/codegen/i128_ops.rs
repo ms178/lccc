@@ -546,16 +546,16 @@ impl I686Codegen {
     /// `%ecx` without clobbering either operand when one is register-homed or
     /// parked in the other's target register (`%ecx` vs `%eax`/`%edx`).
     fn stage_i64_pair_and_ecx(&mut self, lhs: &Operand, rhs: &Operand) {
-        let is_narrow_in_reg = |op: &Operand, r: u8| {
-            matches!(
-                op,
-                Operand::Value(v)
-                    if !self.state.wide_values.contains(&v.0)
-                        && self.reg_assignments.get(&v.0).copied()
-                            == Some(crate::backend::regalloc::PhysReg(r))
-            )
-        };
-        let lhs_in_ecx = is_narrow_in_reg(lhs, 4);
+        // Match the pair loader's register-home preference exactly. A wide
+        // value with a proven zero high half is just as vulnerable to an
+        // ECX overwrite as a narrow value in that register.
+        let lhs_in_ecx = matches!(
+            lhs,
+            Operand::Value(v)
+                if self.pair_can_use_gpr_home(v.0)
+                    && self.reg_assignments.get(&v.0).copied()
+                        == Some(crate::backend::regalloc::PhysReg(4))
+        );
         let lhs_in_acc_no_home = matches!(
             lhs,
             Operand::Value(v)
@@ -568,7 +568,14 @@ impl I686Codegen {
             self.emit_load_acc_pair(lhs);
             return;
         }
-        let rhs_in_edx = is_narrow_in_reg(rhs, 5);
+        // operand_to_ecx reads a register home first, regardless of width;
+        // preserve that count before using EDX as the lhs staging register.
+        let rhs_in_edx = matches!(
+            rhs,
+            Operand::Value(v)
+                if self.reg_assignments.get(&v.0).copied()
+                    == Some(crate::backend::regalloc::PhysReg(5))
+        );
         if lhs_in_acc_no_home {
             if rhs_in_edx {
                 self.state.emit("    movl %edx, %ecx");
@@ -941,6 +948,10 @@ impl I686Codegen {
         self.state.emit("    xorl %edx, %edx");
     }
 
+    fn pair_can_use_gpr_home(&self, value_id: u32) -> bool {
+        !self.state.wide_values.contains(&value_id) || self.zext_wide_values.contains(&value_id)
+    }
+
     pub(super) fn emit_load_acc_pair_impl(&mut self, op: &Operand) {
         match op {
             Operand::Value(v) => {
@@ -948,7 +959,7 @@ impl I686Codegen {
                 // the high half is provably zero (`zext_wide_values`); every
                 // other wide value is a slot pair or the `%eax:%edx` park.
                 let is_wide = self.state.wide_values.contains(&v.0);
-                let single_home = !is_wide || self.zext_wide_values.contains(&v.0);
+                let single_home = self.pair_can_use_gpr_home(v.0);
                 let phys = self.reg_assignments.get(&v.0).copied();
                 if let Some(phys) = phys.filter(|_| single_home) {
                     if phys.0 != 6 {
@@ -1734,6 +1745,54 @@ mod acc_pair_load_tests {
                 "xorl %edx, %edx".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn pair_shift_staging_respects_zero_extended_register_homes() {
+        // The pair loader accepts a single GPR for both narrow values and
+        // proven-zero-extended wide values. Staging must honor the same home
+        // priority, especially when ECX and EDX exchange lhs/count roles.
+        let names = ["%ebx", "%esi", "%edi", "%ebp", "%ecx", "%edx", "%eax"];
+        let initial = [0x7654_3210u32, 17, 31, 63, 0x8000_0001, 7, 0xffff_ffff];
+        for lhs_home in 0..7 {
+            for rhs_home in 0..7 {
+                for wide_lhs in [false, true] {
+                    for wide_rhs in [false, true] {
+                        let mut cg = I686Codegen::new();
+                        cg.reg_assignments.insert(7, PhysReg(lhs_home as u8));
+                        cg.reg_assignments.insert(8, PhysReg(rhs_home as u8));
+                        for (id, wide) in [(7, wide_lhs), (8, wide_rhs)] {
+                            if wide {
+                                cg.state.wide_values.insert(id);
+                                cg.zext_wide_values.insert(id);
+                            }
+                        }
+                        cg.stage_i64_pair_and_ecx(
+                            &Operand::Value(Value(7)),
+                            &Operand::Value(Value(8)),
+                        );
+                        let emitted = lines(&cg);
+                        let mut values = initial;
+                        for line in &emitted {
+                            let (mnemonic, rest) = line.split_once(' ').unwrap();
+                            let (src, dst) = rest.split_once(',').unwrap();
+                            let s = names.iter().position(|&r| r == src.trim()).unwrap();
+                            let d = names.iter().position(|&r| r == dst.trim()).unwrap();
+                            values[d] = match mnemonic {
+                                "movl" => values[s],
+                                "xorl" if s == d => 0,
+                                _ => panic!("unexpected staging instruction: {line}"),
+                            };
+                        }
+                        assert_eq!(
+                            (values[6], values[5], values[4]),
+                            (initial[lhs_home], 0, initial[rhs_home]),
+                            "lhs={lhs_home}/wide={wide_lhs}, rhs={rhs_home}/wide={wide_rhs}: {emitted:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// A constant keeps loading both halves exactly.

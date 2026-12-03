@@ -442,6 +442,26 @@ fn try_collapse_loop(func: &mut IrFunction, lp: &NaturalLoop, cfg: &CfgAnalysis)
         return false;
     };
 
+    // Each live-out needs at most an add and a narrowing cast. Reserve
+    // enough IDs before any mutation; a saturated allocator would reuse
+    // u32::MAX and silently merge distinct SSA definitions. Scan the actual
+    // definitions as well as the cached watermark, as other passes may have
+    // left that watermark stale.
+    let Some(value_budget) = live_outs
+        .len()
+        .checked_mul(2)
+        .and_then(|n| u32::try_from(n).ok())
+    else {
+        return false;
+    };
+    if func
+        .sound_next_value_id()
+        .checked_add(value_budget)
+        .is_none()
+    {
+        return false;
+    }
+
     // Materialize closed-form values at the end of `pre_idx` and rewrite uses.
     apply_closed_form(
         func,
@@ -715,7 +735,7 @@ fn apply_closed_form(
                 let init_u = mask_w(c.to_i64().unwrap_or(0) as u64, p.bits);
                 let final_u = mask_w(init_u.wrapping_add(total_delta), out_bits);
                 let dest = Value(next_vid);
-                next_vid = next_vid.saturating_add(1);
+                next_vid += 1;
                 new_pre_insts.push(Instruction::Copy {
                     dest,
                     src: Operand::Const(IrConst::from_i64(final_u as i64, expr.out_ty)),
@@ -727,7 +747,7 @@ fn apply_closed_form(
                     init_v
                 } else {
                     let dest = Value(next_vid);
-                    next_vid = next_vid.saturating_add(1);
+                    next_vid += 1;
                     new_pre_insts.push(Instruction::BinOp {
                         dest,
                         op: IrBinOp::Add,
@@ -741,7 +761,7 @@ fn apply_closed_form(
                     sum_v
                 } else {
                     let dest = Value(next_vid);
-                    next_vid = next_vid.saturating_add(1);
+                    next_vid += 1;
                     new_pre_insts.push(Instruction::Cast {
                         dest,
                         src: Operand::Value(sum_v),
