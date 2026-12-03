@@ -35,13 +35,88 @@ def run(command: list[str], env: dict[str, str] | None = None) -> str:
     return p.stdout
 
 
+
+def parse_sample(output: str) -> tuple[float, str]:
+    fields = output.split()
+    if len(fields) != 2 or not re.fullmatch(r"[0-9a-f]{16}", fields[1]):
+        raise ValueError(f"malformed timing output: {fields}")
+    seconds = float(fields[0])
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("timer must advance by a positive finite duration")
+    return seconds, fields[1]
+
+
+def change_entry_guard(assembly: str, function_name: str, threshold: int, original_threshold: int = 16) -> str:
+    pattern = rf"^{function_name}:.*?^\.size {function_name},.*?$"
+    match = re.search(pattern, assembly, re.MULTILINE | re.DOTALL)
+    old = f"    cmpl ${original_threshold}, %edx"
+    if not match or match.group().count(old) != 1:
+        raise ValueError(f"entry guard shape changed in {function_name}; refusing an ambiguous assembly edit")
+    body = match.group().replace(old, f"    cmpl ${threshold}, %edx", 1)
+    return assembly[:match.start()] + body + assembly[match.end():]
+
+
+def verify_guard_code(control: bytes, variant: bytes, threshold: int, expected: int = 5) -> list[int]:
+    if not control or len(control) != len(variant):
+        raise ValueError("guard experiment changed text size or produced empty code")
+    changed = [i for i, (a, b) in enumerate(zip(control, variant)) if a != b]
+    if threshold == 16:
+        if changed:
+            raise ValueError("unchanged guard control is not byte identical")
+    elif len(changed) != expected or any(i < 2 or control[i-2:i] != b"\x83\xfa" or control[i] != 16 or variant[i] != threshold for i in changed):
+        raise ValueError("guard experiment changed machine code beyond the five entry immediates")
+    return changed
+
+
+def self_test() -> None:
+    assert parse_sample("0.01 0123456789abcdef\n") == (0.01, "0123456789abcdef")
+    rejected = 0
+    for output in [f"{v} 0000000000000000" for v in ["nan", "inf", "-inf", "0", "-1", "oops"]] + ["0.1 short", "0.1 0123456789abcdef extra"]:
+        try:
+            parse_sample(output)
+        except ValueError:
+            rejected += 1
+        else:
+            raise AssertionError(f"malformed sample accepted: {output}")
+    valid = "scan_add32:\n    cmpl $16, %edx\n.size scan_add32, .-scan_add32\n"
+    assert "$8" in change_entry_guard(valid, "scan_add32", 8)
+    for broken in [valid.replace("$16", "$32"), valid.replace(".size", "    cmpl $16, %edx\n.size")]:
+        try:
+            change_entry_guard(broken, "scan_add32", 8)
+        except ValueError:
+            rejected += 1
+        else:
+            raise AssertionError("ambiguous/missing guard accepted")
+    control, variant = b"\x83\xfa\x10" * 5, b"\x83\xfa\x08" * 5
+    assert len(verify_guard_code(control, variant, 8)) == 5
+    verify_guard_code(control, control, 16)
+    for broken in [variant + b"\x90", b"\x90" + variant[1:], control]:
+        try:
+            verify_guard_code(control, broken, 8)
+        except ValueError:
+            rejected += 1
+        else:
+            raise AssertionError("uncontrolled machine-code experiment accepted")
+    for code in ["print('0.1 0123456789abcdef'); raise SystemExit(7)", "import sys; print('warning: synthetic', file=sys.stderr)"]:
+        try:
+            run([sys.executable, "-c", code])
+        except RuntimeError:
+            rejected += 1
+        else:
+            raise AssertionError("failed/warning-producing timing command accepted")
+    if DRIVER.parent == ROOT / "tests/benchmark/programs":
+        raise AssertionError("two-TU driver must not enter the standalone corpus")
+    print(f"prefix-scan benchmark harness controls PASS ({rejected} rejections)", flush=True)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--compiler", default=str(ROOT / "target/fastbuild/lccc"))
     ap.add_argument("--gcc", default="gcc-16")
     ap.add_argument("--prior-compiler", help="optional saved earlier checkpoint; not implicitly a pre-PR baseline")
     ap.add_argument("--cases", default=",".join(CASES))
-    ap.add_argument("--guard-thresholds", help="local-only emitted-assembly research: vary only the 16-trip entry guard, e.g. 8,16,32")
+    ap.add_argument("--guard-thresholds", help="local-only emitted-assembly research; compare with the 16-trip reference, e.g. 8,16,32")
+    ap.add_argument("--guard-original-threshold", type=int, default=8, help="entry guard in the compiler under test (old 5d7d53b checkpoint: 16)")
     ap.add_argument("--clang")
     ap.add_argument("--icx")
     ap.add_argument("--local-gcc-only", action="store_true")
@@ -49,8 +124,14 @@ def main() -> None:
     ap.add_argument("--sizes", default="16,64,1024,16384")
     ap.add_argument("--pairs", type=int, default=9)
     ap.add_argument("--min-seconds", type=float, default=0.1)
-    ap.add_argument("--output", required=True, type=Path)
+    ap.add_argument("--output", type=Path)
+    ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
+    self_test()
+    if args.self_test:
+        return
+    if not args.output:
+        ap.error("--output is required for measurements")
     if not args.local_gcc_only and not (args.clang and args.icx):
         ap.error("delivery measurements require exact --clang and --icx; local tuning needs --local-gcc-only")
     if args.guard_thresholds and not args.local_gcc_only:
@@ -117,30 +198,28 @@ def main() -> None:
             asm = tmp / "guard-original.s"
             run([args.compiler, *flags, "-DPREFIX_SCAN_KERNELS_ONLY", "-S", str(KERNELS), "-o", str(asm)], env)
             original = asm.read_text()
-            report["guard_experiment"] = {"method": "only entry cmpl $16, %edx changed; all threshold variants use the same GCC assembler and driver", "original_assembly_sha256": hashlib.sha256(asm.read_bytes()).hexdigest(), "thresholds": thresholds}
+            report["guard_experiment"] = {"method": f"only entry cmpl ${args.guard_original_threshold}, %edx changed; all threshold variants use the same GCC assembler and driver", "original_assembly_sha256": hashlib.sha256(asm.read_bytes()).hexdigest(), "thresholds": thresholds}
+            text_images = {}
+            objcopy = shutil.which("objcopy")
+            if not objcopy:
+                raise ValueError("guard experiments require objcopy for byte-exact controls")
             for threshold in thresholds:
                 modified = original
                 for function_name in ["scan_add32", "scan_xor32", "scan_add16", "scan_adds16", "scan_exadd32"]:
-                    pattern = rf"^{function_name}:.*?^\.size {function_name},.*?$"
-                    match = re.search(pattern, modified, re.MULTILINE | re.DOTALL)
-                    if not match or match.group().count("    cmpl $16, %edx") != 1:
-                        raise ValueError(f"entry guard shape changed in {function_name}; refusing an ambiguous assembly edit")
-                    body = match.group().replace("    cmpl $16, %edx", f"    cmpl ${threshold}, %edx", 1)
-                    modified = modified[:match.start()] + body + modified[match.end():]
+                    modified = change_entry_guard(modified, function_name, threshold, args.guard_original_threshold)
                 variant_asm = tmp / f"threshold-{threshold}.s"
                 variant_asm.write_text(modified)
                 obj, binary = tmp / f"threshold-{threshold}.o", tmp / f"threshold-{threshold}"
                 run([args.gcc, "-c", str(variant_asm), "-o", str(obj)], env)
                 run([args.gcc, "-fno-lto", str(driver), str(obj), "-o", str(binary)], env)
                 binaries[f"threshold-{threshold}"] = str(binary)
+                image = tmp / f"threshold-{threshold}.text"
+                run([objcopy, "-O", "binary", "--only-section=.text", str(obj), str(image)], env)
+                text_images[threshold] = image.read_bytes()
+            report["guard_experiment"]["control"] = "threshold-16 (same external assembler), NOT lccc binary layout"
+            report["guard_experiment"]["changed_text_byte_offsets"] = {str(t): verify_guard_code(text_images[16], image, t) for t, image in text_images.items()}
         def sample(name: str, case: int, n: int, rounds: int) -> tuple[float, str]:
-            fields = run([binaries[name], str(case), str(n), str(rounds)], env).split()
-            if len(fields) != 2 or not re.fullmatch(r"[0-9a-f]{16}", fields[1]):
-                raise ValueError(f"malformed timing output: {fields}")
-            seconds = float(fields[0])
-            if not math.isfinite(seconds) or seconds <= 0:
-                raise ValueError("timer must advance by a positive finite duration")
-            return seconds, fields[1]
+            return parse_sample(run([binaries[name], str(case), str(n), str(rounds)], env))
         for case_name in cases:
             case = CASES.index(case_name)
             for n in sizes:
@@ -184,7 +263,9 @@ def main() -> None:
                     "median_ns_per_element": {name: s * 1e9 / (rounds * n) for name, s in medians.items()},
                     "over_lccc": {name: s / medians["lccc"] for name, s in medians.items() if name != "lccc"},
                     "short_sample_warning": min(min(ts) for ts in times.values()) < args.min_seconds * 0.8}
-                print(key, report["results"][key]["over_lccc"], flush=True)
+                if thresholds:
+                    report["results"][key]["guard_speedup_over_16"] = {str(t): medians["threshold-16"] / medians[f"threshold-{t}"] for t in thresholds}
+                print(key, report["results"][key].get("guard_speedup_over_16", report["results"][key]["over_lccc"]), flush=True)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n")
     if os.environ.get("GITHUB_ACTIONS") == "true":
@@ -194,9 +275,9 @@ def main() -> None:
         def notice(title: str, data: dict) -> None:
             message = json.dumps(data, separators=(",", ":")).replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D")
             print(f"::notice title={title}::{message}")
-        notice("Prefix scan timing provenance", {k: report[k] for k in ["scope", "method", "baseline", "versions", "host", "isa", "affinity_cpu", "pairs", "compiler_sha256", "git_head"]})
+        notice("Prefix scan timing provenance", {k: report[k] for k in ["scope", "method", "baseline", "versions", "host", "isa", "affinity_cpu", "pairs", "compiler_sha256", "git_head", "source_sha256", "kernel_flags"]})
         for key, row in report["results"].items():
-            notice("Prefix scan timing " + key, {k: row[k] for k in ["rounds", "checksum", "median_ns_per_element", "over_lccc", "paired_over_lccc", "short_sample_warning"]})
+            notice("Prefix scan timing " + key, {k: row[k] for k in ["rounds", "checksum", "samples_s", "median_ns_per_element", "over_lccc", "paired_over_lccc", "short_sample_warning"]})
 
 
 if __name__ == "__main__":

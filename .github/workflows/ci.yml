@@ -5281,7 +5281,7 @@ jobs:
         trap 'status=$?; if [ "$status" -ne 0 ]; then python3 scripts/ci_annotate_log.py --title "Prefix scan timings" intel-evidence/prefix-scan-timings.log; fi; exit "$status"' EXIT
         python3 scripts/benchmark_prefix_scans.py \
           --gcc "$GCC16" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
-          --icx "$LCCC_ICX_BIN" --pairs 9 --sizes 16,64,1024,16384 \
+          --icx "$LCCC_ICX_BIN" --pairs 9 --sizes 8,12,16,64,1024,16384 \
           --output intel-evidence/prefix-scan-timings.json 2>&1 | tee intel-evidence/prefix-scan-timings.log
     - name: Same-host count microbenchmarks with exact vendor versions and pass ablation
       run: |

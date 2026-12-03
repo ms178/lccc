@@ -834,7 +834,7 @@ fn vectorize_with_analysis_mode(
         // all common legality/ISA/PGO gates and out of the late-minmax rerun.
         if !late_minmax_only()
             && (neon || x86_64_vector_intrinsics_available())
-            && prefix_scan::try_transform(func, loop_info, cfg, symbol_facts, debug) > 0
+            && prefix_scan::try_transform(func, loop_info, cfg, symbol_facts, neon, debug) > 0
         {
             // The transform adds predecessors/blocks. Return so the driver's
             // next iteration builds a fresh CFG, never reuse this snapshot.

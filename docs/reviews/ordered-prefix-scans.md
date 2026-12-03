@@ -222,3 +222,45 @@ Retain the inverse schedule for its long-scan throughput and SSE2 improvement;
 no size-specific loop cloning is added just to win two tiny AVX2 points.
 Final-head exact-vendor receipts remain the delivery gate. All 16 neighboring
 vector-parameter-home tests and the existing bounded-control tests pass too.
+
+## Measured trip cutoff and final targeted checkpoint
+
+The guard-only study used actual emitted LCCC assembly and changed only the
+entry compare immediate in the five timed kernels. All variants were assembled
+by the same GCC assembler. The gate proves their entire `.text` sections differ
+at **exactly five immediate bytes** (and nowhere else). Compare against the
+unchanged **threshold-16 assembly control**, not the compiler's own object
+layout: the assemblers can choose different alignments/NOPs. Reproduction with
+the saved 5d7d53b compiler needs `--guard-original-threshold 16`; the tuned
+compiler's default is eight.
+
+* AVX2: thresholds 4/8/12/16/32, five scans × six sizes, nine samples and at
+  least 100 ms calibration. Four can lose (~16% for exclusive add at n=4);
+  eight improves all five n=8 rows over the guard-16 control and all n=12 rows
+  by 25–59%. Raising the threshold to 32 loses the 16/20-element wins.
+* SSE2: thresholds 8/12/16, five scans × nine sizes (8–16 inclusive), nine
+  samples, same calibration and byte controls. Eight improves the 8–15 rows;
+  results at 16 mostly agree within noise because the executed path is the
+  same. Full raw samples, not only favorable rows, are archived.
+* The production compiler was then rebuilt with an **eight-element x86
+  cutoff** and compared directly with saved 5d7d53b binaries, using each
+  compiler's own assembler. This confirms the small-trip gains broadly, but
+  **AVX2 exclusive-add/n=8 regresses ~2.5% against the prior scan plan** and
+  ~3.6% against ablation in this run. Keep and disclose this tradeoff rather
+  than claim every row wins. AArch64 remains at 16: emulation is not evidence
+  for native tuning. Unsupported backends remain scalar.
+
+Targeted final-code validation: **18/18 scan tests**, strict Clippy without
+warnings, fmt, audit census at the original limits, 22-function trace census,
+nine native modes and six cross modes: PASS. Native SSE2 Memcheck reports
+**zero errors, zero live heap blocks**; GDB exits normally. The GCC 16.2
+ASan/UBSan oracle build could not link because the cache has no
+`libasan_preinit.o`, `libasan` or `libubsan`: **not run**, not a sanitizer pass.
+`objtool`/`pahole` are absent; no results are claimed for them.
+
+The relevant sections of all nine pinned LLVM files (including declaration
+contracts) have now been reviewed against the implemented shape, guards,
+resume/live-out repair, memory extent and profitability choices. This remains
+a bounded source audit, not a claim to have audited every LLVM optimization or
+beaten an LLVM-main binary. Final-head hosted exact-vendor receipts/CI still
+need to be collected after this tuning commit.

@@ -156,7 +156,7 @@ fn apply(f: &mut IrFunction) -> usize {
         header: 1,
         body: [1, 2].into_iter().collect(),
     };
-    try_transform(f, &lp, &cfg, &ModuleSymbolFacts::default(), false)
+    try_transform(f, &lp, &cfg, &ModuleSymbolFacts::default(), false, false)
 }
 
 fn refused(mut f: IrFunction) {
@@ -347,7 +347,7 @@ fn scan_rejects_noncanonical_cfg_duplicates_and_bad_bounds() {
     refused(f);
     for c in [
         IrConst::I64(-1),
-        IrConst::I64(15),
+        IrConst::I64(MIN_TRIPS_X86 - 1),
         IrConst::I64(i64::MAX),
         IrConst::I128((1i128 << 80) + 64),
     ] {
@@ -500,4 +500,34 @@ fn scan_memory_and_register_metadata_distinguish_eight_from_sixteen_bytes() {
     assert_eq!(op.vector_result_width(), Some(16));
     assert!(op.produces_vector_value() && op.is_pure() && !op.may_read_memory());
     assert_eq!(op.vec_mem_offset_arg_index(), None);
+}
+
+#[test]
+fn scan_profitability_thresholds_are_target_specific() {
+    for (neon, minimum) in [(false, MIN_TRIPS_X86), (true, MIN_TRIPS_NEON)] {
+        for n in [minimum - 1, minimum, minimum + 1] {
+            let mut f = plain();
+            if let Instruction::Cmp { rhs, .. } = &mut f.blocks[1].instructions[2] {
+                *rhs = k(n);
+            }
+            let before = format!("{f:?}");
+            let cfg = CfgAnalysis::build(&f);
+            let lp = loop_analysis::NaturalLoop {
+                header: 1,
+                body: [1, 2].into_iter().collect(),
+            };
+            let changed = try_transform(
+                &mut f,
+                &lp,
+                &cfg,
+                &ModuleSymbolFacts::default(),
+                neon,
+                false,
+            );
+            assert_eq!(changed, usize::from(n >= minimum), "neon={neon}, n={n}");
+            if changed == 0 {
+                assert_eq!(format!("{f:?}"), before);
+            }
+        }
+    }
 }

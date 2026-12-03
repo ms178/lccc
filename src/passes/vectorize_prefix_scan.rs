@@ -18,7 +18,11 @@ use crate::common::source::Span;
 use crate::ir::analysis::dominates_idom;
 
 const LANES: i64 = 4;
-const MIN_TRIPS: i64 = 16;
+// Byte-identical guard-only experiments on SSE2 and AVX2 found the
+// four-element threshold can lose; two groups amortize setup. AArch64 has
+// correctness coverage but no native timing host, so keep its old cutoff.
+const MIN_TRIPS_X86: i64 = 8;
+const MIN_TRIPS_NEON: i64 = 16;
 
 thread_local! {
     static ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
@@ -132,6 +136,7 @@ struct Plan {
     iv: Value,
     iv_ty: IrType,
     start: i64,
+    min_trips: i64,
     limit: Operand,
     acc: Value,
     seed: Operand,
@@ -301,6 +306,7 @@ fn analyze(
     lp: &loop_analysis::NaturalLoop,
     cfg: &CfgAnalysis,
     symbols: &ModuleSymbolFacts,
+    min_trips: i64,
 ) -> Option<Plan> {
     if lp.body.len() != 2 {
         return None;
@@ -368,14 +374,14 @@ fn analyze(
         IrType::U32 => i64::from(u32::MAX),
         _ => i64::MAX,
     };
-    if start < 0 || start.checked_add(MIN_TRIPS)? > max {
+    if start < 0 || start.checked_add(min_trips)? > max {
         return None;
     }
     // Constants must agree with the comparison width; a giant I128 must not
     // become a small loop through truncation by IrConst::to_i64.
     if let Operand::Const(c) = limit {
         let n = integer(c)?;
-        if n < start + MIN_TRIPS || n > max {
+        if n < start + min_trips || n > max {
             return None;
         }
     }
@@ -561,6 +567,7 @@ fn analyze(
         iv: *iv,
         iv_ty: *iv_ty,
         start,
+        min_trips,
         limit: limit.clone(),
         acc,
         seed,
@@ -675,7 +682,7 @@ fn lower(func: &mut IrFunction, p: &Plan) -> Option<()> {
             IrCmpOp::Uge
         },
         p.limit.clone(),
-        iv_const(p.iv_ty, p.start + MIN_TRIPS),
+        iv_const(p.iv_ty, p.start + p.min_trips),
         p.iv_ty,
     );
     // A 64-bit element count must also fit scaled pointer-width arithmetic.
@@ -947,12 +954,14 @@ pub(super) fn try_transform(
     lp: &loop_analysis::NaturalLoop,
     cfg: &CfgAnalysis,
     symbols: &ModuleSymbolFacts,
+    neon: bool,
     trace: bool,
 ) -> usize {
     if !ENABLED.with(|v| v.get()) {
         return 0;
     }
-    let Some(plan) = analyze(func, lp, cfg, symbols) else {
+    let min_trips = if neon { MIN_TRIPS_NEON } else { MIN_TRIPS_X86 };
+    let Some(plan) = analyze(func, lp, cfg, symbols, min_trips) else {
         return 0;
     };
     if lower(func, &plan).is_none() {

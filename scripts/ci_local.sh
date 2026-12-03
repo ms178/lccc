@@ -2431,7 +2431,7 @@ prefix_scan_benchmark() (
     mkdir -p target/prefix-scan-evidence
     python3 scripts/benchmark_prefix_scans.py \
         --gcc "${GCC16:-gcc-16}" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
-        --icx "$icx" --pairs 9 --sizes 16,64,1024,16384 \
+        --icx "$icx" --pairs 9 --sizes 8,12,16,64,1024,16384 \
         --output target/prefix-scan-evidence/timings.json
 )
 gate "prefix-scan-benchmark" slow prefix_scan_benchmark
