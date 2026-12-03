@@ -124,7 +124,10 @@ fn fold_split_half(
             rhs,
             ty: cty,
             ..
-        }) if scalar(*cty) && uses(cx, *cond, 1) => {
+        }) if same_width_scalar(*cty, *ty) && uses(cx, *cond, 1) => {
+            // The zero test must inspect the whole scanned half. Testing
+            // only its low byte would mistake (for example) 0x0100 for zero
+            // and select the other half's scan instead.
             let cw = cty.size() * 8;
             let subj = if const_in_ring(*rhs, cw) == Some(0) {
                 *lhs
@@ -354,3 +357,7 @@ pub(super) fn fold(
 #[cfg(test)]
 #[path = "bit_idioms_count_merge_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "bit_idioms_split_scan_tests.rs"]
+mod split_tests;
