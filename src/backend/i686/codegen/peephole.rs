@@ -27960,15 +27960,6 @@ mod sign_test_jcc_tests {
         )
     }
 
-    /// The full pipeline with the select-diamond fold switched off, so a test
-    /// pins what the SIGN fold alone contributes to a diamond.  The kill
-    /// switch is process state, so the caller must hold the `env_isolate`
-    /// window (see `test_support`).
-    fn run_full_without_diamond(body: &str) -> String {
-        let _guard = crate::test_support::EnvGuard::set("CCC_NO_I686_SELECT_CMOV", "1");
-        run_full(body)
-    }
-
     #[test]
     fn arithmetic_negative_branch_consumes_the_sign_flag() {
         if !crate::test_support::env_isolate(
@@ -27976,7 +27967,10 @@ mod sign_test_jcc_tests {
         ) {
             return;
         }
-        let out = run_full_without_diamond(&base_body("l"));
+        // Keep mutation in the isolated test body, not in a reusable helper
+        // whose callers could accidentally run in the shared test process.
+        let _guard = crate::test_support::EnvGuard::set("CCC_NO_I686_SELECT_CMOV", "1");
+        let out = run_full(&base_body("l"));
         assert!(!out.contains("testl %edx, %edx"), "{out}");
         assert!(out.contains("js .Ltrue"), "{out}");
         assert!(!out.contains("jl .Ltrue"), "{out}");
@@ -27989,7 +27983,8 @@ mod sign_test_jcc_tests {
         ) {
             return;
         }
-        let out = run_full_without_diamond(&base_body("ge"));
+        let _guard = crate::test_support::EnvGuard::set("CCC_NO_I686_SELECT_CMOV", "1");
+        let out = run_full(&base_body("ge"));
         assert!(!out.contains("testl %edx, %edx"), "{out}");
         assert!(out.contains("jns .Ltrue"), "{out}");
     }
