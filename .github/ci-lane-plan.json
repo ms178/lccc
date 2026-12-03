@@ -235,7 +235,7 @@
     "backend-contracts-a": {
       "group": "backend-contracts",
       "mode": "shell",
-      "predicted_gate_seconds": 500.16,
+      "predicted_gate_seconds": 505.98,
       "shards": 2,
       "step": "Verify remaining fast local contracts (shard a of 2)",
       "steps": [
@@ -734,6 +734,11 @@
         {
           "measured_s": 6.45,
           "name": "python3 tests/regression/check_count_observations.py --clang \"${CLANG:-clang-23}\""
+        },
+        {
+          "measured_s": 5.82,
+          "measurement_note": "2026-12-03 local GCC 16.2-only cost, native x86-64 and i686; hosted invocation also runs the Clang oracle.",
+          "name": "python3 tests/regression/check_loop_closed_form.py --clang \"${CLANG:-clang-23}\""
         },
         {
           "measured_s": 52.09,
@@ -2628,7 +2633,7 @@
     },
     "backend-contracts": {
       "costs": "/tmp/bc-costs-r2.tsv",
-      "measured_seconds_total": 999.32,
+      "measured_seconds_total": 1005.14,
       "source": "measured by scripts/ci_gate_costs.py"
     },
     "backend-contracts-peephole": {
