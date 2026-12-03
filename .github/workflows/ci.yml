@@ -4121,7 +4121,7 @@ jobs:
         # and byte-exact UTF-8 template text on all four targets.
         python3 tests/regression/check_debug_acceptance_parity.py --self-test
         python3 tests/regression/check_debug_acceptance_parity.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --lccc-arm target/fastbuild/lccc-arm --lccc-riscv target/fastbuild/lccc-riscv --gcc gcc-16 --json target/debug-acceptance-parity.json
-        python3 tests/regression/check_count_observations.py --clang "${CLANG:-clang-23}"
+        python3 tests/regression/check_count_observations.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang"
         python3 tests/regression/check_loop_closed_form.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --cross
         # Downward counter loops: `subl $1, %R; testl %R, %R; jne` keeps one
         # instruction of pure overhead unless the consumer walk proves ZF is
@@ -5258,6 +5258,22 @@ jobs:
           --gcc "$GCC16" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
           --icx "$LCCC_ICX_BIN" --cross --report intel-evidence/loop-closed-form.json \
           2>&1 | tee intel-evidence/loop-closed-form.log
+    - name: Count observations against the exact three requested oracles
+      run: |
+        set -euo pipefail
+        trap 'status=$?; if [ "$status" -ne 0 ]; then python3 scripts/ci_annotate_log.py --title "Count observation oracles" intel-evidence/count-observations.log; fi; exit "$status"' EXIT
+        python3 tests/regression/check_count_observations.py \
+          --gcc "$GCC16" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+          --icx "$LCCC_ICX_BIN" --report intel-evidence/count-observations.json \
+          2>&1 | tee intel-evidence/count-observations.log
+    - name: Same-host count microbenchmarks with exact vendor versions and pass ablation
+      run: |
+        set -euo pipefail
+        trap 'status=$?; if [ "$status" -ne 0 ]; then python3 scripts/ci_annotate_log.py --title "Count observation timings" intel-evidence/count-timings.log; fi; exit "$status"' EXIT
+        python3 scripts/benchmark_count_observations.py --baseline-disable-passes bit_idioms \
+          --gcc "$GCC16" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+          --icx "$LCCC_ICX_BIN" --pairs 9 --rounds 268435456 \
+          --output intel-evidence/count-timings.json 2>&1 | tee intel-evidence/count-timings.log
     - name: Native ELF selection across GCC, Clang and authenticated ICX objects
       run: |
         set -euo pipefail
@@ -5384,9 +5400,9 @@ jobs:
         # ICX 2026.2 binary exists; its local mirror skips ICX only when the
         # vendor snapshot is unavailable on the host.
         # All three comparison oracles are exact: authenticated ICX 2026.2,
-        # cached GCC 16.2 and cached Clang 23.1.5; never the runner defaults.
+        # cached GCC 16.2 and verified Clang 23.1.6; never the runner defaults.
         env CCC=target/fastbuild/lccc \
-          GCC_SIGN_CMOV="$GCC16" CLANG_SIGN_CMOV="$CLANG" \
+          GCC_SIGN_CMOV="$GCC16" CLANG_SIGN_CMOV="$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
           ICX_SIGN_CMOV="$LCCC_ICX_BIN" LCCC_FASTBUILD_BIN=target/fastbuild/lccc \
           bash tests/regression/check_sign_test_cmov.sh
         # Same-host, correctness-gated SHA-256 comparison. The saved report is

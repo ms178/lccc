@@ -32,27 +32,32 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--compiler", default=os.environ.get("CCC", str(ROOT / "target/fastbuild/lccc")))
     ap.add_argument("--gcc", default=os.environ.get("GCC", "gcc-16"))
-    ap.add_argument("--clang")
+    ap.add_argument("--clang", help="exact Clang 23.1.6 oracle")
+    ap.add_argument("--icx", help="authenticated Intel ICX 2026.2 oracle")
     ap.add_argument("--baseline")
     ap.add_argument("--report", type=Path)
     args = ap.parse_args()
     versions = {}
-    for compiler, version in [(args.gcc, r"\b16\.2(?:\.0)?\b")] + ([(args.clang, r"\b23\.1\.5\b")] if args.clang else []):
+    for compiler, version in [(args.gcc, r"\b16\.2(?:\.0)?\b")] + ([(args.clang, r"\b23\.1\.6\b")] if args.clang else []) + ([(args.icx, r"\b2026\.2(?:\.\d+)?\b")] if args.icx else []):
         versions[compiler] = run([compiler, "--version"]).decode().splitlines()[0]
         if not re.search(version, versions[compiler]):
             raise ValueError(f"unexpected oracle version: {versions[compiler]}")
     env = os.environ | {"CCC_VERIFY_IR": "abort", "CCC_VERIFY_REGALLOC": "1", "CCC_VALIDATE_SSA": "1"}
+    env.pop("CCC_DISABLE_PASSES", None)
     off = env | {"CCC_DISABLE_PASSES": "bit_idioms"}
     report = {"oracle_versions": versions, "instruction_counts": {}, "modes": []}
     with tempfile.TemporaryDirectory() as tmp:
         p = Path(tmp)
         expected = None
+        oracle_asm = {}
         for compiler in versions:
             run([compiler, "-O2", "-Wall", "-Wextra", "-Werror", str(SOURCE), "-o", str(p / "oracle")])
             got = run([str(p / "oracle")])
             if expected is not None and got != expected:
                 raise ValueError("vendor disagreement")
             expected = got
+            run([compiler, "-O2", "-Wall", "-Wextra", "-Werror", "-S", str(SOURCE), "-o", str(p / "oracle.s")])
+            oracle_asm[compiler] = re.sub(r"#[^\n]*", "", (p / "oracle.s").read_text())
         report["checksum_and_volatile_reads"] = expected.decode().strip()
         modes = [[o] for o in ("-O0", "-O1", "-O2", "-O3", "-Os")] + [["-O2", "-g"], ["-O2", "-mpopcnt"]]
         for flags, settings in [(f, env) for f in modes] + [(["-O2"], off)]:
@@ -123,12 +128,23 @@ def main():
         names = re.findall(r"^co_\w+(?=:)" , asm["on"], re.M)
         for name in names:
             report["instruction_counts"][name] = {label: len(body(text, name)) for label, text in asm.items()}
+        for name in names:
+            report["instruction_counts"][name].update({cc: len(body(text, name)) for cc, text in oracle_asm.items()})
         report["native_forms"] = len(names)
+        report["timing_claim"] = False
         # Native volatile counters and the independent custom-zero sentinel
         # oracle also guard effects and the explicitly deferred split-scan case.
     if args.report:
         args.report.write_text(json.dumps(report, indent=2) + "\n")
     print("PASS count observations: " + report["checksum_and_volatile_reads"])
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        summary = {"oracles": versions, "native_forms": report["native_forms"],
+                   "runtime_modes": len(report["modes"]), "checksum": report["checksum_and_volatile_reads"],
+                   "representative_counts": {name: report["instruction_counts"][name]
+                                             for name in ("co_cap64", "co_inverse64", "co_div64", "co_nonzero64")},
+                   "timing_claim": False}
+        message = json.dumps(summary, separators=(",", ":")).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::notice title=Count observation evidence::{message}")
 
 
 if __name__ == "__main__":

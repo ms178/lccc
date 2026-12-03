@@ -2416,10 +2416,24 @@ pragma_pack_underflow() {
         --lccc target/fastbuild/lccc --reference "${GCC16:-gcc-16}"
 }
 gate "pragma-pack-underflow" fast pragma_pack_underflow
-gate "count-observations" fast python3 tests/regression/check_count_observations.py --clang "${CLANG:-clang-23}"
 # Keep the historical baseline cache intact; the new comparison is exact 23.1.6.
 gate "loop-closed-form-oracle" fast python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
+gate "count-observations" fast python3 tests/regression/check_count_observations.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang"
 gate "loop-closed-form" fast python3 tests/regression/check_loop_closed_form.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --cross
+count_observations_benchmark() (
+    set -euo pipefail
+    local icx=${LCCC_ICX_BIN:-}
+    if [ -z "$icx" ]; then
+        icx=$(bash scripts/ensure_icx_2026.sh "${LCCC_ICX_PREFIX:-$HOME/.cache/intel-icx-2026.2}")
+    fi
+    python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
+    mkdir -p target/count-observation-evidence
+    python3 scripts/benchmark_count_observations.py --baseline-disable-passes bit_idioms \
+        --gcc "${GCC16:-gcc-16}" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --icx "$icx" --pairs 9 --rounds 268435456 \
+        --output target/count-observation-evidence/timings.json
+)
+gate "count-observations-benchmark" slow count_observations_benchmark
 gate "llvm-scalar-logic" fast python3 tests/regression/check_llvm_scalar_logic.py
 gate "llvm-ring-identities" fast python3 tests/regression/check_llvm_ring_identities.py
 gate "llvm-predicate-relations" fast python3 tests/regression/check_llvm_predicate_relations.py

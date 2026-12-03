@@ -733,7 +733,8 @@
         },
         {
           "measured_s": 6.45,
-          "name": "python3 tests/regression/check_count_observations.py --clang \"${CLANG:-clang-23}\""
+          "measurement_note": "Retained prior gate cost; the invocation now selects exact Clang 23.1.6 and records oracle instruction counts. Refreshed hosted cost pending.",
+          "name": "python3 tests/regression/check_count_observations.py --clang \"$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang\""
         },
         {
           "measured_s": 6.26,
