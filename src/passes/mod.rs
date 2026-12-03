@@ -4167,7 +4167,12 @@ pub(crate) fn run_passes(
         // DCE strip their bodies down to pure counter increments. Runs right
         // before cfg_simplify2 so the bypassed loop blocks are removed on the
         // spot and the next fixpoint round folds the materialized constants.
-        if opt_level >= 2 && !dis.dce && !dis.cfg && should_run!(10, 4, 7, 9) {
+        if opt_level >= 2
+            && !dis.dce
+            && !dis.cfg
+            && !pass_disabled(&disabled, "loop_closed_form")
+            && should_run!(10, 4, 7, 9)
+        {
             let n = timed_pass!(
                 "loop_closed_form",
                 run_on_visited(module, &dirty, &mut changed, loop_closed_form::run_function)

@@ -13,6 +13,9 @@
 //! 1-block (`do-while`) and 2-block (`while`) natural loops, materializes the
 //! closed-form exit values in the preheader, and redirects the preheader edge
 //! straight to the loop exit so `cfg_simplify` removes the dead loop blocks.
+//! Equality exits use the exact modular distance, including wrapped trips;
+//! ordered exits require monotonic progress without crossing the type boundary.
+//! Pass name for `CCC_DISABLE_PASSES`: `"loop_closed_form"`.
 
 use super::loop_analysis::{self, NaturalLoop};
 use crate::common::fx_hash::{FxHashMap, FxHashSet};
@@ -155,9 +158,33 @@ fn eval_cmp_w(op: IrCmpOp, bits: u32, lhs_u: u64, rhs_u: u64) -> bool {
     }
 }
 
+/// Solve `k * step == distance (mod 2^bits)` for the least nonnegative k.
+/// A nonzero step has gcd `2^trailing_zeros(step)` with the modulus. The
+/// distance must be divisible by that gcd; dividing both sides leaves an odd
+/// step, which has a unique inverse modulo the reduced power of two. This
+/// admits finite wrapping `!=` loops but refuses a bound the IV never visits.
+fn modular_distance_k(step: u64, distance: u64, bits: u32) -> Option<u64> {
+    debug_assert!(step != 0 && mask_w(step, bits) == step);
+    let zeros = step.trailing_zeros();
+    if distance & ((1u64 << zeros) - 1) != 0 {
+        return None;
+    }
+    let odd_step = step >> zeros;
+    // Newton iteration: one correct low bit doubles to 64 in six steps.
+    // Every operation is deliberately modulo 2^64, including at width 64.
+    let mut inverse = 1u64;
+    for _ in 0..6 {
+        inverse = inverse.wrapping_mul(2u64.wrapping_sub(odd_step.wrapping_mul(inverse)));
+    }
+    Some(mask_w(
+        (distance >> zeros).wrapping_mul(inverse),
+        bits - zeros,
+    ))
+}
+
 /// Compute the smallest `k >= 0` for which `v(k) = (v0 + k * step_u) mod 2^bits`
-/// violates `stay_op(v(k), bound_u)`. Returns `None` if the loop does not exit
-/// monotonically without wrapping past the boundary.
+/// violates `stay_op(v(k), bound_u)`. Equality predicates are solved exactly in
+/// the ring; ordered predicates require a monotone exit before wrapping.
 fn compute_first_exit_k(
     stay_op: IrCmpOp,
     bits: u32,
@@ -183,25 +210,11 @@ fn compute_first_exit_k(
 
     let k_cand: u128 = match stay_op {
         IrCmpOp::Eq => 1,
-        IrCmpOp::Ne => {
-            if s_step > 0 && u128::from(bound_u) > u128::from(v0) {
-                let dist = u128::from(bound_u) - u128::from(v0);
-                let st = s_step as u128;
-                if dist % st != 0 {
-                    return None;
-                }
-                dist / st
-            } else if s_step < 0 && u128::from(v0) > u128::from(bound_u) {
-                let dist = u128::from(v0) - u128::from(bound_u);
-                let down = (-s_step) as u128;
-                if dist % down != 0 {
-                    return None;
-                }
-                dist / down
-            } else {
-                return None;
-            }
-        }
+        IrCmpOp::Ne => u128::from(modular_distance_k(
+            step_u,
+            mask_w(bound_u.wrapping_sub(v0), bits),
+            bits,
+        )?),
         IrCmpOp::Ult | IrCmpOp::Ule => {
             if s_step <= 0 {
                 return None;
@@ -773,114 +786,5 @@ fn apply_closed_form(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ir::reexports::BasicBlock;
-
-    #[test]
-    fn exit_k_math_covers_unsigned_signed_and_wrapping_refusals() {
-        // `for (u32 i = 0; i < 134217728; ++i)` -> 134217728 back-edges.
-        assert_eq!(
-            compute_first_exit_k(IrCmpOp::Ult, 32, 0, 1, 134_217_728),
-            Some(134_217_728)
-        );
-        // Rotated `do { ++r11; } while ((u32)r11 < 134217728)` -> v0=1, 134217727 back-edges.
-        assert_eq!(
-            compute_first_exit_k(IrCmpOp::Ult, 32, 1, 1, 134_217_728),
-            Some(134_217_727)
-        );
-        // `for (u8 i = 0; i <= 255; ++i)` never exits (wraps u8).
-        assert_eq!(compute_first_exit_k(IrCmpOp::Ule, 8, 0, 1, 255), None);
-        // `for (u32 i = 0; i != 10; i += 4)` wraps instead of hitting 10 -> refuse.
-        assert_eq!(compute_first_exit_k(IrCmpOp::Ne, 32, 0, 4, 10), None);
-        // `for (u32 i = 0; i != 12; i += 4)` -> 3 steps.
-        assert_eq!(compute_first_exit_k(IrCmpOp::Ne, 32, 0, 4, 12), Some(3));
-        // Signed countdown `for (i32 i = 10; i > -5; i -= 3)` -> dist=15, k=5.
-        assert_eq!(
-            compute_first_exit_k(
-                IrCmpOp::Sgt,
-                32,
-                10,
-                (-3i32 as u32) as u64,
-                (-5i32 as u32) as u64
-            ),
-            Some(5)
-        );
-    }
-
-    #[test]
-    fn collapses_rotated_trunc_compare_counting_loop() {
-        let mk_block = |id: u32, insts: Vec<Instruction>, term: Terminator| BasicBlock {
-            label: BlockId(id),
-            instructions: insts,
-            terminator: term,
-            source_spans: Vec::new(),
-            source_inline_ids: Vec::new(),
-        };
-        let mut func = IrFunction::new("f".to_string(), IrType::U64, vec![], false);
-        let b0 = mk_block(0, vec![], Terminator::Branch(BlockId(1)));
-        let b1 = mk_block(
-            1,
-            vec![
-                Instruction::Phi {
-                    dest: Value(0),
-                    ty: IrType::U64,
-                    incoming: vec![
-                        (Operand::Const(IrConst::I64(0)), BlockId(0)),
-                        (Operand::Value(Value(1)), BlockId(1)),
-                    ],
-                },
-                Instruction::BinOp {
-                    dest: Value(1),
-                    op: IrBinOp::Add,
-                    lhs: Operand::Value(Value(0)),
-                    rhs: Operand::Const(IrConst::I64(1)),
-                    ty: IrType::U64,
-                },
-                Instruction::Cast {
-                    dest: Value(2),
-                    src: Operand::Value(Value(1)),
-                    from_ty: IrType::U64,
-                    to_ty: IrType::U32,
-                },
-                Instruction::Cmp {
-                    dest: Value(3),
-                    op: IrCmpOp::Ult,
-                    lhs: Operand::Value(Value(2)),
-                    rhs: Operand::Const(IrConst::from_i64(134_217_728, IrType::U32)),
-                    ty: IrType::U32,
-                },
-            ],
-            Terminator::CondBranch {
-                cond: Operand::Value(Value(3)),
-                true_label: BlockId(1),
-                false_label: BlockId(2),
-            },
-        );
-        let b2 = mk_block(
-            2,
-            vec![],
-            Terminator::Return(Some(Operand::Value(Value(1)))),
-        );
-
-        func.blocks = vec![b0, b1, b2];
-        func.next_value_id = 4;
-
-        assert_eq!(run_function(&mut func), 1);
-        assert!(matches!(
-            func.blocks[0].terminator,
-            Terminator::Branch(BlockId(2))
-        ));
-        assert!(matches!(
-            func.blocks[0].instructions.as_slice(),
-            [Instruction::Copy {
-                dest: Value(4),
-                src: Operand::Const(IrConst::I64(134_217_728)),
-            }]
-        ));
-        assert!(matches!(
-            func.blocks[2].terminator,
-            Terminator::Return(Some(Operand::Value(Value(4))))
-        ));
-    }
-}
+#[path = "loop_closed_form_tests.rs"]
+mod tests;

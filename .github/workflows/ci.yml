@@ -4113,6 +4113,7 @@ jobs:
         python3 tests/regression/check_debug_acceptance_parity.py --self-test
         python3 tests/regression/check_debug_acceptance_parity.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --lccc-arm target/fastbuild/lccc-arm --lccc-riscv target/fastbuild/lccc-riscv --gcc gcc-16 --json target/debug-acceptance-parity.json
         python3 tests/regression/check_count_observations.py --clang "${CLANG:-clang-23}"
+        python3 tests/regression/check_loop_closed_form.py --clang "${CLANG:-clang-23}"
         # Downward counter loops: `subl $1, %R; testl %R, %R; jne` keeps one
         # instruction of pure overhead unless the consumer walk proves ZF is
         # the only flag read.  Pins both directions (folded for ZF-only
