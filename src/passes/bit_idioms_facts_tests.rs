@@ -1776,10 +1776,7 @@ fn count_bounds_follow_the_width_the_operation_reads() {
         ty: IrType::U64,
     });
     // A 64-bit count is 0..=64: bits 0..=6 unknown, the rest zero.
-    assert_eq!(
-        b.known(pop, IrType::U64, &Facts(vec![])),
-        (u64::MAX & !0x7f, 0)
-    );
+    assert_eq!(b.known(pop, IrType::U64, &Facts(vec![])), (!0x7f, 0));
     let clz = b.push(|dest| Instruction::UnaryOp {
         dest,
         op: IrUnaryOp::ClzNonZero,
@@ -1787,10 +1784,7 @@ fn count_bounds_follow_the_width_the_operation_reads() {
         ty: IrType::U64,
     });
     // A nonzero 64-bit value has at most 63 leading zeros: bit 6 is reachable.
-    assert_eq!(
-        b.known(clz, IrType::U64, &Facts(vec![])),
-        (u64::MAX & !0x3f, 0)
-    );
+    assert_eq!(b.known(clz, IrType::U64, &Facts(vec![])), (!0x3f, 0));
 
     // The operation's own width still bounds a same-width source.
     let mut b = Builder::new(IrType::U32);
@@ -1801,8 +1795,6 @@ fn count_bounds_follow_the_width_the_operation_reads() {
         src: wide,
         ty: IrType::U32,
     });
-    assert_eq!(
-        b.known(pop, IrType::U32, &Facts(vec![])),
-        (0xffff_ffff & !0x3f, 0)
-    );
+    let count_0_to_32 = (0xffff_ffff & !0x3f, 0);
+    assert_eq!(b.known(pop, IrType::U32, &Facts(vec![])), count_0_to_32);
 }

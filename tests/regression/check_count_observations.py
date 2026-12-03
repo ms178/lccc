@@ -18,6 +18,16 @@ def ir_functions(text):
     return dict(zip(parts[1::2], parts[2::2]))
 
 
+# `(x ^ (x - 1)) >_u / <=_u (x - 1)`: what `lower_surviving_popcount_predicates`
+# leaves of a `Popcount(x) == 1` / `!= 1` predicate on a target without a scalar
+# GP POPCNT.  The count is gone by design there; `-mpopcnt` keeps it.
+EXACT_ONE_BIT_TEST = re.compile(
+    r"BinOp \{ dest: Value\((\d+)\), op: Sub, lhs: Value\(Value\((\d+)\)\), rhs: Const\(I64\(1\)\), ty: [IU](?:32|64) \}\s*"
+    r"BinOp \{ dest: Value\((\d+)\), op: Xor, lhs: Value\(Value\(\2\)\), rhs: Value\(Value\(\1\)\), ty: [IU](?:32|64) \}\s*"
+    r"Cmp \{ dest: Value\(\d+\), op: U(?:gt|le), lhs: Value\(Value\(\3\)\), rhs: Value\(Value\(\1\)\), ty: [IU](?:32|64) \}"
+)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--compiler", default=os.environ.get("CCC", str(ROOT / "target/fastbuild/lccc")))
@@ -58,6 +68,17 @@ def main():
                 raise RuntimeError(result.stderr.decode())
             asm[label] = (p / f"{label}.s").read_text()
             ir[label] = ir_functions(result.stderr.decode())
+        # The same predicates with a scalar GP POPCNT: the count stays a count.
+        result = subprocess.run([args.compiler, "-O2", "-mpopcnt", "-S", str(SOURCE), "-o", str(p / "popcnt.s")],
+                                env=env | {"LCCC_DUMP_IR": "1"}, capture_output=True, timeout=60)
+        if result.returncode or re.search(rb"\bwarning:", result.stderr, re.I):
+            raise RuntimeError(result.stderr.decode())
+        ir_popcnt = ir_functions(result.stderr.decode())
+        for width in (32, 64):
+            for stem in ("div", "rem", "nonzero"):
+                name = f"co_{stem}{width}"
+                if "op: Popcount" not in ir_popcnt[name]:
+                    raise ValueError(f"count predicate lost with -mpopcnt: {name}")
         for width in (32, 64):
             for stem in ("cap", "inverse", "swapped", "leading", "trailing"):
                 name = f"co_{stem}{width}"
@@ -71,7 +92,11 @@ def main():
             for stem in ("div", "rem", "nonzero"):
                 name = f"co_{stem}{width}"
                 current_ir = ir["on"][name]
-                if "op: Popcount" not in current_ir:
+                # The default x86-64 target has no scalar GP POPCNT, so
+                # `lower_surviving_popcount_predicates` rewrites the `== 1` /
+                # `!= 1` predicate to the canonical bit test; `-mpopcnt` keeps
+                # the count and is asserted below.
+                if "op: Popcount" not in current_ir and not EXACT_ONE_BIT_TEST.search(current_ir):
                     raise ValueError(f"count predicate lost: {name}")
                 if stem == "nonzero":
                     zero_cmp = r"Cmp .*rhs: Const\([IU](?:32|64)\(0\)\)"
