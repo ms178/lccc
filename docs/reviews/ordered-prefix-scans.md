@@ -1,8 +1,10 @@
 # Ordered integer prefix scans: design and adversarial review
 
-Status: first validated implementation, further tuning/hosted validation pending; this is a self-review, not independent
-engineering approval. New work after merged PR #1225. Final-head hosted CI and
-exact-vendor measurements must be appended before delivery.
+Status: implemented and locally validated; the live [PR #1226](https://github.com/ms178/lccc/pull/1226)
+records latest-head hosted CI and exact-vendor measurements. This is a
+self-review, not independent engineering approval. New work after merged
+PR #1225. Sections labeled initial/checkpoint are historical, not final-head
+performance claims.
 
 ## Scope and invariant
 
@@ -127,9 +129,9 @@ Relevant inspected implementation points:
   synthetic workload results, not application-wide improvements. Exact Clang
   and ICX evidence is still required. No universal superiority claim.
 
-## Delivery gates still required
+## Delivery validation protocol
 
-Final-head targeted units/build/lint, expanded red-team review, measured tuning,
+Delivery requires final-head targeted units/build/lint, red-team review, measured tuning,
 exact GCC 16.2 / Clang 23.1.6 / authenticated latest ICX 2026.2 hosted runtime and
 paired timing receipts, green GitHub CI, rebase on current main, and regenerated
 `ms178-1.patch` with an archived snapshot. The sandbox's Clang release download
@@ -372,3 +374,41 @@ roundtrip reconstruction are tested, including missing/duplicate/corrupt
 negative controls; the ordinary JSON artifact still holds every derived
 statistic. Collection must verify the complete packet set, never extrapolate
 from the first nine favorable rows. Final-head hosted results remain required.
+
+## Delivery evidence and reproducibility
+
+The final local source checkpoint passed native SSE2 Memcheck for **both**
+regression programs (zero errors and zero live heap blocks), and both GDB runs
+exited normally. The nine downloaded LLVM source hashes were reverified against
+the committed manifest. The latest-head hosted result and all thirty exact
+GCC/Clang/ICX timing rows belong to the PR's delivery report; do not substitute
+an older commit's green checks or incomplete annotations.
+
+To reconstruct timing evidence, save the Intel check run's annotations via
+GitHub's current REST API (`check-runs/<id>/annotations?per_page=100`; the PR
+identifies the actual check-run ID). Decode all `Prefix scan receipt ` notices:
+
+```python
+import json
+import sys
+
+sys.path.insert(0, "scripts")
+from benchmark_prefix_scans import unpack_receipt
+
+with open("annotations.json") as stream:
+    annotations = json.load(stream)
+packets = [json.loads(a["message"]) for a in annotations
+           if a["title"].startswith("Prefix scan receipt ")]
+report = unpack_receipt(packets)
+with open("prefix-scan-raw.json", "w") as stream:
+    json.dump(report, stream, indent=2)
+```
+
+The decoder rejects missing, duplicate, mixed or corrupt packets. Each row's
+`rounds`, `elements` and `samples_s` reproduce median nanoseconds per element
+and competitor/LCCC ratios. `paired_over_lccc` in the ordinary CI artifact
+uses the fixed bootstrap seed/algorithm in the benchmark script. Raw timing
+samples, short-sample flags, CPU affinity, toolchain identities, source/binary
+hashes and the exact git head are preserved; metadata is not independent
+engineering approval. Published wins must be bounded to these workloads and
+include losing rows, not just the best ratios.
