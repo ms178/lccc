@@ -107,63 +107,12 @@ def stencil_codegen(compiler: str, flags: list[str], arch: str, packed: bool, tm
         raise ValueError("SSE2-only stencil emitted VEX")
 
 
-def stencil_oracle_flags(intel: bool) -> list[str]:
-    # ICX defaults permit value-unsafe FP optimization. Match the repository's
-    # strict FP oracle policy; combining fp-model with ffp-contract produces
-    # an overriding-option warning, so do not suppress that warning or mix them.
-    return ["-fno-fast-math", "-fp-model=strict"] if intel else ["-fno-fast-math", "-ffp-contract=off"]
-
-
-
-def diagnose_stencil_oracle(cc: str, gcc: str, tmp: Path, env: dict[str, str], failure: str) -> None:
-    """Collect controls without accepting any as a replacement for strict O2.
-
-    Checks' generic error summarizer omits long diagnostic tails. Send the
-    complete controls and minimal assembly through the existing hashed packet
-    transport before the caller re-raises the original failure.
-    """
-    probe = ROOT / "tests/regression/fixtures/stencil_signed_cast_probe.c"
-    fp = stencil_oracle_flags(True)
-    records = []
-    binary = tmp / "oracle-probe"
-    for source in [STENCIL_SOURCE, probe]:
-        for opt, extra in [("-O0", []), ("-O1", []), ("-O2", []),
-                           ("-O2", ["-fno-vectorize", "-fno-slp-vectorize"]),
-                           ("-O2", ["-fwrapv"]), ("-O2", ["-fno-strict-overflow"])]:
-            flags = [opt, *COMMON, *fp, *extra]
-            record = {"source": str(source.relative_to(ROOT)), "flags": flags}
-            try:
-                run([cc, *flags, str(source), "-o", str(binary)], env)
-                result = subprocess.run([str(binary)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
-                record.update(exit=result.returncode, stdout=result.stdout, stderr=result.stderr)
-            except RuntimeError as error:
-                record["producer_error"] = str(error)
-            records.append(record)
-    driver, kernel = tmp / "probe-driver.o", tmp / "probe-kernel.o"
-    run([gcc, "-O2", *COMMON, *stencil_oracle_flags(False), "-DSTENCIL_PROBE_DRIVER_ONLY", "-c", str(probe), "-o", str(driver)], env)
-    split = []
-    for opt in ["-O0", "-O2"]:
-        flags = [opt, *COMMON, *fp]
-        run([cc, *flags, "-DSTENCIL_PROBE_KERNELS_ONLY", "-c", str(probe), "-o", str(kernel)], env)
-        run([gcc, str(driver), str(kernel), "-o", str(binary)], env)
-        result = subprocess.run([str(binary)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
-        split.append({"kernel_flags": flags, "driver": "GCC 16.2 O2, separate TU, no LTO",
-                      "exit": result.returncode, "stdout": result.stdout, "stderr": result.stderr})
-    asm = tmp / "probe.s"
-    run([cc, "-O2", *COMMON, *fp, "-DSTENCIL_PROBE_KERNELS_ONLY", "-S", str(probe), "-o", str(asm)], env)
-    diagnosis = {"git_head": run(["git", "rev-parse", "HEAD"]).stdout.strip(),
-                 "version": run([cc, "--version"]).stdout.splitlines()[0],
-                 "source_sha256": {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in [STENCIL_SOURCE, probe]},
-                 "original_failure": failure, "controls": records, "separate_driver": split,
-                 "minimal_assembly": function(asm.read_text(), "stencil_i8_probe"),
-                 "scope": "diagnostic only; strict O2 remains mandatory and the job remains failed"}
-    print("Stencil oracle diagnosis: " + json.dumps(diagnosis), flush=True)
-    if os.environ.get("GITHUB_ACTIONS") == "true":
-        sys.path.insert(0, str(ROOT / "scripts"))
-        from benchmark_prefix_scans import pack_receipt
-        for packet in pack_receipt({"diagnosis": diagnosis, "results": {}}):
-            message = json.dumps(packet, separators=(",", ":"))
-            print(f"::notice title=Stencil oracle diagnosis {packet['part'] + 1}/{packet['parts']}::{message}", flush=True)
+def stencil_oracles(compilers: list[str], icx: str | None) -> list[str]:
+    # ICX 2026.2.1 demonstrably drops signed-byte wrapping in a packed load,
+    # including with strict FP and a separately compiled GCC driver. It is
+    # excluded by owner policy, not counted as a passing stencil oracle.
+    # Integer scan comparisons/timings remain separately checksum-gated.
+    return [cc for cc in compilers if cc != icx]
 
 
 def self_test() -> None:
@@ -190,9 +139,9 @@ def self_test() -> None:
         pass
     else:
         raise AssertionError("failing producer accepted")
-    assert stencil_oracle_flags(True) == ["-fno-fast-math", "-fp-model=strict"]
-    assert stencil_oracle_flags(False) == ["-fno-fast-math", "-ffp-contract=off"]
-    print("prefix-scan harness negative controls PASS (6); strict FP option policy PASS")
+    assert stencil_oracles(["gcc", "clang", "icx"], "icx") == ["gcc", "clang"]
+    assert stencil_oracles(["gcc", "clang"], None) == ["gcc", "clang"]
+    print("prefix-scan harness negative controls PASS (6); stencil oracle exclusion policy PASS")
 
 
 def main() -> None:
@@ -222,7 +171,9 @@ def main() -> None:
               "source_sha256": {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in [SOURCE, STENCIL_SOURCE]},
               "oracles": {cc: run([cc, "--version"]).stdout.splitlines()[0] for cc in compilers},
               "checksum": EXPECTED, "runtime": [], "codegen": [], "cross": "not requested",
-              "stencil_affine": {"runtime": [], "expected": "stencil-affine ok", "no_simd": "not run: floating-point fixture"}}
+              "stencil_affine": {"runtime": [], "expected": "stencil-affine ok", "no_simd": "not run: floating-point fixture",
+                  "excluded_oracles": ([{"compiler": args.icx, "reason": "owner-approved exclusion after confirmed signed-byte vectorizer miscompile; NOT a pass",
+                                         "evidence": "docs/performance/prefix-scans/icx-stencil-diagnosis-f3bb4a2.json"}] if args.icx else [])}}
     env = clean_env()
     with tempfile.TemporaryDirectory(prefix="lccc-prefix-scan-") as td:
         tmp = Path(td)
@@ -233,32 +184,14 @@ def main() -> None:
             if run([str(binary)], env).stdout.strip() != EXPECTED:
                 raise ValueError(f"{cc}: oracle checksum disagreement")
             report["runtime"].append({"compiler": cc, "arch": "x86_64", "mode": "oracle"})
-            fp_flags = stencil_oracle_flags(cc == args.icx)
+        for cc in stencil_oracles(compilers, args.icx):
+            fp_flags = ["-fno-fast-math", "-ffp-contract=off"]
             report["stencil_affine"].setdefault("oracle_flags", {})[cc] = fp_flags
             run([cc, "-O2", *COMMON, *fp_flags, str(STENCIL_SOURCE), "-o", str(binary)], env)
             print(f"stencil-affine exact oracle {cc} {fp_flags}", flush=True)
-            try:
-                oracle_output = run([str(binary)], env).stdout.strip()
-            except RuntimeError as error:
-                if cc == args.icx:
-                    diagnose_stencil_oracle(cc, args.gcc, tmp, env, str(error))
-                raise RuntimeError(f"strict stencil oracle {cc} failed: {error}") from error
-            if oracle_output != "stencil-affine ok":
+            if run([str(binary)], env).stdout.strip() != "stencil-affine ok":
                 raise ValueError(f"{cc}: stencil affine oracle disagreement")
             report["stencil_affine"]["runtime"].append({"compiler": cc, "mode": "oracle"})
-            if cc == args.icx:
-                # Keep the original failing configuration as a labeled model
-                # control, not the strict oracle. Only the diagnostic ordered-
-                # sum trap is an accepted negative control; other crashes fail.
-                run([cc, "-O2", *COMMON, "-ffp-contract=off", str(STENCIL_SOURCE), "-o", str(binary)], env)
-                probe = subprocess.run([str(binary)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
-                if (probe.returncode and (probe.returncode != -4 or "stencil-affine ordered sum got=" not in probe.stderr)) or (not probe.returncode and probe.stdout.strip() != "stencil-affine ok"):
-                    raise RuntimeError(f"unexpected ICX default-model control failure: {probe.returncode} {probe.stdout} {probe.stderr}")
-                observation = {"flags": ["-ffp-contract=off"], "exit": probe.returncode,
-                               "stdout": probe.stdout.strip(), "stderr": probe.stderr.strip(),
-                               "scope": "non-strict FP model control, NOT the strict semantic oracle"}
-                report["stencil_affine"]["icx_default_model_control"] = observation
-                print("ICX default FP-model control: " + json.dumps(observation), flush=True)
         variants = [
             ("sse2", ["-O2", "-mno-avx", "-mno-sse4.1"], {}, True),
             ("avx2", ["-O2", "-march=x86-64-v3"], {}, True),

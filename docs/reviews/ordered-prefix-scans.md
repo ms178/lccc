@@ -413,41 +413,61 @@ hashes and the exact git head are preserved; metadata is not independent
 engineering approval. Published wins must be bounded to these workloads and
 include losing rows, not just the best ratios.
 
-### Strict FP oracle configuration
+### Confirmed ICX signed-byte vectorizer defect and oracle policy
 
-Hosted validation reached a failure in the **ICX stencil oracle**, before the
-LCCC modes. ICX's default optimization model permits value-unsafe FP changes;
-`-ffp-contract=off` alone is not a strict ordered-sum contract. A diagnostic
-attempt to combine `-fp-model=precise` with `-ffp-contract=off` was correctly
-rejected under `-Werror` as an overriding-option conflict. No warning was
-suppressed.
+Hosted validation initially stopped in the ICX stencil executable. The first
+FP-model explanation was **not** the cause: ICX **2026.2.1** also fails with
+`-fno-fast-math -fp-model=strict`. An intermediate diagnostic combination of
+`-fp-model=precise -ffp-contract=off` triggered an overriding-option error under
+`-Werror`; no warning was suppressed. That conflicting combination is removed.
 
-The stencil oracle now uses the repository's existing Intel strict policy,
-`-fno-fast-math -fp-model=strict`; GCC/Clang use
-`-fno-fast-math -ffp-contract=off`. The bit-exact assertion is unchanged.
-The original ICX option set is retained as a **labeled non-strict-model
-control**: only an explicitly diagnosed ordered-sum mismatch is an accepted
-negative control, not an arbitrary crash; the strict run must pass separately.
-Its exact flags, exit status and observed values are included in the hosted
-receipt. Integer prefix timings keep their unchanged common options.
+The first mismatch is `n=128`, output index `127`: **511 instead of 255**.
+`stencil_signed_cast_probe.c` is a minimal, self-contained reproducer. It
+checks the implementation's `(int8_t)128 == -128` at runtime, uses only exact
+binary32 integer values, and keeps **even the erroneous access** inside
+`input[257]`. With the base at `input + 128`, the correct operands are
+`input[255]` and `input[0]`. The packed ICX path reads `input[256]` instead.
 
-The first explicit control rejected a trap at the **array comparison**, before
-the ordered sum. Therefore the FP-model explanation is not yet established
-for the original failure. Case/length/index/value diagnostics and strict-O2
-first ordering now distinguish the actual cause; O0/O1/no-vector controls are
-diagnostic only and never replace a failing strict-O2 oracle.
+The emitted loop sign-extends only its group base and performs two contiguous
+four-float loads. At group base 124, the shifted load's last lane crosses the
+signed-byte boundary without wrapping. O0/O1 and O2 with loop/SLP vectorization
+disabled pass; strict O2, O2 with `-fwrapv`, and O2 with
+`-fno-strict-overflow` fail. A **separate GCC-16.2 O2 driver** linked to the ICX
+O2 kernel also returns 511, ruling out a miscompiled ICX test driver.
 
-The strict-O2 run at `3513163` now identifies the first mismatch precisely:
-ICX **2026.2.1** returns **511 instead of 255** for signed-byte stencil
-`n=128`, output index `127` (check run `144736528108`). The base points to
-`input + 128`; the required reads are `input[255]` and `input[0]`, because
-`(int8_t)128 == -128` on these targets. Both inputs and their sum are exactly
-representable; this is **not explained by FP rounding or fast-math**. The
-explicit strict model also fails, so it is not a repair of this mismatch.
+The complete 12 controls, two split-TU controls, emitted assembly, source hashes
+and verified merge-checkout identity are retained in
+`icx-stencil-diagnosis-f3bb4a2.json`. They came from check **144745633793**, via a
+complete SHA-256-checked annotation packet. This is observed upstream wrong
+code, not a passing ICX result. The saved same-PR 5d7d53b LCCC compiler before
+the stencil repair also returns 511 on the minimal witness; current LCCC
+returns 255. Those checkpoints are not mislabeled as pre-PR baselines.
 
-A minimal address-boundary fixture and common-GCC-driver split-TU controls
-now isolate the kernel from whole-TU/driver optimization. Full O0/O1/O2,
-no-vector, wrap-policy, separate-driver and assembly diagnostics use the
-lossless Checks packet transport; the generic error summarizer had omitted
-the previous diagnostic tail. **None of those controls replaces the mandatory
-strict-O2 oracle**, and the failing result is not relabeled as a pass.
+**Owner-approved policy:** ICX is excluded from the **stencil correctness
+oracle set**, rather than blocking this PR on a defect in the supplied external
+compiler. The report explicitly lists the exclusion and its evidence. LCCC's
+full native/cross stencil matrix and the exact GCC-16.2/Clang-23.1.6 strict
+oracles retain every case and assertion. No candidate optimization is disabled
+and no O0/no-vector result substitutes for a required O2 result. Integer scan
+correctness and timing comparisons with exact ICX remain separately
+checksum-gated; the stencil exclusion is not a universal ICX endorsement.
+
+### Expanded local timing checkpoint
+
+`local-delivery-{avx2,sse2}-3bac051.json` retains a clean **3bac051** measurement
+checkpoint: five kernels, six lengths, nine pairs, all raw times and hashes.
+Its compiler binary and timing-source hashes match the delivered source-code
+checkpoint; later changes concerned the oracle investigation/reporting. The
+original checkout identity is preserved, not rewritten to a final CI head.
+
+| Local ISA | Comparator | Median-ratio wins | Competitor/LCCC range |
+|---|---|---:|---:|
+| AVX2 | same-binary scan ablation | 29/30 | 0.9998–2.4306 |
+| AVX2 | GCC 16.2 | 30/30 | 1.0234–2.4655 |
+| SSE2 | same-binary scan ablation | 30/30 | 1.0435–2.1129 |
+| SSE2 | GCC 16.2 | 30/30 | 1.0430–2.0384 |
+
+No short-sample flag was set. These are descriptive median-ratio counts, not
+claims that every row is statistically significant. The AVX2 ablation result
+near 1 is a near tie, not a hidden win. This local GCC-only checkpoint does not
+substitute for the final exact three-vendor hosted timing receipt.

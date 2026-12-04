@@ -5259,6 +5259,10 @@ jobs:
           --gcc "$GCC16" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
           --icx "$LCCC_ICX_BIN" --cross --report intel-evidence/loop-closed-form.json \
           2>&1 | tee intel-evidence/loop-closed-form.log
+    # ICX remains an integer-scan comparator, but is explicitly excluded from
+    # the stencil oracle set after its independently reproduced cast miscompile.
+    # Candidate/GCC/Clang stencil checks retain all cases; no failed ICX run is
+    # represented as a pass. See ordered-prefix-scans.md and its raw receipt.
     - name: Ordered prefix scans on all targets and the exact requested oracles
       run: |
         set -euo pipefail
