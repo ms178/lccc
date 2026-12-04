@@ -142,6 +142,117 @@ int main(void){
 }
 """
 
+# ── Constant-fold / codegen self-consistency ────────────────────────────────
+# A translation unit must hold ONE value per expression. Each program below
+# computes a shift twice: with a literal count the folder can see, and with the
+# same count behind a `volatile` so it reaches the emitter. The two must agree.
+#
+# The counts are strictly inside the DEFINED range for the operation width
+# (after integer promotion), so the program's result is fully specified by C
+# and every conforming compiler must produce it. Counts outside that range are
+# undefined -- GCC 16.2, Clang 23.1.5 and ICX 2026.2 all deliberately fold
+# `3u << 33` to 0 while masking a runtime count to 5 bits and computing 6, so
+# such a case discriminates nothing and would only pin lccc to one arbitrary
+# choice. That is exactly why `BitTest`/`BitSet`/`BitClear`, whose *result* is
+# well-defined at any index, are specified as `index mod W` and tested for it
+# (`bit_test_index_is_taken_modulo_the_width`); `Shl` is not, and must not be.
+_SHIFT_SELF_CONSISTENCY_SRC = r"""
+#include <stdio.h>
+#include <stdint.h>
+
+static int bad;
+
+/* 32/64-bit operands: the loop bound IS the defined range, so every iteration
+   is a well-defined shift that must agree with the folded form. */
+#define WIDE(TY)                                                              \
+    do {                                                                      \
+        for (unsigned n = 0; n < (unsigned)sizeof(TY) * 8u; n++) {            \
+            volatile unsigned vn = n;                                         \
+            volatile TY vx = (TY)0x9E3779B97F4A7C15ull;                       \
+            TY x = (TY)0x9E3779B97F4A7C15ull;                                 \
+            TY f = (TY)(x << n), e = (TY)(vx << vn);                          \
+            if (f != e) { printf("SHL %s n=%u\n", #TY, n); bad++; }          \
+            f = (TY)((TY)((uint64_t)x >> n)); e = (TY)((TY)((uint64_t)vx >> vn)); \
+            if (f != e) { printf("SHR %s n=%u\n", #TY, n); bad++; }          \
+        }                                                                     \
+    } while (0)
+
+/* Sub-int operands promote to int, so counts 0..30 are defined for every one of
+   these types and the narrow result must agree too (this is the path that
+   folds at I8/I16 widths). */
+#define NARROW(TY)                                                            \
+    do {                                                                      \
+        for (unsigned n = 0; n < 31u; n++) {                                  \
+            volatile unsigned vn = n;                                         \
+            volatile TY vx = (TY)0x9E3779B97F4A7C15ull;                       \
+            TY x = (TY)0x9E3779B97F4A7C15ull;                                 \
+            unsigned f = (unsigned)(TY)(x << n);                              \
+            unsigned e = (unsigned)(TY)(vx << vn);                            \
+            if (f != e) { printf("NSHL %s n=%u %u %u\n", #TY, n, f, e); bad++; } \
+            f = (unsigned)(TY)(x >> n); e = (unsigned)(TY)(vx >> vn);         \
+            if (f != e) { printf("NSHR %s n=%u %u %u\n", #TY, n, f, e); bad++; } \
+        }                                                                     \
+    } while (0)
+
+int main(void) {
+    bad = 0;
+    WIDE(uint32_t); WIDE(int32_t); WIDE(uint64_t); WIDE(int64_t);
+    NARROW(uint8_t); NARROW(uint16_t); NARROW(int8_t); NARROW(int16_t);
+    if (bad) { printf("shift-self-consistency: %d MISMATCH(ES)\n", bad); return 1; }
+    printf("shift-self-consistency: OK\n");
+    return 0;
+}
+"""
+
+# `x & ~(1u << c)` is a single-bit CLEAR. The fold used to rewrite it to
+# `Bzhi(x, c)`, which is `x & ((1u << c) - 1)` -- the exact complement -- so
+# the bits at or above c survived in source and were dropped by the fold. The
+# low-bits shape is the positive control: it must still become BZHI.
+_BIT_CLEAR_VS_LOW_MASK_SRC = r"""
+#include <stdio.h>
+#include <stdint.h>
+
+__attribute__((noinline)) static uint32_t clear_bits(uint32_t x, unsigned c) {
+    return x & ((1u << c) ^ 0xFFFFFFFFu);
+}
+__attribute__((noinline)) static uint32_t keep_low(uint32_t x, unsigned c) {
+    return x & ((1u << c) - 1u);
+}
+
+int main(void) {
+    static const uint32_t xs[] = {0u, 1u, 2u, 0x80000000u, 0xFFFFFFFFu,
+                                  0xA5A5A5A5u, 0x00FF00FFu, 0x12345678u};
+    for (unsigned i = 0; i < sizeof xs / sizeof *xs; i++) {
+        for (unsigned c = 0; c < 32; c++) {
+            uint32_t x = xs[i];
+            uint32_t want_clear = x & ~(1u << (c & 31));
+            uint32_t want_low = x & ((1u << (c & 31)) - 1u);
+            uint32_t got_clear = clear_bits(x, c);
+            uint32_t got_low = keep_low(x, c);
+            if (got_clear != want_clear) {
+                printf("CLEAR MISMATCH x=%08x c=%u got=%08x want=%08x\n",
+                       x, c, got_clear, want_clear);
+                return 1;
+            }
+            if (got_low != want_low) {
+                printf("LOW MISMATCH x=%08x c=%u got=%08x want=%08x\n",
+                       x, c, got_low, want_low);
+                return 1;
+            }
+        }
+    }
+    printf("bit-clear-vs-low-mask: OK\n");
+    return 0;
+}
+"""
+
+TEST_ADDITIONS = [
+    ("shift_self_consistency", _SHIFT_SELF_CONSISTENCY_SRC, ["-O2"], None),
+    ("shift_self_consistency_o0", _SHIFT_SELF_CONSISTENCY_SRC, ["-O0"], None),
+    ("bit_clear_vs_low_mask", _BIT_CLEAR_VS_LOW_MASK_SRC, ["-O2"], None),
+    ("bit_clear_vs_low_mask_o3", _BIT_CLEAR_VS_LOW_MASK_SRC, ["-O3"], None),
+]
+
 TESTS = [
     # ── Integer edge cases ──────────────────────────────────────────────
     ("int_overflow_signed", r'''
@@ -1415,8 +1526,7 @@ main (void)
   return 0;
 }
     ''', [], None),
-]
-
+] + TEST_ADDITIONS
 # Multi-file test (handled specially)
 MULTI_FILE_A = r'''
 int add(int a, int b) { return a + b; }

@@ -270,6 +270,136 @@ fn register_family(name: &str) -> RegId {
     }
 }
 
+/// Does this line make the previous value of register `reg` dead?
+///
+/// This is the ONE deadness law for every windowed scratch proof in this file
+/// ("is this register still needed after here?").  It is **complete**: a
+/// `true` answer already means "full-width write whose result does not depend
+/// on the old value of `reg`".  Callers must NOT conjoin a second reads test
+/// — that conjunction is what vetoed `popl` and every self-zero idiom at all
+/// nine fold sites, because [`line_reads_dest_source`] conservatively reports
+/// a read for any non-`mov`/`lea`/`set` spelling (including `popl %eax`,
+/// whose text names the register it *defines*).
+///
+/// Width-exact, not spelling-exact.  Two separate copies of this law already
+/// drifted apart once: the narrow-`LoadEbp` defect survived in nine of ten
+/// sites after one was fixed by hand, because each site spelled the match
+/// itself.
+///
+/// The defect it closes: `LineKind::LoadEbp` carries its `MoveSize`, and
+/// `movb`/`movw -off(%ebp), %al/%ax` overwrite only bits 7..0 / 15..0, leaving
+/// 31..8 / 31..16 live.  Matched structurally (`LoadEbp { reg, .. } => reg ==
+/// r`) a byte load counted as a dword kill, so a scan stopped early and the
+/// seed constant it was about to delete was still read in full further down.
+///
+/// Per `LineKind`:
+///  * `Move` is only ever `movl %r1, %r2` — `parse_reg_to_reg_move` strips
+///    the `movl ` prefix and `dst == src` is spelled `SelfMove`.  A `Move`
+///    whose `dst` is `reg` is a full write of `reg` from a *different*
+///    source; the defensive `src != reg` keeps a hand-built self-copy from
+///    counting (the value would be preserved, not killed).
+///  * `LoadEbp` writes the whole dword only when its `MoveSize` is `L`.
+///    `StoreEbp` writes no register at all.  `movzbl`/`movsbl`/`movzwl`/
+///    `movswl` widen, so they classify as `Other` with a dword `dest_reg`,
+///    not as `LoadEbp`.
+///  * `SetCC %r8` writes the low byte only — never a kill.
+///  * `Pop` is only ever `popl` (see `classify_line`).  It writes all 32 bits
+///    and does not read the popped register, so it is always a kill — this is
+///    why the old `written && !line_reads_dest_source` conjunction was wrong:
+///    the second half vetoed a true first half for every `popl`.  Note that
+///    `popl` is also a *barrier* (`is_barrier`: ESP renumbers every `(%esp)`
+///    slot); every windowed scan must therefore test this predicate BEFORE
+///    the barrier check, or the Pop arm is unreachable.  Barrier lines that
+///    are not kills (call/jmp/label/push/inline-asm) still stop the walk.
+///  * `Other` needs the mnemonic, the trailing dword operand, and a source
+///    that does not mention `reg`, because `dest_reg` alone is not enough:
+///    `cmp`/`test`/`bt` and the one-operand forms carry `REG_NONE`; a
+///    narrowed spelling such as `movb $1, %al` names the same family while
+///    writing one byte; and `movl (%eax), %eax` / `movzbl %al, %eax` write
+///    the full dword but *read* the old value (as address or low byte), so
+///    the previous value is consumed, not killed.
+///  * Self-zero dword idioms `xorl %r, %r` and `subl %r, %r` are kills: the
+///    result is 0 regardless of the old bits.  (Architecturally they "read"
+///    both operands, but the written value has no data dependency on the old
+///    value — the same law `line_reg_use_def`'s `zero_idiom` already uses for
+///    `xor`, and `line_gpr_byte_use_def` uses for `xor` *and* `sub`.)
+///    Narrow spellings (`xorw`/`xorb` self-zero) overwrite only 16/8 bits
+///    and are NOT dword kills.
+///  * Three-operand `imull $imm, %src, %dst` writes the full `dst` without
+///    reading it (when `%src` does not mention `%dst`); the two-operand form
+///    is a read-modify-write and must not kill.
+///
+/// Anything else is NOT a kill, so callers keep scanning and a later full
+/// overwrite still proves the value dead.
+///
+/// Text is read through [`syntax_of`] so a trailing comment cannot break the
+/// `ends_with(reg32_name)` match (`trimmed` keeps the comment).
+fn line_kills_reg(store: &LineStore, infos: &[LineInfo], idx: usize, reg: RegId) -> bool {
+    // `reg` is a real GP family at every caller; the guard also keeps
+    // `REG_NONE` (255) from matching an unclassified line's own `REG_NONE`.
+    if reg > REG_GP_MAX {
+        return false;
+    }
+    match infos[idx].kind {
+        LineKind::Move { dst, src } => dst == reg && src != reg,
+        LineKind::LoadEbp { reg: r, size, .. } => r == reg && size == MoveSize::L,
+        LineKind::Pop { reg: r } => r == reg,
+        LineKind::Other { dest_reg } => {
+            if dest_reg != reg {
+                return false;
+            }
+            // `syntax_of`, not `trimmed`: a trailing `# comment` must not
+            // defeat `ends_with`, and a `#` inside quotes is not a comment
+            // (`line_len_without_trailing_comment` already knows that law).
+            let line = syntax_of(store, infos, idx);
+            let mn = line.split_ascii_whitespace().next().unwrap_or("");
+            // Self-zero dword idiom: full-width write, no data dependency on
+            // the old value.  Must run BEFORE the source-mentions check —
+            // the text names `reg` on both sides, but that is the definition,
+            // not a read of the previous value.
+            if matches!(mn, "xorl" | "subl") {
+                let name = reg32_name(reg);
+                if let Some(rest) = line.strip_prefix(mn) {
+                    if let Some((lo, ro)) = rest.split_once(',') {
+                        if lo.trim() == name && ro.trim() == name {
+                            return true;
+                        }
+                    }
+                }
+                // A non-self `xorl`/`subl` is an RMW below; fall through.
+            }
+            // Three-operand IMUL: pure write of `dst` when `src` is clean.
+            if mn.starts_with("imul")
+                && crate::backend::peephole_common::last_top_level_comma(line.as_bytes())
+                    .is_some_and(|last| {
+                        crate::backend::peephole_common::last_top_level_comma(
+                            &line.as_bytes()[..last],
+                        )
+                        .is_some()
+                    })
+            {
+                let Some(comma) =
+                    crate::backend::peephole_common::last_top_level_comma(line.as_bytes())
+                else {
+                    return false;
+                };
+                return line.ends_with(reg32_name(reg))
+                    && !line_references_reg(&line[..comma], reg);
+            }
+            // Pure dword writes: mnemonic + trailing dword operand + source
+            // must not mention `reg` (kills `movl (%eax),%eax` / `movzbl
+            // %al,%eax`, keeps `movl %ecx,%eax` / `movl $1,%eax` /
+            // `movzbl -8(%ebp),%eax`).
+            matches!(
+                mn,
+                "movl" | "movzbl" | "movzwl" | "movsbl" | "movswl" | "leal"
+            ) && line.ends_with(reg32_name(reg))
+                && !line_reads_dest_source(line, reg)
+        }
+        _ => false,
+    }
+}
+
 /// Get the 32-bit register name for a family ID.
 fn reg32_name(id: RegId) -> &'static str {
     match id {
@@ -1820,21 +1950,14 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                                         k += 1;
                                         continue;
                                     }
+                                    if line_kills_reg(store, infos, k, c_reg) {
+                                        dead = true;
+                                        break;
+                                    }
                                     if infos[k].is_barrier() {
                                         break;
                                     }
                                     let s2 = trimmed(store, &infos[k], k);
-                                    let written = match infos[k].kind {
-                                        LineKind::Other { dest_reg } => dest_reg == c_reg,
-                                        LineKind::Move { dst, .. } => dst == c_reg,
-                                        LineKind::LoadEbp { reg, .. } => reg == c_reg,
-                                        LineKind::SetCC { reg } => reg == c_reg,
-                                        _ => false,
-                                    };
-                                    if written && !line_reads_dest_source(s2, c_reg) {
-                                        dead = true;
-                                        break;
-                                    }
                                     if line_references_reg(s2, c_reg)
                                         || line_writes_reg_implicitly(s2, c_reg)
                                     {
@@ -1916,21 +2039,14 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                             k += 1;
                             continue;
                         }
+                        if line_kills_reg(store, infos, k, t_reg) {
+                            dead = true;
+                            break;
+                        }
                         if infos[k].is_barrier() {
                             break;
                         }
                         let s2 = trimmed(store, &infos[k], k);
-                        let written = match infos[k].kind {
-                            LineKind::Other { dest_reg } => dest_reg == t_reg,
-                            LineKind::Move { dst, .. } => dst == t_reg,
-                            LineKind::LoadEbp { reg, .. } => reg == t_reg,
-                            LineKind::SetCC { reg } => reg == t_reg,
-                            _ => false,
-                        };
-                        if written && !line_reads_dest_source(s2, t_reg) {
-                            dead = true;
-                            break;
-                        }
                         if line_references_reg(s2, t_reg) || line_writes_reg_implicitly(s2, t_reg) {
                             break;
                         }
@@ -2002,21 +2118,14 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                             k += 1;
                             continue;
                         }
+                        if line_kills_reg(store, infos, k, lreg) {
+                            dead = true;
+                            break;
+                        }
                         if infos[k].is_barrier() {
                             break;
                         }
                         let s = trimmed(store, &infos[k], k);
-                        let written = match infos[k].kind {
-                            LineKind::Other { dest_reg } => dest_reg == lreg,
-                            LineKind::Move { dst, .. } => dst == lreg,
-                            LineKind::LoadEbp { reg, .. } => reg == lreg,
-                            LineKind::SetCC { reg } => reg == lreg,
-                            _ => false,
-                        };
-                        if written && !line_reads_dest_source(s, lreg) {
-                            dead = true;
-                            break;
-                        }
                         if line_references_reg(s, lreg) || line_writes_reg_implicitly(s, lreg) {
                             break;
                         }
@@ -2105,10 +2214,23 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                                         k += 1;
                                         continue;
                                     }
+                                    // Barrier-then-kill: `popl` is a barrier
+                                    // (ESP renumbering) AND a complete kill of
+                                    // the popped register, so a barrier line
+                                    // must still be allowed to prove death.
+                                    // Non-kill barriers stop the walk.
                                     if infos[k].is_barrier() {
+                                        if line_kills_reg(store, infos, k, REG_EAX) {
+                                            dead = true;
+                                        }
                                         break;
                                     }
                                     let s = trimmed(store, &infos[k], k);
+                                    // A re-read of the SAME slot blocks the
+                                    // fusion even when the load also kills
+                                    // `%eax` — this check must run BEFORE the
+                                    // kill test, or an overlapping reload would
+                                    // prove the very death it invalidates.
                                     if matches!(infos[k].kind,
                                         LineKind::LoadEbp { offset: o, size: ls, .. }
                                             if ranges_overlap(offset, size.byte_size(), o, ls.byte_size()))
@@ -2122,20 +2244,10 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                                     {
                                         break;
                                     }
-                                    // Zero idioms KILL the register; they are
-                                    // not data-dependent on the old value.
-                                    if s == "xorl %eax, %eax" || s == "subl %eax, %eax" {
-                                        dead = true;
-                                        break;
-                                    }
-                                    let written = match infos[k].kind {
-                                        LineKind::Other { dest_reg } => dest_reg == REG_EAX,
-                                        LineKind::Move { dst, .. } => dst == REG_EAX,
-                                        LineKind::LoadEbp { reg, .. } => reg == REG_EAX,
-                                        LineKind::SetCC { reg } => reg == REG_EAX,
-                                        _ => false,
-                                    };
-                                    if written && !line_reads_dest_source(s, REG_EAX) {
+                                    // Self-zero `xorl`/`subl` and every other
+                                    // complete kill are handled by
+                                    // `line_kills_reg` alone (no conjunct).
+                                    if line_kills_reg(store, infos, k, REG_EAX) {
                                         dead = true;
                                         break;
                                     }
@@ -2187,21 +2299,14 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                                     k += 1;
                                     continue;
                                 }
+                                if line_kills_reg(store, infos, k, REG_EAX) {
+                                    dead = true;
+                                    break;
+                                }
                                 if infos[k].is_barrier() {
                                     break;
                                 }
                                 let s = trimmed(store, &infos[k], k);
-                                let written = match infos[k].kind {
-                                    LineKind::Other { dest_reg } => dest_reg == REG_EAX,
-                                    LineKind::Move { dst, .. } => dst == REG_EAX,
-                                    LineKind::LoadEbp { reg, .. } => reg == REG_EAX,
-                                    LineKind::SetCC { reg } => reg == REG_EAX,
-                                    _ => false,
-                                };
-                                if written && !line_reads_dest_source(s, REG_EAX) {
-                                    dead = true;
-                                    break;
-                                }
                                 if line_references_reg(s, REG_EAX)
                                     || line_writes_reg_implicitly(s, REG_EAX)
                                 {
@@ -2260,21 +2365,14 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                                     k += 1;
                                     continue;
                                 }
+                                if line_kills_reg(store, infos, k, REG_EAX) {
+                                    dead = true;
+                                    break;
+                                }
                                 if infos[k].is_barrier() {
                                     break;
                                 }
                                 let s = trimmed(store, &infos[k], k);
-                                let written = match infos[k].kind {
-                                    LineKind::Other { dest_reg } => dest_reg == REG_EAX,
-                                    LineKind::Move { dst, .. } => dst == REG_EAX,
-                                    LineKind::LoadEbp { reg, .. } => reg == REG_EAX,
-                                    LineKind::SetCC { reg } => reg == REG_EAX,
-                                    _ => false,
-                                };
-                                if written && !line_reads_dest_source(s, REG_EAX) {
-                                    dead = true;
-                                    break;
-                                }
                                 if line_references_reg(s, REG_EAX)
                                     || line_writes_reg_implicitly(s, REG_EAX)
                                 {
@@ -2327,21 +2425,14 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                                 k += 1;
                                 continue;
                             }
+                            if line_kills_reg(store, infos, k, REG_EAX) {
+                                dead = true;
+                                break;
+                            }
                             if infos[k].is_barrier() {
                                 break;
                             }
                             let s2 = trimmed(store, &infos[k], k);
-                            let written = match infos[k].kind {
-                                LineKind::Other { dest_reg } => dest_reg == REG_EAX,
-                                LineKind::Move { dst, .. } => dst == REG_EAX,
-                                LineKind::LoadEbp { reg, .. } => reg == REG_EAX,
-                                LineKind::SetCC { reg } => reg == REG_EAX,
-                                _ => false,
-                            };
-                            if written && !line_reads_dest_source(s2, REG_EAX) {
-                                dead = true;
-                                break;
-                            }
                             if line_references_reg(s2, REG_EAX)
                                 || line_writes_reg_implicitly(s2, REG_EAX)
                             {
@@ -2414,21 +2505,14 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                                                 m += 1;
                                                 continue;
                                             }
+                                            if line_kills_reg(store, infos, m, REG_EAX) {
+                                                dead = true;
+                                                break;
+                                            }
                                             if infos[m].is_barrier() {
                                                 break;
                                             }
                                             let s2 = trimmed(store, &infos[m], m);
-                                            let written = match infos[m].kind {
-                                                LineKind::Other { dest_reg } => dest_reg == REG_EAX,
-                                                LineKind::Move { dst, .. } => dst == REG_EAX,
-                                                LineKind::LoadEbp { reg, .. } => reg == REG_EAX,
-                                                LineKind::SetCC { reg } => reg == REG_EAX,
-                                                _ => false,
-                                            };
-                                            if written && !line_reads_dest_source(s2, REG_EAX) {
-                                                dead = true;
-                                                break;
-                                            }
                                             if line_references_reg(s2, REG_EAX)
                                                 || line_writes_reg_implicitly(s2, REG_EAX)
                                             {
@@ -5868,7 +5952,14 @@ fn rewrite_alu_slot_source(
 /// (one-operand mul/div families, cltd, string ops, xchg).
 /// Does this line READ `reg` as a source rather than only writing it?
 /// `movl X, %reg` reads reg only if X mentions it; `addl $1, %reg` is a
-/// read-modify-write. Used by the load+move fusion deadness check.
+/// read-modify-write.
+///
+/// Internal helper of [`line_kills_reg`]'s `Other` arm — not a standalone
+/// deadness law.  It is deliberately conservative for anything that is not
+/// `mov`/`lea`/`set` (including `popl`, whose text names the register it
+/// *defines*); callers must not conjoin it with a separate write test, or
+/// that conservatism vetoes true kills.  The complete law is
+/// `line_kills_reg` alone.
 fn line_reads_dest_source(s: &str, reg: RegId) -> bool {
     let mn = s.split_whitespace().next().unwrap_or("");
     if mn.starts_with("mov") || mn.starts_with("lea") || mn.starts_with("set") {
@@ -6458,7 +6549,12 @@ fn line_reg_use_def(store: &LineStore, infos: &[LineInfo], idx: usize) -> (u16, 
                         )
                         .is_some()
                     });
-            let zero_idiom = mnemonic.starts_with("xor")
+            // `xor` AND `sub` self-zero: no data dependency on the old value.
+            // (`line_gpr_byte_use_def` already treats both as pure writes;
+            // treating only `xor` here made `subl %r,%r` report a phantom
+            // read and defeat a kill that the byte-lane oracle correctly
+            // proves.)
+            let zero_idiom = (mnemonic.starts_with("xor") || mnemonic.starts_with("sub"))
                 && line.split_once(',').is_some_and(|(lhs, rhs)| {
                     let lhs = lhs.split_ascii_whitespace().last().unwrap_or("");
                     lhs == rhs.trim()
@@ -8343,6 +8439,10 @@ fn fuse_setcc_branch(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                     k2 += 1;
                     continue;
                 }
+                if line_kills_reg(store, infos, k2, c) {
+                    dead = true;
+                    break;
+                }
                 if infos[k2].is_barrier() {
                     break;
                 }
@@ -8353,17 +8453,6 @@ fn fuse_setcc_branch(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                 // `jc` into Other — is_cond_jcc is the authoritative
                 // mnemonic list.)
                 if is_cond_jcc(s3) {
-                    break;
-                }
-                let written = match infos[k2].kind {
-                    LineKind::Other { dest_reg } => dest_reg == c,
-                    LineKind::Move { dst, .. } => dst == c,
-                    LineKind::LoadEbp { reg, .. } => reg == c,
-                    LineKind::SetCC { reg } => reg == c,
-                    _ => false,
-                };
-                if written && !line_reads_dest_source(s3, c) {
-                    dead = true;
                     break;
                 }
                 if line_references_reg(s3, c) || line_writes_reg_implicitly(s3, c) {
@@ -15928,46 +16017,26 @@ fn find_dead_scratch_after(
                 idx += 1;
                 continue;
             }
+            // `line_kills_reg` is the ONE deadness law and it is complete:
+            // full-width write with no data dependency on the old value
+            // (including `popl` and self-zero `xorl`/`subl`). Check it BEFORE
+            // the barrier test AND before the raw reads bitmap: `popl` is a
+            // barrier (ESP renumbers every (%esp) slot) yet a complete kill of
+            // the popped register — barrier-first order made the Pop arm
+            // unreachable. `line_reg_use_def`'s `zero_idiom` clears `xor`
+            // self-zero uses but not `sub` self-zero, and a self-zero
+            // textually *names* the register it defines, so a reads-first
+            // order would break on the very idiom that proves the kill.
+            if line_kills_reg(store, infos, idx, cand) {
+                return Some(cand);
+            }
             if infos[idx].is_barrier() || infos[idx].kind == LineKind::InlineAsm {
                 break;
             }
             steps += 1;
-            let line = trimmed(store, &infos[idx], idx);
             let (reads, _) = line_reg_use_def(store, infos, idx);
             if (reads & (1u16 << cand)) != 0 {
-                // Self-zero `xorl %cand, %cand` overwrites without reading.
-                let is_cand_zero = if let Some((mn, rest)) = line.split_once(' ')
-                    && mn == "xorl"
-                    && let Some((lo, ro)) = rest.split_once(',')
-                {
-                    lo.trim() == reg32_name(cand) && ro.trim() == reg32_name(cand)
-                } else {
-                    false
-                };
-                if is_cand_zero {
-                    return Some(cand);
-                }
                 break;
-            }
-            let full_overwrite = match infos[idx].kind {
-                LineKind::Move { dst, src } => dst == cand && src != cand,
-                LineKind::LoadEbp {
-                    reg,
-                    size: MoveSize::L,
-                    ..
-                }
-                | LineKind::Pop { reg } => reg == cand,
-                LineKind::Other { dest_reg } if dest_reg == cand => {
-                    let mn = line.split_ascii_whitespace().next().unwrap_or("");
-                    matches!(
-                        mn,
-                        "movl" | "movzbl" | "movzwl" | "movsbl" | "movswl" | "leal"
-                    ) && line.ends_with(reg32_name(cand))
-                }
-                _ => false,
-            };
-            if full_overwrite {
-                return Some(cand);
             }
             idx += 1;
         }
@@ -18152,6 +18221,281 @@ mod tests {
         let out = run_cmov_fold(asm);
         assert!(out.contains("cmovgl %ebx, %eax"), "{out}");
         assert!(!out.contains("movl %eax, %eax"), "{out}");
+    }
+
+    /// Run the whole text peephole pipeline on a fragment, the way the
+    /// driver does.
+    fn run_peephole(asm: &str) -> String {
+        peephole_optimize(asm.to_string())
+    }
+
+    /// `line_kills_reg` is the ONE deadness predicate for every windowed
+    /// scanner in this file, so it is held to the full width contract here:
+    /// a partial write (`movb`/`movw`, `setcc`) is never a kill, a full dword
+    /// write with no read is, and a line that writes nothing is neither.
+    #[test]
+    fn line_kills_reg_is_width_exact_for_every_kind() {
+        let case = |asm: &str, reg: RegId| {
+            let store = LineStore::new(asm.to_string());
+            // `classify_all`, not a bare `classify_line` map, so the test sees
+            // exactly the classification the passes see, including the
+            // frame-proof context that decides `ebp_gpr`.
+            let infos = classify_all(&store);
+            line_kills_reg(&store, &infos, 0, reg)
+        };
+
+        // Full-width, non-reading writes ARE kills.
+        assert!(case("    movl %ecx, %eax", REG_EAX), "register move");
+        assert!(case("    movl -8(%ebp), %eax", REG_EAX), "dword slot load");
+        assert!(case("    popl %eax", REG_EAX), "popl");
+        assert!(
+            case("    movzbl -8(%ebp), %eax", REG_EAX),
+            "movzbl writes all 32 bits"
+        );
+        assert!(
+            case("    movswl -8(%ebp), %eax", REG_EAX),
+            "movswl writes all 32 bits"
+        );
+        assert!(
+            case("    leal -8(%ebp), %eax", REG_EAX),
+            "leal writes all 32 bits"
+        );
+        assert!(case("    movl $1, %eax", REG_EAX), "immediate into dword");
+
+        // Self-zero dword idioms: full-width write, no data dependency on the
+        // old value.  These MUST be kills — the old
+        // `written && !line_reads_dest_source` conjunction vetoed them at all
+        // nine fold sites because the text names the register it defines.
+        assert!(
+            case("    xorl %eax, %eax", REG_EAX),
+            "xorl self-zero is a dword kill"
+        );
+        assert!(
+            case("    xorl %eax,%eax", REG_EAX),
+            "xorl self-zero without space"
+        );
+        assert!(
+            case("    subl %eax, %eax", REG_EAX),
+            "subl self-zero is a dword kill"
+        );
+        assert!(
+            case("    xorl %ecx, %ecx", REG_ECX),
+            "self-zero is per-register"
+        );
+        // Narrow self-zero overwrites only 16/8 bits — NOT dword kills.
+        assert!(
+            !case("    xorw %ax, %ax", REG_EAX),
+            "xorw self-zero keeps 31..16"
+        );
+        assert!(
+            !case("    xorb %al, %al", REG_EAX),
+            "xorb self-zero keeps 31..8"
+        );
+        assert!(
+            !case("    subw %ax, %ax", REG_EAX),
+            "subw self-zero keeps 31..16"
+        );
+
+        // A full-width write whose SOURCE mentions the register CONSUMES the
+        // previous value (address or low-byte read) — not a kill.
+        assert!(
+            !case("    movl (%eax), %eax", REG_EAX),
+            "memory source reads the old value"
+        );
+        assert!(
+            !case("    movzbl %al, %eax", REG_EAX),
+            "movzbl from %al reads the old low byte"
+        );
+        assert!(
+            !case("    leal (%eax), %eax", REG_EAX),
+            "lea address reads the old value"
+        );
+        // …but a source that does NOT mention the register is a clean kill.
+        assert!(
+            case("    movl %ecx, %eax", REG_EAX),
+            "different-source move kills"
+        );
+
+        // Three-operand IMUL is a pure write of dst; two-operand is RMW.
+        assert!(
+            case("    imull $2, %ecx, %eax", REG_EAX),
+            "3-op imull writes full dst"
+        );
+        assert!(
+            !case("    imull $2, %ecx, %eax", REG_ECX),
+            "3-op imull does not kill its source"
+        );
+        assert!(
+            !case("    imull %ecx, %eax", REG_EAX),
+            "2-op imull is RMW on dst"
+        );
+
+        // A trailing comment must not defeat the trailing-operand match
+        // (`syntax_of`, not `trimmed`).
+        assert!(
+            case("    movl $1, %eax # seed", REG_EAX),
+            "trailing comment still kills"
+        );
+        assert!(
+            case("    xorl %eax, %eax # zero", REG_EAX),
+            "trailing comment on self-zero"
+        );
+
+        // Partial writes are NOT kills: the upper bytes stay live, which is
+        // the exact defect this predicate exists to prevent.
+        assert!(
+            !case("    movw -8(%ebp), %ax", REG_EAX),
+            "movw keeps 31..16"
+        );
+        assert!(!case("    movb -8(%ebp), %al", REG_EAX), "movb keeps 31..8");
+        assert!(
+            !case("    movb $1, %al", REG_EAX),
+            "a narrowed immediate is not a dword write"
+        );
+        assert!(!case("    setne %al", REG_EAX), "setcc writes one byte");
+
+        // Lines that write no register at all.
+        assert!(
+            !case("    testl %eax, %eax", REG_EAX),
+            "testl writes nothing"
+        );
+        assert!(!case("    cmpl $1, %eax", REG_EAX), "cmpl writes nothing");
+        assert!(
+            !case("    movl %eax, -8(%ebp)", REG_EAX),
+            "a STORE writes no register"
+        );
+        // Non-self RMW: the previous value is an input, not dead.
+        assert!(
+            !case("    xorl %ecx, %eax", REG_EAX),
+            "xor with a different source is RMW"
+        );
+        assert!(
+            !case("    addl $1, %eax", REG_EAX),
+            "add is RMW on the destination"
+        );
+
+        // The condition is per register, not per line.
+        assert!(
+            !case("    movl -8(%ebp), %eax", REG_ECX),
+            "a different register is untouched"
+        );
+
+        // `REG_NONE` (255) must never match an unclassified line's own
+        // `REG_NONE` dest, nor be treated as a live GP family.
+        assert!(!case("    nop", REG_NONE));
+        assert!(!case("", REG_NONE));
+    }
+
+    /// The constant-into-cmp fold (`movl $I,%C; cmpl %C,%R` -> `cmpl $I,%R`)
+    /// DELETES the `movl`, so it may fire only when `%C` is provably dead. The
+    /// deadness scan walks forward until something reads `%C`, and a PARTIAL
+    /// write must not stop it early: `movb slot,%cl` leaves bits 31..8 of
+    /// `%ecx` holding the seed constant the fold just deleted.
+    ///
+    /// Before the shared `line_kills_reg` predicate the scan matched
+    /// `LineKind::LoadEbp { reg, .. }` structurally, ignoring `size`. With the
+    /// narrow store below it therefore reported `%ecx` dead and this sequence
+    ///
+    ///     movl $42, %ecx
+    ///     cmpl %ecx, %eax
+    ///     movb -8(%ebp), %cl
+    ///     movl %ecx, (%esi)     <- must store 42
+    ///
+    /// shipped as `cmpl $42,%eax; movb ...; incl %eax; movl %ecx,(%esi)` with
+    /// the seed gone, i.e. it stored whatever `%ecx` happened to hold. This
+    /// test fails on that build and passes on this one; the store is what
+    /// makes the difference observable, since no copy propagation can remove
+    /// it and the value is live.
+    ///
+    /// The frame prologue matters: only then does `%ebp` serve as the frame
+    /// pointer and `-8(%ebp)` classify as `LoadEbp` (otherwise the load is an
+    /// indirect access through a data register that happens to be `%ebp`).
+    #[test]
+    fn constant_cmp_fold_needs_a_full_width_kill_not_a_narrow_one() {
+        let prologue = "    pushl %ebp\n    movl %esp, %ebp\n    subl $16, %esp\n";
+        let body = |overwrite: &str| {
+            format!(
+                "f:\n.cfi_startproc\n{prologue}    movl $42, %ecx\n    cmpl %ecx, %eax\n    {overwrite}\n    addl $1, %eax\n    movl %ecx, (%esi)\n    ret\n.cfi_endproc\n"
+            )
+        };
+
+        // Positive control: a DWORD slot load does kill `%ecx`, so the fold
+        // fires and the seed may go. This proves the scan still works.
+        let dword = run_peephole(&body("movl -8(%ebp), %ecx"));
+        assert!(
+            dword.contains("cmpl $42, %eax"),
+            "a dword kill must let the fold fire: {dword}"
+        );
+        assert!(
+            !dword.contains("movl $42, %ecx"),
+            "the seed is dead after a dword load: {dword}"
+        );
+
+        // The defect: a byte or word write does NOT kill the dword, and `%ecx`
+        // is read in full afterwards, so the seed must survive.
+        for narrow in ["movb -8(%ebp), %cl", "movw -8(%ebp), %cx"] {
+            let out = run_peephole(&body(narrow));
+            assert!(
+                out.contains("movl $42, %ecx"),
+                "{narrow} must not be taken for a 32-bit kill: {out}"
+            );
+            assert!(
+                out.contains("movl %ecx, (%esi)"),
+                "the live store must survive: {out}"
+            );
+        }
+    }
+
+    /// The complete `line_kills_reg` law at a real fold site: `popl` and the
+    /// self-zero idioms are kills (the old `written &&
+    /// !line_reads_dest_source` conjunction vetoed every one of them), while a
+    /// full-width write that *reads* the seed (`movzbl %al,%cl`) is not.
+    #[test]
+    fn constant_cmp_fold_accepts_pop_and_self_zero_kills() {
+        let prologue = "    pushl %ebp\n    movl %esp, %ebp\n    subl $16, %esp\n";
+        let body = |overwrite: &str| {
+            format!(
+                "f:\n.cfi_startproc\n{prologue}    movl $42, %ecx\n    cmpl %ecx, %eax\n    {overwrite}\n    addl $1, %eax\n    movl %ecx, (%esi)\n    ret\n.cfi_endproc\n"
+            )
+        };
+
+        // Kills: the seed is dead, the fold fires, the seed movl disappears.
+        for kill in [
+            "popl %ecx",
+            "xorl %ecx, %ecx",
+            "subl %ecx, %ecx",
+            "movl %edx, %ecx",
+            "imull $3, %edx, %ecx",
+        ] {
+            let out = run_peephole(&body(kill));
+            assert!(
+                out.contains("cmpl $42, %eax"),
+                "{kill} must let the fold fire: {out}"
+            );
+            assert!(
+                !out.contains("movl $42, %ecx"),
+                "seed must die after {kill}: {out}"
+            );
+        }
+
+        // Not a kill: `movzbl %cl, %ecx` reads the seed's low byte, so the
+        // seed stays live and the fold must not fire.
+        let reads = run_peephole(&body("movzbl %cl, %ecx"));
+        assert!(
+            reads.contains("movl $42, %ecx"),
+            "a source-mentioning write must keep the seed: {reads}"
+        );
+        assert!(
+            reads.contains("movl %ecx, (%esi)"),
+            "the live store must survive: {reads}"
+        );
+
+        // Narrow self-zero is not a dword kill either.
+        let narrow_zero = run_peephole(&body("xorw %cx, %cx"));
+        assert!(
+            narrow_zero.contains("movl $42, %ecx"),
+            "xorw self-zero must not kill the dword: {narrow_zero}"
+        );
     }
 
     #[test]
