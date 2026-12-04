@@ -1,7 +1,9 @@
 # Backlog delivery plan — 25 bounded fixes
 
-Base: merged PR #1227, `2ae633d6a20007b5ee5a83fe8b82784c116dc312`.
-Status: implementation in progress. The scope below is **25 concrete backlog
+Screening base: merged PR #1227, `2ae633d6a20007b5ee5a83fe8b82784c116dc312`.
+Rebased delivery base: `bad80023316a26da6496cd16d151f0eafb9ecc60`.
+Status: all 25 bounded implementations and compiled mutation checks passed;
+GitHub CI is the final delivery gate. Evidence: [`backlog-25 review`](../docs/reviews/backlog-25.md). The scope below is **25 concrete backlog
 subtasks**, not 25 completed multi-week projects and not 25 passing old ratchets.
 Parent projects remain open unless their full acceptance criteria are met.
 

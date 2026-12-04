@@ -95,6 +95,24 @@ def main() -> int:
                 probe(23, "disabled-vtable-verification", "int f(int x){return x+1;}",
                       ["-fvtable-verify=none"], silent=True)
                 probe(23, "unrelated-option-control", "int f(int x){return x+1;}", [], silent=True)
+                # An accepted compatibility disable is an artifact contract,
+                # not just a clean command line: compare complete ELF objects.
+                object_file = Path(td) / "probe.o"
+                object_images = []
+                statuses = []
+                errors = []
+                for flags in ([], ["-fvtable-verify=none"]):
+                    object_file.unlink(missing_ok=True)
+                    result = subprocess.run([str(cc), *target_flags, *flags, "-c", str(source), "-o", str(object_file)],
+                                            capture_output=True, text=True, env=env, timeout=20)
+                    statuses.append(result.returncode)
+                    errors.append(result.stderr)
+                    object_images.append(object_file.read_bytes() if object_file.exists() else None)
+                ok = statuses == [0, 0] and errors == ["", ""]
+                ok &= object_images[0] is not None and object_images[0] == object_images[1]
+                rows.append(dict(item=23, name="disabled-vtable-ELF-identity", target=target, strict=strict,
+                                 passed=bool(ok), exit=statuses, stderr=errors,
+                                 hashes=[hashlib.sha256(image).hexdigest() if image else None for image in object_images]))
     failed = [r for r in rows if not r["passed"]]
     report = dict(lccc_sha256=hashlib.sha256(lccc.read_bytes()).hexdigest(),
                   targets=[t[0] for t in targets], missing_targets=missing,

@@ -153,21 +153,23 @@ ABI classification, code generation, and debug metadata. Keep this row visible
 until end-to-end support has compiler-oracle, ABI, and layout coverage; see the
 live `_BitInt` item in `backlog.md`.
 
-## Deviations that remain outside the C17/C23 scope
+## Earlier revision boundaries
 
-Measured while building the table above, and left as a scoped item rather than
-fixed here, because they are all in `-std=c89` and none of them affect `c17`,
-`gnu17`, `c23` or `gnu23` (which have no deviations at all):
+The separate `tests/regression/check_backlog25_language.py` gate covers the
+C90/C99/C11 boundaries in strict and GNU modes. The ISO revision now reaches
+both the lexer and preprocessor; a user-defined `__STDC_VERSION__` cannot select
+language syntax. Its 312 GCC 16.2 checks include:
 
-| Probe | c89 | Note |
-|---|---|---|
-| `u8"..."` string literal | LCCC accepts, GCC rejects | C11 prefix, not gated on the revision yet |
-| `restrict` | LCCC accepts, GCC rejects | C99 keyword, not gated on the revision yet |
-| `inline` | LCCC accepts, GCC rejects | C99 keyword, not gated on the revision yet |
-| `//` comments | LCCC accepts, GCC rejects | C99 comment form, not gated on the revision yet |
+- `inline`: a strict C90 identifier, a GNU C90 extension and a C99+ keyword;
+- `restrict`: a C90/GNU90 identifier, a C99+ keyword; reserved aliases remain valid;
+- `u`/`U`/`u8` strings: C11+ or GNU99+, including macros and token pasting;
+- active ordinary `//` comments: rejected in strict C90, without rejecting text
+  inside strings/block comments, inactive groups or system headers.
 
-Closing them needs the standard revision to reach the lexer as a number rather
-than the single `c23` bit it carries today; the work is tracked in `backlog.md`.
+This closes the four earlier C89 acceptance deviations, not all possible
+pre-C17 conformance issues. `_BitInt` and the full-language differential remain
+separate open work. See `docs/reviews/backlog-25.md` for before/after and compiled
+mutation evidence.
 
 ## Method and scope
 

@@ -1132,7 +1132,7 @@ jobs:
           --json "$RUNNER_TEMP/dwarf-locals.json"
         run_gate backlog25_diagnostics python3 tests/regression/check_backlog25_diagnostics.py \
           --lccc target/fastbuild/lccc --gcc gcc-16 --require-cross \
-          --json /tmp/backlog25-diagnostics.json
+          --json "$RUNNER_TEMP/backlog25-diagnostics.json"
         run_gate warning_compat python3 tests/regression/check_warning_compat.py \
         --lccc target/fastbuild/lccc --gcc gcc-16
         run_gate warning_precedence python3 tests/regression/check_warning_precedence.py \

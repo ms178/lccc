@@ -1,0 +1,37 @@
+[
+  {
+    "path": "gcc/c/c-typeck.cc",
+    "revision": "78d4ac73dd391005b895a6148cd9831e28e1208b",
+    "git_blob": "253d5b5ca42518aaeeb8b7ad899bab39e35f06bf",
+    "sha256": "1e6041cdfb7d63da65f2887c81272d4819f101f6920232696365770a2f737423",
+    "url": "https://github.com/gcc-mirror/gcc/blob/78d4ac73dd391005b895a6148cd9831e28e1208b/gcc/c/c-typeck.cc"
+  },
+  {
+    "path": "gcc/c/c-decl.cc",
+    "revision": "78d4ac73dd391005b895a6148cd9831e28e1208b",
+    "git_blob": "2929db0e7fe3cc66b4bf7697c0eab17f3003fda6",
+    "sha256": "89ac8e70a93c1954d83dbcdadc67654d5e119a4e1228d610c9d6f1bcc34afac9",
+    "url": "https://github.com/gcc-mirror/gcc/blob/78d4ac73dd391005b895a6148cd9831e28e1208b/gcc/c/c-decl.cc"
+  },
+  {
+    "path": "gcc/c-family/c-common.cc",
+    "revision": "78d4ac73dd391005b895a6148cd9831e28e1208b",
+    "git_blob": "de057411d6bf58f567819fd506fa1326cf0f7fd6",
+    "sha256": "11110529c9d1dc3b7943540815784796626fd3f5b7a45a1d18e2bf11c090a727",
+    "url": "https://github.com/gcc-mirror/gcc/blob/78d4ac73dd391005b895a6148cd9831e28e1208b/gcc/c-family/c-common.cc"
+  },
+  {
+    "path": "gcc/c-family/c-warn.cc",
+    "revision": "78d4ac73dd391005b895a6148cd9831e28e1208b",
+    "git_blob": "6de072582dfcd79b2e73a0dce329ce5c23d0506e",
+    "sha256": "b3d622aaaf2d9894531f0aec6dfe0095fd821d97970b5bf589c211e7079b3d88",
+    "url": "https://github.com/gcc-mirror/gcc/blob/78d4ac73dd391005b895a6148cd9831e28e1208b/gcc/c-family/c-warn.cc"
+  },
+  {
+    "path": "gcc/c-family/c-attribs.cc",
+    "revision": "78d4ac73dd391005b895a6148cd9831e28e1208b",
+    "git_blob": "d437c55285e374b3a99f42057afa64db16780800",
+    "sha256": "93ac294021a412742e2e378a211e0af5a1f89409799034068aee8a90f690bd7d",
+    "url": "https://github.com/gcc-mirror/gcc/blob/78d4ac73dd391005b895a6148cd9831e28e1208b/gcc/c-family/c-attribs.cc"
+  }
+]
