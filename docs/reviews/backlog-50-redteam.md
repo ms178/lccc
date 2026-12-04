@@ -37,10 +37,19 @@ No full local CI suite was run.
   gate adds 284 signedness/endpoint/bit-field cases on each of four drivers and
   two host logical-mask controls. ARM/RISC-V are compile/diagnostic checks, not
   an assertion of cross-runtime execution.
+- The preserved compiler fails **231** of the expanded expression checks;
+  all of these newly exposed deficits pass after the repair (58 host, 61 i686,
+  56 AArch64 and 56 RISC-V). Existing controls were not deleted.
 - The range proof agrees with an independent arithmetic-modulo exhaustive
-  model over **110,700** small-domain predicate pairs. A focused **160-test sema
-  run** also passed (before the final six-operator classifier adjustment); its
-  ICE callback-count tests reject folding nonconstant controls at all.
+  model over **110,700** small-domain predicate pairs. The final focused
+  **160-test sema run** passes. ICE callback-count tests reject folding
+  nonconstant controls at all.
+- A new **compiled implementation mutation** restores the old ICE body and
+  drops unsigned conversion in the real range module, retaining the new tests:
+  **four fail, 156 controls pass**. Exact source bytes are restored; rebuilding
+  and rerunning restores **160/160**. Separately the selected-effect compound
+  mutant still kills **25/25 effects through 851 assertions**, preserving 29
+  source controls and 64 artifact identities. This is not 25 independent builds.
 - **2,420 GCC division/constant-arm comparisons**, 14 deep-nesting cases and
   18 parser-depth controls pass. The sema-constraint shell gate passes.
 - **64 object-identity controls**, six host runtime controls and 90 precision
@@ -53,12 +62,28 @@ No full local CI suite was run.
 
 ## Measurement scope and remaining acceptance
 
-A Callgrind 3.19.0 screen of the 256-term logical chain under `-Wlogical-op
--fsyntax-only` counted **2,168,221,802** instructions in the preserved compiler
-and **14,380,680** after form-first/early-rejection changes. This screen preceded
-the final classifier adjustment. It establishes the targeted hotspot, not a
-universal compiler speedup, native-program speedup or oracle superiority.
-Final-head paired profiles and hosted exact-trio results are recorded separately.
+Final-code Callgrind 3.19.0 profiles on the local Intel Xeon VM:
+
+| Terms | Explicit `-Wlogical-op`: before → after instructions | `-Wall -Wextra -Werror`: before → after instructions |
+|---:|---:|---:|
+| 64 | 44,750,964 → 6,506,733 | 37,565,319 → 6,707,403 |
+| 128 | 290,444,299 → 8,955,732 | 261,047,422 → 9,332,729 |
+| 256 | 2,168,222,814 → 14,449,030 | 2,049,285,587 → 15,192,878 |
+
+These compile with `-fsyntax-only`; the compiler itself is fastbuild. The
+preserved baseline copy has debug sections stripped. This measures instrumented
+compiler work, **not native elapsed time, generated-program speed, or universal
+linearity**. The 256-term explicit-warning case uses 99.33% fewer instructions.
+The earlier screen (2,168,221,802 → 14,380,680) was intermediate, not the final
+binary measurement.
+
+The alternatives considered were scope/evaluation-state memoization, broader
+unsigned-domain proofs as warnings, and eager scans. Form-first rejection avoids
+new retained state. Fixed-capacity domain probes replace range-sized iteration
+and three vectors; GCC precision guards keep valid mathematical equivalences
+from becoming excess warnings. The 284-case live matrix caught overly broad
+proof-to-warning mappings before publication. No unmeasured cache design is
+claimed faster, and no proof claims every compiler function is optimal.
 
 `check_frontend_scaling.py` adds a correctness-gated hosted measurement: identical
 `-O1 -Wall -Wextra -Werror -fsyntax-only` inputs, 64/256/1024-term AND/OR chains,
@@ -67,13 +92,47 @@ two warmups, nine rotated repetitions, CPU affinity, medians and MAD. Its broad
 linearity. Native O0/O2 counterexamples execute with all three required oracles.
 No missing/version-nearby compiler can enter this timing gate.
 
-The repaired parent `77ea31a` CI completed **28 success / 3 conditional skips**.
-Its IPA timing used GCC 16.2.0, Clang 23.1.6 and authenticated ICX 2026.2.1.
-These results do not validate the new production changes. Local exact Clang/ICX
-provisioning and artifact download are blocked by this sandbox's allowed-host
-network boundary (TLS EOF after redirects / Intel access); no substitute was
-used and no local exact-trio timing is claimed. The new-head hosted CI, including
-the new scaling gate, is still the final acceptance requirement.
+The new **code head `c4ad7530e9b8`** passed the exact-trio IPA/scaling job
+[145374670462](https://github.com/ms178/lccc/actions/runs/47428300780/job/145374670462).
+The host was an Intel Xeon 6975P-C, pinned to CPU 0. GCC **16.2.0**, Clang
+**23.1.6** and freshly authenticated Intel **2026.2.1** all executed, including
+**eight O0/O2 native value controls**. No timing/correctness leg was skipped.
+
+| Source | Terms | LCCC median ms | GCC median ms | Clang median ms | ICX median ms |
+|---|---:|---:|---:|---:|---:|
+| AND | 64 | 3.507 | 6.514 | 7.339 | 11.581 |
+| AND | 256 | 4.284 | 7.026 | 7.724 | 12.068 |
+| AND | 1024 | 9.314 | 9.189 | 9.347 | 14.180 |
+| OR | 64 | 3.511 | 6.491 | 7.392 | 11.717 |
+| OR | 256 | 4.268 | 6.844 | 7.705 | 12.036 |
+| OR | 1024 | 9.602 | 8.715 | 9.346 | 14.216 |
+
+Nine rotated samples, two warmups; MAD and exact identities are in
+`engineering/evidence/backlog-50/redteam.json`. LCCC's 4x-input time ratios are
+**2.174x AND / 2.250x OR**. These are short frontend cases with startup costs,
+not a general speed ranking: at 1024 terms GCC is faster in both rows.
+
+The earlier `77ea31a` CI completed **28 success / 3 conditional skips**, with
+**91 notice / zero warning / zero failure annotations**. At this record's
+capture, code head `c4ad753` has **29 successes, five explicit conditional skips
+and one ongoing research job**, with no failed check. This is not a prediction
+that the later evidence-head CI is green; the final check/annotation audit is
+posted on PR #1230 after that head completes.
+
+Local exact Clang/ICX provisioning and artifact download are blocked by the
+sandbox's allowed-host network boundary (TLS EOF after redirects / Intel
+access). No substitute was used, and no local exact-trio timing is claimed.
+Local native counterexamples also pass with the before/candidate/GCC binaries
+at O0/O2. GDB 18.1 stops at `a(x=-2147483648)`, displays the argument and caller,
+then exits normally. Objtool/pahole are unavailable locally; no new ABI-layout
+optimization or inspection with those tools is claimed.
 
 Current reproduction/workflow/mutation overrides now request **8 GiB**. Dated
 4 GiB measurement records remain historical facts, not current instructions.
+
+The durable red-team evidence records source/binary/log hashes, the two compiled
+mutation experiments, final profiles, live-oracle before/after identities and
+hosted exact-version observations. Latest GCC/LLVM source research is pinned
+there separately from executed release-oracle evidence. The one formatting
+failure on `cfc5487` was fixed by module ordering in `c4ad753`; gates were not
+weakened or skipped to make it pass.
