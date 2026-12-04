@@ -412,3 +412,21 @@ samples, short-sample flags, CPU affinity, toolchain identities, source/binary
 hashes and the exact git head are preserved; metadata is not independent
 engineering approval. Published wins must be bounded to these workloads and
 include losing rows, not just the best ratios.
+
+### Strict FP oracle configuration
+
+Hosted validation reached a failure in the **ICX stencil oracle**, before the
+LCCC modes. ICX's default optimization model permits value-unsafe FP changes;
+`-ffp-contract=off` alone is not a strict ordered-sum contract. A diagnostic
+attempt to combine `-fp-model=precise` with `-ffp-contract=off` was correctly
+rejected under `-Werror` as an overriding-option conflict. No warning was
+suppressed.
+
+The stencil oracle now uses the repository's existing Intel strict policy,
+`-fno-fast-math -fp-model=strict`; GCC/Clang use
+`-fno-fast-math -ffp-contract=off`. The bit-exact assertion is unchanged.
+The original ICX option set is retained as a **labeled non-strict-model
+control**: only an explicitly diagnosed ordered-sum mismatch is an accepted
+negative control, not an arbitrary crash; the strict run must pass separately.
+Its exact flags, exit status and observed values are included in the hosted
+receipt. Integer prefix timings keep their unchanged common options.

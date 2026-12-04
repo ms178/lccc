@@ -107,6 +107,13 @@ def stencil_codegen(compiler: str, flags: list[str], arch: str, packed: bool, tm
         raise ValueError("SSE2-only stencil emitted VEX")
 
 
+def stencil_oracle_flags(intel: bool) -> list[str]:
+    # ICX defaults permit value-unsafe FP optimization. Match the repository's
+    # strict FP oracle policy; combining fp-model with ffp-contract produces
+    # an overriding-option warning, so do not suppress that warning or mix them.
+    return ["-fno-fast-math", "-fp-model=strict"] if intel else ["-fno-fast-math", "-ffp-contract=off"]
+
+
 def self_test() -> None:
     valid = "\n".join(f"[VEC-SCAN] fn={name} U32 Add inclusive prefix, Distance guard" for name in sorted(POSITIVE) for _ in range(SCAN_COUNTS[name]))
     validate_trace(valid, True)
@@ -131,7 +138,9 @@ def self_test() -> None:
         pass
     else:
         raise AssertionError("failing producer accepted")
-    print("prefix-scan harness negative controls PASS (6)")
+    assert stencil_oracle_flags(True) == ["-fno-fast-math", "-fp-model=strict"]
+    assert stencil_oracle_flags(False) == ["-fno-fast-math", "-ffp-contract=off"]
+    print("prefix-scan harness negative controls PASS (6); strict FP option policy PASS")
 
 
 def main() -> None:
@@ -172,18 +181,27 @@ def main() -> None:
             if run([str(binary)], env).stdout.strip() != EXPECTED:
                 raise ValueError(f"{cc}: oracle checksum disagreement")
             report["runtime"].append({"compiler": cc, "arch": "x86_64", "mode": "oracle"})
-            run([cc, "-O2", *COMMON, "-ffp-contract=off", str(STENCIL_SOURCE), "-o", str(binary)], env)
-            print(f"stencil-affine exact oracle {cc}", flush=True)
+            if cc == args.icx:
+                # Keep the original failing configuration as a labeled model
+                # control, not the strict oracle. Only the diagnostic ordered-
+                # sum trap is an accepted negative control; other crashes fail.
+                run([cc, "-O2", *COMMON, "-ffp-contract=off", str(STENCIL_SOURCE), "-o", str(binary)], env)
+                probe = subprocess.run([str(binary)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+                if (probe.returncode and (probe.returncode != -4 or "stencil-affine ordered sum got=" not in probe.stderr)) or (not probe.returncode and probe.stdout.strip() != "stencil-affine ok"):
+                    raise RuntimeError(f"unexpected ICX default-model control failure: {probe.returncode} {probe.stdout} {probe.stderr}")
+                observation = {"flags": ["-ffp-contract=off"], "exit": probe.returncode,
+                               "stdout": probe.stdout.strip(), "stderr": probe.stderr.strip(),
+                               "scope": "non-strict FP model control, NOT the strict semantic oracle"}
+                report["stencil_affine"]["icx_default_model_control"] = observation
+                print("ICX default FP-model control: " + json.dumps(observation), flush=True)
+            fp_flags = stencil_oracle_flags(cc == args.icx)
+            report["stencil_affine"].setdefault("oracle_flags", {})[cc] = fp_flags
+            run([cc, "-O2", *COMMON, *fp_flags, str(STENCIL_SOURCE), "-o", str(binary)], env)
+            print(f"stencil-affine exact oracle {cc} {fp_flags}", flush=True)
             try:
                 oracle_output = run([str(binary)], env).stdout.strip()
             except RuntimeError as error:
-                # Diagnose FP-model differences without accepting a failed
-                # producer or weakening the bit-exact ordered-sum assertion.
-                if cc == args.icx:
-                    run([cc, "-O2", *COMMON, "-fp-model=precise", "-ffp-contract=off", str(STENCIL_SOURCE), "-o", str(binary)], env)
-                    control = run([str(binary)], env).stdout.strip()
-                    print(f"ICX explicit precise-model diagnostic: {control}", flush=True)
-                raise RuntimeError(f"stencil oracle {cc} failed: {error}") from error
+                raise RuntimeError(f"strict stencil oracle {cc} failed: {error}") from error
             if oracle_output != "stencil-affine ok":
                 raise ValueError(f"{cc}: stencil affine oracle disagreement")
             report["stencil_affine"]["runtime"].append({"compiler": cc, "mode": "oracle"})
