@@ -210,8 +210,8 @@ ROWS: tuple[Row, ...] = (
       source="icf", view="symbols", link=True,
       expect=(r":\s+([0-9a-f]{16})\s+\d+ FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+fa\n.*:\s+\1\s+\d+ FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+fb",)),
     # ---- tolerated: accepted with a warning, nothing acts on it ------------------
-    R("-Wshadow", "tolerated", "no shadowing diagnostics are produced", source="shadow",
-      message=r"tolerated but not implemented"),
+    R("-Wshadow", "implemented", "lexical shadowing diagnostics name the hidden binding",
+      source="shadow", view="diag", expect=(r"shadows.*\[-Wshadow\]",)),
     R("-Wmaybe-uninitialized", "tolerated", "no maybe-uninitialized diagnostics are produced",
       message=r"tolerated but not implemented"),
     R("-gz", "tolerated", "debug sections are not compressed", message=r"not supported"),

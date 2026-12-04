@@ -76,6 +76,15 @@ PROBES = [
      "'const' attribute on function returning 'void'", False),
     ('pure-void', 'void __attribute__((pure)) v(void){}',
      "'pure' attribute on function returning 'void'", False),
+    ('wur-object', 'int x __attribute__((warn_unused_result));',
+     "'warn_unused_result' attribute only applies to function types", False),
+    ('wur-void', 'void f(void)__attribute__((warn_unused_result));',
+     "'warn_unused_result' attribute ignored", False),
+    ('wur-void-definition', '__attribute__((warn_unused_result)) void f(void){}',
+     "'warn_unused_result' attribute ignored", False),
+    ('ok-deprecated-explicit-inventory', 'int x __attribute__((deprecated));', None, True),
+    ('ok-unavailable-explicit-inventory', 'int x __attribute__((unavailable));', None, True),
+    ('ok-wur-explicit-inventory', 'int f(void)__attribute__((warn_unused_result));', None, True),
     # accepted forms: gcc silent, lccc silent (inventory stays behind -W)
     ('ok-struct-packed', 'struct __attribute__((packed)) S{int a;};', None, False),
     ('ok-fn-noreturn', 'void __attribute__((noreturn)) h(void){}', None, False),
@@ -178,7 +187,7 @@ PROBES = [
 # dispatcher gaining a handler (the gate re-probes both directions).
 UNIMPLEMENTED = sorted(set("""
 access alloc_align alloc_size artificial assume assume_aligned btf_decl_tag btf_type_tag
-cf_check copy deprecated expected_throw
+cf_check copy expected_throw
 fallthrough fd_arg fd_arg_read fd_arg_write flag_enum flatten format
 format_arg hot indirect_branch indirect_return leaf malloc
 may_alias no_address_safety_analysis
@@ -189,8 +198,8 @@ nonstring nothrow null_terminated_string_arg objc_nullability objc_root_class
 patchable_function_entry reproducible returns_nonnull returns_twice sentinel
 signed_bool_precision simd strict_flex_array tainted_args
 target_version transaction_callable transaction_may_cancel_outer transaction_pure
-transaction_safe transaction_safe_dynamic transaction_unsafe unavailable unsequenced
-vector_mask warn_if_not_aligned warn_unused warn_unused_result
+transaction_safe transaction_safe_dynamic transaction_unsafe unsequenced
+vector_mask warn_if_not_aligned warn_unused
 """.split()))
 
 # These system headers use GCC's underscored spelling of attributes (notably

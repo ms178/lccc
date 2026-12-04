@@ -1,0 +1,2767 @@
+{
+  "schema": 1,
+  "oracle": "GCC 16.2.0, -std=gnu23 -O0 -S; per-row flags override defaults",
+  "cases": [
+    {
+      "item": 7,
+      "name": "redteam/const-local",
+      "source": "void f(void){const int x=300;unsigned char y=x;(void)y;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "conversion",
+          "message": "conversion from 'int' to 'unsigned char' may change value [-Wconversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/const-global",
+      "source": "const int x=300;unsigned char y=x;",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "unsigned conversion from 'int' to 'unsigned char' changes value from '300' to '44' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/volatileconst",
+      "source": "volatile const int x=300;void f(void){unsigned char y=x;(void)y;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "conversion",
+          "message": "conversion from 'int' to 'unsigned char' may change value [-Wconversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/conditional-conv",
+      "source": "unsigned f(int i,unsigned u,int c){return c?i:u;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "sign-conversion",
+          "message": "conversion to 'unsigned int' from 'int' may change the sign of the result [-Wsign-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/conditional-narrow",
+      "source": "unsigned char f(unsigned char a,unsigned char b,int c){return c?a:b;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/compound-conv",
+      "source": "void f(int i){unsigned char a=0;a+=i;(void)a;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "conversion",
+          "message": "conversion from 'int' to 'unsigned char' may change value [-Wconversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/compound-safe",
+      "source": "void f(unsigned char i){unsigned char a=0;a+=i;(void)a;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/compound-const",
+      "source": "void f(void){unsigned char a=0;a+=300;(void)a;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "conversion",
+          "message": "conversion from 'int' to 'unsigned char' may change value [-Wconversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/comparison-signed",
+      "source": "int f(int i,unsigned u){return i<u;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 8,
+      "name": "redteam/unused-arg-error-parent",
+      "source": "unsigned f(int x){return x;}",
+      "flags": [
+        "-Werror=conversion",
+        "-Wno-error=conversion"
+      ],
+      "exit": 1,
+      "diagnostics": [
+        {
+          "severity": "error",
+          "kind": "sign-conversion",
+          "message": "conversion to 'unsigned int' from 'int' may change the sign of the result [-Werror=sign-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 13,
+      "name": "redteam/unused-arg-demotion-1",
+      "source": "int f(int x){return 1;}",
+      "flags": [
+        "-Werror=unused",
+        "-Wextra",
+        "-Wno-error=unused-parameter"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "unused-parameter",
+          "message": "unused parameter 'x' [-Wunused-parameter]"
+        }
+      ]
+    },
+    {
+      "item": 5,
+      "name": "redteam/shadow-enum-new",
+      "source": "int X;int f(void){enum {X=2};return X;}",
+      "flags": [
+        "-Wshadow"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "shadow",
+          "message": "declaration of 'X' shadows a global declaration [-Wshadow]"
+        }
+      ]
+    },
+    {
+      "item": 5,
+      "name": "redteam/shadow-nested-new",
+      "source": "int f(void);int g(void){int f(void){return 1;}return f();}",
+      "flags": [
+        "-Wshadow"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "shadow",
+          "message": "declaration of 'f' shadows a global declaration [-Wshadow]"
+        }
+      ]
+    },
+    {
+      "item": 13,
+      "name": "redteam/proto-param-unused",
+      "source": "int f(int x __attribute__((unused)));int f(int x){return 1;}",
+      "flags": [
+        "-Wunused-parameter"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "unused-parameter",
+          "message": "unused parameter 'x' [-Wunused-parameter]"
+        }
+      ]
+    },
+    {
+      "item": 13,
+      "name": "redteam/kr-param-unused",
+      "source": "int f(x) int x __attribute__((unused)); {return 1;}",
+      "flags": [
+        "-std=gnu17",
+        "-Wunused-parameter"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 13,
+      "name": "redteam/kr-param-used",
+      "source": "int f(x) int x; {return x;}",
+      "flags": [
+        "-std=gnu17",
+        "-Wunused-parameter"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 14,
+      "name": "redteam/no-param-leak",
+      "source": "__attribute__((deprecated)) int f(int x){return x;}int g(int y){return y;}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 16,
+      "name": "redteam/wur-object",
+      "source": "int x __attribute__((warn_unused_result));",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "attributes",
+          "message": "'warn_unused_result' attribute only applies to function types [-Wattributes]"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "name": "redteam/wur-void",
+      "source": "__attribute__((warn_unused_result)) void f(void){}void g(void){f();}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "attributes",
+          "message": "'warn_unused_result' attribute ignored [-Wattributes]"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "name": "redteam/wur-ptr",
+      "source": "int (*p)(void)__attribute__((warn_unused_result));void g(void){p();}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "unused-result",
+          "message": "ignoring return value of function declared with attribute 'warn_unused_result' [-Wunused-result]"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "name": "redteam/wur-typedef",
+      "source": "typedef int F(void)__attribute__((warn_unused_result));F *p;void g(void){p();}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "unused-result",
+          "message": "ignoring return value of function declared with attribute 'warn_unused_result' [-Wunused-result]"
+        }
+      ]
+    },
+    {
+      "item": 14,
+      "name": "redteam/dep-local-scope",
+      "source": "int x;void f(void){{extern int x __attribute__((deprecated));}int y=x;(void)y;}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "deprecated-declarations",
+          "message": "'x' is deprecated [-Wdeprecated-declarations]"
+        }
+      ]
+    },
+    {
+      "item": 14,
+      "name": "redteam/dep-local-call",
+      "source": "int x;void f(void){{extern int x __attribute__((deprecated));int y=x;(void)y;}}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "deprecated-declarations",
+          "message": "'x' is deprecated [-Wdeprecated-declarations]"
+        }
+      ]
+    },
+    {
+      "item": 9,
+      "name": "redteam/enum-range",
+      "source": "enum E{A=1,B=3};int f(enum E e){switch(e){case 0 ... 4:return 1;}return 0;}",
+      "flags": [
+        "-Wswitch-enum"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "switch-enum",
+          "message": "case value '0' not in enumerated type 'enum E' [-Wswitch-enum]"
+        },
+        {
+          "severity": "warning",
+          "kind": "switch-enum",
+          "message": "case value '4' not in enumerated type 'enum E' [-Wswitch-enum]"
+        }
+      ]
+    },
+    {
+      "item": 9,
+      "name": "redteam/enum-used",
+      "source": "enum E{A,B __attribute__((unused))};int f(enum E e){switch(e){case A:return 1;}return 0;}",
+      "flags": [
+        "-Wswitch"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 6,
+      "name": "redteam/overflow-dead",
+      "source": "int f(void){unsigned char a=0;if(0)a=300;return a;}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "unsigned conversion from 'int' to 'unsigned char' changes value from '300' to '44' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 6,
+      "name": "redteam/overflow-shortcircuit",
+      "source": "int f(void){unsigned char a=0;return 0&&(a=300);}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 6,
+      "name": "redteam/overflow-sizeof",
+      "source": "int f(void){return sizeof((unsigned char[]){300});}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/conv-sizeof",
+      "source": "int f(double x){return sizeof((int[]){x});}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 11,
+      "name": "redteam/cast-qual-array",
+      "source": "int (*f(const int (*p)[3]))[3]{return (int(*)[3])p;}",
+      "flags": [
+        "-Wcast-qual"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 11,
+      "name": "redteam/cast-qual-atomic",
+      "source": "_Atomic int *f(int *p){return (_Atomic int*)p;}",
+      "flags": [
+        "-Wcast-qual"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 16,
+      "name": "redteam/wur-(long)f()",
+      "source": "int f(void)__attribute__((warn_unused_result));void g(void){(long)f();}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "unused-result",
+          "message": "ignoring return value of 'f' declared with attribute 'warn_unused_result' [-Wunused-result]"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "name": "redteam/wur-(short)f()",
+      "source": "int f(void)__attribute__((warn_unused_result));void g(void){(short)f();}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "unused-result",
+          "message": "ignoring return value of 'f' declared with attribute 'warn_unused_result' [-Wunused-result]"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "name": "redteam/wur-(_Bool)f()",
+      "source": "int f(void)__attribute__((warn_unused_result));void g(void){(_Bool)f();}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 16,
+      "name": "redteam/wur-f()+0",
+      "source": "int f(void)__attribute__((warn_unused_result));void g(void){f()+0;}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "unused-result",
+          "message": "ignoring return value of 'f' declared with attribute 'warn_unused_result' [-Wunused-result]"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "name": "redteam/wur-f()+1",
+      "source": "int f(void)__attribute__((warn_unused_result));void g(void){f()+1;}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 16,
+      "name": "redteam/wur-!f()",
+      "source": "int f(void)__attribute__((warn_unused_result));void g(void){!f();}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 16,
+      "name": "redteam/wur-({f();})",
+      "source": "int f(void)__attribute__((warn_unused_result));void g(void){({f();});}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 16,
+      "name": "redteam/wur-(0,f())",
+      "source": "int f(void)__attribute__((warn_unused_result));void g(void){(0,f());}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "unused-result",
+          "message": "ignoring return value of 'f' declared with attribute 'warn_unused_result' [-Wunused-result]"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "name": "redteam/wur-(void)(long)f()",
+      "source": "int f(void)__attribute__((warn_unused_result));void g(void){(void)(long)f();}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "unused-result",
+          "message": "ignoring return value of 'f' declared with attribute 'warn_unused_result' [-Wunused-result]"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "name": "redteam/wur-0&&f()",
+      "source": "int f(void)__attribute__((warn_unused_result));void g(void){0&&f();}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 16,
+      "name": "redteam/wur-1&&f()",
+      "source": "int f(void)__attribute__((warn_unused_result));void g(void){1&&f();}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 16,
+      "name": "redteam/wur-0?f():f()",
+      "source": "int f(void)__attribute__((warn_unused_result));void g(void){0?f():f();}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "unused-result",
+          "message": "ignoring return value of 'f' declared with attribute 'warn_unused_result' [-Wunused-result]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned char--1",
+      "source": "unsigned char f(void){return -1;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "sign-conversion",
+          "message": "unsigned conversion from 'int' to 'unsigned char' changes value from '-1' to '255' [-Wsign-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned char--129",
+      "source": "unsigned char f(void){return -129;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "unsigned conversion from 'int' to 'unsigned char' changes value from '-129' to '127' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned char-255",
+      "source": "unsigned char f(void){return 255;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned char-256",
+      "source": "unsigned char f(void){return 256;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "unsigned conversion from 'int' to 'unsigned char' changes value from '256' to '0' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned char-2147483648U",
+      "source": "unsigned char f(void){return 2147483648U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "conversion from 'unsigned int' to 'unsigned char' changes value from '2147483648' to '0' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned char-0U-1U",
+      "source": "unsigned char f(void){return 0U-1U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "conversion from 'unsigned int' to 'unsigned char' changes value from '4294967295' to '255' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned char-~0ULL",
+      "source": "unsigned char f(void){return ~0ULL;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "conversion from 'long long unsigned int' to 'unsigned char' changes value from '18446744073709551615' to '255' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned char-(__int128)1<<100",
+      "source": "unsigned char f(void){return (__int128)1<<100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "unsigned conversion from '__int128' to 'unsigned char' changes value from '0x10000000000000000000000000' to '0' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned char-~(unsigned __int128)0",
+      "source": "unsigned char f(void){return ~(unsigned __int128)0;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "conversion from '__int128 unsigned' to 'unsigned char' changes value from '0xffffffffffffffffffffffffffffffff' to '255' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned char--1.5",
+      "source": "unsigned char f(void){return -1.5;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "float-conversion",
+          "message": "conversion from 'double' to 'unsigned char' changes the value of '-1.5e+0' [-Wfloat-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned char-1e100",
+      "source": "unsigned char f(void){return 1e100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-signed char--1",
+      "source": "signed char f(void){return -1;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-signed char--129",
+      "source": "signed char f(void){return -129;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "overflow in conversion from 'int' to 'signed char' changes value from '-129' to '127' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-signed char-255",
+      "source": "signed char f(void){return 255;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "conversion",
+          "message": "conversion from 'int' to 'signed char' changes value from '255' to '-1' [-Wconversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-signed char-256",
+      "source": "signed char f(void){return 256;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "overflow in conversion from 'int' to 'signed char' changes value from '256' to '0' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-signed char-2147483648U",
+      "source": "signed char f(void){return 2147483648U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "overflow in conversion from 'unsigned int' to 'signed char' changes value from '2147483648' to '0' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-signed char-0U-1U",
+      "source": "signed char f(void){return 0U-1U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "overflow in conversion from 'unsigned int' to 'signed char' changes value from '4294967295' to '-1' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-signed char-~0ULL",
+      "source": "signed char f(void){return ~0ULL;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "overflow in conversion from 'long long unsigned int' to 'signed char' changes value from '18446744073709551615' to '-1' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-signed char-(__int128)1<<100",
+      "source": "signed char f(void){return (__int128)1<<100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "overflow in conversion from '__int128' to 'signed char' changes value from '0x10000000000000000000000000' to '0' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-signed char-~(unsigned __int128)0",
+      "source": "signed char f(void){return ~(unsigned __int128)0;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "overflow in conversion from '__int128 unsigned' to 'signed char' changes value from '0xffffffffffffffffffffffffffffffff' to '-1' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-signed char--1.5",
+      "source": "signed char f(void){return -1.5;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "float-conversion",
+          "message": "conversion from 'double' to 'signed char' changes value from '-1.5e+0' to '-1' [-Wfloat-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-signed char-1e100",
+      "source": "signed char f(void){return 1e100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-short--1",
+      "source": "short f(void){return -1;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-short--129",
+      "source": "short f(void){return -129;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-short-255",
+      "source": "short f(void){return 255;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-short-256",
+      "source": "short f(void){return 256;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-short-2147483648U",
+      "source": "short f(void){return 2147483648U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "overflow in conversion from 'unsigned int' to 'short int' changes value from '2147483648' to '0' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-short-0U-1U",
+      "source": "short f(void){return 0U-1U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "overflow in conversion from 'unsigned int' to 'short int' changes value from '4294967295' to '-1' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-short-~0ULL",
+      "source": "short f(void){return ~0ULL;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "overflow in conversion from 'long long unsigned int' to 'short int' changes value from '18446744073709551615' to '-1' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-short-(__int128)1<<100",
+      "source": "short f(void){return (__int128)1<<100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "overflow in conversion from '__int128' to 'short int' changes value from '0x10000000000000000000000000' to '0' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-short-~(unsigned __int128)0",
+      "source": "short f(void){return ~(unsigned __int128)0;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "overflow in conversion from '__int128 unsigned' to 'short int' changes value from '0xffffffffffffffffffffffffffffffff' to '-1' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-short--1.5",
+      "source": "short f(void){return -1.5;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "float-conversion",
+          "message": "conversion from 'double' to 'short int' changes value from '-1.5e+0' to '-1' [-Wfloat-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-short-1e100",
+      "source": "short f(void){return 1e100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-int--1",
+      "source": "int f(void){return -1;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-int--129",
+      "source": "int f(void){return -129;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-int-255",
+      "source": "int f(void){return 255;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-int-256",
+      "source": "int f(void){return 256;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-int-2147483648U",
+      "source": "int f(void){return 2147483648U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "sign-conversion",
+          "message": "signed conversion from 'unsigned int' to 'int' changes value from '2147483648' to '-2147483648' [-Wsign-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-int-0U-1U",
+      "source": "int f(void){return 0U-1U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "sign-conversion",
+          "message": "signed conversion from 'unsigned int' to 'int' changes value from '4294967295' to '-1' [-Wsign-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-int-~0ULL",
+      "source": "int f(void){return ~0ULL;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "overflow in conversion from 'long long unsigned int' to 'int' changes value from '18446744073709551615' to '-1' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-int-(__int128)1<<100",
+      "source": "int f(void){return (__int128)1<<100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "overflow in conversion from '__int128' to 'int' changes value from '0x10000000000000000000000000' to '0' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-int-~(unsigned __int128)0",
+      "source": "int f(void){return ~(unsigned __int128)0;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "overflow in conversion from '__int128 unsigned' to 'int' changes value from '0xffffffffffffffffffffffffffffffff' to '-1' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-int--1.5",
+      "source": "int f(void){return -1.5;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "float-conversion",
+          "message": "conversion from 'double' to 'int' changes value from '-1.5e+0' to '-1' [-Wfloat-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-int-1e100",
+      "source": "int f(void){return 1e100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned--1",
+      "source": "unsigned f(void){return -1;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "sign-conversion",
+          "message": "unsigned conversion from 'int' to 'unsigned int' changes value from '-1' to '4294967295' [-Wsign-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned--129",
+      "source": "unsigned f(void){return -129;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "sign-conversion",
+          "message": "unsigned conversion from 'int' to 'unsigned int' changes value from '-129' to '4294967167' [-Wsign-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned-255",
+      "source": "unsigned f(void){return 255;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned-256",
+      "source": "unsigned f(void){return 256;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned-2147483648U",
+      "source": "unsigned f(void){return 2147483648U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned-0U-1U",
+      "source": "unsigned f(void){return 0U-1U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned-~0ULL",
+      "source": "unsigned f(void){return ~0ULL;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "conversion from 'long long unsigned int' to 'unsigned int' changes value from '18446744073709551615' to '4294967295' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned-(__int128)1<<100",
+      "source": "unsigned f(void){return (__int128)1<<100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "unsigned conversion from '__int128' to 'unsigned int' changes value from '0x10000000000000000000000000' to '0' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned-~(unsigned __int128)0",
+      "source": "unsigned f(void){return ~(unsigned __int128)0;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "conversion from '__int128 unsigned' to 'unsigned int' changes value from '0xffffffffffffffffffffffffffffffff' to '4294967295' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned--1.5",
+      "source": "unsigned f(void){return -1.5;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "float-conversion",
+          "message": "conversion from 'double' to 'unsigned int' changes the value of '-1.5e+0' [-Wfloat-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned-1e100",
+      "source": "unsigned f(void){return 1e100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-long long--1",
+      "source": "long long f(void){return -1;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-long long--129",
+      "source": "long long f(void){return -129;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-long long-255",
+      "source": "long long f(void){return 255;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-long long-256",
+      "source": "long long f(void){return 256;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-long long-2147483648U",
+      "source": "long long f(void){return 2147483648U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-long long-0U-1U",
+      "source": "long long f(void){return 0U-1U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-long long-~0ULL",
+      "source": "long long f(void){return ~0ULL;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "sign-conversion",
+          "message": "signed conversion from 'long long unsigned int' to 'long long int' changes value from '18446744073709551615' to '-1' [-Wsign-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-long long-(__int128)1<<100",
+      "source": "long long f(void){return (__int128)1<<100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "overflow in conversion from '__int128' to 'long long int' changes value from '0x10000000000000000000000000' to '0' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-long long-~(unsigned __int128)0",
+      "source": "long long f(void){return ~(unsigned __int128)0;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "overflow in conversion from '__int128 unsigned' to 'long long int' changes value from '0xffffffffffffffffffffffffffffffff' to '-1' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-long long--1.5",
+      "source": "long long f(void){return -1.5;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "float-conversion",
+          "message": "conversion from 'double' to 'long long int' changes value from '-1.5e+0' to '-1' [-Wfloat-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-long long-1e100",
+      "source": "long long f(void){return 1e100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned long long--1",
+      "source": "unsigned long long f(void){return -1;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "sign-conversion",
+          "message": "unsigned conversion from 'int' to 'long long unsigned int' changes value from '-1' to '18446744073709551615' [-Wsign-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned long long--129",
+      "source": "unsigned long long f(void){return -129;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "sign-conversion",
+          "message": "unsigned conversion from 'int' to 'long long unsigned int' changes value from '-129' to '18446744073709551487' [-Wsign-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned long long-255",
+      "source": "unsigned long long f(void){return 255;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned long long-256",
+      "source": "unsigned long long f(void){return 256;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned long long-2147483648U",
+      "source": "unsigned long long f(void){return 2147483648U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned long long-0U-1U",
+      "source": "unsigned long long f(void){return 0U-1U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned long long-~0ULL",
+      "source": "unsigned long long f(void){return ~0ULL;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned long long-(__int128)1<<100",
+      "source": "unsigned long long f(void){return (__int128)1<<100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "unsigned conversion from '__int128' to 'long long unsigned int' changes value from '0x10000000000000000000000000' to '0' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned long long-~(unsigned __int128)0",
+      "source": "unsigned long long f(void){return ~(unsigned __int128)0;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "overflow",
+          "message": "conversion from '__int128 unsigned' to 'long long unsigned int' changes value from '0xffffffffffffffffffffffffffffffff' to '18446744073709551615' [-Woverflow]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned long long--1.5",
+      "source": "unsigned long long f(void){return -1.5;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "float-conversion",
+          "message": "conversion from 'double' to 'long long unsigned int' changes the value of '-1.5e+0' [-Wfloat-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned long long-1e100",
+      "source": "unsigned long long f(void){return 1e100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-__int128--1",
+      "source": "__int128 f(void){return -1;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-__int128--129",
+      "source": "__int128 f(void){return -129;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-__int128-255",
+      "source": "__int128 f(void){return 255;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-__int128-256",
+      "source": "__int128 f(void){return 256;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-__int128-2147483648U",
+      "source": "__int128 f(void){return 2147483648U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-__int128-0U-1U",
+      "source": "__int128 f(void){return 0U-1U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-__int128-~0ULL",
+      "source": "__int128 f(void){return ~0ULL;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-__int128-(__int128)1<<100",
+      "source": "__int128 f(void){return (__int128)1<<100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-__int128-~(unsigned __int128)0",
+      "source": "__int128 f(void){return ~(unsigned __int128)0;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "sign-conversion",
+          "message": "signed conversion from '__int128 unsigned' to '__int128' changes value from '0xffffffffffffffffffffffffffffffff' to '-1' [-Wsign-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-__int128--1.5",
+      "source": "__int128 f(void){return -1.5;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "float-conversion",
+          "message": "conversion from 'double' to '__int128' changes value from '-1.5e+0' to '-1' [-Wfloat-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-__int128-1e100",
+      "source": "__int128 f(void){return 1e100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned __int128--1",
+      "source": "unsigned __int128 f(void){return -1;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "sign-conversion",
+          "message": "unsigned conversion from 'int' to '__int128 unsigned' changes value from '-1' to '0xffffffffffffffffffffffffffffffff' [-Wsign-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned __int128--129",
+      "source": "unsigned __int128 f(void){return -129;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "sign-conversion",
+          "message": "unsigned conversion from 'int' to '__int128 unsigned' changes value from '-129' to '0xffffffffffffffffffffffffffffff7f' [-Wsign-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned __int128-255",
+      "source": "unsigned __int128 f(void){return 255;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned __int128-256",
+      "source": "unsigned __int128 f(void){return 256;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned __int128-2147483648U",
+      "source": "unsigned __int128 f(void){return 2147483648U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned __int128-0U-1U",
+      "source": "unsigned __int128 f(void){return 0U-1U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned __int128-~0ULL",
+      "source": "unsigned __int128 f(void){return ~0ULL;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned __int128-(__int128)1<<100",
+      "source": "unsigned __int128 f(void){return (__int128)1<<100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned __int128-~(unsigned __int128)0",
+      "source": "unsigned __int128 f(void){return ~(unsigned __int128)0;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned __int128--1.5",
+      "source": "unsigned __int128 f(void){return -1.5;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "float-conversion",
+          "message": "conversion from 'double' to '__int128 unsigned' changes the value of '-1.5e+0' [-Wfloat-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-unsigned __int128-1e100",
+      "source": "unsigned __int128 f(void){return 1e100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-_Bool--1",
+      "source": "_Bool f(void){return -1;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-_Bool--129",
+      "source": "_Bool f(void){return -129;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-_Bool-255",
+      "source": "_Bool f(void){return 255;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-_Bool-256",
+      "source": "_Bool f(void){return 256;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-_Bool-2147483648U",
+      "source": "_Bool f(void){return 2147483648U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-_Bool-0U-1U",
+      "source": "_Bool f(void){return 0U-1U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-_Bool-~0ULL",
+      "source": "_Bool f(void){return ~0ULL;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-_Bool-(__int128)1<<100",
+      "source": "_Bool f(void){return (__int128)1<<100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-_Bool-~(unsigned __int128)0",
+      "source": "_Bool f(void){return ~(unsigned __int128)0;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-_Bool--1.5",
+      "source": "_Bool f(void){return -1.5;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-_Bool-1e100",
+      "source": "_Bool f(void){return 1e100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-float--1",
+      "source": "float f(void){return -1;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-float--129",
+      "source": "float f(void){return -129;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-float-255",
+      "source": "float f(void){return 255;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-float-256",
+      "source": "float f(void){return 256;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-float-2147483648U",
+      "source": "float f(void){return 2147483648U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-float-0U-1U",
+      "source": "float f(void){return 0U-1U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "float-conversion",
+          "message": "conversion from 'unsigned int' to 'float' changes value from '4294967295' to '4.2949673e+9f' [-Wfloat-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-float-~0ULL",
+      "source": "float f(void){return ~0ULL;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "float-conversion",
+          "message": "conversion from 'long long unsigned int' to 'float' changes value from '18446744073709551615' to '1.84467441e+19f' [-Wfloat-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-float-(__int128)1<<100",
+      "source": "float f(void){return (__int128)1<<100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-float-~(unsigned __int128)0",
+      "source": "float f(void){return ~(unsigned __int128)0;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "float-conversion",
+          "message": "conversion from '__int128 unsigned' to 'float' changes value from '0xffffffffffffffffffffffffffffffff' to '+Inff' [-Wfloat-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-float--1.5",
+      "source": "float f(void){return -1.5;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-float-1e100",
+      "source": "float f(void){return 1e100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "float-conversion",
+          "message": "conversion from 'double' to 'float' changes value from '1.0e+100' to '+Inff' [-Wfloat-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-double--1",
+      "source": "double f(void){return -1;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-double--129",
+      "source": "double f(void){return -129;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-double-255",
+      "source": "double f(void){return 255;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-double-256",
+      "source": "double f(void){return 256;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-double-2147483648U",
+      "source": "double f(void){return 2147483648U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-double-0U-1U",
+      "source": "double f(void){return 0U-1U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-double-~0ULL",
+      "source": "double f(void){return ~0ULL;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "float-conversion",
+          "message": "conversion from 'long long unsigned int' to 'double' changes value from '18446744073709551615' to '1.8446744073709552e+19' [-Wfloat-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-double-(__int128)1<<100",
+      "source": "double f(void){return (__int128)1<<100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-double-~(unsigned __int128)0",
+      "source": "double f(void){return ~(unsigned __int128)0;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "float-conversion",
+          "message": "conversion from '__int128 unsigned' to 'double' changes value from '0xffffffffffffffffffffffffffffffff' to '3.4028236692093846e+38' [-Wfloat-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-double--1.5",
+      "source": "double f(void){return -1.5;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam/matrix-double-1e100",
+      "source": "double f(void){return 1e100;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 14,
+      "name": "arguments/deprecated",
+      "source": "int old __attribute__((deprecated));",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 14,
+      "name": "arguments/deprecated()",
+      "source": "int old __attribute__((deprecated()));",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 14,
+      "name": "arguments/deprecated(1)",
+      "source": "int old __attribute__((deprecated(1)));",
+      "flags": [],
+      "exit": 1,
+      "diagnostics": [
+        {
+          "severity": "error",
+          "kind": "hard-error",
+          "message": "deprecated message is not a string"
+        }
+      ]
+    },
+    {
+      "item": 14,
+      "name": "arguments/deprecated(\"a\",\"b\")",
+      "source": "int old __attribute__((deprecated(\"a\",\"b\")));",
+      "flags": [],
+      "exit": 1,
+      "diagnostics": [
+        {
+          "severity": "error",
+          "kind": "hard-error",
+          "message": "wrong number of arguments specified for 'deprecated' attribute"
+        }
+      ]
+    },
+    {
+      "item": 14,
+      "name": "arguments/deprecated(\"a\" \"b\")",
+      "source": "int old __attribute__((deprecated(\"a\" \"b\")));",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 14,
+      "name": "arguments/deprecated(1+2)",
+      "source": "int old __attribute__((deprecated(1+2)));",
+      "flags": [],
+      "exit": 1,
+      "diagnostics": [
+        {
+          "severity": "error",
+          "kind": "hard-error",
+          "message": "deprecated message is not a string"
+        }
+      ]
+    },
+    {
+      "item": 14,
+      "name": "arguments/deprecated((1))",
+      "source": "int old __attribute__((deprecated((1))));",
+      "flags": [],
+      "exit": 1,
+      "diagnostics": [
+        {
+          "severity": "error",
+          "kind": "hard-error",
+          "message": "deprecated message is not a string"
+        }
+      ]
+    },
+    {
+      "item": 15,
+      "name": "arguments/unavailable",
+      "source": "int old __attribute__((unavailable));",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 15,
+      "name": "arguments/unavailable()",
+      "source": "int old __attribute__((unavailable()));",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 15,
+      "name": "arguments/unavailable(1)",
+      "source": "int old __attribute__((unavailable(1)));",
+      "flags": [],
+      "exit": 1,
+      "diagnostics": [
+        {
+          "severity": "error",
+          "kind": "hard-error",
+          "message": "the message attached to 'unavailable' is not a string"
+        }
+      ]
+    },
+    {
+      "item": 15,
+      "name": "arguments/unavailable(\"a\",\"b\")",
+      "source": "int old __attribute__((unavailable(\"a\",\"b\")));",
+      "flags": [],
+      "exit": 1,
+      "diagnostics": [
+        {
+          "severity": "error",
+          "kind": "hard-error",
+          "message": "wrong number of arguments specified for 'unavailable' attribute"
+        }
+      ]
+    },
+    {
+      "item": 15,
+      "name": "arguments/unavailable(\"a\" \"b\")",
+      "source": "int old __attribute__((unavailable(\"a\" \"b\")));",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 15,
+      "name": "arguments/unavailable(1+2)",
+      "source": "int old __attribute__((unavailable(1+2)));",
+      "flags": [],
+      "exit": 1,
+      "diagnostics": [
+        {
+          "severity": "error",
+          "kind": "hard-error",
+          "message": "the message attached to 'unavailable' is not a string"
+        }
+      ]
+    },
+    {
+      "item": 15,
+      "name": "arguments/unavailable((1))",
+      "source": "int old __attribute__((unavailable((1))));",
+      "flags": [],
+      "exit": 1,
+      "diagnostics": [
+        {
+          "severity": "error",
+          "kind": "hard-error",
+          "message": "the message attached to 'unavailable' is not a string"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "name": "arguments/warn_unused_result",
+      "source": "int f(void) __attribute__((warn_unused_result));",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 16,
+      "name": "arguments/warn_unused_result()",
+      "source": "int f(void) __attribute__((warn_unused_result()));",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 16,
+      "name": "arguments/warn_unused_result(1)",
+      "source": "int f(void) __attribute__((warn_unused_result(1)));",
+      "flags": [],
+      "exit": 1,
+      "diagnostics": [
+        {
+          "severity": "error",
+          "kind": "hard-error",
+          "message": "wrong number of arguments specified for 'warn_unused_result' attribute"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "name": "arguments/warn_unused_result(\"a\",\"b\")",
+      "source": "int f(void) __attribute__((warn_unused_result(\"a\",\"b\")));",
+      "flags": [],
+      "exit": 1,
+      "diagnostics": [
+        {
+          "severity": "error",
+          "kind": "hard-error",
+          "message": "wrong number of arguments specified for 'warn_unused_result' attribute"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "name": "arguments/warn_unused_result(\"a\" \"b\")",
+      "source": "int f(void) __attribute__((warn_unused_result(\"a\" \"b\")));",
+      "flags": [],
+      "exit": 1,
+      "diagnostics": [
+        {
+          "severity": "error",
+          "kind": "hard-error",
+          "message": "wrong number of arguments specified for 'warn_unused_result' attribute"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "name": "arguments/warn_unused_result(1+2)",
+      "source": "int f(void) __attribute__((warn_unused_result(1+2)));",
+      "flags": [],
+      "exit": 1,
+      "diagnostics": [
+        {
+          "severity": "error",
+          "kind": "hard-error",
+          "message": "wrong number of arguments specified for 'warn_unused_result' attribute"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "name": "arguments/warn_unused_result((1))",
+      "source": "int f(void) __attribute__((warn_unused_result((1))));",
+      "flags": [],
+      "exit": 1,
+      "diagnostics": [
+        {
+          "severity": "error",
+          "kind": "hard-error",
+          "message": "wrong number of arguments specified for 'warn_unused_result' attribute"
+        }
+      ]
+    },
+    {
+      "item": 14,
+      "name": "redteam-extra/dep-param-not-owner",
+      "source": "int f(int x __attribute__((deprecated))){return 1;}int g(void){return f(1);}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 15,
+      "name": "redteam-extra/unavailable-param-not-owner",
+      "source": "int f(int x __attribute__((unavailable))){return 1;}int g(void){return f(1);}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 14,
+      "name": "redteam-extra/dep-owner-not-param",
+      "source": "__attribute__((deprecated(\"f\"))) int f(int x){return x;}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 15,
+      "name": "redteam-extra/unavailable-owner-not-param",
+      "source": "__attribute__((unavailable(\"f\"))) int f(int x){return x;}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 14,
+      "name": "redteam-extra/linked-behind-shadow",
+      "source": "int x;int f(void){int x=1;{extern int x __attribute__((deprecated));}return x;}int g(void){return x;}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "deprecated-declarations",
+          "message": "'x' is deprecated [-Wdeprecated-declarations]"
+        }
+      ]
+    },
+    {
+      "item": 14,
+      "name": "redteam-extra/local-link-then-global",
+      "source": "void f(void){extern int x __attribute__((deprecated));}int x;int g(void){return x;}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "deprecated-declarations",
+          "message": "'x' is deprecated [-Wdeprecated-declarations]"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "name": "redteam-extra/plain-function-typedef",
+      "source": "typedef int F(void);F *p;void g(void){p();}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 16,
+      "name": "redteam-extra/wur-typedef-param",
+      "source": "typedef int F(void)__attribute__((warn_unused_result));void g(F*p){p();}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "unused-result",
+          "message": "ignoring return value of function declared with attribute 'warn_unused_result' [-Wunused-result]"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "name": "redteam-extra/wur-typedef-chain",
+      "source": "typedef int F(void)__attribute__((warn_unused_result));typedef F G;G*p;void g(void){p();}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "unused-result",
+          "message": "ignoring return value of function declared with attribute 'warn_unused_result' [-Wunused-result]"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "name": "redteam-extra/wur-typedef-shadow",
+      "source": "typedef int F(void)__attribute__((warn_unused_result));void g(void){typedef int F(void);F*p=0;p();}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 16,
+      "name": "redteam-extra/wur-typedef-scope",
+      "source": "typedef int F(void)__attribute__((warn_unused_result));void h(void){typedef int F(void);F*p=0;p();}void g(F*p){p();}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "unused-result",
+          "message": "ignoring return value of function declared with attribute 'warn_unused_result' [-Wunused-result]"
+        }
+      ]
+    },
+    {
+      "item": 15,
+      "name": "redteam-extra/unavailable-error-under-w",
+      "source": "int x __attribute__((unavailable));int g(void){return x;}",
+      "flags": [
+        "-w"
+      ],
+      "exit": 1,
+      "diagnostics": [
+        {
+          "severity": "error",
+          "kind": "hard-error",
+          "message": "'x' is unavailable"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "name": "redteam-extra/conditional-unused-dead",
+      "source": "int f(void)__attribute__((warn_unused_result));void g(void){0?f():1;}",
+      "flags": [],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 6,
+      "name": "redteam-extra/sizeof-overflow",
+      "source": "int f(void){return sizeof((unsigned[]){-1.5});}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 7,
+      "name": "redteam-extra/sizeof-double-to-int",
+      "source": "int f(double x){return sizeof((unsigned[]){x});}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 8,
+      "name": "redteam-extra/conditional-conversion-dead",
+      "source": "unsigned f(int x){return 0?x:0U;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "sign-conversion",
+          "message": "conversion to 'unsigned int' from 'int' may change the sign of the result [-Wsign-conversion]"
+        }
+      ]
+    },
+    {
+      "item": 6,
+      "name": "redteam-extra/conditional-conversion-dead-two",
+      "source": "unsigned char f(void){return 0?300:0;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 6,
+      "name": "redteam-extra/conditional-unsafe-constant",
+      "source": "unsigned char f(int b){return b?300:0;}",
+      "flags": [
+        "-Wconversion"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "conversion",
+          "message": "conversion from 'int' to 'unsigned char' changes the value of '300' [-Wconversion]"
+        }
+      ]
+    },
+    {
+      "item": 9,
+      "name": "redteam-extra/nested-function-switch",
+      "source": "enum E{A,B};int f(enum E e){switch(e){case A:{int g(enum E e){switch(e){case B:return 0;}return 1;}return g(e);}}return 0;}",
+      "flags": [
+        "-Wswitch",
+        "-Wswitch-enum"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "switch",
+          "message": "enumeration value 'A' not handled in switch [-Wswitch]"
+        },
+        {
+          "severity": "warning",
+          "kind": "switch",
+          "message": "enumeration value 'B' not handled in switch [-Wswitch]"
+        }
+      ]
+    },
+    {
+      "item": 9,
+      "name": "redteam-extra/enum-unused-scope",
+      "source": "enum E{A,B __attribute__((unused))};int f(enum E e){switch(e){case A:break;} {enum E{A,B};enum E e=A;switch(e){case A:break;}}return 0;}",
+      "flags": [
+        "-Wswitch",
+        "-Wswitch-enum"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "switch",
+          "message": "enumeration value 'B' not handled in switch [-Wswitch]"
+        }
+      ]
+    },
+    {
+      "item": 12,
+      "name": "redteam-extra/static-prototype",
+      "source": "static int f(void);int g(void){return 0;}",
+      "flags": [
+        "-Wunused-function"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "unused-function",
+          "message": "'f' declared 'static' but never defined [-Wunused-function]"
+        }
+      ]
+    },
+    {
+      "item": 12,
+      "name": "redteam-extra/static-inline-prototype",
+      "source": "static inline int f(void);int g(void){return 0;}",
+      "flags": [
+        "-Wunused-function"
+      ],
+      "exit": 0,
+      "diagnostics": [
+        {
+          "severity": "warning",
+          "kind": "unused-function",
+          "message": "'f' declared 'static' but never defined [-Wunused-function]"
+        }
+      ]
+    },
+    {
+      "item": 13,
+      "name": "redteam-extra/unused-param-array-attr",
+      "source": "int f(int a[3] __attribute__((unused))){return 0;}",
+      "flags": [
+        "-Wunused-parameter"
+      ],
+      "exit": 0,
+      "diagnostics": []
+    },
+    {
+      "item": 13,
+      "name": "redteam-extra/used-kr-param",
+      "source": "int f(a,b) __attribute__((unused)) int a,b; {return a;}",
+      "flags": [
+        "-Wunused-parameter",
+        "-std=gnu17"
+      ],
+      "exit": 1,
+      "diagnostics": [
+        {
+          "severity": "error",
+          "kind": "declaration-missing-parameter-type",
+          "message": "parameter names (without types) in function declaration [-Wdeclaration-missing-parameter-type]"
+        },
+        {
+          "severity": "error",
+          "kind": "hard-error",
+          "message": "expected ',' or ';' before 'int'"
+        },
+        {
+          "severity": "error",
+          "kind": "hard-error",
+          "message": "expected identifier or '(' before '{' token"
+        }
+      ],
+      "lccc_rejection": "attributes must precede a K&R function declarator"
+    }
+  ]
+}

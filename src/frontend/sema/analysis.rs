@@ -16,15 +16,18 @@
 //! information for the lowerer. Full type checking is TODO.
 
 mod constexpr;
+mod conversion_warnings;
+mod declaration_warnings;
 mod flow;
 mod return_local_addr;
+mod switch_warnings;
 
 use super::const_eval::{ConstMap, SemaConstEval};
 use super::type_context::{EnumConstant, FunctionTypedefInfo, TypeContext};
 use super::void_declarators::{VoidRole, void_declarator_error};
 use crate::common::error::DiagnosticEngine;
 use crate::common::source::Span;
-use crate::common::symbol_table::{FoldedValue, Symbol, SymbolTable};
+use crate::common::symbol_table::{BindingKind, FoldedValue, Symbol, SymbolTable};
 use crate::common::type_builder;
 use crate::common::type_builder::TypeConvertContext;
 use crate::common::types::{
@@ -354,6 +357,10 @@ pub struct SemanticAnalyzer {
     typeof_seen: RefCell<FxHashSet<(u32, u32, u32)>>,
     /// Return type of the function body currently being checked.
     current_return_type: Option<CType>,
+    referenced_functions: FxHashSet<String>,
+    switch_diagnostics: Vec<switch_warnings::SwitchCoverage>,
+    diagnostic_static_initializer: Cell<bool>,
+    unused_enumerators: FxHashMap<std::num::NonZeroU64, FxHashSet<String>>,
     /// Typed ICE truth captured while a condition's lexical scope is live.
     /// `None` is recorded too: an unknown local must not later resolve to an
     /// outer enumerator after its scope has been unwound.
@@ -405,6 +412,9 @@ pub struct SemanticAnalyzer {
     /// warning sites consult this. Measured on gcc-16.2.
     unevaluated_depth: Cell<u32>,
     discarded_expr: Cell<bool>,
+    /// Separate from unused-but-set's notion of a consumed assignment: a
+    /// `(void)` cast consumes that value but does NOT satisfy warn_unused_result.
+    discarded_call: Cell<bool>,
     statement_expr_value: Cell<Option<Span>>,
     /// Depth of operands whose evaluation is guaranteed not to happen:
     /// the right side of a `&&`/`||` whose left side is a constant that
@@ -539,6 +549,10 @@ impl SemanticAnalyzer {
             designated_init_seen: RefCell::new(FxHashSet::default()),
             typeof_seen: RefCell::new(FxHashSet::default()),
             current_return_type: None,
+            referenced_functions: FxHashSet::default(),
+            switch_diagnostics: Vec::new(),
+            diagnostic_static_initializer: Cell::new(false),
+            unused_enumerators: FxHashMap::default(),
             condition_truth: FxHashMap::default(),
             generic_selections: FxHashMap::default(),
             unit_uses_atomic: false,
@@ -557,6 +571,7 @@ impl SemanticAnalyzer {
             active_continue_targets: Vec::new(),
             unevaluated_depth: Cell::new(0),
             discarded_expr: Cell::new(false),
+            discarded_call: Cell::new(false),
             statement_expr_value: Cell::new(None),
             div_zero_quiet: Cell::new(0),
             address_of_operand: Cell::new(false),
@@ -593,6 +608,7 @@ impl SemanticAnalyzer {
         // too, and their uses can occur in declarations processed later.
         if self.file_scope_unused_diagnostics {
             self.warn_unused_scope();
+            self.warn_unused_functions(tu);
         }
         // Validate `__attribute__((ifunc("resolver")))` / `[[gnu::ifunc("resolver")]]`
         // resolver targets across the translation unit (GCC 16.2 parity).
@@ -845,6 +861,7 @@ impl SemanticAnalyzer {
 
         // Declare the symbol in the enclosing block scope so identifier
         // resolution finds it with proper lexical scoping.
+        self.warn_shadow(&func.name, &func_ctype, func.name_span.unwrap_or(func.span));
         self.symbol_table.declare(Symbol {
             name: func.name.clone(),
             ty: func_ctype,
@@ -853,10 +870,13 @@ impl SemanticAnalyzer {
             address_space: AddressSpace::Default,
         });
 
+        self.record_function_binding(func, false);
+        let enclosing_switches = std::mem::take(&mut self.switch_diagnostics);
         // Analyze the body in its own scope, with its own return type.
         self.symbol_table.push_scope();
         self.result.type_context.push_scope();
         for (param, (ty, _)) in func.params.iter().zip(params.iter()) {
+            self.analyze_parameter_bounds(param);
             self.collect_enum_constants_from_type_spec(&param.type_spec, func.span);
             if let Some(name) = &param.name {
                 let ty = ty.clone();
@@ -871,6 +891,7 @@ impl SemanticAnalyzer {
                 let mut pointer_quals =
                     self.base_typedef_pointer_quals(&param.type_spec, param.is_const);
                 pointer_quals.extend(param.pointer_quals.iter().copied());
+                self.warn_shadow(name, &ty, param.span);
                 self.symbol_table.declare(Symbol {
                     name: name.clone(),
                     ty,
@@ -884,6 +905,10 @@ impl SemanticAnalyzer {
                     self.symbol_table.mark_const_base(name);
                 }
                 self.symbol_table.mark_parameter(name);
+                self.symbol_table
+                    .mark_local_object(name, param.span, param.maybe_unused);
+                let use_attrs = self.use_attributes_for_type(&param.type_spec, &param.use_attrs);
+                self.record_binding(name, param.span, BindingKind::Parameter, false, &use_attrs);
                 if let TypeSpecifier::TypedefName(alias) =
                     crate::common::qualifiers::base_specifier(&param.type_spec)
                 {
@@ -919,6 +944,8 @@ impl SemanticAnalyzer {
         self.function_nesting_stack.pop();
         self.function_scope_floor = previous_scope_floor;
         self.current_return_type = previous_return_type;
+        self.warn_unused_scope();
+        self.switch_diagnostics = enclosing_switches;
         self.result.type_context.pop_scope();
         self.symbol_table.pop_scope();
     }
@@ -1172,6 +1199,7 @@ impl SemanticAnalyzer {
             address_space: AddressSpace::Default,
         });
 
+        self.record_function_binding(func, true);
         // Push scope for function body (both symbol table and type context,
         // so local struct/union definitions don't overwrite global layouts)
         self.symbol_table.push_scope();
@@ -1189,6 +1217,7 @@ impl SemanticAnalyzer {
         // in `type_spec`; using only type_spec typed them as `int *` and
         // rejected assigning them to matching fields (sqlite3 amalgamation).
         for (param, (ty, _)) in func.params.iter().zip(params.iter()) {
+            self.analyze_parameter_bounds(param);
             self.collect_enum_constants_from_type_spec(&param.type_spec, func.span);
             if let Some(name) = &param.name {
                 let ty = ty.clone();
@@ -1203,6 +1232,7 @@ impl SemanticAnalyzer {
                 let mut pointer_quals =
                     self.base_typedef_pointer_quals(&param.type_spec, param.is_const);
                 pointer_quals.extend(param.pointer_quals.iter().copied());
+                self.warn_shadow(name, &ty, param.span);
                 self.symbol_table.declare(Symbol {
                     name: name.clone(),
                     ty,
@@ -1221,6 +1251,10 @@ impl SemanticAnalyzer {
                 // declaration's own `const` decides (`const int x`,
                 // `const P q`).
                 self.symbol_table.mark_parameter(name);
+                self.symbol_table
+                    .mark_local_object(name, param.span, param.maybe_unused);
+                let use_attrs = self.use_attributes_for_type(&param.type_spec, &param.use_attrs);
+                self.record_binding(name, param.span, BindingKind::Parameter, false, &use_attrs);
                 if let TypeSpecifier::TypedefName(alias) =
                     crate::common::qualifiers::base_specifier(&param.type_spec)
                 {
@@ -1285,6 +1319,8 @@ impl SemanticAnalyzer {
             );
         }
 
+        // Parameters are in the function scope, outside the compound body.
+        self.warn_unused_scope();
         // Pop function scope
         self.result.type_context.pop_scope();
         self.symbol_table.pop_scope();
@@ -1662,6 +1698,20 @@ impl SemanticAnalyzer {
             self.result
                 .type_context
                 .set_typedef_top_const(&declarator.name, typedef_top_const);
+            self.warn_shadow(
+                &declarator.name,
+                &resolved_ctype,
+                declarator.name_span.unwrap_or(declarator.span),
+            );
+            let use_attrs =
+                self.use_attributes_for_type(&decl.type_spec, &declarator.attrs.use_attrs);
+            self.record_binding(
+                &declarator.name,
+                declarator.name_span.unwrap_or(declarator.span),
+                BindingKind::Typedef,
+                false,
+                &use_attrs,
+            );
             self.result
                 .type_context
                 .typedefs
@@ -2147,6 +2197,13 @@ impl SemanticAnalyzer {
                             full_type = CType::Function(Box::new(merged));
                         }
                     }
+                    self.record_binding(
+                        &init_decl.name,
+                        init_decl.name_span.unwrap_or(init_decl.span),
+                        BindingKind::Function,
+                        false,
+                        &init_decl.attrs.use_attrs,
+                    );
                     self.symbol_table.declare(Symbol {
                         name: init_decl.name.clone(),
                         ty: full_type,
@@ -2389,6 +2446,30 @@ impl SemanticAnalyzer {
                 });
             }
             let declared_ty = full_type.clone();
+            let diagnostic_span = init_decl.name_span.unwrap_or(init_decl.span);
+            if is_object && !links {
+                self.warn_shadow(&init_decl.name, &full_type, diagnostic_span);
+            }
+            let use_attrs =
+                self.use_attributes_for_type(&decl.type_spec, &init_decl.attrs.use_attrs);
+            self.check_result_attribute(&use_attrs, &full_type, diagnostic_span);
+            self.record_binding(
+                &init_decl.name,
+                diagnostic_span,
+                if is_object {
+                    BindingKind::Object
+                } else {
+                    BindingKind::Function
+                },
+                links || !is_object,
+                &use_attrs,
+            );
+            for target in [&init_decl.attrs.alias_target, &init_decl.attrs.ifunc_target]
+                .into_iter()
+                .flatten()
+            {
+                self.referenced_functions.insert(target.clone());
+            }
             self.symbol_table.declare(Symbol {
                 name: init_decl.name.clone(),
                 ty: full_type,
@@ -2561,6 +2642,7 @@ impl SemanticAnalyzer {
         let Some(init) = &init_decl.init else {
             return (None, None);
         };
+        let previous_static = self.diagnostic_static_initializer.replace(static_duration);
         if !(auto_analyzed_first && decl_idx == 0) {
             self.analyze_initializer(init);
         }
@@ -2617,6 +2699,7 @@ impl SemanticAnalyzer {
                 }
             }
         }
+        self.diagnostic_static_initializer.set(previous_static);
         (folded_mark, constexpr_mark)
     }
 
@@ -3238,6 +3321,25 @@ impl SemanticAnalyzer {
             // function bodies are properly removed when the scope exits.
             // At global scope the scope stack is empty, so insert_enum_scoped
             // behaves identically to a direct insert.
+            self.warn_shadow(&variant.name, &constant.ty, variant.span);
+            let reserved_system = (variant.name.starts_with("__")
+                || variant
+                    .name
+                    .as_bytes()
+                    .get(0..2)
+                    .is_some_and(|s| s[0] == b'_' && s[1].is_ascii_uppercase()))
+                && self
+                    .diagnostics
+                    .borrow()
+                    .span_is_in_system_header(variant.span);
+            if (variant.maybe_unused || reserved_system)
+                && let Some(identity) = identity
+            {
+                self.unused_enumerators
+                    .entry(identity)
+                    .or_default()
+                    .insert(variant.name.clone());
+            }
             self.symbol_table.declare(Symbol {
                 name: variant.name.clone(),
                 ty: constant.ty.clone(),
@@ -3245,6 +3347,13 @@ impl SemanticAnalyzer {
                 type_align: None,
                 address_space: AddressSpace::Default,
             });
+            self.record_binding(
+                &variant.name,
+                variant.span,
+                BindingKind::Enumerator,
+                false,
+                &crate::common::declaration_use::DeclarationUse::default(),
+            );
             self.symbol_table.mark_enumerator(&variant.name);
             self.result
                 .type_context
@@ -3506,11 +3615,22 @@ impl SemanticAnalyzer {
             if !diagnostics.warning_enabled(WarningKind::UnusedVariable)
                 && !diagnostics.warning_enabled(WarningKind::UnusedButSetVariable)
                 && !diagnostics.warning_enabled(WarningKind::UnusedConstVariable)
+                && !diagnostics.warning_enabled(WarningKind::UnusedParameter)
             {
                 return;
             }
         }
         for (name, span, level) in self.symbol_table.unused_local_objects() {
+            if self.symbol_table.is_parameter(&name) {
+                if level.is_none() {
+                    self.diagnostics.borrow_mut().warning_with_kind(
+                        format!("unused parameter '{name}'"),
+                        span,
+                        crate::common::error::WarningKind::UnusedParameter,
+                    );
+                }
+                continue;
+            }
             if let Some(level) = level {
                 self.diagnostics
                     .borrow_mut()
@@ -3774,7 +3894,7 @@ impl SemanticAnalyzer {
                 }
                 self.analyze_compound_stmt(compound);
             }
-            Stmt::Switch(expr, body, _) => {
+            Stmt::Switch(expr, body, span) => {
                 let names = std::mem::take(&mut self.pending_loop_labels);
                 self.active_break_targets.push(names);
                 self.analyze_expr(expr);
@@ -3791,7 +3911,9 @@ impl SemanticAnalyzer {
                         );
                     }
                 }
+                self.begin_switch_diagnostics(expr, *span);
                 self.analyze_substatement(body);
+                self.finish_switch_diagnostics();
                 self.active_break_targets.pop();
             }
             Stmt::Labeled(run, _) => {
@@ -3815,6 +3937,7 @@ impl SemanticAnalyzer {
                         }
                         Label::Default(_) | Label::Name(..) => {}
                     }
+                    self.record_switch_label(label);
                 }
                 self.analyze_stmt(&run.body);
                 self.pending_loop_labels.clear();
@@ -3993,6 +4116,7 @@ impl SemanticAnalyzer {
 
     fn analyze_discarded_expr(&mut self, expr: &Expr) {
         self.discarded_expr.set(true);
+        self.discarded_call.set(true);
         self.analyze_expr(expr);
     }
 
@@ -4018,9 +4142,11 @@ impl SemanticAnalyzer {
 
     fn analyze_expr(&mut self, expr: &Expr) {
         let discarded = self.discarded_expr.replace(false);
+        let discarded_call = self.discarded_call.replace(false);
         self.declare_type_name_tags(expr);
         match expr {
             Expr::Identifier(name, span) => {
+                self.diagnose_declaration_use(name, *span);
                 self.symbol_table.mark_used(name);
                 if name == "__func__" && self.symbol_table.lookup(name).is_none() {
                     self.diagnostics.borrow_mut().warning(
@@ -4040,8 +4166,19 @@ impl SemanticAnalyzer {
                         .error(format!("'{}' undeclared", name), *span);
                 }
             }
-            Expr::FunctionCall(callee, args, _) => self.analyze_call(expr, callee, args),
+            Expr::FunctionCall(callee, args, span) => {
+                self.analyze_call(expr, callee, args);
+                if discarded_call {
+                    self.warn_discarded_result(callee, *span);
+                }
+            }
             Expr::BinaryOp(op, lhs, rhs, span) => {
+                let discard_operand = if discarded_call {
+                    self.discarded_identity_operand(*op, lhs, rhs).map(Expr::id)
+                } else {
+                    None
+                };
+                self.discarded_call.set(discard_operand == Some(lhs.id()));
                 self.analyze_expr(lhs);
                 // `0 && x` and `1 || x` never evaluate `x`, and GCC's
                 // division verdict follows that (`u() && 1 / 0` still warns).
@@ -4056,6 +4193,7 @@ impl SemanticAnalyzer {
                 if short_circuited {
                     self.analyze_unevaluated_by_constant(rhs);
                 } else {
+                    self.discarded_call.set(discard_operand == Some(rhs.id()));
                     self.analyze_expr(rhs);
                 }
                 // Check pointer subtraction type compatibility (C11 6.5.6p3):
@@ -4068,6 +4206,7 @@ impl SemanticAnalyzer {
                 self.warn_sign_compare(*op, lhs, rhs, *span);
                 self.warn_div_by_zero(*op, lhs, rhs, *span);
                 self.check_binary_operands(*op, lhs, rhs, *span);
+                self.warn_binary_conversions(*op, lhs, rhs, *span);
             }
             Expr::UnaryOp(op, operand, span) => {
                 self.analyze_write_operand(
@@ -4162,15 +4301,18 @@ impl SemanticAnalyzer {
                 if !array_target {
                     self.check_readonly_mutation(lhs, *span, "assignment");
                 }
+                self.warn_compound_conversion(expr, *op, lhs, rhs, *span);
             }
             Expr::Conditional(cond, then_expr, else_expr, span) => {
                 self.analyze_expr(cond);
                 match self.constant_truth_value(cond) {
                     Some(false) => {
                         self.analyze_unevaluated_by_constant(then_expr);
+                        self.discarded_call.set(discarded_call);
                         self.analyze_expr(else_expr);
                     }
                     Some(true) => {
+                        self.discarded_call.set(discarded_call);
                         self.analyze_expr(then_expr);
                         self.analyze_unevaluated_by_constant(else_expr);
                     }
@@ -4179,6 +4321,7 @@ impl SemanticAnalyzer {
                         self.analyze_expr(else_expr);
                     }
                 }
+                self.warn_conditional_conversions(then_expr, else_expr, *span);
                 self.check_conditional_pointer_spaces(then_expr, else_expr, *span);
                 self.check_scalar_condition(cond);
                 self.check_conditional_arms(then_expr, else_expr, *span);
@@ -4191,6 +4334,7 @@ impl SemanticAnalyzer {
                     self.analyze_expr(else_expr);
                 }
                 // `a ?: b` is `a ? a : b` with `a` evaluated once.
+                self.warn_conditional_conversions(cond, else_expr, *span);
                 self.check_scalar_condition(cond);
                 self.check_conditional_arms(cond, else_expr, *span);
             }
@@ -4211,7 +4355,13 @@ impl SemanticAnalyzer {
             }
             Expr::Cast(ts, inner, span, _) => {
                 self.check_void_type_name(ts, *span);
+                let cast_type = self.type_spec_to_ctype(ts);
+                self.discarded_call.set(
+                    matches!(cast_type, CType::Void)
+                        || (discarded_call && !matches!(cast_type, CType::Bool)),
+                );
                 self.analyze_expr(inner);
+                self.warn_cast_qualifiers(expr, inner, *span);
                 self.check_explicit_cast_address_space(expr, inner, *span);
                 self.check_cast_operand(ts, inner, *span);
                 // Scalar <-> vector casts with mismatched sizes are ill-formed
@@ -4414,6 +4564,7 @@ impl SemanticAnalyzer {
                 if discarded {
                     self.analyze_discarded_expr(rhs);
                 } else {
+                    self.discarded_call.set(discarded_call);
                     self.analyze_expr(rhs);
                 }
             }
@@ -5869,6 +6020,7 @@ impl SemanticAnalyzer {
             IConvContext::Assignment => span,
         };
         self.check_enum_conversion(from, to, span);
+        self.warn_implicit_arithmetic(from, &from_ty, to, span);
         // GCC 16.2: an integer that is not a null-pointer constant used
         // where a pointer is expected (initialization, assignment, argument
         // passing, `return`) is `-Wint-conversion`, a default error from
@@ -7654,6 +7806,9 @@ dereference it before applying '->' to it?"
     /// named-space conversion to check.
     fn check_element_space(&self, target: &CType, expr: &Expr) {
         self.check_enum_conversion(expr, target, expr.span());
+        if let Some(from) = self.assignment_source_ctype(expr) {
+            self.warn_implicit_arithmetic(expr, &from, target, expr.span());
+        }
         if !matches!(target, CType::Pointer(..)) {
             return;
         }

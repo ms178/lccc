@@ -87,6 +87,19 @@ impl ColorMode {
 /// `-Wimplicit-function-declaration`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WarningKind {
+    Shadow,
+    Overflow,
+    Conversion,
+    SignConversion,
+    FloatConversion,
+    Switch,
+    SwitchEnum,
+    CastQual,
+    UnusedFunction,
+    UnusedParameter,
+    DeprecatedDeclarations,
+    UnusedResult,
+
     /// An undeclared identifier was used.
     /// NOTE: As of the fix in sema.rs, undeclared variables are now hard errors
     /// (not warnings). This variant is kept for CLI flag parsing compatibility
@@ -299,6 +312,102 @@ macro_rules! warning {
 /// `Undeclared` is a compatibility-only switch; the corresponding condition is
 /// a hard error, not an emitted warning. Pedantic has no implemented members.
 pub const WARNING_REGISTRY: &[WarningDescriptor] = &[
+    warning!(
+        Shadow,
+        "shadow",
+        false,
+        [],
+        false,
+        "a declaration hides an outer binding"
+    ),
+    warning!(
+        Overflow,
+        "overflow",
+        true,
+        [],
+        false,
+        "implicit constant conversion changes value outside both signed and unsigned ranges"
+    ),
+    warning!(
+        Conversion,
+        "conversion",
+        false,
+        [],
+        false,
+        "implicit arithmetic conversion may change value"
+    ),
+    warning!(
+        SignConversion,
+        "sign-conversion",
+        false,
+        [],
+        false,
+        "implicit conversion may change signedness"
+    ),
+    warning!(
+        FloatConversion,
+        "float-conversion",
+        false,
+        [],
+        false,
+        "implicit floating conversion may change value"
+    ),
+    warning!(
+        Switch,
+        "switch",
+        false,
+        [All],
+        false,
+        "unhandled enumeration value without a default label"
+    ),
+    warning!(
+        SwitchEnum,
+        "switch-enum",
+        false,
+        [],
+        false,
+        "unhandled enumeration value even with a default label"
+    ),
+    warning!(
+        CastQual,
+        "cast-qual",
+        false,
+        [],
+        false,
+        "pointer cast discards qualifiers or adds them unsafely"
+    ),
+    warning!(
+        UnusedFunction,
+        "unused-function",
+        false,
+        [All, Unused],
+        false,
+        "unreferenced internal function"
+    ),
+    warning!(
+        UnusedParameter,
+        "unused-parameter",
+        false,
+        [],
+        false,
+        "unreferenced named parameter; unused and extra groups jointly enable it"
+    ),
+    warning!(
+        DeprecatedDeclarations,
+        "deprecated-declarations",
+        true,
+        [],
+        false,
+        "use of a deprecated declaration"
+    ),
+    warning!(
+        UnusedResult,
+        "unused-result",
+        true,
+        [],
+        false,
+        "discarded result of a warn_unused_result call"
+    ),
     warning!(
         VlaLargerThan,
         "vla-larger-than",
@@ -680,6 +789,11 @@ pub struct WarningConfig {
     vla_limit: u64,
     unused_const_level: u8,
     unused_but_set_level: u8,
+    /// GCC C enables unused parameters only when BOTH -Wunused (or -Wall)
+    /// and -Wextra are active. Leaf selection still has higher priority.
+    unused_parameter_group: bool,
+    unused_parameter_group_priority: u8,
+    extra_parameter_group: bool,
 }
 
 impl WarningConfig {
@@ -706,6 +820,9 @@ impl WarningConfig {
             vla_limit: u64::MAX,
             unused_const_level: 2,
             unused_but_set_level: 3,
+            unused_parameter_group: false,
+            unused_parameter_group_priority: 0,
+            extra_parameter_group: false,
         }
     }
 
@@ -739,6 +856,13 @@ impl WarningConfig {
                 self.select(child, enabled, child_priority);
             }
         }
+        // -Wconversion is a controlling warning for these two leaves, but
+        // an explicit child option beats it in either order (GCC 16.2).
+        if kind == WarningKind::Conversion {
+            for child in [WarningKind::SignConversion, WarningKind::FloatConversion] {
+                self.select(child, enabled, priority.min(2));
+            }
+        }
         self.enable_priority.insert(kind, priority);
         if enabled {
             self.enabled.insert(kind);
@@ -748,6 +872,21 @@ impl WarningConfig {
     }
 
     fn select_group(&mut self, group: WarningGroup, enabled: bool) {
+        match group {
+            WarningGroup::All | WarningGroup::Unused => {
+                if group.priority() >= self.unused_parameter_group_priority {
+                    self.unused_parameter_group = enabled;
+                    self.unused_parameter_group_priority = group.priority();
+                }
+            }
+            WarningGroup::Extra => self.extra_parameter_group = enabled,
+            _ => {}
+        }
+        self.select(
+            WarningKind::UnusedParameter,
+            self.unused_parameter_group && self.extra_parameter_group,
+            1,
+        );
         for entry in WARNING_REGISTRY {
             if entry.groups.contains(&group) {
                 self.select(entry.kind, enabled, group.priority());
@@ -785,6 +924,12 @@ impl WarningConfig {
             self.errors.insert(WarningKind::UnusedConstVariable);
             self.not_errors.remove(&WarningKind::UnusedConstVariable);
         }
+        if kind == WarningKind::Conversion {
+            for child in [WarningKind::SignConversion, WarningKind::FloatConversion] {
+                self.errors.insert(child);
+                self.not_errors.remove(&child);
+            }
+        }
         self.enable(kind);
     }
 
@@ -815,6 +960,14 @@ impl WarningConfig {
     /// leaf as well as enabling the group. Unlike enablement specificity,
     /// these explicit classifications replace earlier per-leaf demotions.
     fn set_group_werror(&mut self, group: WarningGroup) {
+        self.select_group(group, true);
+        if matches!(
+            group,
+            WarningGroup::All | WarningGroup::Unused | WarningGroup::Extra
+        ) {
+            self.errors.insert(WarningKind::UnusedParameter);
+            self.not_errors.remove(&WarningKind::UnusedParameter);
+        }
         for entry in WARNING_REGISTRY {
             if entry.groups.contains(&group) {
                 self.select(entry.kind, true, group.priority());
@@ -1674,7 +1827,7 @@ impl DiagnosticEngine {
     /// `/usr/lib*/gcc/*/include*`. `-I`/`-isystem` directories are not
     /// consulted here; those are ordinary user directories from the point of
     /// view of this predicate, so a warning inside them is still reported.
-    fn span_is_in_system_header(&self, span: Span) -> bool {
+    pub(crate) fn span_is_in_system_header(&self, span: Span) -> bool {
         let Some(sm) = self.source_manager.as_ref() else {
             return false;
         };

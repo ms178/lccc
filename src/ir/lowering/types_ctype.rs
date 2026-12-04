@@ -20,6 +20,9 @@ impl Lowerer {
     /// from a `CType`, and those of a library builtin's prototype.
     pub(super) fn unnamed_param_decl(type_spec: TypeSpecifier) -> ParamDecl {
         ParamDecl {
+            span: Span::dummy(),
+            maybe_unused: false,
+            use_attrs: Default::default(),
             type_spec,
             name: None,
             alignment: None,

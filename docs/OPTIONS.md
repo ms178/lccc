@@ -56,6 +56,7 @@ Accepted **and** observed to do what it says.  The *Effect* column names the evi
 | `-nostdlib -Wl,-z,max-page-size=65536` | `PT_LOAD` alignment becomes 0x10000 | segments: `LOAD.*\s0x10000\s*$` |
 | `-nostdlib -fPIE -pie -Wl,-z,pack-relative-relocs` | relative relocations are packed (`DT_RELR`) | dynamic: `\(RELR\)` |
 | `-nostdlib -O1 -ffunction-sections -Wl,--gc-sections -Wl,--icf=all` | identical functions share one address | symbols: `:\s+([0-9a-f]{16})\s+\d+ FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+fa\n.*:\s+\1\s+\d+ FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+fb` |
+| `-Wshadow` | lexical shadowing diagnostics name the hidden binding | diag: `shadows.*\[-Wshadow\]` |
 
 ## Tolerated
 
@@ -63,7 +64,6 @@ Accepted with a warning; the compiler does nothing with it.  Builds that pass th
 
 | Option | Behaviour | Message |
 |---|---|---|
-| `-Wshadow` | no shadowing diagnostics are produced | `tolerated but not implemented` |
 | `-Wmaybe-uninitialized` | no maybe-uninitialized diagnostics are produced | `tolerated but not implemented` |
 | `-gz` | debug sections are not compressed | `not supported` |
 | `-mbranch-cost=3` | a tuning preference, like the other hints of docs/x86-machine-options.md | `tolerated but not implemented` |
