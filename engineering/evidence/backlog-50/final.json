@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "base": "0168f642d6ff13035a75bb2aa58392193ca65f0f",
-  "implementation_head": "f91230159b668198f9d6fc6f826db33c6aa9c92b",
+  "implementation_head": "fbc289adbe0e78ec7a17dabab453b51e004f1bcc",
   "gcc": "16.2.0",
   "rust": "1.99.1",
   "profile": "fastbuild",
@@ -16,10 +16,10 @@
       "baseline_total": 510
     },
     "contracts": {
-      "passed": 493,
-      "total": 493,
+      "passed": 500,
+      "total": 500,
       "baseline_passed": 147,
-      "baseline_total": 493
+      "baseline_total": 500
     },
     "followups": {
       "passed": 220,
@@ -682,9 +682,9 @@
     {
       "item": 20,
       "gate": "contracts",
-      "passed": 45,
-      "baseline_failures": 39,
-      "compiled_mutation_failures": 29,
+      "passed": 52,
+      "baseline_failures": 46,
+      "compiled_mutation_failures": 35,
       "anchor": {
         "name": "write-init",
         "target": "x86_64",
@@ -887,28 +887,28 @@
   "compiled_mutation": {
     "schema": 1,
     "experiment": "one compiled compound missing-effect mutant; not 25 independent builds",
-    "head": "f91230159b668198f9d6fc6f826db33c6aa9c92b",
+    "head": "c816dafafa42a035eed9ecb937b3764d28020e88",
     "validated_sha256": {
-      "lccc": "4e1d9c509d6427433e0bb694e3b4a63c0774f13eea8f24ab9df9b2c54c04a217",
-      "lccc-x86": "3ea8e0d22c56ef29424ac097b9524b5b16530fac4b58e2bd4ff8f712e70e890d",
-      "lccc-i686": "7fea80f12209f170fee72b490dc95738bdd41cb85d13b857c52b00e79cf26e47",
-      "lccc-arm": "ef984340e09eb98a1c74adca53aeeb57decdb7a0adcafbe91fdec641aed9f93e",
-      "lccc-riscv": "e85198cb81542fc40d8a0fcbb4e9d4023a43349b8d4c5e2cd12d3939e423ea97",
-      "lccc-ld": "14eae0e2055a3ba6fa2d0ab9c3769e405e10410a8c57238823ce72fa85fcba8e"
+      "lccc": "1cc097d08a1da8e995656ae27ac8d6b81f25a5a9cbc4f9dd49754041686f211c",
+      "lccc-x86": "d7321054c822bf668581aedda78cb6d09908066e81165fef8263789922c1e137",
+      "lccc-i686": "4ed13053ba679c096ad93401578403681e717de014e1420017ac61745f8e3816",
+      "lccc-arm": "490b5e7fb50269672fa8f7f854ed58b336e38a996c270bd0f79a67870313def9",
+      "lccc-riscv": "943280cb9f21e74323e2ba2c54872d48db45312986072f68d5fbb50e0db63dc5",
+      "lccc-ld": "9f67a5a4d45c349381cb65aca7c144858a6be76258dc94b8ba9475f402c5c614"
     },
-    "mutant_lccc_sha256": "4bb7b92b62dcff65be63d3e1d556560ccdfedc63648250e23cfd1d045cd2a597",
-    "validated_rows": 1223,
-    "failed_effect_assertions": 581,
+    "mutant_lccc_sha256": "f6ab9197dd758b0be32c8feff74a9bb9edec10433cd6f4beefffa1ed6410dfe5",
+    "validated_rows": 1230,
+    "failed_effect_assertions": 587,
     "negative_source_controls": 29,
     "artifact_controls": 64,
     "source_mutations": {
       "src/common/error.rs": {
-        "before_sha256": "d8b13ac91afd1d97382b1b4a0a284717adeee378041b9f8d38e1f84443d4d2e9",
-        "after_sha256": "761c52fa9cbd385a4faba97bd0a5eed7c25305c0c55634da0f2e7087a4ed13c3"
+        "before_sha256": "78109a9e299738d6c2a016f039a877249902ea23764881e8e7ccff77b56cbef7",
+        "after_sha256": "e4b40cb7cfac42df704924d5b8dcf457a2bca65b9873bdeb188aec4318d24bb9"
       },
       "src/frontend/sema/analysis.rs": {
-        "before_sha256": "81ddd1b98991de1511c47d542eb62c1852ba3b95ef4d7697be9ce29a2d119933",
-        "after_sha256": "d72b0ce4153b54becd8ea6b4d2229a56c3ade3af881aa88b3d37a5461b0eafd4"
+        "before_sha256": "9969af647f839858bcfa4f7ce0573b30530d27ebf76285449581558ef1bfb698",
+        "after_sha256": "5b21d43dc1300778d1e38f66b3484404910c8cc01cbf9180a927cde1db262179"
       }
     },
     "items": [
@@ -1085,7 +1085,7 @@
       },
       {
         "item": 20,
-        "failed_assertions": 29,
+        "failed_assertions": 35,
         "example": {
           "gate": "contracts",
           "name": "write-init",
@@ -1164,9 +1164,9 @@
   },
   "source_sha256": {
     "tests/regression/check_backlog50_expressions.py": "1799f3f490a05356474909fd30911a4082ff7eb8ae3df2d4ca54c984f1e3f820",
-    "tests/regression/check_backlog50_contracts.py": "e8eaecba5bf39bacf73876e8f5c3ca51dd314f1feb912cba9fdc290b4995e15a",
+    "tests/regression/check_backlog50_contracts.py": "1398680b5adcd0feee6c8dacc6fc154da293f1bc0b7b03282e99aeefaaf4cd66",
     "tests/regression/check_backlog50_followups.py": "b6bd5fdbfda68cc414c714a5568890e7079d4c4abf83ab6a9e5f2dc32741dbbb",
-    "tests/regression/mutate_backlog50.py": "5a17f650f589ce92f935051443e514960ecc75f2b8bb39255a50485878d8c922",
+    "tests/regression/mutate_backlog50.py": "1d7b9aca9f8eb4c882fab6c3d924b935a341e2ba7dacc165fe8bf0c04eda2da3",
     "tests/regression/fixtures/backlog50_contracts.json": "0218055ce27ae211c3feabdebff402d2ef5bc99791531735836a2239f557ee61"
   },
   "local_log_sha256": {

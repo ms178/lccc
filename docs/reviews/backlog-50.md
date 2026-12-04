@@ -3,12 +3,12 @@
 ## Scope and verdict
 
 Base: `0168f642d6ff13035a75bb2aa58392193ca65f0f` (merged PR #1229).
-Implementation: `f91230159b668198f9d6fc6f826db33c6aa9c92b` plus the durable
+Implementation: `fbc289ad` plus the durable
 benchmark precision extension. This is a **new** 25-item delivery, not a recount
 of the previous PR. MB-12, GP-04, GP-09 and GP-12 remain open parent programmes.
 Root `backlog.md` now describes their residual work, not a completion log.
 
-Local effect gates passed **510 expression + 493 contract + 220 follow-up
+Local effect gates passed **510 expression + 500 contract + 220 follow-up
 checks**. The latter includes 90 benchmark translation units compiled under
 `-O2 -Wall -Wextra` with their checked-in ISA flags: all 90 compile with GCC,
 preserved baseline and candidate; there are **zero candidate-only diagnostics
@@ -44,7 +44,7 @@ Inputs live in the source gates/JSON fixture, not generated candidate verdicts.
 | 17 | Void/function-pointer arithmetic diagnostics | 14 | 20 | 11 |
 | 18 | Nested external declarations | 13 | 19 | 9 |
 | 19 | Floating equality diagnostics with exact/self-comparison controls | 13 | 19 | 9 |
-| 20 | `-Wwrite-strings` qualifier semantics rather than mere flag acceptance | 39 | 45 | 29 |
+| 20 | `-Wwrite-strings` qualifier semantics rather than mere flag acceptance | 46 | 52 | 35 |
 | 21 | `sizeof` misuse: pointer division, adjusted parameters and memory-call sizes | 48 | 63 | 38 |
 | 22 | Nonnull call/parameter contracts and their independent warning policies | 43 | 51 | 28 |
 | 23 | Format checking: annotated calls, scanf, format_arg, invalid/extra/empty formats and format=2 subfamilies | 111 | 197 | 98 |
@@ -54,7 +54,7 @@ Inputs live in the source gates/JSON fixture, not generated candidate verdicts.
 The mutation is **one compiled compound mutant**, not 25 independent builds.
 It removes the warning emissions/use constraints and real write-strings
 qualification in Rust, fastbuilds all drivers, and is rejected for **25/25
-selected effects (581 assertions)**. **29 negative source controls and 64
+selected effects (587 assertions)**. **29 negative source controls and 64
 object-identity controls survive.** Exact source bytes and all six validated
 binaries are restored in a `finally` block and verified by SHA-256. The ordinary
 gates do not run this source-mutating experiment during CI.
@@ -76,7 +76,9 @@ gates do not run this source-mutating experiment during CI.
 - **Actual qualifier semantics.** `-Wwrite-strings` changes element qualification,
   generic selection, conversions and mutation constraints. A warning-only shim
   would fail both compile-time generic selection and the executable O0/O1/O2
-  controls. Width/signedness follows the target's wide-character type.
+  controls. Quiet mode cannot erase qualification; positive pragmas begin at
+  their own source offset rather than changing earlier literals. Width/signedness
+  follows the target's wide-character type.
 - **Shared warning policy.** New leaves use the existing registry for defaults,
   groups, explicit leaf overrides, levels, pragmas and promotion/demotion.
   Format=2 children and independent nonnull policies are tested. Type checking
@@ -127,7 +129,7 @@ is presented as execution or as an independent reviewer's approval.
 ## Executed validation and boundaries
 
 - Fastbuild only, **4 GiB swap**, one Cargo job, denied Rust warnings.
-- New gates: **510 + 493 + 220**, including **32 warning-policy object identities,
+- New gates: **510 + 500 + 220**, including **32 warning-policy object identities,
   32 baseline object identities, six host runtime cases and 90 precision files**.
 - Previous delivery: **312 language + 625 diagnostics + 752 semantic contracts**.
 - **236 focused Rust units**, **26 ledger units**, four-target dynamic ledger,
