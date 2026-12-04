@@ -114,6 +114,58 @@ def stencil_oracle_flags(intel: bool) -> list[str]:
     return ["-fno-fast-math", "-fp-model=strict"] if intel else ["-fno-fast-math", "-ffp-contract=off"]
 
 
+
+def diagnose_stencil_oracle(cc: str, gcc: str, tmp: Path, env: dict[str, str], failure: str) -> None:
+    """Collect controls without accepting any as a replacement for strict O2.
+
+    Checks' generic error summarizer omits long diagnostic tails. Send the
+    complete controls and minimal assembly through the existing hashed packet
+    transport before the caller re-raises the original failure.
+    """
+    probe = ROOT / "tests/regression/fixtures/stencil_signed_cast_probe.c"
+    fp = stencil_oracle_flags(True)
+    records = []
+    binary = tmp / "oracle-probe"
+    for source in [STENCIL_SOURCE, probe]:
+        for opt, extra in [("-O0", []), ("-O1", []), ("-O2", []),
+                           ("-O2", ["-fno-vectorize", "-fno-slp-vectorize"]),
+                           ("-O2", ["-fwrapv"]), ("-O2", ["-fno-strict-overflow"])]:
+            flags = [opt, *COMMON, *fp, *extra]
+            record = {"source": str(source.relative_to(ROOT)), "flags": flags}
+            try:
+                run([cc, *flags, str(source), "-o", str(binary)], env)
+                result = subprocess.run([str(binary)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+                record.update(exit=result.returncode, stdout=result.stdout, stderr=result.stderr)
+            except RuntimeError as error:
+                record["producer_error"] = str(error)
+            records.append(record)
+    driver, kernel = tmp / "probe-driver.o", tmp / "probe-kernel.o"
+    run([gcc, "-O2", *COMMON, *stencil_oracle_flags(False), "-DSTENCIL_PROBE_DRIVER_ONLY", "-c", str(probe), "-o", str(driver)], env)
+    split = []
+    for opt in ["-O0", "-O2"]:
+        flags = [opt, *COMMON, *fp]
+        run([cc, *flags, "-DSTENCIL_PROBE_KERNELS_ONLY", "-c", str(probe), "-o", str(kernel)], env)
+        run([gcc, str(driver), str(kernel), "-o", str(binary)], env)
+        result = subprocess.run([str(binary)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+        split.append({"kernel_flags": flags, "driver": "GCC 16.2 O2, separate TU, no LTO",
+                      "exit": result.returncode, "stdout": result.stdout, "stderr": result.stderr})
+    asm = tmp / "probe.s"
+    run([cc, "-O2", *COMMON, *fp, "-DSTENCIL_PROBE_KERNELS_ONLY", "-S", str(probe), "-o", str(asm)], env)
+    diagnosis = {"git_head": run(["git", "rev-parse", "HEAD"]).stdout.strip(),
+                 "version": run([cc, "--version"]).stdout.splitlines()[0],
+                 "source_sha256": {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in [STENCIL_SOURCE, probe]},
+                 "original_failure": failure, "controls": records, "separate_driver": split,
+                 "minimal_assembly": function(asm.read_text(), "stencil_i8_probe"),
+                 "scope": "diagnostic only; strict O2 remains mandatory and the job remains failed"}
+    print("Stencil oracle diagnosis: " + json.dumps(diagnosis), flush=True)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from benchmark_prefix_scans import pack_receipt
+        for packet in pack_receipt({"diagnosis": diagnosis, "results": {}}):
+            message = json.dumps(packet, separators=(",", ":"))
+            print(f"::notice title=Stencil oracle diagnosis {packet['part'] + 1}/{packet['parts']}::{message}", flush=True)
+
+
 def self_test() -> None:
     valid = "\n".join(f"[VEC-SCAN] fn={name} U32 Add inclusive prefix, Distance guard" for name in sorted(POSITIVE) for _ in range(SCAN_COUNTS[name]))
     validate_trace(valid, True)
@@ -189,19 +241,7 @@ def main() -> None:
                 oracle_output = run([str(binary)], env).stdout.strip()
             except RuntimeError as error:
                 if cc == args.icx:
-                    diagnostics = []
-                    # Do not accept a lower optimization level as the oracle.
-                    # These controls isolate a failure; the O2 strict run still
-                    # fails after every diagnostic result has been collected.
-                    for opt, extra in [("-O0", []), ("-O1", []), ("-O2", ["-fno-vectorize", "-fno-slp-vectorize"])]:
-                        diagnostic_flags = [opt, *COMMON, *fp_flags, *extra]
-                        try:
-                            run([cc, *diagnostic_flags, str(STENCIL_SOURCE), "-o", str(binary)], env)
-                            result = run([str(binary)], env).stdout.strip()
-                        except RuntimeError as detail:
-                            result = str(detail)
-                        diagnostics.append({"flags": diagnostic_flags, "result": result})
-                    raise RuntimeError(f"strict stencil oracle {cc} failed: {error}\nIsolating controls: {json.dumps(diagnostics)}") from error
+                    diagnose_stencil_oracle(cc, args.gcc, tmp, env, str(error))
                 raise RuntimeError(f"strict stencil oracle {cc} failed: {error}") from error
             if oracle_output != "stencil-affine ok":
                 raise ValueError(f"{cc}: stencil affine oracle disagreement")

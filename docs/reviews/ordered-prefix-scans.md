@@ -436,3 +436,18 @@ the ordered sum. Therefore the FP-model explanation is not yet established
 for the original failure. Case/length/index/value diagnostics and strict-O2
 first ordering now distinguish the actual cause; O0/O1/no-vector controls are
 diagnostic only and never replace a failing strict-O2 oracle.
+
+The strict-O2 run at `3513163` now identifies the first mismatch precisely:
+ICX **2026.2.1** returns **511 instead of 255** for signed-byte stencil
+`n=128`, output index `127` (check run `144736528108`). The base points to
+`input + 128`; the required reads are `input[255]` and `input[0]`, because
+`(int8_t)128 == -128` on these targets. Both inputs and their sum are exactly
+representable; this is **not explained by FP rounding or fast-math**. The
+explicit strict model also fails, so it is not a repair of this mismatch.
+
+A minimal address-boundary fixture and common-GCC-driver split-TU controls
+now isolate the kernel from whole-TU/driver optimization. Full O0/O1/O2,
+no-vector, wrap-policy, separate-driver and assembly diagnostics use the
+lossless Checks packet transport; the generic error summarizer had omitted
+the previous diagnostic tail. **None of those controls replaces the mandatory
+strict-O2 oracle**, and the failing result is not relabeled as a pass.
