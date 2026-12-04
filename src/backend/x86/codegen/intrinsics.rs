@@ -9334,14 +9334,7 @@ impl X86Codegen {
                     // Same hardening as VecRotlI32x4: a non-constant
                     // immediate silently became 0xE4 (a lane permutation)
                     // in release builds — a compiler bug must fail loudly.
-                    let imm = match &args[1] {
-                        Operand::Const(c) => c.to_i64().unwrap_or(0xE4) as i32,
-                        _ => panic!("VecShufdI32x4: shuffle immediate must be a constant"),
-                    };
-                    assert!(
-                        (0..=255).contains(&imm),
-                        "VecShufdI32x4 imm8 out of range: {imm}"
-                    );
+                    let imm = checked_vec_control(args.get(1), 0..=255, "shuffle mask");
                     self.state.invalidate_vec_peephole();
                     if self.vex128() {
                         let src = self.vex128_source(&args[0], "xmm0");
@@ -17412,6 +17405,33 @@ mod prefix_scan_emitter_tests {
             assert!(
                 cg.state.out.buf.is_empty(),
                 "malformed intrinsic emitted a partial result"
+            );
+        }
+    }
+
+    #[test]
+    fn scan_shuffle_controls_reject_malformed_masks_before_emission() {
+        for mask in [
+            Operand::Const(IrConst::I128((1i128 << 80) + 0xe4)),
+            Operand::Const(IrConst::I64((1i64 << 32) + 0xe4)),
+            Operand::Const(IrConst::I32(-1)),
+            Operand::Const(IrConst::I64(256)),
+            Operand::Const(IrConst::F64(0.0)),
+            Operand::Value(Value(9)),
+        ] {
+            let mut cg = X86Codegen::new();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cg.emit_intrinsic_impl(
+                    &Some(Value(1)),
+                    &IntrinsicOp::VecShufdI32x4,
+                    &None,
+                    &[Operand::Value(Value(0)), mask],
+                );
+            }));
+            assert!(result.is_err());
+            assert!(
+                cg.state.out.buf.is_empty(),
+                "malformed mask emitted a partial result"
             );
         }
     }

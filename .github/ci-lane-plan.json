@@ -770,7 +770,7 @@
     "backend-contracts-b": {
       "group": "backend-contracts",
       "mode": "shell",
-      "predicted_gate_seconds": 523.97,
+      "predicted_gate_seconds": 530.55,
       "shards": 2,
       "step": "Verify remaining fast local contracts (shard b of 2)",
       "steps": [
@@ -1291,8 +1291,8 @@
           "name": "python3 tests/regression/check_inline_devirt_hot_leaf.py"
         },
         {
-          "measured_s": 24.19,
-          "measurement_note": "2026-12-03 local gate elapsed 24.19s, while a Rust test build shared the host: GCC 16.2, nine native/policy modes and six AArch64/RV64 modes. Clang 23.1.5 was an assembler only; hosted adds exact Clang 23.1.6 semantics. Not a compiler/runtime speed measurement.",
+          "measured_s": 30.77,
+          "measurement_note": "2026-12-03 local expanded gate elapsed 30.77s, including the stencil affine regressions: GCC 16.2, nine native scan modes/eight native FP modes, six AArch64/RV64 modes. Clang 23.1.5 assembler only; hosted adds exact Clang 23.1.6 semantics. Gate cost, not runtime performance.",
           "name": "python3 tests/regression/check_prefix_scan.py --clang \"$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang\" --cross"
         }
       ]

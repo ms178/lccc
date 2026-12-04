@@ -295,3 +295,80 @@ contracts; native Memcheck (zero errors/leaks); strict Clippy/fmt/census/parity
 and lane plan: PASS**. The 236-module-unit count includes the 12 scan matcher
 and algebra tests; it is not an additional disjoint test count. No full local
 CI suite was run. Hosted final-head validation remains the delivery gate.
+
+## Neighboring affine-stencil wrong-code repairs
+
+The final neighboring-pass audit converted the earlier affine-cast concern
+into an actual C reproduction. Two FP stencils using `(uint8_t)i` and
+`(int8_t)i` yielded **644 mismatches** in LCCC versus zero in GCC 16.2. The
+pre-existing helper discarded cast widths and modeled both as unbounded
+contiguous offsets. A separate defined-C call with a nonzero stencil start,
+`n = INT_MIN`, and null pointers **faulted (signal 11)** even though the scalar
+loop executes no iterations: the packed trip subtraction underflowed.
+
+Repairs, not test exclusions:
+
+* Extract the stencil/strict-reciprocal affine proof into
+  `vectorize_stencil_affine.rs`. Every narrow intermediate and cast must fit
+  the actual scalar IV range before extension. Pointer-width arithmetic keeps
+  its low-address-bit semantics. Coefficient shifts use checked multiplication
+  (Rust's `checked_shl` checks the count, not discarded bits). Duplicate
+  definitions and unsupported conversions fail closed.
+* Tie the tested comparison, phi seed and unit increment to their actual CFG
+  edges. Prove the final header evaluation as well as body iterations. Only
+  the branch's comparison is rewritten, not unrelated comparisons.
+* Select zero packed trips when the original comparison has no iterations,
+  **before** interpreting a wrapped subtraction as a work count. Positive-trip
+  representability is checked; the unchanged scalar mirror retains all source
+  accesses and boundaries.
+* Keep profitable, proven forms: the codegen gate requires packed linear,
+  unsigned-start and bounded-u8 stencils, while dynamic u8/i8/u16 indexing,
+  narrowed destinations and a narrowed strict-reciprocal input stay scalar.
+  This is range-based admission, not a blanket stencil or cast disable.
+
+`vectorize_stencil_affine.c` compares complete arrays across all lengths 0–513,
+exercises the 65536 halfword boundary, checks the strict ordered FP sum and
+runs inaccessible-pointer zero-trip calls. It is both a standalone corpus
+regression and part of the existing native/cross gate. FP contraction is off
+for this fixture; the no-SIMD integer-only mode intentionally does not compile
+its floating-point functions. Eight native stencil modes, six cross modes,
+the standalone corpus, **239 vectorizer units** and **21 focused scan/emitter
+units** pass (counts overlap, not 260 distinct tests).
+
+The final intrinsic audit also hardened the existing scan shuffle control on
+x86 and AArch64: wide, negative, floating and dynamic masks now reject exactly,
+before emission, instead of truncating or defaulting. Those are malformed-IR
+contract tests, not additional demonstrated source-C miscompiles. The pure
+memory/read-width/vector-home/capture/fold metadata has been cross-checked.
+The aggregate-call-carrier allowlist intentionally declines the new byte shift;
+the scan's load/phi operands do not create an eligible call-carrier roundtrip,
+so no source optimization was shown lost there and the ABI proof was not
+broadened speculatively.
+
+Post-repair targeted build/gates/strict Clippy/format/census/parity/lane plan all
+pass. Panic census is **854 against the unchanged 855 baseline**; all other
+limits hold. The extended gate's measured cost is recorded as 30.77 seconds,
+not hidden from the shard plan. No full local CI was run.
+
+## Compile cost and complete evidence transport
+
+The eight-TU compile-cost receipt (`local-compile-cost-2c92aae.json`) is an
+explicit historical checkpoint, measured before the stencil repair. Nine
+rotated/reversed samples, CPU pinning, one warmup, complete compile-only
+commands, all raw samples and object `.text` hashes are recorded. The six
+non-scan TUs have identical text across current/ablation/5d7d53b; their median
+compile ratios against 5d7d53b are 0.995–1.007. This selected small corpus is
+not proof of a global compile-speed result. The scan-heavy regression TU costs
+181 ms versus 84 ms ablated and emits 6148 versus 2180 text bytes; the one-scan
+benchmark costs 34 ms versus 28 ms. Runtime gains do have compile/code-size
+costs; no claim of universal efficiency is made.
+
+The exact-vendor job at 2c92aae passed, but GitHub retained only ten timing
+notices from its single step: provenance plus nine of thirty rows. Per-row
+notices solved byte truncation, not the per-step count limit. The harness now
+transports **all raw samples** as at most nine numbered zlib/base64 packets
+plus provenance, each under 3500 bytes. Packet counts, indices, SHA-256 and
+roundtrip reconstruction are tested, including missing/duplicate/corrupt
+negative controls; the ordinary JSON artifact still holds every derived
+statistic. Collection must verify the complete packet set, never extrapolate
+from the first nine favorable rows. Final-head hosted results remain required.

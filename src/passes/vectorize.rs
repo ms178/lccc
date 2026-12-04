@@ -103,6 +103,9 @@ mod cond_store_safety_tests;
 mod generator_map;
 #[path = "vectorize_prefix_scan.rs"]
 mod prefix_scan;
+#[path = "vectorize_stencil_affine.rs"]
+mod stencil_affine;
+use stencil_affine::{IvAffine, operand as affine_operand};
 
 pub(crate) fn set_prefix_scan_enabled(enabled: bool) {
     prefix_scan::set_enabled(enabled);
@@ -18303,6 +18306,8 @@ struct StencilPattern {
     /// The exit comparison is `(iv + cmp_k) op limit` (normalized Slt/Ult).
     cmp_k: i64,
     limit: Operand,
+    constant_trip: Option<i64>,
+    exit_cmp: Value,
     exit_cmp_op: IrCmpOp,
     elem_ty: IrType,
     /// Shared source root of every tap GEP.
@@ -18319,151 +18324,6 @@ struct StencilPattern {
     /// could not be proven disjoint: the transform versions the loop with a
     /// runtime dependence-distance guard (see `emit_alias_guards`).
     needs_alias_guard: bool,
-}
-
-/// Affine form `a*iv + b` over the loop IV, in BYTE units (GEP offsets).
-#[derive(Debug, Clone, Copy)]
-struct IvAffine {
-    scale: i64,
-    const_bytes: i64,
-}
-
-/// Match `v == iv` (element units, scale 1, const 0) through the GEP offset
-/// expression: Cast(widen)/Copy chains, Shl/Mul by a constant, and
-/// Add/Sub of constants — i.e. `((iv ± k) * elem)` byte-offset shapes.
-///
-/// Returns the affine coefficients, or `None` when the expression depends
-/// on anything but the IV and constants.
-fn affine_iv_offset(
-    func: &IrFunction,
-    loop_blocks: &FxHashSet<usize>,
-    v: Value,
-    iv: Value,
-    depth: u32,
-) -> Option<IvAffine> {
-    if depth > 8 {
-        return None;
-    }
-    if v == iv {
-        return Some(IvAffine {
-            scale: 1,
-            const_bytes: 0,
-        });
-    }
-    // Definition lookup (loop-local values only; the IV chain lives there).
-    let mut def = None;
-    for &block_idx in loop_blocks {
-        for inst in &func.blocks[block_idx].instructions {
-            if inst.dest() == Some(v) {
-                def = Some(inst);
-            }
-        }
-    }
-    let def = def?;
-    match def {
-        Instruction::Copy { src, .. } => match src {
-            Operand::Value(sv) => affine_iv_offset(func, loop_blocks, *sv, iv, depth + 1),
-            Operand::Const(c) => Some(IvAffine {
-                scale: 0,
-                const_bytes: c.to_i64()?,
-            }),
-        },
-        // Widening casts of an integer IV preserve the affine coefficients
-        // (sign/zero extension of a*iv + b for a,b in the source width).
-        Instruction::Cast { src, from_ty, .. } if from_ty.is_integer() => match src {
-            Operand::Value(sv) => affine_iv_offset(func, loop_blocks, *sv, iv, depth + 1),
-            Operand::Const(c) => Some(IvAffine {
-                scale: 0,
-                const_bytes: c.to_i64()?,
-            }),
-        },
-        Instruction::BinOp {
-            op: IrBinOp::Shl,
-            lhs,
-            rhs,
-            ..
-        } => {
-            let k = match rhs {
-                Operand::Const(c) => c.to_i64()?,
-                _ => return None,
-            };
-            if !(0..=16).contains(&k) {
-                return None;
-            }
-            let inner = match lhs {
-                Operand::Value(lv) => affine_iv_offset(func, loop_blocks, *lv, iv, depth + 1)?,
-                Operand::Const(c) => IvAffine {
-                    scale: 0,
-                    const_bytes: c.to_i64()?,
-                },
-            };
-            Some(IvAffine {
-                scale: inner.scale.checked_shl(k as u32)?,
-                const_bytes: inner.const_bytes.checked_shl(k as u32)?,
-            })
-        }
-        Instruction::BinOp {
-            op: IrBinOp::Mul,
-            lhs,
-            rhs,
-            ..
-        } => {
-            let (val_op, k) = match (lhs, rhs) {
-                (Operand::Value(v), Operand::Const(c)) => (*v, c.to_i64()?),
-                (Operand::Const(c), Operand::Value(v)) => (*v, c.to_i64()?),
-                _ => return None,
-            };
-            let inner = affine_iv_offset(func, loop_blocks, val_op, iv, depth + 1)?;
-            Some(IvAffine {
-                scale: inner.scale.checked_mul(k)?,
-                const_bytes: inner.const_bytes.checked_mul(k)?,
-            })
-        }
-        Instruction::BinOp {
-            op: IrBinOp::Add,
-            lhs,
-            rhs,
-            ..
-        } => {
-            let l = affine_operand(func, loop_blocks, lhs, iv, depth + 1)?;
-            let r = affine_operand(func, loop_blocks, rhs, iv, depth + 1)?;
-            Some(IvAffine {
-                scale: l.scale.checked_add(r.scale)?,
-                const_bytes: l.const_bytes.checked_add(r.const_bytes)?,
-            })
-        }
-        Instruction::BinOp {
-            op: IrBinOp::Sub,
-            lhs,
-            rhs,
-            ..
-        } => {
-            let l = affine_operand(func, loop_blocks, lhs, iv, depth + 1)?;
-            let r = affine_operand(func, loop_blocks, rhs, iv, depth + 1)?;
-            Some(IvAffine {
-                scale: l.scale.checked_sub(r.scale)?,
-                const_bytes: l.const_bytes.checked_sub(r.const_bytes)?,
-            })
-        }
-        _ => None,
-    }
-}
-
-/// [`affine_iv_offset`] for an operand (constant or value).
-fn affine_operand(
-    func: &IrFunction,
-    loop_blocks: &FxHashSet<usize>,
-    op: &Operand,
-    iv: Value,
-    depth: u32,
-) -> Option<IvAffine> {
-    match op {
-        Operand::Const(c) => Some(IvAffine {
-            scale: 0,
-            const_bytes: c.to_i64()?,
-        }),
-        Operand::Value(v) => affine_iv_offset(func, loop_blocks, *v, iv, depth),
-    }
 }
 
 /// Analyze a loop for the stencil pattern. See the section comment for the
@@ -18499,6 +18359,14 @@ fn analyze_stencil_pattern(
         return None;
     }
 
+    let Terminator::CondBranch {
+        cond: Operand::Value(exit_cmp),
+        ..
+    } = header.terminator
+    else {
+        return None;
+    };
+
     // ── IV + exit compare: `(iv + k) op limit` ────────────────────────────
     // The IV phi: 2 incomings, preheader constant start, latch +1. The
     // compare operand may be the phi itself (k = 0) or Add(phi, k).
@@ -18512,38 +18380,40 @@ fn analyze_stencil_pattern(
         {
             continue;
         }
-        // Values transitively derived from the phi by Cast/Copy.
+        // Comparison identity follows copies, not lossy casts.
         let mut derived = FxHashSet::default();
         derived.insert(*dest);
         for candidate in &header.instructions {
-            if let Instruction::Cast { dest, src, .. } | Instruction::Copy { dest, src } = candidate
-            {
+            if let Instruction::Copy { dest, src } = candidate {
                 if matches!(src, Operand::Value(v) if derived.contains(v)) {
                     derived.insert(*dest);
                 }
             }
         }
         // Values of the form Add(derived, k).
-        let mut derived_k: Vec<(Value, i64)> = vec![(*dest, 0)];
+        let mut derived_k: Vec<(Value, i64)> = derived.iter().map(|&v| (v, 0)).collect();
         for candidate in &header.instructions {
             if let Instruction::BinOp {
                 dest: d,
                 op: IrBinOp::Add,
                 lhs,
                 rhs,
-                ..
+                ty: add_ty,
             } = candidate
             {
+                if add_ty != ty {
+                    continue;
+                }
                 if let (Operand::Value(v), Operand::Const(c)) = (lhs, rhs) {
                     if derived.contains(v) {
-                        if let Some(k) = c.to_i64() {
+                        if let Some(k) = c.to_i128().and_then(|n| i64::try_from(n).ok()) {
                             derived_k.push((*d, k));
                         }
                     }
                 }
                 if let (Operand::Const(c), Operand::Value(v)) = (lhs, rhs) {
                     if derived.contains(v) {
-                        if let Some(k) = c.to_i64() {
+                        if let Some(k) = c.to_i128().and_then(|n| i64::try_from(n).ok()) {
                             derived_k.push((*d, k));
                         }
                     }
@@ -18552,6 +18422,7 @@ fn analyze_stencil_pattern(
         }
         for cand in &header.instructions {
             if let Instruction::Cmp {
+                dest: cmp_dest,
                 op,
                 lhs,
                 rhs,
@@ -18559,7 +18430,7 @@ fn analyze_stencil_pattern(
                 ..
             } = cand
             {
-                if *cmp_ty != *ty {
+                if *cmp_dest != exit_cmp || *cmp_ty != *ty {
                     continue;
                 }
                 for (dv, k) in &derived_k {
@@ -18574,7 +18445,7 @@ fn analyze_stencil_pattern(
                     } else {
                         continue;
                     };
-                    if !matches!(norm_op, IrCmpOp::Slt | IrCmpOp::Ult) {
+                    if !strict_cmp_matches_integer_type(*ty, norm_op) {
                         continue;
                     }
                     // The limit must be loop-invariant.
@@ -18619,34 +18490,31 @@ fn analyze_stencil_pattern(
         return None;
     }
 
-    // IV start: the phi's non-latch incoming must be a constant.
+    // Tie both seed and increment to the actual phi edges, not an unrelated
+    // unit increment in the latch. Interpret constants in the IV's domain.
     let latch_label = func.blocks[latch_idx].label;
-    let mut iv_start = None;
-    for inst in &header.instructions {
-        if let Instruction::Phi { dest, incoming, .. } = inst {
-            if *dest == iv {
-                for (op, pred) in incoming {
-                    if *pred != latch_label {
-                        if let Operand::Const(c) = op {
-                            iv_start = c.to_i64();
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let iv_start = iv_start?;
-
-    // Unit increment in the latch.
-    let latch = &func.blocks[latch_idx];
-    if !latch.instructions.iter().any(|inst| {
-        matches!(inst, Instruction::BinOp { op: IrBinOp::Add, lhs, rhs, .. }
-            if matches!(lhs, Operand::Value(v) if *v == iv)
-                && matches!(rhs, Operand::Const(c) if c.to_i64() == Some(1)))
-    }) {
-        set_reject("stencil IV does not increment by 1");
+    let (_, seed) =
+        loop_phi_single_preheader_seed(func, &loop_info.body, header_idx, iv, latch_label)?;
+    let Operand::Const(c) = seed else {
+        return None;
+    };
+    let iv_start = i64::try_from(integer_const_in_cmp_domain(
+        *c,
+        iv_ty,
+        exit_cmp_op == IrCmpOp::Slt,
+    )?)
+    .ok()?;
+    if !map_iv_has_unit_latch_increment(func, header_idx, latch_idx, iv, iv_ty) {
+        set_reject("stencil IV does not increment by 1 on the phi's latch edge");
         return None;
     }
+    let range = stencil_affine::loop_range(iv_ty, iv_start, cmp_k, &limit, exit_cmp_op)?;
+    let constant_trip = if let Operand::Const(c) = &limit {
+        let n = integer_const_in_cmp_domain(*c, iv_ty, exit_cmp_op == IrCmpOp::Slt)?;
+        Some(i64::try_from((n - i128::from(iv_start) - i128::from(cmp_k)).max(0)).ok()?)
+    } else {
+        None
+    };
 
     // ── Body scan: one store, N loads, only simple arithmetic ────────────
     let elem_ty = {
@@ -18697,6 +18565,7 @@ fn analyze_stencil_pattern(
         ty
     };
     let elem_size: i64 = if elem_ty == IrType::F64 { 8 } else { 4 };
+    iv_start.checked_mul(elem_size)?;
 
     // Locate the store and every load; map each to (base, affine).
     let mut store_info = None;
@@ -18727,7 +18596,7 @@ fn analyze_stencil_pattern(
                                 if *gd == gep {
                                     found = Some((
                                         *base,
-                                        affine_operand(func, &loop_info.body, offset, iv, 0),
+                                        affine_operand(func, &loop_info.body, offset, iv, range, 0),
                                     ));
                                 }
                             }
@@ -18762,8 +18631,10 @@ fn analyze_stencil_pattern(
             } = inst2
             {
                 if *gd == store_gep {
-                    store_affine =
-                        Some((*base, affine_operand(func, &loop_info.body, offset, iv, 0)));
+                    store_affine = Some((
+                        *base,
+                        affine_operand(func, &loop_info.body, offset, iv, range, 0),
+                    ));
                 }
             }
         }
@@ -18836,11 +18707,8 @@ fn analyze_stencil_pattern(
 
     // Constant trip counts of 4 or fewer are better left scalar (mirrors
     // the map gate).
-    if let Operand::Const(c) = &limit {
-        let trip = c.to_i64()? - cmp_k - iv_start;
-        if trip <= 4 {
-            return None;
-        }
+    if constant_trip.is_some_and(|trip| trip <= 4) {
+        return None;
     }
 
     let pattern = StencilPattern {
@@ -18854,6 +18722,8 @@ fn analyze_stencil_pattern(
         iv_start,
         cmp_k,
         limit,
+        constant_trip,
+        exit_cmp,
         exit_cmp_op,
         elem_ty,
         src_base,
@@ -18921,11 +18791,11 @@ fn transform_stencil_vector(
     };
 
     // A zero-iteration vector loop plus scalar remainder only adds overhead.
-    if let Operand::Const(c) = &pattern.limit {
-        let trip = c.to_i64().unwrap_or(0) - pattern.cmp_k - pattern.iv_start;
-        if trip <= vec_width as i64 {
-            return 0;
-        }
+    if pattern
+        .constant_trip
+        .is_some_and(|trip| trip <= vec_width as i64)
+    {
+        return 0;
     }
 
     let mut next_val_id = func.next_value_id;
@@ -18995,10 +18865,7 @@ fn transform_stencil_vector(
     let trip_val = Value(next_val_id);
     next_val_id += 1;
     let trip_operand = match &pattern.limit {
-        Operand::Const(c) => {
-            let n = c.to_i64().unwrap_or(0) - pattern.cmp_k - pattern.iv_start;
-            Operand::Const(int_const(n))
-        }
+        Operand::Const(_) => Operand::Const(int_const(pattern.constant_trip.unwrap_or(0))),
         Operand::Value(limit_val) => {
             func.blocks[preheader_idx].push_inst(
                 Instruction::BinOp {
@@ -19010,8 +18877,37 @@ fn transform_stencil_vector(
                 },
                 crate::common::source::Span::dummy(),
             );
-            changes += 1;
-            Operand::Value(trip_val)
+            // `limit - start - k` can wrap for a zero-trip source loop,
+            // e.g. signed INT_MIN with start=1 or unsigned n=0. Compare
+            // BEFORE interpreting the wrapped subtraction as a work count.
+            let positive = Value(next_val_id);
+            let clamped = Value(next_val_id + 1);
+            next_val_id += 2;
+            func.blocks[preheader_idx].extend_insts(
+                [
+                    Instruction::Cmp {
+                        dest: positive,
+                        op: if pattern.exit_cmp_op == IrCmpOp::Slt {
+                            IrCmpOp::Sgt
+                        } else {
+                            IrCmpOp::Ugt
+                        },
+                        lhs: Operand::Value(*limit_val),
+                        rhs: Operand::Const(int_const(pattern.cmp_k + pattern.iv_start)),
+                        ty: pattern.iv_ty,
+                    },
+                    Instruction::Select {
+                        dest: clamped,
+                        cond: Operand::Value(positive),
+                        true_val: Operand::Value(trip_val),
+                        false_val: Operand::Const(int_const(0)),
+                        ty: pattern.iv_ty,
+                    },
+                ],
+                crate::common::source::Span::dummy(),
+            );
+            changes += 3;
+            Operand::Value(clamped)
         }
     };
 
@@ -19123,7 +19019,10 @@ fn transform_stencil_vector(
             }
         }
         for inst in header.instructions.iter_mut() {
-            if let Instruction::Cmp { lhs, rhs, .. } = inst {
+            if let Instruction::Cmp { dest, lhs, rhs, .. } = inst {
+                if *dest != pattern.exit_cmp {
+                    continue;
+                }
                 let lhs_iv = matches!(lhs, Operand::Value(v) if iv_side.contains(v));
                 let rhs_iv = matches!(rhs, Operand::Value(v) if iv_side.contains(v));
                 if lhs_iv && !rhs_iv {
@@ -21859,7 +21758,8 @@ fn analyze_strict_computed_recip_reduction(
             else {
                 return None;
             };
-            let affine = affine_operand(func, &loop_info.body, offset, iv, 0)?;
+            let range = stencil_affine::loop_range(IrType::I32, 0, 0, &limit, IrCmpOp::Slt)?;
+            let affine = affine_operand(func, &loop_info.body, offset, iv, range, 0)?;
             if affine.scale != 8 || affine.const_bytes != 0 {
                 return None;
             }

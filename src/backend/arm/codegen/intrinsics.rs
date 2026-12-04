@@ -1749,11 +1749,8 @@ impl ArmCodegen {
             }
             IntrinsicOp::VecShufdI32x4 => {
                 if let Some(d) = dest {
+                    let imm = checked_vec_control(args.get(1), 0..=255, "shuffle mask") as u8;
                     let a = self.load_vector_value_128(&args[0], "q1");
-                    let imm = match args.get(1) {
-                        Some(Operand::Const(c)) => (c.to_i64().unwrap_or(0) & 0xFF) as u8,
-                        _ => 0,
-                    };
                     self.emit_neon128_pshufd(d, &a, imm);
                 }
                 true
@@ -2578,6 +2575,33 @@ mod prefix_scan_emitter_tests {
             assert!(
                 cg.state.out.buf.is_empty(),
                 "malformed intrinsic emitted a partial result"
+            );
+        }
+    }
+
+    #[test]
+    fn scan_neon_shuffle_controls_reject_malformed_masks_before_emission() {
+        for mask in [
+            Operand::Const(IrConst::I128((1i128 << 80) + 0xe4)),
+            Operand::Const(IrConst::I64((1i64 << 32) + 0xe4)),
+            Operand::Const(IrConst::I32(-1)),
+            Operand::Const(IrConst::I64(256)),
+            Operand::Const(IrConst::F64(0.0)),
+            Operand::Value(Value(9)),
+        ] {
+            let mut cg = ArmCodegen::new();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cg.emit_intrinsic_arm(
+                    &Some(Value(1)),
+                    &IntrinsicOp::VecShufdI32x4,
+                    &None,
+                    &[Operand::Value(Value(0)), mask],
+                );
+            }));
+            assert!(result.is_err());
+            assert!(
+                cg.state.out.buf.is_empty(),
+                "malformed mask emitted a partial result"
             );
         }
     }

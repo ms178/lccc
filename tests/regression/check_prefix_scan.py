@@ -7,6 +7,7 @@ be supplied independently of the exact Clang 23.1.6 semantic comparator.
 from __future__ import annotations
 
 import argparse
+import hashlib
 from collections import Counter
 import json
 import os
@@ -21,6 +22,7 @@ from check_switch_cross_execute import START, select_linker
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "tests/regression/vectorize_prefix_scan.c"
+STENCIL_SOURCE = ROOT / "tests/regression/vectorize_stencil_affine.c"
 POSITIVE = {
     "scan_add32", "scan_xor32", "scan_or32", "scan_and32", "scan_add16", "scan_adds16",
     "scan_xor16", "scan_xors16", "scan_or16", "scan_and16", "scan_add_unsigned",
@@ -88,6 +90,23 @@ def codegen(compiler: str, flags: list[str], arch: str, enabled: bool, tmp: Path
         raise ValueError("SSE2-only scan emitted a VEX instruction")
 
 
+def stencil_codegen(compiler: str, flags: list[str], arch: str, packed: bool, tmp: Path,
+                    env: dict[str, str]) -> None:
+    output = tmp / "stencil.s"
+    run([compiler, *flags, *COMMON, "-ffp-contract=off", "-DSTENCIL_AFFINE_KERNELS_ONLY", "-S",
+         str(STENCIL_SOURCE), "-o", str(output)], env)
+    text = output.read_text()
+    if arch == "x86_64":
+        positive = {"stencil_linear", "stencil_unsigned", "stencil_bounded_u8"}
+        negative = {"stencil_wrap_u8", "stencil_wrap_i8", "stencil_wrap_u16", "stencil_wrap_store", "stencil_recip_wrap"}
+        for name in positive | negative:
+            emitted = bool(re.search(r"\b(?:v?addps|v?addpd)\b", function(text, name)))
+            if emitted != (packed and name in positive):
+                raise ValueError(f"{name}: stencil affine proof/codegen contract failed, packed={emitted}")
+    if "-mno-avx" in flags and re.search(r"^\s+v\w+\s", text, re.MULTILINE):
+        raise ValueError("SSE2-only stencil emitted VEX")
+
+
 def self_test() -> None:
     valid = "\n".join(f"[VEC-SCAN] fn={name} U32 Add inclusive prefix, Distance guard" for name in sorted(POSITIVE) for _ in range(SCAN_COUNTS[name]))
     validate_trace(valid, True)
@@ -138,8 +157,11 @@ def main() -> None:
     if args.icx and not re.search(r"\b2026\.2(?:\.\d+)?\b", run([args.icx, "--version"]).stdout):
         raise ValueError("ICX 2026.2 required")
     compilers = [args.gcc] + ([args.clang] if args.clang else []) + ([args.icx] if args.icx else [])
-    report = {"oracles": {cc: run([cc, "--version"]).stdout.splitlines()[0] for cc in compilers},
-              "checksum": EXPECTED, "runtime": [], "codegen": [], "cross": "not requested"}
+    report = {"git_head": run(["git", "rev-parse", "HEAD"]).stdout.strip(),
+              "source_sha256": {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in [SOURCE, STENCIL_SOURCE]},
+              "oracles": {cc: run([cc, "--version"]).stdout.splitlines()[0] for cc in compilers},
+              "checksum": EXPECTED, "runtime": [], "codegen": [], "cross": "not requested",
+              "stencil_affine": {"runtime": [], "expected": "stencil-affine ok", "no_simd": "not run: floating-point fixture"}}
     env = clean_env()
     with tempfile.TemporaryDirectory(prefix="lccc-prefix-scan-") as td:
         tmp = Path(td)
@@ -149,6 +171,10 @@ def main() -> None:
             if run([str(binary)], env).stdout.strip() != EXPECTED:
                 raise ValueError(f"{cc}: oracle checksum disagreement")
             report["runtime"].append({"compiler": cc, "arch": "x86_64", "mode": "oracle"})
+            run([cc, "-O2", *COMMON, "-ffp-contract=off", str(STENCIL_SOURCE), "-o", str(binary)], env)
+            if run([str(binary)], env).stdout.strip() != "stencil-affine ok":
+                raise ValueError(f"{cc}: stencil affine oracle disagreement")
+            report["stencil_affine"]["runtime"].append({"compiler": cc, "mode": "oracle"})
         variants = [
             ("sse2", ["-O2", "-mno-avx", "-mno-sse4.1"], {}, True),
             ("avx2", ["-O2", "-march=x86-64-v3"], {}, True),
@@ -171,6 +197,13 @@ def main() -> None:
             report["runtime"].append({"compiler": args.compiler, "arch": arch, "mode": name})
             report["codegen"].append({"mode": name, "transforms": sum(SCAN_COUNTS.values()) if enabled else 0})
             print(f"prefix-scan {name} PASS ({EXPECTED})", flush=True)
+            if name != "no-simd":
+                stencil_codegen(args.compiler, flags, arch, name not in {"master-off", "loop-off", "i686"}, tmp, settings)
+                run([args.compiler, *flags, *COMMON, "-ffp-contract=off", str(STENCIL_SOURCE), "-o", str(binary)], settings)
+                if run([str(binary)], settings).stdout.strip() != "stencil-affine ok":
+                    raise ValueError(f"{name}: stencil affine runtime disagreement")
+                report["stencil_affine"]["runtime"].append({"compiler": args.compiler, "mode": name})
+                print(f"stencil-affine {name} PASS", flush=True)
         if args.cross:
             assembler = args.assembler or args.clang
             if not assembler:
@@ -197,12 +230,20 @@ def main() -> None:
                     run([qemu, str(binary)], env)
                     report["runtime"].append({"compiler": cc, "arch": arch, "mode": f"{opt} {'off' if disabled else 'on'}"})
                     print(f"prefix-scan {arch} {opt} disabled={disabled} PASS", flush=True)
+                    run([cc, opt, *COMMON, "-ffp-contract=off", "-fno-builtin", "-DPREFIX_SCAN_FREESTANDING", "-c", str(STENCIL_SOURCE), "-o", str(obj)], settings)
+                    run([*linker, "-m", emulation, "-static", "-e", "_start", str(startup), str(obj), "-o", str(binary)], env)
+                    run([qemu, str(binary)], env)
+                    report["stencil_affine"]["runtime"].append({"compiler": cc, "mode": f"{arch} {opt} {'off' if disabled else 'on'}"})
+                    print(f"stencil-affine {arch} {opt} disabled={disabled} PASS", flush=True)
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(report, indent=2) + "\n")
     if os.environ.get("GITHUB_ACTIONS") == "true":
-        message = json.dumps(report, separators=(",", ":")).replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D")
-        print(f"::notice title=Prefix scan exact-oracle contracts::{message}")
+        # Keep every annotation under GitHub's truncation limit, including
+        # the neighboring stencil matrix; the artifact retains the full JSON.
+        for key, value in report.items():
+            message = json.dumps({key: value}, separators=(",", ":")).replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D")
+            print(f"::notice title=Prefix scan contracts {key}::{message}")
 
 
 if __name__ == "__main__":

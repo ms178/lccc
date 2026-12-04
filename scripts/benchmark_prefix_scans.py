@@ -8,6 +8,7 @@ another Clang/ICX version. Same-binary pass ablation is NOT a pre-PR comparison.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import math
@@ -21,6 +22,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNELS = ROOT / "tests/regression/vectorize_prefix_scan.c"
@@ -68,6 +70,38 @@ def verify_guard_code(control: bytes, variant: bytes, threshold: int, expected: 
     return changed
 
 
+def pack_receipt(report: dict) -> list[dict]:
+    # Checks caps notices per STEP as well as bytes per notice. Thirty row
+    # notices silently retained only nine rows plus provenance. Transfer raw
+    # samples losslessly in numbered packets; derived statistics are exactly
+    # reproducible from these samples and remain in the ordinary JSON artifact.
+    raw = {k: v for k, v in report.items() if k != "results"}
+    raw["results"] = {key: {k: row[k] for k in ["elements", "rounds", "checksum", "samples_s", "short_sample_warning"]}
+                      for key, row in report["results"].items()}
+    text = json.dumps(raw, separators=(",", ":")).encode()
+    encoded = base64.b64encode(zlib.compress(text, 9)).decode()
+    chunks = [encoded[i:i+3000] for i in range(0, len(encoded), 3000)]
+    if len(chunks) > 9:
+        raise ValueError("receipt exceeds Checks notice capacity; use fewer cases per workflow step")
+    digest = hashlib.sha256(text).hexdigest()
+    return [{"codec": "zlib+base64", "part": i, "parts": len(chunks), "sha256": digest, "data": data}
+            for i, data in enumerate(chunks)]
+
+
+def unpack_receipt(packets: list[dict]) -> dict:
+    if not packets:
+        raise ValueError("missing timing receipt")
+    ordered = sorted(packets, key=lambda p: p["part"])
+    n, digest = ordered[0]["parts"], ordered[0]["sha256"]
+    if len(ordered) != n or [p["part"] for p in ordered] != list(range(n)) or any(
+            p["parts"] != n or p["sha256"] != digest or p["codec"] != "zlib+base64" for p in ordered):
+        raise ValueError("missing, duplicate or mixed receipt packets")
+    raw = zlib.decompress(base64.b64decode("".join(p["data"] for p in ordered), validate=True))
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("receipt digest mismatch")
+    return json.loads(raw)
+
+
 def self_test() -> None:
     assert parse_sample("0.01 0123456789abcdef\n") == (0.01, "0123456789abcdef")
     rejected = 0
@@ -106,6 +140,21 @@ def self_test() -> None:
             raise AssertionError("failed/warning-producing timing command accepted")
     if DRIVER.parent == ROOT / "tests/benchmark/programs":
         raise AssertionError("two-TU driver must not enter the standalone corpus")
+    rng = random.Random(51)
+    report = {"git_head": "synthetic-control", "results": {f"case/{i}": {
+        "elements": i + 1, "rounds": 1234567, "checksum": "0123456789abcdef",
+        "samples_s": {name: [round(rng.uniform(0.1, 0.2), 9) for _ in range(9)] for name in ["lccc", "ablated", "gcc", "clang", "icx"]},
+        "short_sample_warning": False} for i in range(30)}}
+    packets = pack_receipt(report)
+    assert len(packets) <= 9 and max(len(json.dumps(p)) for p in packets) < 3500
+    assert unpack_receipt(list(reversed(packets))) == report
+    for broken in [packets[:-1], packets + packets[:1], [{**p, "sha256": "bad"} for p in packets]]:
+        try:
+            unpack_receipt(broken)
+        except ValueError:
+            rejected += 1
+        else:
+            raise AssertionError("incomplete/corrupt receipt accepted")
     print(f"prefix-scan benchmark harness controls PASS ({rejected} rejections)", flush=True)
 
 
@@ -269,15 +318,14 @@ def main() -> None:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n")
     if os.environ.get("GITHUB_ACTIONS") == "true":
-        # GitHub truncates a single Checks annotation around 4 KiB. Keep one
-        # self-contained receipt per row instead of losing the tail of a large
-        # JSON notice; the artifact retains every raw timing sample as well.
         def notice(title: str, data: dict) -> None:
             message = json.dumps(data, separators=(",", ":")).replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D")
             print(f"::notice title={title}::{message}")
+        packets = pack_receipt(report)
         notice("Prefix scan timing provenance", {k: report[k] for k in ["scope", "method", "baseline", "versions", "host", "isa", "affinity_cpu", "pairs", "compiler_sha256", "git_head", "source_sha256", "kernel_flags"]})
-        for key, row in report["results"].items():
-            notice("Prefix scan timing " + key, {k: row[k] for k in ["rounds", "checksum", "samples_s", "median_ns_per_element", "over_lccc", "paired_over_lccc", "short_sample_warning"]})
+        for packet in packets:
+            notice(f"Prefix scan receipt {packet['part'] + 1}/{packet['parts']}", packet)
+
 
 
 if __name__ == "__main__":
