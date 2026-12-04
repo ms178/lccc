@@ -1131,6 +1131,26 @@ gate "c17-c23-diagnostics" fast \
     python3 tests/regression/check_c_std_diagnostics.py \
         --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
         --json target/c-std-diagnostics.json --markdown target/c-std-diagnostics.md
+# Backlog delivery: mirror the five hosted effect gates. These registrations
+# do not substitute local acceptance for hosted CI and do not run the opt-in
+# source-mutating experiment as part of an ordinary suite.
+gate "backlog25-language" fast \
+    python3 tests/regression/check_backlog25_language.py \
+        --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" --json target/backlog25-language.json
+gate "backlog25-diagnostics" fast \
+    python3 tests/regression/check_backlog25_diagnostics.py \
+        --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" --require-cross \
+        --json target/backlog25-diagnostics.json
+gate "backlog25-contracts" fast \
+    python3 tests/regression/check_backlog25_contracts.py \
+        --lccc "$LCCC" --require-cross --json target/backlog25-contracts.json
+gate "print-gc-sections" fast \
+    python3 tests/regression/check_print_gc_sections.py \
+        --lccc "$LCCC" --ld target/fastbuild/lccc-ld --gcc "${GCC16:-gcc-16}" \
+        --require-cross --json target/print-gc-sections.json
+gate "data-sections" fast \
+    python3 tests/regression/check_data_sections.py \
+        --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" --require-cross
 # Debugging quality: line program, subprogram DIEs, .debug_aranges and .eh_frame
 # decoded by the gate's own reader, across four DWARF versions and the -O0/-O1/-O2
 # tiers, whose internal-definition policy is GCC 16.2's measured one.
