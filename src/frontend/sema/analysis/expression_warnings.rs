@@ -3,6 +3,7 @@
 //! GCC c-warn/c-typeck and Clang SemaChecking informed the independent rules;
 //! the executed GCC 16.2 fixtures, not git-HEAD implementation details, are the
 //! compatibility contract. Side effects and volatile accesses are never equated.
+use super::conversion_warnings::Integer;
 use super::integer_range::{IntegerComparison, Relation};
 use super::{SemanticAnalyzer, gcc_format_type_name};
 use crate::common::error::WarningKind as W;
@@ -112,14 +113,14 @@ pub(super) fn expression_key(expr: &Expr) -> u64 {
     hash.finish()
 }
 
-fn comparison(op: BinOp, a: i128, b: i128) -> bool {
+fn comparison(op: BinOp, order: std::cmp::Ordering) -> bool {
     match op {
-        BinOp::Eq => a == b,
-        BinOp::Ne => a != b,
-        BinOp::Lt => a < b,
-        BinOp::Le => a <= b,
-        BinOp::Gt => a > b,
-        BinOp::Ge => a >= b,
+        BinOp::Eq => order.is_eq(),
+        BinOp::Ne => order.is_ne(),
+        BinOp::Lt => order.is_lt(),
+        BinOp::Le => order.is_le(),
+        BinOp::Gt => order.is_gt(),
+        BinOp::Ge => order.is_ge(),
         _ => false,
     }
 }
@@ -161,12 +162,16 @@ impl SemanticAnalyzer {
     }
 
     fn boolean_for_warning(&self, expr: &Expr) -> bool {
-        matches!(expr, Expr::BinaryOp(op, ..) if op.is_comparison())
-            || matches!(expr, Expr::UnaryOp(UnaryOp::LogicalNot, ..))
-            || matches!(
-                self.expr_type_checker().infer_expr_ctype(expr),
-                Some(CType::Bool)
-            )
+        // GNU vector comparisons produce zero/all-ones masks, not scalar
+        // zero/one values. Their AST operator alone is not a boolean proof.
+        self.expr_type_checker()
+            .infer_expr_ctype(expr)
+            .is_some_and(|ty| {
+                ty == CType::Bool
+                    || (ty.is_integer()
+                        && (matches!(expr, Expr::BinaryOp(op, ..) if op.is_comparison())
+                            || matches!(expr, Expr::UnaryOp(UnaryOp::LogicalNot, ..))))
+            })
     }
 
     pub(super) fn warn_expression_binary(&self, op: BinOp, a: &Expr, b: &Expr, span: Span) {
@@ -281,19 +286,24 @@ impl SemanticAnalyzer {
         if self.warning_on(W::BoolCompare, span) {
             for (value, boolean, reverse) in [(b, a, false), (a, b, true)] {
                 if self.boolean_for_warning(boolean)
-                    && let Some(n) = self.integer_for_warning(value)
+                    && let Some(ty) = self.expr_type_checker().infer_expr_ctype(value)
+                    && let Some(n) = self.diagnostic_integer(value, &ty)
                 {
-                    let test = |v| {
-                        if reverse {
-                            comparison(op, n, v)
-                        } else {
-                            comparison(op, v, n)
-                        }
+                    // Zero and one survive every integer promotion/common
+                    // type. The constant must retain its C signedness: the
+                    // signed IrConst carrier represents ULLONG_MAX as -1.
+                    let test = |v: bool| {
+                        let order = match n {
+                            Integer::Signed(n) => i128::from(v).cmp(&n),
+                            Integer::Unsigned(n) => u128::from(v).cmp(&n),
+                        };
+                        comparison(op, if reverse { order.reverse() } else { order })
                     };
-                    if test(0) == test(1) {
-                        let result = if test(0) { "true" } else { "false" };
+                    let zero = test(false);
+                    if zero == test(true) {
+                        let result = if zero { "true" } else { "false" };
                         self.diagnostics.borrow_mut().warning_with_kind(
-                            format!("comparison of constant '{n}' with boolean expression is always {result}"), span, W::BoolCompare);
+                            format!("comparison of constant '{}' with boolean expression is always {result}", n.text()), span, W::BoolCompare);
                         break;
                     }
                 }
@@ -481,7 +491,10 @@ impl SemanticAnalyzer {
         if op == UnaryOp::LogicalNot {
             self.warn_boolean_context(operand);
         }
-        if self.warning_on(W::BoolOperation, span) && self.boolean_for_warning(operand) {
+        if matches!(op, UnaryOp::BitNot | UnaryOp::PreInc | UnaryOp::PreDec)
+            && self.warning_on(W::BoolOperation, span)
+            && self.boolean_for_warning(operand)
+        {
             let message = match op {
                 UnaryOp::BitNot => Some("'~' on a boolean expression"),
                 UnaryOp::PreInc => Some("increment of a boolean expression"),

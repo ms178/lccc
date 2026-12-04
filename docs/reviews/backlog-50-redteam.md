@@ -136,3 +136,61 @@ hosted exact-version observations. Latest GCC/LLVM source research is pinned
 there separately from executed release-oracle evidence. The one formatting
 failure on `cfc5487` was fixed by module ordering in `c4ad753`; gates were not
 weakened or skipped to make it pass.
+
+## Subsequent boolean-domain correction
+
+The final review found two more bounded defects in effects **8 and 9**, not
+additional selected items. The earlier results above keep their original
+code-head identity; the following evidence is in
+`engineering/evidence/backlog-50/boolean-domains.json`.
+
+- For `_Bool x`, `x > 0xffffffffffffffffULL` was diagnosed as **always true**
+  with constant `-1`. GCC 16.2 correctly reports **always false** and the
+  unsigned value `18446744073709551615`. The warning had interpreted an
+  `IrConst` signed carrier without its C type; unsigned 128-bit values and
+  wide-value spelling were affected too.
+- GNU vector comparisons yield **zero/all-ones masks**, not scalar zero/one.
+  Treating their AST comparison operator as a boolean proof invented
+  `-Wbool-compare` and `-Wbool-operation` diagnostics on valid vector code.
+- The correction reuses the existing conversion-warning typed integer model
+  and GCC formatter, rather than changing every raw integer warning helper.
+  Zero and one survive integer promotions/common types; typed signed/unsigned
+  comparisons therefore cover the complete scalar boolean domain without a
+  range allocation or new cache. Formatting occurs only for a proved warning.
+  Boolean classification now also requires a scalar integer result. Unrelated
+  unary operators bypass that type query.
+
+**3,940 expression + 552 contract + 223 follow-up checks pass: 4,715 total.**
+The 2,292 additional checks include 2,016 scalar cases over four drivers, 180
+host-only explicit `__int128` cases, 72 vector controls and 24 other-type
+controls. All six comparison operators, both operand orders, `_Bool`, scalar
+comparison results, logical-not, zero/one, signed/unsigned endpoints and LP64/
+ILP32 distinctions are covered. GCC i686 does not support `__int128`; no such
+cross execution is claimed. The preserved `e8e6f83` compiler fails **900** of
+these expanded item-8/9 checks (1,475/2,375 pass).
+
+A fresh **compiled two-substitution implementation mutant** drops typed
+constant interpretation and restores the AST-only boolean classifier. It fails
+**828 checks**, while **1,547 controls pass**, including all 83 existing item-8/9
+controls and 288 zero/one cases. All 223 follow-up checks, including 64 object
+identity controls, still pass under the mutant. Exact source bytes and all six
+production binaries are restored and SHA-256 verified; rebuilding is identical.
+This is one compound experiment, not two independent builds or extra items.
+
+The restored **160 sema units** pass, including the 110,700-pair range model.
+Full rustfmt, lib Clippy `-D warnings`, the unchanged census, backlog self-test
+and 669-command/67-contract parity pass. No full local CI was run. An
+intermediate disk-headroom advisory was resolved by reclaiming only idle
+generated incremental caches; final fastbuild confirmation has no warning.
+
+Fresh e8-before/current Callgrind comparisons retain the frontend scaling
+repair. At 256 terms: **14,457,190 → 14,445,429** instructions with explicit
+`-Wlogical-op`, and **15,199,209 → 15,224,218** with the common warning flags.
+All measured ratios across 64/128/256 terms differ by less than **0.17%**.
+These are bounded whole-compiler instruction counts, including startup/path
+work, not an isolated attribution, native-time speedup or equivalence proof.
+
+The prior `e8e6f83` CI ultimately completed **30 successes / 5 conditional
+skips / 143 notices / 0 warnings / 0 failures**. That complete prior-head audit
+**does not validate this subsequent correction**. Final-head acceptance is
+posted on PR #1230 only after the corrected head's hosted checks complete.

@@ -255,6 +255,54 @@ def range_boundaries():
     return rows
 
 
+def boolean_boundaries():
+    """Typed scalar constants and non-scalar masks are different domains.
+
+    The 64-bit rows and vector controls run on all four drivers. The explicit
+    __int128 rows are host-only: GCC's i686 target does not support that type.
+    Zero/one, ordinary integer and floating operands remain silent controls.
+    """
+    rows = []
+    forms = (('_Bool x', 'x'), ('int x', '(x != 0)'), ('int x', '!x'))
+    constants = ('0', '1', '2', '-1', '~0U', '~0UL', '~0ULL',
+                 '0x8000000000000000ULL', '0xffffffffU', '-1ULL',
+                 '(unsigned char)-1', '(signed char)-1',
+                 '(unsigned long long)-2', '(long long)0x8000000000000000ULL')
+    wide = ('(unsigned __int128)-1', '(unsigned __int128)1 << 127',
+            '-((__int128)1 << 126) - ((__int128)1 << 126)',
+            '(((__int128)1 << 126) - 1) * 2 + 1',
+            '(__int128)0xffffffffffffffffULL')
+    ops = ('==', '!=', '<', '<=', '>', '>=')
+    for prefix, values in (('converted-bool', constants), ('wide-bool', wide)):
+        for form, (parameter, expression) in enumerate(forms):
+            for index, constant in enumerate(values):
+                for op in ops:
+                    for reverse in (False, True):
+                        left, right = (f'({constant})', expression) if reverse else (expression, f'({constant})')
+                        rows.append(Case(8, f'{prefix}/{form}/{index}/{op}/{reverse}',
+                                         f'int f({parameter}){{return {left} {op} {right};}}',
+                                         ('-Wbool-compare',)))
+    for op in ops:
+        for reverse in (False, True):
+            left, right = ('2', '(*x == *y)') if reverse else ('(*x == *y)', '2')
+            rows.append(Case(8, f'bool-vector/compare/{op}/{reverse}',
+                             'typedef int V __attribute__((vector_size(16))); '
+                             f'void f(V *out,V *x,V *y){{*out = {left} {op} {right};}}',
+                             ('-Wbool-compare',)))
+        rows.append(Case(9, f'bool-vector/not/{op}',
+                         'typedef int V __attribute__((vector_size(16))); '
+                         f'void f(V *out,V *x,V *y){{*out = ~(*x {op} *y);}}',
+                         ('-Wbool-operation',)))
+    for parameter, expression in (('int x', 'x'), ('_Bool x', 'x')):
+        for value in ('1.0', '1e20', '(void *)0'):
+            # Pointer operands use a separate constraint diagnostic; there is
+            # no scalar boolean-constant warning to invent alongside it.
+            rows.append(Case(8, f'converted-bool/control/{parameter}/{value}',
+                             f'int f({parameter}){{return {expression} == {value};}}',
+                             ('-Wbool-compare',)))
+    return rows
+
+
 def policy():
     rows=[]
     for case in ANCHORS:
@@ -289,7 +337,7 @@ def main():
     version=subprocess.check_output([ns.gcc,'-dumpfullversion'],text=True).strip()
     if version!='16.2.0':raise SystemExit('requires GCC 16.2.0, not '+version)
     selected=set(map(int,ns.items.split(','))) if ns.items else None
-    cases=[c for c in ANCHORS+semantics()+range_boundaries()+policy() if selected is None or c.item in selected]
+    cases=[c for c in ANCHORS+semantics()+range_boundaries()+boolean_boundaries()+policy() if selected is None or c.item in selected]
     lccc=str(Path(ns.lccc).resolve())
     targets=[('x86_64',lccc,[])]
     for name,filename,flags in [('i686','lccc-i686',[]),('aarch64','lccc-arm',[]),('riscv64','lccc-riscv',[])]:
@@ -306,7 +354,7 @@ def main():
             r=subprocess.run(cmd,env=ENV,capture_output=True,text=True,timeout=40)
             return r.returncode,signature(r.stderr),r.stderr
         for case in cases:
-            for arch,compiler,flags in targets if case in ANCHORS or case.name.startswith("converted-range/") else targets[:1]:
+            for arch,compiler,flags in targets if case in ANCHORS or case.name.startswith(("converted-range/", "converted-bool/", "bool-vector/")) else targets[:1]:
                 gcc=run(ns.gcc,case.source,case.flags,arch)
                 got=run(compiler,case.source,(*flags,*case.flags),arch)
                 ok=gcc[:2]==got[:2] and (not case.positive or bool(gcc[1]))
