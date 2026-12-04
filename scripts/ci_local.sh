@@ -2433,6 +2433,11 @@ prefix_scan_benchmark() (
         --gcc "${GCC16:-gcc-16}" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
         --icx "$icx" --pairs 9 --sizes 8,12,16,64,1024,16384 \
         --output target/prefix-scan-evidence/timings.json
+    python3 scripts/benchmark_prefix_scans.py \
+        --gcc "${GCC16:-gcc-16}" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --icx "$icx" --pairs 9 --sizes 8,12,16,64,1024,16384 \
+        --cases sub-u32,exclusive-sub-u32,exclusive-and-u32,store-first-u32,store-first-u16 \
+        --output target/prefix-scan-evidence/followup-timings.json
 )
 gate "prefix-scan-benchmark" slow prefix_scan_benchmark
 count_observations_benchmark() (

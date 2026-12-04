@@ -28,14 +28,16 @@ POSITIVE = {
     "scan_xor16", "scan_xors16", "scan_or16", "scan_and16", "scan_add_unsigned",
     "scan_add_size", "scan_add_long", "scan_add_start3", "scan_exadd32", "scan_exxor32",
     "scan_exor32", "scan_exadd16", "scan_exadds16", "scan_inplace", "scan_restrict", "scan_fixed257",
+    "scan_sub32", "scan_sub16", "scan_subs16", "scan_exsub32", "scan_exsub16", "scan_exsubs16",
+    "scan_exand32", "scan_exand16", "scan_exands16", "scan_store_before_load", "scan_store_first16",
 }
 SCAN_COUNTS = {name: 1 for name in POSITIVE}
 SCAN_COUNTS.update({"scan_two_loops": 2, "scan_map_between": 2, "scan_after_volatile": 1})
 POSITIVE = set(SCAN_COUNTS)
-NEGATIVE = {"scan_sub32", "scan_volatile", "scan_store_before_load", "scan_truncated_address", "scan_conditional"}
+NEGATIVE = {"scan_reverse_sub", "scan_volatile", "scan_truncated_address", "scan_conditional"}
 TRACE = re.compile(r"^\[VEC-SCAN\] fn=(\S+) ", re.MULTILINE)
 COMMON = ["-fno-strict-aliasing", "-Wall", "-Wextra", "-Werror"]
-EXPECTED = "prefix-scan 785f06caf3167df2 21671"
+EXPECTED = "prefix-scan 4ecd919c37f82145 45208"
 
 
 def run(command: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess:

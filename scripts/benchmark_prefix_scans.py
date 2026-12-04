@@ -27,7 +27,9 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 KERNELS = ROOT / "tests/regression/vectorize_prefix_scan.c"
 DRIVER = ROOT / "tests/benchmark/fixtures/prefix_scan_runtime.c"
-CASES = ["add-u32", "xor-u32", "add-u16", "add-i16", "exclusive-add-u32"]
+BASE_CASES = ["add-u32", "xor-u32", "add-u16", "add-i16", "exclusive-add-u32"]
+FOLLOWUP_CASES = ["sub-u32", "exclusive-sub-u32", "exclusive-and-u32", "store-first-u32", "store-first-u16"]
+CASES = BASE_CASES + FOLLOWUP_CASES
 
 
 def run(command: list[str], env: dict[str, str] | None = None) -> str:
@@ -163,7 +165,7 @@ def main() -> None:
     ap.add_argument("--compiler", default=str(ROOT / "target/fastbuild/lccc"))
     ap.add_argument("--gcc", default="gcc-16")
     ap.add_argument("--prior-compiler", help="optional saved earlier checkpoint; not implicitly a pre-PR baseline")
-    ap.add_argument("--cases", default=",".join(CASES))
+    ap.add_argument("--cases", default=",".join(BASE_CASES))
     ap.add_argument("--guard-thresholds", help="local-only emitted-assembly research; compare with the 16-trip reference, e.g. 8,16,32")
     ap.add_argument("--guard-original-threshold", type=int, default=8, help="entry guard in the compiler under test (old 5d7d53b checkpoint: 16)")
     ap.add_argument("--clang")

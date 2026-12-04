@@ -1756,12 +1756,10 @@ impl ArmCodegen {
                 true
             }
             IntrinsicOp::VecExtractLaneI32x4 => {
+                assert!(args.len() == 2, "i32x4 extract: expects v, lane");
+                let lane = checked_vec_control(args.get(1), 0..=3, "i32x4 extract lane");
                 if let Some(d) = dest {
                     let a = self.load_vector_value_128(&args[0], "q0");
-                    let lane = match args.get(1) {
-                        Some(Operand::Const(c)) => c.to_i64().unwrap_or(0) & 3,
-                        _ => 0,
-                    };
                     self.state
                         .emit_fmt(format_args!("    mov w0, {a}.s[{lane}]"));
                     self.store_x0_to(d);
@@ -2533,6 +2531,63 @@ mod prefix_scan_emitter_tests {
     use super::*;
     use crate::backend::regalloc::PhysReg;
     use crate::ir::reexports::IrConst;
+
+    #[test]
+    fn scan_extract_rejects_malformed_controls_before_emission() {
+        let invalid = [
+            Operand::Const(IrConst::I128((1i128 << 80) + 3)),
+            Operand::Const(IrConst::I64((1i64 << 32) + 3)),
+            Operand::Const(IrConst::I32(-1)),
+            Operand::Const(IrConst::I32(4)),
+            Operand::Const(IrConst::F64(0.0)),
+            Operand::Value(Value(9)),
+        ];
+        let mut controls: Vec<Vec<Operand>> = invalid
+            .into_iter()
+            .map(|lane| vec![Operand::Value(Value(0)), lane])
+            .collect();
+        controls.extend([
+            vec![],
+            vec![Operand::Value(Value(0))],
+            vec![
+                Operand::Value(Value(0)),
+                Operand::Const(IrConst::I32(0)),
+                Operand::Const(IrConst::I32(1)),
+            ],
+        ]);
+        for args in controls {
+            for dest in [Some(Value(1)), None] {
+                let mut cg = ArmCodegen::new();
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    cg.emit_intrinsic_arm(&dest, &IntrinsicOp::VecExtractLaneI32x4, &None, &args);
+                }));
+                assert!(result.is_err(), "malformed extract accepted: {args:?}");
+                assert!(
+                    cg.state.out.buf.is_empty(),
+                    "malformed extract emitted partial code"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scan_extract_neon_uses_exact_lane_at_every_valid_control() {
+        for lane in 0..4 {
+            let mut cg = ArmCodegen::new();
+            cg.reg_assignments.insert(0, PhysReg(40));
+            cg.reg_assignments.insert(1, PhysReg(19));
+            cg.emit_intrinsic_arm(
+                &Some(Value(1)),
+                &IntrinsicOp::VecExtractLaneI32x4,
+                &None,
+                &[Operand::Value(Value(0)), Operand::Const(IrConst::I32(lane))],
+            );
+            let text = &cg.state.out.buf;
+            assert!(text.contains(&format!("mov w0, v16.s[{lane}]")), "{text}");
+            crate::backend::arm::assembler::assemble_bytes(&format!(".text\n{text}"), None)
+                .expect("exact lane extraction encoding");
+        }
+    }
 
     #[test]
     fn scan_neon_controls_reject_wide_constants_instead_of_truncating() {

@@ -12,7 +12,8 @@
 //! Equal-width streams use a byte-exact dependence-distance guard; widening
 //! streams require disjoint ranges or a static object/restrict proof. All
 //! guards precede memory accesses. Plans and allocation budgets are checked
-//! before any mutation. Floating point and non-associative recurrences decline.
+//! before any mutation. Subtraction is seed minus an additive prefix (never a
+//! subtraction tree). Floating point and other non-associative folds decline.
 use super::*;
 use crate::common::source::Span;
 use crate::ir::analysis::dominates_idom;
@@ -127,6 +128,7 @@ struct Stream {
 enum AliasGuard {
     None,
     Distance,
+    StoreFirstDistance,
     Ranges,
 }
 
@@ -429,7 +431,9 @@ fn analyze(
         return None;
     }
     let packed = match op {
-        IrBinOp::Add => IntrinsicOp::VecAddI32x4,
+        // A subtractive fold is seed - SUM(inputs), not a reassociated
+        // subtraction tree. The carry combine below retains operand order.
+        IrBinOp::Add | IrBinOp::Sub => IntrinsicOp::VecAddI32x4,
         IrBinOp::Xor => IntrinsicOp::VecXorI32x4,
         IrBinOp::Or => IntrinsicOp::VecOrI32x4,
         IrBinOp::And => IntrinsicOp::VecAndI32x4,
@@ -437,7 +441,7 @@ fn analyze(
     };
     let source = match (lhs, rhs) {
         (Operand::Value(a), Operand::Value(v)) if *a == acc => *v,
-        (Operand::Value(v), Operand::Value(a)) if *a == acc => *v,
+        (Operand::Value(v), Operand::Value(a)) if *a == acc && *op != IrBinOp::Sub => *v,
         _ => return None,
     };
     let mut accepted: FxHashSet<Value> = [inc, next_acc].into_iter().collect();
@@ -512,15 +516,12 @@ fn analyze(
     if *store_ty != acc_ty || (*stored != acc && *stored != next_acc) {
         return None;
     }
-    // An exclusive scan may spell the store before the load. In-place then
-    // has a real dependence WITHIN one iteration, unlike the usual scan.
-    if *store_pos <= load_pos {
-        return None;
-    }
+    // Moving a store-before-load exclusive scan's load ahead of its store
+    // needs a stricter guard: include same-iteration byte overlap. Do not
+    // assume the familiar in-place load-before-store scan semantics.
+    let store_first = *store_pos < load_pos;
     let exclusive = *stored == acc;
-    // AND's identity padding is all ones, unlike zero-filled byte shifts.
-    // Its inclusive form uses idempotent lane duplication instead.
-    if exclusive && *op == IrBinOp::And {
+    if store_first && !exclusive {
         return None;
     }
     let src = stream(
@@ -554,10 +555,14 @@ fn analyze(
     let distinct = proven_object_root(func, src.base)
         .zip(proven_object_root(func, dst.base))
         .is_some_and(|(a, b)| roots_proven_distinct(&a, &b, symbols));
-    let alias = if distinct || (src.base == dst.base && src_ty.size() == 4) {
+    let alias = if distinct || (!store_first && src.base == dst.base && src_ty.size() == 4) {
         AliasGuard::None
     } else if src_ty.size() == 4 {
-        AliasGuard::Distance
+        if store_first {
+            AliasGuard::StoreFirstDistance
+        } else {
+            AliasGuard::Distance
+        }
     } else {
         AliasGuard::Ranges
     };
@@ -711,21 +716,52 @@ fn lower(func: &mut IrFunction, p: &Plan) -> Option<()> {
     let src = build.base(&p.src);
     let dst = build.base(&p.dst);
     let seed_vec = build.vec(IntrinsicOp::VecBroadcastI32x4, vec![p.seed.clone()]);
+    // Exclusive AND cannot use zero identity padding. Materialize exactly
+    // [~0,0,0,0] once, with operations supported on both SSE2 and NEON.
+    let and_identity = if p.exclusive && p.op == IrBinOp::And {
+        let ones = build.vec(IntrinsicOp::VecBroadcastI32x4, vec![k(-1)]);
+        let upper = build.vec(
+            IntrinsicOp::VecShlBytesI32x4,
+            vec![Operand::Value(ones), k(4)],
+        );
+        Some(build.vec(
+            IntrinsicOp::VecXorI32x4,
+            vec![Operand::Value(ones), Operand::Value(upper)],
+        ))
+    } else {
+        None
+    };
     let mut alias_ok = None;
     if p.alias != AliasGuard::None {
         let s = build.cast(Operand::Value(src), IrType::Ptr, IrType::U64);
         let d = build.cast(Operand::Value(dst), IrType::Ptr, IrType::U64);
-        if p.alias == AliasGuard::Distance {
-            // Reject exactly byte distances 1..15. In-place and backwards
-            // overlap are safe; forward distances >=16 preserve group order.
+        if matches!(
+            p.alias,
+            AliasGuard::Distance | AliasGuard::StoreFirstDistance
+        ) {
+            // Load first: reject 1..15 bytes. Store first: also reject the
+            // same-iteration interval -3..0, so the complete forbidden range
+            // is -3..15. Unsigned modular differences avoid end-pointer wrap.
+            // No load moves across a store in a DIFFERENT vector group.
             let distance = build.bin(
                 IrBinOp::Sub,
                 Operand::Value(d),
                 Operand::Value(s),
                 IrType::U64,
             );
-            let less_one = build.bin(IrBinOp::Sub, Operand::Value(distance), k(1), IrType::U64);
-            alias_ok = Some(build.cmp(IrCmpOp::Uge, Operand::Value(less_one), k(15), IrType::U64));
+            let store_first = p.alias == AliasGuard::StoreFirstDistance;
+            let adjusted = build.bin(
+                IrBinOp::Sub,
+                Operand::Value(distance),
+                k(if store_first { -3 } else { 1 }),
+                IrType::U64,
+            );
+            alias_ok = Some(build.cmp(
+                IrCmpOp::Uge,
+                Operand::Value(adjusted),
+                k(if store_first { 19 } else { 15 }),
+                IrType::U64,
+            ));
         } else {
             let s = build.bin(
                 IrBinOp::Add,
@@ -855,25 +891,34 @@ fn lower(func: &mut IrFunction, p: &Plan) -> Option<()> {
             vec![Operand::Value(prefix), Operand::Value(shifted)],
         );
     }
-    let inclusive = build.vec(
-        p.packed,
-        vec![Operand::Value(prefix), Operand::Value(carry)],
-    );
+    let inclusive = if p.op == IrBinOp::Sub {
+        build.vec(
+            IntrinsicOp::VecSubI32x4,
+            vec![Operand::Value(carry), Operand::Value(prefix)],
+        )
+    } else {
+        // Keep the dying prefix first. Destructive SSE2 operations can
+        // update it in place without consuming the live carry's home.
+        build.vec(
+            p.packed,
+            vec![Operand::Value(prefix), Operand::Value(carry)],
+        )
+    };
     build.insts.push(Instruction::Intrinsic {
         dest: Some(carry_next),
         op: IntrinsicOp::VecShufdI32x4,
         dest_ptr: None,
         args: vec![Operand::Value(inclusive), k(255)],
     });
-    let stored = if p.exclusive && matches!(p.op, IrBinOp::Add | IrBinOp::Xor) {
+    let stored = if p.exclusive && matches!(p.op, IrBinOp::Add | IrBinOp::Sub | IrBinOp::Xor) {
         // Invertible operations can remove the current input from each
-        // inclusive prefix. One sub/xor replaces a shift PLUS another carry
-        // combine. OR has no inverse and must keep identity-padding below.
+        // inclusive prefix. One sub/add/xor replaces a shift PLUS another
+        // carry combine. OR/AND have no inverse and need identity padding.
         build.vec(
-            if p.op == IrBinOp::Add {
-                IntrinsicOp::VecSubI32x4
-            } else {
-                IntrinsicOp::VecXorI32x4
+            match p.op {
+                IrBinOp::Add => IntrinsicOp::VecSubI32x4,
+                IrBinOp::Sub => IntrinsicOp::VecAddI32x4,
+                _ => IntrinsicOp::VecXorI32x4,
             },
             vec![Operand::Value(inclusive), Operand::Value(input)],
         )
@@ -882,6 +927,14 @@ fn lower(func: &mut IrFunction, p: &Plan) -> Option<()> {
             IntrinsicOp::VecShlBytesI32x4,
             vec![Operand::Value(prefix), k(4)],
         );
+        let shifted = if let Some(identity) = and_identity {
+            build.vec(
+                IntrinsicOp::VecOrI32x4,
+                vec![Operand::Value(shifted), Operand::Value(identity)],
+            )
+        } else {
+            shifted
+        };
         build.vec(
             p.packed,
             vec![Operand::Value(shifted), Operand::Value(carry)],
@@ -912,9 +965,11 @@ fn lower(func: &mut IrFunction, p: &Plan) -> Option<()> {
         ty: IrType::U64,
     });
     let body_block = build.block(vb, Terminator::Branch(vh));
+    // The carry is a splat on BOTH incoming edges. Lane zero is exact and
+    // avoids a needless SSE2 exit shuffle (or SSE4.1 lane extraction).
     let scalar_carry = build.vec(
         IntrinsicOp::VecExtractLaneI32x4,
-        vec![Operand::Value(carry), k(3)],
+        vec![Operand::Value(carry), k(0)],
     );
     let scalar_iv = build.cast(Operand::Value(viv), IrType::U64, p.iv_ty);
     let exit_block = build.block(exit, Terminator::Branch(scalar));

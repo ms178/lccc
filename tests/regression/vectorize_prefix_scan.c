@@ -34,6 +34,22 @@ EXSCAN(scan_exxor32, uint32_t, ^)
 EXSCAN(scan_exor32, uint32_t, |)
 EXSCAN(scan_exadd16, uint16_t, +)
 EXSCAN(scan_exadds16, int16_t, +)
+SCAN(scan_sub16, uint16_t, int, -, 0)
+SCAN(scan_subs16, int16_t, int, -, 0)
+EXSCAN(scan_exsub32, uint32_t, -)
+EXSCAN(scan_exsub16, uint16_t, -)
+EXSCAN(scan_exsubs16, int16_t, -)
+EXSCAN(scan_exand32, uint32_t, &)
+EXSCAN(scan_exand16, uint16_t, &)
+EXSCAN(scan_exands16, int16_t, &)
+NI uint32_t scan_reverse_sub(uint32_t *d, const uint32_t *a, int n, uint32_t s) {
+    for (int i = 0; i < n; ++i) { s = a[i] - s; d[i] = s; }
+    return s;
+}
+NI uint32_t scan_store_first16(uint32_t *d, const uint16_t *a, int n, uint32_t s) {
+    for (int i = 0; i < n; ++i) { d[i] = s; s += a[i]; }
+    return s;
+}
 
 NI uint32_t scan_inplace(uint32_t *a, int n, uint32_t s) {
     for (int i = 0; i < n; ++i) { s += a[i]; a[i] = s; }
@@ -66,7 +82,7 @@ NI uint32_t scan_after_volatile(uint32_t *d, const uint32_t *a, volatile uint32_
     for (int j = 0; j < n; ++j) { s ^= a[j]; d[j] = s; }
     return s;
 }
-/* Negative legality witnesses. */
+/* Subtraction and load/store-order-sensitive exclusive folds. */
 SCAN(scan_sub32, uint32_t, int, -, 0)
 NI uint32_t scan_volatile(uint32_t *d, const volatile uint32_t *a, int n, uint32_t s) {
     for (int i = 0; i < n; ++i) { s += a[i]; d[i] = s; }
@@ -103,12 +119,12 @@ int memcmp(const void *a, const void *b, size_t n) {
 }
 #endif
 
-enum { ADD, XOR, OR, AND, SUB };
+enum { ADD, XOR, OR, AND, SUB, REVERSE_SUB };
 static uint64_t checksum = UINT64_C(0x531268ace);
 static unsigned cases;
 static uint32_t combine(uint32_t s, uint32_t a, int op) {
     switch (op) { case ADD: return s + a; case XOR: return s ^ a;
-        case OR: return s | a; case AND: return s & a; default: return s - a; }
+        case OR: return s | a; case AND: return s & a; case REVERSE_SUB: return a - s; default: return s - a; }
 }
 /* Volatile reference: cannot be vectorized, CSE'd or interchanged with stores. */
 static uint32_t reference(uint32_t *d, const void *a, int n, uint32_t s,
@@ -176,6 +192,17 @@ static void separate_arrays(void) {
             RUN(scan_exadd16, uint16_t, 16, 0, ADD, 1, 0);
             RUN(scan_exadds16, int16_t, 16, 1, ADD, 1, 0);
             RUN(scan_sub32, uint32_t, 32, 0, SUB, 0, 0);
+            RUN(scan_reverse_sub, uint32_t, 32, 0, REVERSE_SUB, 0, 0);
+            RUN(scan_sub16, uint16_t, 16, 0, SUB, 0, 0);
+            RUN(scan_subs16, int16_t, 16, 1, SUB, 0, 0);
+            RUN(scan_exsub32, uint32_t, 32, 0, SUB, 1, 0);
+            RUN(scan_exsub16, uint16_t, 16, 0, SUB, 1, 0);
+            RUN(scan_exsubs16, int16_t, 16, 1, SUB, 1, 0);
+            RUN(scan_exand32, uint32_t, 32, 0, AND, 1, 0);
+            RUN(scan_exand16, uint16_t, 16, 0, AND, 1, 0);
+            RUN(scan_exands16, int16_t, 16, 1, AND, 1, 0);
+            RUN(scan_store_before_load, uint32_t, 32, 0, ADD, 1, 0);
+            RUN(scan_store_first16, uint16_t, 16, 0, ADD, 1, 0);
             RUN(scan_volatile, uint32_t, 32, 0, ADD, 0, 0);
             RUN(scan_restrict, uint32_t, 32, 0, ADD, 0, 0);
             if (n >= 0) {
@@ -232,6 +259,31 @@ static void overlapping_arrays(void) {
             want = reference(expected + 512 + off / 4, expected + 512, n, seed, 32, 0, XOR, 1, 0);
             got = scan_exxor32(actual + 512 + off / 4, actual + 512, n, seed);
             verify("exclusive-overlap32", got, want, actual, expected, sizeof(actual));
+            fill(actual, sizeof(actual), (unsigned)(n * 23 + off)); memcpy(expected, actual, sizeof(actual));
+            want = reference(expected + 512 + off / 4, expected + 512, n, seed, 32, 0, SUB, 1, 0);
+            got = scan_exsub32(actual + 512 + off / 4, actual + 512, n, seed);
+            verify("exclusive-sub-overlap32", got, want, actual, expected, sizeof(actual));
+            fill(actual, sizeof(actual), (unsigned)(n * 29 + off)); memcpy(expected, actual, sizeof(actual));
+            want = reference(expected + 512 + off / 4, expected + 512, n, seed, 32, 0, AND, 1, 0);
+            got = scan_exand32(actual + 512 + off / 4, actual + 512, n, seed);
+            verify("exclusive-and-overlap32", got, want, actual, expected, sizeof(actual));
+            /* Independent scalar order: the load sees this iteration's store. */
+            fill(actual, sizeof(actual), (unsigned)(n * 31 + off)); memcpy(expected, actual, sizeof(actual));
+            want = seed;
+            for (int i = 0; i < n; ++i) {
+                ((volatile uint32_t *)expected)[512 + off / 4 + i] = want;
+                want += ((const volatile uint32_t *)expected)[512 + i];
+            }
+            got = scan_store_before_load(actual + 512 + off / 4, actual + 512, n, seed);
+            verify("store-first-overlap32", got, want, actual, expected, sizeof(actual));
+            fill(actual, sizeof(actual), (unsigned)(n * 37 + off)); memcpy(expected, actual, sizeof(actual));
+            want = seed;
+            for (int i = 0; i < n; ++i) {
+                ((volatile uint32_t *)expected)[512 + off / 4 + i] = want;
+                want += ((const volatile uint16_t *)(expected + 512))[i];
+            }
+            got = scan_store_first16(actual + 512 + off / 4, (const uint16_t *)(actual + 512), n, seed);
+            verify("store-first-overlap16", got, want, actual, expected, sizeof(actual));
             fill(actual, sizeof(actual), (unsigned)(n * 17 + off)); memcpy(expected, actual, sizeof(actual));
             want = reference(expected + 512 + off / 4, expected + 512, n, seed, 16, 0, ADD, 0, 0);
             got = scan_add16(actual + 512 + off / 4, (const uint16_t *)(actual + 512), n, seed);
@@ -270,6 +322,12 @@ static void guard_pages(void) {
         want = reference(expected, src16, n, 71, 16, 1, ADD, 0, 0);
         got = scan_adds16(dst, (const int16_t *)src16, n, 71);
         verify("guard-signed16", got, want, dst, expected, (size_t)n * 4);
+        want = reference(expected, src32, n, 71, 32, 0, SUB, 1, 0);
+        got = scan_exsub32(dst, src32, n, 71);
+        verify("guard-exsub", got, want, dst, expected, (size_t)n * 4);
+        want = reference(expected, src16, n, UINT32_MAX, 16, 0, AND, 1, 0);
+        got = scan_exand16(dst, src16, n, UINT32_MAX);
+        verify("guard-exand16", got, want, dst, expected, (size_t)n * 4);
     }
     /* No speculation on zero/negative trip counts, even with inaccessible pointers. */
     if (scan_add32((uint32_t *)(output + page), (const uint32_t *)(input + page), -1, 19) != 19) exit(1);

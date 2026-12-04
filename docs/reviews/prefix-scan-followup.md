@@ -78,3 +78,65 @@ indexed review queue; downloading them is not counted as reading every line.
   checkpoints, pass ablation and assembly-only experiments.
 - Retain `ms178-1.patch` plus head-named archives outside Git after validated
   checkpoints. Rebase on current main and verify patch application at delivery.
+
+## First validated implementation checkpoint
+
+The latch experiment is **not shipped**. After restoring prefix-first operand
+order, its compiler-generated code still required an extra callee-save register
+on ordinary dword scans. Against the saved merged-main compiler, 30-row local
+ratios had geomeans 0.978703 (AVX2) and 0.997462 (SSE2); ranges were
+0.862066–1.109546 and 0.816264–1.182057. Those are mixed/regressive results, not
+an optimization. Raw `order-native-*.json` receipts retain every loss.
+
+The independent assembly-only split-carry experiment also failed: long-row
+control/candidate ratios were 0.817483–1.025833 on AVX2 and
+0.872085–0.970960 on SSE2. Both candidates used the same external assembler.
+Raw `schedules-*.json` receipts are preliminary design evidence, not vendor or
+production-layout results. No split-carry code is shipped.
+
+The retained implementation instead:
+
+1. Forms additive local prefixes for `s -= input`, then computes
+   `carry - prefix`. Reversed `input - s` is deliberately rejected.
+   Exclusive subtraction adds the current input back to its inclusive result.
+2. Supports exclusive AND, using an invariant `[~0,0,0,0]` identity mask on
+   its shifted local prefix; existing idempotent AND prefix shuffles remain.
+3. Supports store-before-load exclusive folds only under an appropriate memory
+   proof. Equal-width order rejects byte distances **-3..15**, implemented as
+   unsigned `distance + 3 >= 19`. Load-before-store retains **1..15**. Widening
+   still requires full disjointness; no load crosses a different group's store.
+4. Extracts lane zero from the already-broadcast carry. It is identical on both
+   incoming edges, avoids a redundant SSE2 shuffle, and uses MOVD even on
+   SSE4.1. Nonzero lane extraction retains the existing ISA-selected sequence.
+5. Rejects malformed dword-extraction controls, including wide integer
+   truncation and ARM's former masking/defaulting of invalid lanes, before
+   emitting code. This is defensive IR validation, not a reproduced C defect.
+
+Targeted local checks for this checkpoint: production **O1 fastbuild PASS**,
+**25 scan/emitter tests PASS**, assertion-enabled unit harness built with
+fastbuild O0/debug0 for the 4-GiB environment; **9 native modes and 6 cross scan
+runs PASS**, plus **8 native/6 cross stencil runs PASS**, GCC 16.2 oracle PASS.
+Runtime checksum is `prefix-scan 4ecd919c37f82145 45208`. All builds used exact
+4-GiB swap. No full local CI suite was run. Exact Clang/ICX follow-up results
+are still pending hosted CI, not inferred from the preceding PR.
+
+The timing driver now independently checks **every output and final carry**
+before timing and checks the final timed output afterwards. In particular an
+AND return of zero cannot conceal a broken prefix array. Reference halfword
+reads use `memcpy`, not alias-undefined type punning. Five additional cases are
+measured in a separate CI step to preserve lossless, bounded annotation packets.
+
+### Additional reviewed source sections
+
+- LLVM `VPlanRecipes.cpp:1007–1090`: reduction identities, ordered versus
+  unordered results, and subtractive partial-combine semantics. This supports
+  keeping scan prefixes and resume carry distinct rather than treating scans
+  as ordinary reductions.
+- LLVM `VPlanTransforms.cpp:4796–4915`: first-order recurrence resume/live-out
+  extracts have different last/penultimate meanings. Our broadcast carry must
+  be proved uniform on **every** incoming edge before selecting lane zero.
+- LLVM `LoopVectorizationLegality.cpp:840–975`: reduction/induction/fixed-order
+  PHIs have separate legality, and unidentified PHIs fail closed.
+- GCC `tree-vect-patterns.cc:1046–1096`: reassociation patterns require an
+  appropriate reduction and preserve noncommutative operand order. No blanket
+  associativity flag is applied to subtraction.
