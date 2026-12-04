@@ -293,6 +293,10 @@ fn scan_rejects_volatile_named_space_and_guards_store_first() {
         let update = f.blocks[2].instructions.remove(3);
         f.blocks[2].instructions.insert(6, load);
         f.blocks[2].instructions.insert(7, update);
+        if same_base {
+            refused(f);
+            continue;
+        }
         let cfg = CfgAnalysis::build(&f);
         let lp = loop_analysis::NaturalLoop {
             header: 1,

@@ -552,20 +552,7 @@ fn analyze(
             return None;
         }
     }
-    let distinct = proven_object_root(func, src.base)
-        .zip(proven_object_root(func, dst.base))
-        .is_some_and(|(a, b)| roots_proven_distinct(&a, &b, symbols));
-    let alias = if distinct || (!store_first && src.base == dst.base && src_ty.size() == 4) {
-        AliasGuard::None
-    } else if src_ty.size() == 4 {
-        if store_first {
-            AliasGuard::StoreFirstDistance
-        } else {
-            AliasGuard::Distance
-        }
-    } else {
-        AliasGuard::Ranges
-    };
+    let alias = classify_alias(func, symbols, &src, &dst, src_ty.size(), store_first)?;
     Some(Plan {
         header: h,
         pre,
@@ -583,6 +570,36 @@ fn analyze(
         src,
         dst,
         alias,
+    })
+}
+
+/// Classify order before allocating any vector IR. A same-base, equal-width
+/// store-first fold can never pass its guard, so decline it transactionally.
+fn classify_alias(
+    func: &IrFunction,
+    symbols: &ModuleSymbolFacts,
+    src: &Stream,
+    dst: &Stream,
+    source_bytes: usize,
+    store_first: bool,
+) -> Option<AliasGuard> {
+    let in_place = src.base == dst.base && source_bytes == 4;
+    if in_place && store_first {
+        return None;
+    }
+    let distinct = proven_object_root(func, src.base)
+        .zip(proven_object_root(func, dst.base))
+        .is_some_and(|(a, b)| roots_proven_distinct(&a, &b, symbols));
+    Some(if distinct || in_place {
+        AliasGuard::None
+    } else if source_bytes == 4 {
+        if store_first {
+            AliasGuard::StoreFirstDistance
+        } else {
+            AliasGuard::Distance
+        }
+    } else {
+        AliasGuard::Ranges
     })
 }
 
@@ -638,6 +655,93 @@ impl Builder {
         });
         dest
     }
+    /// Lower one physical four-lane group. The caller owns memory order and
+    /// loop control; this routine preserves every modular prefix and produces
+    /// both the stored vector and the independently named inclusive carry.
+    fn scan_values(
+        &mut self,
+        p: &Plan,
+        input: Value,
+        carry: Value,
+        carry_next: Value,
+        and_identity: Option<Value>,
+    ) -> Value {
+        let mut prefix = input;
+        for bytes in [4, 8] {
+            let shifted = if p.op == IrBinOp::And {
+                // Duplicating an existing prefix instead of identity padding is
+                // exact for idempotent AND: [a,a,b,c], then [a,a,a,b].
+                self.vec(
+                    IntrinsicOp::VecShufdI32x4,
+                    vec![
+                        Operand::Value(prefix),
+                        k(if bytes == 4 { 0x90 } else { 0x40 }),
+                    ],
+                )
+            } else {
+                self.vec(
+                    IntrinsicOp::VecShlBytesI32x4,
+                    vec![Operand::Value(prefix), k(bytes)],
+                )
+            };
+            prefix = self.vec(
+                p.packed,
+                vec![Operand::Value(prefix), Operand::Value(shifted)],
+            );
+        }
+        let inclusive = if p.op == IrBinOp::Sub {
+            self.vec(
+                IntrinsicOp::VecSubI32x4,
+                vec![Operand::Value(carry), Operand::Value(prefix)],
+            )
+        } else {
+            // Keep the dying prefix first. Destructive SSE2 operations can
+            // update it in place without consuming the live carry's home.
+            self.vec(
+                p.packed,
+                vec![Operand::Value(prefix), Operand::Value(carry)],
+            )
+        };
+        self.insts.push(Instruction::Intrinsic {
+            dest: Some(carry_next),
+            op: IntrinsicOp::VecShufdI32x4,
+            dest_ptr: None,
+            args: vec![Operand::Value(inclusive), k(255)],
+        });
+        if p.exclusive && matches!(p.op, IrBinOp::Add | IrBinOp::Sub | IrBinOp::Xor) {
+            // Invertible operations can remove the current input from each
+            // inclusive prefix. One sub/add/xor replaces a shift PLUS another
+            // carry combine. OR/AND have no inverse and need identity padding.
+            self.vec(
+                match p.op {
+                    IrBinOp::Add => IntrinsicOp::VecSubI32x4,
+                    IrBinOp::Sub => IntrinsicOp::VecAddI32x4,
+                    _ => IntrinsicOp::VecXorI32x4,
+                },
+                vec![Operand::Value(inclusive), Operand::Value(input)],
+            )
+        } else if p.exclusive {
+            let shifted = self.vec(
+                IntrinsicOp::VecShlBytesI32x4,
+                vec![Operand::Value(prefix), k(4)],
+            );
+            let shifted = if let Some(identity) = and_identity {
+                self.vec(
+                    IntrinsicOp::VecOrI32x4,
+                    vec![Operand::Value(shifted), Operand::Value(identity)],
+                )
+            } else {
+                shifted
+            };
+            self.vec(
+                p.packed,
+                vec![Operand::Value(shifted), Operand::Value(carry)],
+            )
+        } else {
+            inclusive
+        }
+    }
+
     fn block(&mut self, label: BlockId, terminator: Terminator) -> BasicBlock {
         BasicBlock {
             label,
@@ -868,80 +972,7 @@ fn lower(func: &mut IrFunction, p: &Plan) -> Option<()> {
         load_op,
         vec![Operand::Value(src), Operand::Value(src_offset)],
     );
-    let mut prefix = input;
-    for bytes in [4, 8] {
-        let shifted = if p.op == IrBinOp::And {
-            // Duplicating an existing prefix instead of identity padding is
-            // exact for idempotent AND: [a,a,b,c], then [a,a,a,b].
-            build.vec(
-                IntrinsicOp::VecShufdI32x4,
-                vec![
-                    Operand::Value(prefix),
-                    k(if bytes == 4 { 0x90 } else { 0x40 }),
-                ],
-            )
-        } else {
-            build.vec(
-                IntrinsicOp::VecShlBytesI32x4,
-                vec![Operand::Value(prefix), k(bytes)],
-            )
-        };
-        prefix = build.vec(
-            p.packed,
-            vec![Operand::Value(prefix), Operand::Value(shifted)],
-        );
-    }
-    let inclusive = if p.op == IrBinOp::Sub {
-        build.vec(
-            IntrinsicOp::VecSubI32x4,
-            vec![Operand::Value(carry), Operand::Value(prefix)],
-        )
-    } else {
-        // Keep the dying prefix first. Destructive SSE2 operations can
-        // update it in place without consuming the live carry's home.
-        build.vec(
-            p.packed,
-            vec![Operand::Value(prefix), Operand::Value(carry)],
-        )
-    };
-    build.insts.push(Instruction::Intrinsic {
-        dest: Some(carry_next),
-        op: IntrinsicOp::VecShufdI32x4,
-        dest_ptr: None,
-        args: vec![Operand::Value(inclusive), k(255)],
-    });
-    let stored = if p.exclusive && matches!(p.op, IrBinOp::Add | IrBinOp::Sub | IrBinOp::Xor) {
-        // Invertible operations can remove the current input from each
-        // inclusive prefix. One sub/add/xor replaces a shift PLUS another
-        // carry combine. OR/AND have no inverse and need identity padding.
-        build.vec(
-            match p.op {
-                IrBinOp::Add => IntrinsicOp::VecSubI32x4,
-                IrBinOp::Sub => IntrinsicOp::VecAddI32x4,
-                _ => IntrinsicOp::VecXorI32x4,
-            },
-            vec![Operand::Value(inclusive), Operand::Value(input)],
-        )
-    } else if p.exclusive {
-        let shifted = build.vec(
-            IntrinsicOp::VecShlBytesI32x4,
-            vec![Operand::Value(prefix), k(4)],
-        );
-        let shifted = if let Some(identity) = and_identity {
-            build.vec(
-                IntrinsicOp::VecOrI32x4,
-                vec![Operand::Value(shifted), Operand::Value(identity)],
-            )
-        } else {
-            shifted
-        };
-        build.vec(
-            p.packed,
-            vec![Operand::Value(shifted), Operand::Value(carry)],
-        )
-    } else {
-        inclusive
-    };
+    let stored = build.scan_values(p, input, carry, carry_next, and_identity);
     let dst_offset = if p.src_ty.size() == 4 {
         src_offset
     } else {
@@ -973,6 +1004,7 @@ fn lower(func: &mut IrFunction, p: &Plan) -> Option<()> {
     );
     let scalar_iv = build.cast(Operand::Value(viv), IrType::U64, p.iv_ty);
     let exit_block = build.block(exit, Terminator::Branch(scalar));
+    debug_assert!(build.next <= next + 64, "scan allocation budget exceeded");
     // Commit point. Original phis keep the short-trip entry, gain an alias
     // fallback entry if necessary, and receive exact carry/IV on vector exit.
     for inst in &mut func.blocks[p.header].instructions {

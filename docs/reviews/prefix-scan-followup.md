@@ -140,3 +140,21 @@ measured in a separate CI step to preserve lossless, bounded annotation packets.
 - GCC `tree-vect-patterns.cc:1046–1096`: reassociation patterns require an
   appropriate reduction and preserve noncommutative operand order. No blanket
   associativity flag is applied to subtraction.
+
+### First hosted failure and root-cause repair
+
+The first code head's two fast-contract lanes and parameter-home contract
+failed the **same audit ratchet**: scan lowering grew from 292 to 342 lines,
+raising `fns_over_300` from 232 to 233. The parameter-home runtime/ABI checks
+all passed; its final ratchet check did not. No baseline or test is relaxed.
+The four-lane value algebra is now a separate builder operation, alias
+classification is explicit, and known same-base store-first plans decline
+before allocating IR. The ratchet is back to **232**, panic sites are **853**
+against a ceiling of 855, and the targeted parameter-home contract passes.
+The entire scan-kernel `.text` is byte-identical before/after this refactor on
+both SSE2 and AVX2. Allocation-budget assertions cover subsequent extensions.
+
+GCC 16.2, exact Clang 23.1.6 and authenticated ICX 2026.2.1 all passed the
+expanded integer-scan correctness fixture on the first code head. Two complete
+30-row timing receipts were recovered (2,700 samples, ten packets), including
+losses; they are tuning inputs, not evidence that final-head CI is green.
