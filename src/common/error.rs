@@ -2354,6 +2354,18 @@ mod dialect_severity_redteam_tests {
     fn warning_registry_covers_each_kind_exactly_once() {
         use std::collections::HashSet;
         let kinds = [
+            WarningKind::Shadow,
+            WarningKind::Overflow,
+            WarningKind::Conversion,
+            WarningKind::SignConversion,
+            WarningKind::FloatConversion,
+            WarningKind::Switch,
+            WarningKind::SwitchEnum,
+            WarningKind::CastQual,
+            WarningKind::UnusedFunction,
+            WarningKind::UnusedParameter,
+            WarningKind::DeprecatedDeclarations,
+            WarningKind::UnusedResult,
             WarningKind::Undeclared,
             WarningKind::ImplicitFunctionDeclaration,
             WarningKind::Cpp,
@@ -2486,6 +2498,9 @@ mod dialect_severity_redteam_tests {
             .collect();
         default_on.sort_unstable();
         let mut expected_defaults = [
+            "overflow",
+            "deprecated-declarations",
+            "unused-result",
             // GCC 16.2 warns on positional initializers of annotated records
             // even without -Wdesignated-init (the live four-target gate checks it).
             "designated-init",
@@ -2545,6 +2560,8 @@ mod dialect_severity_redteam_tests {
         assert_eq!(
             wall,
             [
+                "switch",
+                "unused-function",
                 "packed-not-aligned",
                 "unused-but-set-variable",
                 "return-type",
@@ -2582,6 +2599,63 @@ mod dialect_severity_redteam_tests {
                 "{} label",
                 entry.name
             );
+        }
+    }
+
+    #[test]
+    fn unused_parameter_requires_both_groups_and_honors_leaf_overrides() {
+        for (flags, enabled, error) in [
+            (vec!["extra"], false, false),
+            (vec!["unused"], false, false),
+            (vec!["all"], false, false),
+            (vec!["extra", "all"], true, false),
+            (vec!["unused", "extra"], true, false),
+            (vec!["no-unused", "all", "extra"], false, false),
+            (vec!["no-unused-parameter", "all", "extra"], false, false),
+            (vec!["unused-parameter", "no-extra"], true, false),
+            (vec!["error=unused", "extra"], true, true),
+            (vec!["error=extra", "unused"], true, true),
+            (
+                vec!["error=unused", "extra", "no-error=unused-parameter"],
+                true,
+                false,
+            ),
+        ] {
+            let mut config = WarningConfig::new();
+            for flag in &flags {
+                assert!(config.process_flag(flag));
+            }
+            assert_eq!(
+                config.is_enabled(WarningKind::UnusedParameter),
+                enabled,
+                "{flags:?}"
+            );
+            if enabled {
+                assert_eq!(
+                    config.is_error(WarningKind::UnusedParameter),
+                    error,
+                    "{flags:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn conversion_children_keep_specificity_and_severity() {
+        for child in [WarningKind::SignConversion, WarningKind::FloatConversion] {
+            let mut config = WarningConfig::new();
+            config.set_werror(WarningKind::Conversion);
+            assert!(config.is_enabled(child));
+            assert!(config.is_error(child));
+            config.clear_werror(child);
+            assert!(config.is_enabled(child));
+            assert!(!config.is_error(child));
+            config.disable(child);
+            config.enable(WarningKind::Conversion);
+            assert!(!config.is_enabled(child));
+            config.enable(child);
+            config.disable(WarningKind::Conversion);
+            assert!(config.is_enabled(child));
         }
     }
 

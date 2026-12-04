@@ -828,3 +828,88 @@ mod binding_depth_tests {
         assert_eq!(table.lookup_depth("after"), Some(0));
     }
 }
+
+#[cfg(test)]
+mod declaration_diagnostic_tests {
+    use super::*;
+
+    fn info(linked: bool, deprecated: bool) -> BindingDiagnostics {
+        BindingDiagnostics {
+            kind: BindingKind::Object,
+            linked,
+            span: Span::new(1, 2, 0),
+            use_attrs: DeclarationUse {
+                deprecated: deprecated.then(|| "message".into()),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn linkage_merges_across_scopes_without_exporting_a_name_or_tainting_shadows() {
+        let mut table = SymbolTable::new();
+        table.declare_diagnostics("global", info(true, false));
+        table.push_scope();
+        table.declare_diagnostics("global", info(false, false));
+        table.push_scope();
+        table.declare_diagnostics("global", info(true, true));
+        table.declare_diagnostics("hidden", info(true, true));
+        assert!(
+            table
+                .diagnostic_binding("global")
+                .unwrap()
+                .1
+                .use_attrs
+                .deprecated
+                .is_some()
+        );
+        table.pop_scope();
+        assert!(
+            table
+                .diagnostic_binding("global")
+                .unwrap()
+                .1
+                .use_attrs
+                .deprecated
+                .is_none()
+        );
+        assert!(table.diagnostic_binding("hidden").is_none());
+        table.pop_scope();
+        assert!(
+            table
+                .diagnostic_binding("global")
+                .unwrap()
+                .1
+                .use_attrs
+                .deprecated
+                .is_some()
+        );
+        table.declare_diagnostics("hidden", info(true, false));
+        assert!(
+            table
+                .diagnostic_binding("hidden")
+                .unwrap()
+                .1
+                .use_attrs
+                .deprecated
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn metadata_less_local_symbol_stops_attribute_lookup() {
+        let mut table = SymbolTable::new();
+        table.declare_diagnostics("x", info(true, true));
+        table.push_scope();
+        table.declare(Symbol {
+            name: "x".into(),
+            ty: CType::Int,
+            explicit_alignment: None,
+            type_align: None,
+            address_space: AddressSpace::Default,
+        });
+        assert!(table.diagnostic_binding("x").is_none());
+        table.pop_scope();
+        assert!(table.diagnostic_binding("x").is_some());
+    }
+}
