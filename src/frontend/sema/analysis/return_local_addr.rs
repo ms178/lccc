@@ -388,7 +388,7 @@ impl SemanticAnalyzer {
     /// GCC's TREE_SIDE_EFFECTS, conservatively: any call, assignment,
     /// increment, statement expression, `va_arg`, or read of an object not
     /// known to be non-volatile.
-    fn has_side_effects(&self, expr: &Expr) -> bool {
+    pub(super) fn has_side_effects(&self, expr: &Expr) -> bool {
         match expr {
             Expr::FunctionCall(..)
             | Expr::Assign(..)

@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "gcc_version": "16.2.0",
+  "passed": 510,
+  "total": 510,
+  "stage": "expression-and-lexical-warning tranche; not final 25-item completion",
+  "items": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19
+  ],
+  "build_profile": "fastbuild",
+  "swap_gib": 4,
+  "build_jobs": 1,
+  "previous_diagnostics": {
+    "passed": 625,
+    "total": 625
+  },
+  "focused_rust_units": {
+    "warning_registry": 19,
+    "label_namespaces": 7
+  },
+  "implementation_mutation": "pending",
+  "limitations": [
+    "primary diagnostic comparison, not universal notes/caret fidelity",
+    "ARM and RISC-V source anchors use host GCC oracle",
+    "parser-error control compares rejection and primary errors; excludes GCC sema recovery warnings"
+  ],
+  "gate_sha256": "1799f3f490a05356474909fd30911a4082ff7eb8ae3df2d4ca54c984f1e3f820"
+}

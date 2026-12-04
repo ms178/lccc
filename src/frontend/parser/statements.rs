@@ -311,10 +311,44 @@ impl Parser {
                 let enum_mark = self.enum_scope_log.len();
                 let (init_item, cond) = self.parse_selection_header();
                 self.expect_closing(&TokenKind::RParen, open);
+                let then_span = self.peek_span();
                 let then_stmt = self.parse_stmt();
                 let else_stmt = if self.consume_if(&TokenKind::Else) {
-                    Some(Box::new(self.parse_stmt()))
+                    let else_span = self.peek_span();
+                    let body = self.parse_stmt();
+                    if matches!(body, Stmt::Expr(None)) {
+                        self.diagnostics.warning_with_kind(
+                            "suggest braces around empty body in an 'else' statement",
+                            else_span,
+                            crate::common::error::WarningKind::EmptyBody,
+                        );
+                    }
+                    Some(Box::new(body))
                 } else {
+                    if matches!(then_stmt, Stmt::Expr(None)) {
+                        self.diagnostics.warning_with_kind(
+                            "suggest braces around empty body in an 'if' statement",
+                            then_span,
+                            crate::common::error::WarningKind::EmptyBody,
+                        );
+                    }
+                    fn ends_with_else(stmt: &Stmt) -> bool {
+                        match stmt {
+                            Stmt::If(_, _, Some(_), _) => true,
+                            Stmt::While(_, body, _) | Stmt::For(_, _, _, body, _) => {
+                                ends_with_else(body)
+                            }
+                            Stmt::Labeled(run, _) => ends_with_else(&run.body),
+                            _ => false,
+                        }
+                    }
+                    if ends_with_else(&then_stmt) {
+                        self.diagnostics.warning_with_kind(
+                            "suggest explicit braces to avoid ambiguous 'else'",
+                            span,
+                            crate::common::error::WarningKind::DanglingElse,
+                        );
+                    }
                     None
                 };
                 self.shadowed_typedefs = saved_shadowed;
@@ -344,7 +378,15 @@ impl Parser {
             TokenKind::Do => {
                 let span = self.peek_span();
                 self.advance();
+                let body_span = self.peek_span();
                 let body = self.parse_stmt();
+                if matches!(body, Stmt::Expr(None)) {
+                    self.diagnostics.warning_with_kind(
+                        "suggest braces around empty body in 'do' statement",
+                        body_span,
+                        crate::common::error::WarningKind::EmptyBody,
+                    );
+                }
                 self.expect_after(&TokenKind::While, "at end of do-while statement");
                 let open = self.peek_span();
                 self.expect_context(&TokenKind::LParen, "after 'while'");
@@ -499,7 +541,9 @@ impl Parser {
                     // Skip optional label attributes: `label: __attribute__((unused));`
                     // In GNU C, labels can have attributes (e.g., unused, hot, cold).
                     // We consume and discard them since they only affect diagnostics.
-                    self.skip_label_attributes();
+                    if self.skip_label_attributes() {
+                        self.diagnostics.mark_label_unused(span);
+                    }
                     labels.push(Label::Name(name, span));
                 }
                 _ => break,
@@ -623,6 +667,37 @@ impl Parser {
         let open = self.peek_span();
         self.expect_context(&TokenKind::LParen, "after 'asm'");
 
+        if !matches!(self.peek(), TokenKind::StringLiteral(_)) {
+            let token = if matches!(self.peek(), TokenKind::Colon)
+                && self
+                    .tokens
+                    .get(self.pos + 1)
+                    .is_some_and(|t| matches!(t.kind, TokenKind::Colon))
+            {
+                "::".to_owned()
+            } else {
+                self.peek().to_string()
+            };
+            self.emit_error(
+                format!("expected string literal before '{token}' token"),
+                self.peek_span(),
+            );
+            let mut depth = 0usize;
+            while !matches!(self.peek(), TokenKind::Eof) {
+                match self.peek() {
+                    TokenKind::RParen if depth == 0 => {
+                        self.advance();
+                        break;
+                    }
+                    TokenKind::LParen => depth += 1,
+                    TokenKind::RParen => depth -= 1,
+                    _ => {}
+                }
+                self.advance();
+            }
+            self.consume_if(&TokenKind::Semicolon);
+            return Stmt::Expr(None);
+        }
         let template = self.parse_asm_string();
         // A colon makes the statement extended, whatever follows it; without
         // one the text is the assembler's as written.  The text of a basic

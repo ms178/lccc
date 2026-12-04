@@ -1744,6 +1744,7 @@ impl Driver {
             sema.set_pre_c99_dialect(self.pre_c99_dialect());
             sema.set_gnu89_inline(self.gnu89_inline);
             sema.set_c23_dialect(self.c23_dialect());
+            sema.set_signed_wrap_diagnostics(self.effective_wrap_signed_overflow());
             sema.set_weak_pragma_names(
                 preprocessor
                     .weak_pragmas
@@ -3390,6 +3391,7 @@ impl Driver {
         sema.set_pre_c99_dialect(self.pre_c99_dialect());
         sema.set_gnu89_inline(self.gnu89_inline);
         sema.set_c23_dialect(self.c23_dialect());
+        sema.set_signed_wrap_diagnostics(self.effective_wrap_signed_overflow());
         sema.set_weak_pragma_names(
             preprocessor
                 .weak_pragmas

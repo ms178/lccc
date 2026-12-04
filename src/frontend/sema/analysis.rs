@@ -18,8 +18,10 @@
 mod constexpr;
 mod conversion_warnings;
 mod declaration_warnings;
+mod expression_warnings;
 mod flow;
 mod return_local_addr;
+mod statement_warnings;
 mod switch_warnings;
 
 use super::const_eval::{ConstMap, SemaConstEval};
@@ -392,6 +394,8 @@ pub struct SemanticAnalyzer {
     /// The dialect predates C99 (`-std=c90`/`gnu89`/`iso9899:199409`): GCC
     /// then still treats an overflowing signed left shift as a constant.
     pre_c99: bool,
+    wrap_signed_overflow: bool,
+    checked_if_chains: RefCell<FxHashSet<Span>>,
     /// Whether GNU89 inline semantics are in effect (`-fgnu89-inline`,
     /// `-std=c89`/`gnu89`). An `extern inline` body under those semantics is a
     /// husk: it never provides the external definition, so a plain definition of
@@ -563,6 +567,8 @@ impl SemanticAnalyzer {
             file_scope_unused_diagnostics: true,
             builtin_policy: crate::common::pass_policy::BuiltinFlags::default(),
             pre_c99: false,
+            wrap_signed_overflow: false,
+            checked_if_chains: RefCell::new(FxHashSet::default()),
             gnu89_inline: false,
             inline_husk_definitions: FxHashSet::default(),
             c23: true,
@@ -750,6 +756,10 @@ impl SemanticAnalyzer {
     }
 
     /// Select C23 tagged-type compatibility rules.
+    pub fn set_signed_wrap_diagnostics(&mut self, wrap: bool) {
+        self.wrap_signed_overflow = wrap;
+    }
+
     pub fn set_c23_dialect(&mut self, c23: bool) {
         self.c23 = c23;
     }
@@ -1998,6 +2008,15 @@ impl SemanticAnalyzer {
         };
 
         for (decl_idx, init_decl) in decl.declarators.iter().enumerate() {
+            if !is_global
+                && (decl.is_extern() || DerivedDeclarator::declares_function(&init_decl.derived))
+            {
+                self.diagnostics.borrow_mut().warning_with_kind(
+                    format!("nested extern declaration of '{}'", init_decl.name),
+                    init_decl.name_span.unwrap_or(init_decl.span),
+                    crate::common::error::WarningKind::NestedExterns,
+                );
+            }
             let mut full_type = if init_decl.derived.is_empty() {
                 base_type.clone()
             } else {
@@ -3616,6 +3635,7 @@ impl SemanticAnalyzer {
                 && !diagnostics.warning_enabled(WarningKind::UnusedButSetVariable)
                 && !diagnostics.warning_enabled(WarningKind::UnusedConstVariable)
                 && !diagnostics.warning_enabled(WarningKind::UnusedParameter)
+                && !diagnostics.warning_enabled(WarningKind::UnusedButSetParameter)
             {
                 return;
             }
@@ -3628,6 +3648,15 @@ impl SemanticAnalyzer {
                         span,
                         crate::common::error::WarningKind::UnusedParameter,
                     );
+                } else if let Some(level) = level {
+                    let mut diagnostics = self.diagnostics.borrow_mut();
+                    if diagnostics.unused_parameter_set_level_at(span) >= level {
+                        diagnostics.warning_with_kind(
+                            format!("parameter '{name}' set but not used"),
+                            span,
+                            crate::common::error::WarningKind::UnusedButSetParameter,
+                        );
+                    }
                 }
                 continue;
             }
@@ -3756,6 +3785,7 @@ impl SemanticAnalyzer {
     }
 
     fn analyze_stmt_in_scope(&mut self, stmt: &Stmt) {
+        self.warn_statement_shape(stmt);
         match stmt {
             Stmt::Expr(Some(expr)) => {
                 if self.statement_expr_value.get() == Some(expr.span()) {
@@ -4207,8 +4237,10 @@ impl SemanticAnalyzer {
                 self.warn_div_by_zero(*op, lhs, rhs, *span);
                 self.check_binary_operands(*op, lhs, rhs, *span);
                 self.warn_binary_conversions(*op, lhs, rhs, *span);
+                self.warn_expression_binary(*op, lhs, rhs, *span);
             }
             Expr::UnaryOp(op, operand, span) => {
+                self.warn_expression_unary(*op, operand, *span);
                 self.analyze_write_operand(
                     operand,
                     discarded && matches!(op, UnaryOp::PreInc | UnaryOp::PreDec),
@@ -4235,6 +4267,15 @@ impl SemanticAnalyzer {
             Expr::PostfixOp(op, operand, span) => {
                 self.analyze_write_operand(operand, discarded, 2);
                 self.check_step_operand(operand, *op == PostfixOp::PostInc, *span);
+                self.warn_expression_unary(
+                    if *op == PostfixOp::PostInc {
+                        UnaryOp::PreInc
+                    } else {
+                        UnaryOp::PreDec
+                    },
+                    operand,
+                    *span,
+                );
             }
             Expr::Assign(lhs, rhs, span) => {
                 self.analyze_write_operand(lhs, discarded, 1);
@@ -4302,6 +4343,9 @@ impl SemanticAnalyzer {
                     self.check_readonly_mutation(lhs, *span, "assignment");
                 }
                 self.warn_compound_conversion(expr, *op, lhs, rhs, *span);
+                if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Add | BinOp::Sub) {
+                    self.warn_expression_binary(*op, lhs, rhs, *span);
+                }
             }
             Expr::Conditional(cond, then_expr, else_expr, span) => {
                 self.analyze_expr(cond);
@@ -4322,6 +4366,7 @@ impl SemanticAnalyzer {
                     }
                 }
                 self.warn_conditional_conversions(then_expr, else_expr, *span);
+                self.warn_conditional_branches(then_expr, else_expr, *span);
                 self.check_conditional_pointer_spaces(then_expr, else_expr, *span);
                 self.check_scalar_condition(cond);
                 self.check_conditional_arms(then_expr, else_expr, *span);
@@ -5648,6 +5693,7 @@ impl SemanticAnalyzer {
     /// Controlling expressions and the first operand of `?:` (C23 6.5.15p2,
     /// 6.8.4.1p1, 6.8.5p2) must have scalar type.
     fn check_scalar_condition(&mut self, cond: &Expr) {
+        self.warn_boolean_context(cond);
         let truth = self.constant_truth_value(cond);
         self.condition_truth.insert(cond.id(), truth);
         if let Some(ty) = self.constraint_operand(cond) {

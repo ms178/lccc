@@ -159,7 +159,11 @@ impl SemanticAnalyzer {
             format!(
                 "ignoring return value of {subject} declared with attribute 'warn_unused_result'"
             ),
-            span,
+            if matches!(callee, Expr::Identifier(..)) {
+                callee.span()
+            } else {
+                span
+            },
             WarningKind::UnusedResult,
         );
     }

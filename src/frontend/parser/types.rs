@@ -542,6 +542,9 @@ impl Parser {
                 {
                     if !any_base_specifier {
                         let name = name.clone();
+                        if let Some(trace) = self.typedef_diagnostics.get_mut(&name) {
+                            trace.used = true;
+                        }
                         self.apply_typedef_qualifiers(&name);
                         flags.typedef_name = Some(name);
                         self.advance();

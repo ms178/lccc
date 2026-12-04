@@ -931,6 +931,7 @@ impl Parser {
             if let Some(type_spec) = self.parse_type_specifier() {
                 loop {
                     let (pname, pderived) = self.parse_declarator();
+                    let parameter_span = self.attrs.last_decl_name_span;
                     self.parse_gcc_attributes();
                     let maybe_unused = self.attrs.parsing_maybe_unused();
                     self.attrs.set_maybe_unused(false);
@@ -969,6 +970,9 @@ impl Parser {
                         };
                         for param in kr_params.iter_mut() {
                             if param.name.as_deref() == Some(name.as_str()) {
+                                if let Some(span) = parameter_span {
+                                    param.span = span;
+                                }
                                 param.maybe_unused = maybe_unused;
                                 param.use_attrs = use_attrs.clone();
                                 param.type_spec = full_type.clone();
@@ -1736,6 +1740,9 @@ impl Parser {
             self.typedefs.insert(name.to_owned());
             self.shadowed_typedefs.remove(name);
         } else if self.block_depth > 0 && self.typedefs.contains(name) {
+            if let Some(trace) = self.typedef_diagnostics.get_mut(name) {
+                trace.used = true;
+            }
             self.shadowed_typedefs.insert(name.to_owned());
         }
         if self.block_depth > 0 {
@@ -1888,6 +1895,7 @@ impl Parser {
             self.attrs.restore_conventions(spec_conventions);
             self.attrs.use_attrs = spec_use_attrs.clone();
             let (name, derived, decl_mode, _, decl_aligned, _) = self.parse_declarator_with_attrs();
+            let local_name_span = self.attrs.last_decl_name_span.filter(|_| name.is_some());
             // The specifier records check the first declarator once; later
             // declarators of the statement inherit the same verdict.
             let mut pending = spec_attr_targets_for_loop.take().unwrap_or_default();
@@ -2011,7 +2019,7 @@ impl Parser {
                     da
                 },
                 span: start,
-                name_span: None,
+                name_span: local_name_span,
             });
             let (_, post_init_aligned, _post_asm_reg) = self.skip_asm_and_attributes();
             let Some(last_decl) = declarators.last_mut() else {
@@ -2724,6 +2732,25 @@ impl Parser {
         decl_space: AddressSpace,
     ) {
         self.record_typedef_object_spaces(declarators, decl_space, type_spec);
+        for decl in declarators {
+            if !decl.name.is_empty() {
+                self.typedef_diagnostics.insert(
+                    decl.name.clone(),
+                    super::parse::TypedefDiagnostic {
+                        span: decl.name_span.unwrap_or(decl.span),
+                        used: self.typedef_scope_log.last().is_some_and(|undo| {
+                            undo.diagnostic
+                                .as_ref()
+                                .is_some_and(|d| d.scope_depth == self.block_depth)
+                        }),
+                        local: self.block_depth > 0,
+                        scope_depth: self.block_depth,
+                        attrs: decl.attrs.use_attrs.clone(),
+                        suppress_unused: decl.attrs.is_maybe_unused(),
+                    },
+                );
+            }
+        }
         // Keep block-local types sema-deferred, as before: a spelling-only
         // alias cache cannot represent which outer binding a local typedef
         // captured once another declaration shadows that spelling.

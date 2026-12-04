@@ -48,7 +48,7 @@
 //! recursion, no hashing of the whole AST, and no repeated subtree walks.
 //! The generated machine code is untouched: this is a front-end-only check.
 
-use crate::common::error::DiagnosticEngine;
+use crate::common::error::{DiagnosticEngine, WarningKind};
 use crate::common::fx_hash::FxHashSet;
 use crate::common::source::Span;
 use crate::frontend::parser::ast::{
@@ -104,6 +104,8 @@ struct LabelChecker<'a, 'd> {
     refs: Vec<LabelRef<'a>>,
     /// Second (and later) definition of a name in one frame.
     duplicates: Vec<(&'a str, Span)>,
+    definitions: Vec<LabelRef<'a>>,
+    named_transfers: Vec<LabelRef<'a>>,
 }
 
 /// Validate the label namespace of one function definition, including every
@@ -115,6 +117,8 @@ pub(crate) fn check_function_labels(diagnostics: &RefCell<DiagnosticEngine>, fun
         current: 0,
         refs: Vec::new(),
         duplicates: Vec::new(),
+        definitions: Vec::new(),
+        named_transfers: Vec::new(),
     };
     checker.scopes.push(LabelScope::function(None));
     checker.walk_type_spec(&func.return_type);
@@ -151,8 +155,27 @@ impl<'a, 'd> LabelChecker<'a, 'd> {
 
     #[inline]
     fn define(&mut self, name: &'a str, span: Span) {
-        if !self.scopes[self.current].defined.insert(name) {
+        // Ordinary labels belong to the FUNCTION, not to an intervening
+        // block that happened to declare a different GNU __label__ name.
+        let mut owner = self.current;
+        loop {
+            let scope = &self.scopes[owner];
+            if scope.local_decls.contains(name) || scope.function_boundary {
+                break;
+            }
+            let Some(parent) = scope.parent else {
+                break;
+            };
+            owner = parent;
+        }
+        if !self.scopes[owner].defined.insert(name) {
             self.duplicates.push((name, span));
+        } else {
+            self.definitions.push(LabelRef {
+                name,
+                span,
+                scope: owner,
+            });
         }
     }
 
@@ -162,16 +185,16 @@ impl<'a, 'd> LabelChecker<'a, 'd> {
     /// and stops at its function boundary. Phase 2 may only see `__label__`
     /// names of ENCLOSING functions — GNU's deliberate exception for nested
     /// non-local gotos — and still requires a definition in that same frame.
-    fn resolves(&self, r: &LabelRef<'a>) -> bool {
+    fn resolve_scope(&self, r: &LabelRef<'a>) -> Option<usize> {
         let mut at = Some(r.scope);
         // Phase 1: own function.
         while let Some(i) = at {
             let s = &self.scopes[i];
             if s.local_decls.contains(r.name) {
-                return s.defined.contains(r.name);
+                return s.defined.contains(r.name).then_some(i);
             }
             if s.defined.contains(r.name) {
-                return true;
+                return Some(i);
             }
             if s.function_boundary {
                 // Frames above this one belong to an enclosing function.
@@ -184,11 +207,11 @@ impl<'a, 'd> LabelChecker<'a, 'd> {
         while let Some(i) = at {
             let s = &self.scopes[i];
             if s.local_decls.contains(r.name) {
-                return s.defined.contains(r.name);
+                return s.defined.contains(r.name).then_some(i);
             }
             at = s.parent;
         }
-        false
+        None
     }
 
     fn report(&self) {
@@ -198,8 +221,27 @@ impl<'a, 'd> LabelChecker<'a, 'd> {
             engine.error(format!("duplicate label '{}'", name), *span);
         }
         for r in &self.refs {
-            if !self.resolves(r) && reported_undefined.insert(r.name) {
+            if self.resolve_scope(r).is_none() && reported_undefined.insert(r.name) {
                 engine.error(format!("label '{}' used but not defined", r.name), r.span);
+            }
+        }
+        if engine.warning_enabled(WarningKind::UnusedLabel) {
+            let used: FxHashSet<_> = self
+                .refs
+                .iter()
+                .chain(&self.named_transfers)
+                .filter_map(|r| self.resolve_scope(r).map(|owner| (owner, r.name)))
+                .collect();
+            for definition in &self.definitions {
+                if !used.contains(&(definition.scope, definition.name))
+                    && !engine.label_has_unused_attribute(definition.span)
+                {
+                    engine.warning_with_kind(
+                        format!("label '{}' defined but not used", definition.name),
+                        definition.span,
+                        WarningKind::UnusedLabel,
+                    );
+                }
             }
         }
     }
@@ -288,7 +330,15 @@ impl<'a, 'd> LabelChecker<'a, 'd> {
             Stmt::Goto(name, span) => self.reference(name.as_str(), *span),
             Stmt::GotoIndirect(e, _) => self.walk_expr(e),
             Stmt::Compound(c) => self.walk_compound(c),
-            Stmt::Break(..) | Stmt::Continue(..) => {}
+            Stmt::Break(name, span) | Stmt::Continue(name, span) => {
+                if let Some(name) = name {
+                    self.named_transfers.push(LabelRef {
+                        name,
+                        span: *span,
+                        scope: self.current,
+                    });
+                }
+            }
             Stmt::Declaration(decl) => self.walk_decl(decl),
             Stmt::InlineAsm {
                 outputs,
@@ -359,6 +409,8 @@ mod tests {
             current: 0,
             refs: Vec::new(),
             duplicates: Vec::new(),
+            definitions: Vec::new(),
+            named_transfers: Vec::new(),
         }
     }
 
@@ -376,10 +428,10 @@ mod tests {
         let d = RefCell::new(DiagnosticEngine::new());
         let mut c = checker(&d);
         c.scopes.push(LabelScope::function(None)); // frame 0
-        assert!(!c.resolves(&ref_at("a", 0)));
+        assert!(!c.resolve_scope(&ref_at("a", 0)).is_some());
         c.scopes[0].defined.insert("a");
-        assert!(c.resolves(&ref_at("a", 0)));
-        assert!(!c.resolves(&ref_at("b", 0)));
+        assert!(c.resolve_scope(&ref_at("a", 0)).is_some());
+        assert!(!c.resolve_scope(&ref_at("b", 0)).is_some());
     }
 
     /// `__label__` shadows an outer definition (l1/l4 from the GCC matrix).
@@ -391,9 +443,12 @@ mod tests {
         c.scopes[0].defined.insert("a");
         c.scopes.push(LabelScope::local_labels(0, &[])); // placeholder
         c.scopes[1].local_decls.insert("a"); // frame 1 declares, does not define
-        assert!(!c.resolves(&ref_at("a", 1)), "outer a: must be invisible");
+        assert!(
+            !c.resolve_scope(&ref_at("a", 1)).is_some(),
+            "outer a: must be invisible"
+        );
         c.scopes[1].defined.insert("a");
-        assert!(c.resolves(&ref_at("a", 1)));
+        assert!(c.resolve_scope(&ref_at("a", 1)).is_some());
     }
 
     /// A definition in a nested plain compound of the declaring block counts.
@@ -405,7 +460,7 @@ mod tests {
         c.scopes.push(LabelScope::local_labels(0, &[]));
         c.scopes[1].local_decls.insert("a");
         c.scopes[1].defined.insert("a"); // plain compound adds to the same frame
-        assert!(c.resolves(&ref_at("a", 1)));
+        assert!(c.resolve_scope(&ref_at("a", 1)).is_some());
     }
 
     /// Plain labels are invisible across a function boundary (n1/n4/n8/n10).
@@ -416,8 +471,8 @@ mod tests {
         c.scopes.push(LabelScope::function(None)); // frame 0: parent
         c.scopes[0].defined.insert("a");
         c.scopes.push(LabelScope::function(Some(0))); // frame 1: nested fn
-        assert!(!c.resolves(&ref_at("a", 1)));
-        assert!(c.resolves(&ref_at("a", 0)));
+        assert!(!c.resolve_scope(&ref_at("a", 1)).is_some());
+        assert!(c.resolve_scope(&ref_at("a", 0)).is_some());
     }
 
     /// `__label__`-exported labels DO cross the boundary (n5/n6, nn.c).
@@ -429,10 +484,13 @@ mod tests {
         c.scopes.push(LabelScope::local_labels(0, &[])); // frame 1: __label__ a
         c.scopes[1].local_decls.insert("a");
         c.scopes.push(LabelScope::function(Some(1))); // frame 2: nested fn
-        assert!(!c.resolves(&ref_at("a", 2)), "declared but not defined");
+        assert!(
+            !c.resolve_scope(&ref_at("a", 2)).is_some(),
+            "declared but not defined"
+        );
         c.scopes[1].defined.insert("a");
         assert!(
-            c.resolves(&ref_at("a", 2)),
+            c.resolve_scope(&ref_at("a", 2)).is_some(),
             "defined local label is visible"
         );
     }
@@ -445,8 +503,8 @@ mod tests {
         c.scopes.push(LabelScope::function(None)); // frame 0: parent
         c.scopes.push(LabelScope::function(Some(0))); // frame 1: nested fn
         c.scopes[1].defined.insert("b");
-        assert!(!c.resolves(&ref_at("b", 0)));
-        assert!(c.resolves(&ref_at("b", 1)));
+        assert!(!c.resolve_scope(&ref_at("b", 0)).is_some());
+        assert!(c.resolve_scope(&ref_at("b", 1)).is_some());
     }
 
     /// One diagnostic per undefined name, duplicates reported once each.

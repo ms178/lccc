@@ -1156,6 +1156,7 @@ pub struct Parser {
     /// Undo records for block/for-scope typedef declarations. Names and their
     /// parser-side qualifiers are restored in reverse declaration order.
     pub(super) typedef_scope_log: Vec<TypedefScopeUndo>,
+    pub(super) typedef_diagnostics: FxHashMap<String, TypedefDiagnostic>,
 }
 
 /// Prior parser-visible state for one typedef name hidden/redeclared in a
@@ -1173,6 +1174,17 @@ pub(super) struct TypedefScopeUndo {
     object_atomic: bool,
     unused: bool,
     function: bool,
+    pub(super) diagnostic: Option<TypedefDiagnostic>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct TypedefDiagnostic {
+    pub span: Span,
+    pub used: bool,
+    pub local: bool,
+    pub scope_depth: u32,
+    pub attrs: crate::common::declaration_use::DeclarationUse,
+    pub suppress_unused: bool,
 }
 
 impl Parser {
@@ -1260,6 +1272,11 @@ impl Parser {
         if self.block_depth == 0 {
             return;
         }
+        // GCC counts encountering a visible typedef spelling in a new
+        // declarator as a use, even when the new declaration shadows it.
+        if let Some(old) = self.typedef_diagnostics.get_mut(name) {
+            old.used = true;
+        }
         let undo = TypedefScopeUndo {
             name: name.to_string(),
             was_typedef: self.typedefs.remove(name),
@@ -1271,6 +1288,7 @@ impl Parser {
             object_atomic: self.typedef_object_atomic.remove(name),
             unused: self.typedef_unused.remove(name),
             function: self.typedef_function.remove(name),
+            diagnostic: self.typedef_diagnostics.remove(name),
         };
         self.typedef_scope_log.push(undo);
     }
@@ -1282,6 +1300,20 @@ impl Parser {
             let Some(undo) = self.typedef_scope_log.pop() else {
                 break;
             };
+            if let Some(trace) = self.typedef_diagnostics.remove(&undo.name)
+                && trace.local
+                && !trace.used
+                && !trace.suppress_unused
+            {
+                self.diagnostics.warning_with_kind(
+                    format!("typedef '{}' locally defined but not used", undo.name),
+                    trace.span,
+                    crate::common::error::WarningKind::UnusedLocalTypedefs,
+                );
+            }
+            if let Some(trace) = undo.diagnostic {
+                self.typedef_diagnostics.insert(undo.name.clone(), trace);
+            }
             self.typedefs.remove(&undo.name);
             self.typedef_type_specs.remove(&undo.name);
             self.typedef_object_spaces.remove(&undo.name);
@@ -1333,6 +1365,7 @@ impl Parser {
             c23: false,
             typedefs: Self::builtin_typedefs_cached(),
             typedef_scope_log: Vec::new(),
+            typedef_diagnostics: FxHashMap::default(),
             typedef_type_specs: FxHashMap::default(),
             typedef_object_spaces: FxHashMap::default(),
             typedef_object_volatile: FxHashSet::default(),
@@ -4383,14 +4416,34 @@ impl Parser {
     /// Skip optional GNU label attributes after a label colon.
     /// GNU C allows `label: __attribute__((unused));` to suppress unused-label warnings.
     /// We consume the entire `__attribute__((...))` token sequence and discard it.
-    pub(super) fn skip_label_attributes(&mut self) {
+    pub(super) fn skip_label_attributes(&mut self) -> bool {
+        let mut unused = false;
         while matches!(self.peek(), TokenKind::Attribute) {
-            self.advance(); // consume __attribute__
-            // Expect __attribute__((...)) — two levels of parens
-            if matches!(self.peek(), TokenKind::LParen) {
-                self.skip_balanced_parens();
+            self.advance();
+            let mut depth = 0;
+            while !matches!(self.peek(), TokenKind::Eof) {
+                match self.peek() {
+                    TokenKind::LParen => depth += 1,
+                    TokenKind::RParen => {
+                        if depth == 0 {
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                    TokenKind::Identifier(name)
+                        if depth == 2 && matches!(name.as_str(), "unused" | "__unused__") =>
+                    {
+                        unused = true
+                    }
+                    _ => {}
+                }
+                self.advance();
+                if depth == 0 {
+                    break;
+                }
             }
         }
+        unused
     }
 
     /// True when the next token terminates the enclosing block, i.e. a

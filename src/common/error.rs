@@ -87,6 +87,39 @@ impl ColorMode {
 /// `-Wimplicit-function-declaration`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WarningKind {
+    UnusedLabel,
+    UnusedButSetParameter,
+    UnusedLocalTypedefs,
+    EmptyBody,
+    DanglingElse,
+    LogicalOp,
+    LogicalNotParentheses,
+    BoolCompare,
+    BoolOperation,
+    IntInBoolContext,
+    Address,
+    ArrayCompare,
+    TautologicalCompare,
+    DuplicatedCond,
+    DuplicatedBranches,
+    ShiftNegativeValue,
+    ShiftOverflow,
+    ShiftCountNegative,
+    ShiftCountOverflow,
+    PointerArith,
+    NestedExterns,
+    FloatEqual,
+    WriteStrings,
+    SizeofPointerDiv,
+    SizeofArrayArgument,
+    SizeofPointerMemaccess,
+    NonNull,
+    NonNullCompare,
+    FormatExtraArgs,
+    FormatZeroLength,
+    FormatNonliteral,
+    FormatSignedness,
+    FormatY2k,
     Shadow,
     Overflow,
     Conversion,
@@ -312,6 +345,270 @@ macro_rules! warning {
 /// `Undeclared` is a compatibility-only switch; the corresponding condition is
 /// a hard error, not an emitted warning. Pedantic has no implemented members.
 pub const WARNING_REGISTRY: &[WarningDescriptor] = &[
+    warning!(
+        UnusedLabel,
+        "unused-label",
+        false,
+        [All, Unused],
+        false,
+        "unused label"
+    ),
+    warning!(
+        UnusedButSetParameter,
+        "unused-but-set-parameter",
+        false,
+        [],
+        false,
+        "assigned but unread parameter"
+    ),
+    warning!(
+        UnusedLocalTypedefs,
+        "unused-local-typedefs",
+        false,
+        [All, Unused],
+        false,
+        "unused local typedef"
+    ),
+    warning!(
+        EmptyBody,
+        "empty-body",
+        false,
+        [Extra],
+        false,
+        "empty control statement body"
+    ),
+    warning!(
+        DanglingElse,
+        "dangling-else",
+        false,
+        [All],
+        false,
+        "ambiguous unbraced else"
+    ),
+    warning!(
+        LogicalOp,
+        "logical-op",
+        false,
+        [],
+        false,
+        "suspicious logical operator"
+    ),
+    warning!(
+        LogicalNotParentheses,
+        "logical-not-parentheses",
+        false,
+        [All],
+        false,
+        "logical-not comparison precedence"
+    ),
+    warning!(
+        BoolCompare,
+        "bool-compare",
+        false,
+        [All],
+        false,
+        "constant outside boolean value range"
+    ),
+    warning!(
+        BoolOperation,
+        "bool-operation",
+        false,
+        [All],
+        false,
+        "bitwise operation on a boolean"
+    ),
+    warning!(
+        IntInBoolContext,
+        "int-in-bool-context",
+        false,
+        [All],
+        false,
+        "integer arithmetic in boolean context"
+    ),
+    warning!(
+        Address,
+        "address",
+        false,
+        [All],
+        false,
+        "address that cannot be null"
+    ),
+    warning!(
+        ArrayCompare,
+        "array-compare",
+        false,
+        [All],
+        false,
+        "comparison between two arrays"
+    ),
+    warning!(
+        TautologicalCompare,
+        "tautological-compare",
+        false,
+        [All],
+        false,
+        "self comparison"
+    ),
+    warning!(
+        DuplicatedCond,
+        "duplicated-cond",
+        false,
+        [],
+        false,
+        "duplicated if condition"
+    ),
+    warning!(
+        DuplicatedBranches,
+        "duplicated-branches",
+        false,
+        [],
+        false,
+        "identical conditional branches"
+    ),
+    warning!(
+        ShiftNegativeValue,
+        "shift-negative-value",
+        false,
+        [Extra],
+        false,
+        "left shift of a negative value"
+    ),
+    warning!(
+        ShiftOverflow,
+        "shift-overflow",
+        true,
+        [],
+        false,
+        "signed left shift overflow"
+    ),
+    warning!(
+        ShiftCountNegative,
+        "shift-count-negative",
+        true,
+        [],
+        false,
+        "negative shift count"
+    ),
+    warning!(
+        ShiftCountOverflow,
+        "shift-count-overflow",
+        true,
+        [],
+        false,
+        "shift count exceeds promoted operand width"
+    ),
+    warning!(
+        PointerArith,
+        "pointer-arith",
+        false,
+        [],
+        false,
+        "void or function pointer arithmetic"
+    ),
+    warning!(
+        NestedExterns,
+        "nested-externs",
+        false,
+        [],
+        false,
+        "block-scope extern declaration"
+    ),
+    warning!(
+        FloatEqual,
+        "float-equal",
+        false,
+        [],
+        false,
+        "floating equality comparison"
+    ),
+    warning!(
+        WriteStrings,
+        "write-strings",
+        false,
+        [],
+        false,
+        "const-qualified string literal contract"
+    ),
+    warning!(
+        SizeofPointerDiv,
+        "sizeof-pointer-div",
+        false,
+        [All],
+        false,
+        "pointer sizeof divided by element sizeof"
+    ),
+    warning!(
+        SizeofArrayArgument,
+        "sizeof-array-argument",
+        true,
+        [],
+        false,
+        "sizeof adjusted array parameter"
+    ),
+    warning!(
+        SizeofPointerMemaccess,
+        "sizeof-pointer-memaccess",
+        false,
+        [All],
+        false,
+        "memory access sized by a pointer"
+    ),
+    warning!(
+        NonNull,
+        "nonnull",
+        false,
+        [All],
+        false,
+        "null passed to a nonnull parameter"
+    ),
+    warning!(
+        NonNullCompare,
+        "nonnull-compare",
+        false,
+        [All],
+        false,
+        "nonnull parameter compared to null"
+    ),
+    warning!(
+        FormatExtraArgs,
+        "format-extra-args",
+        true,
+        [],
+        false,
+        "unused format arguments; requires format"
+    ),
+    warning!(
+        FormatZeroLength,
+        "format-zero-length",
+        true,
+        [],
+        false,
+        "empty format string; requires format"
+    ),
+    warning!(
+        FormatNonliteral,
+        "format-nonliteral",
+        false,
+        [],
+        false,
+        "dynamic format arguments cannot be checked"
+    ),
+    warning!(
+        FormatSignedness,
+        "format-signedness",
+        false,
+        [],
+        false,
+        "format argument signedness"
+    ),
+    warning!(
+        FormatY2k,
+        "format-y2k",
+        false,
+        [],
+        false,
+        "two-digit year format"
+    ),
     warning!(
         Shadow,
         "shadow",
@@ -743,6 +1040,8 @@ impl WarningKind {
     /// name.
     pub fn flag_suffix(self) -> &'static str {
         match self {
+            WarningKind::ShiftOverflow => "shift-overflow=",
+            WarningKind::UnusedButSetParameter => "unused-but-set-parameter=",
             WarningKind::Format => "format=",
             WarningKind::FrameLargerThan => "frame-larger-than=",
             WarningKind::VlaLargerThan => "vla-larger-than=",
@@ -789,6 +1088,8 @@ pub struct WarningConfig {
     vla_limit: u64,
     unused_const_level: u8,
     unused_but_set_level: u8,
+    unused_parameter_set_level: u8,
+    shift_overflow_level: u8,
     /// GCC C enables unused parameters only when BOTH -Wunused (or -Wall)
     /// and -Wextra are active. Leaf selection still has higher priority.
     unused_parameter_group: bool,
@@ -820,6 +1121,8 @@ impl WarningConfig {
             vla_limit: u64::MAX,
             unused_const_level: 2,
             unused_but_set_level: 3,
+            unused_parameter_set_level: 3,
+            shift_overflow_level: 1,
             unused_parameter_group: false,
             unused_parameter_group_priority: 0,
             extra_parameter_group: false,
@@ -887,6 +1190,11 @@ impl WarningConfig {
             self.unused_parameter_group && self.extra_parameter_group,
             1,
         );
+        self.select(
+            WarningKind::UnusedButSetParameter,
+            self.unused_parameter_group && self.extra_parameter_group,
+            1,
+        );
         for entry in WARNING_REGISTRY {
             if entry.groups.contains(&group) {
                 self.select(entry.kind, enabled, group.priority());
@@ -900,6 +1208,9 @@ impl WarningConfig {
         }
         if kind == WarningKind::UnusedButSetVariable {
             self.unused_but_set_level = 3;
+        }
+        if kind == WarningKind::UnusedButSetParameter {
+            self.unused_parameter_set_level = 3;
         }
         self.select(kind, true, 3);
         self.explicit_enable.insert(kind);
@@ -967,6 +1278,8 @@ impl WarningConfig {
         ) {
             self.errors.insert(WarningKind::UnusedParameter);
             self.not_errors.remove(&WarningKind::UnusedParameter);
+            self.errors.insert(WarningKind::UnusedButSetParameter);
+            self.not_errors.remove(&WarningKind::UnusedButSetParameter);
         }
         for entry in WARNING_REGISTRY {
             if entry.groups.contains(&group) {
@@ -1196,8 +1509,10 @@ impl WarningConfig {
             WarningKind::FrameLargerThan | WarningKind::VlaLargerThan => {
                 Self::byte_threshold(level).is_some()
             }
-            WarningKind::UnusedButSetVariable => matches!(level, "0" | "1" | "2" | "3"),
-            WarningKind::Format | WarningKind::UnusedConstVariable => {
+            WarningKind::UnusedButSetVariable | WarningKind::UnusedButSetParameter => {
+                matches!(level, "0" | "1" | "2" | "3")
+            }
+            WarningKind::Format | WarningKind::UnusedConstVariable | WarningKind::ShiftOverflow => {
                 matches!(level, "0" | "1" | "2")
             }
             _ => false,
@@ -1242,6 +1557,8 @@ impl WarningConfig {
                 self.enable(kind);
                 if kind == WarningKind::Format && level == "2" {
                     self.enable(WarningKind::FormatSecurity);
+                    self.enable(WarningKind::FormatNonliteral);
+                    self.enable(WarningKind::FormatY2k);
                 }
                 if promote {
                     self.set_werror(kind);
@@ -1253,6 +1570,12 @@ impl WarningConfig {
         }
         if kind == WarningKind::UnusedButSetVariable {
             self.unused_but_set_level = level.parse().unwrap_or(0);
+        }
+        if kind == WarningKind::UnusedButSetParameter {
+            self.unused_parameter_set_level = level.parse().unwrap_or(0);
+        }
+        if kind == WarningKind::ShiftOverflow {
+            self.shift_overflow_level = level.parse().unwrap_or(0);
         }
         true
     }
@@ -1420,6 +1743,10 @@ pub struct DiagnosticEngine {
     /// Reference to the source manager for span resolution and snippet display.
     /// Set after the preprocessing/lexing phase creates the SourceManager.
     source_manager: Option<std::rc::Rc<SourceManager>>,
+    /// Only precedence-sensitive parenthesized roots are recorded. No AST
+    /// wrapper or codegen/type change, and no allocation for ordinary literals.
+    parenthesized_warning_roots: crate::common::fx_hash::FxHashSet<Span>,
+    unused_label_spans: crate::common::fx_hash::FxHashSet<Span>,
     /// Whether to use ANSI color codes in diagnostic output.
     /// Resolved once at creation from the ColorMode setting.
     use_color: bool,
@@ -1483,6 +1810,8 @@ impl DiagnosticEngine {
             warning_config: WarningConfig::new(),
             warning_scopes: Vec::new(),
             source_manager: None,
+            parenthesized_warning_roots: Default::default(),
+            unused_label_spans: Default::default(),
             use_color: ColorMode::Auto.use_color(),
             last_include_trace_file: None,
             error_limit_noted: false,
@@ -1564,6 +1893,29 @@ impl DiagnosticEngine {
 
     /// Check whether a warning is enabled before doing optional, potentially
     /// expensive analysis for that warning category.
+    pub fn mark_label_unused(&mut self, span: Span) {
+        self.unused_label_spans.insert(span);
+    }
+    pub fn label_has_unused_attribute(&self, span: Span) -> bool {
+        self.unused_label_spans.contains(&span)
+    }
+
+    pub fn record_parenthesized_warning_root(&mut self, span: Span) {
+        self.parenthesized_warning_roots.insert(span);
+    }
+
+    pub fn is_parenthesized_warning_root(&self, span: Span) -> bool {
+        self.parenthesized_warning_roots.contains(&span)
+    }
+
+    pub fn shift_overflow_level_at(&self, span: Span) -> u8 {
+        self.warning_config_at(span).shift_overflow_level
+    }
+
+    pub fn unused_parameter_set_level_at(&self, span: Span) -> u8 {
+        self.warning_config_at(span).unused_parameter_set_level
+    }
+
     pub fn warning_enabled(&self, kind: WarningKind) -> bool {
         self.warning_config.is_enabled(kind)
             || self
@@ -2354,6 +2706,39 @@ mod dialect_severity_redteam_tests {
     fn warning_registry_covers_each_kind_exactly_once() {
         use std::collections::HashSet;
         let kinds = [
+            WarningKind::UnusedLabel,
+            WarningKind::UnusedButSetParameter,
+            WarningKind::UnusedLocalTypedefs,
+            WarningKind::EmptyBody,
+            WarningKind::DanglingElse,
+            WarningKind::LogicalOp,
+            WarningKind::LogicalNotParentheses,
+            WarningKind::BoolCompare,
+            WarningKind::BoolOperation,
+            WarningKind::IntInBoolContext,
+            WarningKind::Address,
+            WarningKind::ArrayCompare,
+            WarningKind::TautologicalCompare,
+            WarningKind::DuplicatedCond,
+            WarningKind::DuplicatedBranches,
+            WarningKind::ShiftNegativeValue,
+            WarningKind::ShiftOverflow,
+            WarningKind::ShiftCountNegative,
+            WarningKind::ShiftCountOverflow,
+            WarningKind::PointerArith,
+            WarningKind::NestedExterns,
+            WarningKind::FloatEqual,
+            WarningKind::WriteStrings,
+            WarningKind::SizeofPointerDiv,
+            WarningKind::SizeofArrayArgument,
+            WarningKind::SizeofPointerMemaccess,
+            WarningKind::NonNull,
+            WarningKind::NonNullCompare,
+            WarningKind::FormatExtraArgs,
+            WarningKind::FormatZeroLength,
+            WarningKind::FormatNonliteral,
+            WarningKind::FormatSignedness,
+            WarningKind::FormatY2k,
             WarningKind::Shadow,
             WarningKind::Overflow,
             WarningKind::Conversion,
@@ -2498,6 +2883,12 @@ mod dialect_severity_redteam_tests {
             .collect();
         default_on.sort_unstable();
         let mut expected_defaults = [
+            "format-extra-args",
+            "format-zero-length",
+            "shift-overflow",
+            "shift-count-negative",
+            "shift-count-overflow",
+            "sizeof-array-argument",
             "overflow",
             "deprecated-declarations",
             "unused-result",
@@ -2560,6 +2951,20 @@ mod dialect_severity_redteam_tests {
         assert_eq!(
             wall,
             [
+                "unused-label",
+                "unused-local-typedefs",
+                "dangling-else",
+                "logical-not-parentheses",
+                "bool-compare",
+                "bool-operation",
+                "int-in-bool-context",
+                "address",
+                "array-compare",
+                "tautological-compare",
+                "sizeof-pointer-div",
+                "sizeof-pointer-memaccess",
+                "nonnull",
+                "nonnull-compare",
                 "switch",
                 "unused-function",
                 "packed-not-aligned",
@@ -2576,7 +2981,13 @@ mod dialect_severity_redteam_tests {
             .collect();
         assert_eq!(
             wextra,
-            ["enum-conversion", "sign-compare", "cast-function-type"]
+            [
+                "empty-body",
+                "shift-negative-value",
+                "enum-conversion",
+                "sign-compare",
+                "cast-function-type"
+            ]
         );
         assert!(
             !WARNING_REGISTRY
@@ -2590,6 +3001,8 @@ mod dialect_severity_redteam_tests {
                 suffix,
                 match entry.kind {
                     WarningKind::Format => "format=",
+                    WarningKind::UnusedButSetParameter => "unused-but-set-parameter=",
+                    WarningKind::ShiftOverflow => "shift-overflow=",
                     WarningKind::FrameLargerThan => "frame-larger-than=",
                     WarningKind::VlaLargerThan => "vla-larger-than=",
                     WarningKind::UnusedConstVariable => "unused-const-variable=",

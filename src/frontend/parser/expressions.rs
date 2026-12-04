@@ -1051,11 +1051,19 @@ impl Parser {
                 for _ in 0..k {
                     self.expect_closing(&TokenKind::RParen, open);
                 }
+                if matches!(expr, Expr::UnaryOp(UnaryOp::LogicalNot, ..)) {
+                    self.diagnostics
+                        .record_parenthesized_warning_root(expr.span());
+                }
                 expr
             }
         } else {
             let expr = self.parse_expr();
             self.expect_closing(&TokenKind::RParen, open);
+            if matches!(expr, Expr::UnaryOp(UnaryOp::LogicalNot, ..)) {
+                self.diagnostics
+                    .record_parenthesized_warning_root(expr.span());
+            }
             expr
         }
     }

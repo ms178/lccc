@@ -139,7 +139,7 @@ fn arithmetic_type_name(ty: &CType) -> String {
 }
 
 impl SemanticAnalyzer {
-    fn diagnostic_constant(&self, expr: &Expr) -> Option<crate::ir::reexports::IrConst> {
+    pub(super) fn diagnostic_constant(&self, expr: &Expr) -> Option<crate::ir::reexports::IrConst> {
         SemaConstEval {
             const_values: None,
             named_constants_only: !self.diagnostic_static_initializer.get(),
