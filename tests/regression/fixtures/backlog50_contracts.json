@@ -237,5 +237,29 @@
     "name": "wur-returned",
     "source": "typedef int Fn(void) __attribute__((warn_unused_result));Fn *make(void);void f(void){make()();}",
     "flags": []
+  },
+  {
+    "item": 23,
+    "name": "format-position-range-cross",
+    "source": "int printf(const char*,...);void f(void){printf(\"%2$d\",1);}",
+    "flags": [
+      "-Wformat=2"
+    ]
+  },
+  {
+    "item": 23,
+    "name": "format-position-overflow-prefix-cross",
+    "source": "int report(int,const char*,int,...) __attribute__((format(printf,2,4)));void f(void){report(0,\"%18446744073709551615$d\",0,1);}",
+    "flags": [
+      "-Wformat=2"
+    ]
+  },
+  {
+    "item": 23,
+    "name": "format-position-gap-cross",
+    "source": "int printf(const char*,...);void f(void){printf(\"%3$d\",1,2,3);}",
+    "flags": [
+      "-Wformat=2"
+    ]
   }
 ]

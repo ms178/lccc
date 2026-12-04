@@ -107,6 +107,23 @@ def main():
                     exe=subprocess.run([str(td/'probe.exe')],capture_output=True,text=True,timeout=10) if r.returncode==0 else r
                     results.append((r.returncode,signature(r.stderr),exe.returncode,exe.stdout,exe.stderr))
                 add(f'runtime-qualifiers/{opt}/{enabled}',results[0]==results[1] and results[0][0]==0 and results[0][2]==0,results=results)
+        # No GCC execution of this hostile accepted operand: its checker may
+        # allocate/iterate proportional to the operand number. This is a local
+        # compiler robustness/control contract, not an oracle parity claim.
+        hostile='int vprintf(const char*,__builtin_va_list);void f(__builtin_va_list ap){vprintf("%2147483647$d",ap);}'
+        for name,flags,expected in [
+            ('warnings',['-Wformat'],0), ('errors',['-Werror=format'],1),
+            ('quiet',['-Wformat','-w'],0),
+        ]:
+            got=run(candidate,hostile,['-std=gnu17','-S',*flags],'hostile.s')
+            count=len(re.findall(r': (?:warning|error): format argument ',got.stderr))
+            bounded=len(got.stderr.encode())<256*1024
+            if name=='quiet':
+                verdict=not got.stderr and count==0
+            else:
+                verdict=count==200 and ('too many '+name+' emitted;') in got.stderr
+            add('robustness-format-va/'+name,got.returncode==expected and bounded and verdict,
+                returncode=got.returncode,gap_diagnostics=count,stderr_bytes=len(got.stderr.encode()))
         # Precision, not performance: compile every benchmark translation unit
         # with its checked-in ISA flags. Reject a single excess diagnostic in
         # a family touched by this batch; never bless candidate-only wording.

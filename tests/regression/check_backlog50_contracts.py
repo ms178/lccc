@@ -107,6 +107,32 @@ def controls():
         ('missing-small','%hhd',''), ('star-controls','%2$*1$.*3$d','2,3,4'),
     ]:
         add(23,'format-edge/'+name,printf+'void f(void){printf("'+fmt+'"'+(','+args if args else '')+');}',('-Wformat=2',))
+    # Operand syntax/ranges are checked before adding a nontrivial call prefix,
+    # and before reporting the conversion's argument-type diagnostics.
+    for name,fmt,args in [
+        ('zero','%0$d','1'), ('out-of-range','%2$d','1'),
+        ('host-max','%18446744073709551615$d','1'),
+        ('int-max-plus-one','%2147483648$d','1'),
+        ('decimal-overflow','%999999999999999999999999999999999$d','1'),
+        ('width-overflow','%*18446744073709551615$d','1'),
+        ('precision-zero','%.*0$d','1'), ('width-zero','%*0$d','1'),
+        ('no-args','%1$d',''), ('one-gap','%2$.*3$d','1,2,3'),
+        ('two-gaps','%3$d','1,2,3'), ('gap-and-extra','%2$d','1,2,3'),
+        ('mixed-after-sequential','%d %2$d','1,2'),
+        ('mixed-after-positional','%2$d %d','1,2'),
+        ('width-mode','%*2$d','1,2'), ('missing-width-index','%2$*d','1,2'),
+        ('missing-precision-index','%2$.*d','1,2'),
+        ('grammar-before-types','%*2$d','1,2.0'),
+        ('percent-control','%1$d %% %2$d','1,2'),
+        ('errno-control','%1$d %m %2$d','1,2'),
+    ]:
+        add(23,'format-position/'+name,printf+'void f(void){printf("'+fmt+'"'+(','+args if args else '')+');}',('-Wformat=2',))
+    prefix='int report(int,const char*,int,...) __attribute__((format(printf,2,4)));'
+    for fmt in ['%0$d','%2$d','%18446744073709551615$d','%*18446744073709551615$d']:
+        for flags in [('-Wformat=2',),('-Werror=format',),('-Wno-format',)]:
+            add(23,'format-position/prefix/'+fmt+'/'+str(flags),prefix+'void f(void){report(0,"'+fmt+'",0,1);}',flags)
+    for fmt in ['%0$d','%2$d','%2147483648$d']:
+        add(23,'format-position/va/'+fmt,'int vprintf(const char*,__builtin_va_list);void f(__builtin_va_list ap){vprintf("'+fmt+'",ap);}',('-Wformat=2',))
     for attr in ['format(printf,0,2)','format(printf,4,2)','format_arg(0)','format_arg(4)']:
         source=('char*f(char*)' if 'format_arg' in attr else 'void f(char*,...)')+' __attribute__(('+attr+'));'
         for flags in [('-Wattributes',),('-Werror=attributes',),('-Wno-attributes',)]:
@@ -124,6 +150,12 @@ def controls():
         ('scanf-wrong','void f(double *p){scanf("%f",p);}'),
         ('scanf-custom','int read_values(const char*,...) __attribute__((format(scanf,1,2)));void f(float *p){read_values("%d",p);}'),
     ]:add(23,name,scanf+source,('-Wformat',))
+    for name,fmt,args in [
+        ('pointer-gap','%2$d','a,b'), ('integer-gap','%2$d','3,b'),
+        ('trailing-pointer','%2$d','a,b,c'), ('zero','%0$d','a'),
+        ('suppression-control','%*d %1$d','a'),
+    ]:
+        add(23,'scanf-position/'+name,scanf+'void f(int*a,int*b,int*c){scanf("'+fmt+'",'+args+');}',('-Wformat=2',))
     for name,source in [
         ('deprecated-alias','typedef int Old __attribute__((deprecated));typedef Old Fresh;Fresh x;'),
         ('deprecated-typedef-shadow','typedef int Old __attribute__((deprecated));void f(void){typedef int Old;Old x;(void)x;}'),

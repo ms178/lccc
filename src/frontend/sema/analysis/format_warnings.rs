@@ -6,6 +6,7 @@ use crate::common::error::WarningKind as W;
 use crate::common::source::Span;
 use crate::common::types::{CType, PtrQuals};
 use crate::frontend::parser::ast::Expr;
+use std::collections::BTreeSet;
 
 enum FormatSpecifier<'a> {
     Conversion(&'a str),
@@ -26,17 +27,67 @@ impl FormatSpecifier<'_> {
     }
 }
 
-fn positional_arg_index(
-    format_index: usize,
-    sequential: &mut usize,
-    position: Option<usize>,
-) -> Option<usize> {
-    if let Some(position) = position {
-        (position > 0).then_some(format_index + position)
-    } else {
-        let index = *sequential;
-        *sequential += 1;
-        Some(index)
+/// Operand numbers are relative to the first variadic argument, not the
+/// format parameter. Track only positions actually spelled/consumed, so a
+/// vprintf format cannot allocate memory proportional to an attacker-supplied
+/// operand number. The three-state mode permits argument-free %%/%m/%*scanf.
+struct FormatArguments {
+    first: usize,
+    count: Option<usize>,
+    next: usize,
+    positional: Option<bool>,
+    used: BTreeSet<usize>,
+}
+
+impl FormatArguments {
+    fn new(first: usize, argument_count: usize) -> Self {
+        Self {
+            first,
+            count: (first != 0).then(|| argument_count.saturating_sub(first - 1)),
+            next: 1,
+            positional: None,
+            used: BTreeSet::new(),
+        }
+    }
+
+    fn explicit(&mut self, position: Option<usize>) -> Result<(), &'static str> {
+        let Some(position) = position else {
+            return Ok(());
+        };
+        if self.positional == Some(false) {
+            return Err("'$'operand number used after format without operand number");
+        }
+        // GCC parses an operand as a positive int even on 64-bit targets.
+        // Check before adding the call's prefix or looking up an argument.
+        if position == 0
+            || position > i32::MAX as usize
+            || self.count.is_some_and(|count| position > count)
+        {
+            return Err("operand number out of range in format");
+        }
+        self.positional = Some(true);
+        self.used.insert(position);
+        Ok(())
+    }
+
+    fn take(&mut self, position: Option<usize>) -> Result<usize, &'static str> {
+        self.explicit(position)?;
+        let position = if let Some(position) = position {
+            position
+        } else {
+            if self.positional == Some(true) {
+                return Err("missing $ operand number in format");
+            }
+            self.positional = Some(false);
+            let position = self.next;
+            self.next = self.next.saturating_add(1);
+            self.used.insert(position);
+            position
+        };
+        self.first
+            .saturating_sub(1)
+            .checked_add(position - 1)
+            .ok_or("operand number out of range in format")
     }
 }
 
@@ -415,10 +466,7 @@ impl SemanticAnalyzer {
         args: &[Expr],
     ) {
         let mut cursor = 0usize;
-        let argument_base = first_argument.saturating_sub(2);
-        let mut next_argument = first_argument.saturating_sub(1);
-        let mut used = vec![false; args.len()];
-        let mut positional = false;
+        let mut arguments = FormatArguments::new(first_argument, args.len());
         let bytes = format.as_bytes();
         while cursor < bytes.len() {
             if bytes[cursor] != b'%' {
@@ -442,7 +490,12 @@ impl SemanticAnalyzer {
             // POSIX positional argument: `%2$d`. A non-positional number is
             // width, so rewind unless it is immediately followed by `$`.
             let value_position = parse_position(bytes, &mut cursor);
-            positional |= value_position.is_some();
+            if let Err(message) = arguments.explicit(value_position) {
+                self.report_source_warning(W::Format, message, format_span);
+                return;
+            }
+            let mut width_argument = None;
+            let mut precision_argument = None;
             let suppressed = scan && bytes.get(cursor) == Some(&b'*');
             if suppressed {
                 cursor += 1;
@@ -457,22 +510,12 @@ impl SemanticAnalyzer {
             if !scan && cursor < bytes.len() && bytes[cursor] == b'*' {
                 cursor += 1;
                 let width_position = parse_position(bytes, &mut cursor);
-                let arg_index =
-                    positional_arg_index(argument_base, &mut next_argument, width_position);
-                if let Some(i) = arg_index
-                    && let Some(slot) = used.get_mut(i)
-                {
-                    *slot = true;
-                }
-                if first_argument != 0 {
-                    self.check_format_argument(
-                        args,
-                        format_index,
-                        arg_index,
-                        FormatExpectation::Exact(CType::Int),
-                        FormatSpecifier::Width(width_position),
-                        format_span,
-                    );
+                match arguments.take(width_position) {
+                    Ok(index) => width_argument = Some((index, width_position)),
+                    Err(message) => {
+                        self.report_source_warning(W::Format, message, format_span);
+                        return;
+                    }
                 }
             } else {
                 while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
@@ -486,22 +529,12 @@ impl SemanticAnalyzer {
                 if !scan && cursor < bytes.len() && bytes[cursor] == b'*' {
                     cursor += 1;
                     let precision_position = parse_position(bytes, &mut cursor);
-                    let arg_index =
-                        positional_arg_index(argument_base, &mut next_argument, precision_position);
-                    if let Some(i) = arg_index
-                        && let Some(slot) = used.get_mut(i)
-                    {
-                        *slot = true;
-                    }
-                    if first_argument != 0 {
-                        self.check_format_argument(
-                            args,
-                            format_index,
-                            arg_index,
-                            FormatExpectation::Exact(CType::Int),
-                            FormatSpecifier::Precision(precision_position),
-                            format_span,
-                        );
+                    match arguments.take(precision_position) {
+                        Ok(index) => precision_argument = Some((index, precision_position)),
+                        Err(message) => {
+                            self.report_source_warning(W::Format, message, format_span);
+                            return;
+                        }
                     }
                 } else {
                     while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
@@ -619,22 +652,43 @@ impl SemanticAnalyzer {
                     format_span,
                 );
             }
-            if suppressed {
-                continue;
-            }
-            if let Some(expectation) = expectation {
-                let arg_index =
-                    positional_arg_index(argument_base, &mut next_argument, value_position);
-                if let Some(i) = arg_index
-                    && let Some(slot) = used.get_mut(i)
-                {
-                    *slot = true;
+            let value_argument = if expectation.is_some() && !suppressed {
+                match arguments.take(value_position) {
+                    Ok(index) => Some(index),
+                    Err(message) => {
+                        self.report_source_warning(W::Format, message, format_span);
+                        return;
+                    }
                 }
-                if first_argument != 0 {
+            } else {
+                None
+            };
+            // Validate the whole conversion before diagnosing its arguments:
+            // a malformed dollar-number grammar wins over width/type errors.
+            if first_argument != 0 {
+                for (index, specifier) in [
+                    width_argument.map(|(i, p)| (i, FormatSpecifier::Width(p))),
+                    precision_argument.map(|(i, p)| (i, FormatSpecifier::Precision(p))),
+                ]
+                .into_iter()
+                .flatten()
+                {
                     self.check_format_argument(
                         args,
                         format_index,
-                        arg_index,
+                        Some(index),
+                        FormatExpectation::Exact(CType::Int),
+                        specifier,
+                        format_span,
+                    );
+                }
+                if let Some(index) = value_argument
+                    && let Some(expectation) = expectation
+                {
+                    self.check_format_argument(
+                        args,
+                        format_index,
+                        Some(index),
                         expectation,
                         FormatSpecifier::Conversion(&specifier),
                         format_span,
@@ -642,15 +696,68 @@ impl SemanticAnalyzer {
                 }
             }
         }
-        if first_argument > 0 && used.iter().skip(first_argument - 1).any(|used| !*used) {
+        self.check_format_argument_usage(&arguments, args, scan, format_span);
+    }
+
+    fn check_format_argument_usage(
+        &self,
+        arguments: &FormatArguments,
+        args: &[Expr],
+        scan: bool,
+        span: Span,
+    ) {
+        if arguments.positional != Some(true) {
+            if arguments
+                .count
+                .is_some_and(|count| arguments.next - 1 < count)
+            {
+                self.report_source_warning(
+                    W::FormatExtraArgs,
+                    "too many arguments for format",
+                    span,
+                );
+            }
+            return;
+        }
+        let maximum = arguments.used.last().copied().unwrap_or(0);
+        let mut pointer_gap = false;
+        let mut reported = 0;
+        // A vprintf %2147483647$d must not allocate/iterate two billion
+        // slots. The diagnostic engine renders at most 200 of either severity;
+        // emit its cap sentinel as well, then stop generating invisible gaps.
+        let budget = crate::common::error::DiagnosticEngine::MAX_RENDERED_WARNINGS
+            .max(crate::common::error::DiagnosticEngine::MAX_RENDERED_ERRORS)
+            + 1;
+        if scan && arguments.count.is_none() {
+            pointer_gap = arguments.used.len() < maximum;
+        } else {
+            for position in 1..maximum {
+                if arguments.used.contains(&position) {
+                    continue;
+                }
+                let pointer = scan
+                    && args
+                        .get(arguments.first.saturating_sub(1) + position - 1)
+                        .and_then(|arg| self.expr_type_checker().infer_expr_ctype(arg))
+                        .is_some_and(|ty| matches!(ty.decayed_value_ctype(), CType::Pointer(..)));
+                if pointer {
+                    pointer_gap = true;
+                    continue;
+                }
+                self.report_source_warning(W::Format, format!(
+                    "format argument {position} unused before used argument {maximum} in '$'-style format"
+                ), span);
+                reported += 1;
+                if reported == budget {
+                    break;
+                }
+            }
+        }
+        if pointer_gap || arguments.count.is_some_and(|count| maximum < count) {
             self.report_source_warning(
                 W::FormatExtraArgs,
-                if positional {
-                    "unused arguments in '$'-style format"
-                } else {
-                    "too many arguments for format"
-                },
-                format_span,
+                "unused arguments in '$'-style format",
+                span,
             );
         }
     }
@@ -712,5 +819,72 @@ impl SemanticAnalyzer {
                 crate::common::error::WarningKind::Format,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod argument_tests {
+    use super::*;
+
+    #[test]
+    fn positional_indices_start_at_the_first_variadic_argument() {
+        let mut args = FormatArguments::new(4, 5);
+        assert_eq!(args.take(Some(1)), Ok(3));
+        assert_eq!(args.take(Some(2)), Ok(4));
+        assert_eq!(
+            args.take(Some(3)),
+            Err("operand number out of range in format")
+        );
+    }
+
+    #[test]
+    fn zero_huge_and_overflowing_positions_are_rejected_before_indexing() {
+        for position in [0, i32::MAX as usize + 1, usize::MAX] {
+            let mut args = FormatArguments::new(0, 2);
+            assert_eq!(
+                args.take(Some(position)),
+                Err("operand number out of range in format")
+            );
+            assert!(args.used.is_empty());
+        }
+        let mut args = FormatArguments::new(usize::MAX, 0);
+        assert!(args.take(Some(1)).is_err());
+    }
+
+    #[test]
+    fn va_formats_track_spelled_positions_not_the_numeric_range() {
+        let mut args = FormatArguments::new(0, 2);
+        assert_eq!(
+            args.take(Some(i32::MAX as usize)),
+            Ok(i32::MAX as usize - 1)
+        );
+        assert_eq!(args.used.len(), 1);
+    }
+
+    #[test]
+    fn format_mode_is_decided_only_by_an_argument_consuming_directive() {
+        let mut args = FormatArguments::new(2, 3);
+        assert_eq!(args.explicit(None), Ok(()));
+        assert_eq!(args.positional, None);
+        assert_eq!(args.take(Some(2)), Ok(2));
+        assert_eq!(args.take(None), Err("missing $ operand number in format"));
+        let mut args = FormatArguments::new(2, 3);
+        assert_eq!(args.take(None), Ok(1));
+        assert_eq!(
+            args.take(Some(2)),
+            Err("'$'operand number used after format without operand number")
+        );
+    }
+
+    #[test]
+    fn huge_decimal_width_rewinds_without_a_dollar_and_saturates_with_one() {
+        let digits = b"99999999999999999999999999999999999999";
+        let mut cursor = 0;
+        assert_eq!(parse_position(digits, &mut cursor), None);
+        assert_eq!(cursor, 0);
+        let mut bytes = digits.to_vec();
+        bytes.push(b'$');
+        assert_eq!(parse_position(&bytes, &mut cursor), Some(usize::MAX));
+        assert_eq!(cursor, bytes.len());
     }
 }
