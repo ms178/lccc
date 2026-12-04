@@ -603,13 +603,53 @@ impl I686Codegen {
             IntrinsicOp::LDFabs => {
                 self.emit_ld_fabs(dest, &args[0]);
             }
-            // FmaF64x2, FmaF64x4, and reduction intrinsics are x86-64 SSE2/AVX2 intrinsics; not implemented on i686.
+            IntrinsicOp::BroadcastLoadF64 => {
+                // Load a scalar F64 and broadcast to both lanes of %xmm1.
+                // Placed in the matmul preheader; MulAddF64x2Hoisted reads
+                // the carrier and must not clobber it.
+                self.flush_pending_vec_store();
+                self.state.invalidate_vec_peephole();
+                self.operand_to_eax(&args[0]);
+                self.state.emit("    movsd (%eax), %xmm1");
+                self.state.emit("    unpcklpd %xmm1, %xmm1");
+                self.state.reg_cache.invalidate_acc();
+            }
+            IntrinsicOp::MulAddF64x2Hoisted => {
+                // Two-rounding hoisted group: C[0..4] += broadcast * B[0..4]
+                // (four doubles = two SSE2 pairs).  The {A,A} carrier lives
+                // in %xmm1 from the preheader BroadcastLoadF64 and must
+                // survive every half and every iteration.
+                //
+                // Reload both addresses through %eax immediately before each
+                // use (the emit_sse_binary_128 discipline): staging into
+                // callee-saved %ebx/%ecx raced the register allocator — B
+                // and C GEPs share their offset value, so a conflation left
+                // one pointer holding the other's address (measured: matmul
+                // N>=128 wrote row 0 groups to wrong columns and left the
+                // rest zero).
+                self.flush_pending_vec_store();
+                self.state.invalidate_vec_peephole();
+                let Some(c_ptr) = dest_ptr else { return; };
+                for half in [0u32, 16] {
+                    // B half → xmm0; mulpd by the carrier.
+                    self.operand_to_eax(&args[0]);
+                    emit!(self.state, "    movupd {}(%eax), %xmm0", half);
+                    self.state.emit("    mulpd %xmm1, %xmm0");
+                    // C half addend → xmm2, then addpd (unaligned-safe).
+                    self.operand_to_eax(&Operand::Value(*c_ptr));
+                    emit!(self.state, "    movupd {}(%eax), %xmm2", half);
+                    self.state.emit("    addpd %xmm2, %xmm0");
+                    emit!(self.state, "    movupd %xmm0, {}(%eax)", half);
+                }
+                self.state.reg_cache.invalidate_acc();
+            }
+            // Fused-FMA forms need an FMA3 unit; i686 has none.  The
+            // separately-rounded `MulAddF64x2Hoisted` and its broadcast
+            // carrier ARE lowered below (matmul's SSE2 path).
             IntrinsicOp::FmaF64x2
             | IntrinsicOp::FmaF64x2Hoisted
-            | IntrinsicOp::MulAddF64x2Hoisted
             | IntrinsicOp::FmaF64x4
             | IntrinsicOp::FmaF64x4Hoisted
-            | IntrinsicOp::BroadcastLoadF64
             | IntrinsicOp::FmaF64x4SIB
             | IntrinsicOp::FmaF64x4HoistedSIB
             | IntrinsicOp::MulAddF64x4HoistedSIB
@@ -1703,6 +1743,84 @@ impl I686Codegen {
             IntrinsicOp::VecXorI32x4 => {
                 self.emit_vec_binop_i686(dest.clone(), args, "pxor", 4);
             }
+            // ---- SSE2 packed FP min/max (maxpd/minpd/maxps/minps) ----
+            IntrinsicOp::VecMaxF64x2 => {
+                self.emit_vec_binop_i686(dest.clone(), args, "maxpd", 8);
+            }
+            IntrinsicOp::VecMinF64x2 => {
+                self.emit_vec_binop_i686(dest.clone(), args, "minpd", 8);
+            }
+            IntrinsicOp::VecMaxF32x4 => {
+                self.emit_vec_binop_i686(dest.clone(), args, "maxps", 4);
+            }
+            IntrinsicOp::VecMinF32x4 => {
+                self.emit_vec_binop_i686(dest.clone(), args, "minps", 4);
+            }
+            // ---- SSE2 elementwise sqrt (sqrtpd/sqrtps) ----
+            IntrinsicOp::VecSqrtF64x2 => {
+                let d = dest.clone().expect("i686 VecSqrtF64x2: value form expected");
+                assert!(args.len() >= 1, "i686 VecSqrtF64x2: malformed args");
+                self.vec_load_image(&args[0], "xmm0");
+                self.state.emit("    sqrtpd %xmm0, %xmm0");
+                self.vec_store_result(&d, "xmm0");
+            }
+            IntrinsicOp::VecSqrtF32x4 => {
+                let d = dest.clone().expect("i686 VecSqrtF32x4: value form expected");
+                assert!(args.len() >= 1, "i686 VecSqrtF32x4: malformed args");
+                self.vec_load_image(&args[0], "xmm0");
+                self.state.emit("    sqrtps %xmm0, %xmm0");
+                self.vec_store_result(&d, "xmm0");
+            }
+            // ---- Horizontal reduction (SSE2 sequences; result is SCALAR) ----
+            // Ported from X86Codegen's SSE2 arms: the reduction epilogue reads
+            // a scalar accumulator, so these store F64/F32/I32 — not a 16-byte
+            // image.  Vectors themselves stay stack-slot images on i686.
+            IntrinsicOp::VecHorizontalAddF64x2 => {
+                let d = dest.clone().expect("i686 VecHorizontalAddF64x2: value form expected");
+                assert!(args.len() >= 1, "i686 VecHorizontalAddF64x2: malformed args");
+                self.vec_load_image(&args[0], "xmm0");
+                self.state.emit("    movapd %xmm0, %xmm1");
+                self.state.emit("    unpckhpd %xmm0, %xmm1"); // xmm1 = {hi, hi}
+                self.state.emit("    addsd %xmm1, %xmm0"); // xmm0.lo = lo + hi
+                if let Some(slot) = self.state.get_slot(d.0) {
+                    let sr = self.slot_ref(slot);
+                    self.state.emit_fmt(format_args!("    movsd %xmm0, {}", sr));
+                } else {
+                    self.reject_value_form(op);
+                }
+                self.state.reg_cache.invalidate_acc();
+            }
+            IntrinsicOp::VecHorizontalAddI32x4 => {
+                let d = dest.clone().expect("i686 VecHorizontalAddI32x4: value form expected");
+                assert!(args.len() >= 1, "i686 VecHorizontalAddI32x4: malformed args");
+                self.vec_load_image(&args[0], "xmm0");
+                self.state.emit("    movdqa %xmm0, %xmm1");
+                self.state.emit("    psrldq $8, %xmm1");
+                self.state.emit("    paddd %xmm1, %xmm0");
+                self.state.emit("    movdqa %xmm0, %xmm1");
+                self.state.emit("    psrldq $4, %xmm1");
+                self.state.emit("    paddd %xmm1, %xmm0");
+                self.state.emit("    movd %xmm0, %eax");
+                self.store_eax_to(&d);
+            }
+            IntrinsicOp::VecHorizontalAddF32x4 => {
+                let d = dest.clone().expect("i686 VecHorizontalAddF32x4: value form expected");
+                assert!(args.len() >= 1, "i686 VecHorizontalAddF32x4: malformed args");
+                self.vec_load_image(&args[0], "xmm0");
+                self.state.emit("    movaps %xmm0, %xmm1");
+                self.state.emit("    movhlps %xmm0, %xmm1"); // xmm1 = [s2 s3 ..]
+                self.state.emit("    addps %xmm1, %xmm0"); // [s0+s2, s1+s3, ..]
+                self.state.emit("    movaps %xmm0, %xmm1");
+                self.state.emit("    shufps $0x55, %xmm0, %xmm1"); // [s1+s3 x4]
+                self.state.emit("    addss %xmm1, %xmm0"); // total in low lane
+                if let Some(slot) = self.state.get_slot(d.0) {
+                    let sr = self.slot_ref(slot);
+                    self.state.emit_fmt(format_args!("    movss %xmm0, {}", sr));
+                } else {
+                    self.reject_value_form(op);
+                }
+                self.state.reg_cache.invalidate_acc();
+            }
             IntrinsicOp::VecMulI32x4 => {
                 // SSE2 baseline: the bit-identical pmuludq pair (pmulld is
                 // SSE4.1).  Same lane math as X86Codegen::emit_int_mul_i32x4.
@@ -1917,10 +2035,8 @@ impl I686Codegen {
             | IntrinsicOp::VecMulF64x4
             | IntrinsicOp::VecAddI32x8
             | IntrinsicOp::VecHorizontalAddF64x4
-            | IntrinsicOp::VecHorizontalAddF64x2
             | IntrinsicOp::VecHorizontalAddI32x8
             | IntrinsicOp::VecHorizontalXorI32x8
-            | IntrinsicOp::VecHorizontalAddI32x4
             | IntrinsicOp::VecZeroF64x4
             | IntrinsicOp::VecZeroI32x8
             | IntrinsicOp::VecLoadWidenI32ToI64x2
@@ -3550,27 +3666,133 @@ impl I686Codegen {
 
     /// Whole-vector load: `args = [ptr, 0]` (the frontend's displacement is
     /// folded to 0; any future displacement form must not reach here).
+    /// Stage a runtime byte-offset operand into `%ecx` without touching
+    /// `%eax` or `%esp` (a push would shift every frame slot reference
+    /// mid-sequence). Constant offsets are handled by the caller.
+    fn vec_offset_to_ecx(&mut self, offset: &Operand) {
+        match offset {
+            Operand::Const(c) => {
+                let imm = i32::try_from(c.to_i64().unwrap_or(0))
+                    .expect("i686 Vec offset fits i32");
+                if imm == 0 {
+                    self.state.emit("    xorl %ecx, %ecx");
+                } else {
+                    self.state
+                        .emit_fmt(format_args!("    movl ${}, %ecx", imm));
+                }
+            }
+            Operand::Value(v) => {
+                if let Some(phys) = self.reg_assignments.get(&v.0).copied() {
+                    let name = super::emit::phys_reg_name(phys);
+                    if name != "ecx" {
+                        self.state
+                            .emit_fmt(format_args!("    movl %{}, %ecx", name));
+                    }
+                } else if let Some(slot) = self.state.get_slot(v.0) {
+                    let sr = self.slot_ref(slot);
+                    self.state
+                        .emit_fmt(format_args!("    movl {}, %ecx", sr));
+                } else {
+                    // No home: materialize through %eax then copy. The
+                    // caller stages the base AFTER this, so %eax is free.
+                    self.operand_to_eax(offset);
+                    self.state.emit("    movl %eax, %ecx");
+                    // %eax no longer holds `offset`; drop the park so a
+                    // later operand_to_eax does not consume a stale acc.
+                    self.state.reg_cache.invalidate_acc();
+                }
+            }
+        }
+    }
+
+    /// Stage `base + offset + disp` into `%eax` for a vector memory access
+    /// and return the residual displacement to fold into the SIB operand
+    /// (0 means plain `(%eax)`).
+    ///
+    /// The vectorizer's map/reduction loads and stores pass a runtime byte
+    /// IV as `offset` (plus an optional constant `disp` for unroll slices);
+    /// the frontend's whole-vector form passes `Const(0)`. Constant offsets
+    /// fold into the residual; a runtime offset is staged into `%ecx` first
+    /// (stack-stable), then the base lands in `%eax`, then they add.
+    fn vec_addr_i686(&mut self, base: &Operand, offset: &Operand, disp: i64) -> i64 {
+        match offset {
+            Operand::Const(c) => {
+                let off = c.to_i64().unwrap_or(0);
+                let total = disp
+                    .checked_add(off)
+                    .expect("i686 Vec mem: displacement overflow");
+                self.operand_to_eax(base);
+                total
+            }
+            _ => {
+                // Runtime byte IV: %ecx = offset first (no esp traffic),
+                // then %eax = base, then %eax += %ecx. After the add the
+                // acc park (if any) names `base` but %eax holds the sum —
+                // invalidate so a later consume cannot trust it.
+                self.vec_offset_to_ecx(offset);
+                self.operand_to_eax(base);
+                self.state.emit("    addl %ecx, %eax");
+                self.state.reg_cache.invalidate_acc();
+                disp
+            }
+        }
+    }
+
+    /// Format a displacement for a `disp(%eax)` memory operand.
+    fn vec_disp_str(disp: i64) -> String {
+        if disp == 0 {
+            String::new()
+        } else {
+            format!("{}", i32::try_from(disp).expect("i686 Vec disp fits i32"))
+        }
+    }
+
+    /// Vector load: `args = [base, offset]` or `[base, offset, disp]`.
     fn emit_vec_load_i686(&mut self, dest: Option<Value>, args: &[Operand]) {
         let d = dest.expect("i686 VecLoad: value form expected");
-        assert!(!args.is_empty(), "i686 VecLoad: malformed args");
-        if let Some(Operand::Const(c)) = args.get(1) {
-            assert!(c.to_i64() == Some(0), "i686 VecLoad: nonzero displacement");
-        }
-        self.operand_to_eax(&args[0]);
-        self.state.emit("    movups (%eax), %xmm0");
+        assert!(args.len() >= 2, "i686 VecLoad: malformed args");
+        let disp = args
+            .get(2)
+            .and_then(|o| match o {
+                Operand::Const(c) => c.to_i64(),
+                _ => None,
+            })
+            .unwrap_or(0);
+        let resid = self.vec_addr_i686(&args[0], &args[1], disp);
+        let mem = format!("{}(%eax)", Self::vec_disp_str(resid));
+        self.state
+            .emit_fmt(format_args!("    movups {}, %xmm0", mem));
         self.vec_store_result(&d, "xmm0");
     }
 
-    /// Whole-vector store: `args = [val, ptr, 0]`, `dest_ptr` mirrors
-    /// `args[1]` so every memory-effect contract sees the write.
+    /// Whole-vector store: `args = [val, base, offset]` or
+    /// `[val, base, offset, disp]`; `dest_ptr` mirrors `args[1]` so every
+    /// memory-effect contract sees the write.
     fn emit_vec_store_i686(&mut self, dest_ptr: Option<Value>, args: &[Operand]) {
-        assert!(args.len() >= 2, "i686 VecStore: malformed args");
+        assert!(args.len() >= 3, "i686 VecStore: malformed args");
         // dest_ptr mirrors args[1]; the contracts read dest_ptr, the address
-        // itself is the same alloca.
+        // itself is the base pointer value.
         let ptr = dest_ptr.expect("i686 VecStore: dest_ptr form expected");
-        self.operand_to_eax(&Operand::Value(ptr));
+        debug_assert_eq!(
+            match &args[1] {
+                Operand::Value(v) => Some(v.0),
+                _ => None,
+            },
+            Some(ptr.0),
+            "i686 VecStore: dest_ptr must mirror args[1]"
+        );
+        let disp = args
+            .get(3)
+            .and_then(|o| match o {
+                Operand::Const(c) => c.to_i64(),
+                _ => None,
+            })
+            .unwrap_or(0);
+        let resid = self.vec_addr_i686(&args[1], &args[2], disp);
+        let mem = format!("{}(%eax)", Self::vec_disp_str(resid));
         self.vec_load_image(&args[0], "xmm0");
-        self.state.emit("    movups %xmm0, (%eax)");
+        self.state
+            .emit_fmt(format_args!("    movups %xmm0, {}", mem));
     }
 
     /// Emit a binary SSE 128-bit operation: load two 128-bit operands from
