@@ -3725,7 +3725,7 @@ impl Parser {
             }
             "format" => {
                 if let Some(style) = style {
-                    if values.len() == 2 && values[0] > 0 {
+                    if values.len() == 2 {
                         self.attrs.use_attrs.callable.formats.push(FormatContract {
                             style,
                             format_index: values[0],

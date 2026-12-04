@@ -71,7 +71,7 @@ enum FormatLength {
 #[derive(Clone)]
 enum FormatExpectation {
     Exact(CType),
-    IntegerEither,
+    PromotedInteger { signed: bool },
     CharacterPointer,
     AnyPointer,
     PointerTo(CType),
@@ -90,7 +90,7 @@ impl FormatExpectation {
     fn description(&self) -> String {
         match self {
             Self::Exact(ty) => gcc_format_type_name(ty),
-            Self::IntegerEither => "int or unsigned int".to_string(),
+            Self::PromotedInteger { .. } => "int".to_string(),
             Self::CharacterPointer => "char *".to_string(),
             Self::AnyPointer => "void *".to_string(),
             Self::PointerTo(ty) => format!("{} *", gcc_format_type_name(ty)),
@@ -106,7 +106,7 @@ impl FormatExpectation {
             Self::Exact(expected) => {
                 &promoted == expected || same_scalar_modulo_sign(&promoted, expected)
             }
-            Self::IntegerEither => matches!(promoted, CType::Int | CType::UInt),
+            Self::PromotedInteger { .. } => matches!(promoted, CType::Int | CType::UInt),
             Self::CharacterPointer => matches!(
                 promoted,
                 CType::Pointer(ref pointee, _) if pointee.is_char_type()
@@ -10223,10 +10223,61 @@ dereference it before applying '->' to it?"
             return self.expr_source_text(target);
         };
         if stars > 0
-            && matches!(cur, Expr::StringLiteral(..))
+            && matches!(
+                cur,
+                Expr::StringLiteral(..)
+                    | Expr::WideStringLiteral(..)
+                    | Expr::Char16StringLiteral(..)
+            )
             && self.result.type_context.write_strings
         {
-            let pointer = format!("(const char *){}", source(cur));
+            let pointer = match cur {
+                Expr::WideStringLiteral(s, _) | Expr::Char16StringLiteral(s, _) => {
+                    // GCC's diagnostic printer renders the target representation,
+                    // omitting the final implicit byte terminator, not L/u syntax.
+                    // Every supported target here is little-endian.
+                    let element = match &root_ty {
+                        CType::Pointer(inner, _) | CType::Array(inner, _) => inner.as_ref(),
+                        _ => return self.expr_source_text(target),
+                    };
+                    let narrow = element.size() == 2;
+                    let mut bytes: Vec<u8> = if narrow {
+                        s.encode_utf16()
+                            .chain(std::iter::once(0))
+                            .flat_map(u16::to_le_bytes)
+                            .collect()
+                    } else {
+                        s.chars()
+                            .map(u32::from)
+                            .chain(std::iter::once(0))
+                            .flat_map(u32::to_le_bytes)
+                            .collect()
+                    };
+                    bytes.pop();
+                    let mut quoted = String::from("\"");
+                    for b in bytes {
+                        match b {
+                            b'\\' => quoted.push_str("\\\\"),
+                            b'"' => quoted.push_str("\\\""),
+                            b'\n' => quoted.push_str("\\n"),
+                            b'\r' => quoted.push_str("\\r"),
+                            b'\t' => quoted.push_str("\\t"),
+                            32..=126 => quoted.push(b as char),
+                            _ => quoted.push_str(&format!("\\{b:03o}")),
+                        }
+                    }
+                    quoted.push('"');
+                    format!(
+                        "(const {} *){quoted}",
+                        match element {
+                            CType::UShort => "short unsigned int",
+                            CType::UInt => "unsigned int",
+                            _ => "int",
+                        }
+                    )
+                }
+                _ => format!("(const char *){}", source(cur)),
+            };
             return if offset_bytes == 0 {
                 format!("{}{pointer}", "*".repeat(stars))
             } else {

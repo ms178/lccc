@@ -30,7 +30,10 @@ def controls():
         ('const-deref','void f(void){*"x"=0;}'),
         ('wide-init','int *p=L"x";'),
         ('char16-init','unsigned short *p=u"x";'),
+        ('wide-deref','void f(void){*L"x"=0;}'),
+        ('char16-deref','void f(void){*u"x"=0;}'),
     ]:add(20,'write/'+name,source,('-Wwrite-strings',))
+    add(20,'write/short-wide-deref','void f(void){*L"x"=0;}',('-Wwrite-strings','-fshort-wchar'))
     add(20,'write/disabled','_Static_assert(_Generic("x", char*:1,default:0),"mutable literal");',('-Wwrite-strings','-Wno-write-strings'))
     for name,source in [
         ('array-div','__SIZE_TYPE__ f(void){int p[3];return sizeof p/sizeof *p;}'),
@@ -88,6 +91,18 @@ def controls():
         ('format-va-list','int vprintf(const char*,__builtin_va_list);void f(__builtin_va_list ap){vprintf("%d",ap);}',('-Wformat=2',)),
         ('format-unchecked-attr','int report(const char*,...) __attribute__((format(printf,1,0)));void f(void){report("%d",1.0);}',('-Wformat',)),
     ]:add(23,name,source,flags)
+    for name,fmt,args in [
+        ('width','%*d','1.0,2'), ('precision','%.*d','1.0,2'),
+        ('pos-width','%2$*1$d','1.0,2'), ('pos-precision','%2$.*1$d','1.0,2'),
+        ('missing-width','%*d',''), ('missing-precision','%.*d',''),
+        ('small-integers','%hhd %hhu %hd %hu','1.,2.,3.,4.'),
+        ('missing-small','%hhd',''), ('star-controls','%2$*1$.*3$d','2,3,4'),
+    ]:
+        add(23,'format-edge/'+name,printf+'void f(void){printf("'+fmt+'"'+(','+args if args else '')+');}',('-Wformat=2',))
+    for attr in ['format(printf,0,2)','format(printf,4,2)','format_arg(0)','format_arg(4)']:
+        source=('char*f(char*)' if 'format_arg' in attr else 'void f(char*,...)')+' __attribute__(('+attr+'));'
+        for flags in [('-Wattributes',),('-Werror=attributes',),('-Wno-attributes',)]:
+            add(23,'invalid-attribute/'+attr+'/'+str(flags),source,flags)
     scanf='int scanf(const char*,...);'
     for name,source in [
         ('scanf-correct','void f(int *p,float *f,double *d,char *s){scanf("%d %f %lf %s",p,f,d,s);}'),
@@ -95,6 +110,8 @@ def controls():
         ('scanf-lengths','void f(signed char *c,short *s,long *l,long long *q){scanf("%hhd %hd %ld %lld",c,s,l,q);}'),
         ('scanf-pointer','void f(void **p){scanf("%p",p);}'),
         ('scanf-set','void f(char *p){scanf("%[a-z]",p);}'),
+        ('scanf-set-type','void f(int *p){scanf("%[a-z]",p);}'),
+        ('scanf-set-negated','void f(int *p){scanf("%[^]a]",p);}'),
         ('scanf-allocate','void f(char **p){scanf("%ms",p);}'),
         ('scanf-wrong','void f(double *p){scanf("%f",p);}'),
         ('scanf-custom','int read_values(const char*,...) __attribute__((format(scanf,1,2)));void f(float *p){read_values("%d",p);}'),

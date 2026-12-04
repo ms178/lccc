@@ -176,9 +176,15 @@ pub(super) const CONTRACTS: &[Contract] = &[
     },
     Contract {
         spelling: "-Wattributes",
-        class: Class::Inert,
-        rationale: "Never fires — attribute diagnostics come through GP-01's registry instead.",
-        probe_id: Some("probe-Wattributes-inert"),
+        class: Class::Implemented,
+        rationale: "Explicit attribute inventory diagnostics through the shared warning registry.",
+        probe_id: Some("probe-Wattributes-diagnostic"),
+    },
+    Contract {
+        spelling: "-Wwrite-strings",
+        class: Class::Implemented,
+        rationale: "String literals acquire const element qualification, including generic selection and mutation constraints.",
+        probe_id: Some("probe-Wwrite-strings-qualifiers"),
     },
     Contract {
         spelling: "-Ofast",

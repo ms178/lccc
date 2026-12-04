@@ -22,6 +22,20 @@ LOCATIONS=[
     ('paste-newline','#define CAT(a,b) a##b\nconst void *p= CAT(\n   u8,"x");\n','c90',(),'-E'),
     ('paste-splice','#define CAT(a,b) a##b\nconst void *p= CAT(\\\n   u8,"x");\n','c90',(),'-E'),
 ]
+# Definitions, nested wrappers, and expanded operands retain spelling provenance
+# independently of the invocation location used by __LINE__.
+LOCATIONS += [
+    ('paste-body','#define F(s) u8##s\nF("x")','c90',(),'-E'),
+    ('paste-nested','#define CAT(a,b) a##b\n#define F() CAT(u8,"x")\nF()','c90',(),'-E'),
+    ('paste-object','#define F u8##"x"\nF','c90',(),'-E'),
+    ('paste-body-line','#line 90 "virtual.c"\n#define F(s) u8##s\nF("x")','c90',(),'-E'),
+    ('paste-wrapped-argument','#define CAT(a,b) a##b\n#define F(s) CAT(s,"x")\nF(u8)','c90',(),'-E'),
+    ('paste-expanded-argument','#define CAT(a,b) a##b\n#define F(s) CAT(s,"x")\n#define U u8\nF(U)','c90',(),'-E'),
+    ('paste-original-column','#define CAT(a,b) a##b\n#line 91 "virtual.c"\nint x;\n   CAT(u8,"x")','c90',(),'-E'),
+    ('paste-body-comment','#define F(s) /*before*/ u8##s\nF("x")','c90',(),'-E'),
+    ('paste-dual-args','#define CAT(a,b) a##b\n#define F(a,b) CAT(b,"x") CAT(a,"y")\nF(u8,u8)','c90',(),'-E'),
+]
+
 IDENTITY=[
     'int f(int x,int y){if(x<y)return x+y;return x-y;}',
     'int f(int x){int y=0;while(x>0){y+=x;x--;}return y;}',

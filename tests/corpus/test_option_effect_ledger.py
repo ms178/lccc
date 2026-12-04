@@ -35,7 +35,7 @@ LCCC = REPO / "target/fastbuild/lccc"
 class LedgerParsing(unittest.TestCase):
     def test_every_declarative_row_is_parsed(self) -> None:
         rows = ledger.parse_rows(ledger.LEDGER.read_text())
-        self.assertEqual(len(rows), 30, "a new row must be accounted for in the registry")
+        self.assertEqual(len(rows), 31, "a new row must be accounted for in the registry")
         self.assertTrue(all(r.spelling.startswith("-") for r in rows))
 
     def test_generated_family_rows_are_not_declarative_entries(self) -> None:
@@ -121,6 +121,14 @@ class StaticInvariants(unittest.TestCase):
         self.assertEqual(disabled.probe, "probe-vtable-verify-none")
         self.assertIn(disabled.probe, ledger.PROBES)
 
+    def test_diagnostic_and_qualifier_effects_are_not_inert(self) -> None:
+        by_name={r.spelling:r for r in self.rows}
+        for flag,kind in [("-Wattributes","attribute-diagnostic"),("-Wwrite-strings","qualifier-selection")]:
+            self.assertEqual(by_name[flag].cls,"Implemented")
+            self.assertEqual(ledger.PROBES[by_name[flag].probe][0],kind)
+            changed=[ledger.Row(r.spelling,"Inert" if r.spelling==flag else r.cls,r.rationale,r.probe) for r in self.rows]
+            self.assertTrue(any("observable-effect" in p for p in ledger.static_problems(changed,self.cli)))
+
     def test_blanket_catch_all_absent(self) -> None:
         self.assertNotIn('arg if arg.starts_with("-f") => {}',
                          "\n".join(l.split("//", 1)[0] for l in self.cli.splitlines()))
@@ -160,14 +168,14 @@ class DynamicAgreement(unittest.TestCase):
 
     @unittest.skipUnless(LCCC.is_file(), "fastbuild binary not present")
     def test_a_reclassified_row_is_caught_dynamically(self) -> None:
-        """Negative control: claiming -Ofast is inert must be detected, even
-        though every static invariant still holds."""
+        """Both static class/probe pairing and executed artifacts reject the lie."""
         source = ledger.LEDGER.read_text().replace(
             'spelling: "-Ofast",\n        class: Class::Implemented,',
             'spelling: "-Ofast",\n        class: Class::Inert,', 1,
         )
         rows = ledger.parse_rows(source)
-        self.assertEqual(ledger.static_problems(rows, ledger.CLI.read_text()), [])
+        self.assertEqual(ledger.static_problems(rows, ledger.CLI.read_text()),
+                         ["-Ofast: Inert row has an observable-effect probe"])
         self.assertTrue(ledger.dynamic_problems(rows, str(LCCC)))
 
     @unittest.skipUnless(LCCC.is_file(), "fastbuild binary not present")
@@ -181,7 +189,7 @@ class DynamicAgreement(unittest.TestCase):
         report = json.loads(proc.stdout)
         self.assertEqual(report["problems"], [])
         self.assertTrue(report["dynamic"])
-        self.assertEqual(report["rows"], 30)
+        self.assertEqual(report["rows"], 31)
 
     @unittest.skipUnless(LCCC.is_file(), "fastbuild binary not present")
     def test_offline_mode_never_needs_the_binary(self) -> None:

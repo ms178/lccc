@@ -1134,6 +1134,18 @@ gate "c17-c23-diagnostics" fast \
 # Backlog delivery: mirror the five hosted effect gates. These registrations
 # do not substitute local acceptance for hosted CI and do not run the opt-in
 # source-mutating experiment as part of an ordinary suite.
+gate "backlog50-expressions" fast \
+    python3 tests/regression/check_backlog50_expressions.py \
+        --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" --require-cross \
+        --json target/backlog50-expressions.json
+gate "backlog50-contracts" fast \
+    python3 tests/regression/check_backlog50_contracts.py \
+        --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" --require-cross \
+        --json target/backlog50-contracts.json
+gate "backlog50-followups" fast \
+    python3 tests/regression/check_backlog50_followups.py \
+        --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" --require-cross \
+        --json target/backlog50-followups.json
 gate "backlog25-language" fast \
     python3 tests/regression/check_backlog25_language.py \
         --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" --json target/backlog25-language.json

@@ -58,12 +58,13 @@ impl SemanticAnalyzer {
             |ty: &CType| matches!(ty,CType::Pointer(inner,_) if inner.is_char_type());
         for contract in &attrs.formats {
             let index = contract.format_index;
-            let error = if index == 0 || index > ft.params.len() {
-                Some(format!(
-                    "'format' attribute argument 2 value '{index}' exceeds the number of function parameters {}",
-                    ft.params.len()
-                ))
-            } else if !character_pointer(&ft.params[index - 1].0) {
+            if index == 0 || index > ft.params.len() {
+                self.report_source_warning(W::Attributes, if index==0 {
+                    "'format' attribute argument 2 value '0' does not refer to a function parameter".to_owned()
+                } else { format!("'format' attribute argument 2 value '{index}' exceeds the number of function parameters {}",ft.params.len()) },span);
+                continue;
+            }
+            let error = if !character_pointer(&ft.params[index - 1].0) {
                 Some(format!(
                     "'format' attribute argument 2 value '{index}' refers to parameter type '{}'",
                     gcc_format_type_name(&ft.params[index - 1].0)
@@ -84,12 +85,13 @@ impl SemanticAnalyzer {
             }
         }
         if let Some(index) = attrs.format_arg {
-            let error = if index == 0 || index > ft.params.len() {
-                Some(format!(
-                    "'format_arg' attribute argument value '{index}' exceeds the number of function parameters {}",
-                    ft.params.len()
-                ))
-            } else if !character_pointer(&ft.params[index - 1].0) {
+            if index == 0 || index > ft.params.len() {
+                self.report_source_warning(W::Attributes, if index==0 {
+                    "'format_arg' attribute argument value '0' does not refer to a function parameter".to_owned()
+                } else { format!("'format_arg' attribute argument value '{index}' exceeds the number of function parameters {}",ft.params.len()) },span);
+                return;
+            }
+            let error = if !character_pointer(&ft.params[index - 1].0) {
                 Some(format!(
                     "'format_arg' attribute argument value '{index}' refers to parameter type '{}'",
                     gcc_format_type_name(&ft.params[index - 1].0)

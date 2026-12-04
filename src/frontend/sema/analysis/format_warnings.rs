@@ -7,6 +7,25 @@ use crate::common::source::Span;
 use crate::common::types::{CType, PtrQuals};
 use crate::frontend::parser::ast::Expr;
 
+enum FormatSpecifier<'a> {
+    Conversion(&'a str),
+    Width(Option<usize>),
+    Precision(Option<usize>),
+}
+impl FormatSpecifier<'_> {
+    fn description(&self) -> String {
+        match self {
+            Self::Conversion(s) => format!("format '{s}'"),
+            Self::Width(position) => format!(
+                "field width specifier '{}'",
+                if position.is_some() { "$" } else { "*" }
+            ),
+            Self::Precision(Some(position)) => format!("field precision specifier '{position}$'"),
+            Self::Precision(None) => "field precision specifier '.*'".to_owned(),
+        }
+    }
+}
+
 impl SemanticAnalyzer {
     fn literal_format<'a>(&self, expr: &'a Expr) -> Option<(&'a str, Span)> {
         let mut expr = expr;
@@ -83,7 +102,9 @@ impl SemanticAnalyzer {
         );
     }
     fn check_format_contract(&self, contract: &FormatContract, args: &[Expr], call_span: Span) {
-        let format_index = contract.format_index - 1;
+        let Some(format_index) = contract.format_index.checked_sub(1) else {
+            return;
+        };
         let first_argument = contract.first_argument;
         let scan = contract.style == FormatStyle::Scanf;
         let Some(format_expr) = args.get(format_index) else {
@@ -269,7 +290,7 @@ impl SemanticAnalyzer {
                         format_index,
                         arg_index,
                         FormatExpectation::Exact(CType::Int),
-                        "*",
+                        FormatSpecifier::Width(width_position),
                         format_span,
                     );
                 }
@@ -298,7 +319,7 @@ impl SemanticAnalyzer {
                             format_index,
                             arg_index,
                             FormatExpectation::Exact(CType::Int),
-                            "*",
+                            FormatSpecifier::Precision(precision_position),
                             format_span,
                         );
                     }
@@ -383,16 +404,25 @@ impl SemanticAnalyzer {
                     cursor += 1;
                 }
             }
-            let specifier = format!(
-                "%{}{}",
-                String::from_utf8_lossy(&bytes[length_start..conversion_cursor]),
-                conversion as char
-            );
+            let specifier = if scan && conversion == b'[' {
+                let end = if bytes.get(cursor.saturating_sub(1)) == Some(&b']') {
+                    cursor - 1
+                } else {
+                    cursor
+                };
+                format!("%{}", String::from_utf8_lossy(&bytes[length_start..end]))
+            } else {
+                format!(
+                    "%{}{}",
+                    String::from_utf8_lossy(&bytes[length_start..conversion_cursor]),
+                    conversion as char
+                )
+            };
 
             let integer_expectation = |signed: bool| match length {
                 FormatLength::Default | FormatLength::Hh | FormatLength::H => {
                     if matches!(length, FormatLength::Hh | FormatLength::H) {
-                        FormatExpectation::IntegerEither
+                        FormatExpectation::PromotedInteger { signed }
                     } else if signed {
                         FormatExpectation::Exact(CType::Int)
                     } else {
@@ -580,7 +610,7 @@ impl SemanticAnalyzer {
                         format_index,
                         arg_index,
                         expectation,
-                        &specifier,
+                        FormatSpecifier::Conversion(&specifier),
                         format_span,
                     );
                 }
@@ -605,7 +635,7 @@ impl SemanticAnalyzer {
         format_index: usize,
         arg_index: Option<usize>,
         expected: FormatExpectation,
-        specifier: &str,
+        specifier: FormatSpecifier<'_>,
         format_span: Span,
     ) {
         let Some(arg_index) = arg_index else {
@@ -614,8 +644,8 @@ impl SemanticAnalyzer {
         let Some(arg) = args.get(arg_index) else {
             self.diagnostics.borrow_mut().warning_with_kind(
                 format!(
-                    "format '{}' expects a matching '{}' argument",
-                    specifier,
+                    "{} expects a matching '{}' argument",
+                    specifier.description(),
                     expected.description()
                 ),
                 format_span,
@@ -631,14 +661,23 @@ impl SemanticAnalyzer {
             return;
         };
         let sign_mismatch = self.warning_on(W::FormatSignedness, format_span)
-            && matches!(&expected,FormatExpectation::Exact(want) if actual.is_integer() && want.is_integer()
-                && want.is_signed()!=actual.integer_promoted().is_signed());
+            && match &expected {
+                FormatExpectation::Exact(want) => {
+                    actual.is_integer()
+                        && want.is_integer()
+                        && want.is_signed() != actual.integer_promoted().is_signed()
+                }
+                FormatExpectation::PromotedInteger { signed: true } => {
+                    actual.is_integer() && !actual.integer_promoted().is_signed()
+                }
+                _ => false,
+            };
         if !expected.accepts(&actual) || sign_mismatch {
             let format_arg = args.get(format_index).map_or(format_span, Expr::span);
             self.diagnostics.borrow_mut().warning_with_kind(
                 format!(
-                    "format '{}' expects argument of type '{}', but argument {} has type '{}'",
-                    specifier,
+                    "{} expects argument of type '{}', but argument {} has type '{}'",
+                    specifier.description(),
                     expected.description(),
                     arg_index + 1,
                     gcc_format_type_name(&actual.decayed_value_ctype())

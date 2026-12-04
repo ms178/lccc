@@ -1395,6 +1395,7 @@ impl Preprocessor {
             }
         }
         self.macros.define(MacroDef {
+            paste_origins: Default::default(),
             name: name.to_string(),
             is_function_like: false,
             params: Vec::new(),
@@ -1663,7 +1664,12 @@ impl Preprocessor {
                     t
                 });
             }
-            "define" => self.handle_define(rest, line_num, col),
+            "define" => self.handle_define(
+                rest,
+                line_num,
+                col,
+                col - 1 - hash_token_len(line.as_bytes()) + line.len() - rest.len(),
+            ),
             "undef" => self.handle_undef(rest, line_num),
             "assert" => self.handle_assert(rest, line_num),
             "unassert" => self.handle_unassert(rest, line_num),
@@ -1839,7 +1845,7 @@ impl Preprocessor {
         None
     }
 
-    fn handle_define(&mut self, rest: &str, line_num: usize, col: usize) {
+    fn handle_define(&mut self, rest: &str, line_num: usize, col: usize, rest_offset: usize) {
         let parsed = match try_parse_define(rest) {
             Ok(def) => Some(def),
             // Names lccc has never defined (UCN / UTF-8 spellings) keep the
@@ -1856,7 +1862,9 @@ impl Preprocessor {
                 None
             }
         };
-        if let Some(def) = parsed {
+        if let Some(mut def) = parsed {
+            let body_offset = rest_offset + rest.trim_end().len() - def.body.len();
+            def.paste_origins = self.macros.source_prefix_origins(&def.body, body_offset);
             self.validate_macro_stringize(&def, line_num, col);
             if super::macro_defs::is_gcc_query_operator(&def.name) {
                 // GCC 16.2 warns on EVERY #define of these operator names.
