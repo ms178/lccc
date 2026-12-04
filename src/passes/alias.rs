@@ -173,7 +173,10 @@ pub(crate) fn vec_intrinsic_access<'a>(
         | IntrinsicOp::VecLoadI64x2
         | IntrinsicOp::VecLoadI16x8
         | IntrinsicOp::VecLoadI8x16 => (false, 16),
-        IntrinsicOp::VecLoadWidenI32ToI64x2 | IntrinsicOp::VecLoadI32x4Pair => (false, 8),
+        IntrinsicOp::VecLoadWidenI32ToI64x2
+        | IntrinsicOp::VecLoadI32x4Pair
+        | IntrinsicOp::VecLoadWidenU16ToI32x4
+        | IntrinsicOp::VecLoadWidenI16ToI32x4 => (false, 8),
         _ => return None,
     };
     // Slot layout comes from the single IR-level definition: loads carry

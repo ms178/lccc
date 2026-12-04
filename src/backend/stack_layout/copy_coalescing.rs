@@ -1672,6 +1672,8 @@ pub(crate) fn is_raw_reader_intrinsic(op: &crate::ir::intrinsics::IntrinsicOp) -
             | O::VecLoadI8x16
             | O::VecLoadWidenU8ToI32x4
             | O::VecLoadI32x4Pair
+            | O::VecLoadWidenU16ToI32x4
+            | O::VecLoadWidenI16ToI32x4
             | O::VecLoadWidenI32ToI64x2
             | O::VecHorizontalAddF64x2
             | O::VecHorizontalAddF64x4
@@ -1785,6 +1787,7 @@ fn is_two_operand_binary(op: &crate::ir::intrinsics::IntrinsicOp) -> bool {
             | O::VecRotlI32x4
             | O::VecShufbI32x4
             | O::VecShufdI32x4
+            | O::VecShlBytesI32x4
             | O::Psubusb128
             | O::Psubsb128
             | O::Por128
@@ -2054,6 +2057,7 @@ fn is_vec_ssa_producer(op: &crate::ir::intrinsics::IntrinsicOp) -> bool {
             | O::VecRotlI32x4
             | O::VecShufbI32x4
             | O::VecShufdI32x4
+            | O::VecShlBytesI32x4
             | O::VecPackI32x4
             // Counting-reduction producers (vpsadbw/vpaddq groups, the
             // horizontal exit's scalar is not a vector value).
@@ -2185,6 +2189,8 @@ fn is_vec_ssa_producer(op: &crate::ir::intrinsics::IntrinsicOp) -> bool {
             | O::VecPackF64x2
             | O::VecLoadWidenU8ToI32x4
             | O::VecLoadI32x4Pair
+            | O::VecLoadWidenU16ToI32x4
+            | O::VecLoadWidenI16ToI32x4
             | O::VecPackI32x4Pair
             | O::VecZeroI64x2
             | O::VecZeroI64x4
@@ -2360,9 +2366,10 @@ pub(super) fn compute_x87_defer_values(func: &IrFunction) -> FxHashSet<u32> {
     result
 }
 
-/// Pure vector loads: they write no memory and define no GPR (their address
-/// is either an RA-homed GPR pair or the `%rax`/`%rcx` scratch pair).
-pub(crate) fn is_pure_vec_load(op: &crate::ir::intrinsics::IntrinsicOp) -> bool {
+/// Whole-register bit-preserving vector loads. Only these may be replaced
+/// by the prologue's incoming argument capture: a widening/pair load has the
+/// same RESULT width but still needs extension or high-lane zeroing.
+pub(crate) fn is_full_width_vec_load(op: &crate::ir::intrinsics::IntrinsicOp) -> bool {
     use crate::ir::intrinsics::IntrinsicOp as O;
     matches!(
         op,
@@ -2373,8 +2380,6 @@ pub(crate) fn is_pure_vec_load(op: &crate::ir::intrinsics::IntrinsicOp) -> bool 
             | O::VecLoadF32x4
             | O::VecLoadI32x4
             | O::VecLoadI64x2
-            | O::VecLoadWidenU8ToI32x4
-            | O::VecLoadI32x4Pair
             | O::VecLoadI64x4
             | O::VecLoadI16x8
             | O::VecLoadI8x16
@@ -2383,11 +2388,26 @@ pub(crate) fn is_pure_vec_load(op: &crate::ir::intrinsics::IntrinsicOp) -> bool 
     )
 }
 
+/// Pure vector loads: they write no memory and define no GPR (their address
+/// is either an RA-homed GPR pair or the `%rax`/`%rcx` scratch pair). This is
+/// an effect classification, not permission to elide a conversion.
+pub(crate) fn is_pure_vec_load(op: &crate::ir::intrinsics::IntrinsicOp) -> bool {
+    use crate::ir::intrinsics::IntrinsicOp as O;
+    is_full_width_vec_load(op)
+        || matches!(
+            op,
+            O::VecLoadWidenU8ToI32x4
+                | O::VecLoadI32x4Pair
+                | O::VecLoadWidenU16ToI32x4
+                | O::VecLoadWidenI16ToI32x4
+        )
+}
+
 /// Pure vector loads for the VLFOLD SAFETY NET: an intervening load must not
 /// force a pending fold to materialise (both operands of
 /// `op(load(p), load(q))` are loads, and folding ONE of them is the win).
 ///
-/// Deliberately separate from [`is_pure_vec_load`], which is ALSO the block-0
+/// Deliberately separate from [`is_full_width_vec_load`], the block-0
 /// prefix grammar of `x86_vector_param_loads`: widening that set changes which
 /// parameters the prologue preloads, and doing so silently moved a register
 /// home in the FMA/fold fixtures (measured: `fma_load_b` regressed 3 -> 4

@@ -2420,6 +2420,21 @@ gate "pragma-pack-underflow" fast pragma_pack_underflow
 gate "loop-closed-form-oracle" fast python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
 gate "count-observations" fast python3 tests/regression/check_count_observations.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang"
 gate "loop-closed-form" fast python3 tests/regression/check_loop_closed_form.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --cross
+gate "prefix-scan" fast python3 tests/regression/check_prefix_scan.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --cross
+prefix_scan_benchmark() (
+    set -euo pipefail
+    local icx=${LCCC_ICX_BIN:-}
+    if [ -z "$icx" ]; then
+        icx=$(bash scripts/ensure_icx_2026.sh "${LCCC_ICX_PREFIX:-$HOME/.cache/intel-icx-2026.2}")
+    fi
+    python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
+    mkdir -p target/prefix-scan-evidence
+    python3 scripts/benchmark_prefix_scans.py \
+        --gcc "${GCC16:-gcc-16}" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --icx "$icx" --pairs 9 --sizes 8,12,16,64,1024,16384 \
+        --output target/prefix-scan-evidence/timings.json
+)
+gate "prefix-scan-benchmark" slow prefix_scan_benchmark
 count_observations_benchmark() (
     set -euo pipefail
     local icx=${LCCC_ICX_BIN:-}

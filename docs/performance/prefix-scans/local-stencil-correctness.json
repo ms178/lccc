@@ -1,0 +1,199 @@
+{
+  "git_head": "2c92aae7762f8fda83c0e166e1d89bcbf1524769",
+  "source_sha256": {
+    "tests/regression/vectorize_prefix_scan.c": "63d6fb4a4446d20dfbc76027f3995857bb1516c2afde0684b5c35f586c95889b",
+    "tests/regression/vectorize_stencil_affine.c": "529e9bd9e801cff75808a4f604adb316c69a98fdebb841c5e3c4d3a7d07f8d81"
+  },
+  "oracles": {
+    "gcc-16": "gcc-16 (GCC) 16.2.0"
+  },
+  "checksum": "prefix-scan 785f06caf3167df2 21671",
+  "runtime": [
+    {
+      "compiler": "gcc-16",
+      "arch": "x86_64",
+      "mode": "oracle"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "x86_64",
+      "mode": "sse2"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "x86_64",
+      "mode": "avx2"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "x86_64",
+      "mode": "o3"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "x86_64",
+      "mode": "ablation"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "x86_64",
+      "mode": "master-off"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "x86_64",
+      "mode": "loop-off"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "x86_64",
+      "mode": "slp-off"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "x86_64",
+      "mode": "no-simd"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "arch": "i686",
+      "mode": "i686"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc-arm",
+      "arch": "aarch64",
+      "mode": "-O2 on"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc-arm",
+      "arch": "aarch64",
+      "mode": "-O3 on"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc-arm",
+      "arch": "aarch64",
+      "mode": "-O2 off"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc-riscv",
+      "arch": "riscv64",
+      "mode": "-O2 on"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc-riscv",
+      "arch": "riscv64",
+      "mode": "-O3 on"
+    },
+    {
+      "compiler": "/home/user/lccc/target/fastbuild/lccc-riscv",
+      "arch": "riscv64",
+      "mode": "-O2 off"
+    }
+  ],
+  "codegen": [
+    {
+      "mode": "sse2",
+      "transforms": 27
+    },
+    {
+      "mode": "avx2",
+      "transforms": 27
+    },
+    {
+      "mode": "o3",
+      "transforms": 27
+    },
+    {
+      "mode": "ablation",
+      "transforms": 0
+    },
+    {
+      "mode": "master-off",
+      "transforms": 0
+    },
+    {
+      "mode": "loop-off",
+      "transforms": 0
+    },
+    {
+      "mode": "slp-off",
+      "transforms": 27
+    },
+    {
+      "mode": "no-simd",
+      "transforms": 0
+    },
+    {
+      "mode": "i686",
+      "transforms": 0
+    }
+  ],
+  "cross": "freestanding self-check under QEMU; not timings",
+  "stencil_affine": {
+    "runtime": [
+      {
+        "compiler": "gcc-16",
+        "mode": "oracle"
+      },
+      {
+        "compiler": "/home/user/lccc/target/fastbuild/lccc",
+        "mode": "sse2"
+      },
+      {
+        "compiler": "/home/user/lccc/target/fastbuild/lccc",
+        "mode": "avx2"
+      },
+      {
+        "compiler": "/home/user/lccc/target/fastbuild/lccc",
+        "mode": "o3"
+      },
+      {
+        "compiler": "/home/user/lccc/target/fastbuild/lccc",
+        "mode": "ablation"
+      },
+      {
+        "compiler": "/home/user/lccc/target/fastbuild/lccc",
+        "mode": "master-off"
+      },
+      {
+        "compiler": "/home/user/lccc/target/fastbuild/lccc",
+        "mode": "loop-off"
+      },
+      {
+        "compiler": "/home/user/lccc/target/fastbuild/lccc",
+        "mode": "slp-off"
+      },
+      {
+        "compiler": "/home/user/lccc/target/fastbuild/lccc",
+        "mode": "i686"
+      },
+      {
+        "compiler": "/home/user/lccc/target/fastbuild/lccc-arm",
+        "mode": "aarch64 -O2 on"
+      },
+      {
+        "compiler": "/home/user/lccc/target/fastbuild/lccc-arm",
+        "mode": "aarch64 -O3 on"
+      },
+      {
+        "compiler": "/home/user/lccc/target/fastbuild/lccc-arm",
+        "mode": "aarch64 -O2 off"
+      },
+      {
+        "compiler": "/home/user/lccc/target/fastbuild/lccc-riscv",
+        "mode": "riscv64 -O2 on"
+      },
+      {
+        "compiler": "/home/user/lccc/target/fastbuild/lccc-riscv",
+        "mode": "riscv64 -O3 on"
+      },
+      {
+        "compiler": "/home/user/lccc/target/fastbuild/lccc-riscv",
+        "mode": "riscv64 -O2 off"
+      }
+    ],
+    "expected": "stencil-affine ok",
+    "no_simd": "not run: floating-point fixture"
+  },
+  "assembler_only": "clang version 23.1.5 (https://github.com/llvm/llvm-project 392dfff97d29b59d77e5cac6d4b6ef2585fe7117)"
+}

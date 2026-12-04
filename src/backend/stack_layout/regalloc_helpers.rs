@@ -1420,7 +1420,7 @@ fn reserve_static_chain_reg(
 /// register straight into the load's home and the load emits nothing
 /// (`CodegenState::vec_param_preloaded`).
 pub fn x86_vector_param_loads(func: &IrFunction) -> Vec<Option<(Value, usize)>> {
-    use crate::backend::stack_layout::copy_coalescing::is_pure_vec_load;
+    use crate::backend::stack_layout::copy_coalescing::is_full_width_vec_load;
     let n = func.params.len();
     let mut out: Vec<Option<(Value, usize)>> = vec![None; n];
     if func.param_alloca_values.is_empty() || func.blocks.is_empty() {
@@ -1474,7 +1474,7 @@ pub fn x86_vector_param_loads(func: &IrFunction) -> Vec<Option<(Value, usize)>> 
                 op,
                 dest_ptr: None,
                 args,
-            } if is_pure_vec_load(op) && args.len() == 2 => {
+            } if is_full_width_vec_load(op) && args.len() == 2 => {
                 let Operand::Value(base) = args[0] else {
                     return out;
                 };

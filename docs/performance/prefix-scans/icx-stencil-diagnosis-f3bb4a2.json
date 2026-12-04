@@ -1,0 +1,262 @@
+{
+  "diagnosis": {
+    "git_head": "f9af15ffd7a560dc8d33551db8bdde03d8c042b7",
+    "version": "Intel(R) oneAPI DPC++/C++ Compiler 2026.2.1 (2026.2.1.20261118)",
+    "source_sha256": {
+      "tests/regression/vectorize_stencil_affine.c": "7f25711474abd34a20f1c77453784151f30839fc9b5fc61fa9c794a64c4f819b",
+      "tests/regression/fixtures/stencil_signed_cast_probe.c": "7a352148c7caec949048228ca40bb30e8b5ce281fd5cfbf636cc65ae6ff58be8"
+    },
+    "original_failure": "['/tmp/lccc-prefix-scan-5opz59ei/test'] exit=-4\n\nstencil-affine array kind=2 n=128 i=127 got=511 expected=255\nstencil-affine failure at line 69\n",
+    "controls": [
+      {
+        "source": "tests/regression/vectorize_stencil_affine.c",
+        "flags": [
+          "-O0",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-fast-math",
+          "-fp-model=strict"
+        ],
+        "exit": 0,
+        "stdout": "stencil-affine ok\n",
+        "stderr": ""
+      },
+      {
+        "source": "tests/regression/vectorize_stencil_affine.c",
+        "flags": [
+          "-O1",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-fast-math",
+          "-fp-model=strict"
+        ],
+        "exit": 0,
+        "stdout": "stencil-affine ok\n",
+        "stderr": ""
+      },
+      {
+        "source": "tests/regression/vectorize_stencil_affine.c",
+        "flags": [
+          "-O2",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-fast-math",
+          "-fp-model=strict"
+        ],
+        "exit": -4,
+        "stdout": "",
+        "stderr": "stencil-affine array kind=2 n=128 i=127 got=511 expected=255\nstencil-affine failure at line 69\n"
+      },
+      {
+        "source": "tests/regression/vectorize_stencil_affine.c",
+        "flags": [
+          "-O2",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-fast-math",
+          "-fp-model=strict",
+          "-fno-vectorize",
+          "-fno-slp-vectorize"
+        ],
+        "exit": 0,
+        "stdout": "stencil-affine ok\n",
+        "stderr": ""
+      },
+      {
+        "source": "tests/regression/vectorize_stencil_affine.c",
+        "flags": [
+          "-O2",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-fast-math",
+          "-fp-model=strict",
+          "-fwrapv"
+        ],
+        "exit": -4,
+        "stdout": "",
+        "stderr": "stencil-affine array kind=2 n=128 i=127 got=511 expected=255\nstencil-affine failure at line 69\n"
+      },
+      {
+        "source": "tests/regression/vectorize_stencil_affine.c",
+        "flags": [
+          "-O2",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-fast-math",
+          "-fp-model=strict",
+          "-fno-strict-overflow"
+        ],
+        "exit": -4,
+        "stdout": "",
+        "stderr": "stencil-affine array kind=2 n=128 i=127 got=511 expected=255\nstencil-affine failure at line 69\n"
+      },
+      {
+        "source": "tests/regression/fixtures/stencil_signed_cast_probe.c",
+        "flags": [
+          "-O0",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-fast-math",
+          "-fp-model=strict"
+        ],
+        "exit": 0,
+        "stdout": "signed-cast got=255 expected=255 cast128=-128\n",
+        "stderr": ""
+      },
+      {
+        "source": "tests/regression/fixtures/stencil_signed_cast_probe.c",
+        "flags": [
+          "-O1",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-fast-math",
+          "-fp-model=strict"
+        ],
+        "exit": 0,
+        "stdout": "signed-cast got=255 expected=255 cast128=-128\n",
+        "stderr": ""
+      },
+      {
+        "source": "tests/regression/fixtures/stencil_signed_cast_probe.c",
+        "flags": [
+          "-O2",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-fast-math",
+          "-fp-model=strict"
+        ],
+        "exit": 1,
+        "stdout": "signed-cast got=511 expected=255 cast128=-128\n",
+        "stderr": ""
+      },
+      {
+        "source": "tests/regression/fixtures/stencil_signed_cast_probe.c",
+        "flags": [
+          "-O2",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-fast-math",
+          "-fp-model=strict",
+          "-fno-vectorize",
+          "-fno-slp-vectorize"
+        ],
+        "exit": 0,
+        "stdout": "signed-cast got=255 expected=255 cast128=-128\n",
+        "stderr": ""
+      },
+      {
+        "source": "tests/regression/fixtures/stencil_signed_cast_probe.c",
+        "flags": [
+          "-O2",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-fast-math",
+          "-fp-model=strict",
+          "-fwrapv"
+        ],
+        "exit": 1,
+        "stdout": "signed-cast got=511 expected=255 cast128=-128\n",
+        "stderr": ""
+      },
+      {
+        "source": "tests/regression/fixtures/stencil_signed_cast_probe.c",
+        "flags": [
+          "-O2",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-fast-math",
+          "-fp-model=strict",
+          "-fno-strict-overflow"
+        ],
+        "exit": 1,
+        "stdout": "signed-cast got=511 expected=255 cast128=-128\n",
+        "stderr": ""
+      }
+    ],
+    "separate_driver": [
+      {
+        "kernel_flags": [
+          "-O0",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-fast-math",
+          "-fp-model=strict"
+        ],
+        "driver": "GCC 16.2 O2, separate TU, no LTO",
+        "exit": 0,
+        "stdout": "signed-cast got=255 expected=255 cast128=-128\n",
+        "stderr": ""
+      },
+      {
+        "kernel_flags": [
+          "-O2",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-fast-math",
+          "-fp-model=strict"
+        ],
+        "driver": "GCC 16.2 O2, separate TU, no LTO",
+        "exit": 1,
+        "stdout": "signed-cast got=511 expected=255 cast128=-128\n",
+        "stderr": ""
+      }
+    ],
+    "minimal_assembly": "stencil_i8_probe:                       # \n\t.cfi_startproc\n# %bb.0:\n\ttestl\t%edx, %edx\n\tjle\t.LBB0_8\n# %bb.1:\n\tmovl\t%edx, %eax\n\tmovq\t%rax, %rcx\n\tandq\t$2147483644, %rcx               # imm = 0x7FFFFFFC\n\tje\t.LBB0_2\n# %bb.5:\n\txorl\t%edx, %edx\n\t.p2align\t4\n.LBB0_6:                                # =>This Inner Loop Header: Depth=1\n\tmovsbq\t%dl, %r8\n\tmovups\t(%rsi,%r8,4), %xmm0\n\tmovups\t4(%rsi,%r8,4), %xmm1\n\taddps\t%xmm0, %xmm1\n\tmovups\t%xmm1, (%rdi,%rdx,4)\n\taddq\t$4, %rdx\n\tcmpq\t%rcx, %rdx\n\tjb\t.LBB0_6\n# %bb.7:\n\tcmpl\t%eax, %ecx\n\tjne\t.LBB0_3\n\tjmp\t.LBB0_8\n.LBB0_2:\n\txorl\t%ecx, %ecx\n.LBB0_3:\n\tmovsbq\t%cl, %rdx\n\tmovss\t(%rsi,%rdx,4), %xmm0            # xmm0 = mem[0],zero,zero,zero\n\t.p2align\t4\n.LBB0_4:                                # =>This Inner Loop Header: Depth=1\n\tleal\t4(,%rcx,4), %edx\n\tshlq\t$54, %rdx\n\tsarq\t$54, %rdx\n\tmovss\t(%rsi,%rdx), %xmm1              # xmm1 = mem[0],zero,zero,zero\n\taddss\t%xmm1, %xmm0\n\tmovss\t%xmm0, (%rdi,%rcx,4)\n\tincq\t%rcx\n\tmovaps\t%xmm1, %xmm0\n\tcmpq\t%rcx, %rax\n\tjne\t.LBB0_4\n.LBB0_8:\n\tretq\n.Lfunc_end0:\n\t.size\tstencil_i8_probe,",
+    "scope": "diagnostic only; strict O2 remains mandatory and the job remains failed"
+  },
+  "results": {},
+  "verification": {
+    "pr_head": "f3bb4a2ba51da92cb75b62e9c2f148b30b71e2cd",
+    "checkout_parents": [
+      "5eebc64c7edbcde975b88dbee701aab167e27cbb",
+      "f3bb4a2ba51da92cb75b62e9c2f148b30b71e2cd"
+    ],
+    "tree_sha": "157799650e07cc22c5a3d4e30ca7f0b12a57e577",
+    "check_run": 144745633793,
+    "check_url": "https://github.com/ms178/lccc/actions/runs/47244398916/job/144745633793",
+    "packet_count": 1,
+    "receipt_sha256": "2d762f714a52a8edbf3b870aa84d97342bffe87e847ffd3541325122b4fa8638",
+    "source_hashes_verified": true,
+    "current_ci_counts": {
+      "in_progress": 19,
+      "failure": 1,
+      "success": 8,
+      "skipped": 5
+    },
+    "local_minimal_witness": {
+      "before": "saved same-PR 5d7d53b compiler: got511, expected255, cast128=-128, exit1",
+      "before_compiler_sha256": "0af26522c54be5405b3cc7551c7e22aee267ff7314cfb86ae149fc087a822fa4",
+      "current": "current compiler: got255, expected255, cast128=-128, exit0",
+      "current_compiler_sha256": "d056c2d60d806021b4877e1a9fb29cf3d2fe2319d9dc3e9906e3c3e8dcf8c0cc",
+      "not_a_pre_pr_baseline": true
+    }
+  }
+}

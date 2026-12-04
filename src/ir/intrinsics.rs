@@ -564,6 +564,11 @@ pub enum IntrinsicOp {
     /// the ARX pass to materialize lane-rotated frames for diagonal
     /// rounds; args[1] is the CONSTANT immediate (0..=255).
     VecShufdI32x4,
+    /// Shift the complete 128-bit image left by 1..=16 BYTES, zero filling
+    /// low bytes. args = [I32x4 value, constant byte count]. Unlike VecShlI32x4
+    /// this crosses lane boundaries; it is not a lane-wise bit shift.
+    /// SSE2 pslldq / AArch64 ext with zero. No memory operand is folded.
+    VecShlBytesI32x4,
     /// Vector byte shuffle (ARX): %dest_vec byte i = %src_vec byte
     /// mask_vec[i] — one pshufb (SSSE3).  Covers whole-byte dword rotates
     /// and fused rotate+permute masks.  args = [data, mask]; the mask is
@@ -941,6 +946,12 @@ pub enum IntrinsicOp {
     /// `vpsrld/vpxor/vpaddd`). args = [base, offset-const] like every
     /// `VecLoad*`.
     VecLoadI32x4Pair,
+    /// Read exactly four consecutive halfwords (8 bytes) at base+offset+disp
+    /// and zero/sign extend them to four dwords. Unaligned access is allowed;
+    /// result width is 16 bytes, memory footprint is ONLY 8 bytes.
+    /// args = [base, byte offset, optional constant displacement].
+    VecLoadWidenU16ToI32x4,
+    VecLoadWidenI16ToI32x4,
     /// Read exactly args[4] consecutive bytes (constant 3 or 4), widen
     /// unsigned bytes to dwords, then permute using args[3]'s PSHUFD immediate.
     /// args = [base,index,disp,pattern,count]. Three-byte accesses use 2+1
@@ -2784,7 +2795,7 @@ impl IntrinsicOp {
             | VecLoadI16x8 | VecAndI16x8 | VecOrI16x8 | VecXorI16x8
             | VecLoadI8x16 | VecAndI8x16 | VecOrI8x16 | VecXorI8x16
             | VecPackI64x2 | VecPackF64x2
-            | VecWidenByteFieldsI32x4 | VecLoadWidenU8ToI32x4 | VecLoadI32x4Pair | VecStoreI32x4Pair | VecStoreNarrowMaxU8x4 | VecPackI32x4Pair
+            | VecWidenByteFieldsI32x4 | VecLoadWidenU8ToI32x4 | VecLoadWidenU16ToI32x4 | VecLoadWidenI16ToI32x4 | VecLoadI32x4Pair | VecStoreI32x4Pair | VecStoreNarrowMaxU8x4 | VecPackI32x4Pair
             | Paddusb128 | Paddsb128 | Paddusw128 | Paddsw128 | Psubsw128
             | Pandn128 | Pcmpeqw128 | Pcmpgtd128 | Pavgb128 | Pavgw128
             | Pminsw128 | Pmaxsw128 | Pmulhuw128 | Paddq128 | Psubq128
@@ -2795,7 +2806,7 @@ impl IntrinsicOp {
             | CvtPd2Ps256 | CvtPd2Ep32_256 | CvttPd2Ep32_256
             // ARX lane family: 128-bit XMM results (pslld/pshufd/pshufb/
             // pack are x4-lane).
-            | VecRotlI32x4 | VecShufdI32x4 | VecShufbI32x4 | VecPackI32x4
+            | VecRotlI32x4 | VecShufdI32x4 | VecShlBytesI32x4 | VecShufbI32x4 | VecPackI32x4
             | VpermilvarPs128 | VpermilvarPd128
             => Some(16),
             // Everything else produces a scalar GPR/x87 result, no result, or
@@ -3124,6 +3135,8 @@ impl IntrinsicOp {
                 | IntrinsicOp::VecLoadWidenI32ToI64x2
                 | IntrinsicOp::VecLoadI64x2
                 | IntrinsicOp::VecLoadI32x4Pair
+                | IntrinsicOp::VecLoadWidenU16ToI32x4
+                | IntrinsicOp::VecLoadWidenI16ToI32x4
                 | IntrinsicOp::VecLoadWidenU8ToI32x4
                 | IntrinsicOp::VecLoadI64x4
                 | IntrinsicOp::VecLoadI16x8
@@ -3215,7 +3228,9 @@ impl IntrinsicOp {
             | IntrinsicOp::VecLoadI8x16
             | IntrinsicOp::VecLoadWidenI32ToI64x2
             | IntrinsicOp::VecLoadWidenU8ToI32x4
-            | IntrinsicOp::VecLoadI32x4Pair => Some(1),
+            | IntrinsicOp::VecLoadI32x4Pair
+            | IntrinsicOp::VecLoadWidenU16ToI32x4
+            | IntrinsicOp::VecLoadWidenI16ToI32x4 => Some(1),
             // `VecStore*(src, base, index[, disp])`.
             IntrinsicOp::VecStoreI32x4
             | IntrinsicOp::VecStoreF32x4
@@ -3376,6 +3391,7 @@ impl IntrinsicOp {
                 | IntrinsicOp::VecXorI32x4
                 | IntrinsicOp::VecRotlI32x4
                 | IntrinsicOp::VecShufdI32x4
+                | IntrinsicOp::VecShlBytesI32x4
                 | IntrinsicOp::VecShufbI32x4
                 | IntrinsicOp::VecPackI32x4
                 | IntrinsicOp::VecAddF32x8
@@ -3423,6 +3439,8 @@ impl IntrinsicOp {
                 | IntrinsicOp::VecLoadWidenI32ToI64x2
                 | IntrinsicOp::VecLoadI64x2
                 | IntrinsicOp::VecLoadI32x4Pair
+                | IntrinsicOp::VecLoadWidenU16ToI32x4
+                | IntrinsicOp::VecLoadWidenI16ToI32x4
                 | IntrinsicOp::VecWidenByteFieldsI32x4
                 | IntrinsicOp::VecLoadWidenU8ToI32x4
                 | IntrinsicOp::VecAddI64x2
@@ -3868,6 +3886,9 @@ mod vector_width_tests {
             "VecAddI32x4" => IntrinsicOp::VecAddI32x4,
             "VecRotlI32x4" => IntrinsicOp::VecRotlI32x4,
             "VecShufdI32x4" => IntrinsicOp::VecShufdI32x4,
+            "VecShlBytesI32x4" => IntrinsicOp::VecShlBytesI32x4,
+            "VecLoadWidenU16ToI32x4" => IntrinsicOp::VecLoadWidenU16ToI32x4,
+            "VecLoadWidenI16ToI32x4" => IntrinsicOp::VecLoadWidenI16ToI32x4,
             "VecShufbI32x4" => IntrinsicOp::VecShufbI32x4,
             "VecPackI32x4" => IntrinsicOp::VecPackI32x4,
             "VecPackssdwI16x16" => IntrinsicOp::VecPackssdwI16x16,

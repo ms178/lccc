@@ -19,6 +19,24 @@ use std::process::Command;
 #[cfg(any(feature = "gcc_assembler", feature = "gcc_linker"))]
 use std::sync::Once;
 
+/// Decode bounded internal vector controls without truncating wide constants.
+/// A malformed producer must fail closed, not silently change a shuffle/store.
+pub(crate) fn checked_vec_control(
+    arg: Option<&crate::ir::reexports::Operand>,
+    range: std::ops::RangeInclusive<i64>,
+    name: &str,
+) -> i64 {
+    let value = match arg {
+        Some(crate::ir::reexports::Operand::Const(c)) => {
+            c.to_i128().and_then(|v| i64::try_from(v).ok())
+        }
+        _ => None,
+    };
+    value
+        .filter(|v| range.contains(v))
+        .unwrap_or_else(|| panic!("invalid {name}: expected an integer constant in {range:?}"))
+}
+
 /// Print a one-time warning when using a GCC-backed assembler.
 ///
 /// This fires when the `gcc_assembler` feature is enabled and GCC is

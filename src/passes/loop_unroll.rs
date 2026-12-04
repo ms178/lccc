@@ -286,8 +286,10 @@ pub(crate) fn unroll_loops(func: &mut IrFunction, phase: UnrollPhase) -> usize {
     // I-cache). Scalar unroll economics do not apply — the body already
     // saturates the machine's lane parallelism — and unrolling a trip-10
     // ARX loop would multiply .text tenfold for zero ILP gain. The marker
-    // intrinsics (VecRotlI32x4/VecShufdI32x4) are only ever produced by
-    // that pass, so this filter cannot fire on any other loop.
+    // intrinsics (VecRotlI32x4/VecShufdI32x4) also appear in ordered prefix
+    // scans and shuffle DAGs. Keep those vector bodies rolled too; choosing
+    // an interleave factor needs vector-specific carry/register-pressure
+    // costs, not the scalar complete-unroll heuristic.
     let arx_marker_labels: FxHashSet<u32> = {
         let mut hit: FxHashSet<u32> = FxHashSet::default();
         for block in &func.blocks {

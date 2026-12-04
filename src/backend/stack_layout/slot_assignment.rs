@@ -2804,6 +2804,48 @@ mod vector_param_home_tests {
     }
 
     #[test]
+    fn prefix_scan_widening_parameter_loads_must_not_be_elided_as_bit_copies() {
+        // Matching result width is NOT enough: the input bytes need extension
+        // or high-half zero filling. Neither the prologue nor a shared slot
+        // performs that conversion on behalf of the intrinsic.
+        use crate::ir::intrinsics::IntrinsicOp as O;
+        for op in [
+            O::VecLoadI32x4Pair,
+            O::VecLoadWidenU8ToI32x4,
+            O::VecLoadWidenU16ToI32x4,
+            O::VecLoadWidenI16ToI32x4,
+            O::VecLoadWidenI32ToI64x2,
+        ] {
+            let mut f = keep();
+            if let Instruction::Intrinsic {
+                op: load_op, args, ..
+            } = &mut f.blocks[0].instructions[2]
+            {
+                *load_op = op;
+                if op == O::VecLoadWidenU8ToI32x4 {
+                    args.extend([
+                        Operand::Const(IrConst::I64(0)),
+                        Operand::Const(IrConst::I64(0xe4)),
+                        Operand::Const(IrConst::I64(4)),
+                    ]);
+                }
+            } else {
+                panic!("expected load fixture");
+            }
+            let loads = crate::backend::stack_layout::x86_vector_param_loads(&f);
+            assert!(
+                loads[0].is_none(),
+                "{op:?} was classified as a bit-preserving parameter capture"
+            );
+            let (state, _) = layout(&f, &FxHashMap::default());
+            assert!(
+                !state.vec_param_slot_shared.contains(&10),
+                "{op:?}: elided conversion"
+            );
+        }
+    }
+
+    #[test]
     fn a_parameter_that_is_live_across_a_call_lives_in_its_object() {
         let func = keep();
         let (state, total) = layout(&func, &FxHashMap::default());

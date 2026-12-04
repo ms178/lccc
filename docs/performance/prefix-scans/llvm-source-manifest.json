@@ -1,0 +1,68 @@
+{
+  "revision": "864daa3cd51b6af5ea3b43a7b87b1885221a15e7",
+  "files": [
+    {
+      "path": "llvm/lib/Transforms/Vectorize/LoopVectorize.cpp",
+      "blob_sha": "bcc0f3833d4493bbce0eb103423191b587f7784f",
+      "sha256": "cf19b20322d83ebbe545a645487299265109fbc5368c4c9da6e3d93b66999b82",
+      "bytes": 348390,
+      "url": "https://github.com/llvm/llvm-project/blob/864daa3cd51b6af5ea3b43a7b87b1885221a15e7/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp"
+    },
+    {
+      "path": "llvm/lib/Transforms/Vectorize/LoopVectorizationLegality.cpp",
+      "blob_sha": "35c0049664b137dfd0e49ec6478f287121bb3bee",
+      "sha256": "f6ee24e4de0d603fcf2c62ddbcaf497e6937fbcd7c29fea86031f4297050f88e",
+      "bytes": 85076,
+      "url": "https://github.com/llvm/llvm-project/blob/864daa3cd51b6af5ea3b43a7b87b1885221a15e7/llvm/lib/Transforms/Vectorize/LoopVectorizationLegality.cpp"
+    },
+    {
+      "path": "llvm/lib/Transforms/Vectorize/VPlanRecipes.cpp",
+      "blob_sha": "47c8b020060b296ed50d0038cee2b3e89948ec2c",
+      "sha256": "b21dc88fe50b2ac0f5b1f2ddfd1ff802e83f84d9bfcf5060139bc80fe3093edc",
+      "bytes": 210310,
+      "url": "https://github.com/llvm/llvm-project/blob/864daa3cd51b6af5ea3b43a7b87b1885221a15e7/llvm/lib/Transforms/Vectorize/VPlanRecipes.cpp"
+    },
+    {
+      "path": "llvm/lib/Transforms/Vectorize/VPlanTransforms.cpp",
+      "blob_sha": "e1d0e2bf571a90b22326168af0b50b29ad37967b",
+      "sha256": "005ca144796d4acb54bed55fcf0d38b9322c84894263519eaee29db2c0ea5a98",
+      "bytes": 281109,
+      "url": "https://github.com/llvm/llvm-project/blob/864daa3cd51b6af5ea3b43a7b87b1885221a15e7/llvm/lib/Transforms/Vectorize/VPlanTransforms.cpp"
+    },
+    {
+      "path": "llvm/lib/Analysis/IVDescriptors.cpp",
+      "blob_sha": "7ce823bc2e457422e6cedc0c7c7889e75988b714",
+      "sha256": "c9015bbfe06c08b3ed3d17d3c716c7baff0e715d6f69832812d5621ddcd106d7",
+      "bytes": 71439,
+      "url": "https://github.com/llvm/llvm-project/blob/864daa3cd51b6af5ea3b43a7b87b1885221a15e7/llvm/lib/Analysis/IVDescriptors.cpp"
+    },
+    {
+      "path": "llvm/lib/Analysis/LoopAccessAnalysis.cpp",
+      "blob_sha": "c7f9a3b26377eddc8552c57b5197170080e5544f",
+      "sha256": "9a3d3289f83193176709904d2cb69d110e2013a841de99b782a31e06e8364986",
+      "bytes": 177066,
+      "url": "https://github.com/llvm/llvm-project/blob/864daa3cd51b6af5ea3b43a7b87b1885221a15e7/llvm/lib/Analysis/LoopAccessAnalysis.cpp"
+    },
+    {
+      "path": "llvm/lib/Transforms/Utils/LoopUtils.cpp",
+      "blob_sha": "5cd3a4bbbe64498585ec39f6532c083a87621040",
+      "sha256": "1ec80cfc9fcded9ee9b4a5ec7a3949024ec7674d4358a816f61b926bd62f3d18",
+      "bytes": 103587,
+      "url": "https://github.com/llvm/llvm-project/blob/864daa3cd51b6af5ea3b43a7b87b1885221a15e7/llvm/lib/Transforms/Utils/LoopUtils.cpp"
+    },
+    {
+      "path": "llvm/lib/Transforms/Scalar/IndVarSimplify.cpp",
+      "blob_sha": "be529eadaa988d8b516fd44e3c3a8b25a5e40296",
+      "sha256": "c5fa8b3cc6835c8a41be6acb3eb49126ffbc29d000162f371e94427c3db289df",
+      "bytes": 88770,
+      "url": "https://github.com/llvm/llvm-project/blob/864daa3cd51b6af5ea3b43a7b87b1885221a15e7/llvm/lib/Transforms/Scalar/IndVarSimplify.cpp"
+    },
+    {
+      "path": "llvm/include/llvm/Analysis/IVDescriptors.h",
+      "blob_sha": "aca8f8d0ec4256c71983fdc578f028b4b64842d5",
+      "sha256": "769edb1116e81f9526e633149d33814b41d89bcdcefba316c796f88025711432",
+      "bytes": 25969,
+      "url": "https://github.com/llvm/llvm-project/blob/864daa3cd51b6af5ea3b43a7b87b1885221a15e7/llvm/include/llvm/Analysis/IVDescriptors.h"
+    }
+  ]
+}

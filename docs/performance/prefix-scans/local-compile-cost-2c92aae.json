@@ -1,0 +1,844 @@
+{
+  "scope": "eight selected loop-heavy TUs, not a general compile-speed or full-CI result",
+  "method": "one warmup, nine rotated/reversed pairs, same CPU; wall seconds for compile-only command; no linker",
+  "git_head": "2c92aae7762f8fda83c0e166e1d89bcbf1524769",
+  "host": "Linux-6.1.158+-x86_64-with-glibc2.36",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.60GHz",
+  "affinity_cpu": 0,
+  "compiler_sha256": {
+    "current": "9164a165a4bb5faccf7531bcd694389aebb500f2a07c98fd69bf40b24c788af4",
+    "ablated": "9164a165a4bb5faccf7531bcd694389aebb500f2a07c98fd69bf40b24c788af4",
+    "prior-5d7d53b": "0af26522c54be5405b3cc7551c7e22aee267ff7314cfb86ae149fc087a822fa4"
+  },
+  "flags": [
+    "-O2",
+    "-march=x86-64-v3",
+    "-fno-strict-aliasing",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-c"
+  ],
+  "script_sha256": "82e6d5b71068ce2304dc178d8f03bee2edb511a2b3ff5f325b86e3c05d0dd3c5",
+  "results": {
+    "tests/regression/vectorize_prefix_scan.c": {
+      "source_sha256": "63d6fb4a4446d20dfbc76027f3995857bb1516c2afde0684b5c35f586c95889b",
+      "commands": {
+        "ablated": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "-DPREFIX_SCAN_KERNELS_ONLY",
+          "tests/regression/vectorize_prefix_scan.c",
+          "-o",
+          "<temporary-output>"
+        ],
+        "current": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "-DPREFIX_SCAN_KERNELS_ONLY",
+          "tests/regression/vectorize_prefix_scan.c",
+          "-o",
+          "<temporary-output>"
+        ],
+        "prior-5d7d53b": [
+          "/home/user/lccc/target/scan-baselines/5d7d53b/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "-DPREFIX_SCAN_KERNELS_ONLY",
+          "tests/regression/vectorize_prefix_scan.c",
+          "-o",
+          "<temporary-output>"
+        ]
+      },
+      "samples_s": {
+        "current": [
+          0.18687195100210374,
+          0.18117019499914022,
+          0.17729525799950352,
+          0.17544646500027739,
+          0.1782566450019658,
+          0.1794633720019192,
+          0.1812907109997468,
+          0.18530776999978116,
+          0.19210951900095097
+        ],
+        "ablated": [
+          0.08611318499970366,
+          0.08351055399907636,
+          0.08337131399821374,
+          0.08255450899741845,
+          0.08459713800039026,
+          0.08317309400081285,
+          0.08286707400111482,
+          0.08862172999943141,
+          0.10543788300128654
+        ],
+        "prior-5d7d53b": [
+          0.16702917000293382,
+          0.16188392299955012,
+          0.15993992700168747,
+          0.16031012900202768,
+          0.16408437800055253,
+          0.16681091999998898,
+          0.16455379800027004,
+          0.17059857600179384,
+          0.16778795099889976
+        ]
+      },
+      "median_s": {
+        "current": 0.18117019499914022,
+        "ablated": 0.08351055399907636,
+        "prior-5d7d53b": 0.16455379800027004
+      },
+      "current_over_baseline_time": {
+        "ablated": 2.1694287287465963,
+        "prior-5d7d53b": 1.1009785079457293
+      },
+      "text": {
+        "ablated": {
+          "bytes": 2180,
+          "sha256": "842f2d70462e461dc2ff357331e53e8bfccdc1696f64b660104f5664e0b235da"
+        },
+        "current": {
+          "bytes": 6148,
+          "sha256": "b04e0141032f8583877f7fddd7db58eb87e07f6120f270f8e1acc52278310bcf"
+        },
+        "prior-5d7d53b": {
+          "bytes": 5956,
+          "sha256": "5365d293ff2eef599c97ae8ef45026fba07a82499e604af37f23692afb9e341a"
+        }
+      }
+    },
+    "tests/benchmark/programs/prefix_scan.c": {
+      "source_sha256": "098464459611ee32c44a42dab185d33bb2d30e9e16e156ec21ac43f499cbe15f",
+      "commands": {
+        "ablated": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/prefix_scan.c",
+          "-o",
+          "<temporary-output>"
+        ],
+        "current": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/prefix_scan.c",
+          "-o",
+          "<temporary-output>"
+        ],
+        "prior-5d7d53b": [
+          "/home/user/lccc/target/scan-baselines/5d7d53b/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/prefix_scan.c",
+          "-o",
+          "<temporary-output>"
+        ]
+      },
+      "samples_s": {
+        "current": [
+          0.03537179900013143,
+          0.03493322899885243,
+          0.034024754000711255,
+          0.03347340799882659,
+          0.034217443000670755,
+          0.03343859599772259,
+          0.03439622400037479,
+          0.03414822400009143,
+          0.03482323200296378
+        ],
+        "ablated": [
+          0.028048362000845373,
+          0.028592036000191,
+          0.028277253000851488,
+          0.02783014600208844,
+          0.02724416799901519,
+          0.028039156000886578,
+          0.02710526100054267,
+          0.028100313000322785,
+          0.027901851997739868
+        ],
+        "prior-5d7d53b": [
+          0.03560132100028568,
+          0.03416568600005121,
+          0.03351897100219503,
+          0.034307572001125664,
+          0.034054560001095524,
+          0.035534339000150794,
+          0.03434168599778786,
+          0.033809906999522354,
+          0.034043067000311567
+        ]
+      },
+      "median_s": {
+        "current": 0.034217443000670755,
+        "ablated": 0.028039156000886578,
+        "prior-5d7d53b": 0.03416568600005121
+      },
+      "current_over_baseline_time": {
+        "ablated": 1.2203449704259581,
+        "prior-5d7d53b": 1.0015148825233442
+      },
+      "text": {
+        "ablated": {
+          "bytes": 297,
+          "sha256": "4bd46ff6334f1f1a99c961c7fcd240fbd283975389557851f4da7f4191d38d88"
+        },
+        "current": {
+          "bytes": 343,
+          "sha256": "da2f637e83c7501bda613ad8f1dce523bee338beae118f606144e943db4ab29f"
+        },
+        "prior-5d7d53b": {
+          "bytes": 343,
+          "sha256": "da2f637e83c7501bda613ad8f1dce523bee338beae118f606144e943db4ab29f"
+        }
+      }
+    },
+    "tests/benchmark/programs/vector_remainder.c": {
+      "source_sha256": "e50af6249830013f174046617b65804ef08aaee3a3c5e015dff393b1f4e2acc4",
+      "commands": {
+        "ablated": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/vector_remainder.c",
+          "-o",
+          "<temporary-output>"
+        ],
+        "current": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/vector_remainder.c",
+          "-o",
+          "<temporary-output>"
+        ],
+        "prior-5d7d53b": [
+          "/home/user/lccc/target/scan-baselines/5d7d53b/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/vector_remainder.c",
+          "-o",
+          "<temporary-output>"
+        ]
+      },
+      "samples_s": {
+        "current": [
+          0.03155370199965546,
+          0.03263308500027051,
+          0.03529951599921333,
+          0.03390136500092922,
+          0.03197969300163095,
+          0.03231529999902705,
+          0.03269519199966453,
+          0.03337778399873059,
+          0.03077518899954157
+        ],
+        "ablated": [
+          0.031764864001161186,
+          0.032111005999468034,
+          0.0337148119979247,
+          0.032114131998241646,
+          0.03259799700026633,
+          0.03308465300142416,
+          0.03252338599850191,
+          0.031913771003019065,
+          0.02980930199919385
+        ],
+        "prior-5d7d53b": [
+          0.032469359000970144,
+          0.03227692899963586,
+          0.03323614699911559,
+          0.032394799000030616,
+          0.03212395000082324,
+          0.032715458000893705,
+          0.03446705099850078,
+          0.03212433099906775,
+          0.031633514001441654
+        ]
+      },
+      "median_s": {
+        "current": 0.03263308500027051,
+        "ablated": 0.032114131998241646,
+        "prior-5d7d53b": 0.032394799000030616
+      },
+      "current_over_baseline_time": {
+        "ablated": 1.0161596459171707,
+        "prior-5d7d53b": 1.007355686949614
+      },
+      "text": {
+        "ablated": {
+          "bytes": 407,
+          "sha256": "ebb1d05d835554f2ec462c4bffcff98c0f6ccded6a2e9ec0ae01b12d5328edfb"
+        },
+        "current": {
+          "bytes": 407,
+          "sha256": "ebb1d05d835554f2ec462c4bffcff98c0f6ccded6a2e9ec0ae01b12d5328edfb"
+        },
+        "prior-5d7d53b": {
+          "bytes": 407,
+          "sha256": "ebb1d05d835554f2ec462c4bffcff98c0f6ccded6a2e9ec0ae01b12d5328edfb"
+        }
+      }
+    },
+    "tests/benchmark/programs/zlib_ng_adler32.c": {
+      "source_sha256": "bca7938ef542270a06d734bf814b3f1806ab1796e8f53d5c53d1b5ccd6b08486",
+      "commands": {
+        "ablated": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/zlib_ng_adler32.c",
+          "-o",
+          "<temporary-output>"
+        ],
+        "current": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/zlib_ng_adler32.c",
+          "-o",
+          "<temporary-output>"
+        ],
+        "prior-5d7d53b": [
+          "/home/user/lccc/target/scan-baselines/5d7d53b/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/zlib_ng_adler32.c",
+          "-o",
+          "<temporary-output>"
+        ]
+      },
+      "samples_s": {
+        "current": [
+          0.08277786100006779,
+          0.08143771200047922,
+          0.08181834399874788,
+          0.08933485499801463,
+          0.0859511199996632,
+          0.08605257700037328,
+          0.08575143699999899,
+          0.08771415299997898,
+          0.08766287699836539
+        ],
+        "ablated": [
+          0.0842483460000949,
+          0.08347973100171657,
+          0.08481940499768825,
+          0.08347238300120807,
+          0.08591129900014494,
+          0.08916180199958035,
+          0.08646107700042194,
+          0.08513978400151245,
+          0.08531382000001031
+        ],
+        "prior-5d7d53b": [
+          0.08339369000168517,
+          0.08129306599948904,
+          0.08349138099947595,
+          0.08445941299942206,
+          0.08973215800142498,
+          0.09013192400016123,
+          0.08726657100123703,
+          0.0862679769998067,
+          0.0868258730006346
+        ]
+      },
+      "median_s": {
+        "current": 0.0859511199996632,
+        "ablated": 0.08513978400151245,
+        "prior-5d7d53b": 0.0862679769998067
+      },
+      "current_over_baseline_time": {
+        "ablated": 1.0095294580279455,
+        "prior-5d7d53b": 0.9963270611974103
+      },
+      "text": {
+        "ablated": {
+          "bytes": 1039,
+          "sha256": "403ff3d96435cadb9c206863f2493ac9f245f0f0b7168475f7fd704f1370c21a"
+        },
+        "current": {
+          "bytes": 1039,
+          "sha256": "403ff3d96435cadb9c206863f2493ac9f245f0f0b7168475f7fd704f1370c21a"
+        },
+        "prior-5d7d53b": {
+          "bytes": 1039,
+          "sha256": "403ff3d96435cadb9c206863f2493ac9f245f0f0b7168475f7fd704f1370c21a"
+        }
+      }
+    },
+    "tests/benchmark/programs/adler32_do8_hot.c": {
+      "source_sha256": "4bd630da3503fe383fecab171b4ce60224ac87e82b7c073185f044bc1c123de2",
+      "commands": {
+        "ablated": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/adler32_do8_hot.c",
+          "-o",
+          "<temporary-output>"
+        ],
+        "current": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/adler32_do8_hot.c",
+          "-o",
+          "<temporary-output>"
+        ],
+        "prior-5d7d53b": [
+          "/home/user/lccc/target/scan-baselines/5d7d53b/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/adler32_do8_hot.c",
+          "-o",
+          "<temporary-output>"
+        ]
+      },
+      "samples_s": {
+        "current": [
+          0.053077295000548474,
+          0.05782619700039504,
+          0.05514436099838349,
+          0.05410293099703267,
+          0.05409749499813188,
+          0.05279850000079023,
+          0.053028441998321796,
+          0.05389080299937632,
+          0.05367871100315824
+        ],
+        "ablated": [
+          0.05277152299822774,
+          0.054681509998772526,
+          0.05387877099929028,
+          0.0572683419995883,
+          0.053765422002470586,
+          0.052908638997905655,
+          0.05279844300093828,
+          0.05362078700272832,
+          0.053504644998611184
+        ],
+        "prior-5d7d53b": [
+          0.05477469100151211,
+          0.055326097000943264,
+          0.054922332001297036,
+          0.05429546100276639,
+          0.053849463001824915,
+          0.053332892999605974,
+          0.05359677900196402,
+          0.053387101001135306,
+          0.053739917002531
+        ]
+      },
+      "median_s": {
+        "current": 0.05389080299937632,
+        "ablated": 0.05362078700272832,
+        "prior-5d7d53b": 0.053849463001824915
+      },
+      "current_over_baseline_time": {
+        "ablated": 1.0050356589625262,
+        "prior-5d7d53b": 1.0007676956323595
+      },
+      "text": {
+        "ablated": {
+          "bytes": 766,
+          "sha256": "23787569da84a7f8cc69c40715bdcd254c839c0c3da06b095f74b8d2dce42c5a"
+        },
+        "current": {
+          "bytes": 766,
+          "sha256": "23787569da84a7f8cc69c40715bdcd254c839c0c3da06b095f74b8d2dce42c5a"
+        },
+        "prior-5d7d53b": {
+          "bytes": 766,
+          "sha256": "23787569da84a7f8cc69c40715bdcd254c839c0c3da06b095f74b8d2dce42c5a"
+        }
+      }
+    },
+    "tests/benchmark/programs/matmul.c": {
+      "source_sha256": "927478b18ee0aa0d118eea4d2a9d6bb1251fdf3c64c2619ab578463beba99560",
+      "commands": {
+        "ablated": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/matmul.c",
+          "-o",
+          "<temporary-output>"
+        ],
+        "current": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/matmul.c",
+          "-o",
+          "<temporary-output>"
+        ],
+        "prior-5d7d53b": [
+          "/home/user/lccc/target/scan-baselines/5d7d53b/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/matmul.c",
+          "-o",
+          "<temporary-output>"
+        ]
+      },
+      "samples_s": {
+        "current": [
+          0.022758872000849806,
+          0.02279859999907785,
+          0.02409961800003657,
+          0.023166292998212157,
+          0.023510650000389433,
+          0.022225425000215182,
+          0.023169694999523927,
+          0.023457736999262124,
+          0.02300380900123855
+        ],
+        "ablated": [
+          0.02216474200031371,
+          0.022808785000961507,
+          0.023115107000194257,
+          0.02354896700126119,
+          0.023406885000440525,
+          0.023443677000614116,
+          0.0226500130011118,
+          0.02286765900134924,
+          0.022584334001294337
+        ],
+        "prior-5d7d53b": [
+          0.022694253999361536,
+          0.023111187998438254,
+          0.023597886000061408,
+          0.02361385699987295,
+          0.02395632100160583,
+          0.023494570999901043,
+          0.023282409998500952,
+          0.022750462998374132,
+          0.02270549199965899
+        ]
+      },
+      "median_s": {
+        "current": 0.023166292998212157,
+        "ablated": 0.02286765900134924,
+        "prior-5d7d53b": 0.023282409998500952
+      },
+      "current_over_baseline_time": {
+        "ablated": 1.0130592290555538,
+        "prior-5d7d53b": 0.9950126726444439
+      },
+      "text": {
+        "ablated": {
+          "bytes": 459,
+          "sha256": "68b626cc1f1c691968050e89401a43ee5137fef5cf862e23d7cb5b71549127d8"
+        },
+        "current": {
+          "bytes": 459,
+          "sha256": "68b626cc1f1c691968050e89401a43ee5137fef5cf862e23d7cb5b71549127d8"
+        },
+        "prior-5d7d53b": {
+          "bytes": 459,
+          "sha256": "68b626cc1f1c691968050e89401a43ee5137fef5cf862e23d7cb5b71549127d8"
+        }
+      }
+    },
+    "tests/benchmark/programs/nbody.c": {
+      "source_sha256": "45db2f21add3645a945f1a6635d642f1aad5caecfa4c7b47da4943331a321837",
+      "commands": {
+        "ablated": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/nbody.c",
+          "-o",
+          "<temporary-output>"
+        ],
+        "current": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/nbody.c",
+          "-o",
+          "<temporary-output>"
+        ],
+        "prior-5d7d53b": [
+          "/home/user/lccc/target/scan-baselines/5d7d53b/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/nbody.c",
+          "-o",
+          "<temporary-output>"
+        ]
+      },
+      "samples_s": {
+        "current": [
+          0.11784039800113533,
+          0.11591492899970035,
+          0.11378425600196351,
+          0.11535318900132552,
+          0.11546447500222712,
+          0.11771894299818086,
+          0.11490365500139887,
+          0.11470075900069787,
+          0.11726217899922631
+        ],
+        "ablated": [
+          0.11708881500089774,
+          0.11614330900192726,
+          0.11432046299887588,
+          0.11909639800069272,
+          0.11611107799762976,
+          0.11529095500009134,
+          0.11538003699752153,
+          0.11488643399934517,
+          0.12254773099994054
+        ],
+        "prior-5d7d53b": [
+          0.11691902199891047,
+          0.11554587400314631,
+          0.11360147799859988,
+          0.11350269600006868,
+          0.11695104200043716,
+          0.11974756400013575,
+          0.11450762200183817,
+          0.11556565000137198,
+          0.11457960400002776
+        ]
+      },
+      "median_s": {
+        "current": 0.11546447500222712,
+        "ablated": 0.11611107799762976,
+        "prior-5d7d53b": 0.11554587400314631
+      },
+      "current_over_baseline_time": {
+        "ablated": 0.9944311687863595,
+        "prior-5d7d53b": 0.9992955265463052
+      },
+      "text": {
+        "ablated": {
+          "bytes": 1233,
+          "sha256": "0d001ff2e61d473970d7a6b3f7f96ecbcfdfb29b441fd72b921fc96eb12414e5"
+        },
+        "current": {
+          "bytes": 1233,
+          "sha256": "0d001ff2e61d473970d7a6b3f7f96ecbcfdfb29b441fd72b921fc96eb12414e5"
+        },
+        "prior-5d7d53b": {
+          "bytes": 1233,
+          "sha256": "0d001ff2e61d473970d7a6b3f7f96ecbcfdfb29b441fd72b921fc96eb12414e5"
+        }
+      }
+    },
+    "tests/benchmark/programs/expat_xml_scan.c": {
+      "source_sha256": "a076b1823869765011658d56ec090b22102e2ba7a5bbdf4cd0b6bdd0d774cf35",
+      "commands": {
+        "ablated": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/expat_xml_scan.c",
+          "-o",
+          "<temporary-output>"
+        ],
+        "current": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/expat_xml_scan.c",
+          "-o",
+          "<temporary-output>"
+        ],
+        "prior-5d7d53b": [
+          "/home/user/lccc/target/scan-baselines/5d7d53b/lccc",
+          "-O2",
+          "-march=x86-64-v3",
+          "-fno-strict-aliasing",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          "tests/benchmark/programs/expat_xml_scan.c",
+          "-o",
+          "<temporary-output>"
+        ]
+      },
+      "samples_s": {
+        "current": [
+          0.0672481820001849,
+          0.06817887500073994,
+          0.06737169199914206,
+          0.0671989919974294,
+          0.0672432960018341,
+          0.06720814399886876,
+          0.06787507999979425,
+          0.06698142800087226,
+          0.06944486500287894
+        ],
+        "ablated": [
+          0.06701636599973426,
+          0.07260992800001986,
+          0.06801829600226483,
+          0.07003198700112989,
+          0.06741100900035235,
+          0.06767636699805735,
+          0.06619490700177266,
+          0.06630227200002992,
+          0.06679155999881914
+        ],
+        "prior-5d7d53b": [
+          0.06586747300025309,
+          0.06938952100244933,
+          0.06751643099778448,
+          0.06787979400178301,
+          0.06899943699681899,
+          0.06758075700054178,
+          0.06684121699800016,
+          0.06739632099925075,
+          0.06740532199910376
+        ]
+      },
+      "median_s": {
+        "current": 0.0672481820001849,
+        "ablated": 0.06741100900035235,
+        "prior-5d7d53b": 0.06751643099778448
+      },
+      "current_over_baseline_time": {
+        "ablated": 0.997584563670207,
+        "prior-5d7d53b": 0.9960269079150764
+      },
+      "text": {
+        "ablated": {
+          "bytes": 833,
+          "sha256": "d17da9c04636f0e363e38d1affd13df2d372796b25ad9243d68bf3cc773c7db6"
+        },
+        "current": {
+          "bytes": 833,
+          "sha256": "d17da9c04636f0e363e38d1affd13df2d372796b25ad9243d68bf3cc773c7db6"
+        },
+        "prior-5d7d53b": {
+          "bytes": 833,
+          "sha256": "d17da9c04636f0e363e38d1affd13df2d372796b25ad9243d68bf3cc773c7db6"
+        }
+      }
+    }
+  }
+}

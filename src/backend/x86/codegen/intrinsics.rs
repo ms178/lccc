@@ -12,13 +12,12 @@
 //! - SSE scalar float math (sqrt, fabs) for F32/F64
 
 use super::emit::{X86Codegen, is_xmm_reg, phys_reg_name, phys_reg_name_256};
+use crate::backend::common::checked_vec_control;
 use crate::backend::regalloc::PhysReg;
 use crate::backend::state::{StackSlot, vector_reg_bank};
 use crate::common::types::IrType;
 use crate::ir::reexports::{IntrinsicOp, IrConst, Operand, Value, packed_var_shift_mnemonic};
 
-/// Decode bounded internal vector controls without truncating wide constants.
-/// A malformed producer must fail closed, not silently change a shuffle/store.
 /// The `__builtin_apply_args` block on x86-64: the six SysV integer argument
 /// registers (the four Microsoft ones are among them), `%rax` for the `%al`
 /// vector-register count of a variadic call, then `%xmm0`-`%xmm7`.
@@ -51,20 +50,6 @@ pub(super) fn function_saves_apply_args(func: &crate::ir::reexports::IrFunction)
             )
         })
     })
-}
-
-fn checked_vec_control(
-    arg: Option<&Operand>,
-    range: std::ops::RangeInclusive<i64>,
-    name: &str,
-) -> i64 {
-    let value = match arg {
-        Some(Operand::Const(c)) => c.to_i128().and_then(|v| i64::try_from(v).ok()),
-        _ => None,
-    };
-    value
-        .filter(|v| range.contains(v))
-        .unwrap_or_else(|| panic!("invalid {name}: expected an integer constant in {range:?}"))
 }
 
 /// Result destination of a value-producing intrinsic.  Source-level `_mm_`
@@ -7461,6 +7446,65 @@ impl X86Codegen {
                     self.sse_store_dest(d, "xmm0");
                 }
             }
+            IntrinsicOp::VecLoadWidenU16ToI32x4 | IntrinsicOp::VecLoadWidenI16ToI32x4 => {
+                // Exactly eight bytes even on SSE2: widening must not read
+                // four unrequested halfwords beyond a guard-page boundary.
+                assert!(
+                    (2..=3).contains(&args.len()),
+                    "halfword widening load arguments"
+                );
+                self.flush_pending_vec_store_impl();
+                self.state.invalidate_vec_peephole();
+                if matches!(&args[1], Operand::Const(_)) {
+                    checked_vec_control(args.get(1), i64::MIN..=i64::MAX, "widening load offset");
+                }
+                let disp = if args.len() == 3 {
+                    checked_vec_control(
+                        args.get(2),
+                        i64::MIN..=i64::MAX,
+                        "widening load displacement",
+                    )
+                } else {
+                    0
+                };
+                let mem = self.vec_mem_operand(&args[0], &args[1], disp);
+                if let Some(d) = dest {
+                    self.state.vector_values.insert(d.0);
+                    let home = self.dest_xmm_home_name(d);
+                    let out = home.unwrap_or("xmm0");
+                    let sign = *op == IntrinsicOp::VecLoadWidenI16ToI32x4;
+                    let vex = if self.vex128() { "v" } else { "" };
+                    if self.isa.sse41 {
+                        let inst = if sign { "pmovsxwd" } else { "pmovzxwd" };
+                        self.state
+                            .emit_fmt(format_args!("    {vex}{inst} {mem}, %{out}"));
+                    } else {
+                        // Duplicate each word into both halves of a dword,
+                        // then shift away its low copy. No extra scratch reg.
+                        self.state
+                            .emit_fmt(format_args!("    {vex}movq {mem}, %{out}"));
+                        if self.vex128() {
+                            self.state
+                                .emit_fmt(format_args!("    vpunpcklwd %{out}, %{out}, %{out}"));
+                        } else {
+                            self.state
+                                .emit_fmt(format_args!("    punpcklwd %{out}, %{out}"));
+                        }
+                        let shift = if sign { "psrad" } else { "psrld" };
+                        if self.vex128() {
+                            self.state
+                                .emit_fmt(format_args!("    v{shift} $16, %{out}, %{out}"));
+                        } else {
+                            self.state.emit_fmt(format_args!("    {shift} $16, %{out}"));
+                        }
+                    }
+                    if home.is_some() {
+                        self.sse_commit_dest_direct(d, out);
+                    } else {
+                        self.sse_store_dest(d, out);
+                    }
+                }
+            }
             IntrinsicOp::VecLoadI32x4Pair => {
                 // HALF-WIDE dword-pair load: two consecutive dwords into
                 // lanes 0/1, upper 64 bits ZEROED (MOVQ xmm, m64 clears
@@ -9280,19 +9324,17 @@ impl X86Codegen {
                     }
                 }
             }
+            IntrinsicOp::VecShlBytesI32x4 => {
+                if let Some(d) = dest {
+                    self.emit_sse_shift_imm_128(d, args, "pslldq", 16);
+                }
+            }
             IntrinsicOp::VecShufdI32x4 => {
                 if let Some(d) = dest {
                     // Same hardening as VecRotlI32x4: a non-constant
                     // immediate silently became 0xE4 (a lane permutation)
                     // in release builds — a compiler bug must fail loudly.
-                    let imm = match &args[1] {
-                        Operand::Const(c) => c.to_i64().unwrap_or(0xE4) as i32,
-                        _ => panic!("VecShufdI32x4: shuffle immediate must be a constant"),
-                    };
-                    assert!(
-                        (0..=255).contains(&imm),
-                        "VecShufdI32x4 imm8 out of range: {imm}"
-                    );
+                    let imm = checked_vec_control(args.get(1), 0..=255, "shuffle mask");
                     self.state.invalidate_vec_peephole();
                     if self.vex128() {
                         let src = self.vex128_source(&args[0], "xmm0");
@@ -13260,28 +13302,9 @@ impl X86Codegen {
                 }
             }
         }
-        // Held in %xmm0 (last-stored/deferred streaming shape — e.g. a
-        // VDEFER'd VecLoad whose slot was never written): shift in place
-        // and consume the pending store, exactly like the binary VEX
-        // path's deferred handling. Without this the staged fallback
-        // re-materialised the value from its SOURCE MEMORY — a duplicate
-        // load of the vector.
-        if matches!(&args[0], Operand::Value(v)
-            if self.state.sse_last_store_reg
-                && self.state.sse_last_store_val == Some(v.0)
-                && self.state.sse_last_store_reg_name == Some("xmm0"))
-        {
-            if let Operand::Value(v) = &args[0] {
-                if self.state.pending_vec_store.map(|(p, _, _)| p) == Some(v.0) {
-                    self.state.pending_vec_store = None;
-                }
-            }
-            self.state
-                .emit_fmt(format_args!("    v{} ${}, %xmm0, %xmm0", sse_inst, amount));
-            self.state.sse_last_store_reg = false;
-            self.sse_store_dest(dest_ptr, "xmm0");
-            return;
-        }
+        // sse_load_arg also handles a pending deferred source. Last-store
+        // state was invalidated on entry, so a separate held-xmm0 branch here
+        // was unreachable (and incorrectly spelled its SSE2 shift as VEX).
         self.sse_load_arg(&args[0], "xmm0");
         self.state
             .emit_fmt(format_args!("    {} ${}, %xmm0", sse_inst, amount));
@@ -17317,5 +17340,144 @@ mod avx_map_fma_memfold_dest_home_tests {
                 "vmovdqa %ymm0, %ymm14",
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod prefix_scan_emitter_tests {
+    use super::*;
+
+    #[test]
+    fn scan_sse2_deferred_byte_shift_must_not_emit_vex() {
+        let mut cg = X86Codegen::new();
+        cg.state.value_locations.insert(0, StackSlot(-32));
+        cg.state.value_locations.insert(1, StackSlot(-48));
+        cg.state.vector_values.extend([0, 1]);
+        cg.state.sse_last_store_reg = true;
+        cg.state.sse_last_store_val = Some(0);
+        cg.state.sse_last_store_reg_name = Some("xmm0");
+        cg.state.pending_vec_store = Some((0, "xmm0", false));
+        cg.emit_sse_shift_imm_128(
+            &Value(1),
+            &[Operand::Value(Value(0)), Operand::Const(IrConst::I32(4))],
+            "pslldq",
+            16,
+        );
+        let text = &cg.state.out.buf;
+        assert!(text.contains("pslldq $4, %xmm0"), "{text}");
+        assert!(
+            !text.lines().any(|line| line.trim_start().starts_with('v')),
+            "SSE2 emitted VEX: {text}"
+        );
+    }
+
+    #[test]
+    fn scan_widening_offsets_fail_closed_without_truncation() {
+        for args in [
+            vec![
+                Operand::Value(Value(0)),
+                Operand::Const(IrConst::I128((1i128 << 80) + 8)),
+            ],
+            vec![
+                Operand::Value(Value(0)),
+                Operand::Const(IrConst::I64(0)),
+                Operand::Const(IrConst::I128((1i128 << 80) + 8)),
+            ],
+            vec![
+                Operand::Value(Value(0)),
+                Operand::Const(IrConst::I64(0)),
+                Operand::Value(Value(2)),
+            ],
+        ] {
+            let mut cg = X86Codegen::new();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cg.emit_intrinsic_impl(
+                    &Some(Value(1)),
+                    &IntrinsicOp::VecLoadWidenU16ToI32x4,
+                    &None,
+                    &args,
+                );
+            }));
+            assert!(
+                result.is_err(),
+                "malformed offset/displacement accepted: {args:?}"
+            );
+            assert!(
+                cg.state.out.buf.is_empty(),
+                "malformed intrinsic emitted a partial result"
+            );
+        }
+    }
+
+    #[test]
+    fn scan_shuffle_controls_reject_malformed_masks_before_emission() {
+        for mask in [
+            Operand::Const(IrConst::I128((1i128 << 80) + 0xe4)),
+            Operand::Const(IrConst::I64((1i64 << 32) + 0xe4)),
+            Operand::Const(IrConst::I32(-1)),
+            Operand::Const(IrConst::I64(256)),
+            Operand::Const(IrConst::F64(0.0)),
+            Operand::Value(Value(9)),
+        ] {
+            let mut cg = X86Codegen::new();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cg.emit_intrinsic_impl(
+                    &Some(Value(1)),
+                    &IntrinsicOp::VecShufdI32x4,
+                    &None,
+                    &[Operand::Value(Value(0)), mask],
+                );
+            }));
+            assert!(result.is_err());
+            assert!(
+                cg.state.out.buf.is_empty(),
+                "malformed mask emitted a partial result"
+            );
+        }
+    }
+
+    #[test]
+    fn scan_halfword_loads_are_exact_and_home_direct_at_both_isa_levels() {
+        for signed in [false, true] {
+            for (sse41, avx) in [(false, false), (true, false), (true, true)] {
+                let mut cg = X86Codegen::new();
+                cg.isa.sse41 = sse41;
+                cg.avx2_enabled = avx;
+                cg.reg_assignments.insert(0, super::super::machinst::R12);
+                cg.reg_assignments.insert(1, super::super::machinst::R13);
+                cg.reg_assignments.insert(2, PhysReg(24));
+                cg.emit_intrinsic_impl(
+                    &Some(Value(2)),
+                    &if signed {
+                        IntrinsicOp::VecLoadWidenI16ToI32x4
+                    } else {
+                        IntrinsicOp::VecLoadWidenU16ToI32x4
+                    },
+                    &None,
+                    &[Operand::Value(Value(0)), Operand::Value(Value(1))],
+                );
+                let text = &cg.state.out.buf;
+                if sse41 {
+                    assert!(
+                        text.contains(if signed { "pmovsxwd" } else { "pmovzxwd" }),
+                        "{text}"
+                    );
+                } else {
+                    assert!(
+                        text.contains("movq ") && text.contains("punpcklwd %xmm6, %xmm6"),
+                        "{text}"
+                    );
+                    assert!(
+                        text.contains(if signed { "psrad $16" } else { "psrld $16" }),
+                        "{text}"
+                    );
+                }
+                assert!(
+                    !text.contains("movdqu") && !text.contains("(%rbp)"),
+                    "wide read/spill: {text}"
+                );
+                assert!(cg.state.vector_values.contains(&2));
+            }
+        }
     }
 }
