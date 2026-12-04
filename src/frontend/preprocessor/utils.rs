@@ -79,7 +79,7 @@ pub fn bytes_to_str(bytes: &[u8], start: usize, end: usize) -> &str {
 /// `U'x'`, `u8'x'` and their string forms) rather than an identifier: such a
 /// prefix is never macro-expanded and never replaced by 0 in `#if`.
 pub(super) fn is_literal_prefix(ident: &str, next: Option<u8>) -> bool {
-    matches!(next, Some(b'\'' | b'"')) && matches!(ident, "L" | "u" | "U" | "u8")
+    next.is_some_and(|quote| dialect().literal_prefix(ident, quote))
 }
 
 /// Append the character that starts at byte `i` of `text` to `out` and return
@@ -193,18 +193,29 @@ pub fn copy_literal_bytes_to_string(
 // their own thread.
 
 thread_local! {
-    static C23_DIALECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LANGUAGE_REVISION: std::cell::Cell<u32> = const { std::cell::Cell::new(201710) };
     static GNU_DIALECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Select (or clear) the C23 preprocessing dialect for this thread.
 pub(super) fn set_c23_dialect(on: bool) {
-    C23_DIALECT.with(|c| c.set(on));
+    set_language_revision(if on { 202311 } else { 201710 });
 }
 
 /// Whether this thread preprocesses C23.
 pub(super) fn c23_dialect() -> bool {
-    C23_DIALECT.with(std::cell::Cell::get)
+    LANGUAGE_REVISION.with(|c| c.get() >= 202311)
+}
+
+pub(super) fn set_language_revision(revision: u32) {
+    LANGUAGE_REVISION.with(|c| c.set(revision));
+}
+
+pub(super) fn dialect() -> crate::common::dialect::Dialect {
+    crate::common::dialect::Dialect::with_revision(
+        LANGUAGE_REVISION.with(std::cell::Cell::get),
+        gnu_dialect(),
+    )
 }
 
 /// Select (or clear) GNU extensions for this thread's preprocessing dialect.
@@ -347,7 +358,7 @@ pub(super) fn pp_token_len(bytes: &[u8], i: usize, scoped_colon: bool) -> usize 
     };
     if prefix_len != 0 {
         let q = i + prefix_len;
-        if q < len && (bytes[q] == b'"' || bytes[q] == b'\'') {
+        if is_literal_prefix(bytes_to_str(bytes, i, q), bytes.get(q).copied()) {
             return skip_literal_bytes(bytes, q, bytes[q]) - i;
         }
     }

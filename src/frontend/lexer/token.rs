@@ -458,10 +458,10 @@ impl TokenKind {
     /// Most identifiers in typical C code are rejected by these filters
     /// without entering the match statement.
     #[inline]
-    pub fn from_keyword(s: &str, gnu_extensions: bool, c23: bool) -> Option<TokenKind> {
-        // Every dialect-sensitive entry below asks the capability layer rather
-        // than testing the two switches itself; see `common::dialect`.
-        let dialect = crate::common::dialect::Dialect::new(c23, gnu_extensions);
+    pub(crate) fn from_keyword(
+        s: &str,
+        dialect: crate::common::dialect::Dialect,
+    ) -> Option<TokenKind> {
         // Fast reject by length: C/GCC keywords have lengths 2-17 or 28.
         let len = s.len();
         if len < 2 || (len > 17 && len != 28) {
@@ -507,11 +507,11 @@ impl TokenKind {
             "for" => Some(TokenKind::For),
             "goto" => Some(TokenKind::Goto),
             "if" => Some(TokenKind::If),
-            "inline" => Some(TokenKind::Inline),
+            "inline" if dialect.keyword_inline() => Some(TokenKind::Inline),
             "int" => Some(TokenKind::Int),
             "long" => Some(TokenKind::Long),
             "register" => Some(TokenKind::Register),
-            "restrict" => Some(TokenKind::Restrict),
+            "restrict" if dialect.keyword_restrict() => Some(TokenKind::Restrict),
             "return" => Some(TokenKind::Return),
             "short" => Some(TokenKind::Short),
             "signed" => Some(TokenKind::Signed),

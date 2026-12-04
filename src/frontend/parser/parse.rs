@@ -2641,6 +2641,13 @@ impl Parser {
                     self.skip_balanced_parens();
                 }
             }
+            AttributeClass::Refused => {
+                self.refuse_attribute_contract(name, name_span);
+                self.advance();
+                if matches!(self.peek(), TokenKind::LParen) {
+                    self.skip_balanced_parens();
+                }
+            }
             AttributeClass::Unimplemented => {
                 // The generated inventory: only an explicit request shows it,
                 // so valid uses keep GCC's own (silent) behaviour by default.
@@ -2678,6 +2685,17 @@ impl Parser {
                 );
             }
         }
+    }
+
+    fn refuse_attribute_contract(&mut self, name: &str, span: Span) {
+        self.emit_error(
+            format!(
+                "'{}' attribute is not supported: {} is not implemented",
+                attribute_registry::canonical(name),
+                attribute_registry::refusal_reason(name),
+            ),
+            span,
+        );
     }
 
     /// Decide an ABI-selecting attribute, returning whether this names one.
@@ -3538,6 +3556,7 @@ impl Parser {
                         true,
                     ),
                     AttributeClass::Implemented => {}
+                    AttributeClass::Refused => self.refuse_attribute_contract(name, span),
                 }
                 self.advance();
                 if matches!(self.peek(), TokenKind::LParen) {

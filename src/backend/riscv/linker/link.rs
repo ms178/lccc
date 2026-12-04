@@ -42,6 +42,7 @@ pub fn link_builtin(
 ) -> Result<(), String> {
     // Parse user arguments using shared infrastructure
     let parsed_args = linker_common::parse_linker_args(user_args);
+    parsed_args.require_gc_report_support(false, "RISC-V")?;
     parsed_args.validate_common_options()?;
     parsed_args.warn_unimplemented_keyword_options(0x1000)?;
     let allow_multiple_definition = parsed_args.allow_multiple_definition();
@@ -591,6 +592,7 @@ pub fn link_shared(
     implicit_libs: &[&str],
 ) -> Result<(), String> {
     let parsed_args = linker_common::parse_linker_args(user_args);
+    parsed_args.require_gc_report_support(false, "RISC-V")?;
     parsed_args.validate_common_options()?;
     parsed_args.warn_unimplemented_keyword_options(0x1000)?;
     let allow_multiple_definition = parsed_args.allow_multiple_definition();

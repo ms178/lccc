@@ -33,6 +33,8 @@ pub struct LinkerArgs {
     pub defsym_defs: Vec<(String, String)>,
     /// Enable garbage collection of unused sections (from `--gc-sections`).
     pub gc_sections: bool,
+    /// Report sections actually removed by the reachability sweep.
+    pub print_gc_sections: bool,
     /// Identical Code Folding mode from `--icf=safe|all|none`.
     ///
     /// `None` disables ICF. `Some("safe")` refuses to fold functions whose
@@ -217,6 +219,16 @@ pub struct LinkerArgs {
 }
 
 impl LinkerArgs {
+    pub fn require_gc_report_support(&self, supported: bool, path: &str) -> Result<(), String> {
+        if self.gc_sections && self.print_gc_sections && !supported {
+            Err(format!(
+                "--print-gc-sections with --gc-sections is not supported by the {path} linker path"
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
     /// GNU `--allow-multiple-definition` and `-z muldefs` are synonyms.
     /// Keep the canonical keyword in `z_other_keywords` so link modes that
     /// don't implement it still diagnose it under their warning policy.
@@ -640,6 +652,10 @@ fn apply_plain_flag(result: &mut LinkerArgs, tok: &str) -> bool {
         "--fatal-warnings" => result.fatal_warnings = true,
         "--no-fatal-warnings" => result.fatal_warnings = false,
         "--print-memory-usage" => result.print_memory_usage = true,
+        "--gc-sections" => result.gc_sections = true,
+        "--no-gc-sections" => result.gc_sections = false,
+        "--print-gc-sections" => result.print_gc_sections = true,
+        "--no-print-gc-sections" => result.print_gc_sections = false,
         _ => return false,
     }
     true

@@ -12,6 +12,22 @@ use crate::backend::elf::{
 use crate::common::fx_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 
+/// Deterministic GNU-style diagnostics in input/section order, not hash-set
+/// iteration order. Call at the GC sweep, before COMDAT/ICF/merge exclusions
+/// are combined with it: those are not garbage-collection events.
+pub fn report_gc_sections(objects: &[Elf64Object], dead: &FxHashSet<(usize, usize)>) {
+    for (oi, object) in objects.iter().enumerate() {
+        for (si, section) in object.sections.iter().enumerate() {
+            if section.size != 0 && dead.contains(&(oi, si)) {
+                lccc::cli::stderr_line(format_args!(
+                    "lccc-ld: removing unused section '{}' in file '{}'",
+                    section.name, object.source_name,
+                ));
+            }
+        }
+    }
+}
+
 /// Perform `--gc-sections`: BFS reachability from entry points, return the set
 /// of dead (unreachable) `(object_idx, section_idx)` pairs.
 ///

@@ -131,6 +131,9 @@ impl Parser {
     /// The transparent-union attribute belongs to this declaration alone and
     /// must not leak into the next one.
     fn parse_external_bare_type(&mut self, type_spec: TypeSpecifier, start: Span) -> ExternalDecl {
+        if self.attrs.parsing_inline() {
+            self.emit_error("'inline' in empty declaration", start);
+        }
         self.consume_if(&TokenKind::Semicolon);
         let is_transparent_union = self.take_transparent_union();
         let is_designated_init = self.attrs.parsing_designated_init();
@@ -1655,6 +1658,9 @@ impl Parser {
         is_extern: bool,
         start: Span,
     ) -> Declaration {
+        if self.attrs.parsing_inline() {
+            self.emit_error("'inline' in empty declaration", start);
+        }
         self.advance();
         let is_transparent_union = self.take_transparent_union();
         let is_designated_init = self.attrs.parsing_designated_init();

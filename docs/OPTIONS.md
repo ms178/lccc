@@ -76,6 +76,14 @@ A hard error, because accepting it silently would change what the artifact is (s
 
 | Option | Behaviour | Message |
 |---|---|---|
+| `-fstack-reuse=none` | source-lifetime stack reuse control is not implemented | `-fstack-reuse=none: .*not implemented` |
+| `-fstack-reuse=all` | explicit stack reuse policy is not implemented | `-fstack-reuse=all: .*not implemented` |
+| `-fstack-reuse=named_vars` | named-variable stack reuse policy is not implemented | `-fstack-reuse=named_vars: .*not implemented` |
+| `-fzero-init-padding-bits=all` | aggregate padding-zeroing control is not implemented | `-fzero-init-padding-bits=all: .*not implemented` |
+| `-fzero-init-padding-bits=unions` | union padding-zeroing control is not implemented | `-fzero-init-padding-bits=unions: .*not implemented` |
+| `-fzero-init-padding-bits=standard` | explicit standard padding-zeroing policy is not implemented | `-fzero-init-padding-bits=standard: .*not implemented` |
+| `-fvtable-verify=std` | vtable verification is not implemented | `-fvtable-verify=std: .*not implemented` |
+| `-fvtable-verify=preinit` | preinit vtable verification is not implemented | `-fvtable-verify=preinit: .*not implemented` |
 | `-static-pie` | no static PIE output | `-static-pie is not supported` |
 | `-flto` | no link-time optimization | `LTO IR production and link-time consumption are not implemented` |
 | `-fsanitize=address` | no sanitizer runtime | `-fsanitize=address is not supported` |

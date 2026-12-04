@@ -5545,12 +5545,14 @@ pub fn generate_module(
     // size-gated segments such as the Linux boot setup.
     let optimize_size = cg.optimize_for_size();
     let referenced_symbols = collect_referenced_symbols(module);
+    let split_data = cg.state_ref().data_sections;
     common::emit_data_sections(
         &mut cg.state().out,
         module,
         ptr_dir,
         pic_mode,
         optimize_size,
+        split_data,
         &referenced_symbols,
     );
     cg.state().optimize_size = optimize_size;

@@ -27,7 +27,7 @@ pub(crate) enum AttributeTarget {
     Object,
 }
 
-/// The three GCC 16.2 `-Wattributes` classes lccc distinguishes.
+/// Diagnostic/effect classes; unsupported semantic promises are refused.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum AttributeClass {
     /// GCC knows no such attribute: `directive ignored` (default-on).
@@ -39,6 +39,8 @@ pub(crate) enum AttributeClass {
     Unimplemented,
     /// lccc applies it; `target` may still reject a misplacement.
     Implemented,
+    /// A semantic promise that cannot safely be silently ignored.
+    Refused,
 }
 
 /// Names gcc-16.2.0 accepts (no `directive ignored` on a well-formed probe),
@@ -184,6 +186,22 @@ const GCC_KNOWN: &[&str] = &[
     "zero_call_used_regs",
 ];
 
+/// Not optimization hints: silently dropping these changes representation,
+/// entry-point layout, guaranteed tail calls, or stack-scrubbing security.
+/// Refusal applies to every target and both GNU attribute syntaxes. It is not
+/// a claim to implement the attribute, nor suppressible with `-w`.
+const REFUSED: &[&str] = &["hardbool", "ms_hook_prologue", "musttail", "strub"];
+
+pub(crate) fn refusal_reason(name: &str) -> &'static str {
+    match canonical(name) {
+        "hardbool" => "hardened boolean representation and trap validation",
+        "ms_hook_prologue" => "the hot-patchable entry prologue",
+        "musttail" => "guaranteed tail-call checking and lowering",
+        "strub" => "stack-scrubbing calling conventions and instrumentation",
+        _ => "the requested semantic contract",
+    }
+}
+
 /// Names the dispatcher applies (the `match` in `parse.rs`, normalized).
 /// Anything in [`GCC_KNOWN`] outside this list is [`AttributeClass::Unimplemented`].
 /// Four implemented Clang extensions (`address_space`, `diagnose_as`,
@@ -279,7 +297,9 @@ pub(crate) fn canonical(name: &str) -> &str {
 /// Classify a written attribute name for the diagnostic funnel.
 pub(crate) fn classify(name: &str) -> AttributeClass {
     let bare = canonical(name);
-    if IMPLEMENTED.contains(&bare) {
+    if REFUSED.contains(&bare) {
+        AttributeClass::Refused
+    } else if IMPLEMENTED.contains(&bare) {
         AttributeClass::Implemented
     } else if GCC_KNOWN.contains(&bare) {
         AttributeClass::Unimplemented
@@ -314,7 +334,7 @@ pub(crate) fn unimplemented_names() -> impl Iterator<Item = &'static str> {
     GCC_KNOWN
         .iter()
         .copied()
-        .filter(|n| !IMPLEMENTED.contains(n))
+        .filter(|n| !IMPLEMENTED.contains(n) && !REFUSED.contains(n))
         .filter(|n| !ABI_VERDICTS.iter().any(|(abi, _, _)| abi == n))
 }
 

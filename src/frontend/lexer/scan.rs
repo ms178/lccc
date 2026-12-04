@@ -8,9 +8,7 @@ pub struct Lexer {
     input: Vec<u8>,
     pos: usize,
     file_id: u32,
-    gnu_extensions: bool,
-    /// C23 dialect: C23 keywords and digit separators (`1'000`).
-    c23: bool,
+    dialect: crate::common::dialect::Dialect,
     at_line_start: bool,
     /// `L'x'` decodes in 16-bit units (`-fshort-wchar`) instead of 32-bit
     /// ones. Read once, when the lexer is built, so one lexer never mixes two
@@ -158,8 +156,7 @@ impl Lexer {
             input: input.bytes().collect(),
             pos: 0,
             file_id,
-            gnu_extensions: true,
-            c23: false,
+            dialect: crate::common::dialect::Dialect::new(false, true),
             at_line_start: true,
             wide_unit16: crate::common::types::short_wchar(),
             ident_pool: std::collections::HashMap::with_capacity(512),
@@ -168,12 +165,16 @@ impl Lexer {
     }
 
     pub fn set_gnu_extensions(&mut self, enabled: bool) {
-        self.gnu_extensions = enabled;
+        self.dialect.gnu = enabled;
     }
 
     /// Select the C23 dialect (keywords and digit separators).
     pub fn set_c23(&mut self, enabled: bool) {
-        self.c23 = enabled;
+        self.dialect.revision = if enabled { 202311 } else { 201710 };
+    }
+
+    pub fn set_language_revision(&mut self, revision: u32) {
+        self.dialect.revision = revision;
     }
 
     fn intern_ident(&mut self, bytes: &[u8]) -> String {
@@ -286,8 +287,7 @@ impl Lexer {
             input: text.as_bytes().to_vec(),
             pos: 0,
             file_id: 0,
-            gnu_extensions: dialect.gnu,
-            c23: dialect.c23,
+            dialect,
             at_line_start: false,
             wide_unit16,
             ident_pool: std::collections::HashMap::new(),
@@ -318,8 +318,7 @@ impl Lexer {
             input: text.as_bytes().to_vec(),
             pos: 0,
             file_id: 0,
-            gnu_extensions: true,
-            c23: false,
+            dialect: crate::common::dialect::Dialect::new(false, true),
             at_line_start: false,
             wide_unit16: false,
             ident_pool: std::collections::HashMap::new(),
@@ -559,7 +558,7 @@ impl Lexer {
     }
 
     fn lex_number(&mut self, start: usize) -> Token {
-        if self.c23 {
+        if self.dialect.c23() {
             if let Some(tok) = self.lex_number_with_separators(start) {
                 return tok;
             }
@@ -657,8 +656,7 @@ impl Lexer {
         }
         let text = String::from_utf8_lossy(&clean).into_owned();
         let mut sub = Lexer::new(&text, self.file_id);
-        sub.set_gnu_extensions(self.gnu_extensions);
-        sub.set_c23(self.c23);
+        sub.dialect = self.dialect;
         let kind = sub.lex_number(0).kind;
         if sub.pos != text.len() {
             self.emit_lex_diag(
@@ -2437,7 +2435,7 @@ impl Lexer {
         }
         self.pos = pos;
         let span = Span::new(start as u32, pos as u32, self.file_id);
-        if let Some(kw) = TokenKind::from_keyword(&name, self.gnu_extensions, self.c23) {
+        if let Some(kw) = TokenKind::from_keyword(&name, self.dialect) {
             return Some(Token::new(kw, span));
         }
         Some(Token::new(TokenKind::Identifier(name), span))
@@ -2523,23 +2521,8 @@ impl Lexer {
             let next = self.input[self.pos];
             if next == b'\'' || next == b'"' {
                 let prefix = &self.input[start..self.pos];
-                let is_wide_prefix = match text_len {
-                    1 => prefix[0] == b'L' || prefix[0] == b'u' || prefix[0] == b'U',
-                    // `u8"..."` is a C11 string prefix, but `u8'x'` is a C23
-                    // character constant (6.4.4.4) -- see
-                    // `Dialect::u8_char_literal`, which also records how gcc 16.2
-                    // and clang 23 report the pre-C23 spelling.
-                    2 => {
-                        prefix == b"u8"
-                            && (next == b'"'
-                                || crate::common::dialect::Dialect::new(
-                                    self.c23,
-                                    self.gnu_extensions,
-                                )
-                                .u8_char_literal())
-                    }
-                    _ => false,
-                };
+                let is_wide_prefix = std::str::from_utf8(prefix)
+                    .is_ok_and(|prefix| self.dialect.literal_prefix(prefix, next));
                 if is_wide_prefix {
                     if next == b'\'' {
                         // Wide/unicode char literal: value is the Unicode code point
@@ -2586,7 +2569,7 @@ impl Lexer {
             return Token::new(options_tok, span);
         }
 
-        if let Some(kw) = TokenKind::from_keyword(text, self.gnu_extensions, self.c23) {
+        if let Some(kw) = TokenKind::from_keyword(text, self.dialect) {
             Token::new(kw, span)
         } else {
             let bytes = self.input[start..self.pos].to_vec();

@@ -108,7 +108,7 @@ pub fn link_builtin(
     let args: Vec<&str> = joined.iter().map(|s| s.as_str()).collect();
     let mut defsym_defs: Vec<(String, String)> = Vec::new();
     let mut extra_lib_paths: Vec<String> = Vec::new();
-    let mut gc_sections = false;
+    let mut gc_sections = parsed_common.gc_sections;
     let mut arg_i = 0;
     while arg_i < args.len() {
         let arg = args[arg_i];
@@ -335,12 +335,18 @@ pub fn link_builtin(
     let comdat_plan = linker_common::comdat::plan_comdat(&objects);
     let mut dead_sections = comdat_plan.dead.clone();
     if gc_sections {
-        dead_sections.extend(linker_common::gc_collect_sections_elf64_full(
+        let mut roots = parsed_common.undefined_symbols.clone();
+        roots.extend(parsed_common.entry_symbol.iter().cloned());
+        let collected = linker_common::gc_collect_sections_elf64_full(
             &objects,
-            &[],
+            &roots,
             &FxHashSet::default(),
             &comdat_plan.dead,
-        ));
+        );
+        if parsed_common.print_gc_sections {
+            linker_common::report_gc_sections(&objects, &collected);
+        }
+        dead_sections.extend(collected);
     }
 
     // When gc-sections is active, remove globals that only exist in dead sections
@@ -482,6 +488,7 @@ pub fn link_shared(
     let lib_path_strings: Vec<String> = lib_paths.iter().map(|s| s.to_string()).collect();
 
     let parsed_args = linker_common::parse_linker_args(user_args);
+    parsed_args.require_gc_report_support(false, "AArch64 shared")?;
     objects.set_allow_multiple_definition(parsed_args.allow_multiple_definition());
     parsed_args.validate_common_options()?;
     parsed_args.warn_unimplemented_keyword_options(super::types::PAGE_SIZE)?;

@@ -477,10 +477,7 @@ fn scan_pp_char_token(bytes: &[u8], start: usize, model: CharModel) -> (ExprToke
             .unwrap_or(bytes.len() - start);
     let end = skip_literal_bytes(bytes, quote, b'\'').min(bytes.len());
     let wide_unit16 = model.wchar == Wchar::UShort;
-    let dialect = crate::common::dialect::Dialect::new(
-        super::utils::c23_dialect(),
-        super::utils::gnu_dialect(),
-    );
+    let dialect = super::utils::dialect();
     let value = Lexer::character_constant(bytes_to_str(bytes, start, end), wide_unit16, dialect)
         .and_then(|kind| char_constant_operand(&kind, model))
         .unwrap_or((0, false));

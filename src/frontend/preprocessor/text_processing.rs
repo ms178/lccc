@@ -429,6 +429,15 @@ fn contains_comment_marker(bytes: &[u8]) -> bool {
     false
 }
 
+/// A source `//` removed in phase 3. Only strict C90 collects these; phase 4
+/// decides whether its group is active, so skipped source never diagnoses.
+pub(super) struct LineComment {
+    pub stripped_offset: usize,
+    pub joined_offset: usize,
+    pub joined_line: usize,
+    pub column: usize,
+}
+
 impl Preprocessor {
     /// Check if a line has unbalanced parentheses, indicating a multi-line
     /// macro invocation that needs to be joined with subsequent lines.
@@ -490,9 +499,10 @@ impl Preprocessor {
     /// collapsed comments shift line numbering (the pipeline re-synchronizes
     /// after the line) and need the map. Uses raw byte operations to
     /// preserve UTF-8 sequences in string literals.
-    pub(super) fn strip_block_comments(
-        source: &str,
-    ) -> (std::borrow::Cow<'_, str>, Option<Vec<CommentSegments>>) {
+    pub(super) fn strip_block_comments<'a>(
+        source: &'a str,
+        mut line_comments: Option<&mut Vec<LineComment>>,
+    ) -> (std::borrow::Cow<'a, str>, Option<Vec<CommentSegments>>) {
         let bytes = source.as_bytes();
         let len = bytes.len();
 
@@ -643,6 +653,26 @@ impl Preprocessor {
                     }
                 }
                 b'/' if i + 1 < len && bytes[i + 1] == b'/' => {
+                    if let Some(comments) = line_comments.as_deref_mut() {
+                        if starts_directive(&result[line_start..]) {
+                            // GCC's strict C90 directives tokenize these as
+                            // two division operators, NOT a comment. Preserve
+                            // their token boundary through macro rescan and
+                            // the later C lexer (`#define X / / text`).
+                            result.extend_from_slice(b"/ /");
+                            i += 2;
+                            continue;
+                        }
+                        comments.push(LineComment {
+                            stripped_offset: result.len(),
+                            joined_offset: i,
+                            joined_line: src_line,
+                            column: i - line_start_joined + 1,
+                        });
+                        // Keep an otherwise empty final line in `.lines()` so
+                        // a comment-only file still gets its C90 diagnostic.
+                        result.push(b' ');
+                    }
                     // Line comment - skip to end of line.
                     i += 2;
                     while i < len && bytes[i] != b'\n' {
@@ -1040,7 +1070,7 @@ mod tests {
     #[test]
     fn ordinary_line_comments_are_split_without_a_line_map() {
         let (text, map) =
-            Preprocessor::strip_block_comments("int a; /* x\n  y */ int b;\nint c;\n");
+            Preprocessor::strip_block_comments("int a; /* x\n  y */ int b;\nint c;\n", None);
         // The tail keeps its column: 6 spaces stand for the comment's bytes
         // on its last line (`  y */`), then the source's own space.
         assert_eq!(text, "int a; \n       int b;\nint c;\n");
@@ -1050,7 +1080,7 @@ mod tests {
     #[test]
     fn directive_comments_collapse_and_need_the_line_map() {
         let (text, map) =
-            Preprocessor::strip_block_comments("int a;\n#if 1 /* x\n */ && 1\nint b;\n");
+            Preprocessor::strip_block_comments("int a;\n#if 1 /* x\n */ && 1\nint b;\n", None);
         assert_eq!(text, "int a;\n#if 1   && 1\nint b;\n");
         let map = map.expect("a collapsed comment shifts lines");
         assert_eq!(map.len(), 4, "one entry per output line");
@@ -1062,7 +1092,8 @@ mod tests {
     fn line_map_activated_mid_file_starts_at_the_current_line() {
         // The first collapse happens on output line 1, whose bytes before
         // the comment are on joined line 1 (not 0, the map's initial entry).
-        let (_, map) = Preprocessor::strip_block_comments("int a;\n#define X 1 /* x\n */ + 2\n");
+        let (_, map) =
+            Preprocessor::strip_block_comments("int a;\n#define X 1 /* x\n */ + 2\n", None);
         let map = map.expect("collapsed");
         let CommentSegments::Mapped(points) = &map[1] else {
             panic!("line 1 has a breakpoint: {:?}", map[1]);

@@ -69,6 +69,61 @@ pub(super) const CONTRACTS: &[Contract] = &[
         rationale: "Split-stack instrumentation is not implemented.",
         probe_id: None,
     },
+    // Explicit artifact/security contracts (MB-01). No silent tolerance.
+    Contract {
+        spelling: "-fstack-reuse=all",
+        class: Class::Refused,
+        rationale: "Requested source-lifetime stack reuse policy is not implemented across lowering and frame allocation.",
+        probe_id: None,
+    },
+    Contract {
+        spelling: "-fstack-reuse=named_vars",
+        class: Class::Refused,
+        rationale: "Requested source-lifetime stack reuse policy is not implemented across lowering and frame allocation.",
+        probe_id: None,
+    },
+    Contract {
+        spelling: "-fstack-reuse=none",
+        class: Class::Refused,
+        rationale: "Requested source-lifetime stack reuse policy is not implemented across lowering and frame allocation.",
+        probe_id: None,
+    },
+    Contract {
+        spelling: "-fzero-init-padding-bits=standard",
+        class: Class::Refused,
+        rationale: "Requested aggregate padding-zeroing policy is not implemented.",
+        probe_id: None,
+    },
+    Contract {
+        spelling: "-fzero-init-padding-bits=unions",
+        class: Class::Refused,
+        rationale: "Requested aggregate padding-zeroing policy is not implemented.",
+        probe_id: None,
+    },
+    Contract {
+        spelling: "-fzero-init-padding-bits=all",
+        class: Class::Refused,
+        rationale: "Requested aggregate padding-zeroing policy is not implemented.",
+        probe_id: None,
+    },
+    Contract {
+        spelling: "-fvtable-verify=std",
+        class: Class::Refused,
+        rationale: "Vtable verification instrumentation and runtime are not implemented.",
+        probe_id: None,
+    },
+    Contract {
+        spelling: "-fvtable-verify=preinit",
+        class: Class::Refused,
+        rationale: "Vtable verification instrumentation and runtime are not implemented.",
+        probe_id: None,
+    },
+    Contract {
+        spelling: "-fvtable-verify=none",
+        class: Class::Inert,
+        rationale: "No vtable verification is emitted; explicitly selects that default.",
+        probe_id: Some("probe-vtable-verify-none"),
+    },
     // --- Inert: accepted for compatibility, provably no effect ---
     Contract {
         spelling: "-fno-lto",

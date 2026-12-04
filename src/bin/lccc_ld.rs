@@ -368,6 +368,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut relocatable = false;
     let mut emit_relocs = false;
     let mut gc_sections = false;
+    let mut print_gc_sections = false;
     let mut is_pie = false;
     let mut is_static = false;
     let mut build_id_style = lccc::linker_entry::BuildIdStyle::None;
@@ -645,6 +646,10 @@ fn run(args: &[String]) -> Result<(), String> {
             "--no-gc-sections" => {
                 gc_sections = false;
                 passthrough.push("-Wl,--no-gc-sections".to_string());
+            }
+            "--print-gc-sections" | "--no-print-gc-sections" => {
+                print_gc_sections = a == "--print-gc-sections";
+                passthrough.push(a.to_string());
             }
             "--no-undefined" => {
                 // Script links resolve every non-weak relocation eagerly.
@@ -943,8 +948,8 @@ fn run(args: &[String]) -> Result<(), String> {
                     // Accepted but NOT implemented.  These change the image
                     // (or a diagnostic the user asked for), so ignoring them
                     // silently is worse than saying so: the caller believes it
-                    // got SysV+GNU hash tables, sorted sections, or a
-                    // --print-gc-sections listing and got none of them.  Warn
+                    // got sorted sections or the requested listing and got
+                    // none of them. Warn
                     // once per distinct option rather than per invocation so a
                     // recursive make does not scroll them off the screen.
                     unimplemented_warnings.push(a.to_string());
@@ -1188,6 +1193,7 @@ fn run(args: &[String]) -> Result<(), String> {
         let extras = lccc::linker_entry::ScriptLinkExtras {
             build_id_style,
             print_memory_usage,
+            print_gc_sections,
             orphan_handling,
             fatal_warnings,
             allow_multiple_definition,
