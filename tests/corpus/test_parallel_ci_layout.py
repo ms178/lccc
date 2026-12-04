@@ -275,7 +275,7 @@ class ParallelLayout(unittest.TestCase):
             ],
         })
         evidence = research['jobs']['evidence']
-        self.assertEqual(evidence['env']['LCCC_CI_SWAP_SIZE'], '4G')
+        self.assertEqual(evidence['env']['LCCC_CI_SWAP_SIZE'], '8G')
         steps = evidence['steps']
         pin = next(i for i, step in enumerate(steps)
                    if step.get('name') == 'Select exact Clang 23.1.6 for all research comparisons')

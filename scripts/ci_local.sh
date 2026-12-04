@@ -369,8 +369,13 @@ ipa_pta_live_range() (
         --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
         --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
         --icx "$icx" --reps 9 --output target/ipa-lrs-report.json
+    python3 tests/regression/check_frontend_scaling.py \
+        --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
+        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --icx "$icx" --reps 9 --output target/frontend-scaling.json
 )
 gate "ipa-lrs-oracle-preflight" fast python3 tests/corpus/test_ipa_lrs_oracles.py
+gate "frontend-scaling-harness" fast python3 tests/corpus/test_frontend_scaling.py
 gate "ipa-pta-live-range" fast ipa_pta_live_range
 
 gate "default-isa-policy" fast \

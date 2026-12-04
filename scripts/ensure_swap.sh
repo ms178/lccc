@@ -108,8 +108,8 @@ swapon_err=$(mktemp "${TMPDIR:-/tmp}/lccc-swapon.XXXXXX")
 trap 'rm -f "$swapon_err"' EXIT
 if ! "${privilege[@]}" /sbin/swapon "$swapfile" 2>"$swapon_err"; then
     # Some sandboxes (unprivileged containers, no CAP_SYS_ADMIN) refuse
-    # swapon even as root. The 4G file is still useful as a tmp spill
-    # target; do not fail the compiler build.
+    # swapon even as root. Keep the file for a later privileged retry;
+    # it is NOT active swap and cannot absorb memory pressure.
     echo "warning: swapon $swapfile failed (continuing without swap): $(tr '\n' ' ' <"$swapon_err")" >&2
     exit 0
 fi

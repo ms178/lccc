@@ -20,6 +20,7 @@ mod contract_warnings;
 mod conversion_warnings;
 mod declaration_warnings;
 mod expression_warnings;
+mod integer_range;
 mod flow;
 mod format_warnings;
 mod return_local_addr;

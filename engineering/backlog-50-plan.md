@@ -5,8 +5,10 @@
 Baseline: merged PR #1229, `0168f642d6ff13035a75bb2aa58392193ca65f0f`.
 The previous delivery is not part of this diff. The saved fastbuild compiler's
 SHA-256 is `7d6f4cf0dd0ec6694dcd50106feef576547617a6fe6f3c587e2aa0fcaed53227`.
-The 4 GiB swap file is active. Builds use explicit `LCCC_SWAP_SIZE=4G`, fastbuild,
-one job and denied Rust warnings. Only targeted local gates are run; hosted CI
+The initial measurements used the then-required 4 GiB swap file. Current builds
+use explicit `LCCC_SWAP_SIZE=8G`, fastbuild, one job and denied Rust warnings.
+The follow-up audit is in `docs/reviews/backlog-50-redteam.md`.
+Only targeted local gates are run; hosted CI
 is the final gate, not an unexecuted full local suite.
 
 Screening independently compiled 50 source probes with the baseline and GCC

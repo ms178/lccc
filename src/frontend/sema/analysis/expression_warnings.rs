@@ -3,6 +3,7 @@
 //! GCC c-warn/c-typeck and Clang SemaChecking informed the independent rules;
 //! the executed GCC 16.2 fixtures, not git-HEAD implementation details, are the
 //! compatibility contract. Side effects and volatile accesses are never equated.
+use super::integer_range::{IntegerComparison, Relation};
 use super::{SemanticAnalyzer, gcc_format_type_name};
 use crate::common::error::WarningKind as W;
 use crate::common::source::Span;
@@ -12,9 +13,11 @@ use crate::frontend::parser::ast::{BinOp, Expr, UnaryOp};
 /// Structural equality without source locations. Use only after the caller
 /// establishes whether side effects are allowed (identical branches) or forbidden
 /// (self comparison). An explicit worklist avoids a second recursive AST walk.
-pub(super) fn same_expression(a: &Expr, b: &Expr) -> bool {
-    let mut work = vec![(a, b)];
-    while let Some((a, b)) = work.pop() {
+pub(super) fn same_expression(mut a: &Expr, mut b: &Expr) -> bool {
+    // Most comparisons fail at the root or compare two leaves. Allocate a
+    // worklist only when equal non-leaf shapes actually require one.
+    let mut work = Vec::new();
+    loop {
         match (a, b) {
             (Expr::Identifier(x, _), Expr::Identifier(y, _))
             | (Expr::StringLiteral(x, _), Expr::StringLiteral(y, _))
@@ -68,8 +71,9 @@ pub(super) fn same_expression(a: &Expr, b: &Expr) -> bool {
             }
             _ => return false,
         }
+        let Some(next) = work.pop() else { return true };
+        (a, b) = next;
     }
-    true
 }
 
 /// Candidate bucket key only: collisions are always checked structurally.
@@ -196,23 +200,23 @@ impl SemanticAnalyzer {
                     && !self.expression_from_macro(b)
                 {
                     let word = if op == BinOp::LogicalAnd { "and" } else { "or" };
-                    let message = if !matches!(a, Expr::BinaryOp(op, ..) if op.is_comparison())
+                    let message = if !matches!(a, Expr::BinaryOp(op, ..) if IntegerComparison::accepts(*op))
                         && !matches!(a, Expr::UnaryOp(UnaryOp::LogicalNot, ..))
+                        && self
+                            .integer_for_warning(b)
+                            .is_some_and(|n| n != 0 && n != 1)
                         && self.integer_for_warning(a).is_none()
                         && self
                             .expr_type_checker()
                             .infer_expr_ctype(a)
                             .is_some_and(|t| t.is_integer())
-                        && self
-                            .integer_for_warning(b)
-                            .is_some_and(|n| n != 0 && n != 1)
                     {
                         Some(format!("logical '{word}' applied to non-boolean constant"))
-                    } else if self.integer_for_warning(a).is_none()
-                        && self.integer_for_warning(b).is_none()
+                    } else if same_expression(a, b)
                         && !self.has_side_effects(a)
                         && !self.has_side_effects(b)
-                        && same_expression(a, b)
+                        && self.integer_for_warning(a).is_none()
+                        && self.integer_for_warning(b).is_none()
                     {
                         Some(format!("logical '{word}' of equal expressions"))
                     } else {
@@ -556,7 +560,14 @@ impl SemanticAnalyzer {
                 self.note_address_declaration(name);
             }
         }
-        if !self.warning_on(W::IntInBoolContext, expr.span()) || self.expression_from_macro(expr) {
+        // Other shapes cannot produce this warning. In particular, do not
+        // repeatedly constant-fold every prefix of a flat &&/|| chain.
+        if !matches!(
+            expr,
+            Expr::BinaryOp(BinOp::Mul | BinOp::Shl, ..) | Expr::Conditional(..)
+        ) || !self.warning_on(W::IntInBoolContext, expr.span())
+            || self.expression_from_macro(expr)
+        {
             return;
         }
         if self.integer_for_warning(expr).is_some() {
@@ -602,10 +613,10 @@ impl SemanticAnalyzer {
         let (Expr::BinaryOp(ca, xa, ya, _), Expr::BinaryOp(cb, xb, yb, _)) = (a, b) else {
             return None;
         };
-        if !ca.is_comparison()
-            || !cb.is_comparison()
-            || self.has_side_effects(xa)
+        if !IntegerComparison::accepts(*ca)
+            || !IntegerComparison::accepts(*cb)
             || !same_expression(xa, xb)
+            || self.has_side_effects(xa)
         {
             return None;
         }
@@ -614,44 +625,61 @@ impl SemanticAnalyzer {
         if !ty.is_integer() {
             return None;
         }
-        // Partition the integer domain at each comparison endpoint. Truth is
-        // constant inside every partition; checking each adjacent endpoint is
-        // an exact finite proof, not an optimizer range guess.
-        let bits = ty.size_ctx(&*self.result.type_context.borrow_struct_layouts()) * 8;
-        if bits >= 128 {
+        // Use the actual source value domain, including narrow bit-fields and
+        // _Bool, but convert each predicate independently. Its common type can
+        // differ from the other predicate's (e.g. x < 1U || x > -1).
+        let checker = self.expr_type_checker();
+        let bits = if ty == CType::Bool {
+            1
+        } else {
+            checker.expr_bitfield_width(xa).unwrap_or(
+                (ty.size_ctx(&*self.result.type_context.borrow_struct_layouts()) * 8) as u32,
+            )
+        };
+        if bits == 0 || bits >= 127 {
             return None;
         }
-        let (lo, hi) = if ty.is_signed() {
+        let domain = if ty.is_signed() {
             (-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1)
         } else {
             (0, (1_i128 << bits) - 1)
         };
-        let mut points = vec![lo, hi];
-        for v in [va, vb] {
-            for n in [v.checked_sub(1), Some(v), v.checked_add(1)]
-                .into_iter()
-                .flatten()
-            {
-                if n >= lo && n <= hi {
-                    points.push(n);
-                }
+        let promoted = checker.bitfield_promoted_ctype(xa, &ty);
+        let predicate = |op, constant: &Expr, value| {
+            let constant_ty = checker.infer_expr_ctype(constant)?;
+            if !constant_ty.is_integer() {
+                return None;
             }
-        }
-        let left: Vec<_> = points.iter().map(|&x| comparison(*ca, x, va)).collect();
-        let right: Vec<_> = points.iter().map(|&x| comparison(*cb, x, vb)).collect();
-        if left.iter().all(|v| *v == left[0]) || right.iter().all(|v| *v == right[0]) {
-            return None;
-        }
+            let common = CType::usual_arithmetic_conversion(&promoted, &constant_ty);
+            let bits =
+                (common.size_ctx(&*self.result.type_context.borrow_struct_layouts()) * 8) as u32;
+            // GCC does not diagnose the negative preimage of an out-of-range
+            // unsigned endpoint (x == UINT_MAX versus x == -1). The proof
+            // helper supports it, but do not broaden the source-warning policy.
+            if ty.is_signed() && common.is_unsigned() && !(domain.0..=domain.1).contains(&value) {
+                return None;
+            }
+            IntegerComparison::new(op, value, bits, common.is_unsigned())
+        };
+        let relation = super::integer_range::relation(
+            domain,
+            predicate(*ca, ya, va)?,
+            predicate(*cb, yb, vb)?,
+        )?;
         let word = if op == BinOp::LogicalAnd { "and" } else { "or" };
-        if left == right {
-            return Some(format!("logical '{word}' of equal expressions"));
-        }
-        if op == BinOp::LogicalAnd && left.iter().zip(&right).all(|(a, b)| !(*a && *b)) {
-            Some("logical 'and' of mutually exclusive tests is always false".into())
-        } else if op == BinOp::LogicalOr && left.iter().zip(&right).all(|(a, b)| *a || *b) {
-            Some("logical 'or' of collectively exhaustive tests is always true".into())
-        } else {
-            None
+        match relation {
+            // Signed x < 3 and x <= 2 are equivalent, but GCC suppresses this
+            // spelling pair rather than warning after its canonicalization.
+            Relation::Equal if !ty.is_signed() || (ca == cb && va == vb) => {
+                Some(format!("logical '{word}' of equal expressions"))
+            }
+            Relation::Disjoint | Relation::Complementary if op == BinOp::LogicalAnd => {
+                Some("logical 'and' of mutually exclusive tests is always false".into())
+            }
+            Relation::Exhaustive | Relation::Complementary if op == BinOp::LogicalOr => {
+                Some("logical 'or' of collectively exhaustive tests is always true".into())
+            }
+            _ => None,
         }
     }
 }

@@ -105,6 +105,8 @@ def semantics():
         ("logical-bool-mask","int f(_Bool x){return x&&8;}"),
         ("logical-reversed-mask","int f(int x){return 8&&x;}"),
         ("logical-one","int f(int x){return x&&1;}"),
+        ("logical-chain-bool-and","int f(int x,int y){return (x&&y)&&8;}"),
+        ("logical-chain-bool-or","int f(int x,int y){return (x||y)||8;}"),
         ("logical-calls","int g(void);int f(void){return g()&&g();}"),
         ("logical-volatile","volatile int x;int f(void){return x&&x;}"),
         ("logical-range","int f(int x){return x>2&&x<1;}"),
@@ -218,6 +220,41 @@ def semantics():
     return out
 
 
+def range_boundaries():
+    """Live-oracle signedness/LP64/ILP32 matrix, including silent controls.
+
+    These are diagnostic precision tests, not a claim of universal GCC range
+    folding equivalence. Every row executes on all four supported backends.
+    """
+    types = ('int', 'unsigned int', 'long', 'unsigned long', 'long long',
+             'unsigned long long', 'signed char', 'unsigned char', '_Bool')
+    endpoints = (
+        ('<', '1U', '>', '-1'), ('<', '0U', '>=', '0'),
+        ('<', '1U', '<', '-1'), ('>', '-1U', '<', '0'),
+        ('>=', '2147483648U', '<', '0'), ('<', '2147483648U', '>=', '0'),
+        ('==', '-1U', '==', '-1'), ('<', '1UL', '>', '-1L'),
+        ('<', '1ULL', '>', '-1LL'), ('<', '0xffffffffU', '==', '-1'),
+        ('>=', '0UL', '<', '0'), ('<', '3', '<=', '2'),
+        ('>', '2U', '<', '1'), ('<', '3U', '>=', '3'),
+    )
+    rows = []
+    for ty in types:
+        for index, (a, n, b, m) in enumerate(endpoints):
+            for logical in ('&&', '||'):
+                rows.append(Case(6, f'converted-range/{ty}/{index}/{logical}',
+                                 f'int f({ty} x){{return x {a} {n} {logical} x {b} {m};}}',
+                                 ('-Wlogical-op',)))
+    for ty in ('signed', 'unsigned'):
+        for width in (1, 7, 31, 32):
+            for logical in ('&&', '||'):
+                for comparison in ('< -1', '> -1'):
+                    rows.append(Case(6, f'converted-range/bitfield/{ty}/{width}/{logical}/{comparison}',
+                                     f'struct S{{{ty} x:{width};}}; '
+                                     f'int f(struct S s){{return s.x < 1U {logical} s.x {comparison};}}',
+                                     ('-Wlogical-op',)))
+    return rows
+
+
 def policy():
     rows=[]
     for case in ANCHORS:
@@ -252,7 +289,7 @@ def main():
     version=subprocess.check_output([ns.gcc,'-dumpfullversion'],text=True).strip()
     if version!='16.2.0':raise SystemExit('requires GCC 16.2.0, not '+version)
     selected=set(map(int,ns.items.split(','))) if ns.items else None
-    cases=[c for c in ANCHORS+semantics()+policy() if selected is None or c.item in selected]
+    cases=[c for c in ANCHORS+semantics()+range_boundaries()+policy() if selected is None or c.item in selected]
     lccc=str(Path(ns.lccc).resolve())
     targets=[('x86_64',lccc,[])]
     for name,filename,flags in [('i686','lccc-i686',[]),('aarch64','lccc-arm',[]),('riscv64','lccc-riscv',[])]:
@@ -269,7 +306,7 @@ def main():
             r=subprocess.run(cmd,env=ENV,capture_output=True,text=True,timeout=40)
             return r.returncode,signature(r.stderr),r.stderr
         for case in cases:
-            for arch,compiler,flags in targets if case in ANCHORS else targets[:1]:
+            for arch,compiler,flags in targets if case in ANCHORS or case.name.startswith("converted-range/") else targets[:1]:
                 gcc=run(ns.gcc,case.source,case.flags,arch)
                 got=run(compiler,case.source,(*flags,*case.flags),arch)
                 ok=gcc[:2]==got[:2] and (not case.positive or bool(gcc[1]))

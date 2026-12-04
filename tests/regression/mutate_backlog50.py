@@ -2,7 +2,7 @@
 """Opt-in compiled missing-effect mutation for backlog50's 25 selected items.
 
 One compound implementation mutant, not 25 independent builds. Compiles the
-actual Rust changes with fastbuild/4 GiB swap and uses the ordinary live GCC
+actual Rust changes with fastbuild/8 GiB swap and uses the ordinary live GCC
 source gates. Preserves negative source controls and byte-identical object
 artifacts. Restores exact source bytes and all six production binaries even on
 failure; Cargo caches are not restored. Never runs during normal test discovery.
@@ -45,6 +45,7 @@ def edits():
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--run',action='store_true');ap.add_argument('--self-test',action='store_true')
+    ap.add_argument('--baseline',default='target/backlog-50/base/lccc',help='preserved compiler for artifact controls')
     ap.add_argument('--work-dir',type=Path,default=ROOT/'target/backlog50-mutation')
     ns=ap.parse_args();mutations=edits()
     if ns.self_test:
@@ -60,14 +61,14 @@ def main():
     for binary in BINS:
         shutil.copy2(ROOT/'target/fastbuild'/binary,saved/binary)
         hashes[binary]=sha((saved/binary).read_bytes())
-    env=dict(os.environ,LC_ALL='C',LCCC_SWAP_SIZE='4G',LCCC_BUILD_JOBS='1',CARGO_BUILD_JOBS='1')
+    env=dict(os.environ,LC_ALL='C',LCCC_SWAP_SIZE='8G',LCCC_BUILD_JOBS='1',CARGO_BUILD_JOBS='1')
     env.pop('LCCC_STRICT_OPTIONS',None)
     def gates(stage):
         all_rows=[];statuses={}
         for kind in ['expressions','contracts','followups']:
             output=work/f'{stage}-{kind}.json'
             cmd=[sys.executable,f'tests/regression/check_backlog50_{kind}.py','--require-cross','--json',str(output)]
-            if kind=='followups':cmd+=['--baseline','target/backlog-50/base/lccc']
+            if kind=='followups':cmd+=['--baseline',ns.baseline]
             with (work/f'{stage}-{kind}.log').open('w') as log:
                 r=subprocess.run(cmd,cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT,timeout=300)
             if r.returncode not in (0,1) or not output.is_file():raise AssertionError(f'{stage}/{kind}: missing evidence or unexpected status {r.returncode}')

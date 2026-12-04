@@ -2,6 +2,10 @@
 
 ## Scope and verdict
 
+The counts and 4 GiB measurements below describe the recorded implementation
+revision, not later reruns. See [the follow-up red-team review](backlog-50-redteam.md)
+for converted-range correctness, frontend profiling and current 8 GiB validation.
+
 Base: `0168f642d6ff13035a75bb2aa58392193ca65f0f` (merged PR #1229).
 Implementation: `17de22b08e8363cfd5aae5e2921c7714ecf43221`, including
 the hosted-CI root-cause repairs and numeric format-index hardening. This is a **new** 25-item delivery, not a recount
@@ -195,5 +199,6 @@ These repairs are additional follow-ups, not extra items in the selected 25.
 Machine-readable execution counts, per-item before/after anchors, binary/source
 hashes and the compiled mutation summary are in
 `engineering/evidence/backlog-50/final.json` and `compiled-mutation.json`.
-Historical stage files are explicitly intermediate; use `final.json` for the
-current local verdict. Hosted current-head results are recorded separately.
+Historical stage files are explicitly intermediate; `final.json` describes the
+recorded implementation above. Later validation is in the linked red-team review.
+Hosted current-head results are recorded separately.

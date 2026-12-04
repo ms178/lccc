@@ -107,7 +107,8 @@ jobs:
       RUSTUP_TOOLCHAIN: stable
       CARGO_BUILD_JOBS: "2"
       RUSTFLAGS: -D warnings
-      LCCC_CI_SWAP_SIZE: 4G
+      LCCC_CI_SWAP_SIZE: 8G
+      LCCC_SWAP_SIZE: 8G
       BASELINE_REF: ${{ inputs.baseline_ref || github.event.pull_request.base.sha || 'main' }}
       # Cover P-core and E-core outliers independently identified by the
       # hybrid report, including long-running branch, allocator and string
