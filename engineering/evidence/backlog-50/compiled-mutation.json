@@ -1,18 +1,18 @@
 {
   "schema": 1,
   "experiment": "one compiled compound missing-effect mutant; not 25 independent builds",
-  "head": "c816dafafa42a035eed9ecb937b3764d28020e88",
+  "head": "17de22b08e8363cfd5aae5e2921c7714ecf43221",
   "validated_sha256": {
-    "lccc": "1cc097d08a1da8e995656ae27ac8d6b81f25a5a9cbc4f9dd49754041686f211c",
-    "lccc-x86": "d7321054c822bf668581aedda78cb6d09908066e81165fef8263789922c1e137",
-    "lccc-i686": "4ed13053ba679c096ad93401578403681e717de014e1420017ac61745f8e3816",
-    "lccc-arm": "490b5e7fb50269672fa8f7f854ed58b336e38a996c270bd0f79a67870313def9",
-    "lccc-riscv": "943280cb9f21e74323e2ba2c54872d48db45312986072f68d5fbb50e0db63dc5",
-    "lccc-ld": "9f67a5a4d45c349381cb65aca7c144858a6be76258dc94b8ba9475f402c5c614"
+    "lccc": "ed48edf61f2973d837dc1b417b83b5b838b201d020ed55319fc7b10575534a64",
+    "lccc-x86": "417a1910d0f261d98155bf30d6949331bb81f14bd0fc6234334b437cd2eea6d6",
+    "lccc-i686": "243ea8802c1b6c3b5bdf97662a82308ba24624db199ebf96594c9f427575eda8",
+    "lccc-arm": "90322da32cbfb5698a551feb2bc8e25d255e1ab036bf8acfab5e19c03ac2ec31",
+    "lccc-riscv": "a5179ed4498dc1a926f309c12237741afec848aa1af3a44669af57d2e0ba9f96",
+    "lccc-ld": "da015c38eddb4d02294eb0c899b5c095001b068b7f0cc9529f6703ad70684195"
   },
-  "mutant_lccc_sha256": "f6ab9197dd758b0be32c8feff74a9bb9edec10433cd6f4beefffa1ed6410dfe5",
-  "validated_rows": 1230,
-  "failed_effect_assertions": 587,
+  "mutant_lccc_sha256": "6ecedd62cda2ec622e52c6c6f53cbfa96d4f5e9d263a54e3f6ed9d169be10215",
+  "validated_rows": 1285,
+  "failed_effect_assertions": 632,
   "negative_source_controls": 29,
   "artifact_controls": 64,
   "source_mutations": {
@@ -21,8 +21,8 @@
       "after_sha256": "e4b40cb7cfac42df704924d5b8dcf457a2bca65b9873bdeb188aec4318d24bb9"
     },
     "src/frontend/sema/analysis.rs": {
-      "before_sha256": "9969af647f839858bcfa4f7ce0573b30530d27ebf76285449581558ef1bfb698",
-      "after_sha256": "5b21d43dc1300778d1e38f66b3484404910c8cc01cbf9180a927cde1db262179"
+      "before_sha256": "36688c097118738344ff8215b1a55f3e66ecc0c8d289b9a5a5ae6acb379cf953",
+      "after_sha256": "dad8c341ff9d1ce8ea0b71d12953f364594a704403f8221b80a4a35e0009e6ca"
     }
   },
   "items": [
@@ -226,7 +226,7 @@
     },
     {
       "item": 23,
-      "failed_assertions": 98,
+      "failed_assertions": 143,
       "example": {
         "gate": "contracts",
         "name": "format-custom",

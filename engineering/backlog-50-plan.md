@@ -68,7 +68,9 @@ individual assertions.
 
 ## Completion status
 
-The 25 bounded effects and their K&R/paste follow-ups are implemented. Live GCC
+The 25 bounded effects and their K&R/paste follow-ups are implemented. Hosted-CI
+record-clone/audit failures and the numeric format-operand follow-up are repaired
+without weakening gates or changing nesting limits. Live GCC
 source gates, four-target anchors, source/ABI identity controls and one compiled
 compound mutation are recorded in `docs/reviews/backlog-50.md` and
 `engineering/evidence/backlog-50/final.json`. Root backlog edits remove only

@@ -3,12 +3,12 @@
 ## Scope and verdict
 
 Base: `0168f642d6ff13035a75bb2aa58392193ca65f0f` (merged PR #1229).
-Implementation: `fbc289ad` plus the durable
-benchmark precision extension. This is a **new** 25-item delivery, not a recount
+Implementation: `17de22b08e8363cfd5aae5e2921c7714ecf43221`, including
+the hosted-CI root-cause repairs and numeric format-index hardening. This is a **new** 25-item delivery, not a recount
 of the previous PR. MB-12, GP-04, GP-09 and GP-12 remain open parent programmes.
 Root `backlog.md` now describes their residual work, not a completion log.
 
-Local effect gates passed **510 expression + 500 contract + 220 follow-up
+Local effect gates passed **510 expression + 552 contract + 223 follow-up
 checks**. The latter includes 90 benchmark translation units compiled under
 `-O2 -Wall -Wextra` with their checked-in ISA flags: all 90 compile with GCC,
 preserved baseline and candidate; there are **zero candidate-only diagnostics
@@ -47,14 +47,14 @@ Inputs live in the source gates/JSON fixture, not generated candidate verdicts.
 | 20 | `-Wwrite-strings` qualifier semantics rather than mere flag acceptance | 46 | 52 | 35 |
 | 21 | `sizeof` misuse: pointer division, adjusted parameters and memory-call sizes | 48 | 63 | 38 |
 | 22 | Nonnull call/parameter contracts and their independent warning policies | 43 | 51 | 28 |
-| 23 | Format checking: annotated calls, scanf, format_arg, invalid/extra/empty formats and format=2 subfamilies | 111 | 197 | 98 |
+| 23 | Format checking: annotated calls, scanf, format_arg, invalid/extra/empty formats and format=2 subfamilies | 156 | 249 | 143 |
 | 24 | Deprecated/unavailable typedef, tag and member uses with lexical identity | 66 | 80 | 66 |
 | 25 | Result contracts carried by function types through members, casts and returned pointers | 39 | 57 | 40 |
 
 The mutation is **one compiled compound mutant**, not 25 independent builds.
 It removes the warning emissions/use constraints and real write-strings
 qualification in Rust, fastbuilds all drivers, and is rejected for **25/25
-selected effects (587 assertions)**. **29 negative source controls and 64
+selected effects (632 assertions)**. **29 negative source controls and 64
 object-identity controls survive.** Exact source bytes and all six validated
 binaries are restored in a `finally` block and verified by SHA-256. The ordinary
 gates do not run this source-mutating experiment during CI.
@@ -126,13 +126,55 @@ is presented as execution or as an independent reviewer's approval.
   profile with incremental disabled/debug=0 passed on this memory-constrained
   host. No warning suppression or test deletion was used.
 
+## Hosted-CI root causes and bounded parsing repairs
+
+- **Deep record clone:** the pre-repair head aborted on the existing named
+  50,000-level record case; the preserved baseline returned a clean depth error.
+  GDB stopped at recursive `TypeSpecifier` / `StructFieldDecl` cloning and
+  located the root in `Parser::record_typedef_details`, before sema's depth guard.
+  The parser only needs size, scalar-vector eligibility and struct classification,
+  not a second owned record AST. Its cache now holds three small copied facts;
+  exact unresolved layouts still defer to sema and lexical scopes restore the
+  outer facts. Increasing the stack or lowering the accepted depth would mask
+  the problem; neither was done. **14 robustness cases and all 18 parser-depth
+  controls pass**, including the legal-depth floor. Five new cache units pin
+  ownership, alias, pointer/function, overflow and deferred-local behavior.
+- **Unchanged audit ratchet:** the new format routine and expanded expression
+  dispatcher crossed the established size limits. The routines are split along
+  policy, grammar, target-type and assignment-constraint boundaries. A parser
+  `expect` call (not a Rust unwrap) now uses the shared closing-token recovery
+  routine with its opening span. The ratchet is unchanged: hot panic-site
+  census **93**, functions over 300 lines **232**, over 500 **96**. The entire
+  13-part parameter-home/cross-ISA contract gate passes again.
+- **Format operand arithmetic and grammar:** review found zero/out-of-range/
+  huge operand numbers reaching unchecked prefix addition and misleading
+  argument diagnostics. Range validation precedes checked arithmetic; a sparse
+  position set is bounded by the actual format text, not its largest operand.
+  Mixed dollar grammar, argument gaps and scanf pointer-gap exceptions follow
+  the pinned GCC source design and executed **GCC 16.2.0** results. **52 added
+  source assertions**, including four-target anchors, and five arithmetic/mode
+  units pass. Three LCCC-only `%2147483647$d` va-format controls prove bounded
+  warning/error/quiet behavior without intentionally exhausting the GCC oracle.
+  Gap generation stops at the existing rendered-diagnostic cap plus sentinel;
+  internal warning totals do not enumerate billions of invisible gap reports.
+- **Final targeted units:** common **800**, parser **115**, preprocessor **151**,
+  labels **7**, record correspondence **10**, format arguments **5** = **1,088**
+  distinct tests. Lib Clippy passed with `-D warnings`. Negative diagnostic
+  fixtures deliberately emit their expected diagnostics; there were no compiler
+  build/Clippy warnings. This was not a full local CI run.
+
+`engineering/evidence/backlog-50/ci-followups.json` retains GDB excerpts, failed
+before/clean after verdicts, unchanged-ratchet results and hostile-format controls.
+These repairs are additional follow-ups, not extra items in the selected 25.
+
 ## Executed validation and boundaries
 
 - Fastbuild only, **4 GiB swap**, one Cargo job, denied Rust warnings.
-- New gates: **510 + 500 + 220**, including **32 warning-policy object identities,
-  32 baseline object identities, six host runtime cases and 90 precision files**.
+- New gates: **510 + 552 + 223**, including **32 warning-policy object identities,
+  32 baseline object identities, six host runtime cases, 90 precision files,
+  and three bounded hostile-va-format controls**.
 - Previous delivery: **312 language + 625 diagnostics + 752 semantic contracts**.
-- **236 focused Rust units**, **26 ledger units**, four-target dynamic ledger,
+- **1,088 focused Rust units**, **26 ledger units**, four-target dynamic ledger,
   **88 CI parity units**, **668 mirrored commands / 67 invocation contracts**,
   and **20 backlog ratchet checks**.
 - Targeted preprocessor gates: 1,346 feature-query checks, 538 query fuzz cases,
@@ -146,9 +188,9 @@ is presented as execution or as an independent reviewer's approval.
   promise universal note/caret/rendering identity or a complete format language.
 - No runtime optimization or vendor speed comparison is claimed. Exact local
   Clang 23.1.6 and ICX 2026.2 were not newly run, and nearby versions were not
-  substituted. GDB/objtool/pahole measurements are not invented for this
-  source-diagnostic change; the ABI identity and existing unwind sentinel are
-  the applicable executed evidence.
+  substituted. GDB was actually used for the record-clone crash (below).
+  No objtool/pahole efficiency measurement is claimed for this diagnostic-only
+  change; ABI identity and the existing unwind sentinel are executed evidence.
 
 Machine-readable execution counts, per-item before/after anchors, binary/source
 hashes and the compiled mutation summary are in

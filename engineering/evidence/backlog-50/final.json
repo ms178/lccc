@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "base": "0168f642d6ff13035a75bb2aa58392193ca65f0f",
-  "implementation_head": "fbc289adbe0e78ec7a17dabab453b51e004f1bcc",
+  "implementation_head": "17de22b08e8363cfd5aae5e2921c7714ecf43221",
   "gcc": "16.2.0",
   "rust": "1.99.1",
   "profile": "fastbuild",
@@ -16,20 +16,21 @@
       "baseline_total": 510
     },
     "contracts": {
-      "passed": 500,
-      "total": 500,
-      "baseline_passed": 147,
-      "baseline_total": 500
+      "passed": 552,
+      "total": 552,
+      "baseline_passed": 154,
+      "baseline_total": 552
     },
     "followups": {
-      "passed": 220,
-      "total": 220,
+      "passed": 223,
+      "total": 223,
       "primary_locations": 60,
       "warning_policy_artifacts": 32,
       "baseline_artifact_identity": 32,
       "runtime": 6,
       "benchmark_precision": 90,
-      "hosted_total_without_preserved_baseline": 188
+      "hostile_format_robustness": 3,
+      "hosted_total_without_preserved_baseline": 191
     }
   },
   "items": [
@@ -784,9 +785,9 @@
     {
       "item": 23,
       "gate": "contracts",
-      "passed": 197,
-      "baseline_failures": 111,
-      "compiled_mutation_failures": 98,
+      "passed": 249,
+      "baseline_failures": 156,
+      "compiled_mutation_failures": 143,
       "anchor": {
         "name": "format-custom",
         "target": "x86_64",
@@ -887,18 +888,18 @@
   "compiled_mutation": {
     "schema": 1,
     "experiment": "one compiled compound missing-effect mutant; not 25 independent builds",
-    "head": "c816dafafa42a035eed9ecb937b3764d28020e88",
+    "head": "17de22b08e8363cfd5aae5e2921c7714ecf43221",
     "validated_sha256": {
-      "lccc": "1cc097d08a1da8e995656ae27ac8d6b81f25a5a9cbc4f9dd49754041686f211c",
-      "lccc-x86": "d7321054c822bf668581aedda78cb6d09908066e81165fef8263789922c1e137",
-      "lccc-i686": "4ed13053ba679c096ad93401578403681e717de014e1420017ac61745f8e3816",
-      "lccc-arm": "490b5e7fb50269672fa8f7f854ed58b336e38a996c270bd0f79a67870313def9",
-      "lccc-riscv": "943280cb9f21e74323e2ba2c54872d48db45312986072f68d5fbb50e0db63dc5",
-      "lccc-ld": "9f67a5a4d45c349381cb65aca7c144858a6be76258dc94b8ba9475f402c5c614"
+      "lccc": "ed48edf61f2973d837dc1b417b83b5b838b201d020ed55319fc7b10575534a64",
+      "lccc-x86": "417a1910d0f261d98155bf30d6949331bb81f14bd0fc6234334b437cd2eea6d6",
+      "lccc-i686": "243ea8802c1b6c3b5bdf97662a82308ba24624db199ebf96594c9f427575eda8",
+      "lccc-arm": "90322da32cbfb5698a551feb2bc8e25d255e1ab036bf8acfab5e19c03ac2ec31",
+      "lccc-riscv": "a5179ed4498dc1a926f309c12237741afec848aa1af3a44669af57d2e0ba9f96",
+      "lccc-ld": "da015c38eddb4d02294eb0c899b5c095001b068b7f0cc9529f6703ad70684195"
     },
-    "mutant_lccc_sha256": "f6ab9197dd758b0be32c8feff74a9bb9edec10433cd6f4beefffa1ed6410dfe5",
-    "validated_rows": 1230,
-    "failed_effect_assertions": 587,
+    "mutant_lccc_sha256": "6ecedd62cda2ec622e52c6c6f53cbfa96d4f5e9d263a54e3f6ed9d169be10215",
+    "validated_rows": 1285,
+    "failed_effect_assertions": 632,
     "negative_source_controls": 29,
     "artifact_controls": 64,
     "source_mutations": {
@@ -907,8 +908,8 @@
         "after_sha256": "e4b40cb7cfac42df704924d5b8dcf457a2bca65b9873bdeb188aec4318d24bb9"
       },
       "src/frontend/sema/analysis.rs": {
-        "before_sha256": "9969af647f839858bcfa4f7ce0573b30530d27ebf76285449581558ef1bfb698",
-        "after_sha256": "5b21d43dc1300778d1e38f66b3484404910c8cc01cbf9180a927cde1db262179"
+        "before_sha256": "36688c097118738344ff8215b1a55f3e66ecc0c8d289b9a5a5ae6acb379cf953",
+        "after_sha256": "dad8c341ff9d1ce8ea0b71d12953f364594a704403f8221b80a4a35e0009e6ca"
       }
     },
     "items": [
@@ -1112,7 +1113,7 @@
       },
       {
         "item": 23,
-        "failed_assertions": 98,
+        "failed_assertions": 143,
         "example": {
           "gate": "contracts",
           "name": "format-custom",
@@ -1149,7 +1150,7 @@
     "attribute_inventory": 62,
     "abi_convention_cells": 32,
     "ms_x64_interop_unwind": "passed",
-    "focused_rust_units": 236,
+    "focused_rust_units": 1088,
     "option_ledger_units": 26,
     "ci_parity_units": 88,
     "ci_command_invocations": 668,
@@ -1160,14 +1161,33 @@
       "i686",
       "aarch64",
       "riscv64"
-    ]
+    ],
+    "focused_rust_unit_subsets": {
+      "common": 800,
+      "parser": 115,
+      "preprocessor": 151,
+      "labels": 7,
+      "record_correspondence": 10,
+      "format_arguments": 5
+    },
+    "deep_nesting_cases": 14,
+    "parser_depth_cases": 18,
+    "param_home_gate": "passed on all four drivers; full 13-part gate, unchanged ratchet",
+    "audit_census": "all metrics at or below the unchanged baseline",
+    "clippy": "cargo clippy --profile fastbuild --lib -- -D warnings: passed"
   },
   "source_sha256": {
     "tests/regression/check_backlog50_expressions.py": "1799f3f490a05356474909fd30911a4082ff7eb8ae3df2d4ca54c984f1e3f820",
-    "tests/regression/check_backlog50_contracts.py": "1398680b5adcd0feee6c8dacc6fc154da293f1bc0b7b03282e99aeefaaf4cd66",
-    "tests/regression/check_backlog50_followups.py": "b6bd5fdbfda68cc414c714a5568890e7079d4c4abf83ab6a9e5f2dc32741dbbb",
+    "tests/regression/check_backlog50_contracts.py": "225e2663700b9fbf6e47d2f11c4ff3305d34debde8385df9a2b75319dba9872f",
+    "tests/regression/check_backlog50_followups.py": "20bce925cb004d03d7df8dcfd0695d486613b14bb286d2154296b86b025b534a",
     "tests/regression/mutate_backlog50.py": "1d7b9aca9f8eb4c882fab6c3d924b935a341e2ba7dacc165fe8bf0c04eda2da3",
-    "tests/regression/fixtures/backlog50_contracts.json": "0218055ce27ae211c3feabdebff402d2ef5bc99791531735836a2239f557ee61"
+    "tests/regression/fixtures/backlog50_contracts.json": "e9d497ecea0a2dc4828e07edc24e9739b2add704c6fe866b988a66a6a9d4c924",
+    "src/frontend/parser/typedef_queries.rs": "17ee50bb25f38b1121a3962a89afd47ef83ab34c273f3ed78acc74d76a68cbec",
+    "src/frontend/parser/parse.rs": "89cbb5ee1fffc873ab76282f1efa2f8797795d9d2efbf22cd3bf040409bf6eb9",
+    "src/frontend/parser/declarations.rs": "9d373c8fc8a25416119c5e0df4b0631f555652edbe5d14b918c1cc476bfb290b",
+    "src/frontend/sema/analysis/format_warnings.rs": "4086dc657598c0fc60f65187d22a19779e5a208ad900e4a35f5fedd44dc10659",
+    "src/common/error.rs": "78109a9e299738d6c2a016f039a877249902ea23764881e8e7ccff77b56cbef7",
+    "src/frontend/sema/type_context.rs": "16c1823437040ac2a5e7ed0503aaae8b4e73b976d8afdd749ee76f7070a53a48"
   },
   "local_log_sha256": {
     "preprocessor-unit-final.log": "c24ded46a42efde856bab9d0a6d952d13b93e67cb0df17c1e217824a83fff10e",
@@ -1177,7 +1197,25 @@
     "ci-parity.log": "9b39e4fbe66e534b638e145e9803a80b01089476c5af1a20ff680fb56a52776c",
     "ci-parity-tests.log": "4d218ae6bdcd8f3df590d9af7b5f80f78bd6805d3c4c8946a8b543e708f83f52",
     "preprocessor-focused.log": "d0abea240fb28967225cde8e082508158d582a843ea2ac5918f770971ad140c0",
-    "backlog-validation.log": "5298c6f5f350fe90272e8e1881f580e1c066bed09f3dfb31cf56d4191c14ba8b"
+    "backlog-validation.log": "5298c6f5f350fe90272e8e1881f580e1c066bed09f3dfb31cf56d4191c14ba8b",
+    "parser-units-final.log": "caf84722af0c619a5084a0df0976925c5648e25bb2f10dc1c90fd265eeccdd8a",
+    "focused-units-current.log": "fef89c8dfd5e64d9c71bf554fc20a667450a7be0557ed1df4c923e61e88f8ad8",
+    "deep-first.log": "02d80a718db35157d0e4ea1480557df773b83e14fbe9d39a0cddb597b95ae30b",
+    "deep-gdb.log": "0c2c1f43dcfb7e1ba63a8cd5a52f30588e4981efdee13059213a05cb02e7d3dd",
+    "deep-gdb-root.log": "69d1b4656543e6b201ac0e1045ebacbeea53bbae10562160110ce01061fd1dac",
+    "deep-current.log": "72ecd93b2f1e9218c213d87ec0ab5b8199ecd735267ee7eb7359603eacadd1e3",
+    "parser-depth-current.log": "89131f8c42ffbb967d45ea67f317401e337e939d9e3dcba0c32885de05b0a51e",
+    "param-home-current.log": "70d5d018ec667bdc2bd0f032a9ada759f4ce40f6a02fbc5d019dbf00062eb36a",
+    "audit-format-final.log": "2c1c69c8a59f10c6f62513d4e11b67101261df2c4177482db9595d970664a028",
+    "audit-selftest.log": "73636c75c28bc7925c3f19b22e2b25ac456c4d916ed42414e134f48bcc478202",
+    "clippy-final.log": "d64e913ae5ff115875ee5c7e76eb5c98b29db8636e470c01dfb3b87b32ae7450",
+    "attribute-final-current.log": "ff1e264104bffdb47cdff8dbb33180482679f4ac90153b8b625fcd826a9fbbc4",
+    "ci-parity-final.log": "9b39e4fbe66e534b638e145e9803a80b01089476c5af1a20ff680fb56a52776c",
+    "backlog-final.log": "5298c6f5f350fe90272e8e1881f580e1c066bed09f3dfb31cf56d4191c14ba8b",
+    "previous-diagnostics-current.log": "dcbd9365c427cfa1318ebe2bedaa5e75e1b97b3c91c852e1c37660e2a7b1fcb6",
+    "previous-contracts-current.log": "be1fe68c98fec17777b4bd710855d64a253540b7ecd407fe8685a174c0837d3f",
+    "previous-language-current.log": "39d55a5f886029dae63d5c79748d78d02d16df26f63ea4e8b757d11896c6729d",
+    "mutation-final.log": "e1bd5afae1e5ce7ae00726af8114b41de60a2dd16903450f7a8bec38a20cfc30"
   },
   "limitations": [
     "One compiled compound mutant, not 25 independent mutation builds",
@@ -1186,7 +1224,10 @@
     "Four-target source anchors use GCC -m32 for i686, host GCC for ARM/RISC-V; extra controls and executable qualifier checks are host-only",
     "90 benchmark files are a precision sample, not the full zlib-ng/gzip/expat/kernel precision programme",
     "No vendor performance comparison or runtime speed superiority claim; exact Clang 23.1.6 and ICX 2026.2 were not newly executed locally",
-    "No full local CI; hosted current-head results are recorded separately"
+    "No full local CI; hosted current-head results are recorded separately",
+    "The %2147483647$d va-format safety controls execute only LCCC, not a memory-exhausting GCC invocation; sparse gap diagnostics stop at the existing rendering cap plus sentinel. They prove bounded checking, not full format-grammar parity."
   ],
-  "unit_build": "Default incremental unit build was SIGKILLed; memory-bounded nonincremental/debug=0 fastbuild then passed. Production binaries retain the normal fastbuild profile."
+  "unit_build": "Fastbuild, one Cargo job, 4 GiB swap. Focused units used CARGO_PROFILE_FASTBUILD_INCREMENTAL=false and CARGO_PROFILE_FASTBUILD_DEBUG=0 in a separate target directory; production binaries retain normal fastbuild settings. Earlier incremental-unit SIGKILL was a resource failure.",
+  "implementation_tree": "36eb2b60f4dbd0035f5ebbfca5a2ef28aad0ecd1",
+  "observed_utc": "2026-12-04T18:34:09.441697+00:00"
 }
