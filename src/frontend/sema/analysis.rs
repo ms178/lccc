@@ -603,10 +603,8 @@ impl SemanticAnalyzer {
     /// All errors are emitted through the DiagnosticEngine with source spans.
     pub fn analyze(&mut self, tu: &TranslationUnit) -> Result<(), usize> {
         self.unit_uses_atomic = tu.uses_atomic;
-        self.result.type_context.write_strings = self
-            .diagnostics
-            .borrow()
-            .warning_enabled(crate::common::error::WarningKind::WriteStrings);
+        self.result.type_context.write_strings_from =
+            self.diagnostics.borrow().write_strings_start();
         for decl in &tu.decls {
             match decl {
                 ExternalDecl::FunctionDef(func) => {
@@ -10229,7 +10227,10 @@ dereference it before applying '->' to it?"
                     | Expr::WideStringLiteral(..)
                     | Expr::Char16StringLiteral(..)
             )
-            && self.result.type_context.write_strings
+            && self
+                .result
+                .type_context
+                .string_literals_const_at(cur.span())
         {
             let pointer = match cur {
                 Expr::WideStringLiteral(s, _) | Expr::Char16StringLiteral(s, _) => {

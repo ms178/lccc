@@ -1954,6 +1954,28 @@ impl DiagnosticEngine {
         self.warning_config_at(span).unused_parameter_set_level
     }
 
+    /// `-Wwrite-strings` controls actual types, not just reporting. `-w`
+    /// cannot withdraw const qualification. Positive pragmas enable it from
+    /// their own offset; ignored/pop only alter diagnostic classifications.
+    pub fn write_strings_start(&self) -> Option<usize> {
+        if self
+            .warning_config
+            .enabled
+            .contains(&WarningKind::WriteStrings)
+        {
+            Some(0)
+        } else {
+            self.warning_scopes
+                .iter()
+                .find_map(|(offset, _, analysis)| {
+                    analysis
+                        .enabled
+                        .contains(&WarningKind::WriteStrings)
+                        .then_some(*offset)
+                })
+        }
+    }
+
     pub fn warning_enabled(&self, kind: WarningKind) -> bool {
         self.warning_config.is_enabled(kind)
             || self

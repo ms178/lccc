@@ -63,8 +63,8 @@ pub(super) fn bitfield_promoted_type(field_ty: IrType, bf_info: Option<(u32, u32
 }
 
 impl qualifiers::ConstLookup for Lowerer {
-    fn string_literals_const(&self) -> bool {
-        self.types.write_strings
+    fn string_literals_const(&self, expr: &Expr) -> bool {
+        self.types.string_literals_const_at(expr.span())
     }
     fn object_const_base(&self, name: &str) -> bool {
         self.lookup_var_info(name).is_some_and(|v| v.base_const)

@@ -37,8 +37,8 @@ def edits():
     replace('src/common/error.rs',signature,signature+'\n        if matches!(kind, '+' | '.join('WarningKind::'+k for k in kinds)+') { return; }')
     replace('src/common/error.rs','let (state, message, hard) = if let Some(message) = &attrs.unavailable {',
             'let (state, message, hard) = if let Some(message) = attrs.unavailable.as_ref().filter(|_| false) {')
-    replace('src/frontend/sema/analysis.rs','self.result.type_context.write_strings = self\n',
-            'self.result.type_context.write_strings = false && self\n')
+    replace('src/frontend/sema/analysis.rs','self.result.type_context.write_strings_from =\n            self.diagnostics.borrow().write_strings_start();',
+            'self.result.type_context.write_strings_from = None;')
     return changes
 
 

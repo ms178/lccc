@@ -33,6 +33,14 @@ def controls():
         ('wide-deref','void f(void){*L"x"=0;}'),
         ('char16-deref','void f(void){*u"x"=0;}'),
     ]:add(20,'write/'+name,source,('-Wwrite-strings',))
+    add(20,'write/quiet-mutation','void f(void){*"x"=0;}',('-w','-Wwrite-strings'))
+    for flags,expected in [(('-w','-Wwrite-strings'),1),(('-Wwrite-strings','-w'),1),(('-w','-Wwrite-strings','-Wno-write-strings'),0)]:
+        add(20,'write/quiet-generic/'+str(flags),'_Static_assert(_Generic("x",const char*:1,char*:0)=='+str(expected)+',"quiet must not erase type semantics");',flags)
+    for name,source in [
+        ('lexical','_Static_assert(_Generic("x",char*:1,default:0),"before");\n#pragma GCC diagnostic warning "-Wwrite-strings"\n_Static_assert(_Generic("x",const char*:1,default:0),"after");'),
+        ('declarations','char*p="x";\n#pragma GCC diagnostic warning "-Wwrite-strings"\nchar*q="x";'),
+        ('pop-sticky','#pragma GCC diagnostic push\n#pragma GCC diagnostic warning "-Wwrite-strings"\n#pragma GCC diagnostic pop\n_Static_assert(_Generic("x",const char*:1,char*:0),"after pop");'),
+    ]:add(20,'write/pragma/'+name,source)
     add(20,'write/short-wide-deref','void f(void){*L"x"=0;}',('-Wwrite-strings','-fshort-wchar'))
     add(20,'write/disabled','_Static_assert(_Generic("x", char*:1,default:0),"mutable literal");',('-Wwrite-strings','-Wno-write-strings'))
     for name,source in [
