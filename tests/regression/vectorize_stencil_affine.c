@@ -40,7 +40,17 @@ NI void stencil_bounded_u8(float *restrict d, const float *restrict a) {
 #endif
 static float input[2048], actual[1024], expected[1024];
 static double wide_input[131200], wide_actual[65560];
-static void check(int good) { if (!good) __builtin_trap(); }
+static void check_at(int good, int line) {
+    if (!good) {
+#ifndef PREFIX_SCAN_FREESTANDING
+        fprintf(stderr, "stencil-affine failure at line %d\n", line);
+#else
+        (void)line;
+#endif
+        __builtin_trap();
+    }
+}
+#define check(good) check_at((good), __LINE__)
 static void reset(void) {
     for (int i = 0; i < 1024; ++i) {
         actual[i] = -111.0f;
@@ -79,7 +89,11 @@ int main(void) {
         int denominator = ((i * 5 + 7) & 63) + 1;
         sum += (1.0 / (double)denominator) * ((const volatile double *)wide_input)[(uint8_t)i];
     }
-    check(stencil_recip_wrap(wide_input, 513) == sum);
+    double got_sum = stencil_recip_wrap(wide_input, 513);
+#ifndef PREFIX_SCAN_FREESTANDING
+    if (got_sum != sum) fprintf(stderr, "stencil-affine ordered sum got=%.17g expected=%.17g\n", got_sum, sum);
+#endif
+    check(got_sum == sum);
     /* The original loops do not access these pointers. Underflowing a vector
      * trip subtraction must not turn a zero-trip call into a memory access. */
     stencil_linear((float *)0, (const float *)0, INT_MIN);

@@ -167,12 +167,24 @@ def main() -> None:
         tmp = Path(td)
         binary = tmp / "test"
         for cc in compilers:
+            print(f"prefix-scan exact oracle {cc}", flush=True)
             run([cc, "-O2", *COMMON, "-D_GNU_SOURCE", str(SOURCE), "-o", str(binary)], env)
             if run([str(binary)], env).stdout.strip() != EXPECTED:
                 raise ValueError(f"{cc}: oracle checksum disagreement")
             report["runtime"].append({"compiler": cc, "arch": "x86_64", "mode": "oracle"})
             run([cc, "-O2", *COMMON, "-ffp-contract=off", str(STENCIL_SOURCE), "-o", str(binary)], env)
-            if run([str(binary)], env).stdout.strip() != "stencil-affine ok":
+            print(f"stencil-affine exact oracle {cc}", flush=True)
+            try:
+                oracle_output = run([str(binary)], env).stdout.strip()
+            except RuntimeError as error:
+                # Diagnose FP-model differences without accepting a failed
+                # producer or weakening the bit-exact ordered-sum assertion.
+                if cc == args.icx:
+                    run([cc, "-O2", *COMMON, "-fp-model=precise", "-ffp-contract=off", str(STENCIL_SOURCE), "-o", str(binary)], env)
+                    control = run([str(binary)], env).stdout.strip()
+                    print(f"ICX explicit precise-model diagnostic: {control}", flush=True)
+                raise RuntimeError(f"stencil oracle {cc} failed: {error}") from error
+            if oracle_output != "stencil-affine ok":
                 raise ValueError(f"{cc}: stencil affine oracle disagreement")
             report["stencil_affine"]["runtime"].append({"compiler": cc, "mode": "oracle"})
         variants = [
