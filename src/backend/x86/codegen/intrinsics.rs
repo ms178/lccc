@@ -13553,11 +13553,7 @@ impl X86Codegen {
     /// SSE4.1 (1 op); pshufd-to-lane-0 + movd on the SSE2 baseline.
     pub(super) fn emit_int_extract_i32x4(&mut self, dest: Option<&Value>, args: &[Operand]) {
         assert!(args.len() == 2, "i32x4 extract: expects v, lane");
-        let lane = match &args[1] {
-            Operand::Const(c) => c.to_i64().unwrap_or(-1),
-            _ => unreachable!("i32x4 extract: lane must be a constant immediate"),
-        };
-        assert!((0..=3).contains(&lane), "i32x4 extract: lane out of range");
+        let lane = checked_vec_control(args.get(1), 0..=3, "i32x4 extract lane");
         let Some(dest) = dest else {
             return;
         };
@@ -13572,14 +13568,16 @@ impl X86Codegen {
                     // Single-use deferred value consumed via register.
                     self.state.pending_vec_store = None;
                 }
-                if self.isa.sse41 {
-                    self.state
-                        .emit_fmt(format_args!("    pextrd ${}, %{}, %eax", lane, src));
+                if lane == 0 {
+                    // MOVD has the same zero-extension semantics, without
+                    // PEXTRD's extra shuffle-port work on several x86 CPUs.
+                    self.state.emit_fmt(format_args!("    movd %{}, %eax", src));
                     self.store_rax_to(dest);
                     return;
                 }
-                if lane == 0 {
-                    self.state.emit_fmt(format_args!("    movd %{}, %eax", src));
+                if self.isa.sse41 {
+                    self.state
+                        .emit_fmt(format_args!("    pextrd ${}, %{}, %eax", lane, src));
                     self.store_rax_to(dest);
                     return;
                 }
@@ -13594,7 +13592,7 @@ impl X86Codegen {
             }
         }
         self.sse_load_arg(&args[0], "xmm0");
-        if self.isa.sse41 {
+        if self.isa.sse41 && lane != 0 {
             self.state
                 .emit_fmt(format_args!("    pextrd ${}, %xmm0, %eax", lane));
         } else {
@@ -17346,6 +17344,81 @@ mod avx_map_fma_memfold_dest_home_tests {
 #[cfg(test)]
 mod prefix_scan_emitter_tests {
     use super::*;
+
+    #[test]
+    fn scan_extract_rejects_malformed_controls_before_emission() {
+        let invalid = [
+            Operand::Const(IrConst::I128((1i128 << 80) + 3)),
+            Operand::Const(IrConst::I64((1i64 << 32) + 3)),
+            Operand::Const(IrConst::I32(-1)),
+            Operand::Const(IrConst::I32(4)),
+            Operand::Const(IrConst::F64(0.0)),
+            Operand::Value(Value(9)),
+        ];
+        let mut controls: Vec<Vec<Operand>> = invalid
+            .into_iter()
+            .map(|lane| vec![Operand::Value(Value(0)), lane])
+            .collect();
+        controls.extend([
+            vec![],
+            vec![Operand::Value(Value(0))],
+            vec![
+                Operand::Value(Value(0)),
+                Operand::Const(IrConst::I32(0)),
+                Operand::Const(IrConst::I32(1)),
+            ],
+        ]);
+        for args in controls {
+            for dest in [Some(Value(1)), None] {
+                let mut cg = X86Codegen::new();
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    cg.emit_intrinsic_impl(&dest, &IntrinsicOp::VecExtractLaneI32x4, &None, &args);
+                }));
+                assert!(result.is_err(), "malformed extract accepted: {args:?}");
+                assert!(
+                    cg.state.out.buf.is_empty(),
+                    "malformed extract emitted partial code"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scan_extract_lane_zero_is_one_movd_at_every_isa_level() {
+        for (sse41, avx) in [(false, false), (true, false), (true, true)] {
+            for lane in 0..4 {
+                let mut cg = X86Codegen::new();
+                cg.isa.sse41 = sse41;
+                cg.avx2_enabled = avx;
+                cg.reg_assignments.insert(0, PhysReg(24));
+                cg.reg_assignments.insert(1, super::super::machinst::R12);
+                cg.emit_intrinsic_impl(
+                    &Some(Value(1)),
+                    &IntrinsicOp::VecExtractLaneI32x4,
+                    &None,
+                    &[Operand::Value(Value(0)), Operand::Const(IrConst::I32(lane))],
+                );
+                let text = &cg.state.out.buf;
+                if lane == 0 {
+                    assert!(text.contains("movd %xmm6, %eax"), "{text}");
+                    assert!(
+                        !text.contains("pextrd") && !text.contains("pshufd"),
+                        "{text}"
+                    );
+                } else if sse41 {
+                    assert!(
+                        text.contains(&format!("pextrd ${lane}, %xmm6, %eax")),
+                        "{text}"
+                    );
+                } else {
+                    assert!(
+                        text.contains(&format!("pshufd ${}, %xmm6, %xmm0", lane * 85)),
+                        "{text}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn scan_sse2_deferred_byte_shift_must_not_emit_vex() {

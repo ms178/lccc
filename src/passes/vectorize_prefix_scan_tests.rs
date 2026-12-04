@@ -177,11 +177,14 @@ fn plain() -> IrFunction {
 fn scan_admits_integer_families_dynamic_bounds_and_exact_liveouts() {
     for src in [IrType::U32, IrType::I32, IrType::U16, IrType::I16] {
         for iv in [IrType::U32, IrType::I32, IrType::U64, IrType::I64] {
-            for op in [IrBinOp::Add, IrBinOp::Xor, IrBinOp::Or, IrBinOp::And] {
+            for op in [
+                IrBinOp::Add,
+                IrBinOp::Sub,
+                IrBinOp::Xor,
+                IrBinOp::Or,
+                IrBinOp::And,
+            ] {
                 for exclusive in [false, true] {
-                    if exclusive && op == IrBinOp::And {
-                        continue;
-                    }
                     let mut f = fixture(src, iv, op, exclusive);
                     assert_eq!(apply(&mut f), 1, "{src:?}/{iv:?}/{op:?}/{exclusive}");
                     let mut violations = vec![];
@@ -243,7 +246,7 @@ fn scan_rejects_effects_extra_state_and_escaping_addresses() {
 }
 
 #[test]
-fn scan_rejects_volatile_named_space_and_wrong_memory_order() {
+fn scan_rejects_volatile_named_space_and_guards_store_first() {
     for store in [false, true] {
         for named in [false, true] {
             let mut f = plain();
@@ -277,10 +280,35 @@ fn scan_rejects_volatile_named_space_and_wrong_memory_order() {
             refused(f);
         }
     }
-    let mut f = fixture(IrType::U32, IrType::I32, IrBinOp::Add, true);
-    let store = f.blocks[2].instructions.remove(7);
-    f.blocks[2].instructions.insert(0, store);
-    refused(f);
+    for same_base in [false, true] {
+        let mut f = fixture(IrType::U32, IrType::I32, IrBinOp::Add, true);
+        if same_base {
+            if let Instruction::GetElementPtr { base, .. } = &mut f.blocks[2].instructions[6] {
+                *base = Value(1);
+            }
+        }
+        // Keep the address definition before the store; move only the load
+        // and recurrence after it, with no use-before-definition in the IR.
+        let load = f.blocks[2].instructions.remove(3);
+        let update = f.blocks[2].instructions.remove(3);
+        f.blocks[2].instructions.insert(6, load);
+        f.blocks[2].instructions.insert(7, update);
+        if same_base {
+            refused(f);
+            continue;
+        }
+        let cfg = CfgAnalysis::build(&f);
+        let lp = loop_analysis::NaturalLoop {
+            header: 1,
+            body: [1, 2].into_iter().collect(),
+        };
+        let plan = analyze(&f, &lp, &cfg, &ModuleSymbolFacts::default(), MIN_TRIPS_X86).unwrap();
+        assert_eq!(plan.alias, AliasGuard::StoreFirstDistance);
+        assert_eq!(apply(&mut f), 1);
+        let mut violations = vec![];
+        crate::passes::verify::verify_function(&f, "store-first", &mut violations);
+        assert!(violations.is_empty(), "{violations:?}");
+    }
 }
 
 #[test]
@@ -309,10 +337,15 @@ fn scan_rejects_truncating_offsets_and_mismatched_extension_types() {
 
 #[test]
 fn scan_rejects_non_associative_or_unsupported_recurrences() {
-    for op in [IrBinOp::Sub, IrBinOp::Mul, IrBinOp::Shl] {
+    for op in [IrBinOp::Mul, IrBinOp::Shl] {
         refused(fixture(IrType::U32, IrType::I32, op, false));
     }
-    refused(fixture(IrType::U32, IrType::I32, IrBinOp::And, true));
+    // input - accumulator is NOT seed - sum(inputs).
+    let mut reverse = fixture(IrType::U32, IrType::I32, IrBinOp::Sub, false);
+    if let Instruction::BinOp { lhs, rhs, .. } = &mut reverse.blocks[2].instructions[4] {
+        std::mem::swap(lhs, rhs);
+    }
+    refused(reverse);
     let mut f = plain();
     if let Instruction::BinOp { rhs, .. } = &mut f.blocks[2].instructions[4] {
         *rhs = Operand::Value(Value(5));
@@ -401,6 +434,7 @@ fn scan_lane_algebra_matches_all_prefixes_and_carry() {
     fn combine(op: IrBinOp, a: u32, b: u32) -> u32 {
         match op {
             IrBinOp::Add => a.wrapping_add(b),
+            IrBinOp::Sub => a.wrapping_sub(b),
             IrBinOp::Xor => a ^ b,
             IrBinOp::Or => a | b,
             IrBinOp::And => a & b,
@@ -408,7 +442,13 @@ fn scan_lane_algebra_matches_all_prefixes_and_carry() {
         }
     }
     let mut rng = 0x1279_abcdu32;
-    for op in [IrBinOp::Add, IrBinOp::Xor, IrBinOp::Or, IrBinOp::And] {
+    for op in [
+        IrBinOp::Add,
+        IrBinOp::Sub,
+        IrBinOp::Xor,
+        IrBinOp::Or,
+        IrBinOp::And,
+    ] {
         for _ in 0..4096 {
             let mut next = || {
                 rng ^= rng << 13;
@@ -429,7 +469,11 @@ fn scan_lane_algebra_matches_all_prefixes_and_carry() {
                     } else {
                         0
                     };
-                    p[i] = combine(op, prev[i], shift);
+                    p[i] = combine(
+                        if op == IrBinOp::Sub { IrBinOp::Add } else { op },
+                        prev[i],
+                        shift,
+                    );
                 }
             }
             let actual = p.map(|v| combine(op, seed, v));
@@ -440,18 +484,21 @@ fn scan_lane_algebra_matches_all_prefixes_and_carry() {
                 expected[i] = s;
             }
             assert_eq!(actual, expected, "{op:?}/{a:?}/{seed}");
-            if op != IrBinOp::And {
+            {
+                let identity = if op == IrBinOp::And { u32::MAX } else { 0 };
                 let ex = [
-                    seed,
+                    combine(op, seed, identity),
                     combine(op, seed, p[0]),
                     combine(op, seed, p[1]),
                     combine(op, seed, p[2]),
                 ];
                 assert_eq!(ex, [seed, expected[0], expected[1], expected[2]]);
-                if op == IrBinOp::Add || op == IrBinOp::Xor {
+                if matches!(op, IrBinOp::Add | IrBinOp::Sub | IrBinOp::Xor) {
                     let inverse = std::array::from_fn::<_, 4, _>(|i| {
                         if op == IrBinOp::Add {
                             actual[i].wrapping_sub(a[i])
+                        } else if op == IrBinOp::Sub {
+                            actual[i].wrapping_add(a[i])
                         } else {
                             actual[i] ^ a[i]
                         }
@@ -468,16 +515,25 @@ fn scan_lane_algebra_matches_all_prefixes_and_carry() {
 
 #[test]
 fn scan_distance_guard_is_byte_exact_including_in_place() {
-    for distance in -256i64..=256 {
-        let allowed = (distance as u64).wrapping_sub(1) >= 15;
-        let dependency = (0..4).any(|read| {
-            (0..read).any(|write| {
-                let r = 4 * read;
-                let w = distance + 4 * write;
-                r < w + 4 && w < r + 4
-            })
-        });
-        assert_eq!(allowed, !dependency, "distance {distance}");
+    for store_first in [false, true] {
+        for distance in -256i64..=256 {
+            let allowed = if store_first {
+                (distance as u64).wrapping_add(3) >= 19
+            } else {
+                (distance as u64).wrapping_sub(1) >= 15
+            };
+            let dependency = (0..4).any(|read| {
+                (0..read + i64::from(store_first)).any(|write| {
+                    let r = 4 * read;
+                    let w = distance + 4 * write;
+                    r < w + 4 && w < r + 4
+                })
+            });
+            assert_eq!(
+                allowed, !dependency,
+                "distance {distance}, store_first={store_first}"
+            );
+        }
     }
 }
 
@@ -613,4 +669,54 @@ fn scan_sibling_loops_refresh_cfg_without_reprocessing_generated_tails() {
         before,
         "packed loops and scalar tails must not be rescheduled"
     );
+}
+
+#[test]
+fn scan_unrolling_keeps_each_load_store_group_ordered_and_budgeted() {
+    for src in [IrType::U32, IrType::U16, IrType::I16] {
+        for op in [IrBinOp::Add, IrBinOp::Sub, IrBinOp::And] {
+            for exclusive in [false, true] {
+                let mut f = fixture(src, IrType::U64, op, exclusive);
+                let old_next = f.sound_next_value_id();
+                assert_eq!(apply(&mut f), 1);
+                assert!(f.next_value_id <= old_next + 64);
+                let groups: Vec<_> = f
+                    .blocks
+                    .iter()
+                    .filter_map(|block| {
+                        let mem: Vec<_> = block
+                            .instructions
+                            .iter()
+                            .filter_map(|inst| {
+                                if let Instruction::Intrinsic { op, args, .. } = inst {
+                                    if matches!(
+                                        op,
+                                        IntrinsicOp::VecLoadI32x4
+                                            | IntrinsicOp::VecLoadWidenU16ToI32x4
+                                            | IntrinsicOp::VecLoadWidenI16ToI32x4
+                                    ) {
+                                        return Some((false, args[2].clone()));
+                                    }
+                                    if *op == IntrinsicOp::VecStoreI32x4 {
+                                        return Some((true, args[3].clone()));
+                                    }
+                                }
+                                None
+                            })
+                            .collect();
+                        (!mem.is_empty()).then_some(mem)
+                    })
+                    .collect();
+                assert_eq!(
+                    groups,
+                    vec![vec![
+                        (false, k(0)),
+                        (true, k(0)),
+                        (false, k(4 * src.size() as i64)),
+                        (true, k(16))
+                    ]]
+                );
+            }
+        }
+    }
 }

@@ -1,0 +1,158 @@
+{
+  "scope": "Pinned relevant sources for loop/scan/cost/ISA audit, not an audit of every GCC/Clang file; no external source copied",
+  "files": [
+    {
+      "repository": "gcc-mirror/gcc",
+      "revision": "1d124a757ef0e42d84d861bd7b257542e00237f4",
+      "path": "gcc/tree-vect-loop.cc",
+      "blob_sha": "644a6714a38a767440b0d934812956a237ecc948",
+      "sha256": "26241058fbf5502db66f8cb9f93ca6d67a3b23ebd07095d1aa0cb54f8f3a1c57",
+      "bytes": 426610,
+      "url": "https://github.com/gcc-mirror/gcc/blob/1d124a757ef0e42d84d861bd7b257542e00237f4/gcc/tree-vect-loop.cc"
+    },
+    {
+      "repository": "gcc-mirror/gcc",
+      "revision": "1d124a757ef0e42d84d861bd7b257542e00237f4",
+      "path": "gcc/tree-vect-loop-manip.cc",
+      "blob_sha": "a07808323830925f584ab7522db56c27266ce5ed",
+      "sha256": "85db92ac2d9c3ee4171563854d4898601689cb590f5b6e2316a64e2f2e21159a",
+      "bytes": 172079,
+      "url": "https://github.com/gcc-mirror/gcc/blob/1d124a757ef0e42d84d861bd7b257542e00237f4/gcc/tree-vect-loop-manip.cc"
+    },
+    {
+      "repository": "gcc-mirror/gcc",
+      "revision": "1d124a757ef0e42d84d861bd7b257542e00237f4",
+      "path": "gcc/tree-vect-stmts.cc",
+      "blob_sha": "91b6bf532252db39ff52852263279ebd8b6cc32c",
+      "sha256": "8d76f585653e07fc87ae9bd51ba8515d323caa7a9f431a74913b345081b22625",
+      "bytes": 494709,
+      "url": "https://github.com/gcc-mirror/gcc/blob/1d124a757ef0e42d84d861bd7b257542e00237f4/gcc/tree-vect-stmts.cc"
+    },
+    {
+      "repository": "gcc-mirror/gcc",
+      "revision": "1d124a757ef0e42d84d861bd7b257542e00237f4",
+      "path": "gcc/tree-vect-patterns.cc",
+      "blob_sha": "8c193319f3f3da5b1ea7e38636a12903801ccc3a",
+      "sha256": "0143b970bba87f2f7a29a7ebd21aed57919a301e70a7c4fa347ec070ad5c3a68",
+      "bytes": 265492,
+      "url": "https://github.com/gcc-mirror/gcc/blob/1d124a757ef0e42d84d861bd7b257542e00237f4/gcc/tree-vect-patterns.cc"
+    },
+    {
+      "repository": "gcc-mirror/gcc",
+      "revision": "1d124a757ef0e42d84d861bd7b257542e00237f4",
+      "path": "gcc/tree-vect-data-refs.cc",
+      "blob_sha": "55b6e23c6cb7fba7ee4f166e6b81e5b34a9e1270",
+      "sha256": "7ba28112ed0d91cb9c2b08db104cb179612f4d6728567f19087466eca5327f58",
+      "bytes": 240927,
+      "url": "https://github.com/gcc-mirror/gcc/blob/1d124a757ef0e42d84d861bd7b257542e00237f4/gcc/tree-vect-data-refs.cc"
+    },
+    {
+      "repository": "gcc-mirror/gcc",
+      "revision": "1d124a757ef0e42d84d861bd7b257542e00237f4",
+      "path": "gcc/tree-vect-slp.cc",
+      "blob_sha": "44aa7f46962994f973c493c9f90fd4899b5d17dc",
+      "sha256": "6c0cedc229a6b39ea8babd6f9d56c8fced297800c8363992c922cacbbbd92ca9",
+      "bytes": 435481,
+      "url": "https://github.com/gcc-mirror/gcc/blob/1d124a757ef0e42d84d861bd7b257542e00237f4/gcc/tree-vect-slp.cc"
+    },
+    {
+      "repository": "gcc-mirror/gcc",
+      "revision": "1d124a757ef0e42d84d861bd7b257542e00237f4",
+      "path": "gcc/config/i386/i386.cc",
+      "blob_sha": "006bc6b7ed939e8012228c07ac37caa739ccb567",
+      "sha256": "bfbb6b8e9ddeb3571977772fe7c9f6cb0f83f3333fa1c4e90839995f955102d2",
+      "bytes": 882618,
+      "url": "https://github.com/gcc-mirror/gcc/blob/1d124a757ef0e42d84d861bd7b257542e00237f4/gcc/config/i386/i386.cc"
+    },
+    {
+      "repository": "gcc-mirror/gcc",
+      "revision": "1d124a757ef0e42d84d861bd7b257542e00237f4",
+      "path": "gcc/config/i386/sse.md",
+      "blob_sha": "6e392287e91b1364529a51733f7e1b32776879a8",
+      "sha256": "9123a9c7c42ac0b9bbbba724bdd628b555f2f9d84381de02b96f010912a22180",
+      "bytes": 1229346,
+      "url": "https://github.com/gcc-mirror/gcc/blob/1d124a757ef0e42d84d861bd7b257542e00237f4/gcc/config/i386/sse.md"
+    },
+    {
+      "repository": "gcc-mirror/gcc",
+      "revision": "1d124a757ef0e42d84d861bd7b257542e00237f4",
+      "path": "gcc/config/aarch64/aarch64-simd.md",
+      "blob_sha": "26e6faa1cafa4618878bd2f0a8e78ac883e0bbc8",
+      "sha256": "a07dfd537dc821aa306ade57a394f8dc21518656fc16f2da0fbf316f49220f47",
+      "bytes": 362902,
+      "url": "https://github.com/gcc-mirror/gcc/blob/1d124a757ef0e42d84d861bd7b257542e00237f4/gcc/config/aarch64/aarch64-simd.md"
+    },
+    {
+      "repository": "llvm/llvm-project",
+      "revision": "4c3b01cd970520d70b8761be9cd0953624aa4e2a",
+      "path": "llvm/lib/Analysis/IVDescriptors.cpp",
+      "blob_sha": "7ce823bc2e457422e6cedc0c7c7889e75988b714",
+      "sha256": "c9015bbfe06c08b3ed3d17d3c716c7baff0e715d6f69832812d5621ddcd106d7",
+      "bytes": 71439,
+      "url": "https://github.com/llvm/llvm-project/blob/4c3b01cd970520d70b8761be9cd0953624aa4e2a/llvm/lib/Analysis/IVDescriptors.cpp"
+    },
+    {
+      "repository": "llvm/llvm-project",
+      "revision": "4c3b01cd970520d70b8761be9cd0953624aa4e2a",
+      "path": "llvm/lib/Transforms/Vectorize/LoopVectorize.cpp",
+      "blob_sha": "bcc0f3833d4493bbce0eb103423191b587f7784f",
+      "sha256": "cf19b20322d83ebbe545a645487299265109fbc5368c4c9da6e3d93b66999b82",
+      "bytes": 348390,
+      "url": "https://github.com/llvm/llvm-project/blob/4c3b01cd970520d70b8761be9cd0953624aa4e2a/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp"
+    },
+    {
+      "repository": "llvm/llvm-project",
+      "revision": "4c3b01cd970520d70b8761be9cd0953624aa4e2a",
+      "path": "llvm/lib/Transforms/Vectorize/LoopVectorizationLegality.cpp",
+      "blob_sha": "35c0049664b137dfd0e49ec6478f287121bb3bee",
+      "sha256": "f6ee24e4de0d603fcf2c62ddbcaf497e6937fbcd7c29fea86031f4297050f88e",
+      "bytes": 85076,
+      "url": "https://github.com/llvm/llvm-project/blob/4c3b01cd970520d70b8761be9cd0953624aa4e2a/llvm/lib/Transforms/Vectorize/LoopVectorizationLegality.cpp"
+    },
+    {
+      "repository": "llvm/llvm-project",
+      "revision": "4c3b01cd970520d70b8761be9cd0953624aa4e2a",
+      "path": "llvm/lib/Transforms/Vectorize/VPlanTransforms.cpp",
+      "blob_sha": "e1d0e2bf571a90b22326168af0b50b29ad37967b",
+      "sha256": "005ca144796d4acb54bed55fcf0d38b9322c84894263519eaee29db2c0ea5a98",
+      "bytes": 281109,
+      "url": "https://github.com/llvm/llvm-project/blob/4c3b01cd970520d70b8761be9cd0953624aa4e2a/llvm/lib/Transforms/Vectorize/VPlanTransforms.cpp"
+    },
+    {
+      "repository": "llvm/llvm-project",
+      "revision": "4c3b01cd970520d70b8761be9cd0953624aa4e2a",
+      "path": "llvm/lib/Transforms/Vectorize/VPlanRecipes.cpp",
+      "blob_sha": "2c9509f1d2ab38107fa2843eb81e3452ab588d51",
+      "sha256": "c81bf146669039f83d076f7afd8993da27246795be0b37ea51b5e0555bcba182",
+      "bytes": 210337,
+      "url": "https://github.com/llvm/llvm-project/blob/4c3b01cd970520d70b8761be9cd0953624aa4e2a/llvm/lib/Transforms/Vectorize/VPlanRecipes.cpp"
+    },
+    {
+      "repository": "llvm/llvm-project",
+      "revision": "4c3b01cd970520d70b8761be9cd0953624aa4e2a",
+      "path": "llvm/lib/Target/X86/X86ISelLowering.cpp",
+      "blob_sha": "eeaa9c1d473161710a288415a985157f54931ee9",
+      "sha256": "11d393c15100a79dbbc56deeb8f7194f63af327d40189f9b3e12afe6bd4e5ef2",
+      "bytes": 2730290,
+      "url": "https://github.com/llvm/llvm-project/blob/4c3b01cd970520d70b8761be9cd0953624aa4e2a/llvm/lib/Target/X86/X86ISelLowering.cpp"
+    },
+    {
+      "repository": "llvm/llvm-project",
+      "revision": "4c3b01cd970520d70b8761be9cd0953624aa4e2a",
+      "path": "llvm/lib/Target/AArch64/AArch64ISelLowering.cpp",
+      "blob_sha": "3ca8e19b2ce07fb21872f9acd31770334213a228",
+      "sha256": "f50c95e00925a0e87a12723b3211083e004a7e62f92fe1e08e2cb0e26718bea9",
+      "bytes": 1489395,
+      "url": "https://github.com/llvm/llvm-project/blob/4c3b01cd970520d70b8761be9cd0953624aa4e2a/llvm/lib/Target/AArch64/AArch64ISelLowering.cpp"
+    },
+    {
+      "repository": "llvm/llvm-project",
+      "revision": "4c3b01cd970520d70b8761be9cd0953624aa4e2a",
+      "path": "clang/lib/CodeGen/CGLoopInfo.cpp",
+      "blob_sha": "61cb14793d2685f453a3dfa277249c581383ff3e",
+      "sha256": "9518ac0d23ec64f40de365813c53ec939478aea99e388cc2ce5068986cfd3a75",
+      "bytes": 23132,
+      "url": "https://github.com/llvm/llvm-project/blob/4c3b01cd970520d70b8761be9cd0953624aa4e2a/clang/lib/CodeGen/CGLoopInfo.cpp"
+    }
+  ]
+}
