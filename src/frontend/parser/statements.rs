@@ -1024,9 +1024,12 @@ mod typedef_scope_tests {
         assert_eq!(parser.error_count, 0);
         assert!(parser.typedefs.contains("Alias"));
         assert!(!parser.typedef_base_volatile.contains("Alias"));
-        assert!(matches!(
-            parser.typedef_type_specs.get("Alias"),
-            Some(crate::frontend::parser::ast::TypeSpecifier::Int)
-        ));
+        let query = parser
+            .typedef_queries
+            .get("Alias")
+            .expect("restored typedef query");
+        assert_eq!(query.size, Some(4));
+        assert_eq!(query.vector_element_size, Some(4));
+        assert!(!query.is_struct);
     }
 }

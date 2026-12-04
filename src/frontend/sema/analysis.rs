@@ -4212,6 +4212,41 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// Analyze assignment operands before applying the shared lvalue,
+    /// qualification, and implicit-conversion constraints.
+    fn analyze_assignment(&mut self, lhs: &Expr, rhs: &Expr, span: Span, discarded: bool) {
+        self.analyze_write_operand(lhs, discarded, 1);
+        self.analyze_expr(rhs);
+        self.check_void_assignment_target(lhs, span);
+        if !self.check_ext_vector_assignable(lhs, span) {
+            self.check_lvalue_operand(lhs, span);
+        }
+        // The array wording wins over read-only (measured); one
+        // diagnostic, like GCC.
+        if !self.check_array_assignment_target(lhs, span) {
+            self.check_readonly_mutation(lhs, span, "assignment");
+        }
+        // Check for invalid pointer <-> float conversions in assignment
+        let checker = self.expr_type_checker();
+        if let (Some(lhs_ty), Some(rhs_ty)) =
+            (checker.infer_expr_ctype(lhs), checker.infer_expr_ctype(rhs))
+        {
+            // An operand-constraint error makes the checks below
+            // redundant (they would only repeat it).
+            if !self.check_assignment_operand(rhs, &lhs_ty, span, IConvContext::Assignment) {
+                let rhs_ty = self.conversion_source_ctype(rhs, rhs_ty);
+                let null_constant = self.is_void_null_pointer_constant(rhs);
+                self.check_assignment_compatibility(
+                    &rhs_ty,
+                    &lhs_ty,
+                    span,
+                    matches!(rhs, Expr::Cast(..)),
+                    null_constant,
+                );
+            }
+        }
+    }
+
     fn analyze_expr(&mut self, expr: &Expr) {
         let discarded = self.discarded_expr.replace(false);
         let discarded_call = self.discarded_call.replace(false);
@@ -4320,37 +4355,7 @@ impl SemanticAnalyzer {
                 );
             }
             Expr::Assign(lhs, rhs, span) => {
-                self.analyze_write_operand(lhs, discarded, 1);
-                self.analyze_expr(rhs);
-                self.check_void_assignment_target(lhs, *span);
-                if !self.check_ext_vector_assignable(lhs, *span) {
-                    self.check_lvalue_operand(lhs, *span);
-                }
-                // The array wording wins over read-only (measured); one
-                // diagnostic, like GCC.
-                if !self.check_array_assignment_target(lhs, *span) {
-                    self.check_readonly_mutation(lhs, *span, "assignment");
-                }
-                // Check for invalid pointer <-> float conversions in assignment
-                let checker = self.expr_type_checker();
-                if let (Some(lhs_ty), Some(rhs_ty)) =
-                    (checker.infer_expr_ctype(lhs), checker.infer_expr_ctype(rhs))
-                {
-                    // An operand-constraint error makes the checks below
-                    // redundant (they would only repeat it).
-                    if !self.check_assignment_operand(rhs, &lhs_ty, *span, IConvContext::Assignment)
-                    {
-                        let rhs_ty = self.conversion_source_ctype(rhs, rhs_ty);
-                        let null_constant = self.is_void_null_pointer_constant(rhs);
-                        self.check_assignment_compatibility(
-                            &rhs_ty,
-                            &lhs_ty,
-                            *span,
-                            matches!(&**rhs, Expr::Cast(..)),
-                            null_constant,
-                        );
-                    }
-                }
+                self.analyze_assignment(lhs, rhs, *span, discarded);
             }
             Expr::CompoundAssign(op, lhs, rhs, span) => {
                 self.analyze_write_operand(lhs, discarded, 3);

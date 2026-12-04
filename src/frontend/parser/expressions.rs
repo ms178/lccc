@@ -98,48 +98,11 @@ impl Parser {
         ts
     }
 
-    /// Storage width of an ext_vector_type lane in a type-name context. This
-    /// is deliberately restricted to scalar element types: pointer, array,
-    /// record, and vector typedefs cannot be safely treated as four-byte
-    /// scalars. Typedef cycles (even in a malformed AST) fail closed.
+    /// Only scalar lane widths may validate an ext_vector_type type name.
+    /// Typedef query facts are captured at the declaration, so this never
+    /// follows a mutable spelling chain or clones a record's definition.
     fn ext_vector_element_storage_size(&self, ts: &TypeSpecifier) -> Option<usize> {
-        let mut spec = ts;
-        let mut seen = crate::common::fx_hash::FxHashSet::default();
-        loop {
-            match spec {
-                TypeSpecifier::TypedefName(name) => {
-                    if !seen.insert(name) {
-                        return None;
-                    }
-                    spec = self.typedef_type_specs.get(name)?;
-                }
-                TypeSpecifier::TypeofType(inner, _) => spec = inner,
-                // Only the *existence* of a width matters here (the total is
-                // used to validate the element type); the object size and the
-                // 10-byte x87 lane stride are resolved by `ExtVectorLayout`.
-                TypeSpecifier::LongDouble => return Some(16),
-                TypeSpecifier::Char
-                | TypeSpecifier::SignedChar
-                | TypeSpecifier::UnsignedChar
-                | TypeSpecifier::PlainUnsignedChar
-                | TypeSpecifier::Short
-                | TypeSpecifier::UnsignedShort
-                | TypeSpecifier::Int
-                | TypeSpecifier::UnsignedInt
-                | TypeSpecifier::Signed
-                | TypeSpecifier::Unsigned
-                | TypeSpecifier::Long
-                | TypeSpecifier::UnsignedLong
-                | TypeSpecifier::LongLong
-                | TypeSpecifier::UnsignedLongLong
-                | TypeSpecifier::Float
-                | TypeSpecifier::Double
-                | TypeSpecifier::Int128
-                | TypeSpecifier::UnsignedInt128
-                | TypeSpecifier::Bool => return Self::try_sizeof_type_spec(spec),
-                _ => return None,
-            }
-        }
+        self.typedef_query(ts)?.vector_element_size
     }
 
     /// `expression: expression , assignment-expression` (C23 6.5.18): the

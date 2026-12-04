@@ -2006,17 +2006,10 @@ impl Parser {
             return;
         }
         self.attrs.set_designated_init(false);
-        let mut resolved = spec;
-        for _ in 0..32 {
-            let TypeSpecifier::TypedefName(name) = resolved else {
-                break;
-            };
-            let Some(next) = self.typedef_type_specs.get(name) else {
-                return;
-            };
-            resolved = next;
-        }
-        if matches!(resolved, TypeSpecifier::Struct(..)) {
+        let Some(query) = self.typedef_query(spec) else {
+            return;
+        };
+        if query.is_struct {
             self.diagnostics.warning_with_kind(
                 "ignoring attributes applied to struct after definition".to_string(),
                 span,

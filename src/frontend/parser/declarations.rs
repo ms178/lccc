@@ -2766,37 +2766,13 @@ impl Parser {
                 {
                     continue;
                 }
-                self.typedef_type_specs.insert(
-                    decl.name.clone(),
-                    self.typedef_spec_with_derived(type_spec.clone(), &decl.derived),
-                );
+                if let Some(query) = self.typedef_query_with_derived(type_spec, &decl.derived) {
+                    self.typedef_queries.insert(decl.name.clone(), query);
+                } else {
+                    self.typedef_queries.remove(&decl.name);
+                }
             }
         }
-    }
-
-    /// Fold declarator-derived pointer/array layers into a TypeSpecifier so
-    /// parser-side `sizeof(typedef)` resolves through the stored spec.
-    /// Function-derived layers are left as-is: vector_size on function
-    /// typedefs is not a valid C construct and those stay sema-deferred.
-    fn typedef_spec_with_derived(
-        &self,
-        mut spec: TypeSpecifier,
-        derived: &[DerivedDeclarator],
-    ) -> TypeSpecifier {
-        let mut pending_space = AddressSpace::Default;
-        for d in derived {
-            match d {
-                DerivedDeclarator::Pointer(space, _) => {
-                    spec = TypeSpecifier::Pointer(Box::new(spec), pending_space);
-                    pending_space = *space;
-                }
-                DerivedDeclarator::Array(n) => {
-                    spec = TypeSpecifier::Array(Box::new(spec), n.clone());
-                }
-                _ => {}
-            }
-        }
-        spec
     }
 
     /// Parse `_Static_assert(constant-expr, "message")` or the C23
@@ -2926,10 +2902,13 @@ mod declarator_scope_tests {
         let (_, parser) = parse(
             "typedef int T; void f(void) { { typedef volatile long long T, U; } T restored; }",
         );
-        assert!(matches!(
-            parser.typedef_type_specs.get("T"),
-            Some(TypeSpecifier::Int)
-        ));
+        let query = parser
+            .typedef_queries
+            .get("T")
+            .expect("outer typedef query");
+        assert_eq!(query.size, Some(4));
+        assert_eq!(query.vector_element_size, Some(4));
+        assert!(!query.is_struct);
         assert!(!parser.typedef_base_volatile.contains("T"));
         assert!(!parser.typedefs.contains("U"));
         assert!(parser.typedef_scope_log.is_empty());
@@ -2938,10 +2917,13 @@ mod declarator_scope_tests {
     #[test]
     fn same_type_redeclaration_does_not_create_a_size_lookup_cycle() {
         let (_, parser) = parse("typedef int T; typedef T T;");
-        assert!(matches!(
-            parser.typedef_type_specs.get("T"),
-            Some(TypeSpecifier::Int)
-        ));
+        let query = parser
+            .typedef_queries
+            .get("T")
+            .expect("outer typedef query");
+        assert_eq!(query.size, Some(4));
+        assert_eq!(query.vector_element_size, Some(4));
+        assert!(!query.is_struct);
     }
 }
 

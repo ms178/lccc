@@ -7,6 +7,7 @@ mod expressions;
 mod nested_functions;
 pub(crate) mod parse;
 mod statements;
+mod typedef_queries;
 mod types;
 
 pub(crate) use parse::Parser;

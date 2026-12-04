@@ -26,6 +26,221 @@ impl FormatSpecifier<'_> {
     }
 }
 
+fn positional_arg_index(
+    format_index: usize,
+    sequential: &mut usize,
+    position: Option<usize>,
+) -> Option<usize> {
+    if let Some(position) = position {
+        (position > 0).then_some(format_index + position)
+    } else {
+        let index = *sequential;
+        *sequential += 1;
+        Some(index)
+    }
+}
+
+fn parse_position(bytes: &[u8], cursor: &mut usize) -> Option<usize> {
+    let start = *cursor;
+    let mut value = 0usize;
+    while let Some(digit @ b'0'..=b'9') = bytes.get(*cursor).copied() {
+        value = value
+            .saturating_mul(10)
+            .saturating_add((digit - b'0') as usize);
+        *cursor += 1;
+    }
+    if *cursor > start && bytes.get(*cursor) == Some(&b'$') {
+        *cursor += 1;
+        Some(value)
+    } else {
+        *cursor = start;
+        None
+    }
+}
+
+/// Target-dependent conversion types, independent of grammar and reporting.
+fn format_expectation(
+    scan: bool,
+    conversion: u8,
+    length: FormatLength,
+) -> Option<FormatExpectation> {
+    let ptr_width = crate::common::types::target_ptr_size();
+    let signed_word = if ptr_width == 4 {
+        CType::Int
+    } else {
+        CType::Long
+    };
+    let unsigned_word = if ptr_width == 4 {
+        CType::UInt
+    } else {
+        CType::ULong
+    };
+    let signed_max = if ptr_width == 4 {
+        CType::LongLong
+    } else {
+        CType::Long
+    };
+    let unsigned_max = if ptr_width == 4 {
+        CType::ULongLong
+    } else {
+        CType::ULong
+    };
+
+    let integer_expectation = |signed: bool| match length {
+        FormatLength::Default | FormatLength::Hh | FormatLength::H => {
+            if matches!(length, FormatLength::Hh | FormatLength::H) {
+                FormatExpectation::PromotedInteger { signed }
+            } else if signed {
+                FormatExpectation::Exact(CType::Int)
+            } else {
+                FormatExpectation::Exact(CType::UInt)
+            }
+        }
+        FormatLength::L => {
+            FormatExpectation::Exact(if signed { CType::Long } else { CType::ULong })
+        }
+        FormatLength::Ll => FormatExpectation::Exact(if signed {
+            CType::LongLong
+        } else {
+            CType::ULongLong
+        }),
+        FormatLength::J => FormatExpectation::Exact(if signed {
+            signed_max.clone()
+        } else {
+            unsigned_max.clone()
+        }),
+        FormatLength::Z | FormatLength::T => FormatExpectation::Exact(if signed {
+            signed_word.clone()
+        } else {
+            unsigned_word.clone()
+        }),
+        FormatLength::BigL => {
+            FormatExpectation::Exact(if signed { CType::Int } else { CType::UInt })
+        }
+    };
+    if scan {
+        let integer = |signed: bool| -> CType {
+            match length {
+                FormatLength::Hh => {
+                    if signed {
+                        CType::SChar
+                    } else {
+                        CType::UChar
+                    }
+                }
+                FormatLength::H => {
+                    if signed {
+                        CType::Short
+                    } else {
+                        CType::UShort
+                    }
+                }
+                FormatLength::L => {
+                    if signed {
+                        CType::Long
+                    } else {
+                        CType::ULong
+                    }
+                }
+                FormatLength::Ll | FormatLength::BigL => {
+                    if signed {
+                        CType::LongLong
+                    } else {
+                        CType::ULongLong
+                    }
+                }
+                FormatLength::J => {
+                    if signed {
+                        signed_max.clone()
+                    } else {
+                        unsigned_max.clone()
+                    }
+                }
+                FormatLength::Z | FormatLength::T => {
+                    if signed {
+                        signed_word.clone()
+                    } else {
+                        unsigned_word.clone()
+                    }
+                }
+                _ => {
+                    if signed {
+                        CType::Int
+                    } else {
+                        CType::UInt
+                    }
+                }
+            }
+        };
+        match conversion {
+            b'd' | b'i' | b'n' => Some(FormatExpectation::PointerTo(integer(true))),
+            b'u' | b'o' | b'x' | b'X' | b'b' => Some(FormatExpectation::PointerTo(integer(false))),
+            b'c' | b's' | b'[' => Some(FormatExpectation::PointerTo(
+                if matches!(length, FormatLength::L) {
+                    CType::Int
+                } else {
+                    CType::Char
+                },
+            )),
+            b'f' | b'F' | b'e' | b'E' | b'g' | b'G' | b'a' | b'A' => {
+                Some(FormatExpectation::PointerTo(match length {
+                    FormatLength::L => CType::Double,
+                    FormatLength::BigL => CType::LongDouble,
+                    _ => CType::Float,
+                }))
+            }
+            b'p' => Some(FormatExpectation::PointerTo(CType::Pointer(
+                Box::new(CType::Void),
+                PtrQuals::GENERIC,
+            ))),
+            _ => None,
+        }
+    } else {
+        match conversion {
+            b'd' | b'i' => Some(integer_expectation(true)),
+            b'o' | b'u' | b'x' | b'X' | b'b' | b'B' => Some(integer_expectation(false)),
+            b'D' => Some(FormatExpectation::Exact(CType::Long)),
+            b'O' | b'U' => Some(FormatExpectation::Exact(CType::ULong)),
+            b'c' => Some(FormatExpectation::Exact(
+                if matches!(length, FormatLength::L) {
+                    CType::UInt
+                } else {
+                    CType::Int
+                },
+            )),
+            b's' if matches!(length, FormatLength::L) => {
+                Some(FormatExpectation::PointerTo(CType::Int))
+            }
+            b's' => Some(FormatExpectation::CharacterPointer),
+            b'p' => Some(FormatExpectation::AnyPointer),
+            b'n' => {
+                let pointee = match length {
+                    FormatLength::Hh => CType::SChar,
+                    FormatLength::H => CType::Short,
+                    FormatLength::Default => CType::Int,
+                    FormatLength::L => CType::Long,
+                    FormatLength::Ll => CType::LongLong,
+                    FormatLength::J => signed_max.clone(),
+                    FormatLength::Z | FormatLength::T => signed_word.clone(),
+                    FormatLength::BigL => CType::Int,
+                };
+                Some(FormatExpectation::PointerTo(pointee))
+            }
+            b'f' | b'F' | b'e' | b'E' | b'g' | b'G' | b'a' | b'A' => Some(
+                FormatExpectation::Exact(if matches!(length, FormatLength::BigL) {
+                    CType::LongDouble
+                } else {
+                    CType::Double
+                }),
+            ),
+            // GNU `%m` consumes no argument. An unknown conversion is
+            // left to the compiler's ordinary format-string diagnostics.
+            b'm' | b'%' => None,
+            _ => None,
+        }
+    }
+}
+
 impl SemanticAnalyzer {
     fn literal_format<'a>(&self, expr: &'a Expr) -> Option<(&'a str, Span)> {
         let mut expr = expr;
@@ -180,60 +395,25 @@ impl SemanticAnalyzer {
             return;
         }
 
-        fn positional_arg_index(
-            format_index: usize,
-            sequential: &mut usize,
-            position: Option<usize>,
-        ) -> Option<usize> {
-            if let Some(position) = position {
-                (position > 0).then_some(format_index + position)
-            } else {
-                let index = *sequential;
-                *sequential += 1;
-                Some(index)
-            }
-        }
+        self.check_printf_scanf_format(
+            format,
+            format_span,
+            format_index,
+            first_argument,
+            scan,
+            args,
+        );
+    }
 
-        fn parse_position(bytes: &[u8], cursor: &mut usize) -> Option<usize> {
-            let start = *cursor;
-            let mut value = 0usize;
-            while let Some(digit @ b'0'..=b'9') = bytes.get(*cursor).copied() {
-                value = value
-                    .saturating_mul(10)
-                    .saturating_add((digit - b'0') as usize);
-                *cursor += 1;
-            }
-            if *cursor > start && bytes.get(*cursor) == Some(&b'$') {
-                *cursor += 1;
-                Some(value)
-            } else {
-                *cursor = start;
-                None
-            }
-        }
-
-        let ptr_width = crate::common::types::target_ptr_size();
-        let signed_word = if ptr_width == 4 {
-            CType::Int
-        } else {
-            CType::Long
-        };
-        let unsigned_word = if ptr_width == 4 {
-            CType::UInt
-        } else {
-            CType::ULong
-        };
-        let signed_max = if ptr_width == 4 {
-            CType::LongLong
-        } else {
-            CType::Long
-        };
-        let unsigned_max = if ptr_width == 4 {
-            CType::ULongLong
-        } else {
-            CType::ULong
-        };
-
+    fn check_printf_scanf_format(
+        &self,
+        format: &str,
+        format_span: Span,
+        format_index: usize,
+        first_argument: usize,
+        scan: bool,
+        args: &[Expr],
+    ) {
         let mut cursor = 0usize;
         let argument_base = first_argument.saturating_sub(2);
         let mut next_argument = first_argument.saturating_sub(1);
@@ -419,161 +599,7 @@ impl SemanticAnalyzer {
                 )
             };
 
-            let integer_expectation = |signed: bool| match length {
-                FormatLength::Default | FormatLength::Hh | FormatLength::H => {
-                    if matches!(length, FormatLength::Hh | FormatLength::H) {
-                        FormatExpectation::PromotedInteger { signed }
-                    } else if signed {
-                        FormatExpectation::Exact(CType::Int)
-                    } else {
-                        FormatExpectation::Exact(CType::UInt)
-                    }
-                }
-                FormatLength::L => {
-                    FormatExpectation::Exact(if signed { CType::Long } else { CType::ULong })
-                }
-                FormatLength::Ll => FormatExpectation::Exact(if signed {
-                    CType::LongLong
-                } else {
-                    CType::ULongLong
-                }),
-                FormatLength::J => FormatExpectation::Exact(if signed {
-                    signed_max.clone()
-                } else {
-                    unsigned_max.clone()
-                }),
-                FormatLength::Z | FormatLength::T => FormatExpectation::Exact(if signed {
-                    signed_word.clone()
-                } else {
-                    unsigned_word.clone()
-                }),
-                FormatLength::BigL => {
-                    FormatExpectation::Exact(if signed { CType::Int } else { CType::UInt })
-                }
-            };
-            let mut expectation = if scan {
-                let integer = |signed: bool| -> CType {
-                    match length {
-                        FormatLength::Hh => {
-                            if signed {
-                                CType::SChar
-                            } else {
-                                CType::UChar
-                            }
-                        }
-                        FormatLength::H => {
-                            if signed {
-                                CType::Short
-                            } else {
-                                CType::UShort
-                            }
-                        }
-                        FormatLength::L => {
-                            if signed {
-                                CType::Long
-                            } else {
-                                CType::ULong
-                            }
-                        }
-                        FormatLength::Ll | FormatLength::BigL => {
-                            if signed {
-                                CType::LongLong
-                            } else {
-                                CType::ULongLong
-                            }
-                        }
-                        FormatLength::J => {
-                            if signed {
-                                signed_max.clone()
-                            } else {
-                                unsigned_max.clone()
-                            }
-                        }
-                        FormatLength::Z | FormatLength::T => {
-                            if signed {
-                                signed_word.clone()
-                            } else {
-                                unsigned_word.clone()
-                            }
-                        }
-                        _ => {
-                            if signed {
-                                CType::Int
-                            } else {
-                                CType::UInt
-                            }
-                        }
-                    }
-                };
-                match conversion {
-                    b'd' | b'i' | b'n' => Some(FormatExpectation::PointerTo(integer(true))),
-                    b'u' | b'o' | b'x' | b'X' | b'b' => {
-                        Some(FormatExpectation::PointerTo(integer(false)))
-                    }
-                    b'c' | b's' | b'[' => Some(FormatExpectation::PointerTo(
-                        if matches!(length, FormatLength::L) {
-                            CType::Int
-                        } else {
-                            CType::Char
-                        },
-                    )),
-                    b'f' | b'F' | b'e' | b'E' | b'g' | b'G' | b'a' | b'A' => {
-                        Some(FormatExpectation::PointerTo(match length {
-                            FormatLength::L => CType::Double,
-                            FormatLength::BigL => CType::LongDouble,
-                            _ => CType::Float,
-                        }))
-                    }
-                    b'p' => Some(FormatExpectation::PointerTo(CType::Pointer(
-                        Box::new(CType::Void),
-                        PtrQuals::GENERIC,
-                    ))),
-                    _ => None,
-                }
-            } else {
-                match conversion {
-                    b'd' | b'i' => Some(integer_expectation(true)),
-                    b'o' | b'u' | b'x' | b'X' | b'b' | b'B' => Some(integer_expectation(false)),
-                    b'D' => Some(FormatExpectation::Exact(CType::Long)),
-                    b'O' | b'U' => Some(FormatExpectation::Exact(CType::ULong)),
-                    b'c' => Some(FormatExpectation::Exact(
-                        if matches!(length, FormatLength::L) {
-                            CType::UInt
-                        } else {
-                            CType::Int
-                        },
-                    )),
-                    b's' if matches!(length, FormatLength::L) => {
-                        Some(FormatExpectation::PointerTo(CType::Int))
-                    }
-                    b's' => Some(FormatExpectation::CharacterPointer),
-                    b'p' => Some(FormatExpectation::AnyPointer),
-                    b'n' => {
-                        let pointee = match length {
-                            FormatLength::Hh => CType::SChar,
-                            FormatLength::H => CType::Short,
-                            FormatLength::Default => CType::Int,
-                            FormatLength::L => CType::Long,
-                            FormatLength::Ll => CType::LongLong,
-                            FormatLength::J => signed_max.clone(),
-                            FormatLength::Z | FormatLength::T => signed_word.clone(),
-                            FormatLength::BigL => CType::Int,
-                        };
-                        Some(FormatExpectation::PointerTo(pointee))
-                    }
-                    b'f' | b'F' | b'e' | b'E' | b'g' | b'G' | b'a' | b'A' => Some(
-                        FormatExpectation::Exact(if matches!(length, FormatLength::BigL) {
-                            CType::LongDouble
-                        } else {
-                            CType::Double
-                        }),
-                    ),
-                    // GNU `%m` consumes no argument. An unknown conversion is
-                    // left to the compiler's ordinary format-string diagnostics.
-                    b'm' | b'%' => None,
-                    _ => None,
-                }
-            };
+            let mut expectation = format_expectation(scan, conversion, length);
             if scan
                 && allocate
                 && let Some(FormatExpectation::PointerTo(inner)) = expectation

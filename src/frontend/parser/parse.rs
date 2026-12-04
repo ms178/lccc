@@ -12,6 +12,7 @@
 
 use super::ast::*;
 use super::attribute_registry;
+use super::typedef_queries::TypedefQuery;
 use crate::common::error::DiagnosticEngine;
 use crate::common::fx_hash::{FxHashMap, FxHashSet};
 use crate::common::source::Span;
@@ -963,11 +964,10 @@ pub struct Parser {
     /// (C23 6.7.10); the lexer already recognised the C23 keywords.
     pub(super) c23: bool,
     pub(super) typedefs: FxHashSet<String>,
-    /// Type specifier each typedef name was declared with (parser-side, for
-    /// parse-time sizeof(typedef) resolution in constant expressions such as
-    /// `__attribute__((vector_size(16 * sizeof(int64_t))))`).  Chained
-    /// typedefs, pointers and arrays fold into the stored spec recursively.
-    pub(super) typedef_type_specs: FxHashMap<String, TypeSpecifier>,
+    /// Bounded parser-query facts captured at the typedef's declaration.
+    /// Never clone the AST here: a record definition can be tens of thousands
+    /// of levels deep, and only sema owns its layout/identity.
+    pub(super) typedef_queries: FxHashMap<String, TypedefQuery>,
     /// Named address space an object declared through a typedef name gets
     /// (`typedef int __seg_gs sint;` records `sint -> SegGs`). A use of the
     /// typedef name then sets `parsing_address_space` exactly as the
@@ -1172,7 +1172,7 @@ pub struct Parser {
 pub(super) struct TypedefScopeUndo {
     name: String,
     was_typedef: bool,
-    type_spec: Option<TypeSpecifier>,
+    query: Option<TypedefQuery>,
     object_space: Option<AddressSpace>,
     object_volatile: bool,
     base_volatile: bool,
@@ -1286,7 +1286,7 @@ impl Parser {
         let undo = TypedefScopeUndo {
             name: name.to_string(),
             was_typedef: self.typedefs.remove(name),
-            type_spec: self.typedef_type_specs.remove(name),
+            query: self.typedef_queries.remove(name),
             object_space: self.typedef_object_spaces.remove(name),
             object_volatile: self.typedef_object_volatile.remove(name),
             base_volatile: self.typedef_base_volatile.remove(name),
@@ -1329,7 +1329,7 @@ impl Parser {
                 self.typedef_diagnostics.insert(undo.name.clone(), trace);
             }
             self.typedefs.remove(&undo.name);
-            self.typedef_type_specs.remove(&undo.name);
+            self.typedef_queries.remove(&undo.name);
             self.typedef_object_spaces.remove(&undo.name);
             self.typedef_object_volatile.remove(&undo.name);
             self.typedef_base_volatile.remove(&undo.name);
@@ -1346,8 +1346,8 @@ impl Parser {
             if undo.was_typedef {
                 self.typedefs.insert(undo.name.clone());
             }
-            if let Some(type_spec) = undo.type_spec {
-                self.typedef_type_specs.insert(undo.name.clone(), type_spec);
+            if let Some(query) = undo.query {
+                self.typedef_queries.insert(undo.name.clone(), query);
             }
             if let Some(space) = undo.object_space {
                 self.typedef_object_spaces.insert(undo.name.clone(), space);
@@ -1415,7 +1415,7 @@ impl Parser {
             typedef_diagnostics: FxHashMap::default(),
             tag_diagnostics: FxHashMap::default(),
             tag_diagnostic_log: Vec::new(),
-            typedef_type_specs: FxHashMap::default(),
+            typedef_queries: FxHashMap::default(),
             typedef_object_spaces: FxHashMap::default(),
             typedef_object_volatile: FxHashSet::default(),
             typedef_base_volatile: FxHashSet::default(),
@@ -3674,6 +3674,7 @@ impl Parser {
         self.advance();
         let mut style = None;
         let mut values = Vec::new();
+        let open = self.peek_span();
         if self.consume_if(&TokenKind::LParen) {
             if name == "format" {
                 if let TokenKind::Identifier(kind) = self.peek() {
@@ -3709,7 +3710,7 @@ impl Parser {
                     break;
                 }
             }
-            self.expect(&TokenKind::RParen);
+            self.expect_closing(&TokenKind::RParen, open);
         }
         match name {
             "nonnull" => self.attrs.use_attrs.callable.nonnull = Some(values),
@@ -4050,7 +4051,7 @@ impl Parser {
     /// resolution: handles `sizeof(typedef-name)` inside vector_size
     /// expressions (e.g. `16 * sizeof(int64_t)`), which the shared static
     /// evaluator cannot resolve because typedef sizes live in parser state
-    /// (`typedef_type_specs`).  Falls back to `None` for struct/union-typedef
+    /// (`typedef_queries`).  Falls back to `None` for struct/union-typedef
     /// sizes, which remain deferred to sema via
     /// `parsing_vector_size_expr`.
     fn eval_vector_size_with_typedefs(&self, expr: &Expr) -> Option<i64> {
@@ -4077,24 +4078,7 @@ impl Parser {
             }
             Expr::UnaryOp(UnaryOp::Plus, inner, _) => self.eval_vector_size_with_typedefs(inner),
             Expr::Sizeof(arg, _) => match arg.as_ref() {
-                SizeofArg::Type(ts) => {
-                    // Walk typedef chains to their base spec: the stored spec
-                    // for a chained typedef (`typedef a_t b_t;`) is itself a
-                    // TypedefName, and the static try_sizeof_type_spec cannot
-                    // resolve those.  Chains are acyclic (a typedef name is
-                    // only usable after its declaration), so this terminates.
-                    let mut spec: &TypeSpecifier = ts;
-                    loop {
-                        match spec {
-                            TypeSpecifier::TypedefName(name) => {
-                                spec = self.typedef_type_specs.get(name)?;
-                            }
-                            other => {
-                                return Some(Self::try_sizeof_type_spec(other)? as i64);
-                            }
-                        }
-                    }
-                }
+                SizeofArg::Type(ts) => self.typedef_query(ts)?.size.map(|size| size as i64),
                 _ => None,
             },
             _ => Self::eval_const_int_expr(expr),
