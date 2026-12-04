@@ -3,7 +3,9 @@
 
 The correctness lane is deliberately differential and fail-closed: every
 feature-enabled executable is compared with the same compiler without the two
-options and, when available, with the strict GCC/Clang/ICX oracles.  A small
+options and with its GCC/Clang/ICX oracles. Timing requires all three: GCC
+16.2.0, Clang 23.1.6 and Intel ICX 2026.2.x. Only explicit --skip-performance
+correctness runs may use a partial oracle set. A small
 positive witness also checks the IPA-PTA statistics stream, so a silent no-op
 implementation cannot turn a green runtime comparison into a false claim.
 
@@ -14,7 +16,8 @@ policy rather than hiding noise behind a single timing.
 
 Examples:
   python3 tests/regression/check_ipa_pta_live_range.py \
-      --lccc target/fastbuild/lccc --gcc gcc-16 --clang clang-23 \
+      --lccc target/fastbuild/lccc --gcc gcc-16 \
+      --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --icx "$LCCC_ICX_BIN" \
       --output target/ipa-lrs-report.json
   python3 tests/regression/check_ipa_pta_live_range.py --skip-performance
 """
@@ -368,11 +371,45 @@ def oracle_compilers(args: argparse.Namespace) -> list[str]:
     return result
 
 
+
+def require_timing_oracles(args: argparse.Namespace) -> dict[str, dict[str, str]]:
+    """Fail before compiling/timing if any requested comparison leg is absent
+    or a nearby compiler version was substituted. Provisioning is separate:
+    hosted CI uses the verified LLVM slice and authenticated Intel APT prefix.
+    """
+    if args.skip_performance:
+        return {}
+    if args.skip_oracles:
+        raise ValueError("timing requires all three oracles; --skip-oracles needs --skip-performance")
+    identities = {}
+    for role, compiler, flag, expected in (
+        ("gcc", args.gcc, "-dumpfullversion", "16.2.0"),
+        ("clang", args.clang, "-dumpversion", "23.1.6"),
+        ("icx", args.icx, "--version", "Intel ICX 2026.2.x"),
+    ):
+        resolved = shutil.which(compiler) if compiler else None
+        if resolved is None:
+            raise ValueError(f"timing requires {role} {expected}; compiler missing: {compiler!r}")
+        try:
+            result = run([compiler, flag], timeout=10)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError(f"cannot verify {role} timing oracle: {exc}") from exc
+        output = result.stdout.strip()
+        good = output == expected if role != "icx" else (
+            "Intel" in output and re.search(r"\bCompiler 2026\.2(?:\.\d+)?(?=\s|$|\()", output) is not None
+        )
+        if result.returncode != 0 or not good:
+            raise ValueError(f"timing requires {role} {expected}; got {output!r} (exit {result.returncode})")
+        identities[role] = {"compiler": compiler, "resolved": str(Path(resolved).resolve()),
+                            "version": output.splitlines()[0]}
+    return identities
+
+
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lccc", default=os.environ.get("CCC", "target/fastbuild/lccc"))
     parser.add_argument("--gcc", default=os.environ.get("GCC", "gcc-16"))
-    parser.add_argument("--clang", default=os.environ.get("CLANG", "clang-23"))
+    parser.add_argument("--clang", default=str(Path.home() / ".cache/lccc/llvm-oracle-23.1.6/bin/clang"))
     parser.add_argument("--icx", default=os.environ.get("ICX", "icx"))
     parser.add_argument("--skip-oracles", action="store_true")
     parser.add_argument("--skip-performance", action="store_true")
@@ -383,6 +420,11 @@ def main(argv: Iterable[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.reps < 1:
         parser.error("--reps must be positive")
+    try:
+        timing_oracles = require_timing_oracles(args)
+    except ValueError as exc:
+        parser.error(str(exc))
+    oracles = oracle_compilers(args)
     if not shutil.which(args.lccc) and not Path(args.lccc).exists():
         parser.error(f"LCCC compiler not found: {args.lccc}")
     gcc_for_include = args.gcc if shutil.which(args.gcc) else "gcc"
@@ -397,7 +439,9 @@ def main(argv: Iterable[str] | None = None) -> int:
         "schema": 1,
         "features": FEATURES,
         "host": {"platform": platform.platform(), **host_cpu()},
-        "compilers": {c: version(c) for c in [args.lccc, *oracle_compilers(args)]},
+        "mode": "correctness-only" if args.skip_performance else "exact-triplet-timing",
+        "timing_oracles": timing_oracles,
+        "compilers": {c: version(c) for c in [args.lccc, *oracles]},
         "cases": [],
         "performance": [],
     }
@@ -446,7 +490,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             if baseline.get("stdout") != feature.get("stdout") or baseline.get("runtime_returncode") != feature.get("runtime_returncode"):
                 failures.append(f"{case.name}: baseline/feature output divergence")
             if not args.skip_oracles:
-                for oracle in oracle_compilers(args):
+                for oracle in oracles:
                     # ICX's default FP contraction/value model is not a
                     # strict correctness oracle; these fixtures are integer
                     # only, but keep the strict policy explicit for future

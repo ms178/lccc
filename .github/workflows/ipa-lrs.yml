@@ -19,6 +19,8 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_BUILD_JOBS: '2'
+      LCCC_SWAP_SIZE: 8G
+      LCCC_CI_SWAP_SIZE: 8G
       CARGO_INCREMENTAL: '0'
       RUSTFLAGS: -D warnings -C link-arg=-Wl,--no-keep-memory
     steps:
@@ -63,6 +65,17 @@ jobs:
           key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
       - name: Provision Clang 23.1.5 oracle
         run: bash scripts/ci_install_clang_oracle.sh
+      # The i686 ABI reference above stays at 23.1.5. Timing is a separate
+      # exact-version contract and may not silently inherit that older pin.
+      - name: Cache Clang 23.1.6 comparison slice
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/lccc/llvm-oracle-23.1.6
+          key: lccc-llvm-slice-${{ runner.os }}-${{ hashFiles('scripts/restore_llvm_oracle_slice.py') }}
+      - name: Provision verified Clang 23.1.6 comparison slice
+        run: python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
+      - name: Test exact comparison preflight (including refusal controls)
+        run: python3 tests/corpus/test_ipa_lrs_oracles.py
       - name: Cache GCC 16.2 oracle
         uses: actions/cache@v6
         with:
@@ -101,7 +114,7 @@ jobs:
           python3 tests/regression/check_ipa_pta_live_range.py \
             --lccc target/fastbuild/lccc \
             --gcc gcc-16 \
-            --clang "${CLANG:-clang-23}" \
+            --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
             --icx "$LCCC_ICX_BIN" \
             --reps 9 \
             --output target/ipa-lrs-report.json

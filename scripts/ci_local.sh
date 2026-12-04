@@ -355,13 +355,23 @@ gate "trapv-boundary-matrix-m64" fast \
 gate "trapv-boundary-matrix-m32" fast \
     env CCC="$LCCC" bash tests/regression/check_trapv_boundary_matrix.sh --bits -m32
 
-# Opt-in IPA-PTA/LRS must have a local mirror as well as the dedicated hosted
-# lane. Available pinned oracles are used; the dedicated lane additionally
-# provisions authenticated ICX and records the sustained timing matrix.
-gate "ipa-pta-live-range" fast \
+# Timing is fail-closed on the exact three-oracle set. Keep the historical
+# Clang 23.1.5 ABI references separate; provisioning verifies the 23.1.6 slice
+# and the authenticated Intel package before the harness executes either.
+ipa_pta_live_range() (
+    set -euo pipefail
+    local icx=${LCCC_ICX_BIN:-}
+    if [ -z "$icx" ]; then
+        icx=$(bash scripts/ensure_icx_2026.sh "${LCCC_ICX_PREFIX:-$HOME/.cache/intel-icx-2026.2}")
+    fi
+    python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
     python3 tests/regression/check_ipa_pta_live_range.py \
-    --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" --clang "${CLANG:-clang-23}" \
-    --icx "${ICX:-icx}" --reps 9 --output target/ipa-lrs-report.json
+        --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
+        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --icx "$icx" --reps 9 --output target/ipa-lrs-report.json
+)
+gate "ipa-lrs-oracle-preflight" fast python3 tests/corpus/test_ipa_lrs_oracles.py
+gate "ipa-pta-live-range" fast ipa_pta_live_range
 
 gate "default-isa-policy" fast \
     env CCC="$LCCC" bash tests/regression/check_default_isa_policy.sh
