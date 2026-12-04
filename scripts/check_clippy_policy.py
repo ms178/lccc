@@ -147,6 +147,13 @@ def main(argv: list[str]) -> int:
     output = proc.stdout
     sys.stdout.write(output)
 
+    # Clippy handles these without compiling the crate. A zero exit status
+    # from help/version/explanation is not evidence that strict linting ran.
+    if any(arg.split("=", 1)[0] in {"-h", "--help", "-V", "--version", "--explain"}
+           for arg in argv):
+        print("check_clippy_policy: informational request; strict checks NOT run")
+        return proc.returncode
+
     allowed = load_allowed(ALLOW_FILE)
     if proc.returncode != 0:
         print(

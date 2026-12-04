@@ -257,6 +257,12 @@ class ParallelLayout(unittest.TestCase):
                 'src/passes/vec_ssa.rs',
                 'src/passes/slp_vectorizer.rs',
                 'src/passes/vectorize.rs',
+                'src/passes/vectorize_prefix_scan.rs',
+                'src/backend/x86/codegen/intrinsics.rs',
+                'src/backend/arm/codegen/intrinsics.rs',
+                'scripts/benchmark_prefix_scans.py',
+                'tests/regression/vectorize_prefix_scan.c',
+                'tests/benchmark/fixtures/prefix_scan_runtime.c',
                 'src/passes/byte_load.rs',
                 'src/passes/join_store_forward.rs',
                 'src/backend/global_alignment.rs',
@@ -268,6 +274,17 @@ class ParallelLayout(unittest.TestCase):
                 'tests/regression/check_native_vector_bitcasts.py',
             ],
         })
+        evidence = research['jobs']['evidence']
+        self.assertEqual(evidence['env']['LCCC_CI_SWAP_SIZE'], '4G')
+        steps = evidence['steps']
+        pin = next(i for i, step in enumerate(steps)
+                   if step.get('name') == 'Select exact Clang 23.1.6 for all research comparisons')
+        first_comparison = next(i for i, step in enumerate(steps)
+                                if step.get('name') == 'Early native floating-point comparison control')
+        self.assertLess(pin, first_comparison, 'never compare with the bootstrap Clang pin')
+        self.assertIn('scripts/restore_llvm_oracle_slice.py', steps[pin]['run'])
+        self.assertIn('test "$("$clang" -dumpversion)" = 23.1.6', steps[pin]['run'])
+        self.assertIn('echo "CLANG=$clang" >> "$GITHUB_ENV"', steps[pin]['run'])
         cases = research['jobs']['evidence']['env']['RESEARCH_CASES']
         alternatives = [set(value.split(',')) for value in re.findall(r"'([a-z0-9_,]+)'", cases)
                         if ',' in value]

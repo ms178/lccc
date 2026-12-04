@@ -10,6 +10,12 @@ on:
       - 'src/passes/vec_ssa.rs'
       - 'src/passes/slp_vectorizer.rs'
       - 'src/passes/vectorize.rs'
+      - 'src/passes/vectorize_prefix_scan.rs'
+      - 'src/backend/x86/codegen/intrinsics.rs'
+      - 'src/backend/arm/codegen/intrinsics.rs'
+      - 'scripts/benchmark_prefix_scans.py'
+      - 'tests/regression/vectorize_prefix_scan.c'
+      - 'tests/benchmark/fixtures/prefix_scan_runtime.c'
       - 'src/passes/byte_load.rs'
       - 'src/passes/join_store_forward.rs'
       - 'src/backend/global_alignment.rs'
@@ -101,6 +107,7 @@ jobs:
       RUSTUP_TOOLCHAIN: stable
       CARGO_BUILD_JOBS: "2"
       RUSTFLAGS: -D warnings
+      LCCC_CI_SWAP_SIZE: 4G
       BASELINE_REF: ${{ inputs.baseline_ref || github.event.pull_request.base.sha || 'main' }}
       # Cover P-core and E-core outliers independently identified by the
       # hybrid report, including long-running branch, allocator and string
@@ -117,6 +124,23 @@ jobs:
       - name: Install and identify instrumentation tools
         run: |
           python3 scripts/ci_test_report.py -- bash scripts/ci_prepare_research_tools.sh
+      # The historical cache/bootstrap pin stays independently tested. Every
+      # performance comparison below instead uses the requested exact 23.1.6.
+      - name: Cache exact research comparison Clang
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/lccc/llvm-oracle-23.1.6
+          key: research-comparison-llvm-23.1.6-59e14234f145927f-${{ runner.os }}-${{ runner.arch }}
+      - name: Select exact Clang 23.1.6 for all research comparisons
+        run: |
+          set -euo pipefail
+          python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
+          clang="$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang"
+          test "$("$clang" -dumpversion)" = 23.1.6
+          echo "CLANG=$clang" >> "$GITHUB_ENV"
+          mkdir -p results/research
+          cp "$HOME/.cache/lccc/llvm-oracle-23.1.6/.lccc-llvm-slice.json" results/research/clang-exact-install.json
+          "$clang" --version > results/research/clang-exact-version.txt
       - name: Provision authenticated ICX 2026.2 for paired comparisons
         timeout-minutes: 8
         run: |

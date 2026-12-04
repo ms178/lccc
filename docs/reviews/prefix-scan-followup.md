@@ -1,9 +1,10 @@
 # Prefix-scan follow-up: critical-path and admission review
 
 Work after merged PR #1226 (main `28ee1530b810b3dafca206de0ab4538513a8fe49`).
-Status: **investigation in progress**, not a completed performance claim or
-independent engineering approval. This review records decisions and measured
-alternatives rather than asserting that every compiler function is optimal.
+Status: **compiler checkpoint `60a69910` validated**, with 28 successful hosted
+checks and 3 intentional skips. Additional research-trigger/tooling changes
+await their own head checks. This is a measured, bounded review, not independent
+engineering approval or a claim that every compiler function is optimal.
 
 ## Starting evidence and priorities
 
@@ -209,3 +210,115 @@ wrong middle prefix with unchanged final output/carry, wrong carry, and a bad
 array only during the timed calls (after valid warmups). All three must be
 rejected, while the clean wrapper must pass. No last-element-only or zero-AND
 checksum can silently pass those controls.
+
+## Production measurements and red-team outcome
+
+All ratios below are **comparator time / current time**; greater than one is
+faster current code. Geomeans weight each case/size row equally, not real-world
+workload frequency. The local and hosted CPUs differ; do not compare their
+absolute times or attribute a cross-host change to an optimization.
+
+### Actual native emission against merged main
+
+`main-native-{avx2,sse2}.json`: 60 rows per ISA, nine rotated/reversed pairs,
+minimum 0.06-second fastest-leg calibration, four arms (current, pass ablation,
+GCC 16.2, archived main `28ee1530`). All 4,320 samples are retained. This is a
+GCC-only **local** comparison on the sandbox Intel Xeon @ 2.60 GHz, not a
+substitution for the exact hosted vendors. All independent prefix/return/final
+array checks passed.
+
+| ISA | Families | Main/current range | Wins | Main/current GM | GCC/current GM |
+|---|---|---:|---:|---:|---:|
+| AVX2 | Original five | 0.935823–1.395239 | 23/30 | 1.091959 | 1.674373 |
+| AVX2 | New five | 1.103575–2.407669 | 30/30 | 1.519780 | 1.524718 |
+| SSE2 | Original five | 0.937354–1.303190 | 22/30 | 1.086286 | 1.552795 |
+| SSE2 | New five | 1.121644–2.272424 | 30/30 | 1.471717 | 1.463603 |
+
+There are **15 original-family main-comparison losses across the two ISAs**.
+They are not erased by the 60 new-family wins. Paired bootstrap intervals and
+all short/long cases remain in the receipts. This supports an aggregate
+tradeoff, not a no-regression guarantee on every input size or microarchitecture.
+
+### Exact hosted vendor receipts
+
+`exact-60a6991-{base,new}.json` contains the verified checkout, parents, tree,
+source hashes, binary versions, raw samples, correctness modes and all losses.
+The checkout is `f92c84c6068081ad7e04ca387007f34b6e60817d` (parents merged main
+and `60a69910`), tree `75c693edf1ff5873438af900cdfa6cb2ed2f8e29`, check
+[145011445930](https://github.com/ms178/lccc/actions/runs/47323507892/job/145011445930).
+The runner is **Intel Xeon 6975P-C**. Exact tools are **GCC 16.2.0, Clang
+23.1.6, and authenticated ICX 2026.2.1 (2026.2.1.20261118)**. Two 30-row batches,
+nine pairs, 2,700 timing samples and ten lossless annotation packets verified.
+
+| Comparator | Original GM (wins/30) | New GM (wins/30) |
+|---|---:|---:|
+| Same-compiler pass ablation | 1.611295 (30) | 1.496108 (30) |
+| GCC 16.2.0 | 1.630085 (30) | 1.500499 (30) |
+| Clang 23.1.6 | 1.098368 (15) | 1.001011 (14) |
+| ICX 2026.2.1 | 1.105036 (17) | 1.005190 (14) |
+
+These batches have **no archived-main arm**, so their ablation is not mislabeled
+as a pre-PR comparison. The Clang/ICX ranges contain substantial losses (as low
+as 0.647354/0.620088 in the new families), despite nearly neutral aggregate
+results there. The preceding `aa9e9a4d` receipts are also retained, on AMD EPYC
+9V45; their mixed results are part of the record, **not an apples-to-apples
+before/after** against the later Intel runner.
+
+### Cost and tool checks
+
+- **Compile cost:** eight selected loop-heavy translation units, one warmup and
+  nine rotated/reversed compile-only pairs, retained in `compile-cost.json`.
+  The scan-heavy fixture costs 1.301248x main and emits 10,660 rather than
+  6,788 `.text` bytes; the standalone prefix scan costs 1.031968x and emits
+  407 rather than 343 bytes. The six non-scan inputs have **identical `.text`**
+  to main. This is a runtime/code-size/compile-time tradeoff, not free speed
+  or a whole-compiler compile-speed claim.
+- **26 focused scan/emitter tests and 295 wider vectorizer tests PASS**, using
+  the assertion-enabled fastbuild harness. The broader filter includes the
+  focused vectorizer tests; counts are not added as disjoint suites.
+- Full targeted scan gate: **9 native and 6 cross modes PASS** (i686,
+  AArch64/NEON, RV64/scalar); neighboring stencil modes remain checked.
+  Exact hosted scan gate: **18 runtime and 9 codegen entries PASS**, with
+  **16 stencil runtime entries** and one explicit non-pass ICX stencil-only
+  exclusion. QEMU execution is correctness evidence, not native timing.
+- Both SSE2 and AVX2 whole runtime fixtures pass **Memcheck 3.19.0** with zero
+  errors/leaks and **GDB 18.1** normal exit. Both native kernel objects pass
+  Linux `objtool --orc --dry-run --werror` with **empty diagnostic output**.
+  Objtool on the entire fixture, including its switch-based reference helper,
+  reports `ignoring unreachables due to jump table quirk`; the identical
+  255-byte reference helper has the same diagnostic on merged main (SHA-256
+  `eb6d270611c0c166d53f06ee8ec1c8ba42200fd3a2cfea3e9417e1a38bff0f06`).
+  Thus the objtool pass is explicitly **kernel-only**, not a fabricated
+  whole-program pass. No diagnostic filter or disabled unreachable check is
+  used. The full fixture still runs under Memcheck and GDB.
+- Strict Clippy/policy rerun **PASS**, 75 lint names, zero unknown compatibility
+  names, 4m06s; explicit 4-GiB swap, one job, fastbuild. A separate discovered
+  reporting bug is fixed: help/version/explanation exits no longer claim a
+  strict pass. Four new isolated policy-verdict tests cover those bypasses,
+  ordinary successful lint/probe execution and propagated failures.
+- Audit census remains **232 functions over 300 lines**, panic sites **853**;
+  ceilings were not raised. CI/local parity passes **660 commands / 61
+  invocation contracts**; workflow shell policy passes **14 files / 2 rules**.
+- Research CI now triggers on the actual scan/backend/harness files and selects
+  exact Clang **23.1.6 before all comparisons**, while keeping the historical
+  cache/bootstrap identity independently tested. The job requests **4 GiB**
+  swap. Fifteen CI-layout tests pass; final-head hosted research remains its
+  own evidence gate, not inferred from the completed scan measurements.
+
+### Additional source review and rejected scope expansion
+
+GCC `i386.cc:28034–28144` explicitly charges register pressure and bounds
+suggested reduction unrolling by latency and available registers. That
+reinforces the measured rejection of four groups and the latch candidate;
+it is not a copied scan-specific profitability model. GCC
+`aarch64-simd.md:4672–4730,8707–8720,8820–8852` distinguishes sign/zero lane
+extraction, converts lane indices to byte indices for `ext`, and uses a simple
+lane-zero move only for valid modes. LLVM x86/AArch64 extraction legalization
+was reviewed alongside the constant-control checks. Valid controls must retain
+their exact meaning; masked/defaulted malformed controls are not optimization.
+
+The review deliberately does **not** expand to floating-point reassociation,
+reverse subtraction, unproved wide-load alias schedules, or native-NEON
+profitability claims. Those need different proofs and/or a native timing host.
+No independent reviewer, exhaustive all-GCC/all-Clang audit, or universal
+performance superiority is claimed.
