@@ -15,11 +15,11 @@ Rust lib-test link on an earlier ~2 GiB RAM host. On the restored ~3.8 GiB
 RAM host, an **exactly 4 GiB** active `/swapfile` sufficed for the fastbuild
 compiler, full Rust all-targets suite with `-j 1`, and both SQLite arms.
 This is a measured *host/job-count-specific* result, not a smaller universal
-swap requirement. For that setup, set `LCCC_SWAP_SIZE=4G` on **every** build
-wrapper invocation; the default would otherwise request 8 GiB. Check both
-`stat -c %s /swapfile` (4294967296 bytes) and `/proc/swaps` before claiming
-exactly 4 GiB: `ensure_swap.sh` accepts an already-active **larger** area as
-meeting its minimum budget without shrinking it.
+swap requirement. That historical 4 GiB result is not the current reproduction
+policy: use **8 GiB** for new builds. Check both `stat -c %s /swapfile`
+(8589934592 bytes) and `/proc/swaps` before claiming an 8 GiB active file.
+`ensure_swap.sh` accepts an already-active **larger** area as meeting its
+minimum budget without shrinking it.
 
 `ms178/archpkgbuilds` supplies the pinned SQLite recipe and its compile-time
 flags. Its `PKGBUILD` at `0516be29c004aa2a64e8a66ba84a3eda154ccd6e`
@@ -43,11 +43,11 @@ git -C /home/user/archpkgbuilds checkout --detach \
 
 cd /home/user/lccc
 source /home/user/.cache/lccc/agent-toolchains/env.sh
-# Reproduce the restored ~3.8 GiB RAM host's *exact* 4 GiB swap setup.
-# Start without an already-active larger area; inspect the active entry too.
-export LCCC_SWAPFILE=/swapfile LCCC_SWAP_SIZE=4G
+# Current build policy: at least 8 GiB of active swap.
+# The dated RESULTS.md retains the original 4 GiB measurement context.
+export LCCC_SWAPFILE=/swapfile LCCC_SWAP_SIZE=8G
 scripts/ensure_swap.sh
-stat -c %s /swapfile   # 4294967296
+stat -c %s /swapfile   # 8589934592
 cat /proc/swaps
 # If LCCC needs building: fastbuild profile (-O1), explicitly two jobs + swap.
 LCCC_BUILD_JOBS=2 scripts/build_lccc_fast.sh

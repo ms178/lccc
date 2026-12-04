@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "scope": "Items 20--25 and primary K&R/paste argument locations; intermediate stage, before compiled mutation and CI registration",
+  "base": "0168f642d6ff13035a75bb2aa58392193ca65f0f",
+  "gates": {
+    "contracts-identity": {
+      "passed": 467,
+      "total": 467,
+      "gcc_version": "16.2.0",
+      "transcript_sha256": "da6a6c0c753e9fe642fdf77eb97f68e6adeebb25c2b28350f9449c93901c6725"
+    },
+    "expressions-current": {
+      "passed": 510,
+      "total": 510,
+      "gcc_version": "16.2.0",
+      "transcript_sha256": "3c9309e908201e2aec1273c34ea58568126f309ebcec247f3fa6850e6882efbc"
+    },
+    "previous-diagnostics-current": {
+      "gcc_version": "16.2.0",
+      "transcript_sha256": "62e74e35ea78ee20757798d9a46baa568e8bfa730848af0b95f9196ac7cf9517"
+    },
+    "previous-language": {
+      "gcc_version": "16.2.0",
+      "transcript_sha256": "7fef71e9f82eda2412b9996913055d1ce9f1066f419a01a9218063a0ce0be3ba"
+    },
+    "previous-contracts-current": {
+      "transcript_sha256": "282c9d2819fdd01307f246dfdc5deb5f2cdf9ddad6514a97a9866e857399ed43"
+    },
+    "followups-current": {
+      "passed": 94,
+      "total": 94,
+      "gcc_version": "16.2.0",
+      "transcript_sha256": "45110d049aeed96b91bfd4682faf1e319bc87b082c1eee3b384cbd64d3e59570"
+    }
+  },
+  "attributes": "65 live probes, 2 headers at 4 optimization levels, 62 remaining unsupported inventory names, 32 ABI cells; Microsoft x64 runtime/unwind sentinel passed",
+  "units": {
+    "passed": 221,
+    "filters": [
+      "common::types::",
+      "common::error::",
+      "frontend::sema::label_check::",
+      "frontend::preprocessor::"
+    ],
+    "profile": "fastbuild, -D warnings, jobs=1, 4 GiB swap; incremental=false, debug=0 for memory-bounded unit binary",
+    "limitation": "Default incremental unit build was SIGKILLed; clean nonincremental fastbuild succeeded in 10m16s"
+  },
+  "limitations": [
+    "No new performance claim; no vendor runtime timing comparison",
+    "Primary-location gate covers source arguments, comments, line overrides, newline and splice; full nested macro-body provenance is not yet covered",
+    "New compiled implementation mutation, CI registration, root backlog edits, final evidence and PR remain pending"
+  ]
+}

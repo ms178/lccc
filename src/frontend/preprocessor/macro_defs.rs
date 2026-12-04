@@ -62,9 +62,16 @@ fn would_paste_tokens(last: u8, first: u8) -> bool {
     }
 }
 
+#[path = "paste_locations.rs"]
+mod paste_locations;
+use paste_locations::{PrefixLocation, PrefixOrigins};
+
 /// Represents a macro definition.
 #[derive(Debug, Clone)]
 pub struct MacroDef {
+    /// Sparse spelling provenance for encoding tokens that can be invalid
+    /// paste operands in this dialect. Not part of macro expansion semantics.
+    pub(crate) paste_origins: PrefixOrigins,
     /// Name of the macro
     pub name: String,
     /// Whether this is a function-like macro
@@ -181,6 +188,7 @@ pub(super) enum ExpansionEffect {
     Error {
         file: String,
         line: usize,
+        col: usize,
         message: String,
     },
 }
@@ -211,6 +219,9 @@ pub struct MacroTable {
     /// resolve_line() adds this base to translate them into the resolver's
     /// absolute coordinate space.
     line_offset_base: Cell<usize>,
+    line_column_origin: Cell<usize>,
+    paste_input: std::cell::RefCell<PrefixOrigins>,
+    paste_output: std::cell::RefCell<PrefixOrigins>,
     /// #line override: (target_line, source_line_at_directive). The stored
     /// base is 1-based (as passed by process_directive); see resolve_line().
     line_override: Cell<Option<(usize, usize)>>,
@@ -436,6 +447,9 @@ impl MacroTable {
             counter: Cell::new(0),
             line_resolver: std::cell::RefCell::new(super::text_processing::LineResolver::Flat(1)),
             line_offset_base: Cell::new(0),
+            line_column_origin: Cell::new(0),
+            paste_input: Default::default(),
+            paste_output: Default::default(),
             line_override: Cell::new(None),
             line_pinned: Cell::new(None),
             in_invocation: Cell::new(false),
@@ -720,6 +734,7 @@ impl MacroTable {
         *self.line_resolver.borrow_mut() = resolver;
         self.line_override.set(override_);
         self.line_offset_base.set(offset_base);
+        self.line_column_origin.set(offset_base);
     }
 
     /// Physical source line (0-based) of the byte at `offset` within the
@@ -764,6 +779,7 @@ impl MacroTable {
                 self.macros.insert(
                     name.to_string(),
                     MacroDef {
+                        paste_origins: Default::default(),
                         name: name.to_string(),
                         is_function_like: false,
                         params: Vec::new(),
@@ -948,7 +964,7 @@ impl MacroTable {
         if self.track_expansions.get() {
             self.expanded_macros.borrow_mut().clear();
         }
-        let result = self.expand_text(line, expanding);
+        let result = self.expand_located(line, self.source_prefix_origins(line, 0), expanding);
         let result = match normalize_internal_markers(&result, true) {
             std::borrow::Cow::Borrowed(_) => result,
             std::borrow::Cow::Owned(cleaned) => cleaned,
@@ -1118,6 +1134,7 @@ impl MacroTable {
                                     &trail_mac_clone,
                                     &trail_args,
                                     source_level.then_some(&trail_starts[..]),
+                                    &trail_starts,
                                     expanding,
                                 );
                                 expanded.push_str(&trail_expanded);
@@ -1200,6 +1217,7 @@ impl MacroTable {
             &target_mac_clone,
             &args,
             source_level.then_some(&starts[..]),
+            &starts,
             expanding,
         );
         Some((func_expanded, end_pos))
@@ -1215,7 +1233,11 @@ impl MacroTable {
         let len = bytes.len();
         let mut i = 0;
 
+        let mut origins = PrefixOrigins::new();
         while i < len {
+            let input_start = i;
+            let output_start = result.len();
+            self.paste_output.borrow_mut().clear();
             let b = bytes[i];
 
             if b == b'"' || (b == b'\'' && !is_digit_separator(bytes, i)) {
@@ -1303,8 +1325,24 @@ impl MacroTable {
                 result.push(ch);
                 i += ch.len_utf8();
             }
+            let nested = self.paste_output.take();
+            if !nested.is_empty() {
+                let boundary =
+                    usize::from(result.as_bytes().get(output_start) == Some(&TOKEN_BOUNDARY));
+                origins.extend(
+                    nested
+                        .into_iter()
+                        .map(|(offset, loc)| (output_start + boundary + offset, loc)),
+                );
+            } else if result[output_start..] == text[input_start..i] {
+                origins.extend(
+                    self.input_prefix_slice(input_start, i)
+                        .into_iter()
+                        .map(|(offset, loc)| (output_start + offset, loc)),
+                );
+            }
         }
-
+        *self.paste_output.borrow_mut() = origins;
         result
     }
 
@@ -1779,6 +1817,7 @@ impl MacroTable {
             .push(ExpansionEffect::Error {
                 file: self.source_filename.trim_matches('"').to_string(),
                 line: self.resolve_line(offset),
+                col: 1,
                 message,
             });
     }
@@ -1844,6 +1883,7 @@ impl MacroTable {
                     mac,
                     &args,
                     source_level.then_some(&starts[..]),
+                    &starts,
                     expanding,
                 );
                 // Per C11 §6.10.3.4, only connect trailing function-like macro
@@ -1907,7 +1947,27 @@ impl MacroTable {
                 i = tail_end;
             }
         }
-        let expanded = self.expand_text(body, expanding);
+        let pasted = self.handle_stringify_and_paste(
+            body,
+            &[],
+            &[],
+            false,
+            false,
+            None,
+            &mac.paste_origins,
+            &[],
+        );
+        let clean;
+        let body_origins;
+        if let std::borrow::Cow::Owned(_) = pasted {
+            clean =
+                self.substitute_params(&pasted, &[], 0, false, false, |_| "", &[], |_| Vec::new());
+            body = &clean;
+            body_origins = Vec::new();
+        } else {
+            body_origins = mac.paste_origins.clone();
+        }
+        let expanded = self.expand_located(body, body_origins, expanding);
         expanding.remove(ident);
 
         if let Some((func_expanded, end_pos)) =
@@ -2068,7 +2128,7 @@ impl MacroTable {
         let base = self.line_offset_base.get();
         let pinned = self.line_pinned.replace(None);
         self.line_offset_base.set(base + start);
-        let expanded = self.expand_text(text, expanding);
+        let expanded = self.expand_located(text, self.source_prefix_origins(text, 0), expanding);
         self.line_offset_base.set(base);
         self.line_pinned.set(pinned);
         expanded
@@ -2257,16 +2317,33 @@ impl MacroTable {
         mac: &MacroDef,
         args: &[String],
         arg_starts: Option<&[usize]>,
+        argument_offsets: &[usize],
         expanding: &mut FxHashSet<String>,
     ) -> (String, bool) {
+        let raw_origins: Vec<_> = args
+            .iter()
+            .zip(argument_offsets)
+            .map(|(arg, &start)| self.input_prefix_slice(start, start + arg.len()))
+            .collect();
+        let expanded_origins: Vec<std::cell::OnceCell<PrefixOrigins>> = (0..args.len())
+            .map(|_| std::cell::OnceCell::new())
+            .collect();
         let expanded_args: Vec<std::cell::OnceCell<String>> = (0..args.len())
             .map(|_| std::cell::OnceCell::new())
             .collect();
         let mut argument = |index: usize| {
             expanded_args[index]
-                .get_or_init(|| match arg_starts.and_then(|starts| starts.get(index)) {
-                    Some(&start) => self.expand_source_slice(&args[index], start, expanding),
-                    None => self.expand_text(&args[index], expanding),
+                .get_or_init(|| {
+                    let text = match arg_starts.and_then(|starts| starts.get(index)) {
+                        Some(&start) => self.expand_source_slice(&args[index], start, expanding),
+                        None => self.expand_located(
+                            &args[index],
+                            raw_origins.get(index).cloned().unwrap_or_default(),
+                            expanding,
+                        ),
+                    };
+                    let _ = expanded_origins[index].set(self.paste_output.take());
+                    text
                 })
                 .as_str()
         };
@@ -2279,6 +2356,9 @@ impl MacroTable {
             args,
             mac.is_variadic,
             mac.has_named_variadic,
+            arg_starts,
+            &mac.paste_origins,
+            &raw_origins,
         );
 
         // Prescan only when an ordinary substituted occurrence needs the
@@ -2293,7 +2373,20 @@ impl MacroTable {
             mac.is_variadic,
             mac.has_named_variadic,
             &mut argument,
+            if body.as_ref() == mac.body {
+                &mac.paste_origins
+            } else {
+                &[]
+            },
+            |index| {
+                expanded_origins
+                    .get(index)
+                    .and_then(|cell| cell.get())
+                    .cloned()
+                    .unwrap_or_default()
+            },
         );
+        let substituted_origins = self.paste_output.take();
 
         // Check if the substituted body (before rescan) ends with a function-like
         // macro identifier. Per C11 §6.10.3.4, the rescan processes the replacement
@@ -2317,7 +2410,7 @@ impl MacroTable {
 
         // Step 5: Rescan with the current macro name suppressed
         expanding.insert(mac.name.clone());
-        let result = self.expand_text(&body, expanding);
+        let result = self.expand_located(&body, substituted_origins, expanding);
         expanding.remove(&mac.name);
 
         // Also check the post-rescan result: token pasting through indirection
@@ -2379,6 +2472,9 @@ impl MacroTable {
         args: &[String],
         is_variadic: bool,
         has_named_variadic: bool,
+        arg_starts: Option<&[usize]>,
+        body_origins: &[(usize, PrefixLocation)],
+        arg_origins: &[PrefixOrigins],
     ) -> std::borrow::Cow<'a, str> {
         let bytes = body.as_bytes();
         let len = bytes.len();
@@ -2411,6 +2507,28 @@ impl MacroTable {
                 }
 
                 let left_token = extract_trailing_ident(&result);
+                let left_location = left_token.as_ref().and_then(|name| {
+                    if let Some(index) = params.iter().position(|p| p == name) {
+                        let raw = args.get(index)?.trim_end();
+                        let token = extract_trailing_ident(raw)?;
+                        arg_origins
+                            .get(index)?
+                            .iter()
+                            .find(|(offset, _)| *offset == raw.len() - token.len())
+                            .map(|(_, loc)| loc.clone())
+                    } else {
+                        let start = body[..i].trim_end().len().saturating_sub(name.len());
+                        body_origins
+                            .iter()
+                            .find(|(offset, _)| *offset == start)
+                            .map(|(_, loc)| loc.clone())
+                    }
+                });
+                let left_source = left_token
+                    .as_ref()
+                    .and_then(|name| params.iter().position(|p| p == name))
+                    .and_then(|index| arg_starts.and_then(|starts| starts.get(index)))
+                    .copied();
                 if let Some(ref left_ident) = left_token {
                     if left_ident == "__VA_ARGS__" && is_variadic {
                         let va_args_raw = self.get_va_args(params, args);
@@ -2542,8 +2660,9 @@ impl MacroTable {
                             })
                         {
                             self.pending_effects.borrow_mut().push(ExpansionEffect::Error {
-                                file: self.source_filename.trim_matches('"').to_string(),
-                                line: self.resolve_line(0),
+                                file: left_location.as_ref().map_or_else(||self.source_filename.trim_matches('"').to_string(),|loc|loc.file.clone()),
+                                line: left_location.as_ref().map_or_else(||left_source.map_or_else(||self.line_pinned.get().unwrap_or_else(||self.resolve_line(0)),|offset|self.resolve_line(offset)),|loc|loc.line),
+                                col: left_location.as_ref().map_or_else(||left_source.map_or(1,|offset|self.line_resolver.borrow().column_at(self.line_offset_base.get()+offset,self.line_column_origin.get())),|loc|loc.col),
                                 message: format!("pasting '{prefix}' and '{}' does not give a valid preprocessing token", right.trim()),
                             });
                         }
@@ -2620,7 +2739,10 @@ impl MacroTable {
         is_variadic: bool,
         has_named_variadic: bool,
         mut argument: impl FnMut(usize) -> &'a str,
+        body_origins: &[(usize, PrefixLocation)],
+        argument_origins: impl Fn(usize) -> PrefixOrigins,
     ) -> String {
+        let mut origins = PrefixOrigins::new();
         let mut result = String::with_capacity(body.len() + 32);
         let bytes = body.as_bytes();
         let len = bytes.len();
@@ -2699,9 +2821,24 @@ impl MacroTable {
                     } else {
                         let arg = if idx < arg_count { argument(idx) } else { "" };
                         let next = if i < len { Some(bytes[i]) } else { None };
+                        let output_start = result.len();
                         Self::append_with_paste_guard(&mut result, arg, next);
+                        let boundary = usize::from(
+                            result.as_bytes().get(output_start) == Some(&TOKEN_BOUNDARY),
+                        );
+                        origins.extend(
+                            argument_origins(idx)
+                                .into_iter()
+                                .map(|(offset, loc)| (output_start + boundary + offset, loc)),
+                        );
                     }
                 } else {
+                    origins.extend(
+                        body_origins
+                            .iter()
+                            .filter(|(offset, _)| *offset == start)
+                            .map(|(_, loc)| (result.len(), loc.clone())),
+                    );
                     result.push_str(ident);
                 }
                 continue;
@@ -2731,6 +2868,7 @@ impl MacroTable {
             }
         }
 
+        *self.paste_output.borrow_mut() = origins;
         result
     }
 
@@ -2789,6 +2927,9 @@ impl MacroTable {
                             args,
                             mac.is_variadic,
                             mac.has_named_variadic,
+                            None,
+                            &[],
+                            &[],
                         );
                         self.substitute_params(
                             &prefix,
@@ -2797,6 +2938,8 @@ impl MacroTable {
                             mac.is_variadic,
                             mac.has_named_variadic,
                             &mut argument,
+                            &[],
+                            |_| Vec::new(),
                         );
                         // Presence is based on EXPANDED tokens; multiple empty
                         // variadic operands still contain separating commas.
@@ -3204,6 +3347,7 @@ pub fn try_parse_define(line: &str) -> Result<MacroDef, DefineError> {
         };
 
         Ok(MacroDef {
+            paste_origins: Default::default(),
             name,
             is_function_like: true,
             params,
@@ -3220,6 +3364,7 @@ pub fn try_parse_define(line: &str) -> Result<MacroDef, DefineError> {
         };
 
         Ok(MacroDef {
+            paste_origins: Default::default(),
             name,
             is_function_like: false,
             params: Vec::new(),
@@ -3315,6 +3460,7 @@ mod token_boundary_tests {
             ("XCAT", Some("x,y"), "CAT(x,y)"),
         ] {
             t.define(MacroDef {
+                paste_origins: Default::default(),
                 name: name.into(),
                 is_function_like: params.is_some(),
                 params: params
@@ -3332,6 +3478,7 @@ mod token_boundary_tests {
     fn macro_formed_pragmas_strip_new_metadata_without_reexpanding_operands() {
         let mut t = table();
         t.define(MacroDef {
+            paste_origins: Default::default(),
             name: "P".into(),
             is_function_like: false,
             params: Vec::new(),
@@ -3433,6 +3580,7 @@ mod invocation_continuation_tests {
             ("twice", Some("a"), "a + a"),
         ] {
             t.define(MacroDef {
+                paste_origins: Default::default(),
                 name: name.into(),
                 is_function_like: params.is_some(),
                 params: params
@@ -3544,6 +3692,7 @@ mod query_operator_lifetime_tests {
 
     fn def(name: &str, body: &str) -> MacroDef {
         MacroDef {
+            paste_origins: Default::default(),
             name: name.to_string(),
             is_function_like: true,
             params: vec!["x".to_string()],
@@ -3611,6 +3760,7 @@ mod query_operator_lifetime_tests {
 
     fn obj(name: &str, body: &str) -> MacroDef {
         MacroDef {
+            paste_origins: Default::default(),
             name: name.to_string(),
             is_function_like: false,
             params: Vec::new(),

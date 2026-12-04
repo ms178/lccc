@@ -12,6 +12,7 @@
 
 use super::ast::*;
 use super::attribute_registry;
+use super::typedef_queries::TypedefQuery;
 use crate::common::error::DiagnosticEngine;
 use crate::common::fx_hash::{FxHashMap, FxHashSet};
 use crate::common::source::Span;
@@ -963,11 +964,10 @@ pub struct Parser {
     /// (C23 6.7.10); the lexer already recognised the C23 keywords.
     pub(super) c23: bool,
     pub(super) typedefs: FxHashSet<String>,
-    /// Type specifier each typedef name was declared with (parser-side, for
-    /// parse-time sizeof(typedef) resolution in constant expressions such as
-    /// `__attribute__((vector_size(16 * sizeof(int64_t))))`).  Chained
-    /// typedefs, pointers and arrays fold into the stored spec recursively.
-    pub(super) typedef_type_specs: FxHashMap<String, TypeSpecifier>,
+    /// Bounded parser-query facts captured at the typedef's declaration.
+    /// Never clone the AST here: a record definition can be tens of thousands
+    /// of levels deep, and only sema owns its layout/identity.
+    pub(super) typedef_queries: FxHashMap<String, TypedefQuery>,
     /// Named address space an object declared through a typedef name gets
     /// (`typedef int __seg_gs sint;` records `sint -> SegGs`). A use of the
     /// typedef name then sets `parsing_address_space` exactly as the
@@ -1156,6 +1156,13 @@ pub struct Parser {
     /// Undo records for block/for-scope typedef declarations. Names and their
     /// parser-side qualifiers are restored in reverse declaration order.
     pub(super) typedef_scope_log: Vec<TypedefScopeUndo>,
+    pub(super) typedef_diagnostics: FxHashMap<String, TypedefDiagnostic>,
+    pub(super) tag_diagnostics:
+        FxHashMap<String, (u32, Span, crate::common::declaration_use::DeclarationUse)>,
+    pub(super) tag_diagnostic_log: Vec<(
+        String,
+        Option<(u32, Span, crate::common::declaration_use::DeclarationUse)>,
+    )>,
 }
 
 /// Prior parser-visible state for one typedef name hidden/redeclared in a
@@ -1165,7 +1172,7 @@ pub struct Parser {
 pub(super) struct TypedefScopeUndo {
     name: String,
     was_typedef: bool,
-    type_spec: Option<TypeSpecifier>,
+    query: Option<TypedefQuery>,
     object_space: Option<AddressSpace>,
     object_volatile: bool,
     base_volatile: bool,
@@ -1173,6 +1180,17 @@ pub(super) struct TypedefScopeUndo {
     object_atomic: bool,
     unused: bool,
     function: bool,
+    pub(super) diagnostic: Option<TypedefDiagnostic>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct TypedefDiagnostic {
+    pub span: Span,
+    pub used: bool,
+    pub local: bool,
+    pub scope_depth: u32,
+    pub attrs: crate::common::declaration_use::DeclarationUse,
+    pub suppress_unused: bool,
 }
 
 impl Parser {
@@ -1250,8 +1268,8 @@ impl Parser {
 
     /// Start a parser typedef scope. Recording the current log length keeps
     /// scope entry constant-time even when the file has many typedef names.
-    pub(super) fn typedef_scope_mark(&self) -> usize {
-        self.typedef_scope_log.len()
+    pub(super) fn typedef_scope_mark(&self) -> (usize, usize) {
+        (self.typedef_scope_log.len(), self.tag_diagnostic_log.len())
     }
 
     /// Save and remove a name's prior typedef metadata before a local typedef
@@ -1260,10 +1278,15 @@ impl Parser {
         if self.block_depth == 0 {
             return;
         }
+        // GCC counts encountering a visible typedef spelling in a new
+        // declarator as a use, even when the new declaration shadows it.
+        if let Some(old) = self.typedef_diagnostics.get_mut(name) {
+            old.used = true;
+        }
         let undo = TypedefScopeUndo {
             name: name.to_string(),
             was_typedef: self.typedefs.remove(name),
-            type_spec: self.typedef_type_specs.remove(name),
+            query: self.typedef_queries.remove(name),
             object_space: self.typedef_object_spaces.remove(name),
             object_volatile: self.typedef_object_volatile.remove(name),
             base_volatile: self.typedef_base_volatile.remove(name),
@@ -1271,19 +1294,42 @@ impl Parser {
             object_atomic: self.typedef_object_atomic.remove(name),
             unused: self.typedef_unused.remove(name),
             function: self.typedef_function.remove(name),
+            diagnostic: self.typedef_diagnostics.remove(name),
         };
         self.typedef_scope_log.push(undo);
     }
 
     /// Undo local typedef declarations made since `mark`, restoring any outer
     /// typedef with the same spelling and all of its use-site qualifiers.
-    pub(super) fn restore_typedef_scope(&mut self, mark: usize) {
+    pub(super) fn restore_typedef_scope(&mut self, (mark, tag_mark): (usize, usize)) {
+        while self.tag_diagnostic_log.len() > tag_mark {
+            if let Some((name, old)) = self.tag_diagnostic_log.pop() {
+                self.tag_diagnostics.remove(&name);
+                if let Some(old) = old {
+                    self.tag_diagnostics.insert(name, old);
+                }
+            }
+        }
         while self.typedef_scope_log.len() > mark {
             let Some(undo) = self.typedef_scope_log.pop() else {
                 break;
             };
+            if let Some(trace) = self.typedef_diagnostics.remove(&undo.name)
+                && trace.local
+                && !trace.used
+                && !trace.suppress_unused
+            {
+                self.diagnostics.warning_with_kind(
+                    format!("typedef '{}' locally defined but not used", undo.name),
+                    trace.span,
+                    crate::common::error::WarningKind::UnusedLocalTypedefs,
+                );
+            }
+            if let Some(trace) = undo.diagnostic {
+                self.typedef_diagnostics.insert(undo.name.clone(), trace);
+            }
             self.typedefs.remove(&undo.name);
-            self.typedef_type_specs.remove(&undo.name);
+            self.typedef_queries.remove(&undo.name);
             self.typedef_object_spaces.remove(&undo.name);
             self.typedef_object_volatile.remove(&undo.name);
             self.typedef_base_volatile.remove(&undo.name);
@@ -1300,8 +1346,8 @@ impl Parser {
             if undo.was_typedef {
                 self.typedefs.insert(undo.name.clone());
             }
-            if let Some(type_spec) = undo.type_spec {
-                self.typedef_type_specs.insert(undo.name.clone(), type_spec);
+            if let Some(query) = undo.query {
+                self.typedef_queries.insert(undo.name.clone(), query);
             }
             if let Some(space) = undo.object_space {
                 self.typedef_object_spaces.insert(undo.name.clone(), space);
@@ -1321,6 +1367,39 @@ impl Parser {
         }
     }
 
+    pub(super) fn record_tag_diagnostic(
+        &mut self,
+        name: Option<&str>,
+        definition: bool,
+        attrs: &crate::common::declaration_use::DeclarationUse,
+        span: Span,
+    ) {
+        let Some(name) = name else {
+            return;
+        };
+        if definition || !self.tag_diagnostics.contains_key(name) {
+            let old = self.tag_diagnostics.remove(name);
+            let mut effective = attrs.clone();
+            if let Some((depth, _, prior)) = &old
+                && *depth == self.block_depth
+            {
+                effective.merge(prior);
+            }
+            if self.block_depth > 0 {
+                self.tag_diagnostic_log.push((name.to_owned(), old));
+            }
+            self.tag_diagnostics
+                .insert(name.to_owned(), (self.block_depth, span, effective));
+        } else if attrs.deprecated.is_some() || attrs.unavailable.is_some() {
+            if let Some((_, _, current)) = self.tag_diagnostics.get_mut(name) {
+                current.merge(attrs);
+            }
+        } else if let Some((_, decl, attrs)) = self.tag_diagnostics.get(name) {
+            self.diagnostics
+                .diagnose_attribute_use(name, attrs, span, Some(*decl));
+        }
+    }
+
     /// Whether `name` is currently an enumeration constant to the parser.
     pub(super) fn is_parser_enum_constant(&self, name: &str) -> bool {
         self.enum_constants.contains_key(name) || self.unevaluable_enum_constants.contains(name)
@@ -1333,7 +1412,10 @@ impl Parser {
             c23: false,
             typedefs: Self::builtin_typedefs_cached(),
             typedef_scope_log: Vec::new(),
-            typedef_type_specs: FxHashMap::default(),
+            typedef_diagnostics: FxHashMap::default(),
+            tag_diagnostics: FxHashMap::default(),
+            tag_diagnostic_log: Vec::new(),
+            typedef_queries: FxHashMap::default(),
             typedef_object_spaces: FxHashMap::default(),
             typedef_object_volatile: FxHashSet::default(),
             typedef_base_volatile: FxHashSet::default(),
@@ -3368,6 +3450,10 @@ impl Parser {
                 self.attrs.set_used(true);
                 self.advance();
             }
+            "nonnull" | "__nonnull__" | "format" | "__format__" | "format_arg"
+            | "__format_arg__" => {
+                self.parse_callable_attribute(super::attribute_registry::canonical(name));
+            }
             "deprecated"
             | "__deprecated__"
             | "unavailable"
@@ -3582,6 +3668,88 @@ impl Parser {
     /// These attributes are checked when a declaration is USED. Preserve an
     /// empty message (the bare attribute) and reject malformed arguments instead
     /// of silently turning them into a different semantic promise.
+    fn parse_callable_attribute(&mut self, name: &str) {
+        use crate::common::declaration_use::{FormatContract, FormatStyle};
+        let span = self.peek_span();
+        self.advance();
+        let mut style = None;
+        let mut values = Vec::new();
+        let open = self.peek_span();
+        if self.consume_if(&TokenKind::LParen) {
+            if name == "format" {
+                if let TokenKind::Identifier(kind) = self.peek() {
+                    style = match kind.trim_matches('_') {
+                        "printf" | "gnu_printf" => Some(FormatStyle::Printf),
+                        "scanf" | "gnu_scanf" => Some(FormatStyle::Scanf),
+                        "strftime" | "gnu_strftime" => Some(FormatStyle::Strftime),
+                        "strfmon" => Some(FormatStyle::Strfmon),
+                        _ => None,
+                    };
+                    self.advance();
+                }
+                self.consume_if(&TokenKind::Comma);
+            }
+            while !matches!(self.peek(), TokenKind::RParen | TokenKind::Eof) {
+                let expr = self.parse_assignment_expr();
+                if let Some(value) = Self::eval_const_int_expr_with_enums(
+                    &expr,
+                    Some(&self.enum_constants),
+                    Some(&self.struct_tag_alignments),
+                )
+                .and_then(|n| usize::try_from(n).ok())
+                {
+                    values.push(value);
+                } else {
+                    self.diagnostics.warning_with_kind(
+                        format!("'{name}' attribute argument is not an integer constant"),
+                        span,
+                        crate::common::error::WarningKind::Attributes,
+                    );
+                }
+                if !self.consume_if(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect_closing(&TokenKind::RParen, open);
+        }
+        match name {
+            "nonnull" => self.attrs.use_attrs.callable.nonnull = Some(values),
+            "format_arg" => {
+                if values.len() == 1 {
+                    self.attrs.use_attrs.callable.format_arg = values.first().copied();
+                } else {
+                    self.diagnostics.error(
+                        "wrong number of arguments specified for 'format_arg' attribute",
+                        span,
+                    );
+                }
+            }
+            "format" => {
+                if let Some(style) = style {
+                    if values.len() == 2 {
+                        self.attrs.use_attrs.callable.formats.push(FormatContract {
+                            style,
+                            format_index: values[0],
+                            first_argument: values[1],
+                        });
+                    } else {
+                        self.diagnostics.error(
+                            "wrong number of arguments specified for 'format' attribute",
+                            span,
+                        );
+                    }
+                } else {
+                    self.diagnostics.warning_with_kind(
+                        "unrecognized format function type",
+                        span,
+                        crate::common::error::WarningKind::Format,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn parse_declaration_use_attr(&mut self, name: &str) {
         let span = self.peek_span();
         self.advance();
@@ -3883,7 +4051,7 @@ impl Parser {
     /// resolution: handles `sizeof(typedef-name)` inside vector_size
     /// expressions (e.g. `16 * sizeof(int64_t)`), which the shared static
     /// evaluator cannot resolve because typedef sizes live in parser state
-    /// (`typedef_type_specs`).  Falls back to `None` for struct/union-typedef
+    /// (`typedef_queries`).  Falls back to `None` for struct/union-typedef
     /// sizes, which remain deferred to sema via
     /// `parsing_vector_size_expr`.
     fn eval_vector_size_with_typedefs(&self, expr: &Expr) -> Option<i64> {
@@ -3910,24 +4078,7 @@ impl Parser {
             }
             Expr::UnaryOp(UnaryOp::Plus, inner, _) => self.eval_vector_size_with_typedefs(inner),
             Expr::Sizeof(arg, _) => match arg.as_ref() {
-                SizeofArg::Type(ts) => {
-                    // Walk typedef chains to their base spec: the stored spec
-                    // for a chained typedef (`typedef a_t b_t;`) is itself a
-                    // TypedefName, and the static try_sizeof_type_spec cannot
-                    // resolve those.  Chains are acyclic (a typedef name is
-                    // only usable after its declaration), so this terminates.
-                    let mut spec: &TypeSpecifier = ts;
-                    loop {
-                        match spec {
-                            TypeSpecifier::TypedefName(name) => {
-                                spec = self.typedef_type_specs.get(name)?;
-                            }
-                            other => {
-                                return Some(Self::try_sizeof_type_spec(other)? as i64);
-                            }
-                        }
-                    }
-                }
+                SizeofArg::Type(ts) => self.typedef_query(ts)?.size.map(|size| size as i64),
                 _ => None,
             },
             _ => Self::eval_const_int_expr(expr),
@@ -4383,14 +4534,34 @@ impl Parser {
     /// Skip optional GNU label attributes after a label colon.
     /// GNU C allows `label: __attribute__((unused));` to suppress unused-label warnings.
     /// We consume the entire `__attribute__((...))` token sequence and discard it.
-    pub(super) fn skip_label_attributes(&mut self) {
+    pub(super) fn skip_label_attributes(&mut self) -> bool {
+        let mut unused = false;
         while matches!(self.peek(), TokenKind::Attribute) {
-            self.advance(); // consume __attribute__
-            // Expect __attribute__((...)) — two levels of parens
-            if matches!(self.peek(), TokenKind::LParen) {
-                self.skip_balanced_parens();
+            self.advance();
+            let mut depth = 0;
+            while !matches!(self.peek(), TokenKind::Eof) {
+                match self.peek() {
+                    TokenKind::LParen => depth += 1,
+                    TokenKind::RParen => {
+                        if depth == 0 {
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                    TokenKind::Identifier(name)
+                        if depth == 2 && matches!(name.as_str(), "unused" | "__unused__") =>
+                    {
+                        unused = true
+                    }
+                    _ => {}
+                }
+                self.advance();
+                if depth == 0 {
+                    break;
+                }
             }
         }
+        unused
     }
 
     /// True when the next token terminates the enclosing block, i.e. a

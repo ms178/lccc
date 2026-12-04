@@ -118,12 +118,19 @@ impl<'s> IceChecker<'s> {
                 _,
             ) => self.form(inner, evaluated),
             Expr::BinaryOp(op @ (BinOp::LogicalAnd | BinOp::LogicalOr), lhs, rhs, _) => {
+                // Form is required even in an unevaluated operand. Reject a
+                // runtime lhs BEFORE folding it: eager folding of every prefix
+                // of a nonconstant logical chain made repeated ICE queries
+                // cubic. No scope-sensitive cache or weaker ICE rule is needed.
+                if !self.form(lhs, evaluated) {
+                    return false;
+                }
                 // A decided left operand leaves the right one unevaluated.
                 let rhs_evaluated = evaluated
                     && self
                         .int_value(lhs)
                         .is_none_or(|v| (v != 0) == matches!(op, BinOp::LogicalAnd));
-                self.form(lhs, evaluated) && self.form(rhs, rhs_evaluated)
+                self.form(rhs, rhs_evaluated)
             }
             Expr::BinaryOp(op, lhs, rhs, _) => {
                 self.form(lhs, evaluated)
@@ -131,14 +138,19 @@ impl<'s> IceChecker<'s> {
                     && (!evaluated || self.defined(*op, lhs, rhs))
             }
             Expr::Conditional(cond, then_e, else_e, _) => {
+                if !self.form(cond, evaluated) {
+                    return false;
+                }
                 let taken = self.int_value(cond).map(|v| v != 0);
-                self.form(cond, evaluated)
-                    && self.form(then_e, evaluated && taken != Some(false))
+                self.form(then_e, evaluated && taken != Some(false))
                     && self.form(else_e, evaluated && taken != Some(true))
             }
             Expr::GnuConditional(cond, else_e, _) => {
+                if !self.form(cond, evaluated) {
+                    return false;
+                }
                 let taken = self.int_value(cond).map(|v| v != 0);
-                self.form(cond, evaluated) && self.form(else_e, evaluated && taken != Some(true))
+                self.form(else_e, evaluated && taken != Some(true))
             }
             Expr::Cast(_, inner, _, _) => self.cast_form(expr, inner, evaluated),
             Expr::Sizeof(arg, _) => match arg.as_ref() {
@@ -175,13 +187,16 @@ impl<'s> IceChecker<'s> {
     fn builtin_call_form(&self, call: &Expr, name: &str, args: &[Expr], evaluated: bool) -> bool {
         match name {
             "__builtin_choose_expr" if args.len() == 3 => {
+                if !self.form(&args[0], evaluated) {
+                    return false;
+                }
                 let Some(c) = self.int_value(&args[0]) else {
                     return false;
                 };
                 // The unselected arm is not part of the expression at all:
                 // any form (GCC and Clang alike).
                 let chosen = if c != 0 { &args[1] } else { &args[2] };
-                self.form(&args[0], evaluated) && self.form(chosen, evaluated)
+                self.form(chosen, evaluated)
             }
             // Any operand: the answer itself is the constant.
             "__builtin_constant_p" | "__builtin_classify_type" => true,
@@ -300,4 +315,114 @@ fn float_converts(value: f64, target: &CType) -> bool {
         (0.0, 2f64.powi(bits))
     };
     t >= lo && t < hi
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::source::Span;
+    use std::cell::Cell;
+
+    fn integer(value: i64) -> Expr {
+        Expr::IntLiteral(value, Span::dummy())
+    }
+    fn runtime() -> Expr {
+        Expr::Identifier("runtime".into(), Span::dummy())
+    }
+    fn binary(op: BinOp, a: Expr, b: Expr) -> Expr {
+        Expr::BinaryOp(op, Box::new(a), Box::new(b), Span::dummy())
+    }
+
+    #[test]
+    fn nonconstant_logical_chain_is_rejected_without_folding_any_prefix() {
+        for op in [BinOp::LogicalAnd, BinOp::LogicalOr] {
+            let mut expr = runtime();
+            for _ in 0..256 {
+                expr = binary(op, expr, integer(1));
+            }
+            let names = Cell::new(0);
+            let named = |_: &Expr| {
+                names.set(names.get() + 1);
+                None
+            };
+            let checker = IceChecker::new(
+                &|_| panic!("must establish ICE form before folding a runtime prefix"),
+                &|_| Some(CType::Int),
+                &|_, _| None,
+                &named,
+                &|_| false,
+                false,
+            );
+            assert!(!checker.is_ice(&expr));
+            assert_eq!(names.get(), 1);
+        }
+    }
+
+    #[test]
+    fn conditional_and_choose_expr_controls_require_form_before_value() {
+        let span = Span::dummy();
+        let expressions = [
+            Expr::Conditional(
+                Box::new(runtime()),
+                Box::new(integer(1)),
+                Box::new(integer(2)),
+                span,
+            ),
+            Expr::GnuConditional(Box::new(runtime()), Box::new(integer(2)), span),
+            Expr::FunctionCall(
+                Box::new(Expr::Identifier("__builtin_choose_expr".into(), span)),
+                vec![runtime(), integer(1), integer(2)],
+                span,
+            ),
+        ];
+        let checker = IceChecker::new(
+            &|_| panic!("non-ICE control must not be folded"),
+            &|_| Some(CType::Int),
+            &|_, _| None,
+            &|_| None,
+            &|_| false,
+            false,
+        );
+        for expr in expressions {
+            assert!(!checker.is_ice(&expr));
+        }
+    }
+
+    #[test]
+    fn unevaluated_value_errors_do_not_relax_operand_form() {
+        // The evaluator callback models only the values needed by form:
+        // control literals and division's divisor. The final value is present.
+        let eval = |expr: &Expr| {
+            Some(IrConst::I64(match expr {
+                Expr::IntLiteral(value, _) => *value,
+                _ => 1,
+            }))
+        };
+        let checker = IceChecker::new(
+            &eval,
+            &|_| Some(CType::Int),
+            &|_, _| None,
+            &|_| None,
+            &|_| false,
+            false,
+        );
+        for (op, decided) in [(BinOp::LogicalAnd, 0), (BinOp::LogicalOr, 1)] {
+            let zero_division = || binary(BinOp::Div, integer(1), integer(0));
+            assert!(checker.is_ice(&binary(op, integer(decided), zero_division())));
+            assert!(!checker.is_ice(&binary(op, integer(1 - decided), zero_division())));
+            assert!(!checker.is_ice(&binary(op, integer(decided), runtime())));
+        }
+        let span = Span::dummy();
+        assert!(!checker.is_ice(&Expr::Conditional(
+            Box::new(integer(1)),
+            Box::new(integer(2)),
+            Box::new(runtime()),
+            span
+        )));
+        assert!(!checker.is_ice(&Expr::GnuConditional(
+            Box::new(integer(1)),
+            Box::new(runtime()),
+            span
+        )));
+    }
 }

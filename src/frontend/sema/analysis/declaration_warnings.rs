@@ -30,6 +30,12 @@ impl SemanticAnalyzer {
                 use_attrs: use_attrs.clone(),
             },
         );
+        if let Some((_, binding)) = self.symbol_table.diagnostic_binding(name) {
+            let attrs = binding.use_attrs.callable_attributes();
+            if let Some(symbol) = self.symbol_table.lookup_mut(name) {
+                symbol.ty.apply_callable_attributes(&attrs);
+            }
+        }
     }
 
     pub(super) fn warn_shadow(&self, name: &str, ty: &CType, span: Span) {
@@ -122,44 +128,46 @@ impl SemanticAnalyzer {
         {
             return;
         }
-        // Parentheses disappear in the AST. *fp and (&f) name the same
-        // callable; an arbitrary cast must not invent an attribute on its type.
+        let Some(ty) = self.expr_type_checker().infer_expr_ctype(callee) else {
+            return;
+        };
+        let Some(ft) = ty.get_function_type() else {
+            return;
+        };
+        if ft.return_type == CType::Void
+            || !ft
+                .diagnostics
+                .as_ref()
+                .is_some_and(|d| d.warn_unused_result)
+        {
+            return;
+        }
         let mut root = callee;
-        while let Expr::Deref(inner, _) | Expr::AddressOf(inner, _) = root {
+        while let Expr::Deref(inner, _) | Expr::AddressOf(inner, _) | Expr::Cast(_, inner, _, _) =
+            root
+        {
             root = inner;
         }
-        let Expr::Identifier(name, _) = root else {
-            return;
-        };
-        let Some((_, binding)) = self.symbol_table.diagnostic_binding(name) else {
-            return;
-        };
-        if !binding.use_attrs.warn_unused_result {
-            return;
-        }
-        let Some(symbol) = self.symbol_table.lookup(name) else {
-            return;
-        };
-        let mut ty = &symbol.ty;
-        while let CType::Pointer(inner, _) = ty {
-            ty = inner;
-        }
-        let CType::Function(ft) = ty else {
-            return;
-        };
-        if matches!(ft.return_type, CType::Void) {
-            return;
-        }
-        let subject = if matches!(symbol.ty, CType::Function(_)) {
-            format!("'{name}'")
-        } else {
-            "function".to_owned()
+        let subject = match root {
+            Expr::Identifier(name, _)
+                if self
+                    .symbol_table
+                    .lookup(name)
+                    .is_some_and(|s| matches!(s.ty, CType::Function(_))) =>
+            {
+                format!("'{name}'")
+            }
+            _ => "function".to_owned(),
         };
         self.diagnostics.borrow_mut().warning_with_kind(
             format!(
                 "ignoring return value of {subject} declared with attribute 'warn_unused_result'"
             ),
-            span,
+            if matches!(callee, Expr::Identifier(..)) {
+                callee.span()
+            } else {
+                span
+            },
             WarningKind::UnusedResult,
         );
     }
@@ -183,6 +191,7 @@ impl SemanticAnalyzer {
     }
 
     pub(super) fn check_result_attribute(&self, attrs: &DeclarationUse, ty: &CType, span: Span) {
+        self.check_callable_attribute_arguments(&attrs.callable, ty, span);
         if !attrs.warn_unused_result {
             return;
         }

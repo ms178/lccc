@@ -16,6 +16,9 @@ use crate::frontend::parser::ast::{
 
 /// The declarations a phase knows about.
 pub trait ConstLookup {
+    fn string_literals_const(&self, _expr: &Expr) -> bool {
+        false
+    }
     /// Base constness of the object `name` currently denotes; false for a
     /// name that denotes no object.
     fn object_const_base(&self, name: &str) -> bool;
@@ -146,6 +149,9 @@ pub fn expr_const_base(expr: &Expr, lookup: &impl ConstLookup) -> bool {
         expr_const_base(operand, lookup)
     };
     match expr {
+        Expr::StringLiteral(..) | Expr::WideStringLiteral(..) | Expr::Char16StringLiteral(..) => {
+            lookup.string_literals_const(expr)
+        }
         Expr::Identifier(name, _) => lookup.object_const_base(name),
         Expr::AddressOf(inner, _)
         | Expr::Deref(inner, _)

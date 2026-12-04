@@ -873,6 +873,7 @@ fn composite_function_type(a: &FunctionType, b: &FunctionType) -> Option<Functio
     };
 
     Some(FunctionType {
+        diagnostics: None,
         calling_convention: a.calling_convention,
         return_type,
         params,
@@ -1253,8 +1254,12 @@ impl CallingConvention {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 pub struct FunctionType {
+    /// Excluded from structural Eq/Hash/ABI compatibility. Cloning retains
+    /// the declaration provenance; equal-signature unrelated types never share
+    /// a mutable record. Rc is allocated only for attributed callables.
+    pub diagnostics: Option<std::rc::Rc<crate::common::declaration_use::CallableAttributes>>,
     pub calling_convention: CallingConvention,
     pub return_type: CType,
     pub params: Vec<(CType, Option<String>)>,
@@ -1266,6 +1271,51 @@ pub struct FunctionType {
     /// callable `FunctionType` remains unprototyped unless an earlier prototype
     /// is visible.
     pub has_prototype: bool,
+}
+
+impl PartialEq for FunctionType {
+    fn eq(&self, other: &Self) -> bool {
+        self.calling_convention == other.calling_convention
+            && self.return_type == other.return_type
+            && self.params == other.params
+            && self.variadic == other.variadic
+            && self.has_prototype == other.has_prototype
+    }
+}
+impl Eq for FunctionType {}
+impl std::hash::Hash for FunctionType {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.calling_convention.hash(h);
+        self.return_type.hash(h);
+        self.params.hash(h);
+        self.variadic.hash(h);
+        self.has_prototype.hash(h);
+    }
+}
+impl CType {
+    pub fn apply_callable_attributes(
+        &mut self,
+        attrs: &crate::common::declaration_use::CallableAttributes,
+    ) {
+        if attrs == &Default::default() {
+            return;
+        }
+        let mut ty = self;
+        loop {
+            match ty {
+                CType::Pointer(inner, _) | CType::Array(inner, _) => ty = inner,
+                CType::Function(ft) => {
+                    if let Some(old) = &mut ft.diagnostics {
+                        std::rc::Rc::make_mut(old).merge(attrs);
+                    } else {
+                        ft.diagnostics = Some(std::rc::Rc::new(attrs.clone()));
+                    }
+                    break;
+                }
+                _ => break,
+            }
+        }
+    }
 }
 
 /// StructField describes a single field in a struct or union declaration.
@@ -1287,6 +1337,8 @@ pub fn strictest_alignment(sources: impl IntoIterator<Item = Option<usize>>) -> 
 /// produces is the artifact that gets compared.
 #[derive(Debug, Clone)]
 pub struct StructField {
+    pub use_attrs: crate::common::declaration_use::DeclarationUse,
+    pub declaration_span: crate::common::source::Span,
     pub name: String,
     pub ty: CType,
     pub bit_width: Option<u32>,
@@ -1663,6 +1715,8 @@ impl StructLayoutBuilder {
         };
 
         self.field_layouts.push(StructFieldLayout {
+            use_attrs: field.use_attrs.clone(),
+            declaration_span: field.declaration_span,
             name: field.name.clone(),
             base_volatile: field.base_volatile,
             base_const: field.base_const,
@@ -1762,6 +1816,8 @@ impl StructLayoutBuilder {
         };
 
         self.field_layouts.push(StructFieldLayout {
+            use_attrs: field.use_attrs.clone(),
+            declaration_span: field.declaration_span,
             name: field.name.clone(),
             base_volatile: field.base_volatile,
             base_const: field.base_const,
@@ -1818,6 +1874,8 @@ impl StructLayoutBuilder {
         };
 
         self.field_layouts.push(StructFieldLayout {
+            use_attrs: field.use_attrs.clone(),
+            declaration_span: field.declaration_span,
             name: field.name.clone(),
             base_volatile: field.base_volatile,
             base_const: field.base_const,
@@ -1982,6 +2040,8 @@ pub enum SsoMode {
 /// Layout info for a single field.
 #[derive(Debug, Clone)]
 pub struct StructFieldLayout {
+    pub use_attrs: crate::common::declaration_use::DeclarationUse,
+    pub declaration_span: crate::common::source::Span,
     pub name: String,
     pub offset: usize,
     pub ty: CType,
@@ -2217,6 +2277,8 @@ impl StructLayout {
                 };
 
             field_layouts.push(StructFieldLayout {
+                use_attrs: field.use_attrs.clone(),
+                declaration_span: field.declaration_span,
                 name: field.name.clone(),
                 base_volatile: field.base_volatile,
                 base_const: field.base_const,
@@ -5353,6 +5415,7 @@ mod record_display_tag_tests {
         let ptr = |t: CType| CType::Pointer(Box::new(t), PtrQuals::GENERIC);
         let func = |ret: CType, params: Vec<CType>, variadic: bool| {
             CType::Function(Box::new(FunctionType {
+                diagnostics: None,
                 calling_convention: CallingConvention::Default,
                 return_type: ret,
                 params: params.into_iter().map(|p| (p, None)).collect(),
@@ -5428,6 +5491,7 @@ mod record_display_tag_tests {
         let pointer_to = |calling_convention| {
             CType::Pointer(
                 Box::new(CType::Function(Box::new(FunctionType {
+                    diagnostics: None,
                     calling_convention,
                     return_type: CType::Int,
                     params: vec![(CType::Int, None)],
@@ -5798,6 +5862,7 @@ mod conditional_type_tests {
     #[test]
     fn function_pointer_composite_keeps_prototype_from_either_arm() {
         let unprototyped = CType::Function(Box::new(FunctionType {
+            diagnostics: None,
             calling_convention: crate::common::types::CallingConvention::Default,
             return_type: CType::Int,
             // Body parameters on an unprototyped K&R definition are not a
@@ -5807,6 +5872,7 @@ mod conditional_type_tests {
             has_prototype: false,
         }));
         let prototype = CType::Function(Box::new(FunctionType {
+            diagnostics: None,
             calling_convention: crate::common::types::CallingConvention::Default,
             return_type: CType::Int,
             params: Vec::new(),
@@ -5886,6 +5952,8 @@ mod conditional_type_tests {
         let ctx: super::FxHashMap<String, super::RcLayout> = Default::default();
         let fields = vec![
             super::StructField {
+                use_attrs: Default::default(),
+                declaration_span: crate::common::source::Span::dummy(),
                 own_cvr: None,
                 written_typedef: None,
                 name: "c".into(),
@@ -5902,6 +5970,8 @@ mod conditional_type_tests {
                 pointer_quals: Vec::new(),
             },
             super::StructField {
+                use_attrs: Default::default(),
+                declaration_span: crate::common::source::Span::dummy(),
                 own_cvr: None,
                 written_typedef: None,
                 name: "d".into(),
@@ -5929,6 +5999,8 @@ mod conditional_type_tests {
     fn per_field_packed_bitfield_and_pragma_pack_bitfield_size_match_gcc() {
         let ctx: super::FxHashMap<String, super::RcLayout> = Default::default();
         let packed_bf = vec![super::StructField {
+            use_attrs: Default::default(),
+            declaration_span: crate::common::source::Span::dummy(),
             own_cvr: None,
             written_typedef: None,
             name: "a".into(),
@@ -5949,6 +6021,8 @@ mod conditional_type_tests {
         assert_eq!(l1.size, 1);
 
         let pack2_bf = vec![super::StructField {
+            use_attrs: Default::default(),
+            declaration_span: crate::common::source::Span::dummy(),
             own_cvr: None,
             written_typedef: None,
             name: "a".into(),
@@ -5979,6 +6053,8 @@ mod conditional_type_tests {
     fn member_align_is_the_natural_alignment_without_record_attributes() {
         let ctx: super::FxHashMap<String, super::RcLayout> = Default::default();
         let field = |name: &str, ty: CType, alignment: Option<usize>| super::StructField {
+            use_attrs: Default::default(),
+            declaration_span: crate::common::source::Span::dummy(),
             own_cvr: None,
             written_typedef: None,
             name: name.into(),
@@ -6091,6 +6167,7 @@ mod pointer_qualifier_contract_tests {
     fn function_qualification_is_significant_but_parameter_names_are_not() {
         let function = |param, name: &str, ret| {
             CType::Function(Box::new(FunctionType {
+                diagnostics: None,
                 calling_convention: crate::common::types::CallingConvention::Default,
                 return_type: ret,
                 params: vec![(param, Some(name.into()))],
@@ -6211,6 +6288,8 @@ mod fp_aggregate_abi_tests {
 
     fn field(ty: CType, bit_width: Option<u32>) -> StructField {
         StructField {
+            use_attrs: Default::default(),
+            declaration_span: crate::common::source::Span::dummy(),
             own_cvr: None,
             name: String::new(),
             ty,
@@ -6402,5 +6481,81 @@ mod fp_aggregate_abi_tests {
             );
         }
         assert_eq!(CType::Double.aapcs64_fp_agg_class(&ctx), None);
+    }
+}
+
+#[cfg(test)]
+mod callable_contract_identity_tests {
+    use super::*;
+    use crate::common::declaration_use::CallableAttributes;
+    use std::hash::{Hash, Hasher};
+    fn callable() -> CType {
+        CType::Function(Box::new(FunctionType {
+            diagnostics: None,
+            calling_convention: CallingConvention::Default,
+            return_type: CType::Int,
+            params: Vec::new(),
+            variadic: false,
+            has_prototype: true,
+        }))
+    }
+    fn digest(ty: &CType) -> u64 {
+        let mut h = crate::common::fx_hash::FxHasher::default();
+        ty.hash(&mut h);
+        h.finish()
+    }
+    #[test]
+    fn diagnostic_attributes_do_not_change_type_identity() {
+        let plain = callable();
+        let mut marked = plain.clone();
+        marked.apply_callable_attributes(&CallableAttributes {
+            warn_unused_result: true,
+            ..Default::default()
+        });
+        assert_eq!(plain, marked);
+        assert_eq!(digest(&plain), digest(&marked));
+        assert!(plain.get_function_type().unwrap().diagnostics.is_none());
+        assert!(
+            marked
+                .get_function_type()
+                .unwrap()
+                .diagnostics
+                .as_ref()
+                .unwrap()
+                .warn_unused_result
+        );
+    }
+    #[test]
+    fn diagnostic_contract_clones_are_copy_on_write() {
+        let mut first = callable();
+        first.apply_callable_attributes(&CallableAttributes {
+            warn_unused_result: true,
+            ..Default::default()
+        });
+        let mut second = first.clone();
+        second.apply_callable_attributes(&CallableAttributes {
+            nonnull: Some(vec![1]),
+            ..Default::default()
+        });
+        assert!(
+            first
+                .get_function_type()
+                .unwrap()
+                .diagnostics
+                .as_ref()
+                .unwrap()
+                .nonnull
+                .is_none()
+        );
+        assert_eq!(
+            second
+                .get_function_type()
+                .unwrap()
+                .diagnostics
+                .as_ref()
+                .unwrap()
+                .nonnull,
+            Some(vec![1])
+        );
     }
 }

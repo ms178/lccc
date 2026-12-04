@@ -478,6 +478,8 @@ impl Lowerer {
                     return None;
                 }
                 Some(StructField {
+                    use_attrs: f.use_attrs.clone(),
+                    declaration_span: f.span,
                     own_cvr: None,
                     written_typedef: crate::common::qualifiers::written_typedef(&f.type_spec),
                     name: f.name.clone().unwrap_or_default(),

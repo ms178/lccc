@@ -1,0 +1,470 @@
+{
+  "schema": 1,
+  "scope": "Further bounded corrections to selected effects 8 and 9; no additional selected items or completed parent programmes",
+  "parent_head": "e8e6f830394da165ae443ed97f16151f57f35c09",
+  "source_sha256": {
+    "src/frontend/sema/analysis/conversion_warnings.rs": "e396519303c1e921b64d5ae1f4a9b6d466dce0b28495a34a45a3b510c474fd07",
+    "src/frontend/sema/analysis/expression_warnings.rs": "cdd25f2a9c315259cf86755fbdd6f5e3d006fc5196477d6d36147a2cb63adb60",
+    "tests/regression/check_backlog50_expressions.py": "7df38c83051a6af9165a484aa4e9b5c578d5285394d4be7cca113ce61f8ee5de"
+  },
+  "defects": [
+    {
+      "case": "int f(_Bool x){return x > 0xffffffffffffffffULL;}",
+      "before": "constant -1; always true",
+      "after_and_gcc_16_2": "constant 18446744073709551615; always false"
+    },
+    {
+      "case": "_Bool compared with (unsigned __int128)-1",
+      "before": "signed -1 carrier used for truth and spelling",
+      "after": "shared typed unsigned integer model; exact GCC wide-value spelling"
+    },
+    {
+      "case": "GNU vector comparison masks used in a comparison or unary bitwise-not",
+      "before": "AST comparison shape treated as scalar zero/one",
+      "after": "scalar integer result required; no bool-compare/bool-operation false positives"
+    }
+  ],
+  "design": {
+    "typed_constants": "Reuse conversion diagnostics Integer model and formatter; zero/one survive all integer promotions and common types, while the constant preserves its own signedness and width, including 128 bits.",
+    "vector_masks": "Require scalar integer result type for boolean operators; vectors yield zero/all-ones lanes, not scalar boolean values.",
+    "lazy_work": "Only infer unary boolean types for BitNot/PreInc/PreDec; format the typed integer only after a diagnostic is proved; no new heap data structure or retained cache.",
+    "alternatives_rejected": [
+      "Globally reinterpret every integer_for_warning carrier, which would alter unrelated warning policies.",
+      "Truncate wide values to i128 or suppress every wide-constant warning.",
+      "Treat vector comparisons as scalar booleans by operator spelling."
+    ]
+  },
+  "validation": {
+    "selected_checks": {
+      "expressions": 3940,
+      "contracts": 552,
+      "followups": 223,
+      "total": 4715
+    },
+    "new_matrix": {
+      "added_checks": 2292,
+      "four_driver_scalar_cases": 2016,
+      "host_only_int128_cases": 180,
+      "four_driver_vector_controls": 72,
+      "four_driver_other_type_controls": 24,
+      "note": "The i686 GCC oracle does not support __int128; those explicit cases are host-only, not silently skipped cross checks."
+    },
+    "preserved_e8_before": {
+      "passed": 1475,
+      "failed": 900,
+      "total": 2375,
+      "failures_by_family": {
+        "converted-bool": 684,
+        "wide-bool": 144,
+        "bool-vector": 72
+      },
+      "failures_by_target": {
+        "x86_64": 342,
+        "aarch64": 198,
+        "riscv64": 198,
+        "i686": 162
+      }
+    },
+    "compiled_mutation": {
+      "schema": 1,
+      "experiment": "one compiled two-substitution boolean-diagnostic mutant; not independent builds or new selected items",
+      "parent_head": "e8e6f830394da165ae443ed97f16151f57f35c09",
+      "source_sha256": "cdd25f2a9c315259cf86755fbdd6f5e3d006fc5196477d6d36147a2cb63adb60",
+      "mutated_source_sha256": "1757ed00af718ce7fb4ca3b4251a25d884ee942fceac116c8be5abc01b143770",
+      "validated_binary_sha256": {
+        "lccc": "82515bbb3a8d687143dce04dc7e3594b9bbcdd46ff5cb34da5f479eb96793dc7",
+        "lccc-x86": "2ec6fa24099300bc47eaa2fa62076d32a9ede3277303993dfce9b826c21f0d32",
+        "lccc-i686": "44b6ca2eeded070fcee743e7ad5c73b05acca31cfaf5b24ca95c5f64e7705475",
+        "lccc-arm": "1c728eef870977fb29a59c766609a017c5049314823a49ca3f277191076b6ec0",
+        "lccc-riscv": "7856c91ff2677a357936462a7a4390b7680c7f600796bfec4907c4636a4c6714",
+        "lccc-ld": "50541b4167501ad34fddd1901c32481efac35ff265177634ea98432f6b7cfe79"
+      },
+      "mutant_lccc_sha256": "28f2475b40d50550723f6ef027986bc3f9fd4c5d1d85ef7924337cbbfb61294c",
+      "failed_assertions": 828,
+      "passed_controls": 1547,
+      "total": 2375,
+      "failed_by_item": {
+        "8": 804,
+        "9": 24
+      },
+      "failed_by_family": {
+        "converted-bool": 684,
+        "wide-bool": 72,
+        "bool-vector": 72
+      },
+      "failed_by_target": {
+        "x86_64": 270,
+        "aarch64": 198,
+        "riscv64": 198,
+        "i686": 162
+      },
+      "existing_controls": 83,
+      "zero_one_controls": 288,
+      "followups": {
+        "passed": 223,
+        "total": 223,
+        "artifact_controls": 64
+      },
+      "restoration": "exact source bytes and all six binary SHA-256 identities verified"
+    },
+    "focused_sema_units": {
+      "passed": 160,
+      "failed": 0,
+      "filtered_out": 10472,
+      "exhaustive_integer_predicate_pairs_included": 110700
+    },
+    "static_checks": {
+      "fmt": "pass",
+      "clippy_lib_D_warnings": "pass",
+      "census": "unchanged; pass",
+      "ci_local_parity": "669 commands / 67 registered contracts; pass",
+      "backlog_roi_self_test": "pass"
+    },
+    "build_policy": "fastbuild only, one Cargo job, active 8 GiB swap; no full local CI",
+    "disk_headroom": "An intermediate build reported 4065 MiB free. Idle generated incremental caches were reclaimed, preserving executables/evidence; final clean fastbuild confirmation at 6.0 GiB free has no warning."
+  },
+  "fresh_instruction_profiles": {
+    "tool": "Callgrind 3.19.0",
+    "scope": "fresh e8-before/boolean-fix compiler instruction counts, not wall time or generated-program speed",
+    "rows": [
+      {
+        "size": 64,
+        "profile": "explicit-logical",
+        "label": "e8-before",
+        "flags": [
+          "-Wlogical-op"
+        ],
+        "instructions": 6512537,
+        "source_sha256": "63f71607c58e54541d9c4029795476c4c3f92482448cb1e13ae76612fbdd009b",
+        "binary_sha256": "7689ffb11f5c32a6002c6fd1a34dfad8d95ebc1426053d27f64b6477608d78a9",
+        "raw_sha256": "7d90e335bb30aa66d917c2133ca16cdfbee9d86e4760bdee3a2a3e2464ff5e33"
+      },
+      {
+        "size": 64,
+        "profile": "explicit-logical",
+        "label": "after",
+        "flags": [
+          "-Wlogical-op"
+        ],
+        "instructions": 6504283,
+        "source_sha256": "63f71607c58e54541d9c4029795476c4c3f92482448cb1e13ae76612fbdd009b",
+        "binary_sha256": "82515bbb3a8d687143dce04dc7e3594b9bbcdd46ff5cb34da5f479eb96793dc7",
+        "raw_sha256": "17384745609afc29a349763f89748634dae94eb711fd8eb57a813ca8658da129"
+      },
+      {
+        "size": 64,
+        "profile": "common-wall",
+        "label": "e8-before",
+        "flags": [
+          "-Wall",
+          "-Wextra",
+          "-Werror"
+        ],
+        "instructions": 6711994,
+        "source_sha256": "63f71607c58e54541d9c4029795476c4c3f92482448cb1e13ae76612fbdd009b",
+        "binary_sha256": "7689ffb11f5c32a6002c6fd1a34dfad8d95ebc1426053d27f64b6477608d78a9",
+        "raw_sha256": "615ab9f939eeb1da6efbc70b5b29ab84d164e60bd7f020c6fb44cc14abe955b5"
+      },
+      {
+        "size": 64,
+        "profile": "common-wall",
+        "label": "after",
+        "flags": [
+          "-Wall",
+          "-Wextra",
+          "-Werror"
+        ],
+        "instructions": 6713547,
+        "source_sha256": "63f71607c58e54541d9c4029795476c4c3f92482448cb1e13ae76612fbdd009b",
+        "binary_sha256": "82515bbb3a8d687143dce04dc7e3594b9bbcdd46ff5cb34da5f479eb96793dc7",
+        "raw_sha256": "d85f113bf4a4900f62c4f329c77ef578bfd257b23678860643572a6f9ae0d9fe"
+      },
+      {
+        "size": 128,
+        "profile": "explicit-logical",
+        "label": "e8-before",
+        "flags": [
+          "-Wlogical-op"
+        ],
+        "instructions": 8962750,
+        "source_sha256": "33e098c7cfbfe303338b6ba4666922a760e453141d1169edfae3b089aa812d47",
+        "binary_sha256": "7689ffb11f5c32a6002c6fd1a34dfad8d95ebc1426053d27f64b6477608d78a9",
+        "raw_sha256": "4bf07ba79d10ff439ae65753c574281b58103724ac8202b0c3e302f036e1fc6d"
+      },
+      {
+        "size": 128,
+        "profile": "explicit-logical",
+        "label": "after",
+        "flags": [
+          "-Wlogical-op"
+        ],
+        "instructions": 8952596,
+        "source_sha256": "33e098c7cfbfe303338b6ba4666922a760e453141d1169edfae3b089aa812d47",
+        "binary_sha256": "82515bbb3a8d687143dce04dc7e3594b9bbcdd46ff5cb34da5f479eb96793dc7",
+        "raw_sha256": "dc3c63e7fed2d6c018de334634ae8931eecafb0d821c24e3cab4567d8dc93d27"
+      },
+      {
+        "size": 128,
+        "profile": "common-wall",
+        "label": "e8-before",
+        "flags": [
+          "-Wall",
+          "-Wextra",
+          "-Werror"
+        ],
+        "instructions": 9339059,
+        "source_sha256": "33e098c7cfbfe303338b6ba4666922a760e453141d1169edfae3b089aa812d47",
+        "binary_sha256": "7689ffb11f5c32a6002c6fd1a34dfad8d95ebc1426053d27f64b6477608d78a9",
+        "raw_sha256": "13fc2d977106c63a3c1d1a5fc8a6bb8d23532c6c578eb177ef7cefaabc14c6d8"
+      },
+      {
+        "size": 128,
+        "profile": "common-wall",
+        "label": "after",
+        "flags": [
+          "-Wall",
+          "-Wextra",
+          "-Werror"
+        ],
+        "instructions": 9347267,
+        "source_sha256": "33e098c7cfbfe303338b6ba4666922a760e453141d1169edfae3b089aa812d47",
+        "binary_sha256": "82515bbb3a8d687143dce04dc7e3594b9bbcdd46ff5cb34da5f479eb96793dc7",
+        "raw_sha256": "322633a56607b43a6ac51543ad2c487129c6f27221112a11b5f3148b8d18fd4e"
+      },
+      {
+        "size": 256,
+        "profile": "explicit-logical",
+        "label": "e8-before",
+        "flags": [
+          "-Wlogical-op"
+        ],
+        "instructions": 14457190,
+        "source_sha256": "bd28ed44faade5dd34d709ed46e66874e1fb902fa743b71afb24971bd7499234",
+        "binary_sha256": "7689ffb11f5c32a6002c6fd1a34dfad8d95ebc1426053d27f64b6477608d78a9",
+        "raw_sha256": "61b6dd78f8eab3ec18551d0f96a09671a58461768ce1fc5c5eff1a753cb80359"
+      },
+      {
+        "size": 256,
+        "profile": "explicit-logical",
+        "label": "after",
+        "flags": [
+          "-Wlogical-op"
+        ],
+        "instructions": 14445429,
+        "source_sha256": "bd28ed44faade5dd34d709ed46e66874e1fb902fa743b71afb24971bd7499234",
+        "binary_sha256": "82515bbb3a8d687143dce04dc7e3594b9bbcdd46ff5cb34da5f479eb96793dc7",
+        "raw_sha256": "d1d0515567f40a6e996eb6fd6f6997382fcec59978efff9883061c936a6b1d0d"
+      },
+      {
+        "size": 256,
+        "profile": "common-wall",
+        "label": "e8-before",
+        "flags": [
+          "-Wall",
+          "-Wextra",
+          "-Werror"
+        ],
+        "instructions": 15199209,
+        "source_sha256": "bd28ed44faade5dd34d709ed46e66874e1fb902fa743b71afb24971bd7499234",
+        "binary_sha256": "7689ffb11f5c32a6002c6fd1a34dfad8d95ebc1426053d27f64b6477608d78a9",
+        "raw_sha256": "cefe7cba445fef25c0a0e1867f5fa31e7ef93788f3c6fcf262f4b6640e0d1004"
+      },
+      {
+        "size": 256,
+        "profile": "common-wall",
+        "label": "after",
+        "flags": [
+          "-Wall",
+          "-Wextra",
+          "-Werror"
+        ],
+        "instructions": 15224218,
+        "source_sha256": "bd28ed44faade5dd34d709ed46e66874e1fb902fa743b71afb24971bd7499234",
+        "binary_sha256": "82515bbb3a8d687143dce04dc7e3594b9bbcdd46ff5cb34da5f479eb96793dc7",
+        "raw_sha256": "370d1f5dcd708af27f7f76a15d43fd0cdaa8b23f1d63bb14eaa87884ddf808c7"
+      }
+    ]
+  },
+  "prior_head_ci": {
+    "head": "e8e6f830394da165ae443ed97f16151f57f35c09",
+    "counts": {
+      "success": 30,
+      "skipped": 5
+    },
+    "annotation_counts": {
+      "notice": 143
+    },
+    "scope": "Complete prior-head audit only. It does not validate this subsequent correction; final-head CI is required after push."
+  },
+  "logs_and_reports_sha256": {
+    "results.json": {
+      "sha256": "5ca3fad33d58821d19f50fa4f21d5167a7a51d7c067a8646465deb6944cb71a0",
+      "bytes": 8961
+    },
+    "extended-results.json": {
+      "sha256": "09fb102db4178778035fb9b0a93581f82336ef5c0a61ecaa501872ddb034cb4c",
+      "bytes": 9617
+    },
+    "before.log": {
+      "sha256": "c742f84ae72e6fc6f832696af5992ebb0720f898954d7a3789b6a4aedbd5b784",
+      "bytes": 255262
+    },
+    "before.json": {
+      "sha256": "851e2aca304931ba7bea393083eefbcd51aa0f2413c032c4b0120f558321aa2b",
+      "bytes": 2423265
+    },
+    "build.log": {
+      "sha256": "040bc0292ba401faf725c34ac42cd9181fbdb3fd268006b2897c33b18460962c",
+      "bytes": 402
+    },
+    "expressions-after.log": {
+      "sha256": "83e951558e78277ba0dba6788dea993b35db294b27a404d8a3452a27ed0889c3",
+      "bytes": 40
+    },
+    "contracts-after.log": {
+      "sha256": "7e1944bd5fcff63c432b0151a353f823d68c0f7f50dd5f10501475bd3ebcdf4a",
+      "bytes": 36
+    },
+    "followups-after.log": {
+      "sha256": "cbc57916ba9dd21df1f11cd4b6022ca21b0a80680c782d0567d6147041f54dba",
+      "bytes": 37
+    },
+    "followups-after.json": {
+      "sha256": "f2311cd4782d9e739005bb8aed9d0295d3eaeb73c3ce995d3cd554d1cceb2da3",
+      "bytes": 65781
+    },
+    "contracts-after.json": {
+      "sha256": "d9707cca4f9a443269e8ca4577f81fd526eade3b989dccf67e939fdd0df3ad1e",
+      "bytes": 528522
+    },
+    "expressions-after.json": {
+      "sha256": "96a9febc53e73b01eb49dcd78769b6b8f6bc605cfecb0aa7ab8653b19cfe424a",
+      "bytes": 3152826
+    },
+    "mutation-run.log": {
+      "sha256": "fa7247aeaa7ad39ed9f8de646f6fd211605ae98c3f91666f6a75605fd663a366",
+      "bytes": 1617
+    },
+    "recovery.json": {
+      "sha256": "e98efeac7a8b66b94e2bb02153bf6a8136f991ab4de79ab73a68303adeeea1cc",
+      "bytes": 842
+    },
+    "mutant-build.log": {
+      "sha256": "adc8f789ae5bf717b9b370e53665e82cb2589cc58cfea447e74e7eeaf7a091bc",
+      "bytes": 531
+    },
+    "mutant-expressions.log": {
+      "sha256": "45f3d8a2cd15e335b3747026cf39c888037bab4e0433c538a560917f718460e3",
+      "bytes": 231166
+    },
+    "mutant-expressions.json": {
+      "sha256": "e6e4a64334bcff5afc329ac7e8b708aa957c31b417862b46a20241cc05fd7c52",
+      "bytes": 2422113
+    },
+    "mutant-followups.log": {
+      "sha256": "cbc57916ba9dd21df1f11cd4b6022ca21b0a80680c782d0567d6147041f54dba",
+      "bytes": 37
+    },
+    "mutant-followups.json": {
+      "sha256": "f2311cd4782d9e739005bb8aed9d0295d3eaeb73c3ce995d3cd554d1cceb2da3",
+      "bytes": 65781
+    },
+    "mutation-summary.json": {
+      "sha256": "329c1a75b9271cba077cf416ca8c2e6a382aaa7646c0829428b3f6ba1185b668",
+      "bytes": 1567
+    },
+    "restored-build.log": {
+      "sha256": "6a867ef26626b5d2010789a5fb71cc9ed93fd0845c45734bf07237b3c565efdb",
+      "bytes": 531
+    },
+    "fmt.log": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "clippy.log": {
+      "sha256": "178e90e98c349ed87c72e789e311907cba917b50ade315500e96fc517d6e33a6",
+      "bytes": 120
+    },
+    "sema-units.log": {
+      "sha256": "e8c9428b605f8ca1cdc3d6f9edd335bcc431b07c74361d88a9c64f3627e6bab0",
+      "bytes": 22346
+    },
+    "profiles.log": {
+      "sha256": "f7bbb517ab35cf2f814dde8ab0508d388eea2037c112c1490a4c12c1f5b983ff",
+      "bytes": 4958
+    },
+    "callgrind-e8-before-explicit-logical-64.log": {
+      "sha256": "fd677c8ae7b4d7176400583585771395e080acb353485ac61db645882c423e3c",
+      "bytes": 572
+    },
+    "callgrind-after-explicit-logical-64.log": {
+      "sha256": "6f2516727c9ae34f857f0988ca37ad1753ab8dd73171b4fc15984d99e2080e7f",
+      "bytes": 527
+    },
+    "callgrind-e8-before-common-wall-64.log": {
+      "sha256": "15f76b7213ae5123c0a99333994b0e4799839beadac5f2a0f3206d7bffbe5c25",
+      "bytes": 581
+    },
+    "callgrind-after-common-wall-64.log": {
+      "sha256": "a0dbdf005445d81f07c583a8d6871a93fc80b353820cc04a38e33d40538f776d",
+      "bytes": 536
+    },
+    "callgrind-e8-before-explicit-logical-128.log": {
+      "sha256": "e46cf35dd143d6aeb52c901619b921a7a27f4addf9913c6a7531179987abb032",
+      "bytes": 573
+    },
+    "callgrind-after-explicit-logical-128.log": {
+      "sha256": "d041a2612f093cd3ed89d7fbab0864aa8e6ff8ee6f55dac70121ac456968a417",
+      "bytes": 528
+    },
+    "callgrind-e8-before-common-wall-128.log": {
+      "sha256": "cccd8eda2b1ec071c9455ab39a852993046bd2ae5705e9d989544dd9adf37a7c",
+      "bytes": 582
+    },
+    "callgrind-after-common-wall-128.log": {
+      "sha256": "ccf286dd915c44c04a2fdbac01decb74108ea7627c1ac94b81b45634f141cbb6",
+      "bytes": 537
+    },
+    "callgrind-e8-before-explicit-logical-256.log": {
+      "sha256": "7b568376ad6a3245c099fdf89a66d051f2878231f162d6b88a771412a87ef5ae",
+      "bytes": 575
+    },
+    "callgrind-after-explicit-logical-256.log": {
+      "sha256": "0a1290400dff141a9991a7c53b777c46fbc22281aa4ef385845ea4efe1fccc8a",
+      "bytes": 530
+    },
+    "callgrind-e8-before-common-wall-256.log": {
+      "sha256": "c786c6a93951018527184d9a1862ab6c064d5a7dbb4a9af2d04fcf2963e7a35f",
+      "bytes": 584
+    },
+    "callgrind-after-common-wall-256.log": {
+      "sha256": "86c7ed69f28b73690e0ee384f730e35b51c0ac9863cef68ac690a09a29ff5419",
+      "bytes": 539
+    },
+    "profiles.json": {
+      "sha256": "efd2a65b82366c4fa98424976884fe8b974a2e6a98169eab66bda37c31a0e873",
+      "bytes": 5645
+    },
+    "build-headroom-final.log": {
+      "sha256": "a3be1d90b53f956191013356760c4d97c0df9a0c3b5771363137cca57d2854d9",
+      "bytes": 358
+    },
+    "census.log": {
+      "sha256": "2c1c69c8a59f10c6f62513d4e11b67101261df2c4177482db9595d970664a028",
+      "bytes": 491
+    },
+    "parity.log": {
+      "sha256": "8f356823ce8e2f37edf0ec08b669f5a0b4bd8a7cad2273fa4f47dff91d5ead4b",
+      "bytes": 264
+    },
+    "backlog.json": {
+      "sha256": "d3c32cc7d860da9ba1193b14af65074bcb4d1b3ae1b531da4556b0b68d5dff17",
+      "bytes": 484
+    }
+  },
+  "limits": [
+    "No new generated-program speedup is claimed. Compiler Callgrind profiles are instrumented work, not native wall-clock time.",
+    "The 25-effect compound mutant and earlier ICE/range mutant retain their previously recorded code-head identities; this is an additional two-substitution experiment on effects 8 and 9, not two more selected effects.",
+    "Supported-driver diagnostic checks use host GCC (with -m32 for i686); that is not a cross-vendor runtime claim."
+  ]
+}

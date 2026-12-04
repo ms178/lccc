@@ -64,6 +64,7 @@ PRIORITY_SET = (
     "-fprofile-arcs",
     "-ftest-coverage",
     "-Wattributes",
+    "-Wwrite-strings",
     "-Ofast",
     "-Og",
     "-static-pie",
@@ -109,7 +110,8 @@ PROBES: dict[str, tuple[str, str]] = {
     "probe-strict-aliasing-no-effect": ("no-delta", ""),
     "probe-interposition-default": ("no-delta", ""),
     "probe-interposition-conservative": ("no-delta", ""),
-    "probe-Wattributes-inert": ("no-delta", ""),
+    "probe-Wattributes-diagnostic": ("attribute-diagnostic", "'flatten' attribute ignored"),
+    "probe-Wwrite-strings-qualifiers": ("qualifier-selection", ""),
     "probe-Ofast-fast-math": ("macro-contains", "#define __FAST_MATH__ 1"),
     "probe-ffast-math-macro": ("macro-contains", "#define __FAST_MATH__ 1"),
     "probe-finite-math-only-macro": ("macro-contains", "#define __FINITE_MATH_ONLY__ 1"),
@@ -206,6 +208,8 @@ def static_problems(rows: list[Row], cli_text: str) -> list[str]:
             problems.append(f"{row.spelling}: refused option must not carry a probe_id")
         if row.probe:
             probes.append(row.probe)
+            if row.cls == "Inert" and row.probe in PROBES and PROBES[row.probe][0] != "no-delta":
+                problems.append(f"{row.spelling}: Inert row has an observable-effect probe")
 
     for probe, count in sorted({p: probes.count(p) for p in probes}.items()):
         if count > 1:
@@ -388,6 +392,21 @@ def dynamic_problems(rows: list[Row], lccc: str) -> list[str]:
                             problems.append(
                                 f"{row.spelling}: probe {row.probe} expected a real "
                                 f"'{call} {ref}' in -S output")
+                elif kind == "attribute-diagnostic":
+                    attr_src=work/"attribute.c"
+                    attr_src.write_text("int f(void) __attribute__((flatten));\n")
+                    enabled=_run(lccc,[row.spelling,"-S",str(attr_src),"-o",str(work/"attribute.s")],{"LC_ALL":"C"})
+                    disabled=_run(lccc,["-Wno-attributes","-S",str(attr_src),"-o",str(work/"attribute.s")],{"LC_ALL":"C"})
+                    if enabled.returncode or disabled.returncode or needle not in enabled.stderr or disabled.stderr:
+                        problems.append(f"{row.spelling}: attribute diagnostic/control effect missing")
+                elif kind == "qualifier-selection":
+                    qualifier_src=work/"qualifier.c"
+                    for enabled in (False,True):
+                        qualifier_src.write_text('_Static_assert(_Generic("x", const char*:1, char*:0)=='+str(int(enabled))+',"qualifier effect");\n')
+                        flag=row.spelling if enabled else "-Wno-write-strings"
+                        check=_run(lccc,["-std=gnu17",flag,"-S",str(qualifier_src),"-o",str(work/"qualifier.s")])
+                        if check.returncode or check.stderr:
+                            problems.append(f"{row.spelling}: real qualifier selection failed for {flag}: {check.stderr.strip()}")
                 elif kind == "no-delta":
                     problems.append(f"{row.spelling}: Implemented row uses a no-delta probe")
                 elif asm_hash == hash1 and macro.stdout == base_macros.stdout:

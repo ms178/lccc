@@ -11,7 +11,7 @@ use crate::frontend::parser::ast::{BinOp, Expr, UnaryOp};
 use crate::frontend::sema::const_eval::SemaConstEval;
 
 #[derive(Clone, Copy, Debug)]
-enum Integer {
+pub(super) enum Integer {
     Signed(i128),
     Unsigned(u128),
 }
@@ -67,7 +67,7 @@ impl Integer {
             Self::Unsigned(n) => n as f64,
         }
     }
-    fn text(self) -> String {
+    pub(super) fn text(self) -> String {
         match self {
             Self::Signed(n) if n < i128::from(i64::MIN) => format!("-0x{:x}", n.unsigned_abs()),
             Self::Signed(n) if n > i128::from(u64::MAX) => format!("0x{n:x}"),
@@ -139,7 +139,7 @@ fn arithmetic_type_name(ty: &CType) -> String {
 }
 
 impl SemanticAnalyzer {
-    fn diagnostic_constant(&self, expr: &Expr) -> Option<crate::ir::reexports::IrConst> {
+    pub(super) fn diagnostic_constant(&self, expr: &Expr) -> Option<crate::ir::reexports::IrConst> {
         SemaConstEval {
             const_values: None,
             named_constants_only: !self.diagnostic_static_initializer.get(),
@@ -149,7 +149,7 @@ impl SemanticAnalyzer {
         .eval_const_expr(expr)
     }
 
-    fn diagnostic_integer(&self, expr: &Expr, ty: &CType) -> Option<Integer> {
+    pub(super) fn diagnostic_integer(&self, expr: &Expr, ty: &CType) -> Option<Integer> {
         let (bits, signed) = integer_shape(ty)?;
         let value = self.diagnostic_constant(expr)?.to_i128()?;
         Some(Integer::Signed(value).converted(bits, signed))

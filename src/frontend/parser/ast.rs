@@ -1848,6 +1848,7 @@ pub struct TypeofTypeQualifiers {
 /// A field declaration in a struct/union.
 #[derive(Debug, Clone)]
 pub struct StructFieldDecl {
+    pub use_attrs: crate::common::declaration_use::DeclarationUse,
     pub span: Span,
     pub type_spec: TypeSpecifier,
     pub name: Option<String>,

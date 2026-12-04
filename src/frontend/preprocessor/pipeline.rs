@@ -345,14 +345,14 @@ impl Preprocessor {
         // breakpoints live in joined-text coordinates; the macro expander
         // queries in stripped-text coordinates (comments collapsed lines /
         // removed bytes). Per-line delta = stripped_start - joined_start.
-        let joined_starts: Vec<usize> = {
+        let joined_starts: Rc<[usize]> = {
             let mut v = Vec::with_capacity(64);
             let mut off = 0usize;
             for jl in joined.lines() {
                 v.push(off);
                 off += jl.len() + 1;
             }
-            v
+            v.into()
         };
 
         // For included files, save and reset the conditional stack and line override
@@ -839,7 +839,7 @@ impl Preprocessor {
         &self,
         line_num: usize,
         stripped_line_start: usize,
-        joined_starts: &[usize],
+        joined_starts: &Rc<[usize]>,
         comment_map: &Option<Vec<CommentSegments>>,
         join_map: &Rc<[LineSegments]>,
     ) -> LineResolver {
@@ -878,6 +878,7 @@ impl Preprocessor {
                     .collect::<Vec<_>>()
                     .into(),
                 join_map: Rc::clone(join_map),
+                joined_starts: Rc::clone(joined_starts),
             }))
         };
         match comment_map.as_deref() {
@@ -900,6 +901,7 @@ impl Preprocessor {
                         LineResolver::Mapped(Rc::new(LineResolverData {
                             points: pts.clone(),
                             join_map: Rc::clone(join_map),
+                            joined_starts: Rc::clone(joined_starts),
                         }))
                     }
                     // No comment breakpoints on this line; the joined line it
@@ -1070,6 +1072,7 @@ impl Preprocessor {
                 points: starts.iter().map(|&(off, line)| (off, off, line)).collect(),
                 // Empty: the points carry physical lines.
                 join_map: Rc::from([]),
+                joined_starts: Rc::from([]),
             })),
         }
     }
@@ -1392,6 +1395,7 @@ impl Preprocessor {
             }
         }
         self.macros.define(MacroDef {
+            paste_origins: Default::default(),
             name: name.to_string(),
             is_function_like: false,
             params: Vec::new(),
@@ -1534,13 +1538,14 @@ impl Preprocessor {
                 super::macro_defs::ExpansionEffect::Error {
                     file,
                     line,
+                    col,
                     message,
                 } => {
                     self.errors.push(PreprocessorDiagnostic {
                         kind: Some(crate::common::error::WarningKind::Cpp),
                         file,
                         line,
-                        col: 1,
+                        col,
                         message,
                     });
                 }
@@ -1659,7 +1664,12 @@ impl Preprocessor {
                     t
                 });
             }
-            "define" => self.handle_define(rest, line_num, col),
+            "define" => self.handle_define(
+                rest,
+                line_num,
+                col,
+                col - 1 - hash_token_len(line.as_bytes()) + line.len() - rest.len(),
+            ),
             "undef" => self.handle_undef(rest, line_num),
             "assert" => self.handle_assert(rest, line_num),
             "unassert" => self.handle_unassert(rest, line_num),
@@ -1835,7 +1845,7 @@ impl Preprocessor {
         None
     }
 
-    fn handle_define(&mut self, rest: &str, line_num: usize, col: usize) {
+    fn handle_define(&mut self, rest: &str, line_num: usize, col: usize, rest_offset: usize) {
         let parsed = match try_parse_define(rest) {
             Ok(def) => Some(def),
             // Names lccc has never defined (UCN / UTF-8 spellings) keep the
@@ -1852,7 +1862,9 @@ impl Preprocessor {
                 None
             }
         };
-        if let Some(def) = parsed {
+        if let Some(mut def) = parsed {
+            let body_offset = rest_offset + rest.trim_end().len() - def.body.len();
+            def.paste_origins = self.macros.source_prefix_origins(&def.body, body_offset);
             self.validate_macro_stringize(&def, line_num, col);
             if super::macro_defs::is_gcc_query_operator(&def.name) {
                 // GCC 16.2 warns on EVERY #define of these operator names.

@@ -675,6 +675,7 @@ impl Preprocessor {
         // to properly evaluate side effects in the second argument.
         for &(name, params, body) in PREDEFINED_FUNC_MACROS {
             self.macros.define(MacroDef {
+                paste_origins: Default::default(),
                 name: name.to_string(),
                 is_function_like: true,
                 params: params.iter().map(|s| s.to_string()).collect(),
@@ -704,6 +705,7 @@ impl Preprocessor {
     /// Helper to define a simple object-like macro.
     pub(super) fn define_simple_macro(&mut self, name: &str, body: &str) {
         self.macros.define(MacroDef {
+            paste_origins: Default::default(),
             name: name.to_string(),
             is_function_like: false,
             params: Vec::new(),
@@ -717,6 +719,7 @@ impl Preprocessor {
     /// integer model differs from the x86-64 table above.
     pub(super) fn define_function_macro(&mut self, name: &str, params: &[&str], body: &str) {
         self.macros.define(MacroDef {
+            paste_origins: Default::default(),
             name: name.to_string(),
             is_function_like: true,
             params: params.iter().map(|p| p.to_string()).collect(),
@@ -1895,6 +1898,7 @@ pub(crate) fn apply_sse_macro_levels(
     let mut set = |name: &str, on: bool| {
         if on {
             macros.define(MacroDef {
+                paste_origins: Default::default(),
                 name: name.to_string(),
                 is_function_like: false,
                 params: Vec::new(),
@@ -1937,6 +1941,7 @@ mod sse_macro_tests {
     fn i386_table() -> MacroTable {
         let mut macros = MacroTable::new();
         macros.define(MacroDef {
+            paste_origins: Default::default(),
             name: "__i386__".to_string(),
             is_function_like: false,
             params: Vec::new(),

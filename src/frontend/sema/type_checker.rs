@@ -57,6 +57,9 @@ pub struct ExprTypeChecker<'a> {
 }
 
 impl qualifiers::ConstLookup for ExprTypeChecker<'_> {
+    fn string_literals_const(&self, expr: &Expr) -> bool {
+        self.types.string_literals_const_at(expr.span())
+    }
     fn object_const_base(&self, name: &str) -> bool {
         self.symbols.is_const_base(name)
     }
@@ -298,20 +301,36 @@ impl<'a> ExprTypeChecker<'a> {
             Expr::ImaginaryLiteral(_, _) => Some(CType::ComplexDouble),
             Expr::ImaginaryLiteralF32(_, _) => Some(CType::ComplexFloat),
             Expr::ImaginaryLiteralLongDouble(_, _, _) => Some(CType::ComplexLongDouble),
-            Expr::StringLiteral(_, _) => Some(CType::Pointer(
+            Expr::StringLiteral(_, span) => Some(CType::Pointer(
                 Box::new(CType::plain_char()),
-                PtrQuals::of(AddressSpace::Default),
+                PtrQuals::of(AddressSpace::Default).with_cvr(Some(
+                    if self.types.string_literals_const_at(*span) {
+                        PtrQuals::CONST
+                    } else {
+                        0
+                    },
+                )),
             )),
             // `L"..."` decays to `wchar_t *` (`int *` on x86 and RISC-V,
             // `unsigned int *` on AArch64; `-fshort-wchar` rewrote the node to
             // a `u"..."` literal in the parser).
-            Expr::WideStringLiteral(_, _) => Some(CType::Pointer(
+            Expr::WideStringLiteral(_, span) => Some(CType::Pointer(
                 Box::new(crate::common::types::wchar_ctype()),
-                PtrQuals::GENERIC,
+                PtrQuals::GENERIC.with_cvr(Some(if self.types.string_literals_const_at(*span) {
+                    PtrQuals::CONST
+                } else {
+                    0
+                })),
             )),
-            Expr::Char16StringLiteral(_, _) => Some(CType::Pointer(
+            Expr::Char16StringLiteral(_, span) => Some(CType::Pointer(
                 Box::new(CType::UShort),
-                PtrQuals::of(AddressSpace::Default),
+                PtrQuals::of(AddressSpace::Default).with_cvr(Some(
+                    if self.types.string_literals_const_at(*span) {
+                        PtrQuals::CONST
+                    } else {
+                        0
+                    },
+                )),
             )),
 
             // Identifiers: look up in symbol table or enum constants
@@ -1239,6 +1258,7 @@ impl<'a> ExprTypeChecker<'a> {
                     .collect();
                 CType::Pointer(
                     Box::new(CType::Function(Box::new(FunctionType {
+                        diagnostics: None,
                         calling_convention: *abi,
                         return_type: ret_ct,
                         params: param_cts,
@@ -1270,6 +1290,7 @@ impl<'a> ExprTypeChecker<'a> {
                     })
                     .collect();
                 CType::Function(Box::new(FunctionType {
+                    diagnostics: None,
                     calling_convention: *abi,
                     return_type: ret_ct,
                     params: param_cts,
@@ -1508,6 +1529,8 @@ impl<'a> ExprTypeChecker<'a> {
                 // (it may lower it); see `StructField::type_align`.
                 let type_align = typedef_alignment(&f.type_spec);
                 Some(StructField {
+                    use_attrs: f.use_attrs.clone(),
+                    declaration_span: f.span,
                     own_cvr: None,
                     written_typedef: crate::common::qualifiers::written_typedef(&f.type_spec),
                     name: f.name.clone().unwrap_or_default(),

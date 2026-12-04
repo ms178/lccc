@@ -1130,6 +1130,15 @@ jobs:
           --lccc target/fastbuild/lccc --lccc-arm target/fastbuild/lccc-arm \
           --lccc-riscv target/fastbuild/lccc-riscv --gcc gcc-16 --gdb gdb \
           --json "$RUNNER_TEMP/dwarf-locals.json"
+        python3 tests/regression/check_backlog50_expressions.py \
+          --lccc target/fastbuild/lccc --gcc gcc-16 --require-cross \
+          --json "$RUNNER_TEMP/backlog50-expressions.json"
+        python3 tests/regression/check_backlog50_contracts.py \
+          --lccc target/fastbuild/lccc --gcc gcc-16 --require-cross \
+          --json "$RUNNER_TEMP/backlog50-contracts.json"
+        python3 tests/regression/check_backlog50_followups.py \
+          --lccc target/fastbuild/lccc --gcc gcc-16 --require-cross \
+          --json "$RUNNER_TEMP/backlog50-followups.json"
         run_gate backlog25_diagnostics python3 tests/regression/check_backlog25_diagnostics.py \
           --lccc target/fastbuild/lccc --gcc gcc-16 --require-cross \
           --json "$RUNNER_TEMP/backlog25-diagnostics.json"

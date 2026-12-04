@@ -142,7 +142,7 @@ jobs:
       KVER: 6.18.63
       LCCC_KERNEL_SOURCE_MODE: git
       LCCC_JOBS: '2'
-      LCCC_SWAP_SIZE: 4G
+      LCCC_SWAP_SIZE: 8G
       HOSTCC: gcc
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_FASTBUILD_DEBUG: '0'
@@ -158,9 +158,9 @@ jobs:
           # rootfs-write-policy: allow(disposable GitHub runner disk reclaim before the kernel build)
           sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup
           df -h /
-      - name: Enable 4 GiB swap
+      - name: Enable 8 GiB swap
         env:
-          LCCC_CI_SWAP_SIZE: 4G
+          LCCC_CI_SWAP_SIZE: 8G
         run: bash scripts/ci_enable_swap.sh
       - name: Provision host tools
         # Kconfig, fixdep and objtool are native host programs. This lane builds

@@ -92,7 +92,7 @@ def main():
     for binary in BINS:
         shutil.copy2(ROOT/"target/fastbuild"/binary, saved/binary)
     original_sha = sha((saved/"lccc").read_bytes())
-    env = dict(os.environ, LC_ALL="C", LCCC_SWAP_SIZE="4G", LCCC_BUILD_JOBS="1", CARGO_BUILD_JOBS="1")
+    env = dict(os.environ, LC_ALL="C", LCCC_SWAP_SIZE="8G", LCCC_BUILD_JOBS="1", CARGO_BUILD_JOBS="1")
     env.pop("LCCC_STRICT_OPTIONS", None)
     commands = {
         "language": ["check_backlog25_language.py"],

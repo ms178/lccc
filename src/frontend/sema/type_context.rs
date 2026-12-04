@@ -298,6 +298,9 @@ impl TypeScopeFrame {
 /// to the lowerer by ownership for IR emission.
 #[derive(Debug)]
 pub struct TypeContext {
+    /// Earliest preprocessed source offset with const string-literal types.
+    /// `Some(0)` is a command-line selection; None leaves C's ordinary types.
+    pub write_strings_from: Option<usize>,
     next_enum_id: Cell<Option<NonZeroU64>>,
     enum_tag_ids: RefCell<FxHashMap<String, NonZeroU64>>,
     anonymous_enum_ids: RefCell<FxHashMap<(u32, u32), NonZeroU64>>,
@@ -413,8 +416,15 @@ pub struct TypeContext {
 // `&dyn StructLayoutProvider` (since `FxHashMap<String, RcLayout>` implements the trait).
 
 impl TypeContext {
+    pub fn string_literals_const_at(&self, span: crate::common::source::Span) -> bool {
+        self.write_strings_from.is_some_and(|offset| {
+            offset == 0 || (span.file_id == 0 && span.start as usize >= offset)
+        })
+    }
+
     pub fn new() -> Self {
         let mut tc = Self {
+            write_strings_from: None,
             next_enum_id: Cell::new(Some(NonZeroU64::MIN)),
             enum_tag_ids: RefCell::default(),
             anonymous_enum_ids: RefCell::default(),
@@ -666,6 +676,8 @@ impl TypeContext {
             .into_iter()
             .map(
                 |(name, offset, ty)| crate::common::types::StructFieldLayout {
+                    use_attrs: Default::default(),
+                    declaration_span: Span::dummy(),
                     // A compiler builtin: no source declared this record, so it
                     // has no spelling to preserve.
                     written_typedef: None,

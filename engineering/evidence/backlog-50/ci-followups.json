@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "implementation_head": "17de22b08e8363cfd5aae5e2921c7714ecf43221",
+  "base": "0168f642d6ff13035a75bb2aa58392193ca65f0f",
+  "full_local_ci_run": false,
+  "record_clone": {
+    "before_head": "daae55719b85659ff3058138a15928bea333dbf6",
+    "before_lccc_sha256": "1cc097d08a1da8e995656ae27ac8d6b81f25a5a9cbc4f9dd49754041686f211c",
+    "reproduction": "python3 scripts/check_deep_nesting_robustness.py --lccc target/fastbuild/lccc",
+    "before": "record_named_50k: signal 6, reproduced locally and in hosted CI",
+    "baseline": "preserved baseline returns exit 1 and one type nesting too deep diagnostic",
+    "gdb": "SIGSEGV in recursive TypeSpecifier/StructFieldDecl clone; root is Parser::record_typedef_details at declarations.rs:2771, before semantic record-depth guard",
+    "gdb_leaf": ", Segmentation fault.\n[Switching to thread 2 (Thread 0x7ffff7dab6c0 (LWP 401036))]\n0x00005555574f3c22 in <alloc::raw_vec::RawVecInner>::try_allocate_in ()\n#0  0x00005555574f3c22 in <alloc::raw_vec::RawVecInner>::try_allocate_in ()\n#1  0x0000555557112b4c in with_capacity_in<alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/raw_vec/mod.rs:435\n#2  with_capacity_in<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/raw_vec/mod.rs:177\n#3  with_capacity_in<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/vec/mod.rs:969\n#4  to_vec<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/slice.rs:425\n#5  to_vec_in<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/slice.rs:400\n#6  clone<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/vec/mod.rs:3878\n#7  0x00005555570e0a2d in clone<alloc::vec::Vec<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global>> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/option.rs:2275\n#8  clone () at src/frontend/parser/ast.rs:1767\n#9  0x000055555711303c in clone () at src/frontend/parser/ast.rs:1853\n#10 to_vec<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/slice.rs:432\n#11 to_vec_in<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/slice.rs:400\n#12 clone<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/vec/mod.rs:3878\n#13 0x00005555570e0a2d in clone<alloc::vec::Vec<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global>> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/option.rs:2275\n#14 clone () at src/frontend/parser/ast.rs:1767\n#15 0x000055555711303c in clone () at src/frontend/parser/ast.rs:1853\n#16 to_vec<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/slice.rs:432\n#17 to_vec_in<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/slice.rs:400\n#18 clone<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/vec/mod.rs:3878\n#19 0x00005555570e0a2d in clone<alloc::vec::Vec<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global>> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/option.rs:2275\n#20 clone () at src/frontend/parser/ast.rs:1767\n#21 0x000055555711303c in clone () at src/frontend/parser/ast.rs:1853\n#22 to_vec<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/slice.rs:432\n#23 to_vec_in<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/slice.rs:400\n#24 clone<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/vec/mod.rs:3878\n#25 0x00005555570e0a2d in clone<alloc::vec::Vec<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global>> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/option.rs:2275\n#26 clone () at src/frontend/parser/ast.rs:1767\n#27 0x000055555711303c in clone () at src/frontend/parser/ast.rs:1853\n#28 to_vec<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/slice.rs:432\n#29 to_vec_in<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/slice.rs:400\n#30 clone<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/vec/mod.rs:3878\n#31 0x00005555570e0a2d in clone<alloc::vec::Vec<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global>> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/option.rs:2275\n#32 clone () at src/frontend/parser/ast.rs:1767\n#33 0x000055555711303c in clone () at src/frontend/parser/ast.rs:1853\n#34 to_vec<lccc::frontend::parser::ast::StructFieldDecl, alloc::alloc::Global> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/alloc/src/slice.rs:432\n",
+    "gdb_root": " 0x0000555556b745a3 in record_typedef_details () at src/frontend/parser/declarations.rs:2771\n#264736 0x0000555556b98958 in parse_declaration_rest () at src/frontend/parser/declarations.rs:1336\n#264737 parse_external_decl () at src/frontend/parser/declarations.rs:356\n#264738 parse () at src/frontend/parser/parse.rs:1871\n#264739 0x00005555564062c4 in parse_and_analyze_c_tu () at src/driver/pipeline.rs:3361\n#264740 lower_c_tu_to_ir () at src/driver/pipeline.rs:3463\n#264741 0x000055555640842d in compile_to_assembly () at src/driver/pipeline.rs:2891\n#264742 0x0000555556407a40 in run_assembly_only () at src/driver/pipeline.rs:1998\n#264743 0x0000555556e280b1 in {closure#1} () at src/driver/pipeline.rs:1265\n#264744 every_input<lccc::driver::pipeline::{impl#0}::run::{closure_env#1}> () at src/driver/pipeline.rs:1293\n#264745 0x000055555641ccf2 in run () at src/driver/pipeline.rs:1265\n#264746 0x0000555556fc1746 in {closure#0} () at src/lib.rs:166\n#264747 __rust_begin_short_backtrace<lccc::compiler_main::{closure_env#0}, core::result::Result<(), alloc::string::String>> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/std/src/sys/backtrace.rs:166\n#264748 0x0000555556680141 in {closure#0}<lccc::compiler_main::{closure_env#0}, core::result::Result<(), alloc::string::String>> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/std/src/thread/lifecycle.rs:70\n#264749 call_once<core::result::Result<(), alloc::string::String>, std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<lccc::compiler_main::{closure_env#0}, core::result::Result<(), alloc::string::String>>> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/panic/unwind_safe.rs:275\n#264750 do_call<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<lccc::compiler_main::{closure_env#0}, core::result::Result<(), alloc::string::String>>>, core::result::Result<(), alloc::string::String>> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/std/src/panicking.rs:576\n#264751 catch_unwind<core::result::Result<(), alloc::string::String>, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<lccc::compiler_main::{closure_env#0}, core::result::Result<(), alloc::string::String>>>> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/std/src/panicking.rs:544\n#264752 catch_unwind<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<lccc::compiler_main::{closure_env#0}, core::result::Result<(), alloc::string::String>>>, core::result::Result<(), alloc::string::String>> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/std/src/panic.rs:359\n#264753 {closure#1}<lccc::compiler_main::{closure_env#0}, core::result::Result<(), alloc::string::String>> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/std/src/thread/lifecycle.rs:68\n#264754 call_once<std::thread::lifecycle::spawn_unchecked::{closure_env#1}<lccc::compiler_main::{closure_env#0}, core::result::Result<(), alloc::string::String>>, ()> () at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/ops/function.rs:250\n#264755 0x00005555574ec4d9 in alloc::boxed::{impl#31}::call_once<(), (dyn core::ops::function::FnOnce<(), Output=()> + core::marker::Send), alloc::alloc::Global> () at library/alloc/src/boxed.rs:2320\n#264756 std::sys::thread::unix::{impl#2}::new::thread_start () at library/std/src/sys/thread/unix.rs:123\n#264757 0x00007ffff7e371f5 in ?? () from /lib/x86_64-linux-gnu/libc.so.6\n#264758 0x00007ffff7eb78ec in ?? () from /lib/x86_64-linux-gnu/libc.so.6\n",
+    "repair": "Copy three exact parser-query facts rather than own a duplicate AST; record bodies and callable parameter trees are not traversed. No stack increase, nesting-limit reduction or test relaxation.",
+    "after_log": "== deep-nesting robustness gate (E5: parser frame budget) ==\n  ok   paren_add_5000: clean budget error (rc=1, 447 B stderr)\n  ok   paren_pure_5000: deep-but-legal input still compiles\n  ok   stmtexpr_11000: clean budget error (rc=1, 440 B stderr)\n  ok   block_braces_200k: clean budget error (rc=1, 447 B stderr)\n  ok   init_braces_200k: clean budget error (rc=1, 453 B stderr)\n  ok   record_named_50k: clean budget error (rc=1, 416 B stderr)\n  ok   record_anon_50k: clean budget error (rc=1, 410 B stderr)\n  ok   embed_limit_u64max: adversarial value neutralized by the size clamp\n  ok   embed_limit_1tib: adversarial value neutralized by the size clamp\n  ok   embed_offset_u64max_limit_1: adversarial value neutralized by the size clamp\n  ok   ternary_8000: deep-but-legal input still compiles\n  ok   unary_5000: deep-but-legal input still compiles\n  ok   semantic_1000: depth-1000 nested initializer evaluates to 1001\n  ok   if_flat_100k: deep-but-legal input still compiles\ndeep-nesting robustness: PASS\n",
+    "parser_depth_log": "check_parser_depth_limits: 18 passed, 0 failed\n"
+  },
+  "audit": {
+    "before": {
+      "panic_sites_hot": [
+        93,
+        94
+      ],
+      "fns_over_300": [
+        232,
+        233
+      ],
+      "fns_over_500": [
+        96,
+        98
+      ]
+    },
+    "repair": "Split assignment and format policy/grammar/type checking; use the parser closing-token routine with opening span for callable attributes. Parser::expect was a syntactic census hit, not a Rust Option panic.",
+    "baseline_changed": false,
+    "after": "  panic_sites               853   baseline    855\n  panic_sites_hot            93   baseline     93\n  unsafe_sites               27   baseline     27\n  ignored_tests              10   baseline     10\n  fns_over_300              232   baseline    232\n  fns_over_500               96   baseline     96\n  fns_over_1000              26   baseline     26\n  knob_literals             576   baseline    576\n  knobs_undocumented        245   baseline    245\nPASS: audit census held (no metric grew)\n",
+    "param_home": "  [1a] all four drivers resolve target-neutral GCC private headers WITHOUT extra flags: PASS\n  [1b] documented host-header overlay resolves <limits.h> on all four drivers: PASS (compile-only, NOT ABI/execute coverage)\n  [2] AArch64 x87-only inline asm: no ICE, valid object, width-correct fmov: PASS\n  [3] i686 param homing scaling 11.67x for 10x params (limit 25.0x): PASS\n  [4] object emission is deterministic with the new slot index: PASS\n  [5a] shifted vs aligned parameter homes: identical checksum 2016 at -O0/-O2/-Os: PASS\n  [5b] all four drivers emit deterministic, panic-free ELF objects for the shifted layout: PASS\n  [6] no per-query full scan in production; all four prologues build the index once: PASS\n  [7] diagnostic output survives a closed stderr pipe (rc=1, no Rust ICE): PASS\n  [8] all CLI text goes through the best-effort sink; no panicking print macros remain: PASS\n  [9] -g does not change code for the shifted parameter-home layout on x86-64/i686/AArch64/RISC-V at -O0/-O2: PASS\n  [10] round-cap exit coverage: bijection gate + 6 mutation self-tests + combined dump witness: PASS\n  [11] research tools name their legs explicitly, fail closed, and the classifier self-test passes: PASS\n  [12] audit census ratchet held (no metric grew): PASS\n  [13] resolved-chain guard, resumed single pass, four-ISA execution harness and hosted cross-lane fixtures: PASS\nPARAM_HOME_CONTRACTS_OK\n"
+  },
+  "format_operands": {
+    "gcc_version": "16.2.0",
+    "source_reference": "GCC c-family/c-format.cc maybe_read_dollar_number / finish_dollar_format_checking at the pinned source-manifest revision",
+    "new_source_assertions": 52,
+    "new_rust_units": 5,
+    "robustness_controls": [
+      {
+        "name": "robustness-format-va/warnings",
+        "pass_": true,
+        "returncode": 0,
+        "gap_diagnostics": 200,
+        "stderr_bytes": 70366
+      },
+      {
+        "name": "robustness-format-va/errors",
+        "pass_": true,
+        "returncode": 1,
+        "gap_diagnostics": 200,
+        "stderr_bytes": 71215
+      },
+      {
+        "name": "robustness-format-va/quiet",
+        "pass_": true,
+        "returncode": 0,
+        "gap_diagnostics": 0,
+        "stderr_bytes": 0
+      }
+    ],
+    "design": "Positive int range and supplied-argument count validated before checked index addition. Sparse sets store only consumed positions; grammar mode is checked before per-conversion argument types. Printf gaps and scanf pointer-gap exceptions are distinct.",
+    "limitations": "Large accepted va-format operand safety tests are LCCC-only. Gap generation stops after the diagnostic render cap plus sentinel; internal totals do not enumerate billions of suppressed gap warnings."
+  },
+  "hashes": {
+    "parser-units-final.log": "caf84722af0c619a5084a0df0976925c5648e25bb2f10dc1c90fd265eeccdd8a",
+    "focused-units-current.log": "fef89c8dfd5e64d9c71bf554fc20a667450a7be0557ed1df4c923e61e88f8ad8",
+    "deep-first.log": "02d80a718db35157d0e4ea1480557df773b83e14fbe9d39a0cddb597b95ae30b",
+    "deep-gdb.log": "0c2c1f43dcfb7e1ba63a8cd5a52f30588e4981efdee13059213a05cb02e7d3dd",
+    "deep-gdb-root.log": "69d1b4656543e6b201ac0e1045ebacbeea53bbae10562160110ce01061fd1dac",
+    "deep-current.log": "72ecd93b2f1e9218c213d87ec0ab5b8199ecd735267ee7eb7359603eacadd1e3",
+    "parser-depth-current.log": "89131f8c42ffbb967d45ea67f317401e337e939d9e3dcba0c32885de05b0a51e",
+    "param-home-current.log": "70d5d018ec667bdc2bd0f032a9ada759f4ce40f6a02fbc5d019dbf00062eb36a",
+    "audit-format-final.log": "2c1c69c8a59f10c6f62513d4e11b67101261df2c4177482db9595d970664a028",
+    "audit-selftest.log": "73636c75c28bc7925c3f19b22e2b25ac456c4d916ed42414e134f48bcc478202",
+    "clippy-final.log": "d64e913ae5ff115875ee5c7e76eb5c98b29db8636e470c01dfb3b87b32ae7450",
+    "attribute-final-current.log": "ff1e264104bffdb47cdff8dbb33180482679f4ac90153b8b625fcd826a9fbbc4",
+    "ci-parity-final.log": "9b39e4fbe66e534b638e145e9803a80b01089476c5af1a20ff680fb56a52776c",
+    "backlog-final.log": "5298c6f5f350fe90272e8e1881f580e1c066bed09f3dfb31cf56d4191c14ba8b",
+    "previous-diagnostics-current.log": "dcbd9365c427cfa1318ebe2bedaa5e75e1b97b3c91c852e1c37660e2a7b1fcb6",
+    "previous-contracts-current.log": "be1fe68c98fec17777b4bd710855d64a253540b7ecd407fe8685a174c0837d3f",
+    "previous-language-current.log": "39d55a5f886029dae63d5c79748d78d02d16df26f63ea4e8b757d11896c6729d",
+    "mutation-final.log": "e1bd5afae1e5ce7ae00726af8114b41de60a2dd16903450f7a8bec38a20cfc30"
+  }
+}

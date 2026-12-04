@@ -931,6 +931,7 @@ impl Parser {
             if let Some(type_spec) = self.parse_type_specifier() {
                 loop {
                     let (pname, pderived) = self.parse_declarator();
+                    let parameter_span = self.attrs.last_decl_name_span;
                     self.parse_gcc_attributes();
                     let maybe_unused = self.attrs.parsing_maybe_unused();
                     self.attrs.set_maybe_unused(false);
@@ -969,6 +970,9 @@ impl Parser {
                         };
                         for param in kr_params.iter_mut() {
                             if param.name.as_deref() == Some(name.as_str()) {
+                                if let Some(span) = parameter_span {
+                                    param.span = span;
+                                }
                                 param.maybe_unused = maybe_unused;
                                 param.use_attrs = use_attrs.clone();
                                 param.type_spec = full_type.clone();
@@ -1736,6 +1740,9 @@ impl Parser {
             self.typedefs.insert(name.to_owned());
             self.shadowed_typedefs.remove(name);
         } else if self.block_depth > 0 && self.typedefs.contains(name) {
+            if let Some(trace) = self.typedef_diagnostics.get_mut(name) {
+                trace.used = true;
+            }
             self.shadowed_typedefs.insert(name.to_owned());
         }
         if self.block_depth > 0 {
@@ -1888,6 +1895,7 @@ impl Parser {
             self.attrs.restore_conventions(spec_conventions);
             self.attrs.use_attrs = spec_use_attrs.clone();
             let (name, derived, decl_mode, _, decl_aligned, _) = self.parse_declarator_with_attrs();
+            let local_name_span = self.attrs.last_decl_name_span.filter(|_| name.is_some());
             // The specifier records check the first declarator once; later
             // declarators of the statement inherit the same verdict.
             let mut pending = spec_attr_targets_for_loop.take().unwrap_or_default();
@@ -2011,7 +2019,7 @@ impl Parser {
                     da
                 },
                 span: start,
-                name_span: None,
+                name_span: local_name_span,
             });
             let (_, post_init_aligned, _post_asm_reg) = self.skip_asm_and_attributes();
             let Some(last_decl) = declarators.last_mut() else {
@@ -2724,6 +2732,25 @@ impl Parser {
         decl_space: AddressSpace,
     ) {
         self.record_typedef_object_spaces(declarators, decl_space, type_spec);
+        for decl in declarators {
+            if !decl.name.is_empty() {
+                self.typedef_diagnostics.insert(
+                    decl.name.clone(),
+                    super::parse::TypedefDiagnostic {
+                        span: decl.name_span.unwrap_or(decl.span),
+                        used: self.typedef_scope_log.last().is_some_and(|undo| {
+                            undo.diagnostic
+                                .as_ref()
+                                .is_some_and(|d| d.scope_depth == self.block_depth)
+                        }),
+                        local: self.block_depth > 0,
+                        scope_depth: self.block_depth,
+                        attrs: decl.attrs.use_attrs.clone(),
+                        suppress_unused: decl.attrs.is_maybe_unused(),
+                    },
+                );
+            }
+        }
         // Keep block-local types sema-deferred, as before: a spelling-only
         // alias cache cannot represent which outer binding a local typedef
         // captured once another declaration shadows that spelling.
@@ -2739,37 +2766,13 @@ impl Parser {
                 {
                     continue;
                 }
-                self.typedef_type_specs.insert(
-                    decl.name.clone(),
-                    self.typedef_spec_with_derived(type_spec.clone(), &decl.derived),
-                );
+                if let Some(query) = self.typedef_query_with_derived(type_spec, &decl.derived) {
+                    self.typedef_queries.insert(decl.name.clone(), query);
+                } else {
+                    self.typedef_queries.remove(&decl.name);
+                }
             }
         }
-    }
-
-    /// Fold declarator-derived pointer/array layers into a TypeSpecifier so
-    /// parser-side `sizeof(typedef)` resolves through the stored spec.
-    /// Function-derived layers are left as-is: vector_size on function
-    /// typedefs is not a valid C construct and those stay sema-deferred.
-    fn typedef_spec_with_derived(
-        &self,
-        mut spec: TypeSpecifier,
-        derived: &[DerivedDeclarator],
-    ) -> TypeSpecifier {
-        let mut pending_space = AddressSpace::Default;
-        for d in derived {
-            match d {
-                DerivedDeclarator::Pointer(space, _) => {
-                    spec = TypeSpecifier::Pointer(Box::new(spec), pending_space);
-                    pending_space = *space;
-                }
-                DerivedDeclarator::Array(n) => {
-                    spec = TypeSpecifier::Array(Box::new(spec), n.clone());
-                }
-                _ => {}
-            }
-        }
-        spec
     }
 
     /// Parse `_Static_assert(constant-expr, "message")` or the C23
@@ -2899,10 +2902,13 @@ mod declarator_scope_tests {
         let (_, parser) = parse(
             "typedef int T; void f(void) { { typedef volatile long long T, U; } T restored; }",
         );
-        assert!(matches!(
-            parser.typedef_type_specs.get("T"),
-            Some(TypeSpecifier::Int)
-        ));
+        let query = parser
+            .typedef_queries
+            .get("T")
+            .expect("outer typedef query");
+        assert_eq!(query.size, Some(4));
+        assert_eq!(query.vector_element_size, Some(4));
+        assert!(!query.is_struct);
         assert!(!parser.typedef_base_volatile.contains("T"));
         assert!(!parser.typedefs.contains("U"));
         assert!(parser.typedef_scope_log.is_empty());
@@ -2911,10 +2917,13 @@ mod declarator_scope_tests {
     #[test]
     fn same_type_redeclaration_does_not_create_a_size_lookup_cycle() {
         let (_, parser) = parse("typedef int T; typedef T T;");
-        assert!(matches!(
-            parser.typedef_type_specs.get("T"),
-            Some(TypeSpecifier::Int)
-        ));
+        let query = parser
+            .typedef_queries
+            .get("T")
+            .expect("outer typedef query");
+        assert_eq!(query.size, Some(4));
+        assert_eq!(query.vector_element_size, Some(4));
+        assert!(!query.is_struct);
     }
 }
 

@@ -99,9 +99,29 @@ pub(super) struct LineResolverData {
     /// Join map (joined line -> physical segments); empty when the file has
     /// no continuations (joined lines ARE physical lines).
     pub(super) join_map: std::rc::Rc<[LineSegments]>,
+    /// Shared once per input file, never copied per expanded line.
+    pub(super) joined_starts: std::rc::Rc<[usize]>,
 }
 
 impl LineResolver {
+    /// Physical byte column through comment removal and line splicing.
+    pub(super) fn column_at(&self, offset: usize, logical_start: usize) -> usize {
+        match self {
+            Self::Flat(_) => offset.saturating_sub(logical_start) + 1,
+            Self::Mapped(data) => {
+                let idx = data.points.partition_point(|&(so, _, _)| so <= offset);
+                let (so, jo, jl) = data.points[idx.saturating_sub(1)];
+                let joined = jo + offset.saturating_sub(so);
+                if let Some(LineSegments::Mapped(points)) = data.join_map.get(jl) {
+                    let i = points.partition_point(|&(off, _)| off <= joined);
+                    joined.saturating_sub(points[i.saturating_sub(1)].0) + 1
+                } else {
+                    joined.saturating_sub(data.joined_starts.get(jl).copied().unwrap_or(jo)) + 1
+                }
+            }
+        }
+    }
+
     /// Physical source line (0-based) of the byte at `offset`.
     #[inline]
     pub(super) fn line_at(&self, offset: usize) -> usize {
@@ -473,15 +493,15 @@ impl Preprocessor {
 
     /// Strip C-style block comments (/* ... */) and C++ line comments (// ...).
     /// Returns the stripped source and a per-output-line [`CommentSegments`]
-    /// map for correct `__LINE__` tracking.
+    /// map for correct `__LINE__` and diagnostic-column tracking.
     ///
-    /// The map is `None` when no multi-line block comments shifted line
-    /// numbering (the common case, avoiding any allocation) and
+    /// The map is `None` when no comment shifted columns or line
+    /// numbering (the comment-free fast path avoids allocation) and
     /// `Some(Vec<CommentSegments>)` otherwise, with one entry per output line.
     /// Each entry is either `Flat(joined_line)` or `Mapped(breakpoints)` with
     /// `(stripped_offset, joined_offset, joined_line)` tuples, where
     /// `joined_line` is 0-based in the (already line-spliced) input text and
-    /// the offsets are relative to the line start. Between two breakpoints
+    /// offsets are absolute within the corresponding text. Between two breakpoints
     /// the stripped and joined offsets advance in lockstep, so the pipeline
     /// can resolve the physical line of any byte by composing with the join
     /// map from [`Self::join_continued_lines`].
@@ -517,8 +537,8 @@ impl Preprocessor {
         let mut i = 0;
         // Track joined source line number (0-based) as we scan through input.
         let mut src_line: usize = 0;
-        // Whether any block comment spans multiple lines (shifts line numbering).
-        let mut has_multiline_block_comment = false;
+        // Whether comment removal shifts columns or logical line numbering.
+        let mut has_comment_offsets = false;
         // Per output line: Flat(joined line) or Mapped(breakpoints).
         let mut line_map: Vec<CommentSegments> = Vec::new();
         // Track the joined source line at the start of the current output line.
@@ -560,7 +580,7 @@ impl Preprocessor {
                             src_line += 1;
                             line_start = old_result_len + k + 1;
                             line_start_joined = old_i + k + 1;
-                            if has_multiline_block_comment {
+                            if has_comment_offsets {
                                 close_line(&mut line_map, &mut cur_points, current_output_line_src);
                                 // New output line starts right after the
                                 // literal's newline (copied verbatim, so
@@ -599,9 +619,9 @@ impl Preprocessor {
                     if spanned == 0 || collapse {
                         result.push(b' ');
                     }
-                    if collapse {
-                        if !has_multiline_block_comment {
-                            has_multiline_block_comment = true;
+                    if collapse || spanned == 0 {
+                        if !has_comment_offsets {
+                            has_comment_offsets = true;
                             // Every earlier output line is its own joined
                             // line: ordinary multi-line comments were split.
                             let output_lines_so_far =
@@ -625,7 +645,7 @@ impl Preprocessor {
                         // between belong to the comment's inner lines.
                         for inner in comment_start_line..src_line {
                             result.push(b'\n');
-                            if has_multiline_block_comment {
+                            if has_comment_offsets {
                                 if inner == comment_start_line {
                                     close_line(
                                         &mut line_map,
@@ -647,7 +667,7 @@ impl Preprocessor {
                             result.resize(result.len() + (i - end_line_start), b' ');
                         }
                         current_output_line_src = src_line;
-                        if has_multiline_block_comment {
+                        if has_comment_offsets {
                             cur_points = vec![(line_start, end_line_start, src_line)];
                         }
                     }
@@ -683,7 +703,7 @@ impl Preprocessor {
                     result.push(b'\n');
                     line_start = result.len();
                     line_start_joined = i + 1;
-                    if has_multiline_block_comment {
+                    if has_comment_offsets {
                         close_line(&mut line_map, &mut cur_points, current_output_line_src);
                         // New output line starts at absolute stripped
                         // offset result.len() = joined offset i + 1.
@@ -700,7 +720,7 @@ impl Preprocessor {
             }
         }
         // Record the last line
-        if has_multiline_block_comment {
+        if has_comment_offsets {
             close_line(&mut line_map, &mut cur_points, current_output_line_src);
         }
 
@@ -708,7 +728,7 @@ impl Preprocessor {
         // (comments with spaces/newlines), so result is still valid UTF-8.
         let text = String::from_utf8(result)
             .expect("comment stripping produced non-UTF8 (input was valid UTF-8)");
-        if has_multiline_block_comment {
+        if has_comment_offsets {
             (std::borrow::Cow::Owned(text), Some(line_map))
         } else {
             (std::borrow::Cow::Owned(text), None)
