@@ -1,0 +1,887 @@
+{
+  "schema": 1,
+  "screening_base": "2ae633d6a20007b5ee5a83fe8b82784c116dc312",
+  "delivery_base": "bad80023316a26da6496cd16d151f0eafb9ecc60",
+  "baseline_sha256": "5439c10d208a806093c86f2ff9a9e134fb841cf488c80dbd24588a9092b372c4",
+  "validated_sha256": "85820ee03829c7f5c3592816263d246ac4db9cded4750533ae3eb45c19d3df18",
+  "oracle": "GCC 16.2.0 (live); GNU ld for GC",
+  "baseline_missing_targets": [
+    "aarch64",
+    "riscv64"
+  ],
+  "validated_targets": [
+    "x86_64",
+    "i686",
+    "aarch64",
+    "riscv64"
+  ],
+  "note": "Row sets expanded after screening. Before/after totals are not a coverage percentage. Baseline cross binaries were unavailable; the compiled mutant rebuilds every target.",
+  "items": [
+    {
+      "item": 1,
+      "gate": "language",
+      "before": {
+        "passed": 29,
+        "total": 40
+      },
+      "after": {
+        "passed": 40,
+        "total": 40
+      },
+      "before_example": {
+        "item": 1,
+        "name": "inline-function",
+        "mode": "c89",
+        "passed": false,
+        "lccc": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        "gcc": {
+          "exit": 1,
+          "stdout": "",
+          "stderr": "<stdin>:1:7: error: expected ';' before 'int'\n"
+        }
+      }
+    },
+    {
+      "item": 2,
+      "gate": "language",
+      "before": {
+        "passed": 26,
+        "total": 30
+      },
+      "after": {
+        "passed": 30,
+        "total": 30
+      },
+      "before_example": {
+        "item": 2,
+        "name": "restrict-parameter",
+        "mode": "c89",
+        "passed": false,
+        "lccc": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        "gcc": {
+          "exit": 1,
+          "stdout": "",
+          "stderr": "<stdin>:1:21: error: expected ';', ',' or ')' before 'p'\n"
+        }
+      }
+    },
+    {
+      "item": 3,
+      "gate": "language",
+      "before": {
+        "passed": 104,
+        "total": 141
+      },
+      "after": {
+        "passed": 141,
+        "total": 141
+      },
+      "before_example": {
+        "item": 3,
+        "name": "u8-string",
+        "mode": "c89",
+        "passed": false,
+        "lccc": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        "gcc": {
+          "exit": 1,
+          "stdout": "",
+          "stderr": "<stdin>:1:15: error: 'u8' undeclared here (not in a function)\n<stdin>:1:17: error: expected ',' or ';' before string constant\n"
+        }
+      }
+    },
+    {
+      "item": 4,
+      "gate": "language",
+      "before": {
+        "passed": 86,
+        "total": 94
+      },
+      "after": {
+        "passed": 94,
+        "total": 94
+      },
+      "before_example": {
+        "item": 4,
+        "name": "line-comment",
+        "mode": "c89",
+        "passed": false,
+        "lccc": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        "gcc": {
+          "exit": 1,
+          "stdout": "",
+          "stderr": "<stdin>:1:8: error: C++ style comments are not allowed in ISO C90\n<stdin>:1:8: note: (this will be reported only once per input file)\n"
+        }
+      }
+    },
+    {
+      "item": 5,
+      "gate": "diagnostics",
+      "before": {
+        "passed": 7,
+        "total": 29
+      },
+      "after": {
+        "passed": 31,
+        "total": 31
+      },
+      "before_example": {
+        "item": 5,
+        "name": "shadow/source-mutation",
+        "target": "x86_64",
+        "passed": false,
+        "mutation_killed": true,
+        "gcc": {
+          "exit": 0,
+          "diagnostics": [
+            {
+              "file": "<fixture>/p.c",
+              "line": 1,
+              "column": 22,
+              "severity": "warning",
+              "kind": "shadow",
+              "message": "declaration of 'outer' shadows a global declaration [-Wshadow]"
+            }
+          ],
+          "stderr": "<fixture>/p.c: In function 'f':\n<fixture>/p.c:1:22: warning: declaration of 'outer' shadows a global declaration [-Wshadow]\n    1 | int outer; int f(int outer){return outer;}\n      |                  ~~~~^~~~~\n<fixture>/p.c:1:5: note: shadowed declaration is here\n    1 | int outer; int f(int outer){return outer;}\n      |     ^~~~~\n",
+          "artifact": true
+        },
+        "lccc": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wshadow' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        },
+        "mutant": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wshadow' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        }
+      }
+    },
+    {
+      "item": 6,
+      "gate": "diagnostics",
+      "before": {
+        "passed": 4,
+        "total": 42
+      },
+      "after": {
+        "passed": 44,
+        "total": 44
+      },
+      "before_example": {
+        "item": 6,
+        "name": "overflow/source-mutation",
+        "target": "x86_64",
+        "passed": false,
+        "mutation_killed": true,
+        "gcc": {
+          "exit": 0,
+          "diagnostics": [
+            {
+              "file": "<fixture>/p.c",
+              "line": 1,
+              "column": 30,
+              "severity": "warning",
+              "kind": "overflow",
+              "message": "unsigned conversion from 'int' to 'unsigned char' changes value from '257' to '1' [-Woverflow]"
+            }
+          ],
+          "stderr": "<fixture>/p.c: In function 'f':\n<fixture>/p.c:1:30: warning: unsigned conversion from 'int' to 'unsigned char' changes value from '257' to '1' [-Woverflow]\n    1 | unsigned char f(void){return 257;}\n      |                              ^~~\n",
+          "artifact": true
+        },
+        "lccc": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Woverflow' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        },
+        "mutant": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Woverflow' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        }
+      }
+    },
+    {
+      "item": 7,
+      "gate": "diagnostics",
+      "before": {
+        "passed": 7,
+        "total": 185
+      },
+      "after": {
+        "passed": 187,
+        "total": 187
+      },
+      "before_example": {
+        "item": 7,
+        "name": "conversion/source-mutation",
+        "target": "x86_64",
+        "passed": false,
+        "mutation_killed": true,
+        "gcc": {
+          "exit": 0,
+          "diagnostics": [
+            {
+              "file": "<fixture>/p.c",
+              "line": 1,
+              "column": 23,
+              "severity": "warning",
+              "kind": "conversion",
+              "message": "conversion from 'int' to 'short int' may change value [-Wconversion]"
+            }
+          ],
+          "stderr": "<fixture>/p.c: In function 'f':\n<fixture>/p.c:1:23: warning: conversion from 'int' to 'short int' may change value [-Wconversion]\n    1 | short f(int x){return x;}\n      |                       ^\n",
+          "artifact": true
+        },
+        "lccc": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wconversion' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        },
+        "mutant": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wconversion' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        }
+      }
+    },
+    {
+      "item": 8,
+      "gate": "diagnostics",
+      "before": {
+        "passed": 7,
+        "total": 31
+      },
+      "after": {
+        "passed": 33,
+        "total": 33
+      },
+      "before_example": {
+        "item": 8,
+        "name": "sign-conversion/source-mutation",
+        "target": "x86_64",
+        "passed": false,
+        "mutation_killed": true,
+        "gcc": {
+          "exit": 0,
+          "diagnostics": [
+            {
+              "file": "<fixture>/p.c",
+              "line": 1,
+              "column": 26,
+              "severity": "warning",
+              "kind": "sign-conversion",
+              "message": "conversion to 'unsigned int' from 'int' may change the sign of the result [-Wsign-conversion]"
+            }
+          ],
+          "stderr": "<fixture>/p.c: In function 'f':\n<fixture>/p.c:1:26: warning: conversion to 'unsigned int' from 'int' may change the sign of the result [-Wsign-conversion]\n    1 | unsigned f(int x){return x;}\n      |                          ^\n",
+          "artifact": true
+        },
+        "lccc": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wsign-conversion' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        },
+        "mutant": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wsign-conversion' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        }
+      }
+    },
+    {
+      "item": 9,
+      "gate": "diagnostics",
+      "before": {
+        "passed": 5,
+        "total": 35
+      },
+      "after": {
+        "passed": 37,
+        "total": 37
+      },
+      "before_example": {
+        "item": 9,
+        "name": "switch/source-mutation",
+        "target": "x86_64",
+        "passed": false,
+        "mutation_killed": true,
+        "gcc": {
+          "exit": 0,
+          "diagnostics": [
+            {
+              "file": "<fixture>/p.c",
+              "line": 1,
+              "column": 30,
+              "severity": "warning",
+              "kind": "switch",
+              "message": "enumeration value 'B' not handled in switch [-Wswitch]"
+            }
+          ],
+          "stderr": "<fixture>/p.c: In function 'f':\n<fixture>/p.c:1:30: warning: enumeration value 'B' not handled in switch [-Wswitch]\n    1 | enum E{A,B}; int f(enum E e){switch(e){case A:return 1;}return 0;}\n      |                              ^~~~~~\n",
+          "artifact": true
+        },
+        "lccc": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wswitch' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        },
+        "mutant": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wswitch' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        }
+      }
+    },
+    {
+      "item": 10,
+      "gate": "diagnostics",
+      "before": {
+        "passed": 7,
+        "total": 18
+      },
+      "after": {
+        "passed": 20,
+        "total": 20
+      },
+      "before_example": {
+        "item": 10,
+        "name": "switch-enum/source-mutation",
+        "target": "x86_64",
+        "passed": false,
+        "mutation_killed": true,
+        "gcc": {
+          "exit": 0,
+          "diagnostics": [
+            {
+              "file": "<fixture>/p.c",
+              "line": 1,
+              "column": 30,
+              "severity": "warning",
+              "kind": "switch-enum",
+              "message": "enumeration value 'B' not handled in switch [-Wswitch-enum]"
+            }
+          ],
+          "stderr": "<fixture>/p.c: In function 'f':\n<fixture>/p.c:1:30: warning: enumeration value 'B' not handled in switch [-Wswitch-enum]\n    1 | enum E{A,B}; int f(enum E e){switch(e){case A:return 1;default:return 0;}}\n      |                              ^~~~~~\n",
+          "artifact": true
+        },
+        "lccc": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wswitch-enum' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        },
+        "mutant": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wswitch-enum' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        }
+      }
+    },
+    {
+      "item": 11,
+      "gate": "diagnostics",
+      "before": {
+        "passed": 7,
+        "total": 31
+      },
+      "after": {
+        "passed": 33,
+        "total": 33
+      },
+      "before_example": {
+        "item": 11,
+        "name": "cast-qual/source-mutation",
+        "target": "x86_64",
+        "passed": false,
+        "mutation_killed": true,
+        "gcc": {
+          "exit": 0,
+          "diagnostics": [
+            {
+              "file": "<fixture>/p.c",
+              "line": 1,
+              "column": 31,
+              "severity": "warning",
+              "kind": "cast-qual",
+              "message": "cast discards 'const' qualifier from pointer target type [-Wcast-qual]"
+            }
+          ],
+          "stderr": "<fixture>/p.c: In function 'f':\n<fixture>/p.c:1:31: warning: cast discards 'const' qualifier from pointer target type [-Wcast-qual]\n    1 | char *f(const char *p){return (char*)p;}\n      |                               ^\n",
+          "artifact": true
+        },
+        "lccc": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wcast-qual' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        },
+        "mutant": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wcast-qual' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        }
+      }
+    },
+    {
+      "item": 12,
+      "gate": "diagnostics",
+      "before": {
+        "passed": 5,
+        "total": 31
+      },
+      "after": {
+        "passed": 33,
+        "total": 33
+      },
+      "before_example": {
+        "item": 12,
+        "name": "unused-function/source-mutation",
+        "target": "x86_64",
+        "passed": false,
+        "mutation_killed": true,
+        "gcc": {
+          "exit": 0,
+          "diagnostics": [
+            {
+              "file": "<fixture>/p.c",
+              "line": 1,
+              "column": 12,
+              "severity": "warning",
+              "kind": "unused-function",
+              "message": "'orphan' defined but not used [-Wunused-function]"
+            }
+          ],
+          "stderr": "<fixture>/p.c:1:12: warning: 'orphan' defined but not used [-Wunused-function]\n    1 | static int orphan(void){return 1;} int g(void){return 0;}\n      |            ^~~~~~\n",
+          "artifact": true
+        },
+        "lccc": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wunused-function' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        },
+        "mutant": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wunused-function' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        }
+      }
+    },
+    {
+      "item": 13,
+      "gate": "diagnostics",
+      "before": {
+        "passed": 8,
+        "total": 45
+      },
+      "after": {
+        "passed": 47,
+        "total": 47
+      },
+      "before_example": {
+        "item": 13,
+        "name": "unused-parameter/source-mutation",
+        "target": "x86_64",
+        "passed": false,
+        "mutation_killed": true,
+        "gcc": {
+          "exit": 0,
+          "diagnostics": [
+            {
+              "file": "<fixture>/p.c",
+              "line": 1,
+              "column": 11,
+              "severity": "warning",
+              "kind": "unused-parameter",
+              "message": "unused parameter 'unused' [-Wunused-parameter]"
+            }
+          ],
+          "stderr": "<fixture>/p.c: In function 'f':\n<fixture>/p.c:1:11: warning: unused parameter 'unused' [-Wunused-parameter]\n    1 | int f(int unused){return 1;}\n      |       ~~~~^~~~~~\n",
+          "artifact": true
+        },
+        "lccc": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wunused-parameter' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        },
+        "mutant": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wunused-parameter' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        }
+      }
+    },
+    {
+      "item": 14,
+      "gate": "diagnostics",
+      "before": {
+        "passed": 16,
+        "total": 53
+      },
+      "after": {
+        "passed": 55,
+        "total": 55
+      },
+      "before_example": {
+        "item": 14,
+        "name": "deprecated-declarations/source-mutation",
+        "target": "x86_64",
+        "passed": false,
+        "mutation_killed": true,
+        "gcc": {
+          "exit": 0,
+          "diagnostics": [
+            {
+              "file": "<fixture>/p.c",
+              "line": 1,
+              "column": 1,
+              "severity": "warning",
+              "kind": "deprecated-declarations",
+              "message": "'old' is deprecated: use fresh [-Wdeprecated-declarations]"
+            }
+          ],
+          "stderr": "<fixture>/p.c: In function 'f':\n<fixture>/p.c:1:1: warning: 'old' is deprecated: use fresh [-Wdeprecated-declarations]\n    1 | int old __attribute__((deprecated(\"use fresh\"))); int f(void){return old;}\n      | ^~~\n<fixture>/p.c:1:5: note: declared here\n    1 | int old __attribute__((deprecated(\"use fresh\"))); int f(void){return old;}\n      |     ^~~\n",
+          "artifact": true
+        },
+        "lccc": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wdeprecated-declarations' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        },
+        "mutant": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wdeprecated-declarations' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        }
+      }
+    },
+    {
+      "item": 15,
+      "gate": "diagnostics",
+      "before": {
+        "passed": 13,
+        "total": 38
+      },
+      "after": {
+        "passed": 40,
+        "total": 40
+      },
+      "before_example": {
+        "item": 15,
+        "name": "unavailable/source-mutation",
+        "target": "x86_64",
+        "passed": false,
+        "mutation_killed": true,
+        "gcc": {
+          "exit": 1,
+          "diagnostics": [
+            {
+              "file": "<fixture>/p.c",
+              "line": 1,
+              "column": 1,
+              "severity": "error",
+              "kind": "hard-error",
+              "message": "'old' is unavailable: removed"
+            }
+          ],
+          "stderr": "<fixture>/p.c: In function 'f':\n<fixture>/p.c:1:1: error: 'old' is unavailable: removed\n    1 | int old(void)__attribute__((unavailable(\"removed\"))); int f(void){return old();}\n      | ^~~\n<fixture>/p.c:1:5: note: declared here\n    1 | int old(void)__attribute__((unavailable(\"removed\"))); int f(void){return old();}\n      |     ^~~\n",
+          "artifact": false
+        },
+        "lccc": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "",
+          "artifact": true
+        },
+        "mutant": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "",
+          "artifact": true
+        }
+      }
+    },
+    {
+      "item": 16,
+      "gate": "diagnostics",
+      "before": {
+        "passed": 23,
+        "total": 63
+      },
+      "after": {
+        "passed": 65,
+        "total": 65
+      },
+      "before_example": {
+        "item": 16,
+        "name": "unused-result/source-mutation",
+        "target": "x86_64",
+        "passed": false,
+        "mutation_killed": true,
+        "gcc": {
+          "exit": 0,
+          "diagnostics": [
+            {
+              "file": "<fixture>/p.c",
+              "line": 1,
+              "column": 62,
+              "severity": "warning",
+              "kind": "unused-result",
+              "message": "ignoring return value of 'f' declared with attribute 'warn_unused_result' [-Wunused-result]"
+            }
+          ],
+          "stderr": "<fixture>/p.c: In function 'g':\n<fixture>/p.c:1:62: warning: ignoring return value of 'f' declared with attribute 'warn_unused_result' [-Wunused-result]\n    1 | int f(void)__attribute__((warn_unused_result)); void g(void){f();}\n      |                                                              ^~~\n",
+          "artifact": true
+        },
+        "lccc": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wunused-result' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        },
+        "mutant": {
+          "exit": 0,
+          "diagnostics": [],
+          "stderr": "warning: unrecognized command-line option '-Wunused-result' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+          "artifact": true
+        }
+      }
+    },
+    {
+      "item": 17,
+      "gate": "contracts",
+      "before": {
+        "passed": 4,
+        "total": 68
+      },
+      "after": {
+        "passed": 136,
+        "total": 136
+      },
+      "before_example": {
+        "item": 17,
+        "name": "strub-__attribute__((ATTR))-strub ",
+        "target": "x86_64",
+        "strict": false,
+        "passed": false,
+        "exit": 0,
+        "stderr": "",
+        "artifact": true
+      }
+    },
+    {
+      "item": 18,
+      "gate": "contracts",
+      "before": {
+        "passed": 4,
+        "total": 68
+      },
+      "after": {
+        "passed": 136,
+        "total": 136
+      },
+      "before_example": {
+        "item": 18,
+        "name": "hardbool-__attribute__((ATTR))-hardbool ",
+        "target": "x86_64",
+        "strict": false,
+        "passed": false,
+        "exit": 0,
+        "stderr": "",
+        "artifact": true
+      }
+    },
+    {
+      "item": 19,
+      "gate": "contracts",
+      "before": {
+        "passed": 4,
+        "total": 68
+      },
+      "after": {
+        "passed": 136,
+        "total": 136
+      },
+      "before_example": {
+        "item": 19,
+        "name": "ms_hook_prologue-__attribute__((ATTR))-ms_hook_prologue ",
+        "target": "x86_64",
+        "strict": false,
+        "passed": false,
+        "exit": 0,
+        "stderr": "",
+        "artifact": true
+      }
+    },
+    {
+      "item": 20,
+      "gate": "contracts",
+      "before": {
+        "passed": 4,
+        "total": 68
+      },
+      "after": {
+        "passed": 136,
+        "total": 136
+      },
+      "before_example": {
+        "item": 20,
+        "name": "musttail-__attribute__((ATTR))-musttail ",
+        "target": "x86_64",
+        "strict": false,
+        "passed": false,
+        "exit": 0,
+        "stderr": "",
+        "artifact": true
+      }
+    },
+    {
+      "item": 21,
+      "gate": "contracts",
+      "before": {
+        "passed": 0,
+        "total": 32
+      },
+      "after": {
+        "passed": 64,
+        "total": 64
+      },
+      "before_example": {
+        "item": 21,
+        "name": "-fstack-reuse=all",
+        "target": "x86_64",
+        "strict": false,
+        "passed": false,
+        "exit": 0,
+        "stderr": "warning: unrecognized command-line option '-fstack-reuse=all' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+        "artifact": true
+      }
+    },
+    {
+      "item": 22,
+      "gate": "contracts",
+      "before": {
+        "passed": 0,
+        "total": 32
+      },
+      "after": {
+        "passed": 64,
+        "total": 64
+      },
+      "before_example": {
+        "item": 22,
+        "name": "-fzero-init-padding-bits=standard",
+        "target": "x86_64",
+        "strict": false,
+        "passed": false,
+        "exit": 0,
+        "stderr": "warning: unrecognized command-line option '-fzero-init-padding-bits=standard' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+        "artifact": true
+      }
+    },
+    {
+      "item": 23,
+      "gate": "contracts",
+      "before": {
+        "passed": 4,
+        "total": 40
+      },
+      "after": {
+        "passed": 80,
+        "total": 80
+      },
+      "before_example": {
+        "item": 23,
+        "name": "-fvtable-verify=std",
+        "target": "x86_64",
+        "strict": false,
+        "passed": false,
+        "exit": 0,
+        "stderr": "warning: unrecognized command-line option '-fvtable-verify=std' is tolerated but not implemented by LCCC (nothing will act on it); set LCCC_STRICT_OPTIONS=1 to make this an error\n",
+        "artifact": true
+      }
+    },
+    {
+      "item": 24,
+      "gate": "gc",
+      "before": {
+        "passed": 0,
+        "total": 12
+      },
+      "after": {
+        "passed": 14,
+        "total": 14
+      },
+      "before_example": {
+        "item": 24,
+        "name": "native-repeat-0",
+        "passed": false,
+        "exit": 1,
+        "stdout": "",
+        "stderr": "lccc-ld: error: warning treated as error: '--print-gc-sections' is not implemented\n"
+      }
+    },
+    {
+      "item": 25,
+      "gate": "language",
+      "before": {
+        "passed": 4,
+        "total": 7
+      },
+      "after": {
+        "passed": 7,
+        "total": 7
+      },
+      "before_example": {
+        "item": 25,
+        "name": "-m32 -dumpmachine",
+        "mode": "configured",
+        "passed": false,
+        "lccc": {
+          "exit": 0,
+          "stdout": "i686-linux-gnu\n",
+          "stderr": ""
+        },
+        "gcc": {
+          "exit": 0,
+          "stdout": "x86_64-pc-linux-gnu\n",
+          "stderr": ""
+        }
+      }
+    }
+  ]
+}

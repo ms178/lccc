@@ -2128,7 +2128,8 @@ impl Driver {
         // operands exactly like the query loop below. `-dumpmachine` stays
         // on the configured/binary target: GCC's own answer is likewise
         // independent of -m32 (measured: `x86_64-pc-linux-gnu` both ways).
-        let mut effective_target = *target;
+        let configured_target = *target;
+        let mut effective_target = configured_target;
         {
             let mut scan = args[1..].iter();
             while let Some(arg) = scan.next() {
@@ -2155,7 +2156,7 @@ impl Driver {
             }
             match arg.as_str() {
                 "-dumpmachine" => {
-                    lccc::cli::stdout_line(format_args!("{}", target.triple()));
+                    lccc::cli::stdout_line(format_args!("{}", configured_target.triple()));
                     return Ok(true);
                 }
                 // `-dumpversion` and `-dumpfullversion` both answer the full
@@ -4442,6 +4443,20 @@ profile-guided optimisation, or an oracle-compiler build for coverage"
                             ));
                         }
                     }
+                }
+                arg @ ("-fstack-reuse" | "-fzero-init-padding-bits" | "-fvtable-verify") => {
+                    return Err(format!("{arg} requires an argument after '='"));
+                }
+                arg if [
+                    "-fstack-reuse=",
+                    "-fzero-init-padding-bits=",
+                    "-fvtable-verify=",
+                ]
+                .iter()
+                .any(|prefix| arg.starts_with(prefix))
+                    && super::option_table::lookup(arg).is_none() =>
+                {
+                    return Err(format!("invalid argument in {arg}"));
                 }
                 // NOTE: there used to be a blanket `arg if arg.starts_with("-f") => {}`
                 // here. It made every unimplemented `-f` option -- including

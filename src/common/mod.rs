@@ -11,6 +11,7 @@ pub(crate) mod const_eval;
 pub(crate) mod cpu_is_table;
 pub(crate) mod cpu_probe;
 pub(crate) mod decimal;
+pub(crate) mod declaration_use;
 pub(crate) mod diagnostic_pragma;
 pub(crate) mod dialect;
 pub(crate) mod encoding;

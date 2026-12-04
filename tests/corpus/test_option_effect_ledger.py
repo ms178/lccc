@@ -35,7 +35,7 @@ LCCC = REPO / "target/fastbuild/lccc"
 class LedgerParsing(unittest.TestCase):
     def test_every_declarative_row_is_parsed(self) -> None:
         rows = ledger.parse_rows(ledger.LEDGER.read_text())
-        self.assertEqual(len(rows), 21, "a new row must be accounted for in the registry")
+        self.assertEqual(len(rows), 30, "a new row must be accounted for in the registry")
         self.assertTrue(all(r.spelling.startswith("-") for r in rows))
 
     def test_generated_family_rows_are_not_declarative_entries(self) -> None:
@@ -103,6 +103,24 @@ class StaticInvariants(unittest.TestCase):
         self.assertEqual(by_name["-Ofast"].probe, "probe-Ofast-fast-math")
         self.assertEqual(by_name["-Og"].probe, "probe-Og-debug-opt")
 
+    def test_backlog_artifact_contracts_have_explicit_class_and_probe(self) -> None:
+        by_name = {r.spelling: r for r in self.rows}
+        refused = {
+            "-fstack-reuse=all", "-fstack-reuse=named_vars", "-fstack-reuse=none",
+            "-fzero-init-padding-bits=standard", "-fzero-init-padding-bits=unions",
+            "-fzero-init-padding-bits=all", "-fvtable-verify=std", "-fvtable-verify=preinit",
+        }
+        self.assertEqual(len(refused), 8)
+        for spelling in refused:
+            with self.subTest(spelling=spelling):
+                self.assertEqual(by_name[spelling].cls, "Refused")
+                self.assertIsNone(by_name[spelling].probe)
+                self.assertIn("not implemented", by_name[spelling].rationale)
+        disabled = by_name["-fvtable-verify=none"]
+        self.assertEqual(disabled.cls, "Inert")
+        self.assertEqual(disabled.probe, "probe-vtable-verify-none")
+        self.assertIn(disabled.probe, ledger.PROBES)
+
     def test_blanket_catch_all_absent(self) -> None:
         self.assertNotIn('arg if arg.starts_with("-f") => {}',
                          "\n".join(l.split("//", 1)[0] for l in self.cli.splitlines()))
@@ -163,7 +181,7 @@ class DynamicAgreement(unittest.TestCase):
         report = json.loads(proc.stdout)
         self.assertEqual(report["problems"], [])
         self.assertTrue(report["dynamic"])
-        self.assertEqual(report["rows"], 21)
+        self.assertEqual(report["rows"], 30)
 
     @unittest.skipUnless(LCCC.is_file(), "fastbuild binary not present")
     def test_offline_mode_never_needs_the_binary(self) -> None:
@@ -216,7 +234,7 @@ class GateRobustness(unittest.TestCase):
         self.assertTrue(json.loads(proc.stdout)["dynamic"])
 
     def test_stale_assembly_is_removed_before_hashing(self) -> None:
-        """`opt.s` is reused for all 21 rows. If a compile fails without
+        """`opt.s` is reused across ledger rows. If a compile fails without
         writing it, the previous row's bytes must not be hashed and reported
         as a codegen change."""
         with tempfile.TemporaryDirectory(prefix="lccc-ledger-stale-") as tmp:

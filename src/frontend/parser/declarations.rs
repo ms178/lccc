@@ -37,6 +37,8 @@ struct DeclContext {
     spec_visibility: Option<String>,
     spec_tls_model: Option<crate::common::tls::TlsModel>,
     spec_noinline: bool,
+    spec_maybe_unused: bool,
+    spec_use_attrs: crate::common::declaration_use::DeclarationUse,
     /// The calling convention written in the specifiers, in all its
     /// records: every declarator's, where one written behind a declarator
     /// (`int f(int) __attribute__((regparm(3))), g(int);`) is that one's.
@@ -131,6 +133,9 @@ impl Parser {
     /// The transparent-union attribute belongs to this declaration alone and
     /// must not leak into the next one.
     fn parse_external_bare_type(&mut self, type_spec: TypeSpecifier, start: Span) -> ExternalDecl {
+        if self.attrs.parsing_inline() {
+            self.emit_error("'inline' in empty declaration", start);
+        }
         self.consume_if(&TokenKind::Semicolon);
         let is_transparent_union = self.take_transparent_union();
         let is_designated_init = self.attrs.parsing_designated_init();
@@ -214,6 +219,8 @@ impl Parser {
         let spec_visibility = self.attrs.parsing_visibility.clone();
         let spec_tls_model = self.attrs.parsing_tls_model;
         let spec_noinline = self.attrs.parsing_noinline();
+        let spec_maybe_unused = self.attrs.parsing_maybe_unused();
+        let spec_use_attrs = self.attrs.use_attrs.clone();
         let spec_conventions = self.attrs.conventions();
 
         // Bare type with no declarator (e.g., struct definition)
@@ -335,6 +342,8 @@ impl Parser {
                 spec_visibility,
                 spec_tls_model,
                 spec_noinline,
+                spec_maybe_unused,
+                spec_use_attrs,
                 spec_conventions,
                 spec_retain,
                 spec_noinit,
@@ -547,6 +556,7 @@ impl Parser {
         let diagnose_as = self.attrs.parsing_diagnose_as.take();
         let is_used = self.attrs.parsing_used();
         let is_maybe_unused = self.attrs.parsing_maybe_unused();
+        self.attrs.set_maybe_unused(false);
         let is_fastcall = self.attrs.parsing_fastcall();
         let regparm = self.attrs.parsing_regparm;
         let is_naked = self.attrs.parsing_naked();
@@ -565,6 +575,7 @@ impl Parser {
         let no_sanitize = self.attrs.parsing_no_sanitize.take();
 
         let mut decl_attrs = DeclAttributes::default();
+        decl_attrs.use_attrs = std::mem::take(&mut self.attrs.use_attrs);
         decl_attrs.parsing_attr_targets = spec_attr_targets;
         decl_attrs.object_space = declarator_object_space;
         decl_attrs.object_volatile = declarator_object_volatile;
@@ -920,6 +931,10 @@ impl Parser {
             if let Some(type_spec) = self.parse_type_specifier() {
                 loop {
                     let (pname, pderived) = self.parse_declarator();
+                    self.parse_gcc_attributes();
+                    let maybe_unused = self.attrs.parsing_maybe_unused();
+                    self.attrs.set_maybe_unused(false);
+                    let use_attrs = std::mem::take(&mut self.attrs.use_attrs);
                     if let Some(ref name) = pname {
                         let (
                             full_type,
@@ -954,6 +969,8 @@ impl Parser {
                         };
                         for param in kr_params.iter_mut() {
                             if param.name.as_deref() == Some(name.as_str()) {
+                                param.maybe_unused = maybe_unused;
+                                param.use_attrs = use_attrs.clone();
                                 param.type_spec = full_type.clone();
                                 param.fptr_params = fptr_params.clone();
                                 param.fptr_variadic = fptr_variadic;
@@ -1097,6 +1114,7 @@ impl Parser {
     /// Finish the first declarator before parsing comma siblings. Values that
     /// belong to the declaration specifiers are restored from DeclContext.
     fn clear_completed_declarator_attributes(&mut self) {
+        self.attrs.use_attrs = Default::default();
         self.attrs.set_weak(false);
         self.attrs.first_attr_span = None;
         self.attrs.set_noplt(false);
@@ -1157,7 +1175,7 @@ impl Parser {
         // before Declaration::new would read it.
         let decl_addr_space = self.attrs.decl_address_space;
         let is_typedef = self.attrs.parsing_typedef();
-        let spec_maybe_unused = ctx.attrs.is_maybe_unused();
+        let spec_maybe_unused = ctx.spec_maybe_unused;
         // A type's `unused` reaches the declarators OF that type only: a
         // pointer to it or an array of it is reported as GCC reports it.
         let spec_type_unused = ctx.spec_type_unused;
@@ -1198,6 +1216,10 @@ impl Parser {
         let Some(last_decl) = declarators.last_mut() else {
             return None;
         };
+        last_decl
+            .attrs
+            .use_attrs
+            .merge(&std::mem::take(&mut self.attrs.use_attrs));
         if let Some(reg) = extra_asm_reg {
             last_decl.attrs.asm_register = Some(reg);
         }
@@ -1330,6 +1352,7 @@ impl Parser {
             // Specifier attributes apply to every sibling; attributes attached
             // to one declarator must not leak to the next one.
             self.attrs.set_noinline(ctx.spec_noinline);
+            self.attrs.use_attrs = ctx.spec_use_attrs.clone();
             self.attrs.restore_conventions(ctx.spec_conventions);
             let (dname, dderived) = self.parse_declarator();
             let dname_span = self.attrs.last_decl_name_span.filter(|_| dname.is_some());
@@ -1372,6 +1395,7 @@ impl Parser {
             let d_cleanup_fn = self.attrs.parsing_cleanup_fn.take();
             let d_used = self.attrs.parsing_used();
             let d_maybe_unused = self.attrs.parsing_maybe_unused();
+            let d_use_attrs = std::mem::take(&mut self.attrs.use_attrs);
             let d_retain = ctx.spec_retain || self.attrs.parsing_retain();
             let d_noinit = ctx.spec_noinit || self.attrs.parsing_noinit();
             let d_persistent = ctx.spec_persistent || self.attrs.parsing_persistent();
@@ -1414,6 +1438,7 @@ impl Parser {
                 init: dinit,
                 attrs: {
                     let mut da = DeclAttributes::default();
+                    da.use_attrs = d_use_attrs;
                     da.set_constructor(d_ctor);
                     da.set_destructor(d_dtor);
                     da.set_weak(d_weak);
@@ -1459,6 +1484,10 @@ impl Parser {
             let Some(last_decl) = declarators.last_mut() else {
                 return None;
             };
+            last_decl
+                .attrs
+                .use_attrs
+                .merge(&std::mem::take(&mut self.attrs.use_attrs));
             if self.attrs.parsing_maybe_unused() {
                 last_decl.attrs.set_maybe_unused(true);
                 self.attrs.set_maybe_unused(false);
@@ -1655,6 +1684,9 @@ impl Parser {
         is_extern: bool,
         start: Span,
     ) -> Declaration {
+        if self.attrs.parsing_inline() {
+            self.emit_error("'inline' in empty declaration", start);
+        }
         self.advance();
         let is_transparent_union = self.take_transparent_union();
         let is_designated_init = self.attrs.parsing_designated_init();
@@ -1732,11 +1764,13 @@ impl Parser {
         if !inferred {
             self.declare_declarator_name(name, derived, is_typedef);
         }
+        let outer_use = std::mem::take(&mut self.attrs.use_attrs);
         let init = if self.consume_if(&TokenKind::Assign) {
             Some(self.parse_initializer())
         } else {
             None
         };
+        self.attrs.use_attrs = outer_use;
         if inferred {
             self.declare_declarator_name(name, derived, is_typedef);
         }
@@ -1786,6 +1820,7 @@ impl Parser {
         self.attrs.set_c23_auto(false);
         let spec_type_unused = self.spec_names_unused_type(&type_spec);
         let spec_maybe_unused = self.attrs.parsing_maybe_unused();
+        let spec_use_attrs = std::mem::take(&mut self.attrs.use_attrs);
         self.attrs.set_maybe_unused(false);
 
         self.consume_post_type_qualifiers();
@@ -1851,6 +1886,7 @@ impl Parser {
         let spec_conventions = self.attrs.conventions();
         loop {
             self.attrs.restore_conventions(spec_conventions);
+            self.attrs.use_attrs = spec_use_attrs.clone();
             let (name, derived, decl_mode, _, decl_aligned, _) = self.parse_declarator_with_attrs();
             // The specifier records check the first declarator once; later
             // declarators of the statement inherit the same verdict.
@@ -1873,6 +1909,7 @@ impl Parser {
             // This declarator's records, before its initializer parses
             // declarations of its own.
             let local_conventions = self.attrs.take_conventions();
+            let local_use_attrs = std::mem::take(&mut self.attrs.use_attrs);
             let local_maybe_unused = spec_maybe_unused
                 || self.attrs.parsing_maybe_unused()
                 || (spec_type_unused && derived.is_empty());
@@ -1931,6 +1968,7 @@ impl Parser {
                 init,
                 attrs: {
                     let mut da = DeclAttributes::default();
+                    da.use_attrs = local_use_attrs;
                     da.object_space = l_object_space;
                     da.object_volatile = l_object_volatile;
                     da.pointer_const = l_pointer_const;
@@ -1979,6 +2017,10 @@ impl Parser {
             let Some(last_decl) = declarators.last_mut() else {
                 return None;
             };
+            last_decl
+                .attrs
+                .use_attrs
+                .merge(&std::mem::take(&mut self.attrs.use_attrs));
             if self.attrs.parsing_maybe_unused() {
                 last_decl.attrs.set_maybe_unused(true);
                 self.attrs.set_maybe_unused(false);

@@ -755,6 +755,10 @@ pub fn link_builtin(
         FxHashSet::default()
     };
 
+    if parsed_args.print_gc_sections {
+        linker_common::report_gc_sections(&objects, &dead_sections);
+    }
+
     // When gc-sections is active, remove globals that only exist in dead sections
     // and also remove references from dead sections
     if gc_sections {
@@ -1085,6 +1089,7 @@ pub fn link_shared(
     // lccc did not). `LinkerArgs::inputs` now models the ordered, positional
     // input list -- the one thing that previously blocked the merge.
     let parsed = linker_common::parse_linker_args(user_args);
+    parsed.require_gc_report_support(false, "x86-64 shared")?;
     objects.set_allow_multiple_definition(parsed.allow_multiple_definition());
     parsed.validate_common_page_size()?;
     if parsed.warn_common {

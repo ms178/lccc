@@ -343,8 +343,25 @@ impl Parser {
         // Combine using inside-out rule
         let mut combined = self.combine_declarator_parts(derived, inner_derived, outer_suffixes);
 
+        let before_post_attributes = self.pos;
+        let post_attribute_span = self.peek_span();
         let (post_packed, post_aligned, mode_kind, has_common, _) =
             self.parse_gcc_attributes_spec();
+        if self.pos != before_post_attributes
+            && matches!(
+                combined.last(),
+                Some(DerivedDeclarator::Function(_, _, false, _))
+            )
+            && self.is_type_specifier()
+        {
+            // A GNU attribute after an identifier-list closes a declaration;
+            // it cannot sit between a K&R declarator and its declaration-list.
+            // Keep recovering, but never emit a function for this invalid form.
+            self.emit_error(
+                "attributes must precede a K&R function declarator",
+                post_attribute_span,
+            );
+        }
         is_packed = is_packed || post_packed;
         let aligned = match (pre_aligned, post_aligned) {
             (Some(a), Some(b)) => Some(a.max(b)),
@@ -1101,6 +1118,9 @@ impl Parser {
         // The enclosing declaration's convention is not a parameter's, and
         // a parameter's is not the enclosing declaration's.
         let decl_conventions = self.attrs.take_conventions();
+        let decl_use_attrs = std::mem::take(&mut self.attrs.use_attrs);
+        let decl_unused = self.attrs.parsing_maybe_unused();
+        self.attrs.set_maybe_unused(false);
         let decl_alignas = self.attrs.parsed_alignas.take();
         let decl_alignas_type = self.attrs.parsed_alignas_type.take();
         // The enclosing declaration's volatile and typedef-use state is read
@@ -1130,6 +1150,8 @@ impl Parser {
         // including the K&R identifier-list path -- goes through here, so no
         // early return can drop an enclosing declaration's alignment.
         self.attrs.restore_conventions(decl_conventions);
+        self.attrs.use_attrs = decl_use_attrs;
+        self.attrs.set_maybe_unused(decl_unused);
         self.attrs.parsed_alignas = decl_alignas;
         self.attrs.parsed_alignas_type = decl_alignas_type;
         self.attrs.set_volatile(decl_volatile);
@@ -1222,6 +1244,8 @@ impl Parser {
 
     /// Parse one typed parameter declaration inside a parameter list.
     fn parse_single_param_decl(&mut self) -> Option<ParamDecl> {
+        self.attrs.use_attrs = Default::default();
+        self.attrs.set_maybe_unused(false);
         // A parameter's calling convention is its own: not the one the
         // parameter before it named (`fastcall` there and `regparm` here
         // are not the two on one function that is an error).
@@ -1394,6 +1418,9 @@ impl Parser {
         self.attrs.set_restrict(saved_restrict);
         self.attrs.set_noreturn(saved_noreturn);
         Some(ParamDecl {
+            span: param_span,
+            maybe_unused: self.attrs.parsing_maybe_unused(),
+            use_attrs: std::mem::take(&mut self.attrs.use_attrs),
             type_spec,
             name,
             alignment: param_alignment,
@@ -1535,8 +1562,12 @@ impl Parser {
         let mut params = Vec::with_capacity(8);
         while let TokenKind::Identifier(n) = self.peek() {
             let n = n.clone();
+            let span = self.peek_span();
             self.advance();
             params.push(ParamDecl {
+                span,
+                maybe_unused: false,
+                use_attrs: Default::default(),
                 type_spec: TypeSpecifier::Int, // K&R default type
                 name: Some(n),
                 alignment: None,

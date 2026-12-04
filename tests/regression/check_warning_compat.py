@@ -114,6 +114,18 @@ FORMAT_SECURITY_ERROR_FLAGS = ("-Wformat", "-Werror=format-security")
 # measured against GCC 16.2 with `-std=c23` (the gate re-checks GCC first,
 # then requires LCCC to match it, so a GCC upgrade cannot silently pass).
 KIND_FIXTURES = {
+    "shadow": ("int outer; int f(int outer){return outer;}", "shadows a global declaration"),
+    "overflow": ("unsigned char f(void){return 257;}", "changes value from '257' to '1'"),
+    "conversion": ("short f(int x){return x;}", "may change value"),
+    "sign-conversion": ("unsigned f(int x){return x;}", "may change the sign of the result"),
+    "float-conversion": ("int f(double x){return x;}", "may change value"),
+    "switch": ("enum E{A,B};int f(enum E e){switch(e){case A:return 1;}return 0;}", "enumeration value 'B' not handled"),
+    "switch-enum": ("enum E{A,B};int f(enum E e){switch(e){case A:return 1;default:return 0;}}", "enumeration value 'B' not handled"),
+    "cast-qual": ("char *f(const char *p){return (char*)p;}", "cast discards 'const' qualifier"),
+    "unused-function": ("static int orphan(void){return 1;} int g(void){return 0;}", "'orphan' defined but not used"),
+    "unused-parameter": ("int f(int unused){return 1;}", "unused parameter 'unused'"),
+    "deprecated-declarations": ('int old __attribute__((deprecated("use fresh")));int f(void){return old;}', "'old' is deprecated: use fresh"),
+    "unused-result": ("int f(void)__attribute__((warn_unused_result));void g(void){f();}", "ignoring return value of 'f'"),
     "implicit-function-declaration": (
         "int probe_ifd(void) { return undeclared_helper(); }",
         "implicit declaration of function 'undeclared_helper'",
@@ -200,6 +212,7 @@ C99_DEFAULT_ERROR = {
     "int-conversion",
 }
 DEFAULT_ON = {
+    "overflow", "deprecated-declarations", "unused-result",
     "implicit-function-declaration",
     "cpp",
     "incompatible-pointer-types",
@@ -215,7 +228,7 @@ DEFAULT_ON = {
     "return-local-addr",
     "pragmas",
 }
-IN_WALL = {"return-type", "unused-variable", "format"}
+IN_WALL = {"return-type", "unused-variable", "format", "switch", "unused-function"}
 IN_WEXTRA = {"sign-compare"}
 # Diagnostic-label spelling inside [-W…]: GCC prints `[-Wformat=]` /
 # `[-Werror=format=]` (trailing `=`, measured); every other kind equals
@@ -252,10 +265,8 @@ def kind_state(
     flags: tuple[str, ...],
     object_dir: Path | None = None,
 ) -> tuple[bool, list[tuple[str, str]]]:
-    # `-Wreturn-type` is a CFG analysis in GCC: it never fires under
-    # `-fsyntax-only` even with `-Wreturn-type` (measured — the long
-    # standing "fires nowhere" anomaly), so the return-type rows compile
-    # to an object file the way the warning's real contract does.
+    # GCC's return-type, unused-function and unused-result stages require
+    # real compilation. Syntax-only acceptance cannot validate these effects.
     mode = ["-fsyntax-only"]
     if object_dir is not None:
         mode = ["-c", "-o", str(object_dir / (fixture.stem + ".o"))]
@@ -285,6 +296,8 @@ def kind_enabled(name: str, flags: tuple[str, ...]) -> bool:
     if "-Wall" in flags and name in IN_WALL:
         on = True
     if "-Wextra" in flags and name in IN_WEXTRA:
+        on = True
+    if name == "unused-parameter" and "-Wextra" in flags and "-Wall" in flags:
         on = True
     if f"-W{name}" in flags or f"-Werror={name}" in flags:
         on = True
@@ -425,7 +438,7 @@ def run_kind_matrix(gcc: list[str], lccc: list[str], temp: Path) -> None:
         for case_id, flags in kind_cases(name).items():
             total_cases += 1
             # Return-type rows need real code generation (see kind_state).
-            object_dir = temp if name == "return-type" else None
+            object_dir = temp if name in {"return-type", "unused-function", "unused-result"} else None
             want_fires, want_sev, want_label, want_rc = expected_kind_state(name, flags)
             g_rc, g_diags = kind_state(gcc, fixture, flags, object_dir)
             # GCC is the oracle: its answer must equal the pinned matrix,
@@ -625,9 +638,11 @@ def main() -> int:
         assert FORMAT_SECURITY_ERROR_FLAGS == ("-Wformat", "-Werror=format-security")
         # Registry manifest: one fixture per kind, the measured cells stay
         # self-consistent, and no fixture is missing a pin.
-        assert len(KIND_FIXTURES) == 21
+        assert len(KIND_FIXTURES) == 33
         assert C99_DEFAULT_ERROR <= DEFAULT_ON
         assert DEFAULT_ON == set(KIND_FIXTURES) - {
+            "shadow", "conversion", "sign-conversion", "float-conversion",
+            "switch", "switch-enum", "cast-qual", "unused-function", "unused-parameter",
             "return-type",
             "unused-variable",
             "sign-compare",
@@ -636,7 +651,7 @@ def main() -> int:
             "format",
             "format-security",
         }
-        assert IN_WALL == {"return-type", "unused-variable", "format"}
+        assert IN_WALL == {"return-type", "unused-variable", "format", "switch", "unused-function"}
         assert IN_WEXTRA == {"sign-compare"}
         assert not (IN_WALL & IN_WEXTRA)
         assert SUFFIX["format"] == "format="

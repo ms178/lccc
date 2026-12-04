@@ -1129,6 +1129,7 @@ impl OrphanHandling {
 pub struct ScriptLinkExtras {
     pub build_id_style: linker_common::BuildIdStyle,
     pub print_memory_usage: bool,
+    pub print_gc_sections: bool,
     pub orphan_handling: OrphanHandling,
     pub fatal_warnings: bool,
     pub allow_multiple_definition: bool,
@@ -1459,6 +1460,9 @@ fn link_with_script_machine(
         let roots: Vec<String> = script.entry.iter().cloned().collect();
         let dead =
             linker_common::gc_collect_sections_elf64_full(objects, &roots, &kept, &dead_sections);
+        if extras.print_gc_sections {
+            linker_common::report_gc_sections(objects, &dead);
+        }
         dead_sections.extend(dead);
     }
 

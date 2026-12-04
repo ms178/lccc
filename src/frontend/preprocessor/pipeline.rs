@@ -316,7 +316,17 @@ impl Preprocessor {
         // bytes from several physical lines (tokens after a comment's
         // closing `*/` or after a continuation splice).
         let (joined, join_map) = self.join_continued_lines(source);
-        let (source, comment_map) = Self::strip_block_comments(&joined);
+        let strict_c90 = !super::utils::dialect().line_comments()
+            && !self.macros.asm_mode
+            && !self
+                .include_stack
+                .last()
+                .is_some_and(|p| self.is_system_directory(p));
+        let mut line_comments = Vec::new();
+        let (source, comment_map) =
+            Self::strip_block_comments(&joined, strict_c90.then_some(&mut line_comments));
+        let mut line_comments = line_comments.into_iter().peekable();
+        let mut reported_line_comment = false;
         // Share the join map across every output line. `Rc::from(&[T])` copies
         // the slice; doing that *per line* is Θ(N²) on amalgamations that have
         // both a line-continuation and a multi-line block comment (sqlite3.c
@@ -438,6 +448,30 @@ impl Preprocessor {
             self.macros
                 .set_line_resolver(line_resolver, self.line_override, stripped_line_start);
             stripped_line_start += line.len() + 1;
+
+            // The phase-3 scanner knows literals, comments and source offsets;
+            // only this phase knows conditional activity and #line provenance.
+            // Diagnose once per file, including comments in macro arguments,
+            // but never in an inactive group or a string/character literal.
+            while let Some(comment) =
+                line_comments.next_if(|c| c.stripped_offset < stripped_line_start)
+            {
+                if self.conditionals.is_active() && !reported_line_comment {
+                    let physical = join_map_rc
+                        .get(comment.joined_line)
+                        .map_or(comment.joined_line, |map| {
+                            map.line_at(comment.joined_offset)
+                        });
+                    self.errors.push(PreprocessorDiagnostic {
+                        kind: None,
+                        file: self.presumed_file_operand().trim_matches('"').to_string(),
+                        line: self.presumed_line(physical),
+                        col: comment.column,
+                        message: "C++ style comments are not allowed in ISO C90".to_string(),
+                    });
+                    reported_line_comment = true;
+                }
+            }
 
             // Directive handling: #if/#ifdef/#ifndef/#elif/#else/#endif must always
             // be processed regardless of pending multi-line accumulation. Other
@@ -1161,6 +1195,10 @@ impl Preprocessor {
         super::utils::set_c23_dialect(c23);
     }
 
+    pub fn set_language_revision(&mut self, revision: u32) {
+        super::utils::set_language_revision(revision);
+    }
+
     /// Select GNU extensions for preprocessing: `#elifdef`/`#elifndef` are
     /// directives in a GNU dialect and in C23, and an error before C23, which is
     /// what GCC 16.2 does in `-std=c17`.
@@ -1493,7 +1531,7 @@ impl Preprocessor {
                         self.handle_pragma(content.trim(), line, 0);
                     }
                 }
-                super::macro_defs::ExpansionEffect::Arity {
+                super::macro_defs::ExpansionEffect::Error {
                     file,
                     line,
                     message,

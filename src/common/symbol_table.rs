@@ -1,3 +1,4 @@
+use crate::common::declaration_use::DeclarationUse;
 use crate::common::fx_hash::{FxHashMap, FxHashSet};
 use crate::common::source::Span;
 use crate::common::types::{AddressSpace, CType};
@@ -40,9 +41,29 @@ struct LocalObject {
     suppress_warning: bool,
 }
 
+/// Diagnostic identity in C's ordinary-identifier namespace. Typedefs have no
+/// expression symbol, but still participate in lexical shadow diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindingKind {
+    Object,
+    Parameter,
+    Function,
+    Typedef,
+    Enumerator,
+}
+
+#[derive(Debug, Clone)]
+pub struct BindingDiagnostics {
+    pub span: Span,
+    pub kind: BindingKind,
+    pub linked: bool,
+    pub use_attrs: DeclarationUse,
+}
+
 /// A scope in the symbol table.
 #[derive(Debug)]
 struct Scope {
+    declarations: FxHashMap<String, BindingDiagnostics>,
     symbols: FxHashMap<String, Symbol>,
     /// Block-scope names declared `extern` in this scope: they denote an
     /// object with linkage (C11 6.2.2p4), like every file-scope object.
@@ -140,6 +161,7 @@ impl FoldedValue {
 impl Scope {
     fn new() -> Self {
         Self {
+            declarations: FxHashMap::default(),
             symbols: FxHashMap::default(),
             linked: FxHashSet::default(),
             automatic: FxHashSet::default(),
@@ -168,12 +190,16 @@ impl Scope {
 #[derive(Debug)]
 pub struct SymbolTable {
     scopes: Vec<Scope>,
+    /// Linkage outlives a block-scope extern declaration. Keep its diagnostic
+    /// contract even after that scope closes, without exporting the NAME.
+    linked_declaration_attrs: FxHashMap<String, DeclarationUse>,
 }
 
 impl SymbolTable {
     pub fn new() -> Self {
         Self {
             scopes: vec![Scope::new()],
+            linked_declaration_attrs: FxHashMap::default(),
         }
     }
 
@@ -196,6 +222,49 @@ impl SymbolTable {
         if let Some(scope) = self.scopes.last_mut() {
             scope.symbols.insert(symbol.name.clone(), symbol);
         }
+    }
+
+    /// Record an ordinary-namespace declaration. Linked redeclarations share
+    /// contracts across lexical scopes; local shadows inherit nothing. No
+    /// expression lookup consults the linkage map, so a block extern does not
+    /// become visible outside its block merely because its attributes survive.
+    pub fn declare_diagnostics(&mut self, name: &str, mut info: BindingDiagnostics) {
+        let last = self.scopes.len() - 1;
+        if info.linked {
+            let attrs = self
+                .linked_declaration_attrs
+                .entry(name.to_owned())
+                .or_default();
+            attrs.merge(&info.use_attrs);
+            info.use_attrs = attrs.clone();
+            // Already-visible declarations of the same entity see the new
+            // attribute too. Never update a same-named automatic or typedef.
+            for scope in &mut self.scopes {
+                if let Some(prior) = scope.declarations.get_mut(name)
+                    && prior.linked
+                {
+                    prior.use_attrs = attrs.clone();
+                }
+            }
+        } else if let Some(prior) = self.scopes[last].declarations.get(name) {
+            let mut attrs = prior.use_attrs.clone();
+            attrs.merge(&info.use_attrs);
+            info.use_attrs = attrs;
+        }
+        self.scopes[last].declarations.insert(name.to_owned(), info);
+    }
+
+    /// Visible binding and its scope depth, stopping at *any* nearer binding,
+    /// including ones without diagnostic metadata (compiler-provided names).
+    pub fn diagnostic_binding(&self, name: &str) -> Option<(usize, &BindingDiagnostics)> {
+        self.scopes
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, scope)| {
+                scope.symbols.contains_key(name) || scope.declarations.contains_key(name)
+            })
+            .and_then(|(depth, scope)| scope.declarations.get(name).map(|info| (depth, info)))
     }
 
     pub fn lookup(&self, name: &str) -> Option<&Symbol> {
@@ -757,5 +826,90 @@ mod binding_depth_tests {
         assert_eq!(table.lookup_depth("before"), Some(0));
         table.declare(fn_sym("after"));
         assert_eq!(table.lookup_depth("after"), Some(0));
+    }
+}
+
+#[cfg(test)]
+mod declaration_diagnostic_tests {
+    use super::*;
+
+    fn info(linked: bool, deprecated: bool) -> BindingDiagnostics {
+        BindingDiagnostics {
+            kind: BindingKind::Object,
+            linked,
+            span: Span::new(1, 2, 0),
+            use_attrs: DeclarationUse {
+                deprecated: deprecated.then(|| "message".into()),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn linkage_merges_across_scopes_without_exporting_a_name_or_tainting_shadows() {
+        let mut table = SymbolTable::new();
+        table.declare_diagnostics("global", info(true, false));
+        table.push_scope();
+        table.declare_diagnostics("global", info(false, false));
+        table.push_scope();
+        table.declare_diagnostics("global", info(true, true));
+        table.declare_diagnostics("hidden", info(true, true));
+        assert!(
+            table
+                .diagnostic_binding("global")
+                .unwrap()
+                .1
+                .use_attrs
+                .deprecated
+                .is_some()
+        );
+        table.pop_scope();
+        assert!(
+            table
+                .diagnostic_binding("global")
+                .unwrap()
+                .1
+                .use_attrs
+                .deprecated
+                .is_none()
+        );
+        assert!(table.diagnostic_binding("hidden").is_none());
+        table.pop_scope();
+        assert!(
+            table
+                .diagnostic_binding("global")
+                .unwrap()
+                .1
+                .use_attrs
+                .deprecated
+                .is_some()
+        );
+        table.declare_diagnostics("hidden", info(true, false));
+        assert!(
+            table
+                .diagnostic_binding("hidden")
+                .unwrap()
+                .1
+                .use_attrs
+                .deprecated
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn metadata_less_local_symbol_stops_attribute_lookup() {
+        let mut table = SymbolTable::new();
+        table.declare_diagnostics("x", info(true, true));
+        table.push_scope();
+        table.declare(Symbol {
+            name: "x".into(),
+            ty: CType::Int,
+            explicit_alignment: None,
+            type_align: None,
+            address_space: AddressSpace::Default,
+        });
+        assert!(table.diagnostic_binding("x").is_none());
+        table.pop_scope();
+        assert!(table.diagnostic_binding("x").is_some());
     }
 }

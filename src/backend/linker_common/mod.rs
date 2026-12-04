@@ -188,5 +188,5 @@ pub use eh_frame::{
 // gc_sections.rs
 pub use gc_sections::{
     gc_collect_sections_elf64, gc_collect_sections_elf64_full, gc_collect_sections_elf64_roots,
-    gc_collect_sections_elf64_roots_and_sections,
+    gc_collect_sections_elf64_roots_and_sections, report_gc_sections,
 };

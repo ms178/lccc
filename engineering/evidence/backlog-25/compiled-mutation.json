@@ -1,0 +1,269 @@
+{
+  "schema": 1,
+  "experiment": "one compiled compound missing-effect mutant; not 25 independent builds",
+  "commit": "9df5d970128254b86482d90d97e1e9dc4d724287",
+  "base": "bad80023316a26da6496cd16d151f0eafb9ecc60",
+  "validated_sha256": "85820ee03829c7f5c3592816263d246ac4db9cded4750533ae3eb45c19d3df18",
+  "mutant_sha256": "12fcd1bebe3c011a4cffb330bc3fc38fa7dc485026483bbb00553b188816d8cb",
+  "validated_rows": 1703,
+  "mutant_failed_rows": 959,
+  "source_mutations": {
+    "src/common/dialect.rs": {
+      "before_sha256": "b1cd4666c674c57d77ceec3190464c4218d6f4430570ca9a23da6729d84ca83b",
+      "after_sha256": "146cd92afef1e9207a8acc23f07f9d406f627692cbfb476ebdd1ee1407c9cca7"
+    },
+    "src/frontend/parser/attribute_registry.rs": {
+      "before_sha256": "f71380d57171fd076ee209e042421b5e349360c07f7a6a674e3c3ce8d033d7f8",
+      "after_sha256": "0e2ec88721061e5505dceb50fb4fe47274ef5be0b4b495e2822f0a195b2e84e2"
+    },
+    "src/driver/option_table.rs": {
+      "before_sha256": "d484001cabf079e0c8b6e5c4fe29b863af6fa9b6231e8cb0f392f5da46edde40",
+      "after_sha256": "c0df489a3db3e90491c6c0dee43e4747d7be4fa7675f061933c6749feb8e7b81"
+    },
+    "src/driver/cli.rs": {
+      "before_sha256": "82e588fc984ba79ffb13b4df82010fd495e59dafe9c07beabaeb34a9657a2d43",
+      "after_sha256": "1653f384a3198c46be9f981023904784f5c8370e30e112e6d33018983b0f8189"
+    },
+    "src/backend/linker_common/gc_sections.rs": {
+      "before_sha256": "54f18753d8e90ef633e5b756fb84d8eafe7b4a41f7a8aea757880b4e6214ab9a",
+      "after_sha256": "346e96902f4a19f177b2683b793c65febdd86ddf7a6dd5e03d8d5fcbbb2b0b93"
+    },
+    "src/common/error.rs": {
+      "before_sha256": "4d1379d74c1155546b690294e3436d3f285ce0b5308398052f4e60f59460d9a0",
+      "after_sha256": "1a5f99c40cf6db74ec93254c0b68ffda988aea0920df92739160dd9a77c67905"
+    },
+    "src/frontend/sema/analysis/declaration_warnings.rs": {
+      "before_sha256": "e4898f464d7d582a6cb7ab9a27dd4fdb4c8b91d9d796236f4cdc0da341184c4f",
+      "after_sha256": "14649a52c663c2cfa1746dc02f86a0a83e9f603e168ce530929dd8bdaf9bb980"
+    }
+  },
+  "items": [
+    {
+      "item": 1,
+      "failed_assertions": 3,
+      "example": {
+        "gate": "language",
+        "name": "inline-function",
+        "target": "c89"
+      }
+    },
+    {
+      "item": 2,
+      "failed_assertions": 4,
+      "example": {
+        "gate": "language",
+        "name": "restrict-parameter",
+        "target": "c89"
+      }
+    },
+    {
+      "item": 3,
+      "failed_assertions": 37,
+      "example": {
+        "gate": "language",
+        "name": "u8-string",
+        "target": "c89"
+      }
+    },
+    {
+      "item": 4,
+      "failed_assertions": 8,
+      "example": {
+        "gate": "language",
+        "name": "line-comment",
+        "target": "c89"
+      }
+    },
+    {
+      "item": 5,
+      "failed_assertions": 17,
+      "example": {
+        "gate": "diagnostics",
+        "name": "shadow/policy/-Wshadow",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 6,
+      "failed_assertions": 33,
+      "example": {
+        "gate": "diagnostics",
+        "name": "overflow/policy/",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 7,
+      "failed_assertions": 83,
+      "example": {
+        "gate": "diagnostics",
+        "name": "conversion/policy/-Wconversion",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 8,
+      "failed_assertions": 18,
+      "example": {
+        "gate": "diagnostics",
+        "name": "sign-conversion/policy/-Wsign-conversion",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 9,
+      "failed_assertions": 19,
+      "example": {
+        "gate": "diagnostics",
+        "name": "switch/policy/-Wall",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 10,
+      "failed_assertions": 10,
+      "example": {
+        "gate": "diagnostics",
+        "name": "switch-enum/policy/-Wswitch-enum",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 11,
+      "failed_assertions": 17,
+      "example": {
+        "gate": "diagnostics",
+        "name": "cast-qual/policy/-Wcast-qual",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 12,
+      "failed_assertions": 16,
+      "example": {
+        "gate": "diagnostics",
+        "name": "unused-function/policy/-Wall",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 13,
+      "failed_assertions": 20,
+      "example": {
+        "gate": "diagnostics",
+        "name": "unused-parameter/policy/-Wall -Wextra",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 14,
+      "failed_assertions": 32,
+      "example": {
+        "gate": "diagnostics",
+        "name": "deprecated-declarations/policy/",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 15,
+      "failed_assertions": 23,
+      "example": {
+        "gate": "diagnostics",
+        "name": "unavailable/policy/",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 16,
+      "failed_assertions": 32,
+      "example": {
+        "gate": "diagnostics",
+        "name": "unused-result/policy/",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 17,
+      "failed_assertions": 128,
+      "example": {
+        "gate": "contracts",
+        "name": "strub-__attribute__((ATTR))-strub ",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 18,
+      "failed_assertions": 128,
+      "example": {
+        "gate": "contracts",
+        "name": "hardbool-__attribute__((ATTR))-hardbool ",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 19,
+      "failed_assertions": 128,
+      "example": {
+        "gate": "contracts",
+        "name": "ms_hook_prologue-__attribute__((ATTR))-ms_hook_prologue ",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 20,
+      "failed_assertions": 128,
+      "example": {
+        "gate": "contracts",
+        "name": "musttail-__attribute__((ATTR))-musttail ",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 21,
+      "failed_assertions": 24,
+      "example": {
+        "gate": "contracts",
+        "name": "-fstack-reuse=all",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 22,
+      "failed_assertions": 24,
+      "example": {
+        "gate": "contracts",
+        "name": "-fzero-init-padding-bits=standard",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 23,
+      "failed_assertions": 16,
+      "example": {
+        "gate": "contracts",
+        "name": "-fvtable-verify=std",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 24,
+      "failed_assertions": 8,
+      "example": {
+        "gate": "gc",
+        "name": "native-repeat-0",
+        "target": null
+      }
+    },
+    {
+      "item": 25,
+      "failed_assertions": 3,
+      "example": {
+        "gate": "language",
+        "name": "-m32 -dumpmachine",
+        "target": "configured"
+      }
+    }
+  ],
+  "diagnostic_controls": 48,
+  "artifact_controls": 40
+}

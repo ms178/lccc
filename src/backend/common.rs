@@ -3068,6 +3068,7 @@ pub fn emit_data_sections(
     ptr_dir: PtrDirective,
     pic_mode: bool,
     optimize_size: bool,
+    split_data: bool,
     referenced: &crate::common::fx_hash::FxHashSet<String>,
 ) {
     // String literals in .rodata
@@ -3122,6 +3123,7 @@ pub fn emit_data_sections(
         ptr_dir,
         pic_mode,
         &alignment,
+        split_data,
         referenced,
     );
 }
@@ -3269,12 +3271,20 @@ fn emit_globals(
     ptr_dir: PtrDirective,
     pic_mode: bool,
     alignment: &DataAlignment,
+    split_data: bool,
     referenced: &crate::common::fx_hash::FxHashSet<String>,
 ) {
     // Phase 1: classify every global into its target section.
     let classified: Vec<GlobalSection> = globals
         .iter()
-        .map(|g| classify_global(g, pic_mode))
+        .map(|g| {
+            let section = classify_global(g, pic_mode);
+            if split_data && !matches!(section, GlobalSection::Extern | GlobalSection::Common) {
+                GlobalSection::Custom
+            } else {
+                section
+            }
+        })
         .collect();
 
     // Phase 2: emit each section group in order.
@@ -5446,6 +5456,7 @@ mod extern_directive_tests {
             module,
             PtrDirective::Quad,
             true,
+            false,
             false,
             &referenced,
         );

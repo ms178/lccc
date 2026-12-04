@@ -267,6 +267,7 @@ pub(super) fn check_capabilities(
     user_args: &[String],
     is_shared: bool,
 ) -> Result<LinkOptions, String> {
+    args.require_gc_report_support(false, "elf_i386 userspace")?;
     if args.emit_relocs {
         return unsupported("--emit-relocs");
     }

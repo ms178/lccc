@@ -251,6 +251,7 @@ pub(super) enum CleanupDiagnosis {
 /// efficiency. Accessor methods provide the same API as the old struct fields.
 #[derive(Default, Clone)]
 pub(super) struct ParsedDeclAttrs {
+    pub use_attrs: crate::common::declaration_use::DeclarationUse,
     /// Packed boolean flags — see `parsed_attr_flag` constants.
     pub(super) flags: u64,
 
@@ -2330,6 +2331,9 @@ impl Parser {
 
             match norm_scope {
                 None => match norm_name {
+                    "deprecated" => {
+                        self.parse_declaration_use_attr("deprecated");
+                    }
                     "maybe_unused" => {
                         self.attrs.set_maybe_unused(true);
                         self.advance();
@@ -2641,6 +2645,13 @@ impl Parser {
                     self.skip_balanced_parens();
                 }
             }
+            AttributeClass::Refused => {
+                self.refuse_attribute_contract(name, name_span);
+                self.advance();
+                if matches!(self.peek(), TokenKind::LParen) {
+                    self.skip_balanced_parens();
+                }
+            }
             AttributeClass::Unimplemented => {
                 // The generated inventory: only an explicit request shows it,
                 // so valid uses keep GCC's own (silent) behaviour by default.
@@ -2678,6 +2689,17 @@ impl Parser {
                 );
             }
         }
+    }
+
+    fn refuse_attribute_contract(&mut self, name: &str, span: Span) {
+        self.emit_error(
+            format!(
+                "'{}' attribute is not supported: {} is not implemented",
+                attribute_registry::canonical(name),
+                attribute_registry::refusal_reason(name),
+            ),
+            span,
+        );
     }
 
     /// Decide an ABI-selecting attribute, returning whether this names one.
@@ -3346,6 +3368,15 @@ impl Parser {
                 self.attrs.set_used(true);
                 self.advance();
             }
+            "deprecated"
+            | "__deprecated__"
+            | "unavailable"
+            | "__unavailable__"
+            | "warn_unused_result"
+            | "__warn_unused_result__" => {
+                let name = super::attribute_registry::canonical(name);
+                self.parse_declaration_use_attr(name);
+            }
             "unused" | "__unused__" => {
                 self.attrs.set_maybe_unused(true);
                 self.advance();
@@ -3538,12 +3569,60 @@ impl Parser {
                         true,
                     ),
                     AttributeClass::Implemented => {}
+                    AttributeClass::Refused => self.refuse_attribute_contract(name, span),
                 }
                 self.advance();
                 if matches!(self.peek(), TokenKind::LParen) {
                     self.skip_balanced_parens();
                 }
             }
+        }
+    }
+
+    /// These attributes are checked when a declaration is USED. Preserve an
+    /// empty message (the bare attribute) and reject malformed arguments instead
+    /// of silently turning them into a different semantic promise.
+    fn parse_declaration_use_attr(&mut self, name: &str) {
+        let span = self.peek_span();
+        self.advance();
+        let mut message = String::new();
+        if matches!(self.peek(), TokenKind::LParen) {
+            let start = self.pos;
+            self.advance();
+            if name == "warn_unused_result" && !matches!(self.peek(), TokenKind::RParen) {
+                self.emit_error(
+                    format!("wrong number of arguments specified for '{name}' attribute"),
+                    span,
+                );
+                self.pos = start;
+                self.skip_balanced_parens();
+                return;
+            }
+            let has_string = matches!(self.peek(), TokenKind::StringLiteral(_));
+            while let TokenKind::StringLiteral(s) = self.peek() {
+                message.push_str(s);
+                self.advance();
+            }
+            if !matches!(self.peek(), TokenKind::RParen) {
+                let text = if has_string {
+                    format!("wrong number of arguments specified for '{name}' attribute")
+                } else if name == "unavailable" {
+                    "the message attached to 'unavailable' is not a string".to_owned()
+                } else {
+                    format!("{name} message is not a string")
+                };
+                self.emit_error(text, span);
+                self.pos = start;
+                self.skip_balanced_parens();
+                return;
+            }
+            self.advance();
+        }
+        match name {
+            "deprecated" => self.attrs.use_attrs.deprecated = Some(message.into()),
+            "unavailable" => self.attrs.use_attrs.unavailable = Some(message.into()),
+            "warn_unused_result" => self.attrs.use_attrs.warn_unused_result = true,
+            _ => {}
         }
     }
 

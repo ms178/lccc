@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "lccc_sha256": "7d6f4cf0dd0ec6694dcd50106feef576547617a6fe6f3c587e2aa0fcaed53227",
+  "source_commit": "9df5d970128254b86482d90d97e1e9dc4d724287",
+  "note": "Fresh normal fastbuild after exact source restoration, followed by the ordinary effect gates. Documentation/test-only edits followed this source commit.",
+  "gates": {
+    "diagnostics": {
+      "passed": 625,
+      "total": 625,
+      "missing_targets": []
+    },
+    "language": {
+      "passed": 312,
+      "total": 312,
+      "missing_targets": []
+    },
+    "contracts": {
+      "passed": 752,
+      "total": 752,
+      "missing_targets": []
+    },
+    "gc": {
+      "passed": 14,
+      "total": 14,
+      "missing_targets": []
+    }
+  }
+}

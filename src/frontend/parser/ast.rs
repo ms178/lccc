@@ -47,6 +47,8 @@ pub struct StaticAssert {
 /// Non-boolean attributes (`section`, `visibility`) remain as `Option<String>`.
 #[derive(Clone, Default)]
 pub struct FunctionAttributes {
+    pub use_attrs: crate::common::declaration_use::DeclarationUse,
+    pub maybe_unused: bool,
     /// Packed boolean flags — see `FuncAttrFlag` constants.
     flags: u32,
     /// __attribute__((section("..."))) - place in specific ELF section
@@ -213,6 +215,8 @@ impl FunctionAttributes {
     /// and that merge needs state `decl` does not have.
     pub fn for_definition(decl: &DeclAttributes, spec: DefSpecifiers, no_instrument: bool) -> Self {
         let mut attrs = Self::new();
+        attrs.use_attrs = decl.use_attrs.clone();
+        attrs.maybe_unused = decl.is_maybe_unused();
         attrs.set_static(spec.static_);
         attrs.set_inline(spec.inline_);
         attrs.set_extern(spec.extern_);
@@ -508,6 +512,9 @@ pub struct FunctionDef {
 /// A parameter declaration.
 #[derive(Debug, Clone)]
 pub struct ParamDecl {
+    pub span: Span,
+    pub maybe_unused: bool,
+    pub use_attrs: crate::common::declaration_use::DeclarationUse,
     pub type_spec: TypeSpecifier,
     pub name: Option<String>,
     /// Direct alignment override written IN the parameter list:
@@ -920,6 +927,7 @@ impl std::fmt::Debug for Declaration {
 /// `cleanup_fn`) remain as `Option<String>`.
 #[derive(Clone, Default)]
 pub struct DeclAttributes {
+    pub use_attrs: crate::common::declaration_use::DeclarationUse,
     /// Const on this declarator's outermost star, captured before its initializer.
     pub pointer_const: bool,
     /// Packed boolean flags — see `decl_attr_flag` constants.
@@ -1545,6 +1553,9 @@ mod declarator_law_tests {
 
     fn param() -> ParamDecl {
         ParamDecl {
+            span: crate::common::source::Span::dummy(),
+            maybe_unused: false,
+            use_attrs: Default::default(),
             type_spec: TypeSpecifier::Int,
             name: None,
             alignment: None,
@@ -1884,6 +1895,7 @@ pub struct StructFieldDecl {
 /// An enum variant.
 #[derive(Debug, Clone)]
 pub struct EnumVariant {
+    pub maybe_unused: bool,
     pub name: String,
     pub value: Option<Box<Expr>>,
     /// The enumerator's identifier.

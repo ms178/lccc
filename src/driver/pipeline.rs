@@ -1703,7 +1703,7 @@ impl Driver {
             source_manager.set_macro_expansions(macro_expansions);
             let mut lexer = Lexer::new(source_manager.get_content(file_id), file_id);
             lexer.set_gnu_extensions(self.gnu_extensions);
-            lexer.set_c23(self.c23_dialect());
+            lexer.set_language_revision(self.language_revision());
             let tokens = lexer.tokenize();
 
             // Parse.
@@ -2641,15 +2641,11 @@ impl Driver {
         }
         // Dialect-selected `__STDC_VERSION__`, applied BEFORE the user's
         // `-D`s so an explicit `-D__STDC_VERSION__=...` still wins.
-        preprocessor.set_c23(self.c23_dialect());
+        preprocessor.set_language_revision(self.language_revision());
         preprocessor.set_gnu_extensions(self.gnu_extensions);
         // Feature queries answer for the selected dialect, not for a
         // user-redefined __STDC_VERSION__ macro.  C89/C90 have no macro value.
-        let stdc = self
-            .stdc_version
-            .flatten()
-            .and_then(|v| v.trim_end_matches('L').parse::<u32>().ok())
-            .unwrap_or(0);
+        let stdc = self.language_revision();
         let pedantic_errors = self
             .effective_warning_config()
             .is_dialect_error(crate::common::error::WarningKind::Pedantic);
@@ -3325,7 +3321,7 @@ impl Driver {
         source_manager.set_macro_expansions(macro_expansions);
         let mut lexer = Lexer::new(source_manager.get_content(file_id), file_id);
         lexer.set_gnu_extensions(self.gnu_extensions);
-        lexer.set_c23(self.c23_dialect());
+        lexer.set_language_revision(self.language_revision());
         let tokens = lexer.tokenize();
         if time_phases {
             crate::common::cli_output::stderr_line(format_args!(
@@ -6282,9 +6278,15 @@ impl Driver {
     /// GCC 16.2's default is GNU C23 (`__STDC_VERSION__` 202311L); an explicit
     /// older `-std=` selects its own mode. Lexer keywords, `#if true`, `auto`
     /// type inference and the other C23-only meanings key off this one fact.
+    pub(crate) fn language_revision(&self) -> u32 {
+        self.stdc_version
+            .flatten()
+            .and_then(|v| v.trim_end_matches('L').parse::<u32>().ok())
+            .unwrap_or(0)
+    }
+
     pub(crate) fn c23_dialect(&self) -> bool {
-        matches!(self.stdc_version, Some(Some(v))
-            if v.trim_end_matches('L').parse::<u32>().is_ok_and(|n| n >= 202311))
+        self.language_revision() >= 202311
     }
 }
 #[cfg(test)]

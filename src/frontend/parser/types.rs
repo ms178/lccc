@@ -2389,13 +2389,19 @@ impl Parser {
                         break;
                     }
                 }
+                let maybe_unused = self.attrs.parsing_maybe_unused();
                 self.attrs = enclosing_attrs;
                 let value = if self.consume_if(&TokenKind::Assign) {
                     Some(Box::new(self.parse_assignment_expr()))
                 } else {
                     None
                 };
-                let variant = EnumVariant { name, value, span };
+                let variant = EnumVariant {
+                    name,
+                    value,
+                    span,
+                    maybe_unused,
+                };
                 // C11 6.2.1p7: an enumerator's scope begins immediately after
                 // its defining enumerator (including its optional `= expr`).
                 // Registering incrementally ensures `enum { T = sizeof(T), U = (T) + 10 }`

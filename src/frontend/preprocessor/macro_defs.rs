@@ -172,12 +172,13 @@ pub(super) enum ExpansionEffect {
         file: String,
         line: usize,
     },
-    /// A macro invocation whose argument count does not match the definition
+    /// A macro constraint violation (arity or an invalid token paste).
+    /// An invocation whose argument count does not match the definition
     /// (`C11 6.10.3p4`: "the number of arguments shall agree with the number of
     /// parameters", a constraint).  Queued like the other effects so the
     /// pipeline reports it at the invocation's own file and line, with GCC's
     /// wording and severity.
-    Arity {
+    Error {
         file: String,
         line: usize,
         message: String,
@@ -1457,10 +1458,7 @@ impl MacroTable {
         // When an identifier matches one of these and is immediately followed by
         // a quote ('"' or '\''), it's a string/char literal prefix, not a macro name.
         // The preprocessor must not expand it; let the lexer handle it as a token.
-        if i < len
-            && (bytes[i] == b'"' || bytes[i] == b'\'')
-            && matches!(ident, "u8" | "u" | "U" | "L")
-        {
+        if super::utils::is_literal_prefix(ident, bytes.get(i).copied()) {
             result.push_str(ident);
             return i;
         }
@@ -1778,7 +1776,7 @@ impl MacroTable {
         };
         self.pending_effects
             .borrow_mut()
-            .push(ExpansionEffect::Arity {
+            .push(ExpansionEffect::Error {
                 file: self.source_filename.trim_matches('"').to_string(),
                 line: self.resolve_line(offset),
                 message,
@@ -2446,6 +2444,7 @@ impl MacroTable {
                     }
                 }
 
+                let paste_boundary = result.len();
                 i += paste_len;
 
                 while i < len && (bytes[i] == b' ' || bytes[i] == b'\t') {
@@ -2521,7 +2520,34 @@ impl MacroTable {
                         result.push(PASTE_PROTECT_END as char);
                     }
                 } else if i < len {
-                    i = super::utils::push_char_at(&mut result, body, i);
+                    if matches!(bytes[i], b'"' | b'\'') {
+                        i = copy_literal_bytes_to_string(bytes, i, bytes[i], &mut result);
+                    } else {
+                        i = super::utils::push_char_at(&mut result, body, i);
+                    }
+                }
+                // Before C11 (GNU C99), joining an encoding identifier to a
+                // quote makes TWO pp-tokens. A lexer-only boundary repair
+                // would still accept CAT(u8,"x") during preprocessing.
+                // Placemarkers, ordinary identifier pastes and modern prefixes
+                // do not enter this diagnostic path.
+                if paste_boundary <= result.len() {
+                    let left = normalize_internal_markers(&result[..paste_boundary], true);
+                    let right = normalize_internal_markers(&result[paste_boundary..], true);
+                    if let Some(prefix) = extract_trailing_ident(left.trim_end()) {
+                        if matches!(prefix.as_str(), "L" | "u" | "U" | "u8")
+                            && right.trim_start().as_bytes().first().is_some_and(|&quote| {
+                                matches!(quote, b'"' | b'\'')
+                                    && !super::utils::dialect().literal_prefix(&prefix, quote)
+                            })
+                        {
+                            self.pending_effects.borrow_mut().push(ExpansionEffect::Error {
+                                file: self.source_filename.trim_matches('"').to_string(),
+                                line: self.resolve_line(0),
+                                message: format!("pasting '{prefix}' and '{}' does not give a valid preprocessing token", right.trim()),
+                            });
+                        }
+                    }
                 }
                 continue;
             }
@@ -2650,10 +2676,7 @@ impl MacroTable {
                 // parameter substitution as well as rescan: in
                 // `#define m(L) L'1' + L`, only the final L is a parameter.
                 // Treating the first L as one produced invalid `0'1'` tokens.
-                if i < len
-                    && matches!(bytes[i], b'\'' | b'"')
-                    && matches!(ident, "u8" | "u" | "U" | "L")
-                {
+                if super::utils::is_literal_prefix(ident, bytes.get(i).copied()) {
                     result.push_str(ident);
                     continue;
                 }

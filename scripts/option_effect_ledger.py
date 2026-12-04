@@ -102,6 +102,7 @@ MACRO_FIXTURE = ""
 # transformation being *withdrawn*, so they are asserted in both directions
 # (see `dynamic_problems`).
 PROBES: dict[str, tuple[str, str]] = {
+    "probe-vtable-verify-none": ("no-delta", ""),
     "probe-fopenmp-serial": ("macro-contains", "#define _OPENMP 202111"),
     "probe-lto-no-artifact": ("no-delta", ""),
     "probe-sanitize-none-no-artifact": ("no-delta", ""),

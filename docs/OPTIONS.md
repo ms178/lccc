@@ -56,6 +56,7 @@ Accepted **and** observed to do what it says.  The *Effect* column names the evi
 | `-nostdlib -Wl,-z,max-page-size=65536` | `PT_LOAD` alignment becomes 0x10000 | segments: `LOAD.*\s0x10000\s*$` |
 | `-nostdlib -fPIE -pie -Wl,-z,pack-relative-relocs` | relative relocations are packed (`DT_RELR`) | dynamic: `\(RELR\)` |
 | `-nostdlib -O1 -ffunction-sections -Wl,--gc-sections -Wl,--icf=all` | identical functions share one address | symbols: `:\s+([0-9a-f]{16})\s+\d+ FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+fa\n.*:\s+\1\s+\d+ FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+fb` |
+| `-Wshadow` | lexical shadowing diagnostics name the hidden binding | diag: `shadows.*\[-Wshadow\]` |
 
 ## Tolerated
 
@@ -63,7 +64,6 @@ Accepted with a warning; the compiler does nothing with it.  Builds that pass th
 
 | Option | Behaviour | Message |
 |---|---|---|
-| `-Wshadow` | no shadowing diagnostics are produced | `tolerated but not implemented` |
 | `-Wmaybe-uninitialized` | no maybe-uninitialized diagnostics are produced | `tolerated but not implemented` |
 | `-gz` | debug sections are not compressed | `not supported` |
 | `-mbranch-cost=3` | a tuning preference, like the other hints of docs/x86-machine-options.md | `tolerated but not implemented` |
@@ -76,6 +76,14 @@ A hard error, because accepting it silently would change what the artifact is (s
 
 | Option | Behaviour | Message |
 |---|---|---|
+| `-fstack-reuse=none` | source-lifetime stack reuse control is not implemented | `-fstack-reuse=none: .*not implemented` |
+| `-fstack-reuse=all` | explicit stack reuse policy is not implemented | `-fstack-reuse=all: .*not implemented` |
+| `-fstack-reuse=named_vars` | named-variable stack reuse policy is not implemented | `-fstack-reuse=named_vars: .*not implemented` |
+| `-fzero-init-padding-bits=all` | aggregate padding-zeroing control is not implemented | `-fzero-init-padding-bits=all: .*not implemented` |
+| `-fzero-init-padding-bits=unions` | union padding-zeroing control is not implemented | `-fzero-init-padding-bits=unions: .*not implemented` |
+| `-fzero-init-padding-bits=standard` | explicit standard padding-zeroing policy is not implemented | `-fzero-init-padding-bits=standard: .*not implemented` |
+| `-fvtable-verify=std` | vtable verification is not implemented | `-fvtable-verify=std: .*not implemented` |
+| `-fvtable-verify=preinit` | preinit vtable verification is not implemented | `-fvtable-verify=preinit: .*not implemented` |
 | `-static-pie` | no static PIE output | `-static-pie is not supported` |
 | `-flto` | no link-time optimization | `LTO IR production and link-time consumption are not implemented` |
 | `-fsanitize=address` | no sanitizer runtime | `-fsanitize=address is not supported` |

@@ -1087,6 +1087,19 @@ jobs:
         --lccc target/fastbuild/lccc --gcc gcc-16 \
         --json "$RUNNER_TEMP/c-std-diagnostics.json" \
         --markdown "$RUNNER_TEMP/c-std-diagnostics.md"
+        # Backlog delivery: early dialect boundaries, honest artifact contracts,
+        # and actual section-GC reports (including the shared data-section emitter).
+        run_gate backlog25_language python3 tests/regression/check_backlog25_language.py \
+        --lccc target/fastbuild/lccc --gcc gcc-16 \
+        --json "$RUNNER_TEMP/backlog25-language.json"
+        run_gate backlog25_contracts python3 tests/regression/check_backlog25_contracts.py \
+        --lccc target/fastbuild/lccc --require-cross \
+        --json "$RUNNER_TEMP/backlog25-contracts.json"
+        run_gate print_gc_sections python3 tests/regression/check_print_gc_sections.py \
+        --lccc target/fastbuild/lccc --ld target/fastbuild/lccc-ld --gcc gcc-16 \
+        --require-cross --json "$RUNNER_TEMP/print-gc-sections.json"
+        run_gate data_sections python3 tests/regression/check_data_sections.py \
+        --lccc target/fastbuild/lccc --gcc gcc-16 --require-cross
         # Debugging quality: the line program, subprogram DIEs, `.debug_aranges`
         # and `.eh_frame` are decoded by the gate's own reader and checked on
         # programs whose source it wrote, so a row, a function and a source line
@@ -1117,6 +1130,9 @@ jobs:
           --lccc target/fastbuild/lccc --lccc-arm target/fastbuild/lccc-arm \
           --lccc-riscv target/fastbuild/lccc-riscv --gcc gcc-16 --gdb gdb \
           --json "$RUNNER_TEMP/dwarf-locals.json"
+        run_gate backlog25_diagnostics python3 tests/regression/check_backlog25_diagnostics.py \
+          --lccc target/fastbuild/lccc --gcc gcc-16 --require-cross \
+          --json "$RUNNER_TEMP/backlog25-diagnostics.json"
         run_gate warning_compat python3 tests/regression/check_warning_compat.py \
         --lccc target/fastbuild/lccc --gcc gcc-16
         run_gate warning_precedence python3 tests/regression/check_warning_precedence.py \
