@@ -99,9 +99,29 @@ pub(super) struct LineResolverData {
     /// Join map (joined line -> physical segments); empty when the file has
     /// no continuations (joined lines ARE physical lines).
     pub(super) join_map: std::rc::Rc<[LineSegments]>,
+    /// Shared once per input file, never copied per expanded line.
+    pub(super) joined_starts: std::rc::Rc<[usize]>,
 }
 
 impl LineResolver {
+    /// Physical byte column through comment removal and line splicing.
+    pub(super) fn column_at(&self, offset: usize, logical_start: usize) -> usize {
+        match self {
+            Self::Flat(_) => offset.saturating_sub(logical_start) + 1,
+            Self::Mapped(data) => {
+                let idx = data.points.partition_point(|&(so, _, _)| so <= offset);
+                let (so, jo, jl) = data.points[idx.saturating_sub(1)];
+                let joined = jo + offset.saturating_sub(so);
+                if let Some(LineSegments::Mapped(points)) = data.join_map.get(jl) {
+                    let i = points.partition_point(|&(off, _)| off <= joined);
+                    joined.saturating_sub(points[i.saturating_sub(1)].0) + 1
+                } else {
+                    joined.saturating_sub(data.joined_starts.get(jl).copied().unwrap_or(jo)) + 1
+                }
+            }
+        }
+    }
+
     /// Physical source line (0-based) of the byte at `offset`.
     #[inline]
     pub(super) fn line_at(&self, offset: usize) -> usize {

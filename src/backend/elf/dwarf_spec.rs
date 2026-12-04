@@ -1231,6 +1231,8 @@ mod tests {
             Rc::new(StructLayout {
                 is_complete: true,
                 fields: vec![StructFieldLayout {
+                    use_attrs: Default::default(),
+                    declaration_span: crate::common::source::Span::dummy(),
                     written_typedef: None,
                     name: "next".to_string(),
                     offset: 0,
@@ -1293,6 +1295,8 @@ mod tests {
             fields: fields
                 .into_iter()
                 .map(|(name, ty)| StructFieldLayout {
+                    use_attrs: Default::default(),
+                    declaration_span: crate::common::source::Span::dummy(),
                     written_typedef: None,
                     name: name.to_string(),
                     offset: 0,
@@ -1510,6 +1514,8 @@ mod tests {
             Rc::new(StructLayout {
                 is_complete: true,
                 fields: vec![StructFieldLayout {
+                    use_attrs: Default::default(),
+                    declaration_span: crate::common::source::Span::dummy(),
                     written_typedef: Some("size_t".to_string()),
                     name: "count".to_string(),
                     offset: 0,
@@ -1654,6 +1660,8 @@ mod tests {
             user_align: Option<usize>,
         ) -> StructFieldLayout {
             StructFieldLayout {
+                use_attrs: Default::default(),
+                declaration_span: crate::common::source::Span::dummy(),
                 name: name.to_string(),
                 offset,
                 ty,
@@ -1757,6 +1765,8 @@ mod tests {
             Rc::new(StructLayout {
                 is_complete: true,
                 fields: vec![StructFieldLayout {
+                    use_attrs: Default::default(),
+                    declaration_span: crate::common::source::Span::dummy(),
                     written_typedef: None,
                     name: "flag".to_string(),
                     offset: 4,
@@ -1827,6 +1837,7 @@ mod tests {
         let typedefs = FxHashMap::default();
         let mut types = graph(&layouts, &typedefs);
         let id = types.intern_ctype(&CType::Function(Box::new(FunctionType {
+            diagnostics: None,
             calling_convention: Default::default(),
             return_type: CType::Void,
             params: vec![(CType::Int, None)],

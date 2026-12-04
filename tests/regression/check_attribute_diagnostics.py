@@ -85,6 +85,9 @@ PROBES = [
     ('ok-deprecated-explicit-inventory', 'int x __attribute__((deprecated));', None, True),
     ('ok-unavailable-explicit-inventory', 'int x __attribute__((unavailable));', None, True),
     ('ok-wur-explicit-inventory', 'int f(void)__attribute__((warn_unused_result));', None, True),
+    ('ok-format-explicit-inventory', 'int report(const char*,...) __attribute__((format(printf,1,2)));', None, True),
+    ('ok-format-arg-explicit-inventory', 'char *translate(const char*) __attribute__((format_arg(1)));', None, True),
+    ('ok-nonnull-explicit-inventory', 'void take(int*) __attribute__((nonnull(1)));', None, True),
     # accepted forms: gcc silent, lccc silent (inventory stays behind -W)
     ('ok-struct-packed', 'struct __attribute__((packed)) S{int a;};', None, False),
     ('ok-fn-noreturn', 'void __attribute__((noreturn)) h(void){}', None, False),
@@ -188,12 +191,12 @@ PROBES = [
 UNIMPLEMENTED = sorted(set("""
 access alloc_align alloc_size artificial assume assume_aligned btf_decl_tag btf_type_tag
 cf_check copy expected_throw
-fallthrough fd_arg fd_arg_read fd_arg_write flag_enum flatten format
-format_arg hot indirect_branch indirect_return leaf malloc
+fallthrough fd_arg fd_arg_read fd_arg_write flag_enum flatten
+hot indirect_branch indirect_return leaf malloc
 may_alias no_address_safety_analysis
 no_icf no_profile_instrument_function
 no_reorder no_sanitize_address no_sanitize_coverage no_sanitize_thread no_split_stack
-no_stack_limit nocf_check noclone nodirect_extern_access noipa nonnull nonnull_if_nonzero
+no_stack_limit nocf_check noclone nodirect_extern_access noipa nonnull_if_nonzero
 nonstring nothrow null_terminated_string_arg objc_nullability objc_root_class
 patchable_function_entry reproducible returns_nonnull returns_twice sentinel
 signed_bool_precision simd strict_flex_array tainted_args

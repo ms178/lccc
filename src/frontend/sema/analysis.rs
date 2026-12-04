@@ -16,10 +16,12 @@
 //! information for the lowerer. Full type checking is TODO.
 
 mod constexpr;
+mod contract_warnings;
 mod conversion_warnings;
 mod declaration_warnings;
 mod expression_warnings;
 mod flow;
+mod format_warnings;
 mod return_local_addr;
 mod statement_warnings;
 mod switch_warnings;
@@ -190,6 +192,7 @@ impl FunctionInfo {
     /// function-pointer inference. Lowering still reads `params` for the ABI.
     pub(super) fn call_type(&self) -> FunctionType {
         self.prototype.clone().unwrap_or_else(|| FunctionType {
+            diagnostics: None,
             calling_convention: self.calling_convention,
             return_type: self.return_type.clone(),
             params: Vec::new(),
@@ -396,6 +399,8 @@ pub struct SemanticAnalyzer {
     pre_c99: bool,
     wrap_signed_overflow: bool,
     checked_if_chains: RefCell<FxHashSet<Span>>,
+    array_parameter_spans: FxHashSet<Span>,
+    nonnull_parameter_spans: FxHashSet<Span>,
     /// Whether GNU89 inline semantics are in effect (`-fgnu89-inline`,
     /// `-std=c89`/`gnu89`). An `extern inline` body under those semantics is a
     /// husk: it never provides the external definition, so a plain definition of
@@ -569,6 +574,8 @@ impl SemanticAnalyzer {
             pre_c99: false,
             wrap_signed_overflow: false,
             checked_if_chains: RefCell::new(FxHashSet::default()),
+            array_parameter_spans: FxHashSet::default(),
+            nonnull_parameter_spans: FxHashSet::default(),
             gnu89_inline: false,
             inline_husk_definitions: FxHashSet::default(),
             c23: true,
@@ -596,6 +603,10 @@ impl SemanticAnalyzer {
     /// All errors are emitted through the DiagnosticEngine with source spans.
     pub fn analyze(&mut self, tu: &TranslationUnit) -> Result<(), usize> {
         self.unit_uses_atomic = tu.uses_atomic;
+        self.result.type_context.write_strings = self
+            .diagnostics
+            .borrow()
+            .warning_enabled(crate::common::error::WarningKind::WriteStrings);
         for decl in &tu.decls {
             match decl {
                 ExternalDecl::FunctionDef(func) => {
@@ -812,6 +823,7 @@ impl SemanticAnalyzer {
 
         let prototype = if func.has_prototype {
             Some(FunctionType {
+                diagnostics: None,
                 calling_convention,
                 return_type: return_type.clone(),
                 params: params.clone(),
@@ -885,7 +897,13 @@ impl SemanticAnalyzer {
         // Analyze the body in its own scope, with its own return type.
         self.symbol_table.push_scope();
         self.result.type_context.push_scope();
-        for (param, (ty, _)) in func.params.iter().zip(params.iter()) {
+        let parameter_contract = self
+            .symbol_table
+            .lookup(&func.name)
+            .and_then(|s| s.ty.get_function_type())
+            .and_then(|ft| ft.diagnostics.clone());
+        for (parameter_index, (param, (ty, _))) in func.params.iter().zip(params.iter()).enumerate()
+        {
             self.analyze_parameter_bounds(param);
             self.collect_enum_constants_from_type_spec(&param.type_spec, func.span);
             if let Some(name) = &param.name {
@@ -917,6 +935,14 @@ impl SemanticAnalyzer {
                 self.symbol_table.mark_parameter(name);
                 self.symbol_table
                     .mark_local_object(name, param.span, param.maybe_unused);
+                if param.decayed_array {
+                    self.array_parameter_spans.insert(param.span);
+                }
+                if parameter_contract.as_ref().is_some_and(|c| {
+                    c.marks_nonnull(parameter_index, &self.param_decl_ctype(param))
+                }) {
+                    self.nonnull_parameter_spans.insert(param.span);
+                }
                 let use_attrs = self.use_attributes_for_type(&param.type_spec, &param.use_attrs);
                 self.record_binding(name, param.span, BindingKind::Parameter, false, &use_attrs);
                 if let TypeSpecifier::TypedefName(alias) =
@@ -1158,6 +1184,7 @@ impl SemanticAnalyzer {
             });
         let prototype = if func.has_prototype {
             Some(FunctionType {
+                diagnostics: None,
                 calling_convention,
                 return_type: return_type.clone(),
                 params: params.clone(),
@@ -1226,7 +1253,13 @@ impl SemanticAnalyzer {
         // (`int (*cb)(void*)`) store the function type in `fptr_params`, not
         // in `type_spec`; using only type_spec typed them as `int *` and
         // rejected assigning them to matching fields (sqlite3 amalgamation).
-        for (param, (ty, _)) in func.params.iter().zip(params.iter()) {
+        let parameter_contract = self
+            .symbol_table
+            .lookup(&func.name)
+            .and_then(|s| s.ty.get_function_type())
+            .and_then(|ft| ft.diagnostics.clone());
+        for (parameter_index, (param, (ty, _))) in func.params.iter().zip(params.iter()).enumerate()
+        {
             self.analyze_parameter_bounds(param);
             self.collect_enum_constants_from_type_spec(&param.type_spec, func.span);
             if let Some(name) = &param.name {
@@ -1263,6 +1296,14 @@ impl SemanticAnalyzer {
                 self.symbol_table.mark_parameter(name);
                 self.symbol_table
                     .mark_local_object(name, param.span, param.maybe_unused);
+                if param.decayed_array {
+                    self.array_parameter_spans.insert(param.span);
+                }
+                if parameter_contract.as_ref().is_some_and(|c| {
+                    c.marks_nonnull(parameter_index, &self.param_decl_ctype(param))
+                }) {
+                    self.nonnull_parameter_spans.insert(param.span);
+                }
                 let use_attrs = self.use_attributes_for_type(&param.type_spec, &param.use_attrs);
                 self.record_binding(name, param.span, BindingKind::Parameter, false, &use_attrs);
                 if let TypeSpecifier::TypedefName(alias) =
@@ -1638,6 +1679,8 @@ impl SemanticAnalyzer {
                     &declarator.derived,
                 )
             };
+            resolved_ctype
+                .apply_callable_attributes(&declarator.attrs.use_attrs.callable_attributes());
             let top_cvr = match declarator.derived.last() {
                 None => base_cvr,
                 Some(DerivedDeclarator::Array(_))
@@ -2037,6 +2080,7 @@ impl SemanticAnalyzer {
                     &init_decl.derived,
                 )
             };
+            full_type.apply_callable_attributes(&init_decl.attrs.use_attrs.callable_attributes());
             self.convention_for_a_named_function_type(&mut full_type, init_decl, false);
             if let CType::Function(ft) = &mut full_type {
                 let prior = if init_decl.attrs.is_nested_fn() {
@@ -4393,10 +4437,12 @@ impl SemanticAnalyzer {
             Expr::MemberAccess(obj, field_name, span) => {
                 self.analyze_expr(obj);
                 self.check_member_exists(obj, field_name, *span, false);
+                self.warn_member_use(obj, field_name, false, *span);
             }
             Expr::PointerMemberAccess(obj, field_name, span) => {
                 self.analyze_expr(obj);
                 self.check_member_exists(obj, field_name, *span, true);
+                self.warn_member_use(obj, field_name, true, *span);
             }
             Expr::Cast(ts, inner, span, _) => {
                 self.check_void_type_name(ts, *span);
@@ -4455,6 +4501,7 @@ impl SemanticAnalyzer {
                     SizeofArg::Expr(inner) => {
                         self.analyze_unevaluated(inner);
                         self.check_sizeof_incomplete_expr(inner, *span);
+                        self.warn_sizeof_array_parameter(inner, *span);
                     }
                     SizeofArg::Type(ts) => {
                         if let TypeSpecifier::Typeof(expr, _) = ts {
@@ -4847,8 +4894,10 @@ impl SemanticAnalyzer {
                 let truth = self.constant_truth_value(&args[0]);
                 self.condition_truth.insert(args[0].id(), truth);
             }
-            self.check_printf_format(name, args, expr.span());
+            self.warn_memory_size(name, args, expr.span());
         }
+        self.warn_nonnull_call(callee, args, expr.span());
+        self.check_format_call(callee, args, expr.span());
         // Resolve the callable through lexical scope, not through
         // the TU-wide body-metadata map. Local function pointers and
         // GNU nested functions both shadow a file-scope function.
@@ -4921,351 +4970,6 @@ impl SemanticAnalyzer {
                 _ => "function pointer",
             };
             self.check_call_arguments(name, args, &ft.params, ft.variadic, expr.span());
-        }
-    }
-
-    /// Check printf-family calls against a literal format string, matching
-    /// GCC's ordinary `-Wformat` argument checks. Dynamic formats are checked
-    /// only for the narrower `-Wformat-security` case: no variadic format
-    /// arguments were supplied. General nonliteral-format checking and custom
-    /// `format` attributes remain separate follow-up work.
-    fn check_printf_format(&self, name: &str, args: &[Expr], call_span: Span) {
-        let format_index = match name {
-            "printf" | "__builtin_printf" => 0,
-            "fprintf" | "__builtin_fprintf" | "dprintf" | "__builtin_dprintf" | "sprintf"
-            | "__builtin_sprintf" | "asprintf" => 1,
-            "snprintf" | "__builtin_snprintf" => 2,
-            "__printf_chk" | "__builtin___printf_chk" => 1,
-            "__fprintf_chk" | "__builtin___fprintf_chk" => 2,
-            "__sprintf_chk" | "__builtin___sprintf_chk" => 3,
-            "__snprintf_chk" | "__builtin___snprintf_chk" => 4,
-            _ => return,
-        };
-        let Some(format_expr) = args.get(format_index) else {
-            return;
-        };
-        let (format, format_span) = match format_expr {
-            Expr::StringLiteral(format, format_span) => (format, format_span),
-            _ => {
-                let security_enabled = {
-                    let diagnostics = self.diagnostics.borrow();
-                    diagnostics.warning_enabled(crate::common::error::WarningKind::Format)
-                        && diagnostics
-                            .warning_enabled(crate::common::error::WarningKind::FormatSecurity)
-                };
-                if args.len() == format_index + 1 && security_enabled {
-                    self.diagnostics.borrow_mut().warning_with_kind(
-                        "format not a string literal and no format arguments",
-                        call_span,
-                        crate::common::error::WarningKind::FormatSecurity,
-                    );
-                }
-                return;
-            }
-        };
-
-        fn positional_arg_index(
-            format_index: usize,
-            sequential: &mut usize,
-            position: Option<usize>,
-        ) -> Option<usize> {
-            if let Some(position) = position {
-                (position > 0).then_some(format_index + position)
-            } else {
-                let index = *sequential;
-                *sequential += 1;
-                Some(index)
-            }
-        }
-
-        fn parse_position(bytes: &[u8], cursor: &mut usize) -> Option<usize> {
-            let start = *cursor;
-            let mut value = 0usize;
-            while let Some(digit @ b'0'..=b'9') = bytes.get(*cursor).copied() {
-                value = value
-                    .saturating_mul(10)
-                    .saturating_add((digit - b'0') as usize);
-                *cursor += 1;
-            }
-            if *cursor > start && bytes.get(*cursor) == Some(&b'$') {
-                *cursor += 1;
-                Some(value)
-            } else {
-                *cursor = start;
-                None
-            }
-        }
-
-        let ptr_width = crate::common::types::target_ptr_size();
-        let signed_word = if ptr_width == 4 {
-            CType::Int
-        } else {
-            CType::Long
-        };
-        let unsigned_word = if ptr_width == 4 {
-            CType::UInt
-        } else {
-            CType::ULong
-        };
-        let signed_max = if ptr_width == 4 {
-            CType::LongLong
-        } else {
-            CType::Long
-        };
-        let unsigned_max = if ptr_width == 4 {
-            CType::ULongLong
-        } else {
-            CType::ULong
-        };
-
-        let mut cursor = 0usize;
-        let mut next_argument = format_index + 1;
-        let bytes = format.as_bytes();
-        while cursor < bytes.len() {
-            if bytes[cursor] != b'%' {
-                cursor += 1;
-                continue;
-            }
-            let directive_start = cursor;
-            cursor += 1;
-            if cursor >= bytes.len() {
-                break;
-            }
-            if bytes[cursor] == b'%' {
-                cursor += 1;
-                continue;
-            }
-
-            // POSIX positional argument: `%2$d`. A non-positional number is
-            // width, so rewind unless it is immediately followed by `$`.
-            let value_position = parse_position(bytes, &mut cursor);
-            while cursor < bytes.len() && b"#0- +'I".contains(&bytes[cursor]) {
-                cursor += 1;
-            }
-
-            // Field width. A star consumes an int argument, optionally in
-            // positional form (`%*3$d`).
-            if cursor < bytes.len() && bytes[cursor] == b'*' {
-                cursor += 1;
-                let width_position = parse_position(bytes, &mut cursor);
-                let arg_index =
-                    positional_arg_index(format_index, &mut next_argument, width_position);
-                self.check_format_argument(
-                    args,
-                    format_index,
-                    arg_index,
-                    FormatExpectation::Exact(CType::Int),
-                    "*",
-                    *format_span,
-                );
-            } else {
-                while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
-                    cursor += 1;
-                }
-            }
-
-            // Precision: a star also consumes an int argument.
-            if cursor < bytes.len() && bytes[cursor] == b'.' {
-                cursor += 1;
-                if cursor < bytes.len() && bytes[cursor] == b'*' {
-                    cursor += 1;
-                    let precision_position = parse_position(bytes, &mut cursor);
-                    let arg_index =
-                        positional_arg_index(format_index, &mut next_argument, precision_position);
-                    self.check_format_argument(
-                        args,
-                        format_index,
-                        arg_index,
-                        FormatExpectation::Exact(CType::Int),
-                        "*",
-                        *format_span,
-                    );
-                } else {
-                    while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
-                        cursor += 1;
-                    }
-                }
-            }
-
-            let length = match bytes.get(cursor).copied() {
-                Some(b'h') if bytes.get(cursor + 1) == Some(&b'h') => {
-                    cursor += 2;
-                    FormatLength::Hh
-                }
-                Some(b'h') => {
-                    cursor += 1;
-                    FormatLength::H
-                }
-                Some(b'l') if bytes.get(cursor + 1) == Some(&b'l') => {
-                    cursor += 2;
-                    FormatLength::Ll
-                }
-                Some(b'l') => {
-                    cursor += 1;
-                    FormatLength::L
-                }
-                Some(b'j') => {
-                    cursor += 1;
-                    FormatLength::J
-                }
-                Some(b'z') | Some(b'Z') => {
-                    cursor += 1;
-                    FormatLength::Z
-                }
-                Some(b't') => {
-                    cursor += 1;
-                    FormatLength::T
-                }
-                Some(b'L') => {
-                    cursor += 1;
-                    FormatLength::BigL
-                }
-                Some(b'q') => {
-                    cursor += 1;
-                    FormatLength::Ll
-                }
-                _ => FormatLength::Default,
-            };
-            let Some(&conversion) = bytes.get(cursor) else {
-                break;
-            };
-            cursor += 1;
-            let specifier = String::from_utf8_lossy(&bytes[directive_start..cursor]).into_owned();
-
-            let integer_expectation = |signed: bool| match length {
-                FormatLength::Default | FormatLength::Hh | FormatLength::H => {
-                    if matches!(length, FormatLength::Hh | FormatLength::H) {
-                        FormatExpectation::IntegerEither
-                    } else if signed {
-                        FormatExpectation::Exact(CType::Int)
-                    } else {
-                        FormatExpectation::Exact(CType::UInt)
-                    }
-                }
-                FormatLength::L => {
-                    FormatExpectation::Exact(if signed { CType::Long } else { CType::ULong })
-                }
-                FormatLength::Ll => FormatExpectation::Exact(if signed {
-                    CType::LongLong
-                } else {
-                    CType::ULongLong
-                }),
-                FormatLength::J => FormatExpectation::Exact(if signed {
-                    signed_max.clone()
-                } else {
-                    unsigned_max.clone()
-                }),
-                FormatLength::Z | FormatLength::T => FormatExpectation::Exact(if signed {
-                    signed_word.clone()
-                } else {
-                    unsigned_word.clone()
-                }),
-                FormatLength::BigL => {
-                    FormatExpectation::Exact(if signed { CType::Int } else { CType::UInt })
-                }
-            };
-            let expectation = match conversion {
-                b'd' | b'i' => Some(integer_expectation(true)),
-                b'o' | b'u' | b'x' | b'X' | b'b' | b'B' => Some(integer_expectation(false)),
-                b'D' => Some(FormatExpectation::Exact(CType::Long)),
-                b'O' | b'U' => Some(FormatExpectation::Exact(CType::ULong)),
-                b'c' => Some(FormatExpectation::Exact(
-                    if matches!(length, FormatLength::L) {
-                        CType::UInt
-                    } else {
-                        CType::Int
-                    },
-                )),
-                b's' if matches!(length, FormatLength::L) => {
-                    Some(FormatExpectation::PointerTo(CType::Int))
-                }
-                b's' => Some(FormatExpectation::CharacterPointer),
-                b'p' => Some(FormatExpectation::AnyPointer),
-                b'n' => {
-                    let pointee = match length {
-                        FormatLength::Hh => CType::SChar,
-                        FormatLength::H => CType::Short,
-                        FormatLength::Default => CType::Int,
-                        FormatLength::L => CType::Long,
-                        FormatLength::Ll => CType::LongLong,
-                        FormatLength::J => signed_max.clone(),
-                        FormatLength::Z | FormatLength::T => signed_word.clone(),
-                        FormatLength::BigL => CType::Int,
-                    };
-                    Some(FormatExpectation::PointerTo(pointee))
-                }
-                b'f' | b'F' | b'e' | b'E' | b'g' | b'G' | b'a' | b'A' => Some(
-                    FormatExpectation::Exact(if matches!(length, FormatLength::BigL) {
-                        CType::LongDouble
-                    } else {
-                        CType::Double
-                    }),
-                ),
-                // GNU `%m` consumes no argument. An unknown conversion is
-                // left to the compiler's ordinary format-string diagnostics.
-                b'm' | b'%' => None,
-                _ => None,
-            };
-
-            if let Some(expectation) = expectation {
-                let arg_index =
-                    positional_arg_index(format_index, &mut next_argument, value_position);
-                self.check_format_argument(
-                    args,
-                    format_index,
-                    arg_index,
-                    expectation,
-                    &specifier,
-                    *format_span,
-                );
-            }
-        }
-    }
-
-    fn check_format_argument(
-        &self,
-        args: &[Expr],
-        format_index: usize,
-        arg_index: Option<usize>,
-        expected: FormatExpectation,
-        specifier: &str,
-        format_span: Span,
-    ) {
-        let Some(arg_index) = arg_index else {
-            return;
-        };
-        let Some(arg) = args.get(arg_index) else {
-            self.diagnostics.borrow_mut().warning_with_kind(
-                format!(
-                    "format '{}' expects a matching '{}' argument",
-                    specifier,
-                    expected.description()
-                ),
-                format_span,
-                crate::common::error::WarningKind::Format,
-            );
-            return;
-        };
-        let checker = self.expr_type_checker();
-        let Some(actual) = checker
-            .infer_expr_ctype(arg)
-            .map(|ct| checker.bitfield_promoted_if_bitfield(arg, ct))
-        else {
-            return;
-        };
-        if !expected.accepts(&actual) {
-            let format_arg = args.get(format_index).map_or(format_span, Expr::span);
-            self.diagnostics.borrow_mut().warning_with_kind(
-                format!(
-                    "format '{}' expects argument of type '{}', but argument {} has type '{}'",
-                    specifier,
-                    expected.description(),
-                    arg_index + 1,
-                    gcc_format_type_name(&actual.decayed_value_ctype())
-                ),
-                format_arg,
-                crate::common::error::WarningKind::Format,
-            );
         }
     }
 
@@ -8836,6 +8540,8 @@ dereference it before applying '->' to it?"
                     return None;
                 }
                 Some(crate::common::types::StructField {
+                    use_attrs: f.use_attrs.clone(),
+                    declaration_span: f.span,
                     written_typedef: crate::common::qualifiers::written_typedef(&f.type_spec),
                     name,
                     ty,
@@ -10312,6 +10018,12 @@ dereference it before applying '->' to it?"
         if tc
             .infer_expr_ctype(ptr_side)
             .is_some_and(|t| matches!(t, CType::Array(..)))
+            || matches!(
+                &**ptr_side,
+                Expr::StringLiteral(..)
+                    | Expr::WideStringLiteral(..)
+                    | Expr::Char16StringLiteral(..)
+            )
         {
             let base_text = atom(ptr_side);
             if base_text == "<expr>" {
@@ -10398,6 +10110,12 @@ dereference it before applying '->' to it?"
                     if tc
                         .infer_expr_ctype(ptr_side)
                         .is_some_and(|t| matches!(t, CType::Array(..)))
+                        || matches!(
+                            &**ptr_side,
+                            Expr::StringLiteral(..)
+                                | Expr::WideStringLiteral(..)
+                                | Expr::Char16StringLiteral(..)
+                        )
                     {
                         // Array-root subscripts keep their source shape with
                         // literal arithmetic folded (`a[1+0]` -> `a[1]`,
@@ -10504,6 +10222,17 @@ dereference it before applying '->' to it?"
         let Some(root_ty) = tc.infer_expr_ctype(cur) else {
             return self.expr_source_text(target);
         };
+        if stars > 0
+            && matches!(cur, Expr::StringLiteral(..))
+            && self.result.type_context.write_strings
+        {
+            let pointer = format!("(const char *){}", source(cur));
+            return if offset_bytes == 0 {
+                format!("{}{pointer}", "*".repeat(stars))
+            } else {
+                format!("{}({pointer} + {offset_bytes})", "*".repeat(stars))
+            };
+        }
         // Array root: `*(T *)&slot`, one star per dereference past the
         // array layers (`*a` -> 1, `**ap` -> 2, `**a` of a 2-D array -> 1).
         if matches!(root_ty, CType::Array(..)) {
@@ -11671,6 +11400,7 @@ dereference it before applying '->' to it?"
                 );
             }
         }
+        ty.apply_callable_attributes(&f.use_attrs.callable_attributes());
         ty
     }
 
@@ -12797,6 +12527,8 @@ mod record_layouts_correspond_tests {
 
     fn field(name: &str, ty: CType, offset: usize) -> StructFieldLayout {
         StructFieldLayout {
+            use_attrs: Default::default(),
+            declaration_span: crate::common::source::Span::dummy(),
             own_cvr: None,
             written_typedef: None,
             name: name.to_string(),
@@ -13026,6 +12758,7 @@ mod pointer_argument_compat_tests {
     /// ignores them: C23 6.7.6.3p15 keeps names out of the type.
     fn sig(ret: CType, params: Vec<CType>, named: bool) -> CType {
         CType::Function(Box::new(FunctionType {
+            diagnostics: None,
             calling_convention: crate::common::types::CallingConvention::Default,
             return_type: ret,
             params: params

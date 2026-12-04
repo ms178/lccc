@@ -181,6 +181,7 @@ pub(super) enum ExpansionEffect {
     Error {
         file: String,
         line: usize,
+        col: usize,
         message: String,
     },
 }
@@ -211,6 +212,7 @@ pub struct MacroTable {
     /// resolve_line() adds this base to translate them into the resolver's
     /// absolute coordinate space.
     line_offset_base: Cell<usize>,
+    line_column_origin: Cell<usize>,
     /// #line override: (target_line, source_line_at_directive). The stored
     /// base is 1-based (as passed by process_directive); see resolve_line().
     line_override: Cell<Option<(usize, usize)>>,
@@ -436,6 +438,7 @@ impl MacroTable {
             counter: Cell::new(0),
             line_resolver: std::cell::RefCell::new(super::text_processing::LineResolver::Flat(1)),
             line_offset_base: Cell::new(0),
+            line_column_origin: Cell::new(0),
             line_override: Cell::new(None),
             line_pinned: Cell::new(None),
             in_invocation: Cell::new(false),
@@ -720,6 +723,7 @@ impl MacroTable {
         *self.line_resolver.borrow_mut() = resolver;
         self.line_override.set(override_);
         self.line_offset_base.set(offset_base);
+        self.line_column_origin.set(offset_base);
     }
 
     /// Physical source line (0-based) of the byte at `offset` within the
@@ -1779,6 +1783,7 @@ impl MacroTable {
             .push(ExpansionEffect::Error {
                 file: self.source_filename.trim_matches('"').to_string(),
                 line: self.resolve_line(offset),
+                col: 1,
                 message,
             });
     }
@@ -2279,6 +2284,7 @@ impl MacroTable {
             args,
             mac.is_variadic,
             mac.has_named_variadic,
+            arg_starts,
         );
 
         // Prescan only when an ordinary substituted occurrence needs the
@@ -2379,6 +2385,7 @@ impl MacroTable {
         args: &[String],
         is_variadic: bool,
         has_named_variadic: bool,
+        arg_starts: Option<&[usize]>,
     ) -> std::borrow::Cow<'a, str> {
         let bytes = body.as_bytes();
         let len = bytes.len();
@@ -2411,6 +2418,11 @@ impl MacroTable {
                 }
 
                 let left_token = extract_trailing_ident(&result);
+                let left_source = left_token
+                    .as_ref()
+                    .and_then(|name| params.iter().position(|p| p == name))
+                    .and_then(|index| arg_starts.and_then(|starts| starts.get(index)))
+                    .copied();
                 if let Some(ref left_ident) = left_token {
                     if left_ident == "__VA_ARGS__" && is_variadic {
                         let va_args_raw = self.get_va_args(params, args);
@@ -2543,7 +2555,8 @@ impl MacroTable {
                         {
                             self.pending_effects.borrow_mut().push(ExpansionEffect::Error {
                                 file: self.source_filename.trim_matches('"').to_string(),
-                                line: self.resolve_line(0),
+                                line: left_source.map_or_else(||self.line_pinned.get().unwrap_or_else(||self.resolve_line(0)),|offset|self.resolve_line(offset)),
+                                col:left_source.map_or(1,|offset|self.line_resolver.borrow().column_at(self.line_offset_base.get()+offset,self.line_column_origin.get())),
                                 message: format!("pasting '{prefix}' and '{}' does not give a valid preprocessing token", right.trim()),
                             });
                         }
@@ -2789,6 +2802,7 @@ impl MacroTable {
                             args,
                             mac.is_variadic,
                             mac.has_named_variadic,
+                            None,
                         );
                         self.substitute_params(
                             &prefix,

@@ -167,6 +167,7 @@ impl SemanticAnalyzer {
 
     pub(super) fn warn_expression_binary(&self, op: BinOp, a: &Expr, b: &Expr, span: Span) {
         match op {
+            BinOp::Div => self.warn_sizeof_division(a, b, span),
             BinOp::Shl | BinOp::Shr => self.warn_shift(op, a, b, span),
             BinOp::Add | BinOp::Sub => {
                 let both_pointers = op == BinOp::Sub
@@ -234,6 +235,15 @@ impl SemanticAnalyzer {
     }
 
     fn warn_comparison(&self, op: BinOp, a: &Expr, b: &Expr, span: Span) {
+        if matches!(op, BinOp::Eq | BinOp::Ne) {
+            if self.null_for_contract(b) {
+                self.warn_nonnull_comparison(a, span);
+            }
+            if self.null_for_contract(a) {
+                self.warn_nonnull_comparison(b, span);
+            }
+        }
+
         if self.warning_on(W::ArrayCompare, span)
             && matches!(
                 self.expr_type_checker().infer_expr_ctype(a),
@@ -533,6 +543,8 @@ impl SemanticAnalyzer {
     }
 
     pub(super) fn warn_boolean_context(&self, expr: &Expr) {
+        self.warn_nonnull_comparison(expr, expr.span());
+
         if self.warning_on(W::Address, expr.span())
             && let Some(name) = self.nonnull_address_name(expr)
         {

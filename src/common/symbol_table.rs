@@ -218,8 +218,16 @@ impl SymbolTable {
         true
     }
 
-    pub fn declare(&mut self, symbol: Symbol) {
+    pub fn declare(&mut self, mut symbol: Symbol) {
         if let Some(scope) = self.scopes.last_mut() {
+            // Diagnostics can be registered before or after the symbol. A
+            // redeclaration must not erase its entity's already-merged type
+            // contracts when it replaces the visible prototype.
+            if let Some(binding) = scope.declarations.get(&symbol.name) {
+                symbol
+                    .ty
+                    .apply_callable_attributes(&binding.use_attrs.callable_attributes());
+            }
             scope.symbols.insert(symbol.name.clone(), symbol);
         }
     }
@@ -244,6 +252,11 @@ impl SymbolTable {
                     && prior.linked
                 {
                     prior.use_attrs = attrs.clone();
+                    if let Some(symbol) = scope.symbols.get_mut(name) {
+                        symbol
+                            .ty
+                            .apply_callable_attributes(&attrs.callable_attributes());
+                    }
                 }
             }
         } else if let Some(prior) = self.scopes[last].declarations.get(name) {
@@ -265,6 +278,13 @@ impl SymbolTable {
                 scope.symbols.contains_key(name) || scope.declarations.contains_key(name)
             })
             .and_then(|(depth, scope)| scope.declarations.get(name).map(|info| (depth, info)))
+    }
+
+    pub fn lookup_mut(&mut self, name: &str) -> Option<&mut Symbol> {
+        self.scopes
+            .iter_mut()
+            .rev()
+            .find_map(|scope| scope.symbols.get_mut(name))
     }
 
     pub fn lookup(&self, name: &str) -> Option<&Symbol> {
@@ -725,6 +745,7 @@ mod binding_depth_tests {
         Symbol {
             name: name.to_string(),
             ty: CType::Function(Box::new(FunctionType {
+                diagnostics: None,
                 calling_convention: crate::common::types::CallingConvention::Default,
                 return_type: CType::Int,
                 params: Vec::new(),

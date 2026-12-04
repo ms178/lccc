@@ -80,6 +80,9 @@ struct TypeSpecFlags {
 /// frame per top-level definition instead of one per nesting level
 /// (gcc.c-torture/compile limits-structnest.c nests 10,000 deep).
 struct RecordHeader {
+    declaration_use_attrs: crate::common::declaration_use::DeclarationUse,
+    record_use_attrs: crate::common::declaration_use::DeclarationUse,
+
     is_struct: bool,
     name: Option<String>,
     tag_span: Span,
@@ -542,8 +545,15 @@ impl Parser {
                 {
                     if !any_base_specifier {
                         let name = name.clone();
+                        let use_span = self.peek_span();
                         if let Some(trace) = self.typedef_diagnostics.get_mut(&name) {
                             trace.used = true;
+                            self.diagnostics.diagnose_attribute_use(
+                                &name,
+                                &trace.attrs,
+                                use_span,
+                                None,
+                            );
                         }
                         self.apply_typedef_qualifiers(&name);
                         flags.typedef_name = Some(name);
@@ -1074,7 +1084,8 @@ impl Parser {
     /// one per nesting level -- gcc.c-torture limits-structnest.c nests
     /// 10,000 deep).
     fn record_header(&mut self, is_struct: bool) -> RecordHeader {
-        let tag_span = self.peek_span();
+        let mut tag_span = self.peek_span();
+        let declaration_use_attrs = std::mem::take(&mut self.attrs.use_attrs);
         // GNU `unused` on the record (`struct S { ... } __maybe_unused;`) is a
         // property of the TYPE: no variable of exactly that type is reported
         // as unused (GCC manual, Common Type Attributes). It used to land in
@@ -1086,6 +1097,7 @@ impl Parser {
         let (mut is_packed, mut struct_aligned, _, _, mut sso) = self.parse_record_attributes();
         let name = if let TokenKind::Identifier(n) = self.peek() {
             let n = n.clone();
+            tag_span = self.peek_span();
             self.advance();
             Some(n)
         } else {
@@ -1093,6 +1105,9 @@ impl Parser {
         };
         let (packed2, aligned2, _, _, sso2) = self.parse_record_attributes();
         let record_unused = self.attrs.parsing_maybe_unused();
+        let record_use_attrs = std::mem::take(&mut self.attrs.use_attrs);
+        let definition = matches!(self.peek(), TokenKind::LBrace | TokenKind::Semicolon);
+        self.record_tag_diagnostic(name.as_deref(), definition, &record_use_attrs, tag_span);
         is_packed = is_packed || packed2;
         if aligned2.is_some() {
             struct_aligned = aligned2;
@@ -1115,6 +1130,8 @@ impl Parser {
         let saved_pending_alignas = self.attrs.parsed_alignas.take();
         let saved_pending_alignas_type = self.attrs.parsed_alignas_type.take();
         RecordHeader {
+            declaration_use_attrs,
+            record_use_attrs,
             is_struct,
             name,
             tag_span,
@@ -1140,6 +1157,8 @@ impl Parser {
         fields: Option<Vec<StructFieldDecl>>,
     ) -> TypeSpecifier {
         let RecordHeader {
+            declaration_use_attrs,
+            mut record_use_attrs,
             is_struct,
             name,
             tag_span,
@@ -1167,7 +1186,17 @@ impl Parser {
         // takes its argument on the stack), whose own stays pending.
         let declaration_conventions = fields.is_some().then(|| self.attrs.take_conventions());
         let attributes_span = self.peek_span();
+        self.attrs.use_attrs = Default::default();
         let (packed3, aligned3, _, _, sso3) = self.parse_record_attributes();
+        record_use_attrs.merge(&std::mem::take(&mut self.attrs.use_attrs));
+        if fields.is_some() {
+            if let Some(name) = &name
+                && let Some((_, _, attrs)) = self.tag_diagnostics.get_mut(name)
+            {
+                attrs.merge(&record_use_attrs);
+            }
+        }
+        self.attrs.use_attrs = declaration_use_attrs;
         if let Some(pending) = declaration_conventions {
             if let Some(name) = self.attrs.take_conventions().attribute() {
                 self.attribute_warning(
@@ -1289,10 +1318,12 @@ impl Parser {
 
     /// Parse an enum definition/reference.
     fn parse_enum_specifier(&mut self) -> TypeSpecifier {
-        let tag_span = self.peek_span();
+        let declaration_use_attrs = std::mem::take(&mut self.attrs.use_attrs);
+        let mut tag_span = self.peek_span();
         let (mut is_packed, _, _, _, _) = self.parse_gcc_attributes();
         let name = if let TokenKind::Identifier(n) = self.peek() {
             let n = n.clone();
+            tag_span = self.peek_span();
             self.advance();
             Some(n)
         } else {
@@ -1301,6 +1332,13 @@ impl Parser {
         let (packed2, _, _, _, _) = self.parse_gcc_attributes();
         is_packed = is_packed || packed2;
         let underlying = self.parse_enum_underlying_type();
+        let mut record_use_attrs = std::mem::take(&mut self.attrs.use_attrs);
+        self.record_tag_diagnostic(
+            name.as_deref(),
+            matches!(self.peek(), TokenKind::LBrace | TokenKind::Semicolon),
+            &record_use_attrs,
+            tag_span,
+        );
         let variants = if matches!(self.peek(), TokenKind::LBrace) {
             // Enumerators are registered incrementally inside parse_enum_variants
             // as each enumerator's own initializer finishes, matching C11 6.2.1p7.
@@ -1310,6 +1348,14 @@ impl Parser {
         };
         let (packed3, _, _, _, _) = self.parse_gcc_attributes();
         is_packed = is_packed || packed3;
+        record_use_attrs.merge(&std::mem::take(&mut self.attrs.use_attrs));
+        if variants.is_some()
+            && let Some(name) = &name
+            && let Some((_, _, attrs)) = self.tag_diagnostics.get_mut(name)
+        {
+            attrs.merge(&record_use_attrs);
+        }
+        self.attrs.use_attrs = declaration_use_attrs;
         TypeSpecifier::Enum(name, variants, is_packed, underlying, tag_span)
     }
 
@@ -1857,6 +1903,7 @@ impl Parser {
             let alignment = self.attrs.parsed_alignas.take();
             let alignas_type = self.attrs.parsed_alignas_type.take();
             fields.push(StructFieldDecl {
+                use_attrs: Default::default(),
                 span: self.peek_span(),
                 type_spec,
                 name: None,
@@ -2028,8 +2075,10 @@ impl Parser {
         // style) must not leak into the next one, so each declarator restarts
         // from the specifier's flag.
         let spec_volatile = self.attrs.parsing_volatile();
+        let spec_use_attrs = std::mem::take(&mut self.attrs.use_attrs);
 
         loop {
+            self.attrs.use_attrs = spec_use_attrs.clone();
             self.attrs.set_volatile(spec_volatile);
             // Handle unnamed bitfield: `: constant-expr`
             if matches!(self.peek(), TokenKind::Colon) {
@@ -2067,6 +2116,7 @@ impl Parser {
                     })
                 });
                 fields.push(StructFieldDecl {
+                    use_attrs: std::mem::take(&mut self.attrs.use_attrs),
                     span: colon_span,
                     type_spec: base,
                     name: None,
@@ -2199,6 +2249,7 @@ impl Parser {
             }
 
             fields.push(StructFieldDecl {
+                use_attrs: std::mem::take(&mut self.attrs.use_attrs),
                 span: declarator_span,
                 type_spec: field_type,
                 name,

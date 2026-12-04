@@ -283,6 +283,7 @@ impl Lowerer {
                     })
                     .collect();
                 let func_type = CType::Function(Box::new(crate::common::types::FunctionType {
+                    diagnostics: None,
                     calling_convention: fti.calling_convention,
                     return_type: return_ctype,
                     params: param_types,
@@ -352,6 +353,7 @@ impl Lowerer {
                 })
                 .collect();
             let func_type = CType::Function(Box::new(crate::common::types::FunctionType {
+                diagnostics: None,
                 calling_convention: fti.calling_convention,
                 return_type: return_ctype,
                 params: param_types,
@@ -463,6 +465,8 @@ impl Lowerer {
                     // (it may lower it); see `StructField::type_align`.
                     let type_align = self.typedef_alignment_for_type_spec(&f.type_spec).copied();
                     Some(StructField {
+                        use_attrs: f.use_attrs.clone(),
+                        declaration_span: f.span,
                         own_cvr: None,
                         written_typedef: crate::common::qualifiers::written_typedef(&f.type_spec),
                         name: f.name.clone().unwrap_or_default(),

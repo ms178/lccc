@@ -235,6 +235,7 @@ pub trait TypeConvertContext {
                 let param_ctypes = self.convert_param_decls(params);
                 CType::Pointer(
                     Box::new(CType::Function(Box::new(FunctionType {
+                        diagnostics: None,
                         calling_convention: *abi,
                         return_type: ret_ctype,
                         params: param_ctypes,
@@ -250,6 +251,7 @@ pub trait TypeConvertContext {
                 let ret_ctype = self.resolve_type_spec_to_ctype(return_type);
                 let param_ctypes = self.convert_param_decls(params);
                 CType::Function(Box::new(FunctionType {
+                    diagnostics: None,
                     calling_convention: *abi,
                     return_type: ret_ctype,
                     params: param_ctypes,
@@ -876,6 +878,7 @@ fn param_ctype_unrecorded(
             None => convert_param_decls_to_ctypes_with(resolve, spec_cvr, fptr_params),
         };
         let func_type = CType::Function(Box::new(FunctionType {
+            diagnostics: Some(std::rc::Rc::new(param.use_attrs.callable_attributes())),
             calling_convention: param.fptr_calling_convention,
             return_type: actual_return,
             params: param_types,
@@ -1119,6 +1122,7 @@ fn build_qualified_ctype_with_param_conv(
                             None => convert_param_decls_to_ctypes_with(resolve, spec_cvr, params),
                         };
                         let func_type = CType::Function(Box::new(FunctionType {
+                            diagnostics: None,
                             calling_convention: abi.unwrap_or_default(),
                             return_type: result,
                             params: param_types,
@@ -1144,6 +1148,7 @@ fn build_qualified_ctype_with_param_conv(
                         None => convert_param_decls_to_ctypes_with(resolve, spec_cvr, params),
                     };
                     let func_type = CType::Function(Box::new(FunctionType {
+                        diagnostics: None,
                         calling_convention: abi.unwrap_or_default(),
                         return_type: result,
                         params: param_types,
@@ -1159,6 +1164,7 @@ fn build_qualified_ctype_with_param_conv(
                         None => convert_param_decls_to_ctypes_with(resolve, spec_cvr, params),
                     };
                     let func_type = CType::Function(Box::new(FunctionType {
+                        diagnostics: None,
                         calling_convention: abi.unwrap_or_default(),
                         return_type: result,
                         params: param_types,
@@ -1605,6 +1611,7 @@ mod address_space_tests {
         // `T __seg_fs f(void);` — the space belongs to the returned pointer, not
         // to the function designator (srcu_read_lock_fast call sites).
         let mut ty = CType::Function(Box::new(FunctionType {
+            diagnostics: None,
             calling_convention: crate::common::types::CallingConvention::Default,
             return_type: CType::Pointer(Box::new(CType::Int), PtrQuals::GENERIC),
             params: Vec::new(),
@@ -1684,6 +1691,7 @@ mod address_space_tests {
         // `__percpu struct device *f(void);` — a function returning a pointer:
         // the `*` is in the declarator, so the return type absorbs.
         let mut ty = CType::Function(Box::new(FunctionType {
+            diagnostics: None,
             calling_convention: crate::common::types::CallingConvention::Default,
             return_type: ptr.clone(),
             params: Vec::new(),
@@ -1892,6 +1900,7 @@ mod seg_placement_tests {
     }
     fn func_returning(ret: CType) -> CType {
         CType::Function(Box::new(FunctionType {
+            diagnostics: None,
             calling_convention: crate::common::types::CallingConvention::Default,
             return_type: ret,
             params: Vec::new(),

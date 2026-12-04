@@ -1,0 +1,241 @@
+[
+  {
+    "item": 20,
+    "name": "write-init",
+    "source": "char *p=\"hello\";",
+    "flags": [
+      "-Wwrite-strings"
+    ]
+  },
+  {
+    "item": 20,
+    "name": "write-return",
+    "source": "char *f(void){return \"hello\";}",
+    "flags": [
+      "-Wwrite-strings"
+    ]
+  },
+  {
+    "item": 20,
+    "name": "write-call",
+    "source": "void take(char*);void f(void){take(\"hello\");}",
+    "flags": [
+      "-Wwrite-strings"
+    ]
+  },
+  {
+    "item": 20,
+    "name": "write-modify",
+    "source": "void f(void){\"hello\"[0]=0;}",
+    "flags": [
+      "-Wwrite-strings"
+    ]
+  },
+  {
+    "item": 20,
+    "name": "write-generic",
+    "source": "int f(void){return _Generic(\"x\",const char*:1,char*:2);}",
+    "flags": [
+      "-Wwrite-strings"
+    ]
+  },
+  {
+    "item": 21,
+    "name": "sizeof-pointer",
+    "source": "unsigned long f(int *p){return sizeof(p)/sizeof(*p);}",
+    "flags": [
+      "-Wsizeof-pointer-div"
+    ]
+  },
+  {
+    "item": 21,
+    "name": "sizeof-array",
+    "source": "unsigned long f(int p[3]){return sizeof(p);}",
+    "flags": [
+      "-Wsizeof-array-argument"
+    ]
+  },
+  {
+    "item": 21,
+    "name": "sizeof-memory",
+    "source": "void *memcpy(void*,const void*,__SIZE_TYPE__);void f(int *p,int *q){memcpy(p,q,sizeof(p));}",
+    "flags": [
+      "-Wsizeof-pointer-memaccess"
+    ]
+  },
+  {
+    "item": 21,
+    "name": "sizeof-memory-source",
+    "source": "void *memcpy(void*,const void*,__SIZE_TYPE__);void f(int *p,int *q){memcpy(p,q,sizeof(q));}",
+    "flags": [
+      "-Wsizeof-pointer-memaccess"
+    ]
+  },
+  {
+    "item": 22,
+    "name": "nonnull",
+    "source": "void take(void*) __attribute__((nonnull(1)));void f(void){take(0);}",
+    "flags": [
+      "-Wnonnull"
+    ]
+  },
+  {
+    "item": 22,
+    "name": "nonnull-param",
+    "source": "int take(void *p) __attribute__((nonnull(1)));int take(void *p){return p==0;}",
+    "flags": [
+      "-Wnonnull-compare"
+    ]
+  },
+  {
+    "item": 22,
+    "name": "nonnull-if",
+    "source": "__attribute__((nonnull)) int f(int *p){if(p)return *p;return 0;}",
+    "flags": [
+      "-Wnonnull-compare"
+    ]
+  },
+  {
+    "item": 23,
+    "name": "format-custom",
+    "source": "int report(const char*,...) __attribute__((format(printf,1,2)));void f(void){report(\"%d\",1.0);}",
+    "flags": [
+      "-Wformat"
+    ]
+  },
+  {
+    "item": 23,
+    "name": "scanf",
+    "source": "int scanf(const char*,...);void f(void){float x;scanf(\"%d\",&x);}",
+    "flags": [
+      "-Wformat"
+    ]
+  },
+  {
+    "item": 23,
+    "name": "scanf-extra",
+    "source": "int scanf(const char*,...);void f(int *x){scanf(\"%d\",x,x);}",
+    "flags": [
+      "-Wformat"
+    ]
+  },
+  {
+    "item": 23,
+    "name": "format-arg",
+    "source": "char *translate(const char*) __attribute__((format_arg(1)));int printf(const char*,...);void f(void){printf(translate(\"%d\"),1.0);}",
+    "flags": [
+      "-Wformat"
+    ]
+  },
+  {
+    "item": 23,
+    "name": "format-unknown",
+    "source": "int printf(const char*,...);void f(void){printf(\"%Q\",3);}",
+    "flags": [
+      "-Wformat"
+    ]
+  },
+  {
+    "item": 23,
+    "name": "format-end",
+    "source": "int printf(const char*,...);void f(void){printf(\"%\");}",
+    "flags": [
+      "-Wformat"
+    ]
+  },
+  {
+    "item": 23,
+    "name": "format-empty",
+    "source": "int printf(const char*,...);void f(void){printf(\"\");}",
+    "flags": [
+      "-Wformat"
+    ]
+  },
+  {
+    "item": 23,
+    "name": "format-extra",
+    "source": "int printf(const char*,...);void f(void){printf(\"done\",1);}",
+    "flags": [
+      "-Wformat"
+    ]
+  },
+  {
+    "item": 23,
+    "name": "format-nonliteral",
+    "source": "int printf(const char*,...);void f(char *s){printf(s,1);}",
+    "flags": [
+      "-Wformat=2"
+    ]
+  },
+  {
+    "item": 23,
+    "name": "format-signed",
+    "source": "int printf(const char*,...);void f(unsigned x){printf(\"%d\",x);}",
+    "flags": [
+      "-Wformat",
+      "-Wformat-signedness"
+    ]
+  },
+  {
+    "item": 23,
+    "name": "format-y2k",
+    "source": "__SIZE_TYPE__ strftime(char*,__SIZE_TYPE__,const char*,const void*);void f(char *d,const void *t){strftime(d,10,\"%y\",t);}",
+    "flags": [
+      "-Wformat=2"
+    ]
+  },
+  {
+    "item": 24,
+    "name": "deprecated-typedef",
+    "source": "typedef int Old __attribute__((deprecated(\"use New\")));Old x;",
+    "flags": []
+  },
+  {
+    "item": 24,
+    "name": "unavailable-typedef",
+    "source": "typedef int Old __attribute__((unavailable(\"gone\")));Old x;",
+    "flags": []
+  },
+  {
+    "item": 24,
+    "name": "deprecated-tag",
+    "source": "struct __attribute__((deprecated(\"use New\"))) Old {int x;};struct Old x;",
+    "flags": []
+  },
+  {
+    "item": 24,
+    "name": "unavailable-tag",
+    "source": "struct __attribute__((unavailable(\"gone\"))) Old {int x;};struct Old x;",
+    "flags": []
+  },
+  {
+    "item": 24,
+    "name": "deprecated-member",
+    "source": "struct S {int x __attribute__((deprecated(\"use y\")));};int f(struct S *p){return p->x;}",
+    "flags": []
+  },
+  {
+    "item": 24,
+    "name": "unavailable-member",
+    "source": "struct S {int x __attribute__((unavailable(\"gone\")));};int f(struct S *p){return p->x;}",
+    "flags": []
+  },
+  {
+    "item": 25,
+    "name": "wur-member",
+    "source": "typedef int Fn(void) __attribute__((warn_unused_result));struct S{Fn *p;};void f(struct S *s){s->p();}",
+    "flags": []
+  },
+  {
+    "item": 25,
+    "name": "wur-cast",
+    "source": "typedef int Fn(void) __attribute__((warn_unused_result));void f(void *p){((Fn*)p)();}",
+    "flags": []
+  },
+  {
+    "item": 25,
+    "name": "wur-returned",
+    "source": "typedef int Fn(void) __attribute__((warn_unused_result));Fn *make(void);void f(void){make()();}",
+    "flags": []
+  }
+]

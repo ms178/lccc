@@ -1235,6 +1235,12 @@ impl WarningConfig {
             self.errors.insert(WarningKind::UnusedConstVariable);
             self.not_errors.remove(&WarningKind::UnusedConstVariable);
         }
+        if kind == WarningKind::Format {
+            for child in [WarningKind::FormatExtraArgs, WarningKind::FormatZeroLength] {
+                self.errors.insert(child);
+                self.not_errors.remove(&child);
+            }
+        }
         if kind == WarningKind::Conversion {
             for child in [WarningKind::SignConversion, WarningKind::FloatConversion] {
                 self.errors.insert(child);
@@ -1893,6 +1899,38 @@ impl DiagnosticEngine {
 
     /// Check whether a warning is enabled before doing optional, potentially
     /// expensive analysis for that warning category.
+    pub fn diagnose_attribute_use(
+        &mut self,
+        name: &str,
+        attrs: &crate::common::declaration_use::DeclarationUse,
+        span: Span,
+        definition: Option<Span>,
+    ) {
+        let (state, message, hard) = if let Some(message) = &attrs.unavailable {
+            ("unavailable", message, true)
+        } else if let Some(message) = &attrs.deprecated {
+            ("deprecated", message, false)
+        } else {
+            return;
+        };
+        let text = if message.is_empty() {
+            format!("'{name}' is {state}")
+        } else {
+            format!("'{name}' is {state}: {message}")
+        };
+        let before = self.error_count() + self.warning_count();
+        if hard {
+            self.error(text, span);
+        } else {
+            self.warning_with_kind(text, span, WarningKind::DeprecatedDeclarations);
+        }
+        if self.error_count() + self.warning_count() > before
+            && let Some(definition) = definition
+        {
+            self.note("declared here", definition);
+        }
+    }
+
     pub fn mark_label_unused(&mut self, span: Span) {
         self.unused_label_spans.insert(span);
     }

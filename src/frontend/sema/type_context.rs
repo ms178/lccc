@@ -298,6 +298,7 @@ impl TypeScopeFrame {
 /// to the lowerer by ownership for IR emission.
 #[derive(Debug)]
 pub struct TypeContext {
+    pub write_strings: bool,
     next_enum_id: Cell<Option<NonZeroU64>>,
     enum_tag_ids: RefCell<FxHashMap<String, NonZeroU64>>,
     anonymous_enum_ids: RefCell<FxHashMap<(u32, u32), NonZeroU64>>,
@@ -415,6 +416,7 @@ pub struct TypeContext {
 impl TypeContext {
     pub fn new() -> Self {
         let mut tc = Self {
+            write_strings: false,
             next_enum_id: Cell::new(Some(NonZeroU64::MIN)),
             enum_tag_ids: RefCell::default(),
             anonymous_enum_ids: RefCell::default(),
@@ -666,6 +668,8 @@ impl TypeContext {
             .into_iter()
             .map(
                 |(name, offset, ty)| crate::common::types::StructFieldLayout {
+                    use_attrs: Default::default(),
+                    declaration_span: Span::dummy(),
                     // A compiler builtin: no source declared this record, so it
                     // has no spelling to preserve.
                     written_typedef: None,

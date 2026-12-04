@@ -1157,6 +1157,12 @@ pub struct Parser {
     /// parser-side qualifiers are restored in reverse declaration order.
     pub(super) typedef_scope_log: Vec<TypedefScopeUndo>,
     pub(super) typedef_diagnostics: FxHashMap<String, TypedefDiagnostic>,
+    pub(super) tag_diagnostics:
+        FxHashMap<String, (u32, Span, crate::common::declaration_use::DeclarationUse)>,
+    pub(super) tag_diagnostic_log: Vec<(
+        String,
+        Option<(u32, Span, crate::common::declaration_use::DeclarationUse)>,
+    )>,
 }
 
 /// Prior parser-visible state for one typedef name hidden/redeclared in a
@@ -1262,8 +1268,8 @@ impl Parser {
 
     /// Start a parser typedef scope. Recording the current log length keeps
     /// scope entry constant-time even when the file has many typedef names.
-    pub(super) fn typedef_scope_mark(&self) -> usize {
-        self.typedef_scope_log.len()
+    pub(super) fn typedef_scope_mark(&self) -> (usize, usize) {
+        (self.typedef_scope_log.len(), self.tag_diagnostic_log.len())
     }
 
     /// Save and remove a name's prior typedef metadata before a local typedef
@@ -1295,7 +1301,15 @@ impl Parser {
 
     /// Undo local typedef declarations made since `mark`, restoring any outer
     /// typedef with the same spelling and all of its use-site qualifiers.
-    pub(super) fn restore_typedef_scope(&mut self, mark: usize) {
+    pub(super) fn restore_typedef_scope(&mut self, (mark, tag_mark): (usize, usize)) {
+        while self.tag_diagnostic_log.len() > tag_mark {
+            if let Some((name, old)) = self.tag_diagnostic_log.pop() {
+                self.tag_diagnostics.remove(&name);
+                if let Some(old) = old {
+                    self.tag_diagnostics.insert(name, old);
+                }
+            }
+        }
         while self.typedef_scope_log.len() > mark {
             let Some(undo) = self.typedef_scope_log.pop() else {
                 break;
@@ -1353,6 +1367,39 @@ impl Parser {
         }
     }
 
+    pub(super) fn record_tag_diagnostic(
+        &mut self,
+        name: Option<&str>,
+        definition: bool,
+        attrs: &crate::common::declaration_use::DeclarationUse,
+        span: Span,
+    ) {
+        let Some(name) = name else {
+            return;
+        };
+        if definition || !self.tag_diagnostics.contains_key(name) {
+            let old = self.tag_diagnostics.remove(name);
+            let mut effective = attrs.clone();
+            if let Some((depth, _, prior)) = &old
+                && *depth == self.block_depth
+            {
+                effective.merge(prior);
+            }
+            if self.block_depth > 0 {
+                self.tag_diagnostic_log.push((name.to_owned(), old));
+            }
+            self.tag_diagnostics
+                .insert(name.to_owned(), (self.block_depth, span, effective));
+        } else if attrs.deprecated.is_some() || attrs.unavailable.is_some() {
+            if let Some((_, _, current)) = self.tag_diagnostics.get_mut(name) {
+                current.merge(attrs);
+            }
+        } else if let Some((_, decl, attrs)) = self.tag_diagnostics.get(name) {
+            self.diagnostics
+                .diagnose_attribute_use(name, attrs, span, Some(*decl));
+        }
+    }
+
     /// Whether `name` is currently an enumeration constant to the parser.
     pub(super) fn is_parser_enum_constant(&self, name: &str) -> bool {
         self.enum_constants.contains_key(name) || self.unevaluable_enum_constants.contains(name)
@@ -1366,6 +1413,8 @@ impl Parser {
             typedefs: Self::builtin_typedefs_cached(),
             typedef_scope_log: Vec::new(),
             typedef_diagnostics: FxHashMap::default(),
+            tag_diagnostics: FxHashMap::default(),
+            tag_diagnostic_log: Vec::new(),
             typedef_type_specs: FxHashMap::default(),
             typedef_object_spaces: FxHashMap::default(),
             typedef_object_volatile: FxHashSet::default(),
@@ -3401,6 +3450,10 @@ impl Parser {
                 self.attrs.set_used(true);
                 self.advance();
             }
+            "nonnull" | "__nonnull__" | "format" | "__format__" | "format_arg"
+            | "__format_arg__" => {
+                self.parse_callable_attribute(super::attribute_registry::canonical(name));
+            }
             "deprecated"
             | "__deprecated__"
             | "unavailable"
@@ -3615,6 +3668,87 @@ impl Parser {
     /// These attributes are checked when a declaration is USED. Preserve an
     /// empty message (the bare attribute) and reject malformed arguments instead
     /// of silently turning them into a different semantic promise.
+    fn parse_callable_attribute(&mut self, name: &str) {
+        use crate::common::declaration_use::{FormatContract, FormatStyle};
+        let span = self.peek_span();
+        self.advance();
+        let mut style = None;
+        let mut values = Vec::new();
+        if self.consume_if(&TokenKind::LParen) {
+            if name == "format" {
+                if let TokenKind::Identifier(kind) = self.peek() {
+                    style = match kind.trim_matches('_') {
+                        "printf" | "gnu_printf" => Some(FormatStyle::Printf),
+                        "scanf" | "gnu_scanf" => Some(FormatStyle::Scanf),
+                        "strftime" | "gnu_strftime" => Some(FormatStyle::Strftime),
+                        "strfmon" => Some(FormatStyle::Strfmon),
+                        _ => None,
+                    };
+                    self.advance();
+                }
+                self.consume_if(&TokenKind::Comma);
+            }
+            while !matches!(self.peek(), TokenKind::RParen | TokenKind::Eof) {
+                let expr = self.parse_assignment_expr();
+                if let Some(value) = Self::eval_const_int_expr_with_enums(
+                    &expr,
+                    Some(&self.enum_constants),
+                    Some(&self.struct_tag_alignments),
+                )
+                .and_then(|n| usize::try_from(n).ok())
+                {
+                    values.push(value);
+                } else {
+                    self.diagnostics.warning_with_kind(
+                        format!("'{name}' attribute argument is not an integer constant"),
+                        span,
+                        crate::common::error::WarningKind::Attributes,
+                    );
+                }
+                if !self.consume_if(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RParen);
+        }
+        match name {
+            "nonnull" => self.attrs.use_attrs.callable.nonnull = Some(values),
+            "format_arg" => {
+                if values.len() == 1 {
+                    self.attrs.use_attrs.callable.format_arg = values.first().copied();
+                } else {
+                    self.diagnostics.error(
+                        "wrong number of arguments specified for 'format_arg' attribute",
+                        span,
+                    );
+                }
+            }
+            "format" => {
+                if let Some(style) = style {
+                    if values.len() == 2 && values[0] > 0 {
+                        self.attrs.use_attrs.callable.formats.push(FormatContract {
+                            style,
+                            format_index: values[0],
+                            first_argument: values[1],
+                        });
+                    } else {
+                        self.diagnostics.error(
+                            "wrong number of arguments specified for 'format' attribute",
+                            span,
+                        );
+                    }
+                } else {
+                    self.diagnostics.warning_with_kind(
+                        "unrecognized format function type",
+                        span,
+                        crate::common::error::WarningKind::Format,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn parse_declaration_use_attr(&mut self, name: &str) {
         let span = self.peek_span();
         self.advance();
