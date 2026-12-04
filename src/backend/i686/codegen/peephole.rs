@@ -306,7 +306,11 @@ fn register_family(name: &str) -> RegId {
 ///  * `Pop` is only ever `popl` (see `classify_line`).  It writes all 32 bits
 ///    and does not read the popped register, so it is always a kill — this is
 ///    why the old `written && !line_reads_dest_source` conjunction was wrong:
-///    the second half vetoed a true first half for every `popl`.
+///    the second half vetoed a true first half for every `popl`.  Note that
+///    `popl` is also a *barrier* (`is_barrier`: ESP renumbers every `(%esp)`
+///    slot); every windowed scan must therefore test this predicate BEFORE
+///    the barrier check, or the Pop arm is unreachable.  Barrier lines that
+///    are not kills (call/jmp/label/push/inline-asm) still stop the walk.
 ///  * `Other` needs the mnemonic, the trailing dword operand, and a source
 ///    that does not mention `reg`, because `dest_reg` alone is not enough:
 ///    `cmp`/`test`/`bt` and the one-operand forms carry `REG_NONE`; a
@@ -1946,14 +1950,14 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                                         k += 1;
                                         continue;
                                     }
-                                    if infos[k].is_barrier() {
-                                        break;
-                                    }
-                                    let s2 = trimmed(store, &infos[k], k);
                                     if line_kills_reg(store, infos, k, c_reg) {
                                         dead = true;
                                         break;
                                     }
+                                    if infos[k].is_barrier() {
+                                        break;
+                                    }
+                                    let s2 = trimmed(store, &infos[k], k);
                                     if line_references_reg(s2, c_reg)
                                         || line_writes_reg_implicitly(s2, c_reg)
                                     {
@@ -2035,14 +2039,14 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                             k += 1;
                             continue;
                         }
-                        if infos[k].is_barrier() {
-                            break;
-                        }
-                        let s2 = trimmed(store, &infos[k], k);
                         if line_kills_reg(store, infos, k, t_reg) {
                             dead = true;
                             break;
                         }
+                        if infos[k].is_barrier() {
+                            break;
+                        }
+                        let s2 = trimmed(store, &infos[k], k);
                         if line_references_reg(s2, t_reg) || line_writes_reg_implicitly(s2, t_reg) {
                             break;
                         }
@@ -2114,14 +2118,14 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                             k += 1;
                             continue;
                         }
-                        if infos[k].is_barrier() {
-                            break;
-                        }
-                        let s = trimmed(store, &infos[k], k);
                         if line_kills_reg(store, infos, k, lreg) {
                             dead = true;
                             break;
                         }
+                        if infos[k].is_barrier() {
+                            break;
+                        }
+                        let s = trimmed(store, &infos[k], k);
                         if line_references_reg(s, lreg) || line_writes_reg_implicitly(s, lreg) {
                             break;
                         }
@@ -2210,10 +2214,23 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                                         k += 1;
                                         continue;
                                     }
+                                    // Barrier-then-kill: `popl` is a barrier
+                                    // (ESP renumbering) AND a complete kill of
+                                    // the popped register, so a barrier line
+                                    // must still be allowed to prove death.
+                                    // Non-kill barriers stop the walk.
                                     if infos[k].is_barrier() {
+                                        if line_kills_reg(store, infos, k, REG_EAX) {
+                                            dead = true;
+                                        }
                                         break;
                                     }
                                     let s = trimmed(store, &infos[k], k);
+                                    // A re-read of the SAME slot blocks the
+                                    // fusion even when the load also kills
+                                    // `%eax` — this check must run BEFORE the
+                                    // kill test, or an overlapping reload would
+                                    // prove the very death it invalidates.
                                     if matches!(infos[k].kind,
                                         LineKind::LoadEbp { offset: o, size: ls, .. }
                                             if ranges_overlap(offset, size.byte_size(), o, ls.byte_size()))
@@ -2282,14 +2299,14 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                                     k += 1;
                                     continue;
                                 }
-                                if infos[k].is_barrier() {
-                                    break;
-                                }
-                                let s = trimmed(store, &infos[k], k);
                                 if line_kills_reg(store, infos, k, REG_EAX) {
                                     dead = true;
                                     break;
                                 }
+                                if infos[k].is_barrier() {
+                                    break;
+                                }
+                                let s = trimmed(store, &infos[k], k);
                                 if line_references_reg(s, REG_EAX)
                                     || line_writes_reg_implicitly(s, REG_EAX)
                                 {
@@ -2348,14 +2365,14 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                                     k += 1;
                                     continue;
                                 }
-                                if infos[k].is_barrier() {
-                                    break;
-                                }
-                                let s = trimmed(store, &infos[k], k);
                                 if line_kills_reg(store, infos, k, REG_EAX) {
                                     dead = true;
                                     break;
                                 }
+                                if infos[k].is_barrier() {
+                                    break;
+                                }
+                                let s = trimmed(store, &infos[k], k);
                                 if line_references_reg(s, REG_EAX)
                                     || line_writes_reg_implicitly(s, REG_EAX)
                                 {
@@ -2408,14 +2425,14 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                                 k += 1;
                                 continue;
                             }
-                            if infos[k].is_barrier() {
-                                break;
-                            }
-                            let s2 = trimmed(store, &infos[k], k);
                             if line_kills_reg(store, infos, k, REG_EAX) {
                                 dead = true;
                                 break;
                             }
+                            if infos[k].is_barrier() {
+                                break;
+                            }
+                            let s2 = trimmed(store, &infos[k], k);
                             if line_references_reg(s2, REG_EAX)
                                 || line_writes_reg_implicitly(s2, REG_EAX)
                             {
@@ -2488,14 +2505,14 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                                                 m += 1;
                                                 continue;
                                             }
-                                            if infos[m].is_barrier() {
-                                                break;
-                                            }
-                                            let s2 = trimmed(store, &infos[m], m);
                                             if line_kills_reg(store, infos, m, REG_EAX) {
                                                 dead = true;
                                                 break;
                                             }
+                                            if infos[m].is_barrier() {
+                                                break;
+                                            }
+                                            let s2 = trimmed(store, &infos[m], m);
                                             if line_references_reg(s2, REG_EAX)
                                                 || line_writes_reg_implicitly(s2, REG_EAX)
                                             {
@@ -8422,6 +8439,10 @@ fn fuse_setcc_branch(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                     k2 += 1;
                     continue;
                 }
+                if line_kills_reg(store, infos, k2, c) {
+                    dead = true;
+                    break;
+                }
                 if infos[k2].is_barrier() {
                     break;
                 }
@@ -8432,10 +8453,6 @@ fn fuse_setcc_branch(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                 // `jc` into Other — is_cond_jcc is the authoritative
                 // mnemonic list.)
                 if is_cond_jcc(s3) {
-                    break;
-                }
-                if line_kills_reg(store, infos, k2, c) {
-                    dead = true;
                     break;
                 }
                 if line_references_reg(s3, c) || line_writes_reg_implicitly(s3, c) {
@@ -16000,20 +16017,23 @@ fn find_dead_scratch_after(
                 idx += 1;
                 continue;
             }
-            if infos[idx].is_barrier() || infos[idx].kind == LineKind::InlineAsm {
-                break;
-            }
-            steps += 1;
             // `line_kills_reg` is the ONE deadness law and it is complete:
             // full-width write with no data dependency on the old value
             // (including `popl` and self-zero `xorl`/`subl`). Check it BEFORE
-            // the raw reads bitmap — `line_reg_use_def`'s `zero_idiom` clears
-            // `xor` self-zero uses but not `sub` self-zero, and a self-zero
+            // the barrier test AND before the raw reads bitmap: `popl` is a
+            // barrier (ESP renumbers every (%esp) slot) yet a complete kill of
+            // the popped register — barrier-first order made the Pop arm
+            // unreachable. `line_reg_use_def`'s `zero_idiom` clears `xor`
+            // self-zero uses but not `sub` self-zero, and a self-zero
             // textually *names* the register it defines, so a reads-first
             // order would break on the very idiom that proves the kill.
             if line_kills_reg(store, infos, idx, cand) {
                 return Some(cand);
             }
+            if infos[idx].is_barrier() || infos[idx].kind == LineKind::InlineAsm {
+                break;
+            }
+            steps += 1;
             let (reads, _) = line_reg_use_def(store, infos, idx);
             if (reads & (1u16 << cand)) != 0 {
                 break;
