@@ -181,6 +181,31 @@ def main() -> None:
             if run([str(binary)], env).stdout.strip() != EXPECTED:
                 raise ValueError(f"{cc}: oracle checksum disagreement")
             report["runtime"].append({"compiler": cc, "arch": "x86_64", "mode": "oracle"})
+            fp_flags = stencil_oracle_flags(cc == args.icx)
+            report["stencil_affine"].setdefault("oracle_flags", {})[cc] = fp_flags
+            run([cc, "-O2", *COMMON, *fp_flags, str(STENCIL_SOURCE), "-o", str(binary)], env)
+            print(f"stencil-affine exact oracle {cc} {fp_flags}", flush=True)
+            try:
+                oracle_output = run([str(binary)], env).stdout.strip()
+            except RuntimeError as error:
+                if cc == args.icx:
+                    diagnostics = []
+                    # Do not accept a lower optimization level as the oracle.
+                    # These controls isolate a failure; the O2 strict run still
+                    # fails after every diagnostic result has been collected.
+                    for opt, extra in [("-O0", []), ("-O1", []), ("-O2", ["-fno-vectorize", "-fno-slp-vectorize"])]:
+                        diagnostic_flags = [opt, *COMMON, *fp_flags, *extra]
+                        try:
+                            run([cc, *diagnostic_flags, str(STENCIL_SOURCE), "-o", str(binary)], env)
+                            result = run([str(binary)], env).stdout.strip()
+                        except RuntimeError as detail:
+                            result = str(detail)
+                        diagnostics.append({"flags": diagnostic_flags, "result": result})
+                    raise RuntimeError(f"strict stencil oracle {cc} failed: {error}\nIsolating controls: {json.dumps(diagnostics)}") from error
+                raise RuntimeError(f"strict stencil oracle {cc} failed: {error}") from error
+            if oracle_output != "stencil-affine ok":
+                raise ValueError(f"{cc}: stencil affine oracle disagreement")
+            report["stencil_affine"]["runtime"].append({"compiler": cc, "mode": "oracle"})
             if cc == args.icx:
                 # Keep the original failing configuration as a labeled model
                 # control, not the strict oracle. Only the diagnostic ordered-
@@ -194,17 +219,6 @@ def main() -> None:
                                "scope": "non-strict FP model control, NOT the strict semantic oracle"}
                 report["stencil_affine"]["icx_default_model_control"] = observation
                 print("ICX default FP-model control: " + json.dumps(observation), flush=True)
-            fp_flags = stencil_oracle_flags(cc == args.icx)
-            report["stencil_affine"].setdefault("oracle_flags", {})[cc] = fp_flags
-            run([cc, "-O2", *COMMON, *fp_flags, str(STENCIL_SOURCE), "-o", str(binary)], env)
-            print(f"stencil-affine exact oracle {cc} {fp_flags}", flush=True)
-            try:
-                oracle_output = run([str(binary)], env).stdout.strip()
-            except RuntimeError as error:
-                raise RuntimeError(f"strict stencil oracle {cc} failed: {error}") from error
-            if oracle_output != "stencil-affine ok":
-                raise ValueError(f"{cc}: stencil affine oracle disagreement")
-            report["stencil_affine"]["runtime"].append({"compiler": cc, "mode": "oracle"})
         variants = [
             ("sse2", ["-O2", "-mno-avx", "-mno-sse4.1"], {}, True),
             ("avx2", ["-O2", "-march=x86-64-v3"], {}, True),

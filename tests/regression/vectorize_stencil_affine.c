@@ -57,8 +57,17 @@ static void reset(void) {
         ((volatile float *)expected)[i] = -111.0f;
     }
 }
-static void compare(void) {
-    for (int i = 0; i < 1024; ++i) check(actual[i] == ((const volatile float *)expected)[i]);
+static void compare(int kind, int n) {
+    for (int i = 0; i < 1024; ++i) {
+        float want = ((const volatile float *)expected)[i];
+#ifndef PREFIX_SCAN_FREESTANDING
+        if (actual[i] != want) fprintf(stderr, "stencil-affine array kind=%d n=%d i=%d got=%.9g expected=%.9g\n", kind, n, i, (double)actual[i], (double)want);
+#else
+        (void)kind;
+        (void)n;
+#endif
+        check(actual[i] == want);
+    }
 }
 int main(void) {
     for (int i = 0; i < 2048; ++i) input[i] = (float)i;
@@ -66,22 +75,22 @@ int main(void) {
     for (int n = 0; n <= 513; ++n) {
         reset(); stencil_wrap_u8(actual, input, n);
         for (int i = 0; i < n; ++i) ((volatile float *)expected)[i] = ((const volatile float *)input)[(uint8_t)i] + ((const volatile float *)input)[(uint8_t)(i + 1)];
-        compare();
+        compare(1, n);
         reset(); stencil_wrap_i8(actual, input + 128, n);
         for (int i = 0; i < n; ++i) ((volatile float *)expected)[i] = ((const volatile float *)input)[128 + (int8_t)i] + ((const volatile float *)input)[128 + (int8_t)(i + 1)];
-        compare();
+        compare(2, n);
         reset(); stencil_wrap_store(actual, input, n);
         for (int i = 0; i < n; ++i) ((volatile float *)expected)[(uint8_t)i] = ((const volatile float *)input)[i] + ((const volatile float *)input)[i + 1];
-        compare();
+        compare(3, n);
         reset(); stencil_linear(actual, input, n);
         for (int i = 1; i + 1 < n; ++i) ((volatile float *)expected)[i] = ((const volatile float *)input)[i - 1] + ((const volatile float *)input)[i + 1];
-        compare();
+        compare(4, n);
         stencil_unsigned(wide_actual, wide_input, (unsigned)n);
         for (int i = 1; i + 1 < n; ++i) check(wide_actual[i] == ((const volatile double *)wide_input)[i - 1] + ((const volatile double *)wide_input)[i + 1]);
     }
     reset(); stencil_bounded_u8(actual, input);
     for (int i = 0; i < 64; ++i) ((volatile float *)expected)[i] = ((const volatile float *)input)[i] + ((const volatile float *)input)[i + 1];
-    compare();
+    compare(5, 64);
     stencil_wrap_u16(wide_actual, wide_input, 65540);
     for (int i = 0; i < 65540; ++i) check(wide_actual[i] == ((const volatile double *)wide_input)[(uint16_t)i] + ((const volatile double *)wide_input)[(uint16_t)(i + 1)]);
     double sum = 0.0;

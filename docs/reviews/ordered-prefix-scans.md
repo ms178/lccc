@@ -430,3 +430,9 @@ control**: only an explicitly diagnosed ordered-sum mismatch is an accepted
 negative control, not an arbitrary crash; the strict run must pass separately.
 Its exact flags, exit status and observed values are included in the hosted
 receipt. Integer prefix timings keep their unchanged common options.
+
+The first explicit control rejected a trap at the **array comparison**, before
+the ordered sum. Therefore the FP-model explanation is not yet established
+for the original failure. Case/length/index/value diagnostics and strict-O2
+first ordering now distinguish the actual cause; O0/O1/no-vector controls are
+diagnostic only and never replace a failing strict-O2 oracle.
