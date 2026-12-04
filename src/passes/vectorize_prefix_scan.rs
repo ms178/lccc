@@ -139,6 +139,7 @@ struct Plan {
     iv_ty: IrType,
     start: i64,
     min_trips: i64,
+    groups: u8,
     limit: Operand,
     acc: Value,
     seed: Operand,
@@ -560,6 +561,7 @@ fn analyze(
         iv_ty: *iv_ty,
         start,
         min_trips,
+        groups: 1,
         limit: limit.clone(),
         acc,
         seed,
@@ -766,6 +768,10 @@ impl Builder {
 }
 
 fn lower(func: &mut IrFunction, p: &Plan) -> Option<()> {
+    if !(1..=2).contains(&p.groups) || p.min_trips < LANES * i64::from(p.groups) {
+        return None;
+    }
+    let step = LANES * i64::from(p.groups);
     let next = func.sound_next_value_id();
     // At most 64 value definitions, independent of scalar expression length.
     next.checked_add(64)?;
@@ -810,7 +816,7 @@ fn lower(func: &mut IrFunction, p: &Plan) -> Option<()> {
     let pre_insts = std::mem::take(&mut build.insts);
     let n = build.cast(p.limit.clone(), p.iv_ty, IrType::U64);
     let count = build.bin(IrBinOp::Sub, Operand::Value(n), k(p.start), IrType::U64);
-    let rounded = build.bin(IrBinOp::And, Operand::Value(count), k(-LANES), IrType::U64);
+    let rounded = build.bin(IrBinOp::And, Operand::Value(count), k(-step), IrType::U64);
     let end = build.bin(
         IrBinOp::Add,
         Operand::Value(rounded),
@@ -968,31 +974,49 @@ fn lower(func: &mut IrFunction, p: &Plan) -> Option<()> {
         IrType::U16 => IntrinsicOp::VecLoadWidenU16ToI32x4,
         _ => IntrinsicOp::VecLoadI32x4,
     };
-    let input = build.vec(
-        load_op,
-        vec![Operand::Value(src), Operand::Value(src_offset)],
-    );
-    let stored = build.scan_values(p, input, carry, carry_next, and_identity);
     let dst_offset = if p.src_ty.size() == 4 {
         src_offset
     } else {
         build.bin(IrBinOp::Shl, Operand::Value(viv), k(2), IrType::U64)
     };
-    build.insts.push(Instruction::Intrinsic {
-        dest: None,
-        op: IntrinsicOp::VecStoreI32x4,
-        dest_ptr: Some(dst),
-        args: vec![
-            Operand::Value(stored),
-            Operand::Value(dst),
-            Operand::Value(dst_offset),
-        ],
-    });
+    let mut incoming = carry;
+    // Sequential physical groups, NOT a wider memory schedule. Complete each
+    // load/prefix/store before the next load, preserving the 16-byte-distance
+    // proof even when a later group reads an earlier group's stored output.
+    for group in 0..p.groups {
+        let lane_offset = LANES * i64::from(group);
+        let input = build.vec(
+            load_op,
+            vec![
+                Operand::Value(src),
+                Operand::Value(src_offset),
+                k(lane_offset * p.src_ty.size() as i64),
+            ],
+        );
+        let outgoing = if group + 1 == p.groups {
+            carry_next
+        } else {
+            build.fresh()
+        };
+        let stored = build.scan_values(p, input, incoming, outgoing, and_identity);
+        build.insts.push(Instruction::Intrinsic {
+            dest: None,
+            op: IntrinsicOp::VecStoreI32x4,
+            dest_ptr: Some(dst),
+            args: vec![
+                Operand::Value(stored),
+                Operand::Value(dst),
+                Operand::Value(dst_offset),
+                k(lane_offset * 4),
+            ],
+        });
+        incoming = outgoing;
+    }
     build.insts.push(Instruction::BinOp {
         dest: vnext,
         op: IrBinOp::Add,
         lhs: Operand::Value(viv),
-        rhs: k(LANES),
+        rhs: k(step),
         ty: IrType::U64,
     });
     let body_block = build.block(vb, Terminator::Branch(vh));
@@ -1048,9 +1072,12 @@ pub(super) fn try_transform(
         return 0;
     }
     let min_trips = if neon { MIN_TRIPS_NEON } else { MIN_TRIPS_X86 };
-    let Some(plan) = analyze(func, lp, cfg, symbols, min_trips) else {
+    let Some(mut plan) = analyze(func, lp, cfg, symbols, min_trips) else {
         return 0;
     };
+    // Local schedule experiments favor two sequential groups over four.
+    // Keep NEON's existing schedule without native AArch64 timing evidence.
+    plan.groups = if neon { 1 } else { 2 };
     if lower(func, &plan).is_none() {
         return 0;
     }

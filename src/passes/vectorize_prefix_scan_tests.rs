@@ -670,3 +670,53 @@ fn scan_sibling_loops_refresh_cfg_without_reprocessing_generated_tails() {
         "packed loops and scalar tails must not be rescheduled"
     );
 }
+
+#[test]
+fn scan_unrolling_keeps_each_load_store_group_ordered_and_budgeted() {
+    for src in [IrType::U32, IrType::U16, IrType::I16] {
+        for op in [IrBinOp::Add, IrBinOp::Sub, IrBinOp::And] {
+            for exclusive in [false, true] {
+                let mut f = fixture(src, IrType::U64, op, exclusive);
+                let old_next = f.sound_next_value_id();
+                assert_eq!(apply(&mut f), 1);
+                assert!(f.next_value_id <= old_next + 64);
+                let groups: Vec<_> = f
+                    .blocks
+                    .iter()
+                    .filter_map(|block| {
+                        let mem: Vec<_> = block
+                            .instructions
+                            .iter()
+                            .filter_map(|inst| {
+                                if let Instruction::Intrinsic { op, args, .. } = inst {
+                                    if matches!(
+                                        op,
+                                        IntrinsicOp::VecLoadI32x4
+                                            | IntrinsicOp::VecLoadWidenU16ToI32x4
+                                            | IntrinsicOp::VecLoadWidenI16ToI32x4
+                                    ) {
+                                        return Some((false, args[2].clone()));
+                                    }
+                                    if *op == IntrinsicOp::VecStoreI32x4 {
+                                        return Some((true, args[3].clone()));
+                                    }
+                                }
+                                None
+                            })
+                            .collect();
+                        (!mem.is_empty()).then_some(mem)
+                    })
+                    .collect();
+                assert_eq!(
+                    groups,
+                    vec![vec![
+                        (false, k(0)),
+                        (true, k(0)),
+                        (false, k(4 * src.size() as i64)),
+                        (true, k(16))
+                    ]]
+                );
+            }
+        }
+    }
+}

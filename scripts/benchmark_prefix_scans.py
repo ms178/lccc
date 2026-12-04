@@ -160,6 +160,41 @@ def self_test() -> None:
     print(f"prefix-scan benchmark harness controls PASS ({rejected} rejections)", flush=True)
 
 
+def validate_runtime_driver(gcc: str, driver: Path, kernels: Path, tmp: Path,
+                            env: dict[str, str]) -> list[str]:
+    """Reject an incorrect middle prefix, carry, and final timed array.
+
+    GNU --wrap intercepts just the separately compiled exclusive-AND kernel;
+    its correct implementation still runs. A last-element-only checksum would
+    miss the middle-prefix mutations, especially after AND collapses to zero.
+    """
+    source = tmp / "driver-control.c"
+    source.write_text("""#include <stdint.h>
+extern uint32_t __real_scan_exand32(uint32_t *, const uint32_t *, int, uint32_t);
+uint32_t __wrap_scan_exand32(uint32_t *d, const uint32_t *a, int n, uint32_t seed) {
+    uint32_t result = __real_scan_exand32(d, a, n, seed);
+    if (FAULT == 1 || (FAULT == 3 && seed < 1024)) d[n / 2] ^= 1u;
+    return result ^ (FAULT == 2 ? 1u : 0u);
+}
+""")
+    passed = []
+    for fault, name in enumerate(["clean", "middle-prefix", "carry", "timed-array"]):
+        binary = tmp / f"driver-control-{fault}"
+        run([gcc, "-O2", "-fno-lto", "-Wall", "-Wextra", "-Werror", f"-DFAULT={fault}",
+             str(source), str(driver), str(kernels), "-Wl,--wrap=scan_exand32", "-o", str(binary)], env)
+        proc = subprocess.run([str(binary), str(CASES.index("exclusive-and-u32")), "64", "9"],
+                              cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
+        if fault == 0:
+            if proc.returncode or proc.stderr:
+                raise ValueError(f"clean timing-driver control failed: {proc.stderr}")
+            parse_sample(proc.stdout)
+        elif proc.returncode != 1 or "prefix benchmark" not in proc.stderr or proc.stdout:
+            raise ValueError(f"timing-driver mutation {name} was not rejected correctly: {proc!r}")
+        passed.append(name)
+    print("prefix-scan runtime driver controls PASS (clean + 3 rejected corruptions)", flush=True)
+    return passed
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--compiler", default=str(ROOT / "target/fastbuild/lccc"))
@@ -245,6 +280,7 @@ def main() -> None:
             run([cc, *flags, "-DPREFIX_SCAN_KERNELS_ONLY", "-c", str(KERNELS), "-o", str(obj)], settings)
             run([args.gcc, "-fno-lto", str(driver), str(obj), "-o", str(binary)], env)
             binaries[name] = str(binary)
+        report["runtime_driver_controls"] = validate_runtime_driver(args.gcc, driver, tmp / "gcc.o", tmp, env)
         if thresholds:
             asm = tmp / "guard-original.s"
             run([args.compiler, *flags, "-DPREFIX_SCAN_KERNELS_ONLY", "-S", str(KERNELS), "-o", str(asm)], env)

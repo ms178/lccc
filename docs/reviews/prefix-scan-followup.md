@@ -158,3 +158,54 @@ GCC 16.2, exact Clang 23.1.6 and authenticated ICX 2026.2.1 all passed the
 expanded integer-scan correctness fixture on the first code head. Two complete
 30-row timing receipts were recovered (2,700 samples, ten packets), including
 losses; they are tuning inputs, not evidence that final-head CI is green.
+
+## Sequential-group scheduling decision
+
+A second design experiment compares **one, two, and four sequential physical
+four-lane groups**. It never hoists group two's load over group one's store.
+The two-group variant retains the 16-byte dependence proof, rather than
+pretending an eight-lane load schedule has the same legality. The four-group
+candidate also needed a 16-trip entry cutoff and lost badly on short inputs.
+
+Preliminary same-assembler experiment (30 rows, 7 rotated/reversed samples,
+0.04-second fastest-leg calibration, checksums plus full-array validation):
+
+| ISA | Groups | Control/candidate range | Wins | Equal-row geomean |
+|---|---:|---:|---:|---:|
+| AVX2 | 2 | 0.769036–1.590845 | 21/30 | 1.074898 |
+| AVX2 | 4 | 0.518811–1.702312 | 14/30 | 0.947262 |
+| SSE2 | 2 | 0.810600–1.521312 | 23/30 | 1.097753 |
+| SSE2 | 4 | 0.485135–1.391078 | 16/30 | 0.961497 |
+
+Four groups are rejected. Two groups were then implemented and tested using
+**actual native compiler emission**, against the saved first production
+checkpoint `aa9e9a4d` (not mislabeled as merged main). Same-driver raw receipts
+`unroll2-native-*.json` include all samples and compiler/source SHA-256 values:
+
+| ISA | Case set | Prior/current range | Wins | Equal-row geomean |
+|---|---|---:|---:|---:|
+| AVX2 | Original five | 0.840180–1.528075 | 21/30 | 1.087101 |
+| AVX2 | New five | 0.866050–1.394919 | 26/30 | 1.080209 |
+| SSE2 | Original five | 0.891615–1.301240 | 21/30 | 1.073343 |
+| SSE2 | New five | 0.957327–1.344911 | 26/30 | 1.092354 |
+
+This is a measured aggregate tradeoff, **not a per-row guarantee**. Some
+12-element cases now have four scalar-tail elements; several long-array rows
+also lose. Final exact-vendor measurements and merged-main comparison are
+still required. Native NEON timing is unavailable, so its physical schedule
+remains one group and its threshold stays 16. x86 uses two groups and the
+existing threshold 8. i686/RV64 remain scalar.
+
+The production builder shares only loop maintenance. Group displacements are
+0/16 bytes for dwords and 0/8 for widening loads, with 16-byte stores. The
+rounded iteration count is eight on x86, and the exact scalar resume may have
+0–7 remaining elements. A new IR-level test requires **load/store/load/store**
+order and checks the 64-value budget. The existing offset-16 overlap cases
+would fail if the second load were hoisted; the runtime gate still passes all
+9 native and 6 cross modes. **26 focused tests PASS** after this change.
+
+The timing harness also now injects three real separately linked corruptions:
+wrong middle prefix with unchanged final output/carry, wrong carry, and a bad
+array only during the timed calls (after valid warmups). All three must be
+rejected, while the clean wrapper must pass. No last-element-only or zero-AND
+checksum can silently pass those controls.
