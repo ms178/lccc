@@ -1703,7 +1703,7 @@ impl Driver {
             source_manager.set_macro_expansions(macro_expansions);
             let mut lexer = Lexer::new(source_manager.get_content(file_id), file_id);
             lexer.set_gnu_extensions(self.gnu_extensions);
-            lexer.set_language_revision(self.language_revision());
+            lexer.set_c23(self.c23_dialect());
             let tokens = lexer.tokenize();
 
             // Parse.
@@ -2642,11 +2642,15 @@ impl Driver {
         }
         // Dialect-selected `__STDC_VERSION__`, applied BEFORE the user's
         // `-D`s so an explicit `-D__STDC_VERSION__=...` still wins.
-        preprocessor.set_language_revision(self.language_revision());
+        preprocessor.set_c23(self.c23_dialect());
         preprocessor.set_gnu_extensions(self.gnu_extensions);
         // Feature queries answer for the selected dialect, not for a
         // user-redefined __STDC_VERSION__ macro.  C89/C90 have no macro value.
-        let stdc = self.language_revision();
+        let stdc = self
+            .stdc_version
+            .flatten()
+            .and_then(|v| v.trim_end_matches('L').parse::<u32>().ok())
+            .unwrap_or(0);
         let pedantic_errors = self
             .effective_warning_config()
             .is_dialect_error(crate::common::error::WarningKind::Pedantic);
@@ -3322,7 +3326,7 @@ impl Driver {
         source_manager.set_macro_expansions(macro_expansions);
         let mut lexer = Lexer::new(source_manager.get_content(file_id), file_id);
         lexer.set_gnu_extensions(self.gnu_extensions);
-        lexer.set_language_revision(self.language_revision());
+        lexer.set_c23(self.c23_dialect());
         let tokens = lexer.tokenize();
         if time_phases {
             crate::common::cli_output::stderr_line(format_args!(
@@ -3502,8 +3506,13 @@ impl Driver {
             crate::passes::vectorize::set_x86_prefer_vector_bits(
                 self.resolved_prefer_vector_bits(),
             );
+            // i686 joins the 128-bit SSE2 vectorizer ceiling when
+            // resolved_i686_sse2() holds (same predicate as the frontend's
+            // 16-byte whole-vector lowering above).  AVX/YMM/SSE4.1/AVX512
+            // stay x86-64-only: x86_isa() pins them off for I686.
+            let i686_sse2_vec = self.target == Target::I686 && self.resolved_i686_sse2();
             crate::passes::vectorize::set_x86_simd_isa(
-                isa.simd,
+                isa.simd || i686_sse2_vec,
                 self.target == Target::X86_64 && isa.avx,
                 isa.ymm,
                 isa.sse41,
@@ -3512,9 +3521,31 @@ impl Driver {
                     && self.enable_avx512vl
                     && !self.no_sse,
             );
+            // i686 subset: the vectorizer must stay inside the 128-bit ops
+            // the i686 emitter implements (blendv/widen/I64-hadd are gated
+            // off; basic F64/F32/I32 maps and reductions are open).  The
+            // restriction is about *op coverage*, not ISA level: it must be
+            // armed for every i686 SIMD permission (SSE1-only included) so a
+            // future admission path cannot offer an unlowerable op just
+            // because SSE2 happens to be off.
+            crate::passes::vectorize::set_x86_vec_i686_subset(
+                self.target == Target::I686
+                    && self.resolved_i686_sse()
+                    && !self.general_regs_only,
+            );
         }
+        // SSE1 is a *separate* permission from the SSE2 SIMD gate above:
+        // `set_x86_simd_isa` mirrors its `simd` bit into the SSE1 cell, so
+        // this call must run after it and restore the narrower grant.  An
+        // SSE1-only TU (`-mno-sse2 -msse`) has no SSE2 integer/F64 packed
+        // lowering, but its typed F32 maps (movups/mulps/addps) are legal
+        // and are exactly what `f32_sse1_map` measures — gating this on
+        // `resolved_i686_sse2` silently disabled the whole family.
         crate::passes::vectorize::set_x86_sse1_available(
-            self.target == Target::X86_64 && !self.no_sse && !self.general_regs_only,
+            (self.target == Target::X86_64
+                || (self.target == Target::I686 && self.resolved_i686_sse()))
+                && !self.no_sse
+                && !self.general_regs_only,
         );
         // The lowerer consumes the function records; `-g` still needs them to
         // name parameters after lowering has returned the (possibly enriched)
@@ -3991,12 +4022,27 @@ impl Driver {
             self.resolved_fp_contract(),
             self.math_errno,
             // Code-generation ISA permission — one struct shared with the
-            // backend (see backend::x86::isa for the policy). i686 has no
-            // baseline SSE2 and its vector lowerings are x86-64 shapes, so it
-            // never vectorizes (verified: 0 xmm refs at -O2/-O3, with and
-            // without -ffast-math).
-            self.x86_isa(),
-            self.target == Target::X86_64 && !self.no_sse && !self.general_regs_only,
+            // backend (see backend::x86::isa for the policy). i686 joins the
+            // 128-bit SSE2 middle-end vectorizer when resolved_i686_sse2()
+            // holds: publish `simd` here so run_passes' per-TU refresh
+            // (which overwrites the lower_c_tu_to_ir set) keeps the gate open.
+            // AVX/YMM/SSE4.1 stay off for I686 (x86_isa() pins them); the
+            // backend's own packed-lowering ceiling reads resolved_i686_sse2
+            // independently and is unaffected by this middle-end bit.
+            {
+                let mut isa = self.x86_isa();
+                if self.target == Target::I686 && self.resolved_i686_sse2() {
+                    isa.simd = true;
+                }
+                isa
+            },
+            // SSE1 permission for run_passes' per-TU refresh: independent of
+            // the SSE2 `isa.simd` bit published above, so an SSE1-only i686
+            // TU keeps its typed F32 map grant across the re-set.
+            (self.target == Target::X86_64
+                || (self.target == Target::I686 && self.resolved_i686_sse()))
+                && !self.no_sse
+                && !self.general_regs_only,
             self.target == Target::X86_64
                 && self.enable_avx
                 && !self.no_sse
@@ -6280,15 +6326,9 @@ impl Driver {
     /// GCC 16.2's default is GNU C23 (`__STDC_VERSION__` 202311L); an explicit
     /// older `-std=` selects its own mode. Lexer keywords, `#if true`, `auto`
     /// type inference and the other C23-only meanings key off this one fact.
-    pub(crate) fn language_revision(&self) -> u32 {
-        self.stdc_version
-            .flatten()
-            .and_then(|v| v.trim_end_matches('L').parse::<u32>().ok())
-            .unwrap_or(0)
-    }
-
     pub(crate) fn c23_dialect(&self) -> bool {
-        self.language_revision() >= 202311
+        matches!(self.stdc_version, Some(Some(v))
+            if v.trim_end_matches('L').parse::<u32>().is_ok_and(|n| n >= 202311))
     }
 }
 #[cfg(test)]

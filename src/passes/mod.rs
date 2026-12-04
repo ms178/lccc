@@ -2007,11 +2007,26 @@ pub(crate) fn run_passes(
         x86_isa.sse41,
         x86_avx512vl,
     );
-    vectorize::set_x86_sse1_available(target == crate::backend::Target::X86_64 && x86_sse1);
+    // `set_x86_simd_isa` above mirrors `x86_isa.simd` into the SSE1 cell;
+    // restore the narrower SSE1-only grant immediately after.  The driver's
+    // `x86_sse1` argument already carries the full target predicate
+    // (X86_64, or I686 with `resolved_i686_sse`), so it must not be
+    // re-gated on `x86_isa.simd` — that bit is false for every i686 TU
+    // unless SSE2 forced it, which is precisely the `-mno-sse2 -msse` case
+    // this refresh exists to keep open.
+    vectorize::set_x86_sse1_available(x86_sse1);
     // I64 maps and unfused packed multiply/add are x86-64-only lowerings.
     // Refresh the per-thread gate for every TU: a worker may compile i686
     // immediately after x86-64 in the same process.
     vectorize::set_x86_64_vector_intrinsics_available(target == crate::backend::Target::X86_64);
+    // i686 backend subset: armed for every i686 SIMD permission (SSE1 or
+    // SSE2) — the restriction is op coverage (blendv / U8-I16 minmax /
+    // widening / guarded reductions the i686 emitter does not implement),
+    // not ISA level.  Gating it on `x86_isa.simd` left SSE1-only TUs
+    // unrestricted; `x86_sse1` is the driver's resolved i686-SSE bit.
+    vectorize::set_x86_vec_i686_subset(
+        target == crate::backend::Target::I686 && x86_sse1,
+    );
     // Pass B (two-block guard-free unroll) kill switch, resolved once here for
     // the same reason as the ISA gates above: the unroller is a hot path and
     // must not read the process environment per call, and per-thread state
@@ -3177,7 +3192,9 @@ pub(crate) fn run_passes(
             && !optimize_for_size
             && matches!(
                 target,
-                crate::backend::Target::X86_64 | crate::backend::Target::Aarch64
+                crate::backend::Target::X86_64
+                    | crate::backend::Target::Aarch64
+                    | crate::backend::Target::I686
             )
             && !pass_disabled(&disabled, "affold")
             && !pass_disabled(&disabled, "affold_prevec")
@@ -3208,7 +3225,9 @@ pub(crate) fn run_passes(
             && !optimize_for_size
             && matches!(
                 target,
-                crate::backend::Target::X86_64 | crate::backend::Target::Aarch64
+                crate::backend::Target::X86_64
+                    | crate::backend::Target::Aarch64
+                    | crate::backend::Target::I686
             )
             && !pass_disabled(&disabled, "vectorize")
         {
@@ -4372,7 +4391,9 @@ pub(crate) fn run_passes(
     // CCC_DISABLE_PASSES=latevec disables.
     if matches!(
         target,
-        crate::backend::Target::Aarch64 | crate::backend::Target::X86_64
+        crate::backend::Target::Aarch64
+            | crate::backend::Target::X86_64
+            | crate::backend::Target::I686
     ) && !optimize_for_size
         && !pass_disabled(&disabled, "latevec")
         && !pass_disabled(&disabled, "vectorize")

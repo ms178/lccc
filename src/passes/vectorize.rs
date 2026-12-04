@@ -221,6 +221,11 @@ thread_local! {
     // The i686 stack-vector backend does not implement those operations. This
     // target bit is set by the driver per translation unit, not by host cfg.
     static X86_64_VECTOR_INTRINSICS_AVAILABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // i686 backend subset: true while the TU targets i686 (128-bit SSE2
+    // stack-slot vectors).  Gates vectorizer shapes whose lowering the i686
+    // emitter does not implement (blendv, U8/I16 minmax, I32→I64 widening,
+    // guarded reductions).  Default false = full x86-64 op set.
+    static X86_VEC_I686_SUBSET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // The map kill switch is resolved once by the pass runner and refreshed
     // for every translation unit, so early and main map entries agree without
     // reading the process environment for every function.
@@ -256,6 +261,17 @@ pub(crate) fn set_x86_64_vector_intrinsics_available(available: bool) {
 
 fn x86_64_vector_intrinsics_available() -> bool {
     X86_64_VECTOR_INTRINSICS_AVAILABLE.with(|cell| cell.get())
+}
+
+/// Publish "this TU's vectorizer must stay inside the i686 backend's
+/// implemented 128-bit op set" (see the cell doc).  Set per-TU from the
+/// driver alongside the other ISA gates.
+pub(crate) fn set_x86_vec_i686_subset(subset: bool) {
+    X86_VEC_I686_SUBSET.with(|cell| cell.set(subset));
+}
+
+fn x86_vec_i686_subset() -> bool {
+    X86_VEC_I686_SUBSET.with(std::cell::Cell::get)
 }
 
 pub(crate) fn set_no_map_vec(disabled: bool) {
@@ -947,8 +963,14 @@ fn vectorize_with_analysis_mode(
                     ));
                 }
             } else if !fma_transform_allowed(neon, fp_contract)
-                && (neon || !x86_64_vector_intrinsics_available())
+                && (neon || !(x86_64_vector_intrinsics_available() || x86_simd_available()))
             {
+                // A refused contraction only blocks the arm when there is no
+                // separately-rounded packed lowering either.  NEON's sole
+                // two-wide form is `fmla`, so it still refuses; x86 (SSE2
+                // baseline and i686 alike) has `mulpd`+`addpd` via
+                // `MulAddF64x2Hoisted` and packs anyway — same rule the
+                // x86-64 `-mno-fma` path already follows.
                 if debug {
                     lccc::cli::stderr_line(format_args!(
                         "[VEC] Skip matmul arm: fused arithmetic not requested/available \
@@ -31088,6 +31110,7 @@ fn transform_reduction_sse2(
     // by the analyzer happening to keep such loops away.
     if pattern.guard_cond.is_some()
         && (neon
+            || x86_vec_i686_subset()
             || !(pattern.kind == ReductionKind::Sum
                 && pattern.element_type == IrType::I32
                 && matches!(pattern.accumulator_type, IrType::I64 | IrType::I32)))
@@ -31177,7 +31200,8 @@ fn transform_reduction_sse2(
             IrType::I32
                 if pattern.accumulator_type == IrType::I64
                     && pattern.kind == ReductionKind::Sum
-                    && !neon =>
+                    && !neon
+                    && !x86_vec_i686_subset() =>
             {
                 (
                     4u64,
@@ -31206,13 +31230,19 @@ fn transform_reduction_sse2(
                 // and that shape IS a win.
                 return 0;
             }
-            IrType::I32 if pattern.accumulator_type == IrType::I64 => (
-                2u64,
-                IntrinsicOp::VecLoadWidenI32ToI64x2,
-                IntrinsicOp::VecAddI64x2,
-                None,
-                IntrinsicOp::VecHorizontalAddI64x2,
-            ),
+            IrType::I32 if pattern.accumulator_type == IrType::I64 => {
+                if x86_vec_i686_subset() {
+                    // No VecLoadWidenI32ToI64x2 / HorizontalAddI64x2 on i686.
+                    return 0;
+                }
+                (
+                    2u64,
+                    IntrinsicOp::VecLoadWidenI32ToI64x2,
+                    IntrinsicOp::VecAddI64x2,
+                    None,
+                    IntrinsicOp::VecHorizontalAddI64x2,
+                )
+            }
             IrType::I32 => {
                 // The backend selects direct SSE4.1 pmulld or seven SSE2
                 // instructions reconstructing the even/odd pmuludq low
@@ -31233,13 +31263,19 @@ fn transform_reduction_sse2(
                 // loop (see the I32->I64 arm's note).
                 return 0;
             }
-            IrType::I64 => (
-                2u64,
-                IntrinsicOp::VecLoadI64x2,
-                IntrinsicOp::VecAddI64x2,
-                None,
-                IntrinsicOp::VecHorizontalAddI64x2,
-            ),
+            IrType::I64 => {
+                if x86_vec_i686_subset() {
+                    // HorizontalAddI64x2 is still in the i686 unreachable arm.
+                    return 0;
+                }
+                (
+                    2u64,
+                    IntrinsicOp::VecLoadI64x2,
+                    IntrinsicOp::VecAddI64x2,
+                    None,
+                    IntrinsicOp::VecHorizontalAddI64x2,
+                )
+            }
             IrType::F32 => (
                 4u64,
                 IntrinsicOp::VecLoadF32x4,
@@ -33544,25 +33580,32 @@ fn transform_map_vector(
         };
         Some((vec_op, imm))
     };
-    let blendv_op = match (pattern.elem_ty, avx2) {
-        (IrType::F64, true) => Some(IntrinsicOp::VecBlendvF64x4),
-        (IrType::F64, false) => Some(IntrinsicOp::VecBlendvF64x2),
-        (IrType::F32, true) => Some(IntrinsicOp::VecBlendvF32x8),
-        (IrType::F32, false) => Some(IntrinsicOp::VecBlendvF32x4),
-        (IrType::I32, true) | (IrType::U32, true) => Some(IntrinsicOp::VecBlendvI32x8),
-        // `vpblendvb` consults ONE SIGN BIT PER BYTE; the dword blend
-        // would smear a byte mask across four lanes, so the byte width
-        // needs its own op.  The 128-bit form falls back to the
-        // lane-agnostic bitwise select, exact for any mask granularity.
-        (IrType::I8, true) | (IrType::U8, true) => Some(IntrinsicOp::VecBlendvI8x32),
-        (IrType::I8, false) | (IrType::U8, false) => Some(IntrinsicOp::VecBlendvI8x16),
-        (IrType::I32, false) | (IrType::U32, false) => Some(IntrinsicOp::VecBlendvI32x4),
-        // A word compare sets all 16 bits of its lane, so both bytes of every
-        // lane carry the same sign bit and `vpblendvb` is exact at word
-        // granularity; the 128-bit form is the per-bit bitwise select.
-        (IrType::I16, true) | (IrType::U16, true) => Some(IntrinsicOp::VecBlendvI16x16),
-        (IrType::I16, false) | (IrType::U16, false) => Some(IntrinsicOp::VecBlendvI16x8),
-        _ => None,
+    let blendv_op = if x86_vec_i686_subset() {
+        // i686 has no blendv lowering (SSE4.1 blendv* / VEX vpblendvb);
+        // Select-shaped map trees fail closed through map_tree_ops_available
+        // and stay scalar rather than ICE in the emitter.
+        None
+    } else {
+        match (pattern.elem_ty, avx2) {
+            (IrType::F64, true) => Some(IntrinsicOp::VecBlendvF64x4),
+            (IrType::F64, false) => Some(IntrinsicOp::VecBlendvF64x2),
+            (IrType::F32, true) => Some(IntrinsicOp::VecBlendvF32x8),
+            (IrType::F32, false) => Some(IntrinsicOp::VecBlendvF32x4),
+            (IrType::I32, true) | (IrType::U32, true) => Some(IntrinsicOp::VecBlendvI32x8),
+            // `vpblendvb` consults ONE SIGN BIT PER BYTE; the dword blend
+            // would smear a byte mask across four lanes, so the byte width
+            // needs its own op.  The 128-bit form falls back to the
+            // lane-agnostic bitwise select, exact for any mask granularity.
+            (IrType::I8, true) | (IrType::U8, true) => Some(IntrinsicOp::VecBlendvI8x32),
+            (IrType::I8, false) | (IrType::U8, false) => Some(IntrinsicOp::VecBlendvI8x16),
+            (IrType::I32, false) | (IrType::U32, false) => Some(IntrinsicOp::VecBlendvI32x4),
+            // A word compare sets all 16 bits of its lane, so both bytes of every
+            // lane carry the same sign bit and `vpblendvb` is exact at word
+            // granularity; the 128-bit form is the per-bit bitwise select.
+            (IrType::I16, true) | (IrType::U16, true) => Some(IntrinsicOp::VecBlendvI16x16),
+            (IrType::I16, false) | (IrType::U16, false) => Some(IntrinsicOp::VecBlendvI16x8),
+            _ => None,
+        }
     };
     let minmax_op = |is_max: bool| -> Option<IntrinsicOp> {
         match (pattern.elem_ty, avx2, is_max) {
@@ -33586,11 +33629,16 @@ fn transform_map_vector(
             // target -- no SSE4.1 gate, unlike the dword forms.  The
             // demotion analysis has already proven both operands lie in
             // [0, 255], which is exactly where the unsigned byte order and
-            // the wide order agree.
+            // the wide order agree.  i686 has no pminub/pmaxub value-form
+            // arm yet: decline there so the map stays scalar.
             (IrType::U8, true, false) => Some(IntrinsicOp::VecMinU8x32),
-            (IrType::U8, false, false) => Some(IntrinsicOp::VecMinU8x16),
+            (IrType::U8, false, false) if !x86_vec_i686_subset() => {
+                Some(IntrinsicOp::VecMinU8x16)
+            }
             (IrType::U8, true, true) => Some(IntrinsicOp::VecMaxU8x32),
-            (IrType::U8, false, true) => Some(IntrinsicOp::VecMaxU8x16),
+            (IrType::U8, false, true) if !x86_vec_i686_subset() => {
+                Some(IntrinsicOp::VecMaxU8x16)
+            }
             // Signed byte min/max (OP-05f).  `vpminsb`/`vpmaxsb` are
             // SSE4.1/AVX2, so only the 256-bit path has them; the 128-bit
             // baseline returns `None` and `map_tree_ops_available` keeps the
@@ -33604,10 +33652,15 @@ fn transform_map_vector(
             (IrType::I8, true, true) => Some(IntrinsicOp::VecMaxI8x32),
             // Signed word min/max are SSE2 BASELINE, so both widths have
             // them; the unsigned pair is SSE4.1 and therefore AVX2-only.
+            // i686 lacks the 128-bit pminsw/pmaxsw value-form arm: decline.
             (IrType::I16, true, false) => Some(IntrinsicOp::VecMinI16x16),
-            (IrType::I16, false, false) => Some(IntrinsicOp::VecMinI16x8),
+            (IrType::I16, false, false) if !x86_vec_i686_subset() => {
+                Some(IntrinsicOp::VecMinI16x8)
+            }
             (IrType::I16, true, true) => Some(IntrinsicOp::VecMaxI16x16),
-            (IrType::I16, false, true) => Some(IntrinsicOp::VecMaxI16x8),
+            (IrType::I16, false, true) if !x86_vec_i686_subset() => {
+                Some(IntrinsicOp::VecMaxI16x8)
+            }
             (IrType::U16, true, false) => Some(IntrinsicOp::VecMinU16x16),
             (IrType::U16, true, true) => Some(IntrinsicOp::VecMaxU16x16),
             _ => None,
