@@ -68,5 +68,10 @@ individual assertions.
 
 ## Completion status
 
-Selection and baseline screening complete. Implementation, comprehensive gates,
-compiled mutation, backlog retirement and final GitHub CI remain outstanding.
+The 25 bounded effects and their K&R/paste follow-ups are implemented. Live GCC
+source gates, four-target anchors, source/ABI identity controls and one compiled
+compound mutation are recorded in `docs/reviews/backlog-50.md` and
+`engineering/evidence/backlog-50/final.json`. Root backlog edits remove only
+these bounded slices; the parent programmes remain open. Hosted CI is the final
+acceptance gate and is recorded separately after the PR runs, never inferred
+from the local results.

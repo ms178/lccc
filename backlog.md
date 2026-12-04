@@ -482,7 +482,8 @@ all GCC warning families or optimizer-dependent cases are implemented.
 
 **Where.** `src/frontend/sema/analysis.rs` (semantic checks), warning kinds and
 configuration in `src/common/error.rs` / `src/driver/cli.rs`, and the
-`tests/regression/check_warning_compat.py` parity gate.
+`tests/regression/check_warning_compat.py` parity gate and
+`check_backlog50_{expressions,contracts,followups}.py` source/precision gates.
 
 **Plan.**
 1. Extend the registry beyond the currently implemented leaves, keeping exact
@@ -491,19 +492,16 @@ configuration in `src/common/error.rs` / `src/driver/cli.rs`, and the
    cover additional leveled and dialect-dependent options. Unknown names follow
    MB-01. New leaves need an independent GCC fixture before registration.
 2. Broaden unused diagnostics to optimizer/flow-dependent cases and full corpus
-   precision. Preserve the existing variable/layout gate and the static-function,
-   parameter and discarded-result gates. Arbitrary attributed function-type
-   propagation through casts, record members and returned pointers remains open;
-   do not infer a result contract merely from a matching function basename.
-3. Expand `-Wsign-compare` and core `-Wformat` coverage. For the format family
-   (`printf`/`scanf`/`strftime`/`strfmon`), cover libc names plus annotated functions,
-   missing/extra arguments, `%n`, and width `*` types. `-Wformat-nonliteral` and
-   `-Wformat-overflow` remain later work.
+   precision. Preserve the variable/layout, lexical-use and callable-contract
+   gates; do not infer a result contract from a matching function basename.
+3. Expand `-Wsign-compare` precision and the remaining format language:
+   `-Wformat-overflow`/`-Wformat-truncation`, full `strftime`/`strfmon` grammars,
+   locale-dependent forms and range-sensitive sizes. Preserve the annotated-call,
+   scanf, format_arg, width/precision and format=2 differential controls.
 4. Implement `-Wmaybe-uninitialized` (flow analysis before `mem2reg`) and
    `-Wimplicit-fallthrough`. Extend arithmetic diagnostics to complex/decimal
-   values, optimizer range analysis and `-Warith-conversion`; extend declaration
-   use diagnostics to type/member attributes. Keep the existing lexical scope,
-   aliasing-enumerator and qualifier controls when widening coverage.
+   values, optimizer range analysis and `-Warith-conversion`. Keep the lexical
+   scope, aliasing-enumerator and qualifier controls when widening coverage.
 
 **Gates.** Per-warning positive/negative tests; **precision gate**: zero new
 warnings over `tests/benchmark/programs`, the zlib-ng/gzip/expat sources and
@@ -1698,11 +1696,11 @@ and ignored optimization hints. Diagnostic-only acceptance is not enough for
 3. Optimization hints (`flatten`, `leaf`, `nothrow`, `noipa`, `noclone`,
    `no_reorder`, `assume`) may be no-ops only when the attribute registry reports
    them as ignored under its documented policy; measure before claiming effects.
-4. Finish diagnostic/metadata attributes, including type/member uses of
-   `deprecated`/`unavailable`, and arbitrary function-type propagation for
-   `warn_unused_result`. The bounded ordinary function/object-use and named
-   callable/typedef-result paths are gated; do not mark the whole attribute
-   language complete from those cases.
+4. Audit the remaining diagnostic/metadata attribute language, argument forms
+   and attribute interactions against the GCC corpus. Preserve the callable-type,
+   redeclaration, lexical-shadow and member-use checks in
+   `check_backlog50_contracts.py`; those bounded controls are not completion of
+   the whole attribute language or optimizer assumptions derived from contracts.
 **Gates.** Per-attribute positive/negative diagnostics against GCC 16.2, scope and
 redeclaration controls, and asm/ABI checks for semantic contracts;
 `-fcf-protection` `endbr64` presence/absence for `nocf_check`/`cf_check`.
@@ -1797,8 +1795,8 @@ new over-acceptance row.
 
 #### GP-09 · P1 · D — warning registry and group expansion
 
-**Why.** The shared registry models 52 leaves, but GCC's wider warning surface
-still contains unclassified and unimplemented options. A name accepted by the
+**Why.** GCC's wider warning surface still contains unclassified and
+unimplemented options beyond the shared registry. A name accepted by the
 driver is not evidence that its source diagnostic or analysis exists.
 **Where.** `src/common/error.rs`, `src/driver/cli.rs`,
 `tests/regression/check_warning_compat.py` and specialized warning gates.
@@ -1845,20 +1843,23 @@ false-positive shapes), plus a zero-false-positive requirement over the workload
 #### GP-12 · P2 · D — missing warning families
 
 **Why.** Missing analysis-backed warning families remain: `-Warray-bounds`,
-`-Wstringop-overflow`/`-truncation`, and the `-Wformat=2` extras. Existing lexical,
-conversion, switch and declaration-use gates are bounded; complex/decimal
-conversions, optimizer ranges, arbitrary attributed function types, and
-member/type-use diagnostics still need separate implementation and evidence.
+`-Wstringop-overflow`/`-truncation`, and format overflow/truncation. Existing
+lexical, conversion, switch and declaration-use gates are bounded;
+complex/decimal conversions, optimizer ranges, full format grammars and
+workload/kernel precision still need separate implementation and evidence.
 **Where.** `src/frontend/sema/` (language checks), `src/passes/` (bounds/stringop),
 `src/common/error.rs` (shared warning policy).
-**Plan.** Add bounds/stringop analysis and format subfamilies with measured
-positive/negative cases. Widen the bounded conversion/declaration checks without
-changing their existing suppression, promotion, scope and safe-value controls.
+**Plan.** Add bounds/stringop analysis and the remaining range-sensitive format
+subfamilies with measured positive/negative cases. Widen the bounded
+conversion/declaration checks without changing their existing suppression,
+promotion, scope and safe-value controls.
 Do not relabel the already-gated `-Wvla`, prototype or return-local-address
 families as new work; reproduce a residual case before opening a subtask.
 **Gates.** Per-family positive/negative pairs against GCC 16.2; preserve
-`check_backlog25_diagnostics.py`, `check_warning_compat.py` and the specialized
-warning gates. Precision gate as in GP-09.
+`check_backlog25_diagnostics.py`, `check_backlog50_expressions.py`,
+`check_backlog50_contracts.py`, `check_warning_compat.py` and the specialized
+warning gates. Precision gate as in GP-09; the benchmark-only precision sample
+must be widened to the full workloads and kernel.
 **Accept:** each added family matches GCC on its gate; no new lccc-only
 diagnostics on the workloads. A bounded frontend conversion gate is not an
 optimizer range-analysis proof.

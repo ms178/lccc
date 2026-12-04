@@ -6,13 +6,15 @@ artifacts with a preserved production compiler. GCC is exactly 16.2.0.
 """
 from __future__ import annotations
 import argparse
+from collections import Counter
+import shlex
 import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
 import tempfile
-from check_backlog50_expressions import ENV, signature
+from check_backlog50_expressions import ENV, ROOT, signature
 
 LOCATIONS=[
     ('kr-unused','int f(a,b) int a __attribute__((unused)),b;{return 0;}','gnu17',('-Wunused-parameter',),'-S'),
@@ -105,6 +107,28 @@ def main():
                     exe=subprocess.run([str(td/'probe.exe')],capture_output=True,text=True,timeout=10) if r.returncode==0 else r
                     results.append((r.returncode,signature(r.stderr),exe.returncode,exe.stdout,exe.stderr))
                 add(f'runtime-qualifiers/{opt}/{enabled}',results[0]==results[1] and results[0][0]==0 and results[0][2]==0,results=results)
+        # Precision, not performance: compile every benchmark translation unit
+        # with its checked-in ISA flags. Reject a single excess diagnostic in
+        # a family touched by this batch; never bless candidate-only wording.
+        families=set("unused-label unused-but-set-parameter unused-local-typedefs empty-body dangling-else logical-op logical-not-parentheses bool-compare bool-operation int-in-bool-context address array-compare tautological-compare duplicated-cond duplicated-branches shift-negative-value shift-overflow shift-count-negative shift-count-overflow pointer-arith nested-externs float-equal sizeof-pointer-div sizeof-array-argument sizeof-pointer-memaccess nonnull nonnull-compare format format-extra-args format-zero-length format-nonliteral format-security format-y2k format-signedness deprecated-declarations unused-result".split())
+        def relevant(stderr):
+            result=[]
+            for line in stderr.splitlines():
+                match=re.search(r": warning: (.*) \[-W([^]]+)\]",line)
+                if match and match[2].rstrip('=') in families:
+                    result.append(match[2].rstrip('=')+':'+match[1])
+            return Counter(result)
+        corpus=sorted((ROOT/'tests/benchmark/programs').glob('*.c'))
+        if not corpus:raise AssertionError('precision corpus is missing')
+        for source in corpus:
+            flags=shlex.split(source.with_suffix('.flags').read_text()) if source.with_suffix('.flags').is_file() else []
+            results=[]
+            for compiler in [ns.gcc,candidate]:
+                result=subprocess.run([str(compiler),'-O2','-std=gnu17','-march=x86-64-v3','-Wall','-Wextra',*flags,'-S',str(source),'-o',str(td/'corpus.s')],env=ENV,capture_output=True,text=True,timeout=60)
+                results.append(result)
+            gcc,got=results
+            extras=list((relevant(got.stderr)-relevant(gcc.stderr)).elements())
+            add('precision/'+source.name,gcc.returncode==got.returncode==0 and not extras,extra_warnings=extras,gcc=(gcc.returncode,gcc.stderr),lccc=(got.returncode,got.stderr))
     report=dict(schema=1,gcc_version=version,passed=sum(r['pass_'] for r in rows),total=len(rows),rows=rows)
     if ns.json:Path(ns.json).write_text(json.dumps(report,indent=2)+'\n')
     print(f"backlog50 follow-ups: {report['passed']}/{report['total']} passed")

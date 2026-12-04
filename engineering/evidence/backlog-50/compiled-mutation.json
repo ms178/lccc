@@ -1,0 +1,255 @@
+{
+  "schema": 1,
+  "experiment": "one compiled compound missing-effect mutant; not 25 independent builds",
+  "head": "f91230159b668198f9d6fc6f826db33c6aa9c92b",
+  "validated_sha256": {
+    "lccc": "4e1d9c509d6427433e0bb694e3b4a63c0774f13eea8f24ab9df9b2c54c04a217",
+    "lccc-x86": "3ea8e0d22c56ef29424ac097b9524b5b16530fac4b58e2bd4ff8f712e70e890d",
+    "lccc-i686": "7fea80f12209f170fee72b490dc95738bdd41cb85d13b857c52b00e79cf26e47",
+    "lccc-arm": "ef984340e09eb98a1c74adca53aeeb57decdb7a0adcafbe91fdec641aed9f93e",
+    "lccc-riscv": "e85198cb81542fc40d8a0fcbb4e9d4023a43349b8d4c5e2cd12d3939e423ea97",
+    "lccc-ld": "14eae0e2055a3ba6fa2d0ab9c3769e405e10410a8c57238823ce72fa85fcba8e"
+  },
+  "mutant_lccc_sha256": "4bb7b92b62dcff65be63d3e1d556560ccdfedc63648250e23cfd1d045cd2a597",
+  "validated_rows": 1223,
+  "failed_effect_assertions": 581,
+  "negative_source_controls": 29,
+  "artifact_controls": 64,
+  "source_mutations": {
+    "src/common/error.rs": {
+      "before_sha256": "d8b13ac91afd1d97382b1b4a0a284717adeee378041b9f8d38e1f84443d4d2e9",
+      "after_sha256": "761c52fa9cbd385a4faba97bd0a5eed7c25305c0c55634da0f2e7087a4ed13c3"
+    },
+    "src/frontend/sema/analysis.rs": {
+      "before_sha256": "81ddd1b98991de1511c47d542eb62c1852ba3b95ef4d7697be9ce29a2d119933",
+      "after_sha256": "d72b0ce4153b54becd8ea6b4d2229a56c3ade3af881aa88b3d37a5461b0eafd4"
+    }
+  },
+  "items": [
+    {
+      "item": 1,
+      "failed_assertions": 11,
+      "example": {
+        "gate": "expressions",
+        "name": "unused-label",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 2,
+      "failed_assertions": 14,
+      "example": {
+        "gate": "expressions",
+        "name": "unused-but-set-parameter",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 3,
+      "failed_assertions": 11,
+      "example": {
+        "gate": "expressions",
+        "name": "unused-local-typedefs",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 4,
+      "failed_assertions": 12,
+      "example": {
+        "gate": "expressions",
+        "name": "empty-body",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 5,
+      "failed_assertions": 10,
+      "example": {
+        "gate": "expressions",
+        "name": "dangling-else",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 6,
+      "failed_assertions": 12,
+      "example": {
+        "gate": "expressions",
+        "name": "logical-op",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 7,
+      "failed_assertions": 10,
+      "example": {
+        "gate": "expressions",
+        "name": "logical-not-parentheses",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 8,
+      "failed_assertions": 41,
+      "example": {
+        "gate": "expressions",
+        "name": "bool-compare",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 9,
+      "failed_assertions": 12,
+      "example": {
+        "gate": "expressions",
+        "name": "bool-operation",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 10,
+      "failed_assertions": 16,
+      "example": {
+        "gate": "expressions",
+        "name": "int-in-bool-context",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 11,
+      "failed_assertions": 14,
+      "example": {
+        "gate": "expressions",
+        "name": "address",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 12,
+      "failed_assertions": 10,
+      "example": {
+        "gate": "expressions",
+        "name": "array-compare",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 13,
+      "failed_assertions": 12,
+      "example": {
+        "gate": "expressions",
+        "name": "tautological-compare",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 14,
+      "failed_assertions": 8,
+      "example": {
+        "gate": "expressions",
+        "name": "duplicated-cond",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 15,
+      "failed_assertions": 10,
+      "example": {
+        "gate": "expressions",
+        "name": "duplicated-branches",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 16,
+      "failed_assertions": 50,
+      "example": {
+        "gate": "expressions",
+        "name": "shift-negative-value",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 17,
+      "failed_assertions": 11,
+      "example": {
+        "gate": "expressions",
+        "name": "pointer-arith",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 18,
+      "failed_assertions": 9,
+      "example": {
+        "gate": "expressions",
+        "name": "nested-externs",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 19,
+      "failed_assertions": 9,
+      "example": {
+        "gate": "expressions",
+        "name": "float-equal",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 20,
+      "failed_assertions": 29,
+      "example": {
+        "gate": "contracts",
+        "name": "write-init",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 21,
+      "failed_assertions": 38,
+      "example": {
+        "gate": "contracts",
+        "name": "sizeof-pointer",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 22,
+      "failed_assertions": 28,
+      "example": {
+        "gate": "contracts",
+        "name": "nonnull",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 23,
+      "failed_assertions": 98,
+      "example": {
+        "gate": "contracts",
+        "name": "format-custom",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 24,
+      "failed_assertions": 66,
+      "example": {
+        "gate": "contracts",
+        "name": "deprecated-typedef",
+        "target": "x86_64"
+      }
+    },
+    {
+      "item": 25,
+      "failed_assertions": 40,
+      "example": {
+        "gate": "contracts",
+        "name": "wur-member",
+        "target": "x86_64"
+      }
+    }
+  ]
+}
