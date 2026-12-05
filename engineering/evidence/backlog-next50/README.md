@@ -8,17 +8,22 @@ interpreting counts or timing ratios.
 
 ## Acceptance status
 
-The complete hosted audit of `4e5bbefb6f1c` is red (25 success / three skipped /
-three failed), notwithstanding its successful exact-trio timing lane. The
-receipts below predate the i686 scratch, x87 byte-image and load-snapshot
-repairs currently being validated. They must not be relabelled as final-head
-correctness acceptance. See the campaign plan and adverse-case review for
-the reproduced defects, controls and remaining hosted gate.
+`40dfbd0` has a complete green hosted audit: 28 successful checks, three
+intentional skips, 130 notices and zero warning/failure annotations. Both
+corpus lanes pass. The red `4e5bbef` audit remains available. The subsequent
+iterative-provenance/alias-proof and measurement follow-up has passing targeted
+units and Clippy; its normal build/timings/final-head CI are still pending.
+A historical green head is not final acceptance of later edits.
 
 ## Receipts
 
 | File | What it proves / limitation |
 |---|---|
+| `hosted-4e5bbefb6f1c-*`, `hosted-40dfbd0c4885-*` | Complete compact red/green check audits, losslessly recovered exact-trio/library-ROI receipts and verified source-tree/compiler/hash manifests. Per-compiler timing-quality warnings remain in the raw reports. |
+| `repair-runtime-{red,green}.json`, `repair-{pre-fix,pre-followup}-identity.json` | Warning-free red/green model controls with executable/source/compiler hashes. Each receipt retains its actual fixture revision; the exact-literal follow-up is not retroactively attributed to an older run. |
+| `repair-native-green.json`, `repair-cross-green.json` | First corrected compiler: 2,159 native checks and 28 four-ISA runs, including new PIC/model and long-double value-byte coverage. |
+| `repair-proof.json` | Original scalar snapshot failure, GDB scratch clobber, passing targeted tests/corpus selections and the warning-denying follow-up Clippy result; explicit limitations and fixture corrections. |
+| `provenance-experiment.json` | Reproducible old/new helper model, 20,736 graph controls, stack red/green witness and all nine paired timings for each of six depth/order combinations. Not whole-compiler or generated-program performance. |
 | `baseline-identity.json` | Preserved base/tree and six executable identities; artifacts themselves stay outside Git. |
 | `checks.json` | 2,031 successful local native, guard-page, four-driver mechanism, baseline and policy checks. All 60 baseline witnesses retain the original calls. |
 | `cross-runtime.json` | 28 successful baseline/candidate/disabled executions on four ISAs, 60 kernels × nine rows plus exhaustive/adverse byte, bounds, side-effect and zero-count I/O controls. ARM/RISC-V use QEMU, not physical-hardware timing. |

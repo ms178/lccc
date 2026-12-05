@@ -38,6 +38,7 @@
   "zlib_ng_adler32_combine": "-DPASSES=10000",
   "zlib_ng_crc32_combine": "-DPASSES=128",
   "zlib_ng_compare256": "-DPASSES=32",
+  "zlib_ng_compare256_scaled": "-DPASSES=32",
   "zlib_ng_huffman_heap": "-DPASSES=8",
   "expat_xml_scan": "-DXML_SIZE=16384 -DPASSES=4",
   "expat_siphash24": "-DPASSES=1000",
@@ -50,6 +51,7 @@
   "linux_rbtree": "-DNODE_COUNT=1024 -DLOOKUP_ROUNDS=2",
   "zstd_count": "-DBUFFER_SIZE=16384 -DQUERY_COUNT=1024 -DPASSES=2",
   "lz4_compress": "-DSRC_SIZE=16384 -DPASSES=2",
+  "lz4_compress_scaled": "-DSRC_SIZE=16384 -DPASSES=2",
   "lz4_match_extend": "-DSRC_SIZE=16384 -DPASSES=2 -DMATCH_RICH=1",
   "glibc_strstr": "-DHAYSTACK_LEN=16384 -DQUERY_COUNT=32 -DPASSES=2",
   "volatile_reduce": "-DVOLATILE_REDUCE_TRIPS=4096",
@@ -63,6 +65,7 @@
   "zlib_ng_slide_hash": "-DWSIZE=8192 -DHASH_BITS=13 -DPASSES=4",
   "expat_utf8_content": "-DDOC_CAP=16384 -DPASSES=4",
   "sqlite_vdbe_serial": "-DNUM_RECORDS=1024 -DPASSES=2",
+  "sqlite_vdbe_serial_scaled": "-DNUM_RECORDS=1024 -DPASSES=2",
   "linux_xxhash64": "-DBUF_SIZE=16384 -DPASSES=4",
   "glibc_dl_hash": "-DNSYMS=1024 -DNQUERIES=2048 -DPASSES=2"
 }

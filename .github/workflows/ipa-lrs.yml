@@ -139,7 +139,7 @@ jobs:
       - name: Remeasure current runtime ROI shortlist without claiming application wins
         run: |
           python3 tests/benchmark/run_benchmarks.py \
-            --only zlib_ng_compare256,zlib_ng_huffman_heap,gzip_longest_match,lz4_compress,expat_xml_scan,sqlite_vdbe_serial \
+            --only zlib_ng_compare256,zlib_ng_huffman_heap,gzip_longest_match,lz4_compress,expat_xml_scan,sqlite_vdbe_serial,zlib_ng_compare256_scaled,lz4_compress_scaled,sqlite_vdbe_serial_scaled \
             --compilers lccc,gcc,clang,icx --lccc target/fastbuild/lccc --gcc gcc-16 \
             --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --icx "$LCCC_ICX_BIN" \
             --reps 9 --strict --json target/library-roi-controls.json

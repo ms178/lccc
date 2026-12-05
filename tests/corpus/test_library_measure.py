@@ -35,6 +35,33 @@ class LibraryMeasureTests(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         correctness.checked(['unused'], expected_stdout=expected)
 
+    def test_every_oracle_runs_the_host_interactions_with_exact_output(self):
+        arms = [(role, 'compiler-' + role, {'ARM': role})
+                for role in ['candidate', 'disabled', 'gcc', 'clang', 'icx']]
+        commands = []
+        def fake_run(command, env, output=False):
+            commands.append((command, env))
+            if output:
+                name = str(command[0])
+                return ('OK long double image\n' if 'long_double' in name else 'OK 0\n'), 1
+            return '', 1
+        with patch.object(m, 'run', side_effect=fake_run), patch.object(m, 'sha', return_value='digest'):
+            rows = m.validate_interactions(Path('/unused'), arms, {})
+        self.assertEqual(len(rows), 80)
+        self.assertEqual({row['role'] for row in rows}, {arm[0] for arm in arms})
+        self.assertEqual(len(commands), 160)
+        self.assertTrue(all(row['passed'] and '-Werror' in row['flags'] for row in rows))
+        self.assertTrue(all(row['environment'] == {'ARM': row['role']} for row in rows))
+
+    def test_interaction_wrong_success_output_and_process_failure_are_refused(self):
+        for response in ['FAIL long double image\n', '', 'OK long double image\nextra\n']:
+            with self.subTest(response=response), \
+                 patch.object(m, 'run', return_value=(response, 1)), \
+                 patch.object(m, 'sha', return_value='digest'), self.assertRaises(ValueError):
+                m.validate_interactions(Path('/unused'), [('candidate', 'unused', {})], {})
+        with patch.object(m, 'run', side_effect=RuntimeError('compiler warning')), self.assertRaises(RuntimeError):
+            m.validate_interactions(Path('/unused'), [('candidate', 'unused', {})], {})
+
     def test_effect_representatives_are_unique_and_cover_all_rules(self):
         representatives = m.representatives()
         self.assertEqual(len(representatives), len({c.effect for c in m.CASES}))

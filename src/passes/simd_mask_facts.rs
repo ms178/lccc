@@ -1124,34 +1124,45 @@ struct ImageWindow {
 
 /// Definition-graph root of an SSA value, following `Copy` and
 /// `GetElementPtr` (ANY offset, including variable) with an unbounded walk,
-/// memoization and cycle detection.  A free function so `Facts::new` can build
-/// the mention index before a `Facts` value exists.  Only these two opcodes
+/// memoization and cycle detection. An explicit, reused path replaces the
+/// recursive call stack and its separate visited hash set: even reverse-layout
+/// deep chains use constant host stack space. Only these two opcodes
 /// preserve provenance: a phi, select, cast, load or call result deliberately
 /// does not, which is what makes the non-escape proof fail closed.
 fn root_of(
     v: u32,
     defs: &FxHashMap<Value, &Instruction>,
     memo: &mut FxHashMap<u32, Option<u32>>,
-    visiting: &mut FxHashSet<u32>,
+    path: &mut Vec<u32>,
 ) -> Option<u32> {
-    if let Some(cached) = memo.get(&v) {
-        return *cached;
-    }
-    if !visiting.insert(v) {
-        return None; // provenance cycle: refuse
-    }
-    let result = match defs.get(&Value(v)) {
-        Some(Instruction::Alloca { dest, .. }) => Some(dest.0),
-        Some(Instruction::Copy {
-            src: Operand::Value(next),
-            ..
-        }) => root_of(next.0, defs, memo, visiting),
-        Some(Instruction::GetElementPtr { base, .. }) => root_of(base.0, defs, memo, visiting),
-        _ => None,
+    debug_assert!(path.is_empty());
+    let mut current = v;
+    let root = loop {
+        if let Some(&known) = memo.get(&current) {
+            break known;
+        }
+        // A pending node is also a sound negative result if a cycle closes.
+        // The explicit path is drained before another query can observe it.
+        memo.insert(current, None);
+        path.push(current);
+        match defs.get(&Value(current)) {
+            Some(Instruction::Alloca { dest, .. }) => break Some(dest.0),
+            Some(Instruction::Copy {
+                src: Operand::Value(next),
+                ..
+            }) => current = next.0,
+            Some(Instruction::GetElementPtr { base, .. }) => current = base.0,
+            _ => break None,
+        }
     };
-    visiting.remove(&v);
-    memo.insert(v, result);
-    result
+    if root.is_some() {
+        for value in path.drain(..) {
+            memo.insert(value, root);
+        }
+    } else {
+        path.clear(); // every path entry already holds the negative result
+    }
+    root
 }
 
 /// Is this instruction a recognized CONSTANT producer that writes an object
@@ -1194,13 +1205,13 @@ fn build_mention_index(
     let mut escaping = FxHashSet::default();
     let mut constant_bases = FxHashSet::default();
     let mut memo: FxHashMap<u32, Option<u32>> = FxHashMap::default();
-    let mut cycle: FxHashSet<u32> = FxHashSet::default();
+    let mut path = Vec::new();
     let mut touched: Vec<u32> = Vec::with_capacity(4);
     for (block_id, block) in func.blocks.iter().enumerate() {
         for (index, inst) in block.instructions.iter().enumerate() {
             touched.clear();
             for id in inst.used_values() {
-                if let Some(b) = root_of(id, defs, &mut memo, &mut cycle) {
+                if let Some(b) = root_of(id, defs, &mut memo, &mut path) {
                     if !touched.contains(&b) {
                         touched.push(b);
                     }
@@ -1214,7 +1225,7 @@ fn build_mention_index(
             }
         }
         for id in block.terminator.used_values() {
-            if let Some(b) = root_of(id, defs, &mut memo, &mut cycle) {
+            if let Some(b) = root_of(id, defs, &mut memo, &mut path) {
                 escaping.insert(b);
             }
         }
@@ -1307,6 +1318,15 @@ impl<'a> Facts<'a> {
                 used.extend(inst.used_values());
             }
             used.extend(block.terminator.used_values());
+        }
+        // Removing only a redefined pointer's fact would make its writes
+        // disappear from the mention index, falsely proving OTHER objects
+        // constant or dead. Malformed/non-SSA input must invalidate the whole
+        // definition-dependent snapshot, not just the ambiguous value. This
+        // branch costs no folds for valid SSA and needs no alias fixed point.
+        if !ambiguous.is_empty() {
+            defs.clear();
+            sites.clear();
         }
         let (mentions, escaping, constant_bases) = build_mention_index(func, &defs);
         let volatile_effects = func.blocks.iter().any(|block| {
@@ -1613,9 +1633,9 @@ impl<'a> Facts<'a> {
         &self,
         v: u32,
         memo: &mut FxHashMap<u32, Option<u32>>,
-        visiting: &mut FxHashSet<u32>,
+        path: &mut Vec<u32>,
     ) -> Option<u32> {
-        root_of(v, &self.defs, memo, visiting)
+        root_of(v, &self.defs, memo, path)
     }
 
     /// Byte image of a non-vector SSA value produced by a scalar `Load` from
@@ -3163,7 +3183,7 @@ fn prune_dead_private_writes(func: &mut IrFunction) -> usize {
 fn dead_private_writes(facts: &Facts<'_>) -> Vec<(usize, usize)> {
     let mut bases: FxHashSet<u32> = FxHashSet::default();
     let mut memo: FxHashMap<u32, Option<u32>> = FxHashMap::default();
-    let mut cycle: FxHashSet<u32> = FxHashSet::default();
+    let mut path = Vec::new();
     for block in &facts.func.blocks {
         for inst in &block.instructions {
             if let Instruction::Alloca {
@@ -3217,10 +3237,10 @@ fn dead_private_writes(facts: &Facts<'_>) -> Vec<(usize, usize)> {
             } = inst
             {
                 let d = facts
-                    .base_of_value(dest.0, &mut memo, &mut cycle)
+                    .base_of_value(dest.0, &mut memo, &mut path)
                     .filter(|b| bases.contains(b));
                 let s = facts
-                    .base_of_value(src.0, &mut memo, &mut cycle)
+                    .base_of_value(src.0, &mut memo, &mut path)
                     .filter(|b| bases.contains(b));
                 if let Some(db) = d {
                     if s == Some(db) || *copy_len == 0 || *copy_len > MAX_IMAGE {
@@ -3255,7 +3275,7 @@ fn dead_private_writes(facts: &Facts<'_>) -> Vec<(usize, usize)> {
                     || legacy_blend_shape(*op).is_some()
                 {
                     let d = facts
-                        .base_of_value(dp.0, &mut memo, &mut cycle)
+                        .base_of_value(dp.0, &mut memo, &mut path)
                         .filter(|b| bases.contains(b));
                     // `remove_instructions` has no dangling-use check.  If
                     // this intrinsic's SSA result still has a user, deleting
@@ -3272,7 +3292,7 @@ fn dead_private_writes(facts: &Facts<'_>) -> Vec<(usize, usize)> {
                     for arg in args {
                         if let Operand::Value(v) = arg {
                             if let Some(sb) = facts
-                                .base_of_value(v.0, &mut memo, &mut cycle)
+                                .base_of_value(v.0, &mut memo, &mut path)
                                 .filter(|b| bases.contains(b))
                             {
                                 veto.insert(sb);
@@ -3285,7 +3305,7 @@ fn dead_private_writes(facts: &Facts<'_>) -> Vec<(usize, usize)> {
 
             let mut touched: Vec<u32> = Vec::with_capacity(2);
             for id in inst.used_values() {
-                if let Some(b) = facts.base_of_value(Value(id).0, &mut memo, &mut cycle) {
+                if let Some(b) = facts.base_of_value(Value(id).0, &mut memo, &mut path) {
                     if bases.contains(&b) && !touched.contains(&b) {
                         touched.push(b);
                     }
@@ -3303,14 +3323,14 @@ fn dead_private_writes(facts: &Facts<'_>) -> Vec<(usize, usize)> {
                     ptr,
                     volatile: false,
                     ..
-                } => facts.base_of_value(ptr.0, &mut memo, &mut cycle),
+                } => facts.base_of_value(ptr.0, &mut memo, &mut path),
                 Instruction::Intrinsic {
                     op, args, dest_ptr, ..
                 } if whole_store_width(*op).is_some() && args.len() >= 2 => match args[1] {
                     Operand::Value(p) => {
-                        let b = facts.base_of_value(p.0, &mut memo, &mut cycle);
+                        let b = facts.base_of_value(p.0, &mut memo, &mut path);
                         let dest_ok = dest_ptr
-                            .is_none_or(|d| facts.base_of_value(d.0, &mut memo, &mut cycle) == b);
+                            .is_none_or(|d| facts.base_of_value(d.0, &mut memo, &mut path) == b);
                         if dest_ok { b } else { None }
                     }
                     _ => None,
@@ -3319,7 +3339,7 @@ fn dead_private_writes(facts: &Facts<'_>) -> Vec<(usize, usize)> {
             };
             let derivation_base: Option<u32> = match inst {
                 Instruction::Copy { dest, .. } | Instruction::GetElementPtr { dest, .. } => {
-                    facts.base_of_value(dest.0, &mut memo, &mut cycle)
+                    facts.base_of_value(dest.0, &mut memo, &mut path)
                 }
                 _ => None,
             };
@@ -3338,7 +3358,7 @@ fn dead_private_writes(facts: &Facts<'_>) -> Vec<(usize, usize)> {
 
         // A terminator that names the address lets it escape.
         for id in block.terminator.used_values() {
-            if let Some(b) = facts.base_of_value(Value(id).0, &mut memo, &mut cycle) {
+            if let Some(b) = facts.base_of_value(Value(id).0, &mut memo, &mut path) {
                 if bases.contains(&b) {
                     veto.insert(b);
                 }

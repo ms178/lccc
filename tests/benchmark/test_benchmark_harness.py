@@ -110,6 +110,25 @@ class DurationSensitivityTests(unittest.TestCase):
 
 
 class BenchmarkHarnessTests(unittest.TestCase):
+    def test_duration_controls_keep_originals_and_merge_one_pass_override(self):
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import callgrind_corpus as corpus
+        sizes = json.loads((ROOT / 'tests/benchmark/callgrind_sizes.json').read_text())
+        by_name = {b.name: b for b in bench.BENCHMARKS}
+        for original, passes in [('zlib_ng_compare256', 65536),
+                                 ('lz4_compress', 3072), ('sqlite_vdbe_serial', 2048)]:
+            with self.subTest(workload=original):
+                source = by_name[original]
+                scaled = by_name[original + '_scaled']
+                self.assertEqual(source.extra_flags, ())
+                self.assertEqual(scaled.sources, source.sources)
+                self.assertEqual(scaled.extra_flags, (f'-DPASSES={passes}',))
+                self.assertFalse(scaled.ci_sharded)
+                self.assertIn('duration-control', scaled.tags)
+                flags = corpus.workload_flags(scaled, sizes[scaled.name])
+                self.assertEqual(flags, corpus.workload_flags(source, sizes[original]))
+                self.assertEqual(sum(f.startswith('-DPASSES=') for f in flags), 1)
+
     def test_instrumentation_merges_identity_with_explicit_size_overrides(self):
         sys.path.insert(0, str(ROOT / 'scripts'))
         import callgrind_corpus as corpus

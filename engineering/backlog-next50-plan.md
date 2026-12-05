@@ -3,44 +3,67 @@
 Base: `dfb6a4e523fa0aa6e92cb0746b3d8571cbd3f357`, tree
 `d9490c04839d012c6d1c6c91a9930ac39ce9aa23` (merged PR #1230).
 This is a **new campaign**, not the prior 25-effect delivery in
-`backlog-50-plan.md`. The target is 50 distinct new effects. Selection is
-still being screened; the number of test cases, function aliases, target
-widths and assertions is **not** a completion count.
+`backlog-50-plan.md`. The selected slice is 50 distinct bounded library rules, as recorded in the
+ledger. The number of test cases, function aliases, target widths and
+assertions is **not** a completion count or a count of parent programmes.
 
-## Current correctness repair (supersedes historical local acceptance below)
+## Current repair and follow-up acceptance
 
-The complete hosted audit of `4e5bbefb6f1cc54aca592e21d5b8e856fe7a63ce`
-is **red**: 25 successful checks, three skipped and three failed (SSA corpus,
-assertion-enabled corpus, and their aggregate). Its exact-trio performance
-receipts are not a substitute for correctness acceptance.
+The complete hosted audit of `40dfbd0c48851662bfeafba4f5ca2b4b4e714adb`
+is **green**: 28 successful checks, three intentional skips, 130 notices and
+zero warning/failure annotations. Both the SSA and assertion-enabled corpus
+lanes pass. This supersedes the red `4e5bbef` audit (25 success / three skip /
+three failures), whose raw results are retained. The old assertion-corpus
+artifact was transport-blocked; its specific historical failure is not guessed.
 
-Two corpus defects have been reproduced with warning-free baseline/GCC/
-candidate/disabled controls: x87 object bytes were confused with internal
-binary128 in `maskfacts`, and a late i686 pointer spill invalidated the earlier
-ECX scratch proof. GDB observed the live word `0x1003` overwritten by the
-staged pointer `0xffffd628`. A new direct proof test also exposed scalar load
-images incorrectly observing a later write. Corrections and regressions are
-being pushed promptly for hosted validation, not labelled accepted yet:
+The first corrected local compiler passes 16 strict baseline/GCC/candidate/
+disabled controls, 2,159 native/mechanism/policy checks, 28 four-ISA runs
+including long-double images, and all six selected original/new corpus cases
+with SSA and allocation validation enabled. The original snapshot failure and
+GDB's ECX clobber, as well as the fixes, are in `repair-proof.json`.
 
-- Revalidate final i686 homes after every allocation/eviction authority;
-  demote whole copy/applied-phi classes to a monotone fixpoint. Retain the
-  hot-web/refinement and bounded-library optimizations.
-- Refuse target-independent F128/LongDouble and segment-overridden byte
-  images; anchor scalar/vector image proofs at their unique producers.
-  Repeated definitions cannot resurrect an ambiguous producer.
-- Exercise both data models, PIC policies and optimization levels against
-  exact GCC 16.2 and preserved baseline/disabled controls, plus four-ISA
-  long-double value-byte execution. Require exact program output, no
-  diagnostics, and successful exit; add harness rejection tests.
-- Surface assertion-enabled corpus diagnostics through Checks annotations.
-  The old artifact download is transport-blocked, so its detailed cause is
-  still unverified and is not silently equated with the two SSA failures.
+- Final i686 homes are revalidated after all allocation/eviction authorities;
+  whole copy/applied-phi classes are demoted to a monotone fixpoint. No
+  hot-web/refinement or library transformation is disabled.
+- F128/LongDouble and segment-overridden target-independent images refuse.
+  Scalar/vector/computed-intrinsic images use producer coordinates, not a
+  later consumer's memory state. Obsolete consumer parameters were removed
+  after Clippy identified them; no warning was suppressed.
+- The cross fixture uses the exact literal for 2^63+1, avoiding an incidental
+  `__addtf3` dependency under freestanding O0. It still fails in the old
+  compiler and passes all four targets; arithmetic itself was not this gate's
+  contract. The original arithmetic-bearing corpus regression remains tested.
 
-Targeted fastbuild tests and runtime validation are in progress with 8 GiB
-swap; no full local CI is run. Latest main was fetched and remains the base
-above. Final acceptance requires all final-head hosted checks and annotation
-audit, followed by a strict-replay patch snapshot. No external reviewer or
-universal-optimality approval is claimed.
+The subsequent bounded-proof follow-up has **120 image / 205 allocator /
+22 library / 108 policy** targeted units and warning-denying Clippy passing
+(selections overlap). It additionally:
+
+- Invalidates the complete definition-dependent snapshot on duplicate IDs;
+  deleting only an ambiguous pointer's fact could hide its aliasing writes
+  or readers from other objects' proofs.
+- Replaces recursive provenance with a reused iterative path, removing the
+  separate visited hash set. Actual IR tests cover a 100,000-node chain and
+  cycle on a 128-KiB stack and all 20,736 four-node functional graphs.
+- Measures the helper alternative separately: nine randomized paired samples
+  on the small graph model give new/old medians **0.583–0.812** for forward and
+  reverse 32/256/2048-node queries. The old helper overflows the constrained
+  probe stack; the iterative helper passes. These are NOT whole-compiler or
+  generated-program speedups; `provenance-experiment.json` preserves scope,
+  source and every sample.
+- Adds 80 mandatory hosted host-CPU interaction checks with the exact GCC /
+  Clang / ICX trio plus candidate/disabled arms; 64 available local controls
+  pass. Native/cross gates still own the m32 and non-x86 coverage.
+- Keeps all six original ROI workloads and adds separately identified longer
+  compare256/LZ4/SQLite controls after their original hosted medians fell below
+  20 ms. No old sample, MAD outlier or failure is deleted, and no threshold is
+  relaxed. The three local correctness-only duration controls pass.
+
+The follow-up normal build, timings and its own final-head hosted audit are
+still pending; the preceding green head is not substituted for them. Latest
+main remains the stated base. Fastbuild, 8-GiB swap and targeted local tests
+only are used. Patch snapshots are archived and strictly replayed after each
+push. No external approval, universal optimum or exhaustive absence of bugs
+is asserted.
 
 ## Selection method
 
@@ -129,7 +152,7 @@ base-to-head `ms178-1.patch` with archived snapshots after validated fixes.
 The old `ms178-1.patch` is the finished previous delivery. Do not relabel that
 artifact as this campaign or replace it with an empty baseline diff.
 
-## Expanded tranche — correctness accepted, performance acceptance pending
+## Historical initial tranche (pre-repair evidence)
 
 The integrated expansion now covers 60 fixtures grouped into 50 **candidate**
 effect IDs. This grouping is a screening ledger, not a completed-50 claim.

@@ -6,34 +6,55 @@ in [backlog-next50-ledger.md](backlog-next50-ledger.md). Hosted final-head
 acceptance is still pending; local partial comparisons are not substituted
 for the required exact GCC/Clang/ICX gate.
 
-## Newly reproduced correctness failures — repair validation pending
+## Corpus repair and deeper proof review
 
-The full hosted audit of head `4e5bbefb6f1c` failed, despite the earlier
-focused results below. The candidate's new small comparisons exposed two
-pre-existing downstream defects; disabling this pass would hide, not repair,
-them. GDB traced an i686 ECX value clobber after a late pointer spill. The
-allocator now revalidates final homes to a monotone whole-class fixpoint,
-after hot-web steals, overlap repair and explicit bisection drops. A one-shot
-scan is insufficient because demoting a load destination can change another
-load's scratch requirements. Non-i686 targets return immediately.
+The red `4e5bbef` corpus is superseded by the complete **green `40dfbd0`**
+hosted audit: 28 success / three intentional skips, zero warning/failure
+annotations. The raw red and green audits and exact-trio receipts are kept.
+Both corpus lanes pass; the unavailable old assertion log is not invented.
 
-`maskfacts` also treated internal binary128 constants as x87 memory images.
-The repair refuses F128 stores/loads as well as LongDouble constants, so
-zero and scalar-copy spellings cannot bypass the type guard. Segment
-overrides cannot name the proven alloca. A new direct snapshot test found a
-third defect: a scalar load observed a write made after that load. Producer
-coordinates now anchor scalar/vector/computed-intrinsic images; ambiguous
-SSA definitions have neither a definition fact nor a producer coordinate,
-even after a third redefinition. These are correctness repairs, not extra
-effects in the 50-rule ledger.
+GDB traced i686's ECX value `0x1003` being overwritten by the staged pointer
+`0xffffd628` after a late pointer spill. The final proof now recomputes actual
+emission hazards after hot-web steals, overlap repair and explicit drops,
+demoting whole copy/applied-phi classes to a monotone fixpoint. One scan is
+insufficient: evicting a load destination can create a new staging write.
+New tests exercise that cascade, the real birth exemption, block-entry live-in
+values in out-of-order block layout, phi classes, idempotence and isolation
+from other targets. Non-i686 targets return immediately. Disabling stealing,
+GVN or the bounded library pass would conceal the seam, not repair it.
 
-The original runtime failures have clean baseline/GCC/disabled controls.
-New whole-pipeline matrices cover optimization/data-model/PIC combinations,
-and the four-ISA gate now executes every long-double value byte (excluding
-unspecified x87 padding). Results for this repair are still pending; the
-historical assertion-corpus detail is transport-blocked and remains a
-separate acceptance obligation. No claim that all defects have been found
-or that any implementation is universally optimal is made.
+`maskfacts` confused internal binary128 with x87 bytes. Refusing both the
+LongDouble constant and the F128 load/store type closes zero/copy bypasses;
+segment overrides cannot name a proven default-address-space alloca. A direct
+red test also proved a scalar load observing a later write. Scalar/vector/
+computed-intrinsic images now use unique producer coordinates. The new vector
+fixture initially had wrong store-operand order; correcting that fixture kept
+its assertion intact. Its full 117-test run then passed.
+
+The deeper follow-up rejects the **whole definition-dependent snapshot** when
+IDs are redefined. Merely dropping the ambiguous pointer would hide its write
+or reader from another object's proof. Valid SSA loses no facts through this
+branch; recovering non-SSA may-alias sets would add a global analysis without
+a demonstrated benefit. Positive unique-ID and negative aliased-read/write
+controls cover two and three definitions.
+
+Provenance no longer recurses or maintains a second visited hash table. A
+reused path and provisional negative cache entries handle cycles and are
+fully resolved/cleared before returning. Actual-IR tests cover 100,000-node
+chains/cycles on 128 KiB of stack, and 20,736 small graphs with an independent
+oracle and both query orders. A separate model probe first reproduces the old
+stack overflow, then passes with the proposed helper. Nine randomized paired
+samples give **0.583–0.812×** helper time across six depth/order combinations.
+The model enum is smaller than the real IR: this is NOT a whole-compiler or
+application speedup. Both code bodies and every sample are retained.
+
+This follow-up passes 120 image / 205 allocator / 22 library / 108 policy
+units and warning-denying Clippy. Native first-repair validation is 2,159 checks
+plus 28 cross-ISA runs and six selected corpus cases. The normal follow-up
+build and final-head hosted audit are still pending. Further oracle matrices
+and longer-duration ROI controls preserve, rather than overwrite, old results.
+No exhaustive defect-absence or universally fastest-implementation claim is
+made, and no outside engineer's approval is fabricated.
 
 ## Design decisions and alternatives
 

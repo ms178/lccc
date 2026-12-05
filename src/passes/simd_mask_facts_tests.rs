@@ -1355,9 +1355,9 @@ fn deep_gep_chains_stay_attributed_to_their_root() {
     f.next_value_id = 200;
     let facts = Facts::new(&f);
     let mut memo = FxHashMap::default();
-    let mut cycle = FxHashSet::default();
+    let mut path = Vec::new();
     assert_eq!(
-        facts.base_of_value(cur.0, &mut memo, &mut cycle),
+        facts.base_of_value(cur.0, &mut memo, &mut path),
         Some(0),
         "a 40-link derivation lost its root"
     );
@@ -7416,6 +7416,9 @@ fn scalar_and_vector_load_images_are_anchored_at_the_load() {
 #[test]
 fn image_producer_positions_refuse_redefined_value_ids() {
     let (mut f, _) = anchored_memcpy_function(false);
+    let unique = Facts::new(&f);
+    assert!(unique.defs.contains_key(&Value(0)));
+    assert!(unique.sites.contains_key(&Value(0)));
     // A redefined address/value has no unique producer position. In
     // particular the third definition must not resurrect the last writer.
     f.blocks[0].instructions.extend([
@@ -7426,6 +7429,160 @@ fn image_producer_positions_refuse_redefined_value_ids() {
     let facts = Facts::new(&f);
     assert!(!facts.defs.contains_key(&Value(480)));
     assert!(!facts.sites.contains_key(&Value(480)));
-    assert!(facts.defs.contains_key(&Value(0)));
-    assert!(facts.sites.contains_key(&Value(0)));
+    assert!(facts.defs.is_empty());
+    assert!(facts.sites.is_empty());
+}
+
+#[test]
+fn redefined_pointer_cannot_hide_an_aliasing_write_or_read() {
+    for definitions in 1..=3 {
+        for indirect_read in [false, true] {
+            let mut f = IrFunction::new("ambiguous_alias".into(), IrType::U32, vec![], false);
+            let mut body = vec![
+                alloca(Value(0), 4, false, false),
+                typed_store(Value(0), IrConst::I32(0x80808080u32 as i32), IrType::U32),
+            ];
+            for _ in 0..definitions {
+                body.push(copy(Value(1), Operand::Value(Value(0))));
+            }
+            body.push(byte_store(Value(1), 0x7f, false));
+            body.push(scalar_load(
+                Value(2),
+                Value(u32::from(indirect_read)),
+                IrType::U32,
+                false,
+                AddressSpace::Default,
+            ));
+            f.blocks.push(block(
+                body,
+                Terminator::Return(Some(Operand::Value(Value(2)))),
+                true,
+            ));
+            f.next_value_id = 3;
+            let facts = Facts::new(&f);
+            let mut budget = MAX_WORK;
+            let image = facts.object_image(
+                Value(0),
+                0,
+                4,
+                0,
+                f.blocks[0].instructions.len() - 1,
+                &mut budget,
+                &mut Vec::new(),
+            );
+            if definitions == 1 {
+                assert_eq!(image.unwrap().as_slice(), &[0x7f, 0x80, 0x80, 0x80]);
+            } else {
+                assert!(
+                    image.is_none(),
+                    "a hidden aliasing write supplied a stale image"
+                );
+            }
+            assert!(
+                dead_private_writes(&facts).is_empty(),
+                "an ambiguous pointer hid the reader of an initialization"
+            );
+        }
+    }
+}
+
+#[test]
+fn root_walk_is_stack_bounded_for_deep_reverse_queries_and_cycles() {
+    // The compiler may see block storage in a different order from the CFG.
+    // Querying the deepest derivation first must not consume one host stack
+    // frame per definition. Use the ACTUAL IR and production helper here.
+    std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(|| {
+            const DEPTH: u32 = 100_000;
+            let mut instructions = vec![alloca(Value(0), 1, false, false)];
+            for id in 1..=DEPTH {
+                instructions.push(if id % 2 == 0 {
+                    gep(Value(id), Value(id - 1), Operand::Const(IrConst::I64(0)))
+                } else {
+                    copy(Value(id), Operand::Value(Value(id - 1)))
+                });
+            }
+            let mut memo = FxHashMap::default();
+            let mut path = Vec::new();
+            {
+                let defs = instructions
+                    .iter()
+                    .map(|i| (i.dest().unwrap(), i))
+                    .collect();
+                assert_eq!(root_of(DEPTH, &defs, &mut memo, &mut path), Some(0));
+                assert_eq!(memo.len(), DEPTH as usize + 1);
+                assert!(path.is_empty());
+            }
+            instructions[0] = copy(Value(0), Operand::Value(Value(DEPTH)));
+            let defs = instructions
+                .iter()
+                .map(|i| (i.dest().unwrap(), i))
+                .collect();
+            memo.clear();
+            assert_eq!(root_of(DEPTH, &defs, &mut memo, &mut path), None);
+            assert_eq!(memo.len(), DEPTH as usize + 1);
+            assert!(path.is_empty());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn iterative_root_cache_matches_all_small_functional_graphs() {
+    const N: usize = 4;
+    // Alloca, non-address constant, Copy/GEP to every node or an undefined ID.
+    const CHOICES: usize = 2 + 2 * (N + 1);
+    for mut code in 0..CHOICES.pow(N as u32) {
+        let instructions: Vec<_> = (0..N)
+            .map(|id| {
+                let choice = code % CHOICES;
+                code /= CHOICES;
+                match choice {
+                    0 => alloca(Value(id as u32), 1, false, false),
+                    1 => copy(Value(id as u32), Operand::Const(IrConst::I64(0))),
+                    x if x < 2 + N + 1 => {
+                        copy(Value(id as u32), Operand::Value(Value((x - 2) as u32)))
+                    }
+                    x => gep(
+                        Value(id as u32),
+                        Value((x - 2 - N - 1) as u32),
+                        Operand::Const(IrConst::I64(0)),
+                    ),
+                }
+            })
+            .collect();
+        let defs = instructions
+            .iter()
+            .map(|i| (i.dest().unwrap(), i))
+            .collect();
+        for reverse in [false, true] {
+            let mut memo = FxHashMap::default();
+            let mut path = Vec::new();
+            for start in (0..N).map(|i| if reverse { N - 1 - i } else { i }) {
+                // Independent bounded walk: no memoization, no provisional
+                // negative entries, and one local bit per node for cycles.
+                let mut seen = [false; N];
+                let mut current = start;
+                let expected = loop {
+                    if current >= N || seen[current] {
+                        break None;
+                    }
+                    seen[current] = true;
+                    match &instructions[current] {
+                        Instruction::Alloca { dest, .. } => break Some(dest.0),
+                        Instruction::Copy {
+                            src: Operand::Value(v),
+                            ..
+                        }
+                        | Instruction::GetElementPtr { base: v, .. } => current = v.0 as usize,
+                        _ => break None,
+                    }
+                };
+                assert_eq!(root_of(start as u32, &defs, &mut memo, &mut path), expected);
+                assert!(path.is_empty());
+            }
+        }
+    }
 }

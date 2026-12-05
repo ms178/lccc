@@ -378,7 +378,7 @@ ipa_pta_live_range() (
         --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
         --icx "$icx" --reps 9 --json target/library-fold-measure.json
     python3 tests/benchmark/run_benchmarks.py \
-        --only zlib_ng_compare256,zlib_ng_huffman_heap,gzip_longest_match,lz4_compress,expat_xml_scan,sqlite_vdbe_serial \
+        --only zlib_ng_compare256,zlib_ng_huffman_heap,gzip_longest_match,lz4_compress,expat_xml_scan,sqlite_vdbe_serial,zlib_ng_compare256_scaled,lz4_compress_scaled,sqlite_vdbe_serial_scaled \
         --compilers lccc,gcc,clang,icx --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
         --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --icx "$icx" \
         --reps 9 --strict --json target/library-roi-controls.json

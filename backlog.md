@@ -779,7 +779,10 @@ acceptance is tracked in the plan rather than inferred from a local screen.
 The `4e5bbefb6f1c` hosted corpus exposed i686 stale scratch-allocation and x87
 object-image defects; producer-snapshot review found a further image-proof
 bug. Their root-cause repairs and new native/four-ISA regressions are tracked
-in the plan, not counted as extra effects or accepted before final-head CI.
+in the plan, not counted as extra effects. The complete `40dfbd0` repair audit
+is green (28 success / three intentional skips; no adverse annotations).
+Subsequent iterative-provenance, ambiguous-alias and longer-duration ROI
+follow-ups have separate acceptance rather than inheriting that green head.
 
 The corpus ranking tool could not read five of the six checked-in evidence
 reports (they predate the nested `runtime` schema), so it wrote them off as

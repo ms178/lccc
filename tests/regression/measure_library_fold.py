@@ -157,6 +157,35 @@ def function_sizes(obj):
             if len(m := line.split()) == 4 and m[2] in ('t', 'T') and m[3].startswith('lf_')}
 
 
+def validate_interactions(directory, arms, env):
+    """Run the corpus-discovered seams through every available exact oracle.
+
+    Native/cross correctness gates own the m32 and four-ISA matrices. This
+    hosted matrix supplies the otherwise unavailable exact Clang/ICX arms on
+    the host CPU; a wrong result is never admitted as a timing sample.
+    """
+    rows = []
+    for name, expected in [('memcmp_long_double_image', 'OK long double image\n'),
+                           ('memcmp_spilled_pointer_i686', 'OK 0\n')]:
+        source = ROOT / 'tests/regression' / (name + '.c')
+        for role, compiler, extra_env in arms:
+            for opt in ['-O0', '-O2', '-O3', '-Os']:
+                for mode, pic in [('pic', ['-fPIC', '-pie']),
+                                  ('no-pic', ['-fno-pic', '-fno-pie', '-no-pie'])]:
+                    flags = ['-std=gnu17', '-Wall', '-Wextra', '-Werror', '-m64',
+                             '-fno-fast-math', '-ffp-contract=off', opt, *pic]
+                    exe = directory / f'{name}-{role}-{opt[1:]}-{mode}'
+                    run([compiler, *flags, source, '-o', exe], env | extra_env)
+                    stdout, _ = run([exe], env, output=True)
+                    if stdout != expected:
+                        raise ValueError(f'interaction {name}/{role}/{opt}/{mode}: '
+                                         f'expected {expected!r}, got {stdout!r}')
+                    rows.append(dict(source=str(source.relative_to(ROOT)), source_sha256=sha(source),
+                                     role=role, flags=flags, environment=extra_env,
+                                     executable_sha256=sha(exe), stdout=stdout, passed=True))
+    return rows
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--lccc', default='target/fastbuild/lccc')
@@ -204,6 +233,7 @@ def main():
         cases = representatives()
         with tempfile.TemporaryDirectory(prefix='lccc-library-measure-') as tmp:
             p = Path(tmp); kernels = p / 'kernels.c'; driver = p / 'driver.c'
+            report['interactions'] = validate_interactions(p, arms, env)
             # All five compilers receive this identical source, including
             # ordinary names rather than compiler-specific builtin aliases.
             kernels.write_text(kernel_source(cases))

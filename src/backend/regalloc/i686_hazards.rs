@@ -324,4 +324,200 @@ mod tests {
             });
         }
     }
+
+    #[test]
+    fn final_scratch_repair_includes_applied_phi_classes() {
+        with_machine(3, || {
+            let f = fixture();
+            let mut homes = [(1, PhysReg(4)), (2, PhysReg(5)), (3, PhysReg(4))]
+                .into_iter()
+                .collect();
+            // The caller supplies only already-applied classes. The final
+            // proof must treat this relation exactly like a copy-web union.
+            let pairs = [PhiCoalesceCandidate {
+                phi_dest: 3,
+                backedge_src: 1,
+                block_idx: 0,
+                source_block_idx: 0,
+                source_def_idx: 1,
+                copy_idx: 3,
+            }];
+            assert_eq!(
+                repair(
+                    &f,
+                    &config(),
+                    &compute_live_intervals(&f),
+                    &FxHashSet::default(),
+                    &FxHashMap::default(),
+                    &pairs,
+                    &mut homes
+                ),
+                2
+            );
+            assert_eq!(homes.get(&2), Some(&PhysReg(5)));
+            assert!(!homes.contains_key(&1) && !homes.contains_key(&3));
+        });
+    }
+
+    #[test]
+    fn final_scratch_repair_reaches_cascading_load_destination_fixpoint() {
+        with_machine(3, || {
+            let mut f = fixture();
+            f.blocks[0].instructions.insert(
+                1,
+                Instruction::ParamRef {
+                    dest: Value(6),
+                    param_idx: 1,
+                    ty: IrType::U32,
+                },
+            );
+            f.blocks[0].instructions.insert(
+                4,
+                Instruction::BinOp {
+                    dest: Value(7),
+                    op: IrBinOp::UDiv,
+                    lhs: Operand::Const(IrConst::I32(17)),
+                    rhs: Operand::Value(Value(6)),
+                    ty: IrType::U32,
+                },
+            );
+            f.blocks[0].instructions.push(Instruction::BinOp {
+                dest: Value(8),
+                op: IrBinOp::Xor,
+                lhs: Operand::Value(Value(5)),
+                rhs: Operand::Value(Value(7)),
+                ty: IrType::U32,
+            });
+            f.blocks[0].terminator = Terminator::Return(Some(Operand::Value(Value(8))));
+            f.next_value_id = 9;
+            let live = compute_live_intervals(&f);
+            let config = config();
+            let mut homes = [
+                (0, PhysReg(0)),
+                (6, PhysReg(1)),
+                (1, PhysReg(4)),
+                (2, PhysReg(5)),
+            ]
+            .into_iter()
+            .collect();
+            let clean = clean_load_pointers(&f, &homes, &config.never_materialized);
+            let (ecx, edx) = collect_i686_scratch_hazard_points_refined(
+                &f,
+                &FxHashSet::default(),
+                &clean,
+                Some(&homes),
+                &config.ra_config,
+            );
+            let first = live.intervals.iter().find(|iv| iv.value_id == 1).unwrap();
+            let second = live.intervals.iter().find(|iv| iv.value_id == 2).unwrap();
+            assert!(!overlaps_inclusive_skip_birth_liveness(
+                &live, None, first, &ecx
+            ));
+            assert!(overlaps_inclusive_skip_birth_liveness(
+                &live, None, second, &edx
+            ));
+            // Round one demotes the EDX load destination across division.
+            // That restores ECX staging at the second load; only round two
+            // can discover the newly unsafe first load's ECX home.
+            assert_eq!(
+                repair(
+                    &f,
+                    &config,
+                    &live,
+                    &FxHashSet::default(),
+                    &FxHashMap::default(),
+                    &[],
+                    &mut homes
+                ),
+                2
+            );
+            assert_eq!(homes.len(), 2);
+            assert!(homes.contains_key(&0) && homes.contains_key(&6));
+        });
+    }
+
+    #[test]
+    fn final_scratch_birth_exemption_never_skips_a_block_entry_live_in() {
+        with_machine(3, || {
+            let mut f = IrFunction::new("live_in_scratch".into(), IrType::U32, vec![], false);
+            // Execution order is entry -> definition -> consumer, deliberately
+            // different from block storage order. The first consumer point
+            // is live-in, NOT the value's birth, despite its interval start.
+            f.blocks = vec![
+                BasicBlock {
+                    label: BlockId(0),
+                    instructions: vec![],
+                    terminator: Terminator::Branch(BlockId(2)),
+                    source_spans: vec![],
+                    source_inline_ids: vec![],
+                },
+                BasicBlock {
+                    label: BlockId(1),
+                    instructions: vec![
+                        load(2, 0, IrType::U16),
+                        Instruction::Cast {
+                            dest: Value(3),
+                            src: Operand::Value(Value(1)),
+                            from_ty: IrType::U16,
+                            to_ty: IrType::U32,
+                        },
+                    ],
+                    terminator: Terminator::Return(Some(Operand::Value(Value(3)))),
+                    source_spans: vec![],
+                    source_inline_ids: vec![],
+                },
+                BasicBlock {
+                    label: BlockId(2),
+                    instructions: vec![
+                        Instruction::ParamRef {
+                            dest: Value(0),
+                            param_idx: 0,
+                            ty: IrType::Ptr,
+                        },
+                        load(1, 0, IrType::U16),
+                    ],
+                    terminator: Terminator::Branch(BlockId(1)),
+                    source_spans: vec![],
+                    source_inline_ids: vec![],
+                },
+            ];
+            f.next_value_id = 4;
+            let live = compute_live_intervals(&f);
+            let iv = live.intervals.iter().find(|iv| iv.value_id == 1).unwrap();
+            assert!(live.is_live_in_at_point(1, iv.start));
+            let mut homes = [(1, PhysReg(4))].into_iter().collect();
+            assert_eq!(
+                repair(
+                    &f,
+                    &config(),
+                    &live,
+                    &FxHashSet::default(),
+                    &FxHashMap::default(),
+                    &[],
+                    &mut homes
+                ),
+                1
+            );
+            assert!(homes.is_empty());
+            // A genuine load birth may still use ECX after pointer staging.
+            let mut f = fixture();
+            f.return_type = IrType::U16;
+            f.blocks[0].instructions.truncate(2);
+            f.blocks[0].terminator = Terminator::Return(Some(Operand::Value(Value(1))));
+            let mut homes = [(1, PhysReg(4))].into_iter().collect();
+            assert_eq!(
+                repair(
+                    &f,
+                    &config(),
+                    &compute_live_intervals(&f),
+                    &FxHashSet::default(),
+                    &FxHashMap::default(),
+                    &[],
+                    &mut homes
+                ),
+                0
+            );
+            assert_eq!(homes.get(&1), Some(&PhysReg(4)));
+        });
+    }
 }
