@@ -3102,6 +3102,13 @@ fn has_wide_vector_reg(s: &str) -> bool {
     })
 }
 
+fn has_vex_vector_op(s: &str) -> bool {
+    s.split_whitespace()
+        .next()
+        .is_some_and(|mn| mn.starts_with('v'))
+        && (s.contains("%xmm") || has_wide_vector_reg(s))
+}
+
 fn line_writes_xmm(s: &str, name: &str) -> bool {
     let aliases = |operand: &str| {
         let Some(n) = name.strip_prefix("%xmm") else {
@@ -3219,10 +3226,11 @@ fn forward_xmm_slot_loads(store: &mut LineStore, infos: &mut [LineInfo]) -> bool
                 break;
             }
             let s_j = data_ebp_view(trimmed(store, &infos[j], j), infos[j].ebp_gpr);
-            // This stack-slot parser models only 16-byte XMM accesses. A
-            // YMM/ZMM memory operation may overlap the slot at a different
-            // displacement, so stop rather than forwarding across it.
-            if has_wide_vector_reg(&s_j) {
+            // This stack-slot parser models only the legacy vector moves it
+            // recognizes. A VEX memory operation may be 16 or 32 bytes and
+            // may overlap the slot at a different displacement, so stop
+            // rather than forwarding across it.
+            if has_vex_vector_op(&s_j) {
                 break;
             }
 
@@ -3706,11 +3714,11 @@ fn slot_exclusive_to_pair(
             continue;
         }
         let s = trimmed(store, &infos[idx], idx);
-        // Slot accounting below models scalar and 128-bit accesses. A wide
-        // vector operand can alias an XMM source register or touch a wider
-        // overlapping frame range; refuse the fold if one appears anywhere
-        // in the function extent.
-        if has_wide_vector_reg(s) {
+        // Slot accounting below models scalar and recognized legacy XMM
+        // accesses. A VEX vector operation may alias an XMM source register
+        // or touch a wider overlapping frame range; refuse the fold if one
+        // appears anywhere in the function extent.
+        if has_vex_vector_op(s) {
             return false;
         }
         let view = data_ebp_view(s, infos[idx].ebp_gpr);
@@ -30014,6 +30022,30 @@ mod xmm_map_fold_tests {
         assert!(
             out.contains("movups 64(%esp), %xmm1"),
             "reload forwarded past overlapping 32-byte store:\n{out}"
+        );
+    }
+
+    #[test]
+    fn slot_forwarding_rejects_unmodeled_vex_xmm_stack_store() {
+        let asm = r#"f:
+	.cfi_startproc
+	movups (%eax), %xmm0
+	movups %xmm0, 64(%esp)
+	vmovups %xmm2, 60(%esp)
+	movups 64(%esp), %xmm1
+	movups %xmm1, (%edx)
+	ret
+	.cfi_endproc
+.size f, .-f
+"#;
+        let out = peephole_optimize(asm.to_string());
+        assert!(
+            out.contains("movups %xmm0, 64(%esp)"),
+            "source spill removed despite overlapping VEX XMM store:\n{out}"
+        );
+        assert!(
+            out.contains("movups 64(%esp), %xmm1"),
+            "reload forwarded past overlapping VEX XMM store:\n{out}"
         );
     }
 
