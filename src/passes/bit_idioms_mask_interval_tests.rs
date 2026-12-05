@@ -607,3 +607,173 @@ fn lshr_shl_mask_is_a_skip_of_the_unfoldable_shapes_only() {
     let (defs, inst) = lshr_shl_fixture(IrType::U64, 31);
     assert!(fold_lshr_shl_pair_into_mask(&inst, &defs).is_some());
 }
+
+// ---------------------------------------------------------------------------
+// `(x & top_mask) == sign_bit`  ->  signed compare  (UTF-8 continuation test)
+// ---------------------------------------------------------------------------
+
+fn masked_eq_fixture(
+    ty: IrType,
+    mask: i64,
+    constant: i64,
+) -> (Vec<Option<Instruction>>, Instruction) {
+    let mut defs = vec![None; 4];
+    defs[1] = Some(Instruction::BinOp {
+        dest: Value(1),
+        op: IrBinOp::And,
+        lhs: v(0),
+        rhs: Operand::Const(IrConst::from_i64(mask, ty)),
+        ty,
+    });
+    let inst = Instruction::Cmp {
+        dest: Value(2),
+        op: IrCmpOp::Eq,
+        lhs: v(1),
+        rhs: Operand::Const(IrConst::from_i64(constant, ty)),
+        ty,
+    };
+    (defs, inst)
+}
+
+/// Signed interpretation of `x` in the `bits`-wide ring.
+fn signed_value(x: u64, bits: u32) -> i128 {
+    let narrow = x & ring_mask(bits);
+    if bits < 64 && (narrow >> (bits - 1)) & 1 == 1 {
+        narrow as i128 - (1i128 << bits)
+    } else {
+        narrow as i128
+    }
+}
+
+#[test]
+fn masked_eq_sign_bit_matches_the_pair_exhaustively() {
+    // Every value of the 8- and 16-bit rings, every leading-run mask that
+    // covers its field's sign bit and leaves at least one field bit below the
+    // run.  The field is the MASK's own width, which is also what makes the
+    // `(w & 192) == 128` shape on a `uint32_t` reachable: its field is 8 bits
+    // even though the IR type is 32.
+    for (ty, bits) in [
+        (IrType::U8, 8u32),
+        (IrType::I8, 8),
+        (IrType::U16, 16),
+        (IrType::I16, 16),
+    ] {
+        let reach = 1u64 << bits;
+        // Only the field widths that have a signed IR type; the pass refuses
+        // the rest rather than rounding them to a nearby width.
+        for field in [8u32, 16].into_iter().filter(|f| *f <= bits) {
+            let sign_bit = 1i64 << (field - 1);
+            for n in 1..field {
+                let mask = ((1u64 << n) - 1) << (field - n);
+                let (defs, inst) = masked_eq_fixture(ty, mask as i64, sign_bit);
+                let mut next_id = 100u32;
+                let narrowing = fold_masked_eq_sign_bit(&inst, &defs, &mut next_id)
+                    .unwrap_or_else(|| panic!("{ty:?} f={field} n={n}: must fold"));
+                let (cast, cmp) = narrowing.into_instructions();
+                let Instruction::Cast { from_ty, to_ty, .. } = cast else {
+                    panic!("{ty:?}: first instruction must be the narrowing cast");
+                };
+                assert_eq!(
+                    from_ty, ty,
+                    "{ty:?}: the cast starts from the compared type"
+                );
+                let Instruction::Cmp {
+                    op: IrCmpOp::Slt,
+                    rhs: Operand::Const(boundary),
+                    ty: cmp_ty,
+                    ..
+                } = cmp
+                else {
+                    panic!("{ty:?} f={field} n={n}: replacement must be a signed compare");
+                };
+                assert_eq!(to_ty, cmp_ty, "the compare must compare the cast's type");
+                let boundary = boundary.to_i128().expect("integer constant");
+                for x in 0..reach {
+                    let original = (x & mask) == (sign_bit as u64);
+                    // The rewritten comparison reads the truncated field.
+                    let rewritten = signed_value(x, field) < boundary;
+                    assert_eq!(original, rewritten, "{ty:?} f={field} n={n} x={x}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn masked_eq_sign_bit_narrows_utf8_at_32() {
+    // The exact shape LLVM #249178 reports: `(w & 192) == 128` on a u32 is
+    // `(int8_t)w < -64`, one signed compare against an i8 boundary -- the AND
+    // disappears and the test narrows to a byte.
+    let (defs, inst) = masked_eq_fixture(IrType::U32, 192, 128);
+    let mut next_id = 100u32;
+    let narrowing = fold_masked_eq_sign_bit(&inst, &defs, &mut next_id).expect("narrows");
+    let (cast, cmp) = narrowing.into_instructions();
+    let Instruction::Cast { to_ty, .. } = cast else {
+        panic!("must emit a cast");
+    };
+    assert_eq!(to_ty, IrType::I8, "the narrowing must be to a byte");
+    let Instruction::Cmp {
+        op: IrCmpOp::Slt,
+        rhs: Operand::Const(boundary),
+        ty: IrType::I8,
+        ..
+    } = cmp
+    else {
+        panic!("must be a signed 8-bit compare");
+    };
+    assert_eq!(boundary.to_i128(), Some(-64));
+    // 32-bit ring, field 8: sweep the boundaries and a spread of values.
+    let masked = |x: u32| (x & 192) == 128;
+    let narrowed = |x: u32| (x as i8) < -64;
+    let mut samples = vec![0u32, 1, 63, 64, 127, 128, 129, 191, 192, 255, u32::MAX];
+    samples.extend([0x8000_0000, 0x7fff_ffff, 0xffff_ffc0, 0xffff_ffbf]);
+    let mut x: u32 = 0x9e37_79b9;
+    for _ in 0..4096 {
+        x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+        samples.push(x);
+    }
+    for x in samples {
+        assert_eq!(masked(x), narrowed(x), "x={x:#x}");
+    }
+}
+
+#[test]
+fn masked_eq_sign_bit_refuses_every_non_member() {
+    // A constant that is not the field's sign bit.
+    let (defs, inst) = masked_eq_fixture(IrType::U32, 192, 64);
+    let mut next_id = 100u32;
+    assert!(fold_masked_eq_sign_bit(&inst, &defs, &mut next_id).is_none());
+    // The run does not reach the field's top bit (`0b0101_0000`).
+    let (defs, inst) = masked_eq_fixture(IrType::U32, 0x50, 64);
+    let mut next_id = 100u32;
+    assert!(fold_masked_eq_sign_bit(&inst, &defs, &mut next_id).is_none());
+    // A mask with a hole (`0b1010_0000`) is not a leading run.
+    let (defs, inst) = masked_eq_fixture(IrType::U32, 0b1010_0000, 128);
+    let mut next_id = 100u32;
+    assert!(fold_masked_eq_sign_bit(&inst, &defs, &mut next_id).is_none());
+    // `n == f` is refused: the boundary is the field's minimum and the
+    // comparison would have to be `<=`, which is a different predicate.
+    let (defs, inst) = masked_eq_fixture(IrType::U32, 0xff, 128);
+    let mut next_id = 100u32;
+    assert!(fold_masked_eq_sign_bit(&inst, &defs, &mut next_id).is_none());
+    // A mask in a field width the signed types cannot express (e.g. 12 bits)
+    // is refused rather than rounded to the nearest width.  `f` is the mask's
+    // own width, so a 12-bit run is a 12-bit field and has no `int12_t`.
+    let (defs, inst) = masked_eq_fixture(IrType::U32, 0xf00, 0x800);
+    let mut next_id = 100u32;
+    assert!(fold_masked_eq_sign_bit(&inst, &defs, &mut next_id).is_none());
+    // `Ne` is a different comparison; this rule folds `Eq` only.
+    let (mut defs, inst) = masked_eq_fixture(IrType::U32, 192, 128);
+    let mut ne = inst.clone();
+    if let Instruction::Cmp { op, .. } = &mut ne {
+        *op = IrCmpOp::Ne;
+    }
+    let mut next_id = 100u32;
+    assert!(fold_masked_eq_sign_bit(&ne, &defs, &mut next_id).is_none());
+    // A refused fold must not consume a value id.
+    assert_eq!(
+        next_id, 100,
+        "a refused fold must not advance next_value_id"
+    );
+    let _ = &mut defs;
+}
