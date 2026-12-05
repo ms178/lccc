@@ -278,3 +278,71 @@ is the answer that saves the next agent from re-deriving it.
   it, but a mask of the form `1…10…0` is exactly `AND #imm` on AArch64 and has
   not been verified there.
 * The FEX `PDEP`/`PEXT` fallback, blocked on a C-level reproducer.
+
+## 7. Two negative results, measured (kept so they are not repeated)
+
+### 7.1 The degenerate-arm select fold (#248370) is a pessimisation on x86-64
+
+The identity is real and I verified it exhaustively before writing code:
+
+```text
+select(c1, select(c2, A, X), X) == select(c1 & c2, A, X)
+select(c1, select(c2, X, A), X) == select(c1 & ~c2, A, X)
+```
+
+The second line is where my first implementation was wrong — I had the mirror
+as `select(c1, X, select(c2, A, X))`, which has **no** single-condition form at
+all. A four-case truth table settled it, and the wrong version would have been a
+miscompile on half the inputs.
+
+But implementing it made `chain_unfolded` go from 7 instructions to 10:
+
+```asm
+# before (7)                              # after the fold (10)
+cmpl $5, %esi                             cmpl $5, %edi
+movq %rdi, %r8                            sete %dl
+cmovnel %esi, %r8d                        movzbl %dl, %edx
+cmpl $5, %edi                             cmpl $5, %esi
+movl %r8d, %eax                           setne %r8b
+cmovnel %edi, %eax                        movzbl %r8d, %r8d
+ret                                       andl %r8d, %edx
+                                          movl %esi, %eax
+                                          cmovel %edi, %eax
+                                          ret
+```
+
+The reason is target-specific and decisive: on x86-64 a `cmov` is one
+instruction with no flag write and no partial-register merge, while
+materialising a boolean from a compare costs `setcc` + `movzx` (the `movzx` is
+not optional — `setcc` writes only the low byte and leaves bits 8–31 of the
+destination register live). Two selects (2 insns) beat `setcc/movzx` × 2 +
+`and` + one select (6 insns). GCC's 6-instruction form branches instead, which
+wins on instruction count but not on branch misses.
+
+So the rule is **correct mathematics and wrong codegen**, and it is reverted.
+The lesson is a general one for this campaign: an IR-level op-count reduction
+is not an instruction-count reduction. `select` and `and` are not
+interchangeable currencies, and on x86-64 the exchange rate is 1 select ≈ 3
+`and`-materialisations. Any future attempt at #248370 has to keep the
+conjunction in FLAG space (branch, or `cmov` on a flag) rather than materialise
+it, which is a backend concern, not a `bit_idioms` one.
+
+### 7.2 The CVP cast rule is sound and free, but does not close #249185
+
+`known_set_through_cast` is committed because it is a proof, it costs nothing
+where it does not apply (the 70-program corpus is instruction-identical), and
+it is the general form of "the frontend compared an extended value, then used
+the narrow one". It does not fold `parse_wide`, and the reason is worth
+recording precisely: in `parse_wide` the value whose range the evidence
+supplies is `v19 = zext((uint16_t)(ch-48))`, ending at 65535; the value the
+unreachable test is about is `v16 = (int)ch - 48`, which is **unbounded**
+(it runs to 65487). The implication `d < 10 ⇒ v16 > -1` needs the *truncation*
+`v16 mod 65536`, which no interval lattice can express — it is a modular
+congruence, not a range.
+
+What actually proves the sentinel redundant is the pair of facts "`v16 mod
+65536 ∈ [0,9]`" and "`v16 ≡ v16`" together with a case split on the sign of
+`v16`; that is a two-variable constraint, and the honest implementation is a
+successor-block sequentialization (see §5.1) rather than a widening of the
+interval domain. Refusing to guess here is the same discipline that caught the
+ring-mismatch miscompile in §7.1's sibling rule.
