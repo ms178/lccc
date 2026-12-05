@@ -111,16 +111,22 @@ CCC_PEEPHOLE_SKIP=flags_compare,ebb_reuse \
 #     incidental register-allocation choice: any unrelated change to the
 #     allocator would break the gate for a reason that has nothing to do with
 #     what it tests. Match any byte register instead.
+# The threshold is spelled either way: `cmpb $-128, %r10b` + `jb` tests bit 7
+# directly, while `cmpb $128, %r10b` + `jb` tests the same bit through the
+# modular byte value (0x80 == -128 mod 256). Integer narrowing now reaches the
+# promoted compare and picks the unsigned form, so pin the PROPERTY -- one
+# compare feeding the tail-arm cmovs -- and accept both spellings rather than
+# the incidental immediate the old code happened to emit.
 hot() { awk '/^\.LBB[0-9]+:/{blk=$0; buf=""} {buf=buf"\n"$0}
         /cmov(b|ae)/{seen[blk]=buf} END{for(b in seen) print seen[b]}' "$1" \
-        | awk '/^[[:space:]]+cmpb \$-128, %[a-z0-9]+b$/ {n++} END{print n+0}'; }
+        | awk '/^[[:space:]]+cmpb \$(-?128), %[a-z0-9]+b$/ {n++} END{print n+0}'; }
 
 on=$(hot "$work/on.s"); off=$(hot "$work/off.s")
 
 if [ "$on" -eq 1 ]; then
     note "shape: one cmpb feeding the tail-arm cmovs (was $off)"
 else
-    echo "FAIL: expected exactly 1 'cmpb \$-128, %<byte-reg>' in the hot block, found $on" >&2
+    echo "FAIL: expected exactly 1 'cmpb \$128/-128, %<byte-reg>' in the hot block, found $on" >&2
     fail=1
 fi
 
