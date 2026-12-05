@@ -781,8 +781,12 @@ object-image defects; producer-snapshot review found a further image-proof
 bug. Their root-cause repairs and new native/four-ISA regressions are tracked
 in the plan, not counted as extra effects. The complete `40dfbd0` repair audit
 is green (28 success / three intentional skips; no adverse annotations).
-Subsequent iterative-provenance, ambiguous-alias and longer-duration ROI
-follow-ups have separate acceptance rather than inheriting that green head.
+Subsequent iterative-provenance and ambiguous-alias repairs pass their own
+build/native/four-ISA controls and 80 exact-trio host interactions. The
+`f9a3b7a` overall run caught an omitted duration-workload ledger update, and
+receipt recovery caught a job-wide annotation limit dropping one ROI chunk.
+Both are repaired without deleting coverage or timing samples; complete
+new-head CI and receipt acceptance is tracked separately in the plan.
 
 The corpus ranking tool could not read five of the six checked-in evidence
 reports (they predate the nested `runtime` schema), so it wrote them off as

@@ -259,4 +259,4 @@
 10.77	python3 scripts/audit_census.py --check
 7.34	python3 tests/regression/check_inline_devirt_hot_leaf.py
 30.77	python3 tests/regression/check_prefix_scan.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --cross
-40.63	python3 tests/regression/check_library_fold_cross.py --lccc target/fastbuild/lccc --json target/library-fold-cross.json
+38.26	python3 tests/regression/check_library_fold_cross.py --lccc target/fastbuild/lccc --json target/library-fold-cross.json

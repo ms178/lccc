@@ -16,6 +16,7 @@ it directly rather than against a second list that could drift.
 
 from __future__ import annotations
 
+import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -53,23 +54,27 @@ class BenchmarkShardPlan(unittest.TestCase):
         cls.document = yaml.safe_load(CI.read_text())
         cls.shards = shard_inputs(cls.document)
         # The CI workflow intentionally shards the bounded canonical set.
-        # Larger newly-added workloads remain in the full local/artefact
-        # registry but opt out explicitly rather than silently disappearing.
+        # Larger workloads stay explicit outside this partition. Some run
+        # in the separate mandatory exact-trio ROI job, checked below; they
+        # are not silently dropped or duplicated into the generic shards.
         cls.registry = [benchmark.name for benchmark in BENCHMARKS if benchmark.ci_sharded]
-        cls.local_only = [benchmark.name for benchmark in BENCHMARKS if not benchmark.ci_sharded]
+        cls.unsharded = [benchmark.name for benchmark in BENCHMARKS if not benchmark.ci_sharded]
 
     def test_the_lane_is_sharded(self) -> None:
         self.assertGreaterEqual(len(self.shards), 2,
                                 "the benchmark lane is no longer sharded")
 
-    def test_local_only_workloads_are_an_explicit_fixed_set(self) -> None:
+    def test_unsharded_workloads_are_an_explicit_fixed_set(self) -> None:
         self.assertEqual(
-            self.local_only,
+            self.unsharded,
             [
                 # AVX-only stress workload: measured explicitly with its registered
                 # -mavx2 flag, not part of the bounded generic CI shard partition.
                 "avx_fp_private",
                 "zlib_ng_crc32_combine",
+                # Separate longer-duration controls in the exact-trio job.
+                "zlib_ng_compare256_scaled",
+                "lz4_compress_scaled",
                 "gzip_longest_match",
                 "linux_list_sort",
                 "zstd_double_fast",
@@ -77,11 +82,44 @@ class BenchmarkShardPlan(unittest.TestCase):
                 "zlib_ng_slide_hash",
                 "expat_utf8_content",
                 "sqlite_vdbe_serial",
+                "sqlite_vdbe_serial_scaled",
                 "linux_xxhash64",
                 "glibc_dl_hash",
             ],
             "changing CI shard membership requires an explicit workflow review",
         )
+
+    def test_roi_duration_controls_keep_originals_and_run_with_the_exact_trio(self) -> None:
+        workflow = yaml.safe_load((ROOT / '.github/workflows/ipa-lrs.yml').read_text())
+        commands = []
+        for job in workflow['jobs'].values():
+            for step in job.get('steps', []):
+                body = step.get('run') or ''
+                if 'tests/benchmark/run_benchmarks.py' in body:
+                    self.assertNotIn('if', step, 'ROI measurement must run on the green path')
+                    self.assertFalse(step.get('continue-on-error'), 'ROI failure must fail the job')
+                    commands.append(shlex.split(body.replace('\\\n', ' ')))
+        self.assertEqual(len(commands), 1, 'exactly one full ROI measurement invocation')
+        command, = commands
+        self.assertEqual(command[:2], ['python3', 'tests/benchmark/run_benchmarks.py'])
+        expected = {
+            'zlib_ng_compare256', 'zlib_ng_huffman_heap', 'gzip_longest_match',
+            'lz4_compress', 'expat_xml_scan', 'sqlite_vdbe_serial',
+            'zlib_ng_compare256_scaled', 'lz4_compress_scaled', 'sqlite_vdbe_serial_scaled',
+        }
+        self.assertEqual(command.count('--only'), 1)
+        selected = command[command.index('--only') + 1].split(',')
+        self.assertEqual(set(selected), expected)
+        self.assertEqual(len(selected), len(expected), 'no duplicated workload')
+        for option, value in {
+            '--compilers': 'lccc,gcc,clang,icx', '--lccc': 'target/fastbuild/lccc',
+            '--gcc': 'gcc-16', '--clang': '$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang',
+            '--icx': '$LCCC_ICX_BIN', '--reps': '9', '--json': 'target/library-roi-controls.json',
+        }.items():
+            self.assertEqual(command.count(option), 1, option)
+            self.assertEqual(command[command.index(option) + 1], value, option)
+        self.assertEqual(command.count('--strict'), 1)
+        self.assertEqual(len(command), 2 + 2 * 8 + 1, 'no skip-perf or unreviewed flag')
 
     def test_shards_partition_the_registry(self) -> None:
         owned: dict[str, str] = {}

@@ -235,41 +235,13 @@
     "backend-contracts-a": {
       "group": "backend-contracts",
       "mode": "shell",
-      "predicted_gate_seconds": 538.92,
+      "predicted_gate_seconds": 537.49,
       "shards": 2,
       "step": "Verify remaining fast local contracts (shard a of 2)",
       "steps": [
         {
-          "measured_s": 1.95,
-          "name": "bash tests/regression/check_volatile_access_semantics.sh"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "python3 scripts/glibc_check_triage.py --self-test"
-        },
-        {
           "measured_s": 0.38,
           "name": "bash tests/regression/check_loop_store_motion.sh"
-        },
-        {
-          "measured_s": 0.66,
-          "name": "bash tests/regression/check_char_signedness.sh"
-        },
-        {
-          "measured_s": 3.27,
-          "name": "env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_divzero_constant_arms.sh"
-        },
-        {
-          "measured_s": 0.65,
-          "name": "bash tests/regression/check_lowest_set_bit_fold.sh"
-        },
-        {
-          "measured_s": 0.89,
-          "name": "bash tests/regression/check_compare_dominance_fold.sh"
-        },
-        {
-          "measured_s": 2.79,
-          "name": "bash tests/regression/check_rmw_sib_folds.sh"
         },
         {
           "measured_s": 0.3,
@@ -284,10 +256,6 @@
           "name": "python3 scripts/test_ci_lane_split.py"
         },
         {
-          "measured_s": 0.78,
-          "name": "python3 tests/regression/check_symbol_annotations.py"
-        },
-        {
           "measured_s": 26.35,
           "name": "python3 tests/regression/check_carry_chain_fuzz.py --limbs --lccc target/fastbuild/lccc --gcc gcc-16"
         },
@@ -296,27 +264,15 @@
           "name": "python3 tests/regression/check_cond_load_sink_matrix.py --cases 82 \\ --lccc target/fastbuild/lccc --gcc gcc-16 --clang \"$CLANG\" \\ --json target/cond-load-sink-matrix.json"
         },
         {
-          "measured_s": 0.25,
-          "name": "python3 tests/regression/check_cond_load_sink_matrix.py --self-test"
-        },
-        {
           "measured_s": 0.34,
           "name": "bash tests/regression/check_bool_pair_prune.sh"
-        },
-        {
-          "measured_s": 0.76,
-          "name": "bash tests/regression/check_reduction_vecreg_codegen.sh"
         },
         {
           "measured_s": 0.25,
           "name": "python3 scripts/peephole_trace_bisect.py --selftest"
         },
         {
-          "measured_s": 1.1,
-          "name": "env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_i686_select_cmov.sh"
-        },
-        {
-          "measured_s": 40.63,
+          "measured_s": 38.26,
           "name": "python3 tests/regression/check_library_fold_cross.py --lccc target/fastbuild/lccc --json target/library-fold-cross.json"
         },
         {
@@ -324,24 +280,8 @@
           "name": "python3 tests/regression/check_shift_count_demand.py"
         },
         {
-          "measured_s": 5.28,
-          "name": "bash tests/regression/check_minmax_reduction.sh"
-        },
-        {
-          "measured_s": 4.18,
-          "name": "bash tests/regression/check_gla_remat_policy.sh"
-        },
-        {
           "measured_s": 1.36,
           "name": "bash tests/regression/check_reg_off_sym_fold.sh"
-        },
-        {
-          "measured_s": 0.81,
-          "name": "python3 tests/regression/check_dwarf_die_census.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang clang-23"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "python3 tests/regression/check_asm_dialect_alternatives.py --self-test"
         },
         {
           "measured_s": 6.09,
@@ -356,56 +296,16 @@
           "name": "python3 scripts/check_deep_nesting_robustness.py"
         },
         {
-          "measured_s": 3.95,
-          "name": "bash tests/regression/check_loop_downcount.sh"
-        },
-        {
-          "measured_s": 1.21,
-          "name": "python3 tests/regression/check_popcount_loop_contract.py --run"
-        },
-        {
-          "measured_s": 2.1,
-          "name": "python3 tests/regression/check_fma_recurrence_product.py --lccc target/fastbuild/lccc"
-        },
-        {
           "measured_s": 1.77,
           "name": "python3 -m unittest discover -s tests/fuzz -p test_punning_fuzz.py"
-        },
-        {
-          "measured_s": 1.09,
-          "name": "bash tests/regression/check_phi_acyclic_order.sh"
-        },
-        {
-          "measured_s": 0.42,
-          "name": "python3 scripts/check_ci_workflow_shell.py"
         },
         {
           "measured_s": 0.25,
           "name": "python3 scripts/check_rootfs_write_policy.py --self-test"
         },
         {
-          "measured_s": 5.69,
-          "name": "python3 scripts/check_rootfs_write_policy.py"
-        },
-        {
           "measured_s": 1.32,
           "name": "bash tests/regression/check_licm_alias_disjoint.sh"
-        },
-        {
-          "measured_s": 0.52,
-          "name": "python3 tests/regression/check_mask_and_interval_folds.py"
-        },
-        {
-          "measured_s": 0.27,
-          "name": "python3 tests/regression/check_sparse_bss_equivalence.py --lccc target/fastbuild/lccc"
-        },
-        {
-          "measured_s": 0.26,
-          "name": "bash tests/regression/check_linker_notype_code.sh"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "python3 scripts/check_cond_load_sink_cross_arch.py --self-test"
         },
         {
           "measured_s": 1.44,
@@ -420,28 +320,12 @@
           "name": "python3 tests/regression/check_llvm_word_counts.py"
         },
         {
-          "measured_s": 0.95,
-          "name": "python3 tests/regression/check_bmi2_bzhi.py"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "bash tests/regression/check_fortify_diagnose_as.sh"
-        },
-        {
-          "measured_s": 6.26,
-          "name": "python3 tests/regression/check_loop_closed_form.py --clang \"$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang\" --cross"
-        },
-        {
           "measured_s": 52.09,
           "name": "bash tests/regression/check_self_test_after_arith.sh"
         },
         {
           "measured_s": 127.42,
           "name": "python3 -m unittest discover -s tests/corpus -p 'test_*.py'"
-        },
-        {
-          "measured_s": 4.1,
-          "name": "bash tests/regression/check_affine_loop_fold.sh"
         },
         {
           "measured_s": 46.98,
@@ -452,10 +336,6 @@
           "name": "bash tests/regression/check_ensure_gcc_torture.sh"
         },
         {
-          "measured_s": 1.31,
-          "name": "python3 scripts/check_implicit_operand_matrix.py"
-        },
-        {
           "measured_s": 1.51,
           "name": "python3 scripts/check_ci_gate_parity.py"
         },
@@ -464,56 +344,16 @@
           "name": "bash tests/regression/check_ifconv_arm_budget_switch.sh"
         },
         {
-          "measured_s": 1.05,
-          "name": "bash tests/regression/check_call_secondary_cache.sh"
-        },
-        {
-          "measured_s": 0.97,
-          "name": "bash tests/regression/check_pointer_ring_indexing.sh"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "bash tests/regression/check_narrow_cmp_flag_law.sh"
-        },
-        {
           "measured_s": 11.39,
           "name": "python3 tests/regression/check_asm_registers.py --lccc target/fastbuild/lccc"
-        },
-        {
-          "measured_s": 1.2,
-          "name": "python3 tests/regression/check_in_place_copies.py --lccc target/fastbuild/lccc --gcc gcc-16"
-        },
-        {
-          "measured_s": 2.32,
-          "name": "python3 scripts/check_cond_load_sink_best_tools.py \\ --lccc target/fastbuild/lccc --gcc gcc-16 --clang \"$CLANG\" \\ --json target/cond-load-sink-best-tools.json"
         },
         {
           "measured_s": 0.25,
           "name": "bash tests/regression/check_decimal32_indexed_fold_arm.sh"
         },
         {
-          "measured_s": 2.2,
-          "name": "python3 tests/regression/check_affine_scaled_index_matrix.py"
-        },
-        {
-          "measured_s": 0.93,
-          "name": "bash tests/regression/check_sparse_mask_updates.sh"
-        },
-        {
           "measured_s": 1.7,
           "name": "env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_pp_directive_comment_bridge.sh"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "bash tests/regression/check_i686_integer_isa_parity.sh"
-        },
-        {
-          "measured_s": 2.67,
-          "name": "python3 tests/regression/verify_pr713_audit.py --quiet"
-        },
-        {
-          "measured_s": 1.25,
-          "name": "bash tests/regression/check_asm_goto_outputs.sh"
         },
         {
           "measured_s": 8.51,
@@ -524,48 +364,8 @@
           "name": "python3 tests/regression/check_llvm_bit_demand.py"
         },
         {
-          "measured_s": 6.77,
-          "name": "bash tests/regression/check_round_cap_observability.sh"
-        },
-        {
-          "measured_s": 0.59,
-          "name": "python3 tests/regression/check_dot_assignment.py"
-        },
-        {
-          "measured_s": 0.29,
-          "name": "python3 tools/ir_shape_check.py"
-        },
-        {
           "measured_s": 0.25,
           "name": "bash tests/workloads/glibc-2.44/test_build_guards.sh"
-        },
-        {
-          "measured_s": 0.54,
-          "name": "bash tests/regression/check_symbol_index_widths.sh"
-        },
-        {
-          "measured_s": 0.46,
-          "name": "bash tests/regression/check_sse2_scalar_minmax.sh"
-        },
-        {
-          "measured_s": 0.32,
-          "name": "python3 scripts/test_glibc_check_triage.py"
-        },
-        {
-          "measured_s": 0.63,
-          "name": "env CCC_ARM=target/fastbuild/lccc-arm python3 tests/regression/check_arm_address_contract.py"
-        },
-        {
-          "measured_s": 0.43,
-          "name": "env CCC=target/fastbuild/lccc bash tests/regression/check_hot_web_steal_diagnostics.sh"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "bash tests/regression/check_volatile_licm.sh"
-        },
-        {
-          "measured_s": 3.11,
-          "name": "python3 tests/regression/check_switch_table_liveness.py --lccc target/fastbuild/lccc --gcc gcc-16"
         },
         {
           "measured_s": 0.25,
@@ -576,76 +376,16 @@
           "name": "bash tests/regression/check_env_test_hygiene.sh"
         },
         {
-          "measured_s": 0.72,
-          "name": "bash tests/regression/check_decimal64_indexed_fold.sh"
-        },
-        {
-          "measured_s": 1.99,
-          "name": "bash tests/regression/check_lea_truncation_narrowing.sh"
-        },
-        {
-          "measured_s": 0.49,
-          "name": "bash tests/regression/check_default_codegen_mode.sh"
-        },
-        {
-          "measured_s": 8.92,
-          "name": "python3 tests/regression/check_kernel_codegen_contracts.py"
-        },
-        {
           "measured_s": 1.94,
           "name": "bash tests/regression/check_fma_matcher_guards.sh"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "bash tests/regression/check_demorgan_branch_split.sh"
-        },
-        {
-          "measured_s": 0.75,
-          "name": "bash tests/regression/check_tls_dynamic_witness.sh"
-        },
-        {
-          "measured_s": 0.47,
-          "name": "env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_malformed_define.sh"
-        },
-        {
-          "measured_s": 0.59,
-          "name": "bash tests/regression/check_affine_value_bound.sh"
-        },
-        {
-          "measured_s": 0.54,
-          "name": "python3 tests/linker/check_rwx_segments.py"
-        },
-        {
-          "measured_s": 4.2,
-          "name": "python3 tests/regression/check_count_builtins_runtime.py --run"
-        },
-        {
-          "measured_s": 4.93,
-          "name": "bash tests/regression/check_vec_dead_remainder.sh"
-        },
-        {
-          "measured_s": 2.8,
-          "name": "python3 tests/regression/check_llvm_guarded_folds.py --clang \"$CLANG\""
         },
         {
           "measured_s": 0.25,
           "name": "python3 scripts/edg_changes_mine.py verify-artifacts"
         },
         {
-          "measured_s": 10.77,
-          "name": "python3 scripts/audit_census.py --check"
-        },
-        {
-          "measured_s": 7.34,
-          "name": "python3 tests/regression/check_inline_devirt_hot_leaf.py"
-        },
-        {
           "measured_s": 0.41,
           "name": "bash tests/regression/check_tls_cross_models.sh"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "bash tests/regression/check_machinst_fallback_replay.sh"
         },
         {
           "measured_s": 0.45,
@@ -669,23 +409,11 @@
         },
         {
           "measured_s": 0.25,
-          "name": "python3 scripts/check_array_bound_contract.py"
-        },
-        {
-          "measured_s": 0.25,
           "name": "bash tests/regression/check_function_alignment_definition.sh"
         },
         {
           "measured_s": 0.25,
-          "name": "CCC_RISCV=target/fastbuild/lccc-riscv bash tests/regression/check_riscv_relax_layout.sh"
-        },
-        {
-          "measured_s": 0.25,
           "name": "bash tests/regression/check_atomic_backends.sh"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "python3 scripts/oracle_delta_gate.py --self-test"
         },
         {
           "measured_s": 0.76,
@@ -700,36 +428,16 @@
           "name": "python3 scripts/test_godbolt_cache.py"
         },
         {
-          "measured_s": 0.25,
-          "name": "python3 scripts/test_hot_loop_metric.py"
-        },
-        {
           "measured_s": 2.03,
           "name": "python3 scripts/check_pr_claim_fidelity.py"
-        },
-        {
-          "measured_s": 1.89,
-          "name": "bash tests/regression/check_store_alu_cross_join.sh"
         },
         {
           "measured_s": 0.25,
           "name": "bash tests/regression/check_i686_atomics.sh"
         },
         {
-          "measured_s": 1.0,
-          "name": "bash tests/regression/check_libcall_synthesis_no_selfcall.sh"
-        },
-        {
           "measured_s": 0.32,
           "name": "bash tests/regression/check_fixed_slp_distances_codegen.sh"
-        },
-        {
-          "measured_s": 1.36,
-          "name": "python3 scripts/check_vec_store_contracts.py --self-test"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "python3 scripts/check_cond_load_sink_best_tools.py --self-test"
         },
         {
           "measured_s": 0.42,
@@ -744,10 +452,6 @@
           "name": "bash tests/regression/check_redundant_flags_compare.sh"
         },
         {
-          "measured_s": 0.25,
-          "name": "bash tests/regression/check_bool_pair_tail_jmp.sh"
-        },
-        {
           "measured_s": 0.88,
           "name": "bash tests/regression/check_loop_rotate_profit.sh"
         },
@@ -757,36 +461,11 @@
         },
         {
           "measured_s": 0.25,
-          "name": "python3 scripts/check_peephole_directive_step.py"
-        },
-        {
-          "measured_s": 0.25,
           "name": "python3 tests/regression/check_dwarf_decl_positions.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --lccc-arm target/fastbuild/lccc-arm --lccc-riscv target/fastbuild/lccc-riscv"
         },
         {
           "measured_s": 0.25,
-          "name": "env LCCC_TEST_ASSEMBLER=\"$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/as\" bash tests/regression/check_i686_gnu_vector_abi.sh"
-        }
-      ]
-    },
-    "backend-contracts-b": {
-      "group": "backend-contracts",
-      "mode": "shell",
-      "predicted_gate_seconds": 538.68,
-      "shards": 2,
-      "step": "Verify remaining fast local contracts (shard b of 2)",
-      "steps": [
-        {
-          "measured_s": 0.25,
           "name": "python3 scripts/test_llvm_missed_inventory.py"
-        },
-        {
-          "measured_s": 0.62,
-          "name": "python3 tests/regression/check_target_attribute_arguments.py --lccc target/fastbuild/lccc"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "python3 tests/regression/check_loop_carried_homes.py --lccc target/fastbuild/lccc"
         },
         {
           "measured_s": 0.25,
@@ -798,35 +477,11 @@
         },
         {
           "measured_s": 0.25,
-          "name": "bash tests/regression/check_i686_boot_asm.sh"
-        },
-        {
-          "measured_s": 0.25,
           "name": "bash tests/regression/check_fma_dest_coalesce_codegen.sh"
         },
         {
           "measured_s": 0.25,
-          "name": "bash tests/regression/check_symver_indirect_fold.sh"
-        },
-        {
-          "measured_s": 0.32,
-          "name": "bash tests/regression/check_gla_cross_reach_band.sh"
-        },
-        {
-          "measured_s": 0.25,
           "name": "python3 tests/regression/check_agent_swap_reuse.py"
-        },
-        {
-          "measured_s": 0.3,
-          "name": "bash tests/regression/check_clz_zero_guard_fold.sh"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "bash tests/regression/check_const_trip_loop_inline.sh"
-        },
-        {
-          "measured_s": 1.03,
-          "name": "python3 tests/regression/check_debug_acceptance_parity.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --lccc-arm target/fastbuild/lccc-arm --lccc-riscv target/fastbuild/lccc-riscv --gcc gcc-16 --json target/debug-acceptance-parity.json"
         },
         {
           "measured_s": 0.25,
@@ -838,19 +493,7 @@
         },
         {
           "measured_s": 0.25,
-          "name": "bash tests/regression/check_asm_case_insensitive.sh"
-        },
-        {
-          "measured_s": 0.76,
-          "name": "python3 tests/regression/check_narrow_count_runtime.py --run"
-        },
-        {
-          "measured_s": 0.25,
           "name": "python3 tests/regression/check_riscv_rvc_parity.py --lccc target/fastbuild/lccc-riscv"
-        },
-        {
-          "measured_s": 2.03,
-          "name": "python3 tests/regression/check_bit_width_runtime.py --run"
         },
         {
           "measured_s": 1.89,
@@ -858,15 +501,7 @@
         },
         {
           "measured_s": 0.25,
-          "name": "bash tests/regression/check_volatile_pointer_subscript.sh"
-        },
-        {
-          "measured_s": 0.25,
           "name": "python3 tests/regression/check_dwarf_inlining.py --lccc target/fastbuild/lccc --self-test"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "ASMDIFF_TEST_AS=\"$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/as\" \\ ASMDIFF_TEST_OBJDUMP=\"$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/objdump\" \\ LCCC_REQUIRE_PINNED_ORACLE=1 \\ python3 scripts/test_asmdiff.py"
         },
         {
           "measured_s": 0.25,
@@ -877,32 +512,12 @@
           "name": "python3 scripts/check_vec_store_contracts.py"
         },
         {
-          "measured_s": 0.25,
-          "name": "bash tests/regression/check_integer_reduction_vecreg_codegen.sh"
-        },
-        {
           "measured_s": 0.45,
           "name": "bash scripts/ensure_gas_247.sh --self-test"
         },
         {
-          "measured_s": 3.07,
-          "name": "python3 tests/regression/check_ci_link_oracle_provisioning.py"
-        },
-        {
-          "measured_s": 0.88,
-          "name": "python3 tests/regression/check_direct_assembly_parity.py"
-        },
-        {
           "measured_s": 0.25,
           "name": "bash tests/regression/check_arm_riscv_leaf_contracts.sh"
-        },
-        {
-          "measured_s": 0.42,
-          "name": "bash tests/regression/check_va_arg_pack_len_folds.sh"
-        },
-        {
-          "measured_s": 0.52,
-          "name": "python3 tests/regression/check_kernel_provenance.py"
         },
         {
           "measured_s": 0.57,
@@ -917,16 +532,8 @@
           "name": "python3 -O scripts/test_llvm_missed_inventory.py"
         },
         {
-          "measured_s": 0.25,
-          "name": "bash tests/regression/check_i686_tls_ie_relax.sh"
-        },
-        {
           "measured_s": 0.74,
           "name": "bash tests/regression/check_fma_gating.sh"
-        },
-        {
-          "measured_s": 0.45,
-          "name": "bash tests/regression/check_byte_count_classifier_vectorize.sh"
         },
         {
           "measured_s": 0.82,
@@ -947,10 +554,6 @@
         {
           "measured_s": 0.25,
           "name": "bash tests/regression/check_f128_sign_intrinsics_strict_fp.sh"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "python3 scripts/edg_corpus_mine.py selftest"
         },
         {
           "measured_s": 0.61,
@@ -993,32 +596,12 @@
           "name": "bash tests/regression/check_cross_alu_abs_runtime.sh"
         },
         {
-          "measured_s": 1.0,
-          "name": "bash tests/regression/check_int_const_hoist_loop.sh"
-        },
-        {
           "measured_s": 11.08,
           "name": "python3 -m unittest discover -s tests/fuzz -p test_c_reduce.py"
         },
         {
           "measured_s": 9.25,
           "name": "bash tests/regression/check_fp_recurrence.sh"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "bash tests/regression/check_dep_files.sh"
-        },
-        {
-          "measured_s": 8.87,
-          "name": "python3 tests/regression/check_asm_goto_equivalence.py --lccc target/fastbuild/lccc \\ --cross-only --require-cross-run --self-test-only"
-        },
-        {
-          "measured_s": 1.9,
-          "name": "python3 scripts/check_script_imports.py"
-        },
-        {
-          "measured_s": 1.6,
-          "name": "bash tests/regression/check_tls_model_selection.sh"
         },
         {
           "measured_s": 2.25,
@@ -1037,28 +620,12 @@
           "name": "bash tests/regression/check_redundant_test_elimination.sh"
         },
         {
-          "measured_s": 1.33,
-          "name": "bash tests/regression/check_i686_mulacc_narrow_feeder.sh"
-        },
-        {
           "measured_s": 2.79,
           "name": "python3 tests/regression/check_x86_gpr_intrinsics.py --lccc target/fastbuild/lccc"
         },
         {
-          "measured_s": 1.4,
-          "name": "python3 scripts/check_cond_load_sink_cross_arch.py \\ --clang \"$CLANG\" \\ --json target/cond-load-sink-cross-arch.json"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "bash tests/regression/check_asm_goto_phi_edge.sh"
-        },
-        {
           "measured_s": 0.25,
           "name": "ENCDIFF_TEST_OBJDUMP=\"$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/objdump\" \\ LCCC_REQUIRE_PINNED_ORACLE=1 \\ python3 scripts/test_encdiff.py"
-        },
-        {
-          "measured_s": 1.82,
-          "name": "python3 tests/regression/check_narrow_int_codegen.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang clang-23"
         },
         {
           "measured_s": 2.33,
@@ -1073,24 +640,12 @@
           "name": "bash tests/regression/check_late_const_gep.sh"
         },
         {
-          "measured_s": 14.01,
-          "name": "bash tests/regression/check_vector_remainder_codegen.sh"
-        },
-        {
-          "measured_s": 1.5,
-          "name": "bash tests/regression/check_riscv_psabi_narrow_args.sh"
-        },
-        {
           "measured_s": 4.63,
           "name": "python3 scripts/check_no_ub_exploitation.py --root src"
         },
         {
           "measured_s": 1.29,
           "name": "bash tests/regression/check_vectorize_round_maps.sh"
-        },
-        {
-          "measured_s": 10.06,
-          "name": "bash tests/regression/check_inline_param_home.sh"
         },
         {
           "measured_s": 1.21,
@@ -1101,20 +656,12 @@
           "name": "python3 tests/regression/check_dwarf_inlining.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --lccc-arm target/fastbuild/lccc-arm --lccc-riscv target/fastbuild/lccc-riscv --gdb gdb --gcc gcc-16 --json target/dwarf-inlining.json"
         },
         {
-          "measured_s": 0.25,
-          "name": "python3 tests/regression/check_debug_acceptance_parity.py --self-test"
-        },
-        {
           "measured_s": 6.45,
           "name": "python3 tests/regression/check_count_observations.py --clang \"$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang\""
         },
         {
           "measured_s": 6.78,
           "name": "bash tests/regression/check_volatile_reduction.sh"
-        },
-        {
-          "measured_s": 30.77,
-          "name": "python3 tests/regression/check_prefix_scan.py --clang \"$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang\" --cross"
         },
         {
           "measured_s": 1.27,
@@ -1125,28 +672,12 @@
           "name": "bash tests/regression/check_ra_web_inloop_use.sh"
         },
         {
-          "measured_s": 1.46,
-          "name": "bash tests/regression/check_licm_verify_intrinsic_slots.sh"
-        },
-        {
           "measured_s": 2.36,
           "name": "bash tests/regression/check_predicate_materialize.sh"
         },
         {
-          "measured_s": 1.65,
-          "name": "bash tests/regression/check_narrow_alu_arithmetic.sh"
-        },
-        {
           "measured_s": 0.25,
           "name": "bash tests/regression/check_debug_info_flags.sh"
-        },
-        {
-          "measured_s": 6.17,
-          "name": "python3 tests/regression/check_boolean_merge_threads.py --lccc target/fastbuild/lccc --gcc gcc-16"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "bash tests/regression/check_copy_alias_sizes.sh"
         },
         {
           "measured_s": 0.26,
@@ -1173,16 +704,8 @@
           "name": "python3 tests/regression/check_llvm_scalar_facts.py"
         },
         {
-          "measured_s": 0.25,
-          "name": "bash tests/regression/check_i686_label_ref_safety.sh"
-        },
-        {
           "measured_s": 4.48,
           "name": "bash tests/regression/check_verify_ir_clean.sh"
-        },
-        {
-          "measured_s": 1.39,
-          "name": "python3 tests/regression/check_asm_dialect_alternatives.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --lccc-arm target/fastbuild/lccc-arm --lccc-riscv target/fastbuild/lccc-riscv --gcc gcc-16 --clang clang-23 --json target/asm-dialect-alternatives.json"
         },
         {
           "measured_s": 0.3,
@@ -1193,16 +716,8 @@
           "name": "python3 tests/regression/check_llvm_missed_zero_choice.py"
         },
         {
-          "measured_s": 0.4,
-          "name": "bash tests/regression/check_frontend_diagnostic_recovery.sh"
-        },
-        {
           "measured_s": 1.1,
           "name": "python3 tests/regression/check_two_address_tie_order.py --lccc target/fastbuild/lccc"
-        },
-        {
-          "measured_s": 105.1,
-          "name": "python3 scripts/vector_call_differential.py --check --lccc target/fastbuild/lccc --gcc gcc-16 --seeds 0..8 --jobs 4"
         },
         {
           "measured_s": 0.25,
@@ -1213,64 +728,20 @@
           "name": "python3 scripts/check_doc_links.py"
         },
         {
-          "measured_s": 0.37,
-          "name": "bash tests/regression/check_indexed_fold_scratch_index.sh"
-        },
-        {
           "measured_s": 0.76,
           "name": "bash tests/regression/check_pie_link_execution.sh"
-        },
-        {
-          "measured_s": 0.31,
-          "name": "python3 tests/regression/check_ci_artifact_modes.py"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "bash tests/regression/check_i686_got32x_relax.sh"
         },
         {
           "measured_s": 3.14,
           "name": "bash tests/regression/check_atomic_operators.sh"
         },
         {
-          "measured_s": 6.04,
-          "name": "python3 tests/regression/check_carry_chain_shape.py --lccc target/fastbuild/lccc"
-        },
-        {
-          "measured_s": 40.69,
-          "name": "python3 tests/regression/check_carry_chain_fuzz.py --lccc target/fastbuild/lccc --gcc gcc-16"
-        },
-        {
-          "measured_s": 105.1,
-          "name": "python3 scripts/vector_call_differential.py --check --lccc target/fastbuild/lccc --gcc gcc-16 --seeds 16..24 --jobs 4"
-        },
-        {
-          "measured_s": 25.4,
-          "name": "env CCC=target/fastbuild/lccc bash tests/regression/check_vzeroupper_placement.sh"
-        },
-        {
           "measured_s": 0.25,
           "name": "bash tests/regression/check_peephole_whitespace.sh --selftest"
         },
         {
-          "measured_s": 0.31,
-          "name": "bash tests/regression/check_qemu_defconfig_smoke.sh"
-        },
-        {
-          "measured_s": 0.39,
-          "name": "bash tests/regression/check_fnptr_result_shadowing.sh"
-        },
-        {
           "measured_s": 0.64,
           "name": "bash tests/regression/check_unsigned_reduction_codegen.sh"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "python3 scripts/lccc_options_inventory.py --self-test"
-        },
-        {
-          "measured_s": 0.37,
-          "name": "python3 scripts/lccc_options_inventory.py --check --lccc target/fastbuild/lccc"
         },
         {
           "measured_s": 4.08,
@@ -1291,6 +762,535 @@
         {
           "measured_s": 5.71,
           "name": "python3 tests/regression/check_dwarf_versions.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --lccc-arm target/fastbuild/lccc-arm --lccc-riscv target/fastbuild/lccc-riscv --gcc gcc-16"
+        }
+      ]
+    },
+    "backend-contracts-b": {
+      "group": "backend-contracts",
+      "mode": "shell",
+      "predicted_gate_seconds": 537.74,
+      "shards": 2,
+      "step": "Verify remaining fast local contracts (shard b of 2)",
+      "steps": [
+        {
+          "measured_s": 1.95,
+          "name": "bash tests/regression/check_volatile_access_semantics.sh"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "python3 scripts/glibc_check_triage.py --self-test"
+        },
+        {
+          "measured_s": 0.66,
+          "name": "bash tests/regression/check_char_signedness.sh"
+        },
+        {
+          "measured_s": 3.27,
+          "name": "env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_divzero_constant_arms.sh"
+        },
+        {
+          "measured_s": 0.65,
+          "name": "bash tests/regression/check_lowest_set_bit_fold.sh"
+        },
+        {
+          "measured_s": 0.89,
+          "name": "bash tests/regression/check_compare_dominance_fold.sh"
+        },
+        {
+          "measured_s": 2.79,
+          "name": "bash tests/regression/check_rmw_sib_folds.sh"
+        },
+        {
+          "measured_s": 0.78,
+          "name": "python3 tests/regression/check_symbol_annotations.py"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "python3 tests/regression/check_cond_load_sink_matrix.py --self-test"
+        },
+        {
+          "measured_s": 0.76,
+          "name": "bash tests/regression/check_reduction_vecreg_codegen.sh"
+        },
+        {
+          "measured_s": 1.1,
+          "name": "env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_i686_select_cmov.sh"
+        },
+        {
+          "measured_s": 5.28,
+          "name": "bash tests/regression/check_minmax_reduction.sh"
+        },
+        {
+          "measured_s": 4.18,
+          "name": "bash tests/regression/check_gla_remat_policy.sh"
+        },
+        {
+          "measured_s": 0.81,
+          "name": "python3 tests/regression/check_dwarf_die_census.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang clang-23"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "python3 tests/regression/check_asm_dialect_alternatives.py --self-test"
+        },
+        {
+          "measured_s": 3.95,
+          "name": "bash tests/regression/check_loop_downcount.sh"
+        },
+        {
+          "measured_s": 1.21,
+          "name": "python3 tests/regression/check_popcount_loop_contract.py --run"
+        },
+        {
+          "measured_s": 2.1,
+          "name": "python3 tests/regression/check_fma_recurrence_product.py --lccc target/fastbuild/lccc"
+        },
+        {
+          "measured_s": 1.09,
+          "name": "bash tests/regression/check_phi_acyclic_order.sh"
+        },
+        {
+          "measured_s": 0.42,
+          "name": "python3 scripts/check_ci_workflow_shell.py"
+        },
+        {
+          "measured_s": 5.69,
+          "name": "python3 scripts/check_rootfs_write_policy.py"
+        },
+        {
+          "measured_s": 0.52,
+          "name": "python3 tests/regression/check_mask_and_interval_folds.py"
+        },
+        {
+          "measured_s": 0.27,
+          "name": "python3 tests/regression/check_sparse_bss_equivalence.py --lccc target/fastbuild/lccc"
+        },
+        {
+          "measured_s": 0.26,
+          "name": "bash tests/regression/check_linker_notype_code.sh"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "python3 scripts/check_cond_load_sink_cross_arch.py --self-test"
+        },
+        {
+          "measured_s": 0.95,
+          "name": "python3 tests/regression/check_bmi2_bzhi.py"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_fortify_diagnose_as.sh"
+        },
+        {
+          "measured_s": 6.26,
+          "name": "python3 tests/regression/check_loop_closed_form.py --clang \"$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang\" --cross"
+        },
+        {
+          "measured_s": 4.1,
+          "name": "bash tests/regression/check_affine_loop_fold.sh"
+        },
+        {
+          "measured_s": 1.31,
+          "name": "python3 scripts/check_implicit_operand_matrix.py"
+        },
+        {
+          "measured_s": 1.05,
+          "name": "bash tests/regression/check_call_secondary_cache.sh"
+        },
+        {
+          "measured_s": 0.97,
+          "name": "bash tests/regression/check_pointer_ring_indexing.sh"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_narrow_cmp_flag_law.sh"
+        },
+        {
+          "measured_s": 1.2,
+          "name": "python3 tests/regression/check_in_place_copies.py --lccc target/fastbuild/lccc --gcc gcc-16"
+        },
+        {
+          "measured_s": 2.32,
+          "name": "python3 scripts/check_cond_load_sink_best_tools.py \\ --lccc target/fastbuild/lccc --gcc gcc-16 --clang \"$CLANG\" \\ --json target/cond-load-sink-best-tools.json"
+        },
+        {
+          "measured_s": 2.2,
+          "name": "python3 tests/regression/check_affine_scaled_index_matrix.py"
+        },
+        {
+          "measured_s": 0.93,
+          "name": "bash tests/regression/check_sparse_mask_updates.sh"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_i686_integer_isa_parity.sh"
+        },
+        {
+          "measured_s": 2.67,
+          "name": "python3 tests/regression/verify_pr713_audit.py --quiet"
+        },
+        {
+          "measured_s": 1.25,
+          "name": "bash tests/regression/check_asm_goto_outputs.sh"
+        },
+        {
+          "measured_s": 6.77,
+          "name": "bash tests/regression/check_round_cap_observability.sh"
+        },
+        {
+          "measured_s": 0.59,
+          "name": "python3 tests/regression/check_dot_assignment.py"
+        },
+        {
+          "measured_s": 0.29,
+          "name": "python3 tools/ir_shape_check.py"
+        },
+        {
+          "measured_s": 0.54,
+          "name": "bash tests/regression/check_symbol_index_widths.sh"
+        },
+        {
+          "measured_s": 0.46,
+          "name": "bash tests/regression/check_sse2_scalar_minmax.sh"
+        },
+        {
+          "measured_s": 0.32,
+          "name": "python3 scripts/test_glibc_check_triage.py"
+        },
+        {
+          "measured_s": 0.63,
+          "name": "env CCC_ARM=target/fastbuild/lccc-arm python3 tests/regression/check_arm_address_contract.py"
+        },
+        {
+          "measured_s": 0.43,
+          "name": "env CCC=target/fastbuild/lccc bash tests/regression/check_hot_web_steal_diagnostics.sh"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_volatile_licm.sh"
+        },
+        {
+          "measured_s": 3.11,
+          "name": "python3 tests/regression/check_switch_table_liveness.py --lccc target/fastbuild/lccc --gcc gcc-16"
+        },
+        {
+          "measured_s": 0.72,
+          "name": "bash tests/regression/check_decimal64_indexed_fold.sh"
+        },
+        {
+          "measured_s": 1.99,
+          "name": "bash tests/regression/check_lea_truncation_narrowing.sh"
+        },
+        {
+          "measured_s": 0.49,
+          "name": "bash tests/regression/check_default_codegen_mode.sh"
+        },
+        {
+          "measured_s": 8.92,
+          "name": "python3 tests/regression/check_kernel_codegen_contracts.py"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_demorgan_branch_split.sh"
+        },
+        {
+          "measured_s": 0.75,
+          "name": "bash tests/regression/check_tls_dynamic_witness.sh"
+        },
+        {
+          "measured_s": 0.47,
+          "name": "env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_malformed_define.sh"
+        },
+        {
+          "measured_s": 0.59,
+          "name": "bash tests/regression/check_affine_value_bound.sh"
+        },
+        {
+          "measured_s": 0.54,
+          "name": "python3 tests/linker/check_rwx_segments.py"
+        },
+        {
+          "measured_s": 4.2,
+          "name": "python3 tests/regression/check_count_builtins_runtime.py --run"
+        },
+        {
+          "measured_s": 4.93,
+          "name": "bash tests/regression/check_vec_dead_remainder.sh"
+        },
+        {
+          "measured_s": 2.8,
+          "name": "python3 tests/regression/check_llvm_guarded_folds.py --clang \"$CLANG\""
+        },
+        {
+          "measured_s": 10.77,
+          "name": "python3 scripts/audit_census.py --check"
+        },
+        {
+          "measured_s": 7.34,
+          "name": "python3 tests/regression/check_inline_devirt_hot_leaf.py"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_machinst_fallback_replay.sh"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "python3 scripts/check_array_bound_contract.py"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "CCC_RISCV=target/fastbuild/lccc-riscv bash tests/regression/check_riscv_relax_layout.sh"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "python3 scripts/oracle_delta_gate.py --self-test"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "python3 scripts/test_hot_loop_metric.py"
+        },
+        {
+          "measured_s": 1.89,
+          "name": "bash tests/regression/check_store_alu_cross_join.sh"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "bash tests/regression/check_libcall_synthesis_no_selfcall.sh"
+        },
+        {
+          "measured_s": 1.36,
+          "name": "python3 scripts/check_vec_store_contracts.py --self-test"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "python3 scripts/check_cond_load_sink_best_tools.py --self-test"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_bool_pair_tail_jmp.sh"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "python3 scripts/check_peephole_directive_step.py"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "env LCCC_TEST_ASSEMBLER=\"$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/as\" bash tests/regression/check_i686_gnu_vector_abi.sh"
+        },
+        {
+          "measured_s": 0.62,
+          "name": "python3 tests/regression/check_target_attribute_arguments.py --lccc target/fastbuild/lccc"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "python3 tests/regression/check_loop_carried_homes.py --lccc target/fastbuild/lccc"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_i686_boot_asm.sh"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_symver_indirect_fold.sh"
+        },
+        {
+          "measured_s": 0.32,
+          "name": "bash tests/regression/check_gla_cross_reach_band.sh"
+        },
+        {
+          "measured_s": 0.3,
+          "name": "bash tests/regression/check_clz_zero_guard_fold.sh"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_const_trip_loop_inline.sh"
+        },
+        {
+          "measured_s": 1.03,
+          "name": "python3 tests/regression/check_debug_acceptance_parity.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --lccc-arm target/fastbuild/lccc-arm --lccc-riscv target/fastbuild/lccc-riscv --gcc gcc-16 --json target/debug-acceptance-parity.json"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_asm_case_insensitive.sh"
+        },
+        {
+          "measured_s": 0.76,
+          "name": "python3 tests/regression/check_narrow_count_runtime.py --run"
+        },
+        {
+          "measured_s": 2.03,
+          "name": "python3 tests/regression/check_bit_width_runtime.py --run"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_volatile_pointer_subscript.sh"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "ASMDIFF_TEST_AS=\"$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/as\" \\ ASMDIFF_TEST_OBJDUMP=\"$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/objdump\" \\ LCCC_REQUIRE_PINNED_ORACLE=1 \\ python3 scripts/test_asmdiff.py"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_integer_reduction_vecreg_codegen.sh"
+        },
+        {
+          "measured_s": 3.07,
+          "name": "python3 tests/regression/check_ci_link_oracle_provisioning.py"
+        },
+        {
+          "measured_s": 0.88,
+          "name": "python3 tests/regression/check_direct_assembly_parity.py"
+        },
+        {
+          "measured_s": 0.42,
+          "name": "bash tests/regression/check_va_arg_pack_len_folds.sh"
+        },
+        {
+          "measured_s": 0.52,
+          "name": "python3 tests/regression/check_kernel_provenance.py"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_i686_tls_ie_relax.sh"
+        },
+        {
+          "measured_s": 0.45,
+          "name": "bash tests/regression/check_byte_count_classifier_vectorize.sh"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "python3 scripts/edg_corpus_mine.py selftest"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "bash tests/regression/check_int_const_hoist_loop.sh"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_dep_files.sh"
+        },
+        {
+          "measured_s": 8.87,
+          "name": "python3 tests/regression/check_asm_goto_equivalence.py --lccc target/fastbuild/lccc \\ --cross-only --require-cross-run --self-test-only"
+        },
+        {
+          "measured_s": 1.9,
+          "name": "python3 scripts/check_script_imports.py"
+        },
+        {
+          "measured_s": 1.6,
+          "name": "bash tests/regression/check_tls_model_selection.sh"
+        },
+        {
+          "measured_s": 1.33,
+          "name": "bash tests/regression/check_i686_mulacc_narrow_feeder.sh"
+        },
+        {
+          "measured_s": 1.4,
+          "name": "python3 scripts/check_cond_load_sink_cross_arch.py \\ --clang \"$CLANG\" \\ --json target/cond-load-sink-cross-arch.json"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_asm_goto_phi_edge.sh"
+        },
+        {
+          "measured_s": 1.82,
+          "name": "python3 tests/regression/check_narrow_int_codegen.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang clang-23"
+        },
+        {
+          "measured_s": 14.01,
+          "name": "bash tests/regression/check_vector_remainder_codegen.sh"
+        },
+        {
+          "measured_s": 1.5,
+          "name": "bash tests/regression/check_riscv_psabi_narrow_args.sh"
+        },
+        {
+          "measured_s": 10.06,
+          "name": "bash tests/regression/check_inline_param_home.sh"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "python3 tests/regression/check_debug_acceptance_parity.py --self-test"
+        },
+        {
+          "measured_s": 30.77,
+          "name": "python3 tests/regression/check_prefix_scan.py --clang \"$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang\" --cross"
+        },
+        {
+          "measured_s": 1.46,
+          "name": "bash tests/regression/check_licm_verify_intrinsic_slots.sh"
+        },
+        {
+          "measured_s": 1.65,
+          "name": "bash tests/regression/check_narrow_alu_arithmetic.sh"
+        },
+        {
+          "measured_s": 6.17,
+          "name": "python3 tests/regression/check_boolean_merge_threads.py --lccc target/fastbuild/lccc --gcc gcc-16"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_copy_alias_sizes.sh"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_i686_label_ref_safety.sh"
+        },
+        {
+          "measured_s": 1.39,
+          "name": "python3 tests/regression/check_asm_dialect_alternatives.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --lccc-arm target/fastbuild/lccc-arm --lccc-riscv target/fastbuild/lccc-riscv --gcc gcc-16 --clang clang-23 --json target/asm-dialect-alternatives.json"
+        },
+        {
+          "measured_s": 0.4,
+          "name": "bash tests/regression/check_frontend_diagnostic_recovery.sh"
+        },
+        {
+          "measured_s": 105.1,
+          "name": "python3 scripts/vector_call_differential.py --check --lccc target/fastbuild/lccc --gcc gcc-16 --seeds 0..8 --jobs 4"
+        },
+        {
+          "measured_s": 0.37,
+          "name": "bash tests/regression/check_indexed_fold_scratch_index.sh"
+        },
+        {
+          "measured_s": 0.31,
+          "name": "python3 tests/regression/check_ci_artifact_modes.py"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_i686_got32x_relax.sh"
+        },
+        {
+          "measured_s": 6.04,
+          "name": "python3 tests/regression/check_carry_chain_shape.py --lccc target/fastbuild/lccc"
+        },
+        {
+          "measured_s": 40.69,
+          "name": "python3 tests/regression/check_carry_chain_fuzz.py --lccc target/fastbuild/lccc --gcc gcc-16"
+        },
+        {
+          "measured_s": 105.1,
+          "name": "python3 scripts/vector_call_differential.py --check --lccc target/fastbuild/lccc --gcc gcc-16 --seeds 16..24 --jobs 4"
+        },
+        {
+          "measured_s": 25.4,
+          "name": "env CCC=target/fastbuild/lccc bash tests/regression/check_vzeroupper_placement.sh"
+        },
+        {
+          "measured_s": 0.31,
+          "name": "bash tests/regression/check_qemu_defconfig_smoke.sh"
+        },
+        {
+          "measured_s": 0.39,
+          "name": "bash tests/regression/check_fnptr_result_shadowing.sh"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "python3 scripts/lccc_options_inventory.py --self-test"
+        },
+        {
+          "measured_s": 0.37,
+          "name": "python3 scripts/lccc_options_inventory.py --check --lccc target/fastbuild/lccc"
         },
         {
           "measured_s": 23.44,
@@ -2640,8 +2640,8 @@
     },
     "backend-contracts": {
       "costs": "engineering/evidence/backlog-next50/backend-contract-costs.tsv",
-      "measured_seconds_total": 1077.6,
-      "source": "Existing measured plan costs plus library-fold cross execution, local worst of three with fastbuild, native x86/i686 and QEMU 11.1.3 AArch64/RISC-V; raw cross-cost.json retained in campaign evidence."
+      "measured_seconds_total": 1075.23,
+      "source": "Existing measured plan costs plus expanded library-fold cross gate, three serial fastbuild runs at f9a3b7a with native x86/i686 and QEMU 11.1.3 AArch64/RISC-V; followup-cross-cost.json retains identities and samples, original cross-cost.json remains historical."
     },
     "backend-contracts-peephole": {
       "costs": "measured_seconds: plan record for check_peephole_whitespace.sh",

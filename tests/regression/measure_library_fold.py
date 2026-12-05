@@ -279,7 +279,10 @@ def main():
                 if row['significant_regression']:
                     report['failures'].append('native regression: ' + case.effect)
                 report['effects'].append(row)
-                print('::notice::LIBRARY_EFFECT ' + escape_annotation(json.dumps(row, sort_keys=True)), flush=True)
+                # Detailed rows remain in the log and the lossless receipt.
+                # Per-effect notices exhaust GitHub's job-wide annotation cap
+                # and can silently discard the later receipt chunks.
+                print('LIBRARY_EFFECT ' + json.dumps(row, sort_keys=True), flush=True)
             # Separate compile latency from generated-program runtime. A TU
             # with no relevant call should bypass literal/fact/use analysis.
             for name, src in [('kernels', kernels),
@@ -303,7 +306,7 @@ def main():
                            candidate_over_disabled=statistics.median(samples['candidate']) / statistics.median(samples['disabled']),
                            paired_sign_p=sign_test(samples['candidate'], samples['disabled']))
                 report['compile_work'].append(row)
-                print('::notice::LIBRARY_COMPILE ' + escape_annotation(json.dumps(row, sort_keys=True)), flush=True)
+                print('LIBRARY_COMPILE ' + json.dumps(row, sort_keys=True), flush=True)
         report['complete'] = True
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         report['failures'].append(str(error)); print('::error::LIBRARY_FAILURE ' + escape_annotation(str(error)), flush=True)

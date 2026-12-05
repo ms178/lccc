@@ -774,6 +774,24 @@ INVOCATION_CONTRACTS: tuple[InvocationContract, ...] = (
                      "--json": ("target/library-fold-measure.json",)},
     ),
     InvocationContract(
+        program="scripts/ci_publish_evidence.py",
+        name="library-evidence-job-budget",
+        sides=_BOTH,
+        option_spec={"--parts": ("2",), "--reserved-notices": ("12",)},
+        rest_spec=("target/library-fold-measure.json", "target/library-roi-controls.json", "--check-budget"),
+        local_gate=("ipa-pta-live-range", "fast"),
+    ),
+    *(InvocationContract(
+        program="scripts/ci_publish_evidence.py",
+        name=f"library-evidence-{label.lower()}-{part}",
+        sides=_BOTH,
+        option_spec={"--label": (label,), "--parts": ("2",), "--part": (str(part),)},
+        rest_spec=(report,),
+        local_gate=("ipa-pta-live-range", "fast"),
+    ) for label, report in (("LIBRARY_MEASURE", "target/library-fold-measure.json"),
+                            ("LIBRARY_ROI", "target/library-roi-controls.json"))
+      for part in range(2)),
+    InvocationContract(
         program="tests/regression/check_library_fold.py",
         name="library-fold-local",
         sides=frozenset({"local"}),

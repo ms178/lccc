@@ -58,12 +58,35 @@ The subsequent bounded-proof follow-up has **120 image / 205 allocator /
   20 ms. No old sample, MAD outlier or failure is deleted, and no threshold is
   relaxed. The three local correctness-only duration controls pass.
 
-The follow-up normal build, timings and its own final-head hosted audit are
-still pending; the preceding green head is not substituted for them. Latest
-main remains the stated base. Fastbuild, 8-GiB swap and targeted local tests
-only are used. Patch snapshots are archived and strictly replayed after each
-push. No external approval, universal optimum or exhaustive absence of bugs
-is asserted.
+The `f9a3b7a` follow-up fastbuild (6m32s), 16 strict runtime controls,
+2,159 native checks and 28 four-ISA runs now pass with compiler SHA-256
+`03403f9145e273c85df877b61f3d0e68e8547f855b4c47125acdc4d6be256068`.
+Its local 50-effect screen passes (candidate/disabled 0.031–0.941). Separate
+compiler-cost controls produce identical objects to the first repaired
+compiler, with candidate/first-repair medians 0.961–1.017 and no significant
+paired result. The three duration controls run for 42/49/121 ms locally;
+all candidate/first-repair binaries are byte-identical, and the noisy paired
+ratios are not attributed to code generation. Every sample is retained.
+
+The `f9a3b7a` exact-trio job also passed all 80 host interactions and all 50
+effect measurements (0.054–0.889 candidate/disabled). **Its overall hosted
+acceptance is not green:** the explicit unsharded-workload ledger had not yet
+listed the three new separately-hosted duration IDs. The original generic
+partition assertion stays unchanged; the corrected ledger now also pins the
+nine-row mandatory exact-trio invocation. Separately, GitHub's 50-annotation
+job cap silently dropped ROI chunk 13 of 15 despite successful publication
+steps. The collector refused that receipt. Detailed progress rows now remain
+ordinary logs plus lossless receipts; a joint budget check reserves 12 other
+notices and refuses truncating jobs. Nine transport, eight shard-plan and 88
+typed-parity tests pass (673 commands / 77 invocation contracts). The next
+head must pass its own complete audit and receipt recovery.
+
+The expanded cross gate was retimed three times (35.74–38.25 s); the existing
+splitter now assigns 131/131 commands at 537.5/537.7 predicted seconds. All
+old gates, samples and limits remain. Latest main remains the stated base.
+Fastbuild, 8-GiB swap and targeted local tests only are used. Patch snapshots
+are archived and strictly replayed after each push. No external approval,
+universal optimum or exhaustive absence of bugs is asserted.
 
 ## Selection method
 

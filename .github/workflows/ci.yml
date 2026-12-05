@@ -3716,10 +3716,10 @@ jobs:
     # steps are a partition: tests/regression/check_ci_shard_partition.py
     # fails if a gate appears in both, disappears from both, or reappears in a
     # third step.
-    # lane-split: 132 of 262 independent gate invocations from the
+    # lane-split: 131 of 262 independent gate invocations from the
     # lane-split: single step that used to run them all in sequence, assigned by
-    # lane-split: longest-processing-time over measured per-gate cost (539 s of
-    # lane-split: 1078 s). The shards are a partition:
+    # lane-split: longest-processing-time over measured per-gate cost (537 s of
+    # lane-split: 1075 s). The shards are a partition:
     # lane-split: tests/regression/check_ci_shard_partition.py fails if a gate appears in
     # lane-split: both, disappears from both, or reappears in a third step, and
     # lane-split: tests/regression/check_ci_lane_plan.py fails if a shard drifts from
@@ -3734,41 +3734,7 @@ jobs:
         # through tee so a failure attaches the gate's own diagnostics.
         fast_contracts() {
         trap 'rc=$?; printf "::error title=Fast contract failed::%s (exit %s)\n" "$BASH_COMMAND" "$rc"; exit "$rc"' ERR
-        bash tests/regression/check_volatile_access_semantics.sh
-        python3 scripts/glibc_check_triage.py --self-test
         bash tests/regression/check_loop_store_motion.sh
-        # Plain-`char` signedness must be one answer, not three: the type
-        # system, `__CHAR_UNSIGNED__`, lccc's predefined CHAR_MIN/CHAR_MAX and
-        # glibc's `<limits.h>` (which derives from that macro) all follow
-        # `char_is_unsigned()`, including the -fno-signed-char /
-        # -fno-unsigned-char spellings.
-        # `-funsigned-char` used to flip only the type, leaving CHAR_MIN at
-        # -128 on x86-64.  Behavioural rows against GCC, plus the AArch64 /
-        # RISC-V defaults via the binary-name target selector (preprocessing
-        # only).  Mirrored in scripts/ci_local.sh (parity-checked).
-        bash tests/regression/check_char_signedness.sh
-        # `_calc_vm_trans` selects an arm from an integer comparison; an untaken
-        # zero division must not become -Werror in either target mode (the local
-        # gate of the same name; parity is checked by check_ci_gate_parity.py).
-        env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_divzero_constant_arms.sh
-        # Lowest-set-bit recognition (1 << Ctz(y) -> y & -y with the exact
-        # y == 0 arm) and the `0 - x` -> Neg canonicalisation: emitted shapes,
-        # kill-switch ownership (CCC_NO_LOWEST_SET_BIT / zeroneg) and -O0/-O2/
-        # -O3 agreement over every boundary value.  Mirrored in
-        # scripts/ci_local.sh (parity-checked).
-        bash tests/regression/check_lowest_set_bit_fold.sh
-        # Comparison dominance: a `&`/`|` of two comparisons of ONE value is
-        # its stronger (conjunction) or weaker (disjunction) operand, so
-        # `(x != 0) & (x > 4)` is `x > 4` (9 -> 4 instructions).  Pins the
-        # emitted shapes at every width, the CCC_NO_COMPARE_DOMINANCE
-        # ownership, the two non-dominant controls, and bit-exact -O0..-O3
-        # agreement against GCC.  Mirrored in scripts/ci_local.sh
-        # (parity-checked).
-        bash tests/regression/check_compare_dominance_fold.sh
-        # The peephole folds and the affine exit-compare fold: oracle parity
-        # at every opt level times every kill switch, plus the asm pins that
-        # say the fold actually fired (and stayed off when refused).
-        bash tests/regression/check_rmw_sib_folds.sh
         bash tests/regression/check_tls_runtime_oracle.sh
         # Dedicated-preheader transform, asserted on emitted assembly.
         bash tests/regression/check_loop_preheader.sh
@@ -3777,10 +3743,6 @@ jobs:
         # twice), so the transform is pinned on synthetic workflows where the
         # expected bytes are the assertion.
         python3 scripts/test_ci_lane_split.py
-        # Every symbol the compiler defines is typed and sized, the CPUID
-        # probe helper and the profile writer included (objtool refused the
-        # helper: "missing an ELF size annotation"); four targets, readelf.
-        python3 tests/regression/check_symbol_annotations.py
         # Random limb loops, which limb_unroll splits into four limbs a
         # trip and a remainder: eight generated programs of eight loops
         # each (every way a counted loop is spelled; half of them plain,
@@ -3794,29 +3756,12 @@ jobs:
         python3 tests/regression/check_cond_load_sink_matrix.py --cases 82 \
           --lccc target/fastbuild/lccc --gcc gcc-16 --clang "$CLANG" \
           --json target/cond-load-sink-matrix.json
-        python3 tests/regression/check_cond_load_sink_matrix.py --self-test
         bash tests/regression/check_bool_pair_prune.sh
-        # Repaired orphan gates, wired here and in ci_local.sh after an
-        # audit found their patterns had rotted silently in the allowlist:
-        # register-resident reduction accumulators (FP and integer), the
-        # MachInst fallback replay, the symbol-difference mov immediate,
-        # and the .symver indirect-call fold refusal.
-        bash tests/regression/check_reduction_vecreg_codegen.sh
         # The trace-bisect tool is also exercised directly, so a broken
         # operand parser fails CI even if the wrapper gate is skipped.
           python3 scripts/peephole_trace_bisect.py --selftest
-        # i686 select-diamond -> cmov fold + load->copy relay: 17 select
-        # shapes, freestanding -m32, lccc == gcc-16 == folds-disabled at
-        # -O0/-O1/-O2/-Os, plus a fold-fires witness (cmov on=4, off=0).
-        env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_i686_select_cmov.sh
         python3 tests/regression/check_library_fold_cross.py --lccc target/fastbuild/lccc --json target/library-fold-cross.json
         python3 tests/regression/check_shift_count_demand.py
-        # MINMAX-1: integer min/max reductions lower to packed vpmin/vpmax
-        # on AVX2, and every shape the transform does not model (unsigned,
-        # 16-bit, float, guarded, multi-accumulator) stays scalar AND stays
-        # correct.
-        bash tests/regression/check_minmax_reduction.sh
-        bash tests/regression/check_gla_remat_policy.sh
         # Register-offset symbol folds: `Add(symbol, register)` bases are
         # consumed as `sym(%off,%idx)` memory operands when the derived
         # pointer dies at the accesses; the RA-01 kernel must stay dormant
@@ -3824,16 +3769,6 @@ jobs:
         # program's output must equal GCC's.  Mirrored in scripts/ci_local.sh
         # (parity-checked).
         bash tests/regression/check_reg_off_sym_fold.sh
-        # The DIE vocabulary: what a unit and its subprograms state, and every
-        # tag and attribute the reference compilers state that LCCC does not --
-        # each of which must be declared below with the reason it is absent.
-        python3 tests/regression/check_dwarf_die_census.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang clang-23
-        # Inline-asm dialect alternatives: GCC gates brace processing on
-        # ASSEMBLER_DIALECT (i386 only) AND on extended asm (ASM_OPERANDS vs
-        # ASM_INPUT). Measured to agree with BOTH GCC 16.2 and Clang 23.1.5.
-        # Pins pipeless `mov{l}`, `%{`/`%}` escapes, basic-asm passthrough, and
-        # literal AArch64/RISC-V register lists.
-        python3 tests/regression/check_asm_dialect_alternatives.py --self-test
         python3 scripts/edg_corpus_mine.py verify-index
         # ZERO-REM-2 + chained exit phis: the hoisted FMA transform's A
         # factor lives in a fixed register (%ymm1) with no SSA edge to its
@@ -3846,43 +3781,18 @@ jobs:
         # error; deep-but-legal inputs keep compiling; in-budget nesting
         # evaluates correctly end to end.
         python3 scripts/check_deep_nesting_robustness.py
-        bash tests/regression/check_loop_downcount.sh
-        python3 tests/regression/check_popcount_loop_contract.py --run
-        # Which product a recurrence fuses (src/passes/fma_chain_order.rs):
-        # in `s = s * a + x * y` and its subtracting forms the product that
-        # carries `s` goes into the fused instruction, on x86-64 with FMA3
-        # and on AArch64 -- by the shape of the loop, by the bits it
-        # returns against the same recurrence written with an explicit fma,
-        # and with the controls that make both checks fail (the pass off)
-        # and that forbid any fused instruction (-ffp-contract=off, no FMA3).
-        python3 tests/regression/check_fma_recurrence_product.py --lccc target/fastbuild/lccc
         python3 -m unittest discover -s tests/fuzz -p test_punning_fuzz.py
-        bash tests/regression/check_phi_acyclic_order.sh
-        # A `run: |` block is shell, not YAML. Step scaffolding pasted
-        # into one is valid YAML that dies with exit 127 on the runner
-        # and silently skips every gate sequenced after it.
-        python3 scripts/check_ci_workflow_shell.py
         # Static live-root write policy: `dpkg-deb -x <biarch>.deb /` on a
         # usr-merged root replaces /lib -> usr/lib and makes every execve fail.
         # Three sessions died that way through three different scripts, so the
         # pattern is a build failure now. The detector self-test runs first:
         # a scanner that silently stopped matching would be worse than none.
         python3 scripts/check_rootfs_write_policy.py --self-test
-        python3 scripts/check_rootfs_write_policy.py
         # What the shared linear address forms may call disjoint: a store
         # that marches away from a load lets LICM hoist it, one that wraps
         # round to it (an unsigned index, a signed one under -fwrapv) or
         # starts on it does not.
         bash tests/regression/check_licm_alias_disjoint.sh
-        # Mask and interval folds: shift-pair masks and {0,1} membership, with a
-        # {0,2} negative control and a disabled-pass attribution leg.
-        python3 tests/regression/check_mask_and_interval_folds.py
-        # The sparse-NOBITS equivalence proof: exit codes, stdout and .bss
-        # layout agree across the probe set; a 16 GB object compiles under
-        # a hard RSS ceiling. Mirrored in scripts/ci_local.sh.
-        python3 tests/regression/check_sparse_bss_equivalence.py --lccc target/fastbuild/lccc
-        bash tests/regression/check_linker_notype_code.sh
-        python3 scripts/check_cond_load_sink_cross_arch.py --self-test
         python3 scripts/check_same_width_cast_range.py \
           --lccc target/fastbuild/lccc --gcc gcc-16 --clang "$CLANG" \
           --json target/same-width-cast-range.json
@@ -3893,10 +3803,6 @@ jobs:
         # scripts/ci_local.sh (parity-checked).
         python3 scripts/edg_changes_mine.py selftest
         python3 tests/regression/check_llvm_word_counts.py
-        # BMI2 _bzhi_u32/_u64 lower to one bzhi and match GCC's results.
-        python3 tests/regression/check_bmi2_bzhi.py
-        bash tests/regression/check_fortify_diagnose_as.sh
-        python3 tests/regression/check_loop_closed_form.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --cross
         # Downward counter loops: `subl $1, %R; testl %R, %R; jne` keeps one
         # instruction of pure overhead unless the consumer walk proves ZF is
         # the only flag read.  Pins both directions (folded for ZF-only
@@ -3904,18 +3810,10 @@ jobs:
         # self-test, so it cannot pass vacuously.
         bash tests/regression/check_self_test_after_arith.sh
         python3 -m unittest discover -s tests/corpus -p 'test_*.py'
-        bash tests/regression/check_affine_loop_fold.sh
         python3 scripts/test_ci_gate_parity.py
         # Torture-corpus provisioning: stamp trust, integrity manifest,
         # auto-repair and invalidate-before-replace (synthetic tarball).
         bash tests/regression/check_ensure_gcc_torture.sh
-        # Blendv and FMA semantic gates live in their dedicated codegen shard;
-        # keep them single-owned so the lane-plan audit can prove their exact
-        # invocation and negative controls are not silently duplicated.
-        # The architectural implicit-operand table is the single source of
-        # truth for every pass that reasons about registers an instruction
-        # does not name; its fixture is reviewed independently of the code.
-        python3 scripts/check_implicit_operand_matrix.py
         python3 scripts/check_ci_gate_parity.py
         # `LCCC_IFCONV_ARM_BUDGET` is an A/B lever, and its contract is what
         # keeps the numbers comparable: =1 tightens, off/full disable, an
@@ -3923,9 +3821,6 @@ jobs:
         # the pipeline boundary, not in the pass body, which is where it put
         # the env-read ratchet one over budget when it landed.
         bash tests/regression/check_ifconv_arm_budget_switch.sh
-        bash tests/regression/check_call_secondary_cache.sh
-        bash tests/regression/check_pointer_ring_indexing.sh
-        bash tests/regression/check_narrow_cmp_flag_law.sh
         # Assembler statements and the registers the compiler keeps for
         # itself: %ebx as the i686 GOT pointer, the frame pointer, every
         # spelling of a clobber, memory operands that name globals and
@@ -3933,25 +3828,9 @@ jobs:
         # against GCC 16.2 (x86-64 and i686, -O0 to -Os, with and without
         # PIC), shared libraries linked with -z text, GCC's refusals.
         python3 tests/regression/check_asm_registers.py --lccc target/fastbuild/lccc
-        # A copy made only to be written over is not made: what the copy
-        # propagation, the renames and the load bridges leave of
-        # `mov %S, %D; op ..., %D` is taken at the end of the x86-64
-        # peephole, where the instruction works in the register the value
-        # is in (`p[-a]` in three instructions, an FNV step in four, a
-        # 128-bit multiple by a constant in five).  Held: the fixture's
-        # output in 13 configurations against GCC 16.2's, six functions no
-        # longer than today and than GCC's, an index scaled by its address
-        # and not by a shift; with the leftover coalescing off every pin
-        # has to break, and with the scale fold off the scaled pair.
-        python3 tests/regression/check_in_place_copies.py --lccc target/fastbuild/lccc --gcc gcc-16
-        python3 scripts/check_cond_load_sink_best_tools.py \
-          --lccc target/fastbuild/lccc --gcc gcc-16 --clang "$CLANG" \
-          --json target/cond-load-sink-best-tools.json
         # _Decimal32 AArch64 width: w-view indexed + plain traffic
         # assertions plus encodability teeth (no bare mov past imm16).
         bash tests/regression/check_decimal32_indexed_fold_arm.sh
-        python3 tests/regression/check_affine_scaled_index_matrix.py
-        bash tests/regression/check_sparse_mask_updates.sh
         # A comment opened on a #define line and still open at its end spans
         # that line's unspliced newline, merging the next physical line into
         # the same directive (C11 5.1.1.2): no keep-break elision may insert a
@@ -3960,13 +3839,6 @@ jobs:
         # value pin. The local gate of the same name; parity is checked by
         # check_ci_gate_parity.py.
         env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_pp_directive_comment_bridge.sh
-        bash tests/regression/check_i686_integer_isa_parity.sh
-        python3 tests/regression/verify_pr713_audit.py --quiet
-        # asm-goto output operands: label-edge materialization, @cc suffix
-        # contract, multi-digit %l<N> numbering and the x86-64 flag-output
-        # fusion (mirrored in scripts/ci_local.sh as `asm-goto-outputs`,
-        # parity-checked).
-        bash tests/regression/check_asm_goto_outputs.sh
         # check_llvm_scalar_logic.py is NOT repeated here: it already runs as
         # its own step in the `frontend` lane, which is the lane that installs
         # the pinned Clang 23.1.5 oracle its clang leg needs. Running it a
@@ -3977,109 +3849,16 @@ jobs:
         # on a single-thread host, and at least one pair actually measured.
         python3 tests/regression/check_peephole_pair_parallel.py
         python3 tests/regression/check_llvm_bit_demand.py
-        # T5 round-cap observability (engineering/FOLLOWUP-2026-10-18-vellvm-vir-transplant.md):
-        # the report must print under CCC_TIME_PASSES and nowhere else. Mirrors the
-        # ci_local.sh gate; check_ci_gate_parity.py fails if the two lists drift.
-        bash tests/regression/check_round_cap_observability.sh
-        python3 tests/regression/check_dot_assignment.py
-        # FMA-negation peel deletion invariant, re-derived over the enumerated
-        # shape space: a pure model check (no compiler, sub-second) so a
-        # regression of the absorbability classification is caught even where
-        # the IR verifier is not wired after the pass.
-        python3 tools/ir_shape_check.py
         bash tests/workloads/glibc-2.44/test_build_guards.sh
-        # A symbol+index SIB consumes the index's full register, so a narrow
-        # index must be extended first -- checked at every width against gcc.
-        bash tests/regression/check_symbol_index_widths.sh
-        # `_mm_max_sd` / `_mm_min_sd` must be the single hardware `maxsd` /
-        # `minsd` with Intel's second-operand-wins tie/NaN semantics bit-exact
-        # (signed zeros and the preserved high lane included), differentially
-        # against gcc-16 -- they were an 84-instruction compare+select
-        # expansion for far too long. Step env supplies CCC; GCC defaults to
-        # gcc-16 inside the gate.
-        bash tests/regression/check_sse2_scalar_minmax.sh
-        python3 scripts/test_glibc_check_triage.py
-        env CCC_ARM=target/fastbuild/lccc-arm python3 tests/regression/check_arm_address_contract.py
-        # The hot-web steal diagnostics knob (opt-in purity, firing-with-cost,
-        # named cost-refusal) and the one-instruction FP min/max select fold
-        # (bit-exact vs gcc-16 over the NaN/±0/SNaN corner grid, both widths).
-        env CCC=target/fastbuild/lccc bash tests/regression/check_hot_web_steal_diagnostics.sh
-        # LICM must not hoist a volatile load out of its loop: N observable
-        # accesses must not become 1 (C11 5.1.2.3). The runtime cannot see
-        # this -- a hoisted volatile load computes the same answer -- so the
-        # gate asserts it structurally, with a non-volatile load in the same
-        # shape as the negative control. Complements the spin-loop and
-        # subscript gates above: this one covers the do-while shape.
-        bash tests/regression/check_volatile_licm.sh
-        # A `switch` dispatched through an absolute table (`jmpq
-        # *.Ljt_N(,%reg,8)` over `.quad` entries: the form of -fno-pic, of
-        # the kernel code model and of an executable linked by the same
-        # invocation, so of every benchmark binary) is an edge the
-        # peephole's liveness reads, as the position-independent form is.
-        # Unread, it left every function that holds a table unanalysed: 11
-        # to 19 instructions too many in each function of the fixture.
-        # Held: the fixture's output in 15 configurations, and each of its
-        # functions position-fixed no longer than position-independent
-        # less the three instructions a dispatch saves; the check first
-        # refuses one function as it was emitted before.
-        python3 tests/regression/check_switch_table_liveness.py --lccc target/fastbuild/lccc --gcc gcc-16
         python3 scripts/check_same_width_cast_range.py --self-test
         bash tests/regression/check_env_test_hygiene.sh
-        # _Decimal64 indexed fold: SIB-movsd load+store assertions
-        # plus an integer-checksum gcc differential.
-        bash tests/regression/check_decimal64_indexed_fold.sh
-        # A 64-bit address computation that is only observed at 32-bit width
-        # narrows to one `leal` (`lea_narrow`); relocation-carrying addresses
-        # keep their 64-bit form.
-        bash tests/regression/check_lea_truncation_narrowing.sh
-        # A default FULL link produces a position-FIXED image, so codegen must
-        # not pay for position independence: absolute symbol+index SIB form by
-        # default, RIP-relative under -pie/-fpie/-c, and -S byte-identical.
-        bash tests/regression/check_default_codegen_mode.sh
-        python3 tests/regression/check_kernel_codegen_contracts.py
         bash tests/regression/check_fma_matcher_guards.sh
-        bash tests/regression/check_demorgan_branch_split.sh
-        # TLS models against a real dlopen, x86-64/i686 with bfd, lccc-ld,
-        # mold and lld, plus the AArch64/RISC-V legs: this shard's two
-        # provisioning steps install multilib, mold and lld (the oracle
-        # toolchain) and the cross toolchains. A missing tool is a SKIP
-        # line, never a pass. (Steps, not script names: a run block naming
-        # the toolchain helper counts as a provisioning lane in
-        # tests/corpus/test_ci_failure_annotations.py.)
-        bash tests/regression/check_tls_dynamic_witness.sh
-        # Backlog AU-01 (a malformed #define parameter list never hangs and is
-        # diagnosed at the definition) and MB-01 (every documented option measured
-        # against the binary; docs/OPTIONS.md generated from the same table).
-        # Local gates of the same names; parity is checked by
-        # check_ci_gate_parity.py.
-        env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_malformed_define.sh
-        # AFFOLD-VB: value-bounded affine exit-compare fold -- GCC runtime
-        # parity at the underflow edges, fire count on the guarded shapes,
-        # refusals, and the CCC_NO_AFFINE_EXIT_FOLD kill switch.
-        bash tests/regression/check_affine_value_bound.sh
-        python3 tests/linker/check_rwx_segments.py
-        # Count builtins (clz/ctz, 32- and 64-bit, `l`/`ll`) have no
-        # single-instruction lowering on any shipped backend; the values are
-        # certified against in-image loop references natively and under QEMU at
-        # every optimization level, so a scan-based fallback cannot silently
-        # disagree about zero or about a single-bit operand.
-        python3 tests/regression/check_count_builtins_runtime.py --run
-        # ZERO-REM-1: the map vectorizer's scalar remainder mirror must be
-        # omitted (not merely unreachable) when a constant trip count makes
-        # it dead, on every shape where that is provable and on none where
-        # it is not -- including the alias-guard fallback, where the mirror
-        # is live.
-        bash tests/regression/check_vec_dead_remainder.sh
-        python3 tests/regression/check_llvm_guarded_folds.py --clang "$CLANG"
         python3 scripts/edg_changes_mine.py verify-artifacts
-        python3 scripts/audit_census.py --check
-        python3 tests/regression/check_inline_devirt_hot_leaf.py
         # Cross-architecture TLS model/relocation/runtime contract. Catches the
         # formerly hard-coded LE lowering in PIC/shared AArch64 and RISC-V
         # objects. Mirrors the ci_local.sh gate of the same name;
         # check_ci_gate_parity.py fails if the two lists drift.
         bash tests/regression/check_tls_cross_models.sh
-        bash tests/regression/check_machinst_fallback_replay.sh
         # Sparse NOBITS `.bss` (E22): the zeros are a size, not bytes, so a
         # 4 GiB array compiles, links and runs from a ~5 KB executable, a
         # label inside a sparse tail keeps its offset, and PROGBITS
@@ -4098,56 +3877,24 @@ jobs:
         # SV-03: address-only speculation must leave exactly one load, with
         # a PROT_NONE untaken pointer as the trapping-load canary.
         bash tests/regression/check_cond_load_sink.sh
-        # Array-bound contract (E22): a bad bound is diagnosed (never
-        # wrapped), a byte size that cannot exist is rejected instead of
-        # wrapping into a bogus section, and a huge .bss object is emitted
-        # sparsely under a hard address-space limit rather than being
-        # materialised and OOM-killed. Mirrored in scripts/ci_local.sh.
-        python3 scripts/check_array_bound_contract.py
         # A function DEFINITION's own `aligned(N)`, and the rule that an
         # attribute REPLACES `-falign-functions` instead of merging with it
         # (`aligned(1)` suppresses the directive).  Parameterized spellings
         # plus two unannotated controls.
         bash tests/regression/check_function_alignment_definition.sh
-        CCC_RISCV=target/fastbuild/lccc-riscv bash tests/regression/check_riscv_relax_layout.sh
         bash tests/regression/check_atomic_backends.sh
-        # Live CE delta execution moved to scheduled/manual oracle-delta.yml:
-        # network outages must not masquerade as PR-time oracle coverage.
-        # Hermetic self-tests and local differential/output gates stay required.
-        python3 scripts/oracle_delta_gate.py --self-test
         # The i128-atomic consumer reproducer from
         # FOLLOWUP-2026-10-21-i128-atomic-o2.md (fixed; pinned so the class
         # cannot silently return), at -O0..-O3 under default and -mcx16.
         env CCC=target/fastbuild/lccc GCC16=gcc-16 bash tests/regression/check_i128_atomic_reproducer.sh
         bash tests/regression/check_rmw_index_zext_codegen.sh
         python3 scripts/test_godbolt_cache.py
-        # The loop-density metric decides which compiler wins on a kernel,
-        # so its loop identification is tested like a pass: dominator-based
-        # backedges, composite loops never measured, step recovery through
-        # index addressing.
-        python3 scripts/test_hot_loop_metric.py
         python3 scripts/check_pr_claim_fidelity.py
-        bash tests/regression/check_store_alu_cross_join.sh
         bash tests/regression/check_i686_atomics.sh
-        # A13/A14: a pass may synthesise a libcall only when this TU does
-        # not define that symbol (per symbol, so an asm label, an alias or
-        # a static definition counts), and a constant-size memcpy/memset
-        # call may be expanded only while the callee still is the builtin.
-        # Refusals, positive controls, the -fno-builtin/-ffreestanding
-        # contract, the ungated __*_chk rows and three runtime programs.
-        bash tests/regression/check_libcall_synthesis_no_selfcall.sh
         # Fixed-distance SLP packing plus its CCC_NO_FIXED_SLP kill switch;
         # wired here and in ci_local.sh after the switch silently died while
         # this gate sat in the orphan allowlist.
         bash tests/regression/check_fixed_slp_distances_codegen.sh
-        # The laws that make a vector store source sound are only visible in
-        # review.  A resolver may name a register only from an enclosing
-        # proof, the staging predicate must compare the register NAME, the
-        # reserved scratch pair must stay unclaimable, a memory store must
-        # retire only the scratch peephole, and a fold must consult the
-        # register records before slot validity.  Static, compiler-free.
-        python3 scripts/check_vec_store_contracts.py --self-test
-        python3 scripts/check_cond_load_sink_best_tools.py --self-test
         # IPA-RA must not summarize weak/interposable bodies: a strong
         # override linked from another TU clobbers %r8-%r11 (was 55, not 79)
         # at -O1/-O2 under no-pic, -fPIE and -fPIC.
@@ -4157,13 +3904,11 @@ jobs:
         # writing it, so a cmov chain sharing a condition needs one cmp.
         # Carries its own CCC_PEEPHOLE_SKIP negative control.
         bash tests/regression/check_redundant_flags_compare.sh
-        bash tests/regression/check_bool_pair_tail_jmp.sh
         # Loop rotation's decision: it fires where a division, an
         # accumulator or a recurrence then leaves the loop, and leaves every
         # other loop byte-identical to the pipeline without it.
         bash tests/regression/check_loop_rotate_profit.sh
         bash tests/regression/check_fma_builtin_strict_fp.sh
-        python3 scripts/check_peephole_directive_step.py
         # Every dialect against GCC 16.2: unit and line-program profiles,
         # directory/file tables, per-version forms, addr2line on all four
         # targets, multi-object string relocation and the `-gdwarf-<N>` command
@@ -4173,7 +3918,236 @@ jobs:
         # statement on a shared source line, and the prologue_end /
         # epilogue_begin markers -- on all four targets and all four versions.
         python3 tests/regression/check_dwarf_decl_positions.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --lccc-arm target/fastbuild/lccc-arm --lccc-riscv target/fastbuild/lccc-riscv
-        env LCCC_TEST_ASSEMBLER="$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/as" bash tests/regression/check_i686_gnu_vector_abi.sh
+        python3 scripts/test_llvm_missed_inventory.py
+        bash tests/regression/check_got64_old_spelling.sh
+        python3 scripts/test_oracle_delta_gate.py
+        bash tests/regression/check_fma_dest_coalesce_codegen.sh
+        # The verification environment must reuse an active exactly-4 GiB swap
+        # file: a second fixed 4 GiB image exhausts a 21 GiB sandbox, and a
+        # fixed /tmp swapon diagnostic cannot be written by a non-root caller.
+        python3 tests/regression/check_agent_swap_reuse.py
+        # The kernel harness now refuses to build a kernel the package does not
+        # ship: it compares the package's enabled features with what olddefconfig
+        # produced. This gate pins the two readers that decide that (value
+        # spellings, prefix anchoring, drift direction, empty configs) against
+        # synthetic config pairs, so the harness's verdict cannot rot silently.
+        bash tests/regression/check_kconfig_query.sh
+        # The narrow negate: `(T)(-(W)(T)v)` is `-(T)v` (the extension dies in
+        # the truncation) and `0 - x` is a `Neg`.  Pins the emitted shapes, the
+        # CCC_SIMPLIFY_SKIP=negcast/zeroneg ownership, the widening and float
+        # controls, and bit-exact -O0..-O3 agreement over every 8/16-bit input.
+        # Mirrored in scripts/ci_local.sh (parity-checked).
+        bash tests/regression/check_narrow_negate_fold.sh
+        # RISC-V RVC: .text and relocations byte-identical to GNU as, RV64
+        # and RV32 (needs the cross binutils provisioned above).
+        python3 tests/regression/check_riscv_rvc_parity.py --lccc target/fastbuild/lccc-riscv
+        # The statement expression's value comes from the last item that can
+        # produce one: the kernel's `sizeof(struct { _Static_assert(...); })`
+        # idiom depends on it, and a used void one must be diagnosed.
+        env CCC=target/fastbuild/lccc GCC=gcc-16 CLANG=clang-23 bash tests/regression/check_stmt_expr_tail_parity.sh
+        python3 tests/regression/check_dwarf_inlining.py --lccc target/fastbuild/lccc --self-test
+        # AUD-RATCHET-1: the audit census (scripts/audit_census.py) is the
+        # only place the audit's site counts are measurable; the ratchet is
+        # what stops them growing back.  Runs in ci_local.sh too.
+        python3 scripts/audit_census.py --selftest
+        python3 scripts/check_vec_store_contracts.py
+        bash scripts/ensure_gas_247.sh --self-test
+        # AArch64/RISC-V leaf, parameter and unwind shapes: x4-x7 arrival
+        # homes, frameless leaves, W-view zero tests of narrow arguments and
+        # results (AAPCS64 leaves the upper bits unspecified), fcsel, the
+        # RISC-V `sllw` bit set and sign-extended unsigned pass-through, and
+        # the callee-saved/variadic CFI rows.  Mirrored in
+        # scripts/ci_local.sh (parity-checked).
+        bash tests/regression/check_arm_riscv_leaf_contracts.sh
+        # A call-free leaf's live set fits the volatile pool: no callee-saved
+        # reference, no frame save, the kill switch still restores the shape,
+        # and a loop around an unsummarisable call keeps its state.
+        bash tests/regression/check_leaf_caller_homes.sh
+        # Same leg split: unwinding through lccc frames and lccc-ld outputs,
+        # and the builtin linkers' -shared/-l/-rpath semantics.
+        bash tests/regression/check_cfi_unwind.sh
+        python3 -O scripts/test_llvm_missed_inventory.py
+        # The FMA contract gate (packed arm exact at 4, zero under
+        # -ffp-contract=off / -mno-fma, unproven shapes refused) and the wide
+        # inclusive-bound envelope behind it.  A regression test that nothing
+        # runs is the defect these were written to fix, so they run here AND
+        # in ci_local.sh -- scripts/check_ci_gate_parity.py fails if the two
+        # lists drift, which is how this line came to exist.
+        bash tests/regression/check_fma_gating.sh
+        bash tests/regression/check_tls_model_option.sh
+        # Every `__builtin_<libc>f` float alias GCC accepts must resolve in
+        # lccc to the same operation with bit-identical results (arity probed
+        # against gcc-16, then a runtime differential) -- the failure mode
+        # otherwise is a quiet call to a symbol that does not exist.
+        python3 tests/regression/check_builtin_float_aliases.py --lccc target/fastbuild/lccc --gcc gcc-16
+        python3 tests/regression/check_kernel_full_harness.py
+        bash tests/regression/check_tight_loop_align.sh
+        bash tests/regression/check_f128_sign_intrinsics_strict_fp.sh
+        bash tests/regression/check_boot_size_measurement.sh
+        # The kernel passes -fno-delete-null-pointer-checks unconditionally: the
+        # flag is an off-request (silently accepted in both modes), LCCC never
+        # infers non-nullness from dereference UB (nine-shape guard ratchet at
+        # -O2/-O3), and the GCC differential proves the fixture still detects
+        # deletion. The local gate of the same name; parity is checked by
+        # check_ci_gate_parity.py.
+        env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_nullptr_check_policy.sh
+        # NOBITS / `.org` parity on all four targets against pinned GAS
+        # verdicts.  Mirrored in scripts/ci_local.sh (parity-checked).
+        python3 tests/regression/check_nobits_org_parity.py --lccc target/fastbuild/lccc
+        # Single-bit selection: `x | 1 << n`, `x & ~(1 << n)` and
+        # `(x & 1 << n) != 0` become BitSet/BitClear/BitTest, which x86 lowers
+        # to bts/btr/bt (6/8/7 -> 3/3/4).  Pins the shapes and the dead
+        # producers, the CCC_NO_BIT_SELECT ownership, the non-single-bit
+        # controls, the i686/AArch64/RISC-V lengths (never longer than the
+        # knob-off build) and -O0..-O3 agreement against GCC.  Mirrored in
+        # scripts/ci_local.sh (parity-checked).
+        bash tests/regression/check_bit_select_fold.sh
+        # Escaped-local frame addresses stay direct operands, direct -c
+        # objects equal -S + GNU as, devirtualized hot leaves inline, and C
+        # masks that only feed hardware-masked x86-64 shift counts are dropped.
+        python3 tests/regression/check_frame_gep_direct.py
+        bash tests/regression/check_gvn_cross_block_mul_dot.sh
+        bash tests/regression/check_loop_memset.sh
+        bash tests/regression/check_peephole_trace_bisect.sh
+        env CCC_ARM=target/fastbuild/lccc-arm python3 tests/regression/check_arm_popcount_contract.py --run
+        # Constant-operand ALU forms and sign-magnitude selects, executed on
+        # x86-64, i686, RISC-V and AArch64 (qemu-user) from one freestanding
+        # source that must print GCC's digest: RISC-V I-type selection and
+        # its sext32-producer table, the sign-magnitude identity on every
+        # target, x86-64 `mov; neg; cmovs`, and the AArch64 peephole's
+        # inline-asm quarantine (it deleted the operands of an `svc 0`).
+        # Mirrored in scripts/ci_local.sh (parity-checked).
+        bash tests/regression/check_cross_alu_abs_runtime.sh
+        # T4/T7: mutation self-tests for the C reducer and the punning model.
+        python3 -m unittest discover -s tests/fuzz -p test_c_reduce.py
+        bash tests/regression/check_fp_recurrence.sh
+          # The Clang-C corpus capability probe: an unimplemented option must
+          # never read as support, and a `-W`-spelled unknown option must not
+          # slip past a `--`-only negative control.  Synthetic compiler, no
+          # toolchain and no corpus needed.
+          python3 scripts/lccc_capability_probe.py --selftest
+        # Sibling calls (TODO-3 / §5b): converted tail-forwarder shapes,
+        # the four design refusals asserted as refusals, the kill-switch
+        # control, runtime parity on-vs-off, and the §5.3 gcc-16.2 shape pin.
+        env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_sibcall_shapes.sh
+        bash tests/regression/check_select_from_compare.sh
+        bash tests/regression/check_redundant_test_elimination.sh
+        # The scalar and system intrinsics of x86gprintrin.h (CLWB, WRPKRU,
+        # XSAVEOPT, ENCLS, ...): the same instruction in the same form as
+        # GCC 16.2's, and, stopped in front of it under GDB, the same
+        # explicit and implicit operands; x86-64 and i686, with four
+        # negative controls. No instruction an intrinsic stands for is
+        # executed (each is stepped over, and both programs must exit
+        # normally), so the verdict is the same on every runner: with
+        # MOVDIRI taken for a register move the gate died of SIGILL on the
+        # processors that lack it.
+        python3 tests/regression/check_x86_gpr_intrinsics.py --lccc target/fastbuild/lccc
+        ENCDIFF_TEST_OBJDUMP="$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/objdump" \
+        LCCC_REQUIRE_PINNED_ORACLE=1 \
+          python3 scripts/test_encdiff.py
+        # ZERO-ROT-AFFINE: loop_rotate's cloned exit compare folds its
+        # affine constant operand into the bound (signed only), giving a
+        # bare-IV compare the compare-branch fusion can fuse -- without the
+        # FileLiveness backward-edge fix the fusion refused the rotated
+        # setcc shape and the `leaq` temporary stayed per-iteration.
+        bash tests/regression/check_affine_exit_compare.sh
+        # Sign-only SUB/TEST/CMOV: a dedicated gate, directly wired here and in
+        # ci_local.sh.  The same script also carries the i686 branch-fold leg.
+        env CCC=target/fastbuild/lccc \
+          GCC_SIGN_CMOV="${GCC16:-gcc-16}" CLANG_SIGN_CMOV="${CLANG:-clang}" \
+          ICX_SIGN_CMOV="${ICX:-}" LCCC_FASTBUILD_BIN=target/fastbuild/lccc \
+          bash tests/regression/check_sign_test_cmov.sh
+        # Constant-folded addresses must use the same emission-order gate.
+        bash tests/regression/check_late_const_gep.sh
+        # UB-exploitation invariant (E22): `-fno-strict-aliasing`,
+        # `-fwrapv` and `-fno-strict-overflow` are tolerated only because
+        # this optimizer exploits no undefined behaviour (no TBAA, no
+        # poison-based overflow).  Landing either concept must move those
+        # spellings to the contract tier; the tripwire fails and says so.
+        # Mirrored in scripts/ci_local.sh (parity-checked).
+        python3 scripts/check_no_ub_exploitation.py --root src
+        bash tests/regression/check_vectorize_round_maps.sh
+        # Compile and link LCCC line tables, then verify GCC 16.2 DWARF sections
+        # survive executable and shared links with relocated code addresses.
+        python3 tests/regression/check_dwarf_line_tables.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --gcc gcc-16 --allow-missing-debugger
+        python3 tests/regression/check_dwarf_inlining.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --lccc-arm target/fastbuild/lccc-arm --lccc-riscv target/fastbuild/lccc-riscv --gdb gdb --gcc gcc-16 --json target/dwarf-inlining.json
+        python3 tests/regression/check_count_observations.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang"
+        bash tests/regression/check_volatile_reduction.sh
+        # Integer abs comparison folds in simplify (abs(a) <= 0 -> a == 0,
+        # abs(a) < k -> biased unsigned range test), kill-switch ownership
+        # and the -fwrapv INT_MIN contract.  Mirrored in
+        # scripts/ci_local.sh (parity-checked).
+        bash tests/regression/check_iabs_cmp_fold.sh
+        bash tests/regression/check_ra_web_inloop_use.sh
+        # Predicate materialization: `c ? 1 : 0` is `c != 0` and `c ? 0 : 1`
+        # is `c == 0` (5 -> 4), and `(a != 0) | (b != 0)` is `(a | b) != 0`
+        # (9 -> 4).  Pins the folded shapes and their missing `cmov`, the
+        # refusals (`(a != 0) & (b != 0)`, `(a == 0) | (b == 0)`, non-0/1
+        # arms), the CCC_NO_PREDICATE_MATERIALIZE ownership, the
+        # i686/AArch64/RISC-V lengths, -O0..-O3 agreement against GCC, and the
+        # vectorizer's mask store (a stored comparison is 0/1, a stored lane
+        # mask is 0/-1).  Mirrored in scripts/ci_local.sh (parity-checked).
+        bash tests/regression/check_predicate_materialize.sh
+        bash tests/regression/check_debug_info_flags.sh
+        bash tests/regression/check_builtin_dso_link.sh
+        bash tests/regression/check_tls_pie_preemptible.sh
+        # Redundant zero extensions: the XMM->GPR->self-zext bit-cast pair
+        # must fold to one `movd` (both spellings), and a 32-bit implicit
+        # div/mul write must establish the zero-upper fact.  Shape and
+        # printed values come from the same binary.  Mirrored in
+        # scripts/ci_local.sh (parity-checked).
+        bash tests/regression/check_redundant_self_zext.sh
+        # Predicate differences and ranges: difference compares, interval and
+        # membership tests, sign-magnitude selects, five near-miss controls.
+        python3 tests/regression/check_predicate_differences_and_ranges.py
+        # Both hot varint callers must clone the decoder together at -O2; -Os
+        # keeps it outlined. Runtime correctness is covered by the C corpus.
+        bash tests/regression/check_inline_loop_guard_hot_varint.sh
+        python3 tests/regression/check_llvm_scalar_facts.py
+        # T6: IR verifier clean on the fixed gate subset (mirrors ci_local.sh).
+        bash tests/regression/check_verify_ir_clean.sh
+        bash tests/regression/check_gla_backedge_no_trampoline.sh
+        python3 tests/regression/check_llvm_missed_zero_choice.py
+        # Which operand a commutative operation overwrites
+        # (src/passes/tie_order.rs): ten recurrences written with the
+        # carried operand on the right have no register copy in the loop;
+        # straight-line ties within their pins; and the controls -- the
+        # pass off has the copies, AVX floating point and x86-64 integer
+        # additions are byte for byte unchanged, IA-32 is never longer, and
+        # the values are the same on and off.
+        python3 tests/regression/check_two_address_tie_order.py --lccc target/fastbuild/lccc
+        bash tests/regression/check_movabs_symdiff.sh
+        python3 scripts/check_doc_links.py
+        # A linked PIE (ET_DYN) is loaded wherever the loader likes, so an
+        # address may not be narrowed to 32 bits.  The inliner's argument
+        # bridge used to pick a callee's "parameter alloca" POSITIONALLY; once
+        # a dead home was dropped, the first N allocas were the callee's
+        # locals, and gzip's `memcpy(&v, p, sizeof v)` stored the POINTER into
+        # `unsigned int v` with `ty: U32` (`mov %r15d,%r15d` before the
+        # dereference).  ET_EXEC hid it below 4 GiB; `-pie` read 0xaac8a202 and
+        # died.  Rows: the kernel self-checks under `-pie` and matches gcc and
+        # the `-fpie` build, a struct-by-value program keeps working, and
+        # `CCC_VERIFY_IR=1` stays silent.  Mirrored in scripts/ci_local.sh
+        # (parity-checked).
+        bash tests/regression/check_pie_link_execution.sh
+        # `x++`, `x += v`, `x = v` and a read of an `_Atomic` object are
+        # atomic operations (they were a volatile object's plain accesses,
+        # and lost updates under threads): the instruction each becomes on
+        # all four backends, and the threaded program at every level.
+        bash tests/regression/check_atomic_operators.sh
+        # The wrapper's argument parsing is exercised separately: it once
+        # stored the literal `--phase` flag, selected nothing, ran no phase
+        # and still printed PASS.  The invariance gate above cannot see that,
+        # so the parser gets its own compiler-free case table.
+        bash tests/regression/check_peephole_whitespace.sh --selftest
+        bash tests/regression/check_unsigned_reduction_codegen.sh
+        env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_fp_select_minmax.sh
+        # One entry, one preheader: a loop with several entries must not get a
+        # speculative load hoisted into a preheader that only one entry passes.
+        bash tests/regression/check_multi_entry_loop.sh
+        python3 scripts/test_differential_corpus_paths.py
+        python3 tests/regression/check_llvm_integer_observations.py
+        python3 tests/regression/check_dwarf_versions.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --lccc-arm target/fastbuild/lccc-arm --lccc-riscv target/fastbuild/lccc-riscv --gcc gcc-16
         }
         # The body MUST NOT be invoked from a conditional context
         # (`if ! ...`, `||`, `&&`): bash ignores errexit AND the ERR trap
@@ -4319,10 +4293,10 @@ jobs:
     # steps are a partition: tests/regression/check_ci_shard_partition.py
     # fails if a gate appears in both, disappears from both, or reappears in a
     # third step.
-    # lane-split: 130 of 262 independent gate invocations from the
+    # lane-split: 131 of 262 independent gate invocations from the
     # lane-split: single step that used to run them all in sequence, assigned by
-    # lane-split: longest-processing-time over measured per-gate cost (539 s of
-    # lane-split: 1078 s). The shards are a partition:
+    # lane-split: longest-processing-time over measured per-gate cost (538 s of
+    # lane-split: 1075 s). The shards are a partition:
     # lane-split: tests/regression/check_ci_shard_partition.py fails if a gate appears in
     # lane-split: both, disappears from both, or reappears in a third step, and
     # lane-split: tests/regression/check_ci_lane_plan.py fails if a shard drifts from
@@ -4337,7 +4311,262 @@ jobs:
         # through tee so a failure attaches the gate's own diagnostics.
         fast_contracts() {
         trap 'rc=$?; printf "::error title=Fast contract failed::%s (exit %s)\n" "$BASH_COMMAND" "$rc"; exit "$rc"' ERR
-        python3 scripts/test_llvm_missed_inventory.py
+        bash tests/regression/check_volatile_access_semantics.sh
+        python3 scripts/glibc_check_triage.py --self-test
+        # Plain-`char` signedness must be one answer, not three: the type
+        # system, `__CHAR_UNSIGNED__`, lccc's predefined CHAR_MIN/CHAR_MAX and
+        # glibc's `<limits.h>` (which derives from that macro) all follow
+        # `char_is_unsigned()`, including the -fno-signed-char /
+        # -fno-unsigned-char spellings.
+        # `-funsigned-char` used to flip only the type, leaving CHAR_MIN at
+        # -128 on x86-64.  Behavioural rows against GCC, plus the AArch64 /
+        # RISC-V defaults via the binary-name target selector (preprocessing
+        # only).  Mirrored in scripts/ci_local.sh (parity-checked).
+        bash tests/regression/check_char_signedness.sh
+        # `_calc_vm_trans` selects an arm from an integer comparison; an untaken
+        # zero division must not become -Werror in either target mode (the local
+        # gate of the same name; parity is checked by check_ci_gate_parity.py).
+        env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_divzero_constant_arms.sh
+        # Lowest-set-bit recognition (1 << Ctz(y) -> y & -y with the exact
+        # y == 0 arm) and the `0 - x` -> Neg canonicalisation: emitted shapes,
+        # kill-switch ownership (CCC_NO_LOWEST_SET_BIT / zeroneg) and -O0/-O2/
+        # -O3 agreement over every boundary value.  Mirrored in
+        # scripts/ci_local.sh (parity-checked).
+        bash tests/regression/check_lowest_set_bit_fold.sh
+        # Comparison dominance: a `&`/`|` of two comparisons of ONE value is
+        # its stronger (conjunction) or weaker (disjunction) operand, so
+        # `(x != 0) & (x > 4)` is `x > 4` (9 -> 4 instructions).  Pins the
+        # emitted shapes at every width, the CCC_NO_COMPARE_DOMINANCE
+        # ownership, the two non-dominant controls, and bit-exact -O0..-O3
+        # agreement against GCC.  Mirrored in scripts/ci_local.sh
+        # (parity-checked).
+        bash tests/regression/check_compare_dominance_fold.sh
+        # The peephole folds and the affine exit-compare fold: oracle parity
+        # at every opt level times every kill switch, plus the asm pins that
+        # say the fold actually fired (and stayed off when refused).
+        bash tests/regression/check_rmw_sib_folds.sh
+        # Every symbol the compiler defines is typed and sized, the CPUID
+        # probe helper and the profile writer included (objtool refused the
+        # helper: "missing an ELF size annotation"); four targets, readelf.
+        python3 tests/regression/check_symbol_annotations.py
+        python3 tests/regression/check_cond_load_sink_matrix.py --self-test
+        # Repaired orphan gates, wired here and in ci_local.sh after an
+        # audit found their patterns had rotted silently in the allowlist:
+        # register-resident reduction accumulators (FP and integer), the
+        # MachInst fallback replay, the symbol-difference mov immediate,
+        # and the .symver indirect-call fold refusal.
+        bash tests/regression/check_reduction_vecreg_codegen.sh
+        # i686 select-diamond -> cmov fold + load->copy relay: 17 select
+        # shapes, freestanding -m32, lccc == gcc-16 == folds-disabled at
+        # -O0/-O1/-O2/-Os, plus a fold-fires witness (cmov on=4, off=0).
+        env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_i686_select_cmov.sh
+        # MINMAX-1: integer min/max reductions lower to packed vpmin/vpmax
+        # on AVX2, and every shape the transform does not model (unsigned,
+        # 16-bit, float, guarded, multi-accumulator) stays scalar AND stays
+        # correct.
+        bash tests/regression/check_minmax_reduction.sh
+        bash tests/regression/check_gla_remat_policy.sh
+        # The DIE vocabulary: what a unit and its subprograms state, and every
+        # tag and attribute the reference compilers state that LCCC does not --
+        # each of which must be declared below with the reason it is absent.
+        python3 tests/regression/check_dwarf_die_census.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang clang-23
+        # Inline-asm dialect alternatives: GCC gates brace processing on
+        # ASSEMBLER_DIALECT (i386 only) AND on extended asm (ASM_OPERANDS vs
+        # ASM_INPUT). Measured to agree with BOTH GCC 16.2 and Clang 23.1.5.
+        # Pins pipeless `mov{l}`, `%{`/`%}` escapes, basic-asm passthrough, and
+        # literal AArch64/RISC-V register lists.
+        python3 tests/regression/check_asm_dialect_alternatives.py --self-test
+        bash tests/regression/check_loop_downcount.sh
+        python3 tests/regression/check_popcount_loop_contract.py --run
+        # Which product a recurrence fuses (src/passes/fma_chain_order.rs):
+        # in `s = s * a + x * y` and its subtracting forms the product that
+        # carries `s` goes into the fused instruction, on x86-64 with FMA3
+        # and on AArch64 -- by the shape of the loop, by the bits it
+        # returns against the same recurrence written with an explicit fma,
+        # and with the controls that make both checks fail (the pass off)
+        # and that forbid any fused instruction (-ffp-contract=off, no FMA3).
+        python3 tests/regression/check_fma_recurrence_product.py --lccc target/fastbuild/lccc
+        bash tests/regression/check_phi_acyclic_order.sh
+        # A `run: |` block is shell, not YAML. Step scaffolding pasted
+        # into one is valid YAML that dies with exit 127 on the runner
+        # and silently skips every gate sequenced after it.
+        python3 scripts/check_ci_workflow_shell.py
+        python3 scripts/check_rootfs_write_policy.py
+        # Mask and interval folds: shift-pair masks and {0,1} membership, with a
+        # {0,2} negative control and a disabled-pass attribution leg.
+        python3 tests/regression/check_mask_and_interval_folds.py
+        # The sparse-NOBITS equivalence proof: exit codes, stdout and .bss
+        # layout agree across the probe set; a 16 GB object compiles under
+        # a hard RSS ceiling. Mirrored in scripts/ci_local.sh.
+        python3 tests/regression/check_sparse_bss_equivalence.py --lccc target/fastbuild/lccc
+        bash tests/regression/check_linker_notype_code.sh
+        python3 scripts/check_cond_load_sink_cross_arch.py --self-test
+        # BMI2 _bzhi_u32/_u64 lower to one bzhi and match GCC's results.
+        python3 tests/regression/check_bmi2_bzhi.py
+        bash tests/regression/check_fortify_diagnose_as.sh
+        python3 tests/regression/check_loop_closed_form.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --cross
+        bash tests/regression/check_affine_loop_fold.sh
+        # Blendv and FMA semantic gates live in their dedicated codegen shard;
+        # keep them single-owned so the lane-plan audit can prove their exact
+        # invocation and negative controls are not silently duplicated.
+        # The architectural implicit-operand table is the single source of
+        # truth for every pass that reasons about registers an instruction
+        # does not name; its fixture is reviewed independently of the code.
+        python3 scripts/check_implicit_operand_matrix.py
+        bash tests/regression/check_call_secondary_cache.sh
+        bash tests/regression/check_pointer_ring_indexing.sh
+        bash tests/regression/check_narrow_cmp_flag_law.sh
+        # A copy made only to be written over is not made: what the copy
+        # propagation, the renames and the load bridges leave of
+        # `mov %S, %D; op ..., %D` is taken at the end of the x86-64
+        # peephole, where the instruction works in the register the value
+        # is in (`p[-a]` in three instructions, an FNV step in four, a
+        # 128-bit multiple by a constant in five).  Held: the fixture's
+        # output in 13 configurations against GCC 16.2's, six functions no
+        # longer than today and than GCC's, an index scaled by its address
+        # and not by a shift; with the leftover coalescing off every pin
+        # has to break, and with the scale fold off the scaled pair.
+        python3 tests/regression/check_in_place_copies.py --lccc target/fastbuild/lccc --gcc gcc-16
+        python3 scripts/check_cond_load_sink_best_tools.py \
+          --lccc target/fastbuild/lccc --gcc gcc-16 --clang "$CLANG" \
+          --json target/cond-load-sink-best-tools.json
+        python3 tests/regression/check_affine_scaled_index_matrix.py
+        bash tests/regression/check_sparse_mask_updates.sh
+        bash tests/regression/check_i686_integer_isa_parity.sh
+        python3 tests/regression/verify_pr713_audit.py --quiet
+        # asm-goto output operands: label-edge materialization, @cc suffix
+        # contract, multi-digit %l<N> numbering and the x86-64 flag-output
+        # fusion (mirrored in scripts/ci_local.sh as `asm-goto-outputs`,
+        # parity-checked).
+        bash tests/regression/check_asm_goto_outputs.sh
+        # T5 round-cap observability (engineering/FOLLOWUP-2026-10-18-vellvm-vir-transplant.md):
+        # the report must print under CCC_TIME_PASSES and nowhere else. Mirrors the
+        # ci_local.sh gate; check_ci_gate_parity.py fails if the two lists drift.
+        bash tests/regression/check_round_cap_observability.sh
+        python3 tests/regression/check_dot_assignment.py
+        # FMA-negation peel deletion invariant, re-derived over the enumerated
+        # shape space: a pure model check (no compiler, sub-second) so a
+        # regression of the absorbability classification is caught even where
+        # the IR verifier is not wired after the pass.
+        python3 tools/ir_shape_check.py
+        # A symbol+index SIB consumes the index's full register, so a narrow
+        # index must be extended first -- checked at every width against gcc.
+        bash tests/regression/check_symbol_index_widths.sh
+        # `_mm_max_sd` / `_mm_min_sd` must be the single hardware `maxsd` /
+        # `minsd` with Intel's second-operand-wins tie/NaN semantics bit-exact
+        # (signed zeros and the preserved high lane included), differentially
+        # against gcc-16 -- they were an 84-instruction compare+select
+        # expansion for far too long. Step env supplies CCC; GCC defaults to
+        # gcc-16 inside the gate.
+        bash tests/regression/check_sse2_scalar_minmax.sh
+        python3 scripts/test_glibc_check_triage.py
+        env CCC_ARM=target/fastbuild/lccc-arm python3 tests/regression/check_arm_address_contract.py
+        # The hot-web steal diagnostics knob (opt-in purity, firing-with-cost,
+        # named cost-refusal) and the one-instruction FP min/max select fold
+        # (bit-exact vs gcc-16 over the NaN/±0/SNaN corner grid, both widths).
+        env CCC=target/fastbuild/lccc bash tests/regression/check_hot_web_steal_diagnostics.sh
+        # LICM must not hoist a volatile load out of its loop: N observable
+        # accesses must not become 1 (C11 5.1.2.3). The runtime cannot see
+        # this -- a hoisted volatile load computes the same answer -- so the
+        # gate asserts it structurally, with a non-volatile load in the same
+        # shape as the negative control. Complements the spin-loop and
+        # subscript gates above: this one covers the do-while shape.
+        bash tests/regression/check_volatile_licm.sh
+        # A `switch` dispatched through an absolute table (`jmpq
+        # *.Ljt_N(,%reg,8)` over `.quad` entries: the form of -fno-pic, of
+        # the kernel code model and of an executable linked by the same
+        # invocation, so of every benchmark binary) is an edge the
+        # peephole's liveness reads, as the position-independent form is.
+        # Unread, it left every function that holds a table unanalysed: 11
+        # to 19 instructions too many in each function of the fixture.
+        # Held: the fixture's output in 15 configurations, and each of its
+        # functions position-fixed no longer than position-independent
+        # less the three instructions a dispatch saves; the check first
+        # refuses one function as it was emitted before.
+        python3 tests/regression/check_switch_table_liveness.py --lccc target/fastbuild/lccc --gcc gcc-16
+        # _Decimal64 indexed fold: SIB-movsd load+store assertions
+        # plus an integer-checksum gcc differential.
+        bash tests/regression/check_decimal64_indexed_fold.sh
+        # A 64-bit address computation that is only observed at 32-bit width
+        # narrows to one `leal` (`lea_narrow`); relocation-carrying addresses
+        # keep their 64-bit form.
+        bash tests/regression/check_lea_truncation_narrowing.sh
+        # A default FULL link produces a position-FIXED image, so codegen must
+        # not pay for position independence: absolute symbol+index SIB form by
+        # default, RIP-relative under -pie/-fpie/-c, and -S byte-identical.
+        bash tests/regression/check_default_codegen_mode.sh
+        python3 tests/regression/check_kernel_codegen_contracts.py
+        bash tests/regression/check_demorgan_branch_split.sh
+        # TLS models against a real dlopen, x86-64/i686 with bfd, lccc-ld,
+        # mold and lld, plus the AArch64/RISC-V legs: this shard's two
+        # provisioning steps install multilib, mold and lld (the oracle
+        # toolchain) and the cross toolchains. A missing tool is a SKIP
+        # line, never a pass. (Steps, not script names: a run block naming
+        # the toolchain helper counts as a provisioning lane in
+        # tests/corpus/test_ci_failure_annotations.py.)
+        bash tests/regression/check_tls_dynamic_witness.sh
+        # Backlog AU-01 (a malformed #define parameter list never hangs and is
+        # diagnosed at the definition) and MB-01 (every documented option measured
+        # against the binary; docs/OPTIONS.md generated from the same table).
+        # Local gates of the same names; parity is checked by
+        # check_ci_gate_parity.py.
+        env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_malformed_define.sh
+        # AFFOLD-VB: value-bounded affine exit-compare fold -- GCC runtime
+        # parity at the underflow edges, fire count on the guarded shapes,
+        # refusals, and the CCC_NO_AFFINE_EXIT_FOLD kill switch.
+        bash tests/regression/check_affine_value_bound.sh
+        python3 tests/linker/check_rwx_segments.py
+        # Count builtins (clz/ctz, 32- and 64-bit, `l`/`ll`) have no
+        # single-instruction lowering on any shipped backend; the values are
+        # certified against in-image loop references natively and under QEMU at
+        # every optimization level, so a scan-based fallback cannot silently
+        # disagree about zero or about a single-bit operand.
+        python3 tests/regression/check_count_builtins_runtime.py --run
+        # ZERO-REM-1: the map vectorizer's scalar remainder mirror must be
+        # omitted (not merely unreachable) when a constant trip count makes
+        # it dead, on every shape where that is provable and on none where
+        # it is not -- including the alias-guard fallback, where the mirror
+        # is live.
+        bash tests/regression/check_vec_dead_remainder.sh
+        python3 tests/regression/check_llvm_guarded_folds.py --clang "$CLANG"
+        python3 scripts/audit_census.py --check
+        python3 tests/regression/check_inline_devirt_hot_leaf.py
+        bash tests/regression/check_machinst_fallback_replay.sh
+        # Array-bound contract (E22): a bad bound is diagnosed (never
+        # wrapped), a byte size that cannot exist is rejected instead of
+        # wrapping into a bogus section, and a huge .bss object is emitted
+        # sparsely under a hard address-space limit rather than being
+        # materialised and OOM-killed. Mirrored in scripts/ci_local.sh.
+        python3 scripts/check_array_bound_contract.py
+        CCC_RISCV=target/fastbuild/lccc-riscv bash tests/regression/check_riscv_relax_layout.sh
+        # Live CE delta execution moved to scheduled/manual oracle-delta.yml:
+        # network outages must not masquerade as PR-time oracle coverage.
+        # Hermetic self-tests and local differential/output gates stay required.
+        python3 scripts/oracle_delta_gate.py --self-test
+        # The loop-density metric decides which compiler wins on a kernel,
+        # so its loop identification is tested like a pass: dominator-based
+        # backedges, composite loops never measured, step recovery through
+        # index addressing.
+        python3 scripts/test_hot_loop_metric.py
+        bash tests/regression/check_store_alu_cross_join.sh
+        # A13/A14: a pass may synthesise a libcall only when this TU does
+        # not define that symbol (per symbol, so an asm label, an alias or
+        # a static definition counts), and a constant-size memcpy/memset
+        # call may be expanded only while the callee still is the builtin.
+        # Refusals, positive controls, the -fno-builtin/-ffreestanding
+        # contract, the ungated __*_chk rows and three runtime programs.
+        bash tests/regression/check_libcall_synthesis_no_selfcall.sh
+        # The laws that make a vector store source sound are only visible in
+        # review.  A resolver may name a register only from an enclosing
+        # proof, the staging predicate must compare the register NAME, the
+        # reserved scratch pair must stay unclaimable, a memory store must
+        # retire only the scratch peephole, and a fold must consult the
+        # register records before slot validity.  Static, compiler-free.
+        python3 scripts/check_vec_store_contracts.py --self-test
+        python3 scripts/check_cond_load_sink_best_tools.py --self-test
+        bash tests/regression/check_bool_pair_tail_jmp.sh
+        python3 scripts/check_peephole_directive_step.py
+        env LCCC_TEST_ASSEMBLER="$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/as" bash tests/regression/check_i686_gnu_vector_abi.sh
         # The arguments of `target("...")`: an argument GCC does not know is
         # an error (it was ignored in silence), in GCC's words, on GCC's
         # lines; the fixture's comments are re-measured against GCC 16.2.
@@ -4350,16 +4579,9 @@ jobs:
         # leaves its counts alone, the second is no workload of it.) The
         # matchers are tried first on the code that had both defects.
         python3 tests/regression/check_loop_carried_homes.py --lccc target/fastbuild/lccc
-        bash tests/regression/check_got64_old_spelling.sh
-        python3 scripts/test_oracle_delta_gate.py
         bash tests/regression/check_i686_boot_asm.sh
-        bash tests/regression/check_fma_dest_coalesce_codegen.sh
         bash tests/regression/check_symver_indirect_fold.sh
         bash tests/regression/check_gla_cross_reach_band.sh
-        # The verification environment must reuse an active exactly-4 GiB swap
-        # file: a second fixed 4 GiB image exhausts a 21 GiB sandbox, and a
-        # fixed /tmp swapon diagnostic cannot be written by a non-root caller.
-        python3 tests/regression/check_agent_swap_reuse.py
         # The guarded-clz fold: `x ? clz(x) : 32` must collapse onto the
         # defined-zero intrinsic (no dead select tail) and the speculated
         # ClzNonZero arm must never reach the select — executed on x86-64 in
@@ -4369,38 +4591,18 @@ jobs:
         bash tests/regression/check_clz_zero_guard_fold.sh
         bash tests/regression/check_const_trip_loop_inline.sh
         python3 tests/regression/check_debug_acceptance_parity.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --lccc-arm target/fastbuild/lccc-arm --lccc-riscv target/fastbuild/lccc-riscv --gcc gcc-16 --json target/debug-acceptance-parity.json
-        # The kernel harness now refuses to build a kernel the package does not
-        # ship: it compares the package's enabled features with what olddefconfig
-        # produced. This gate pins the two readers that decide that (value
-        # spellings, prefix anchoring, drift direction, empty configs) against
-        # synthetic config pairs, so the harness's verdict cannot rot silently.
-        bash tests/regression/check_kconfig_query.sh
-        # The narrow negate: `(T)(-(W)(T)v)` is `-(T)v` (the extension dies in
-        # the truncation) and `0 - x` is a `Neg`.  Pins the emitted shapes, the
-        # CCC_SIMPLIFY_SKIP=negcast/zeroneg ownership, the widening and float
-        # controls, and bit-exact -O0..-O3 agreement over every 8/16-bit input.
-        # Mirrored in scripts/ci_local.sh (parity-checked).
-        bash tests/regression/check_narrow_negate_fold.sh
         bash tests/regression/check_asm_case_insensitive.sh
         # Narrow counts read whole registers, so the values -- not just the
         # shapes -- are certified on the non-host backends: the same freestanding
         # checksum runs natively and under QEMU at every optimization level.
         python3 tests/regression/check_narrow_count_runtime.py --run
-        # RISC-V RVC: .text and relocations byte-identical to GNU as, RV64
-        # and RV32 (needs the cross binutils provisioned above).
-        python3 tests/regression/check_riscv_rvc_parity.py --lccc target/fastbuild/lccc-riscv
         # Single-bit selection must execute correctly on the non-host backends,
         # not merely assemble: freestanding AArch64/RISC-V checksums under QEMU,
         # with the fold enabled and disabled at every optimization level.
         python3 tests/regression/check_bit_width_runtime.py --run
-        # The statement expression's value comes from the last item that can
-        # produce one: the kernel's `sizeof(struct { _Static_assert(...); })`
-        # idiom depends on it, and a used void one must be diagnosed.
-        env CCC=target/fastbuild/lccc GCC=gcc-16 CLANG=clang-23 bash tests/regression/check_stmt_expr_tail_parity.sh
         # Same unwired-gate fix as in ci_local.sh: these assert volatile
         # access semantics that no runtime comparison can observe.
         bash tests/regression/check_volatile_pointer_subscript.sh
-        python3 tests/regression/check_dwarf_inlining.py --lccc target/fastbuild/lccc --self-test
         # The differential oracle's own contract suites, compiler-free
         # like the encdiff one but anchored to the REAL pinned pair
         # (provisioned above): asmdiff's parser/oracle unit tests
@@ -4415,26 +4617,13 @@ jobs:
         ASMDIFF_TEST_OBJDUMP="$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/objdump" \
         LCCC_REQUIRE_PINNED_ORACLE=1 \
           python3 scripts/test_asmdiff.py
-        # AUD-RATCHET-1: the audit census (scripts/audit_census.py) is the
-        # only place the audit's site counts are measurable; the ratchet is
-        # what stops them growing back.  Runs in ci_local.sh too.
-        python3 scripts/audit_census.py --selftest
-        python3 scripts/check_vec_store_contracts.py
         bash tests/regression/check_integer_reduction_vecreg_codegen.sh
-        bash scripts/ensure_gas_247.sh --self-test
         # The differential linker oracles (mold, lld) must install with
         # retries and version pinning, never as bare apt lines whose transient
         # mirror failure red-fails the whole job; this gate drives the
         # installer against a mock apt and proves the failure modes are loud.
         python3 tests/regression/check_ci_link_oracle_provisioning.py
         python3 tests/regression/check_direct_assembly_parity.py
-        # AArch64/RISC-V leaf, parameter and unwind shapes: x4-x7 arrival
-        # homes, frameless leaves, W-view zero tests of narrow arguments and
-        # results (AAPCS64 leaves the upper bits unspecified), fcsel, the
-        # RISC-V `sllw` bit set and sign-extended unsigned pass-through, and
-        # the callee-saved/variadic CFI rows.  Mirrored in
-        # scripts/ci_local.sh (parity-checked).
-        bash tests/regression/check_arm_riscv_leaf_contracts.sh
         # The inliner's __builtin_va_arg_pack_len() sentinel rewrite matched
         # in the wrong value space, leaving a live call to the undefined
         # __lccc_va_arg_pack_len whenever the cloned caller was offset (gzip
@@ -4442,22 +4631,7 @@ jobs:
         # No sentinel at -O0..-O3, wrapper semantics, gcc as the reference.
         bash tests/regression/check_va_arg_pack_len_folds.sh
         python3 tests/regression/check_kernel_provenance.py
-        # A call-free leaf's live set fits the volatile pool: no callee-saved
-        # reference, no frame save, the kill switch still restores the shape,
-        # and a loop around an unsummarisable call keeps its state.
-        bash tests/regression/check_leaf_caller_homes.sh
-        # Same leg split: unwinding through lccc frames and lccc-ld outputs,
-        # and the builtin linkers' -shared/-l/-rpath semantics.
-        bash tests/regression/check_cfi_unwind.sh
-        python3 -O scripts/test_llvm_missed_inventory.py
         bash tests/regression/check_i686_tls_ie_relax.sh
-        # The FMA contract gate (packed arm exact at 4, zero under
-        # -ffp-contract=off / -mno-fma, unproven shapes refused) and the wide
-        # inclusive-bound envelope behind it.  A regression test that nothing
-        # runs is the defect these were written to fix, so they run here AND
-        # in ci_local.sh -- scripts/check_ci_gate_parity.py fails if the two
-        # lists drift, which is how this line came to exist.
-        bash tests/regression/check_fma_gating.sh
         # Both byte-classifier loop spellings (the ||-chain count and the
         # summed range predicate) must reach the psadbw reduction at -O3 on
         # x86-64-v3 AND the SSE2 baseline, and the store-arm negative row
@@ -4465,57 +4639,10 @@ jobs:
         # not as a silent 3-10x runtime loss one release later.  Mirrored in
         # scripts/ci_local.sh (parity-checked).
         bash tests/regression/check_byte_count_classifier_vectorize.sh
-        bash tests/regression/check_tls_model_option.sh
-        # Every `__builtin_<libc>f` float alias GCC accepts must resolve in
-        # lccc to the same operation with bit-identical results (arity probed
-        # against gcc-16, then a runtime differential) -- the failure mode
-        # otherwise is a quiet call to a symbol that does not exist.
-        python3 tests/regression/check_builtin_float_aliases.py --lccc target/fastbuild/lccc --gcc gcc-16
-        python3 tests/regression/check_kernel_full_harness.py
-        bash tests/regression/check_tight_loop_align.sh
-        bash tests/regression/check_f128_sign_intrinsics_strict_fp.sh
         python3 scripts/edg_corpus_mine.py selftest
-        bash tests/regression/check_boot_size_measurement.sh
-        # The kernel passes -fno-delete-null-pointer-checks unconditionally: the
-        # flag is an off-request (silently accepted in both modes), LCCC never
-        # infers non-nullness from dereference UB (nine-shape guard ratchet at
-        # -O2/-O3), and the GCC differential proves the fixture still detects
-        # deletion. The local gate of the same name; parity is checked by
-        # check_ci_gate_parity.py.
-        env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_nullptr_check_policy.sh
-        # NOBITS / `.org` parity on all four targets against pinned GAS
-        # verdicts.  Mirrored in scripts/ci_local.sh (parity-checked).
-        python3 tests/regression/check_nobits_org_parity.py --lccc target/fastbuild/lccc
-        # Single-bit selection: `x | 1 << n`, `x & ~(1 << n)` and
-        # `(x & 1 << n) != 0` become BitSet/BitClear/BitTest, which x86 lowers
-        # to bts/btr/bt (6/8/7 -> 3/3/4).  Pins the shapes and the dead
-        # producers, the CCC_NO_BIT_SELECT ownership, the non-single-bit
-        # controls, the i686/AArch64/RISC-V lengths (never longer than the
-        # knob-off build) and -O0..-O3 agreement against GCC.  Mirrored in
-        # scripts/ci_local.sh (parity-checked).
-        bash tests/regression/check_bit_select_fold.sh
-        # Escaped-local frame addresses stay direct operands, direct -c
-        # objects equal -S + GNU as, devirtualized hot leaves inline, and C
-        # masks that only feed hardware-masked x86-64 shift counts are dropped.
-        python3 tests/regression/check_frame_gep_direct.py
-        bash tests/regression/check_gvn_cross_block_mul_dot.sh
-        bash tests/regression/check_loop_memset.sh
-        bash tests/regression/check_peephole_trace_bisect.sh
-        env CCC_ARM=target/fastbuild/lccc-arm python3 tests/regression/check_arm_popcount_contract.py --run
-        # Constant-operand ALU forms and sign-magnitude selects, executed on
-        # x86-64, i686, RISC-V and AArch64 (qemu-user) from one freestanding
-        # source that must print GCC's digest: RISC-V I-type selection and
-        # its sext32-producer table, the sign-magnitude identity on every
-        # target, x86-64 `mov; neg; cmovs`, and the AArch64 peephole's
-        # inline-asm quarantine (it deleted the operands of an `svc 0`).
-        # Mirrored in scripts/ci_local.sh (parity-checked).
-        bash tests/regression/check_cross_alu_abs_runtime.sh
         # Wide-constant hoist placement: hoists survive jump_thread's
         # cleanup, rare-path constants stay at their conditional sites.
         bash tests/regression/check_int_const_hoist_loop.sh
-        # T4/T7: mutation self-tests for the C reducer and the punning model.
-        python3 -m unittest discover -s tests/fuzz -p test_c_reduce.py
-        bash tests/regression/check_fp_recurrence.sh
         bash tests/regression/check_dep_files.sh
         # The asm-goto equivalence fixture checks around every call that the
         # callee-saved registers came back (x19-x28 and d8-d15, s0-s11 and
@@ -4537,58 +4664,20 @@ jobs:
         # tool that cannot run cannot ship unnoticed.
         python3 scripts/check_script_imports.py
         bash tests/regression/check_tls_model_selection.sh
-          # The Clang-C corpus capability probe: an unimplemented option must
-          # never read as support, and a `-W`-spelled unknown option must not
-          # slip past a `--`-only negative control.  Synthetic compiler, no
-          # toolchain and no corpus needed.
-          python3 scripts/lccc_capability_probe.py --selftest
-        # Sibling calls (TODO-3 / §5b): converted tail-forwarder shapes,
-        # the four design refusals asserted as refusals, the kill-switch
-        # control, runtime parity on-vs-off, and the §5.3 gcc-16.2 shape pin.
-        env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_sibcall_shapes.sh
-        bash tests/regression/check_select_from_compare.sh
-        bash tests/regression/check_redundant_test_elimination.sh
         # The i686 fused `res * base + val` reads an 8- or 16-bit operand
         # narrow: run at five levels against the same recurrence through
         # memory, and read off the -O2 assembly (the chains stay fused).
         bash tests/regression/check_i686_mulacc_narrow_feeder.sh
-        # The scalar and system intrinsics of x86gprintrin.h (CLWB, WRPKRU,
-        # XSAVEOPT, ENCLS, ...): the same instruction in the same form as
-        # GCC 16.2's, and, stopped in front of it under GDB, the same
-        # explicit and implicit operands; x86-64 and i686, with four
-        # negative controls. No instruction an intrinsic stands for is
-        # executed (each is stepped over, and both programs must exit
-        # normally), so the verdict is the same on every runner: with
-        # MOVDIRI taken for a register move the gate died of SIGILL on the
-        # processors that lack it.
-        python3 tests/regression/check_x86_gpr_intrinsics.py --lccc target/fastbuild/lccc
         # Original SV-03 four-ISA freestanding execution proof.  Balanced
         # into shard A: its 1.45 s keeps the two backend shards within 5%.
         python3 scripts/check_cond_load_sink_cross_arch.py \
           --clang "$CLANG" \
           --json target/cond-load-sink-cross-arch.json
         bash tests/regression/check_asm_goto_phi_edge.sh
-        ENCDIFF_TEST_OBJDUMP="$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/objdump" \
-        LCCC_REQUIRE_PINNED_ORACLE=1 \
-          python3 scripts/test_encdiff.py
         # Narrow-integer staging/divide width, the executed probe-boundary
         # frame, and the >2 GiB CFA offsets decoded from .eh_frame bytes
         # (`readelf` truncates a large CFA offset when it PRINTS it).
         python3 tests/regression/check_narrow_int_codegen.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang clang-23
-        # ZERO-ROT-AFFINE: loop_rotate's cloned exit compare folds its
-        # affine constant operand into the bound (signed only), giving a
-        # bare-IV compare the compare-branch fusion can fuse -- without the
-        # FileLiveness backward-edge fix the fusion refused the rotated
-        # setcc shape and the `leaq` temporary stayed per-iteration.
-        bash tests/regression/check_affine_exit_compare.sh
-        # Sign-only SUB/TEST/CMOV: a dedicated gate, directly wired here and in
-        # ci_local.sh.  The same script also carries the i686 branch-fold leg.
-        env CCC=target/fastbuild/lccc \
-          GCC_SIGN_CMOV="${GCC16:-gcc-16}" CLANG_SIGN_CMOV="${CLANG:-clang}" \
-          ICX_SIGN_CMOV="${ICX:-}" LCCC_FASTBUILD_BIN=target/fastbuild/lccc \
-          bash tests/regression/check_sign_test_cmov.sh
-        # Constant-folded addresses must use the same emission-order gate.
-        bash tests/regression/check_late_const_gep.sh
         bash tests/regression/check_vector_remainder_codegen.sh
         # RISC-V psABI narrow integers: an `unsigned int` argument (register
         # or stack slot) and result travel SIGN-extended, every other narrow
@@ -4596,14 +4685,6 @@ jobs:
         # against riscv64-linux-gnu-gcc callers and callees.  Mirrored in
         # scripts/ci_local.sh (parity-checked).
         bash tests/regression/check_riscv_psabi_narrow_args.sh
-        # UB-exploitation invariant (E22): `-fno-strict-aliasing`,
-        # `-fwrapv` and `-fno-strict-overflow` are tolerated only because
-        # this optimizer exploits no undefined behaviour (no TBAA, no
-        # poison-based overflow).  Landing either concept must move those
-        # spellings to the contract tier; the tripwire fails and says so.
-        # Mirrored in scripts/ci_local.sh (parity-checked).
-        python3 scripts/check_no_ub_exploitation.py --root src
-        bash tests/regression/check_vectorize_round_maps.sh
         # A parameter's home is written where the callee READS it.  A
         # memory-passed parameter (__int128, __float128, a vector, a struct) is
         # read straight out of its home in the entry block, before the callee's
@@ -4619,10 +4700,6 @@ jobs:
         # CCC_DISABLE_PASSES=inline, plus a coverage row proving the inliner
         # really fires.  Mirrored in scripts/ci_local.sh (parity-checked).
         bash tests/regression/check_inline_param_home.sh
-        # Compile and link LCCC line tables, then verify GCC 16.2 DWARF sections
-        # survive executable and shared links with relocated code addresses.
-        python3 tests/regression/check_dwarf_line_tables.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --gcc gcc-16 --allow-missing-debugger
-        python3 tests/regression/check_dwarf_inlining.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --lccc-arm target/fastbuild/lccc-arm --lccc-riscv target/fastbuild/lccc-riscv --gdb gdb --gcc gcc-16 --json target/dwarf-inlining.json
         # -S -g must accept exactly what -S accepts: `-S -g` assembles the text
         # in memory to size its DWARF ranges, so an unencodable inline-asm
         # template used to fail only when -g was added.  Pins rc parity, code
@@ -4631,15 +4708,7 @@ jobs:
         # as the oracle, `%=` uniqueness per statement and per inlined copy,
         # and byte-exact UTF-8 template text on all four targets.
         python3 tests/regression/check_debug_acceptance_parity.py --self-test
-        python3 tests/regression/check_count_observations.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang"
-        bash tests/regression/check_volatile_reduction.sh
         python3 tests/regression/check_prefix_scan.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --cross
-        # Integer abs comparison folds in simplify (abs(a) <= 0 -> a == 0,
-        # abs(a) < k -> biased unsigned range test), kill-switch ownership
-        # and the -fwrapv INT_MIN contract.  Mirrored in
-        # scripts/ci_local.sh (parity-checked).
-        bash tests/regression/check_iabs_cmp_fold.sh
-        bash tests/regression/check_ra_web_inloop_use.sh
         # LICM must see an intrinsic's `dest_ptr` as a value operand:
         # `Setzero128 { dest_ptr: %slot }` once hoisted ABOVE the in-loop
         # alloca defining its result slot (260 CCC_VERIFY_IR dominance
@@ -4648,19 +4717,9 @@ jobs:
         # together (no pxor back inside the chunk loop). Mirrored in
         # scripts/ci_local.sh (parity-checked).
         bash tests/regression/check_licm_verify_intrinsic_slots.sh
-        # Predicate materialization: `c ? 1 : 0` is `c != 0` and `c ? 0 : 1`
-        # is `c == 0` (5 -> 4), and `(a != 0) | (b != 0)` is `(a | b) != 0`
-        # (9 -> 4).  Pins the folded shapes and their missing `cmov`, the
-        # refusals (`(a != 0) & (b != 0)`, `(a == 0) | (b == 0)`, non-0/1
-        # arms), the CCC_NO_PREDICATE_MATERIALIZE ownership, the
-        # i686/AArch64/RISC-V lengths, -O0..-O3 agreement against GCC, and the
-        # vectorizer's mask store (a stored comparison is 0/1, a stored lane
-        # mask is 0/-1).  Mirrored in scripts/ci_local.sh (parity-checked).
-        bash tests/regression/check_predicate_materialize.sh
         # Narrow arithmetic: wrapped values, sign extension and comparisons at
         # -O0..-Os over the whole u8 grid and a sampled i16 grid.
         bash tests/regression/check_narrow_alu_arithmetic.sh
-        bash tests/regression/check_debug_info_flags.sh
         # A branch on a merge that one way in brings a constant to (`if
         # (smaller(...)) j++` with `smaller` an inlined `a < b || (a == b &&
         # c <= d)`) is left by if-conversion and threaded behind the
@@ -4674,36 +4733,9 @@ jobs:
         # has to break, and with the set fold off every bit test.
         python3 tests/regression/check_boolean_merge_threads.py --lccc target/fastbuild/lccc --gcc gcc-16
         bash tests/regression/check_copy_alias_sizes.sh
-        bash tests/regression/check_builtin_dso_link.sh
-        bash tests/regression/check_tls_pie_preemptible.sh
-        # Redundant zero extensions: the XMM->GPR->self-zext bit-cast pair
-        # must fold to one `movd` (both spellings), and a 32-bit implicit
-        # div/mul write must establish the zero-upper fact.  Shape and
-        # printed values come from the same binary.  Mirrored in
-        # scripts/ci_local.sh (parity-checked).
-        bash tests/regression/check_redundant_self_zext.sh
-        # Predicate differences and ranges: difference compares, interval and
-        # membership tests, sign-magnitude selects, five near-miss controls.
-        python3 tests/regression/check_predicate_differences_and_ranges.py
-        # Both hot varint callers must clone the decoder together at -O2; -Os
-        # keeps it outlined. Runtime correctness is covered by the C corpus.
-        bash tests/regression/check_inline_loop_guard_hot_varint.sh
-        python3 tests/regression/check_llvm_scalar_facts.py
         bash tests/regression/check_i686_label_ref_safety.sh
-        # T6: IR verifier clean on the fixed gate subset (mirrors ci_local.sh).
-        bash tests/regression/check_verify_ir_clean.sh
         python3 tests/regression/check_asm_dialect_alternatives.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --lccc-arm target/fastbuild/lccc-arm --lccc-riscv target/fastbuild/lccc-riscv --gcc gcc-16 --clang clang-23 --json target/asm-dialect-alternatives.json
-        bash tests/regression/check_gla_backedge_no_trampoline.sh
-        python3 tests/regression/check_llvm_missed_zero_choice.py
         bash tests/regression/check_frontend_diagnostic_recovery.sh
-        # Which operand a commutative operation overwrites
-        # (src/passes/tie_order.rs): ten recurrences written with the
-        # carried operand on the right have no register copy in the loop;
-        # straight-line ties within their pins; and the controls -- the
-        # pass off has the copies, AVX floating point and x86-64 integer
-        # additions are byte for byte unchanged, IA-32 is never longer, and
-        # the values are the same on and off.
-        python3 tests/regression/check_two_address_tie_order.py --lccc target/fastbuild/lccc
         # Vectors through calls: generated two-file programs route vectors
         # of ten types into calls (parameters, expressions, nested calls,
         # joins, loops, escaped and volatile locals, function pointers,
@@ -4713,24 +4745,10 @@ jobs:
         # programs that found the register-homed call-result web read as
         # 64 bits.
         python3 scripts/vector_call_differential.py --check --lccc target/fastbuild/lccc --gcc gcc-16 --seeds 0..8 --jobs 4
-        bash tests/regression/check_movabs_symdiff.sh
-        python3 scripts/check_doc_links.py
         # Indexed SIB fold with a scratch-homed index: the x86-64 fold
         # decider must accept %rdx/%r11-homed SIB operands (S13
         # sqlite_varint golden-gate regression pin).
         bash tests/regression/check_indexed_fold_scratch_index.sh
-        # A linked PIE (ET_DYN) is loaded wherever the loader likes, so an
-        # address may not be narrowed to 32 bits.  The inliner's argument
-        # bridge used to pick a callee's "parameter alloca" POSITIONALLY; once
-        # a dead home was dropped, the first N allocas were the callee's
-        # locals, and gzip's `memcpy(&v, p, sizeof v)` stored the POINTER into
-        # `unsigned int v` with `ty: U32` (`mov %r15d,%r15d` before the
-        # dereference).  ET_EXEC hid it below 4 GiB; `-pie` read 0xaac8a202 and
-        # died.  Rows: the kernel self-checks under `-pie` and matches gcc and
-        # the `-fpie` build, a struct-by-value program keeps working, and
-        # `CCC_VERIFY_IR=1` stays silent.  Mirrored in scripts/ci_local.sh
-        # (parity-checked).
-        bash tests/regression/check_pie_link_execution.sh
         # Artifact and lane-mode contracts, static: a job that downloads BARE
         # compiler binaries must restore their executable bit (upload-artifact
         # stores content only -- the GCC 17 torture lane died in 0 s without
@@ -4739,11 +4757,6 @@ jobs:
         # revision. Parses YAML; needs no compiler.
         python3 tests/regression/check_ci_artifact_modes.py
         bash tests/regression/check_i686_got32x_relax.sh
-        # `x++`, `x += v`, `x = v` and a read of an `_Atomic` object are
-        # atomic operations (they were a volatile object's plain accesses,
-        # and lost updates under threads): the instruction each becomes on
-        # all four backends, and the threaded program at every level.
-        bash tests/regression/check_atomic_operators.sh
         # Multi-word adders as adc/sbb chains (docs/x86-carry-chain.md):
         # the assembly of carry_chain_adders.c, function by function -- how
         # many adc/sbb, no setc/bt inside a straight chain, no more
@@ -4770,25 +4783,12 @@ jobs:
         # and what -mno-vzeroupper, a build without AVX and IA-32 must not
         # have.
         env CCC=target/fastbuild/lccc bash tests/regression/check_vzeroupper_placement.sh
-        # The wrapper's argument parsing is exercised separately: it once
-        # stored the literal `--phase` flag, selected nothing, ran no phase
-        # and still printed PASS.  The invariance gate above cannot see that,
-        # so the parser gets its own compiler-free case table.
-        bash tests/regression/check_peephole_whitespace.sh --selftest
         # x86 defconfig boot smoke in QEMU: the frozen-image probe that proves
         # the compiler still produces a kernel image the reference QEMU boots.
         bash tests/regression/check_qemu_defconfig_smoke.sh
         bash tests/regression/check_fnptr_result_shadowing.sh
-        bash tests/regression/check_unsigned_reduction_codegen.sh
         python3 scripts/lccc_options_inventory.py --self-test
         python3 scripts/lccc_options_inventory.py --check --lccc target/fastbuild/lccc
-        env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_fp_select_minmax.sh
-        # One entry, one preheader: a loop with several entries must not get a
-        # speculative load hoisted into a preheader that only one entry passes.
-        bash tests/regression/check_multi_entry_loop.sh
-        python3 scripts/test_differential_corpus_paths.py
-        python3 tests/regression/check_llvm_integer_observations.py
-        python3 tests/regression/check_dwarf_versions.py --lccc target/fastbuild/lccc --lccc-i686 target/fastbuild/lccc-i686 --lccc-arm target/fastbuild/lccc-arm --lccc-riscv target/fastbuild/lccc-riscv --gcc gcc-16
         python3 tests/regression/check_debug_code_parity.py
         }
         # The body MUST NOT be invoked from a conditional context

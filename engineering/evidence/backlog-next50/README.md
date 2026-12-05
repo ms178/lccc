@@ -11,15 +11,25 @@ interpreting counts or timing ratios.
 `40dfbd0` has a complete green hosted audit: 28 successful checks, three
 intentional skips, 130 notices and zero warning/failure annotations. Both
 corpus lanes pass. The red `4e5bbef` audit remains available. The subsequent
-iterative-provenance/alias-proof and measurement follow-up has passing targeted
-units and Clippy; its normal build/timings/final-head CI are still pending.
-A historical green head is not final acceptance of later edits.
+iterative-provenance/alias-proof follow-up `f9a3b7a` passes fastbuild, targeted
+units, Clippy, 16 runtime controls, 2,159 native checks and 28 four-ISA runs.
+Its exact-trio job passes 80 interactions and 50 effect measurements, but the
+full hosted run exposes an omitted explicit duration-workload ledger update.
+The corrected ledger preserves the generic partition and adds a mandatory
+nine-row exact-trio contract. A separate 50-annotation/job limit dropped one
+ROI chunk; incomplete data is not accepted. The transport now checks the
+joint budget and keeps detailed progress in ordinary logs plus hashed receipts.
+New-head complete CI/receipt acceptance remains required.
 
 ## Receipts
 
 | File | What it proves / limitation |
 |---|---|
 | `hosted-4e5bbefb6f1c-*`, `hosted-40dfbd0c4885-*` | Complete compact red/green check audits, losslessly recovered exact-trio/library-ROI receipts and verified source-tree/compiler/hash manifests. Per-compiler timing-quality warnings remain in the raw reports. |
+| `hosted-f9a3b7a7b58a-library_measure.json`, `evidence-transport-audit.json` | Verified 16/16 chunks, 80 exact-trio host interactions and 50 effects. The separate ROI receipt lost chunk 13/15 to the 50/job annotation cap and is NOT accepted; includes the ledger-test red witness and both repairs. |
+| `followup-validation.json`, `followup-{runtime,native,cross}.json` | Rebuilt `f9a3b7a` compiler identities, warning-denying Clippy/build, 120/205/22/108 filtered units, 16 strict controls, 2,159 native checks and 28 four-ISA runs. |
+| `followup-{local-measure,scaled-measure,compiler-cost}.json` | All new local samples with the preserved first-corrected compiler, not a relabelled original-main baseline. Four compiler-cost TUs and three duration-workload executables are byte-identical between these compiler revisions; noisy runtime ratios are not codegen changes. |
+| `followup-cross-cost.json` | Three expanded default-gate timings, compiler/source identities and report hashes; worst 38.25 s, budget rounded up to 38.26 s for a regenerated 131/131 partition. |
 | `repair-runtime-{red,green}.json`, `repair-{pre-fix,pre-followup}-identity.json` | Warning-free red/green model controls with executable/source/compiler hashes. Each receipt retains its actual fixture revision; the exact-literal follow-up is not retroactively attributed to an older run. |
 | `repair-native-green.json`, `repair-cross-green.json` | First corrected compiler: 2,159 native checks and 28 four-ISA runs, including new PIC/model and long-double value-byte coverage. |
 | `repair-proof.json` | Original scalar snapshot failure, GDB scratch clobber, passing targeted tests/corpus selections and the warning-denying follow-up Clippy result; explicit limitations and fixture corrections. |

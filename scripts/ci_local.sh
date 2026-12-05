@@ -382,6 +382,7 @@ ipa_pta_live_range() (
         --compilers lccc,gcc,clang,icx --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
         --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --icx "$icx" \
         --reps 9 --strict --json target/library-roi-controls.json
+    python3 scripts/ci_publish_evidence.py target/library-fold-measure.json target/library-roi-controls.json --check-budget --parts 2 --reserved-notices 12
     python3 scripts/ci_publish_evidence.py target/library-fold-measure.json --label LIBRARY_MEASURE --parts 2 --part 0
     python3 scripts/ci_publish_evidence.py target/library-fold-measure.json --label LIBRARY_MEASURE --parts 2 --part 1
     python3 scripts/ci_publish_evidence.py target/library-roi-controls.json --label LIBRARY_ROI --parts 2 --part 0

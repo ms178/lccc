@@ -49,12 +49,23 @@ The model enum is smaller than the real IR: this is NOT a whole-compiler or
 application speedup. Both code bodies and every sample are retained.
 
 This follow-up passes 120 image / 205 allocator / 22 library / 108 policy
-units and warning-denying Clippy. Native first-repair validation is 2,159 checks
-plus 28 cross-ISA runs and six selected corpus cases. The normal follow-up
-build and final-head hosted audit are still pending. Further oracle matrices
-and longer-duration ROI controls preserve, rather than overwrite, old results.
-No exhaustive defect-absence or universally fastest-implementation claim is
-made, and no outside engineer's approval is fabricated.
+units, warning-denying Clippy, fastbuild, 16 strict runtime controls, 2,159
+native checks and 28 cross-ISA runs. First-repair corpus evidence remains
+separately identified. Four compiler-cost TUs and three duration workloads
+produce byte-identical candidate/first-repair objects and executables; their
+noisy local paired ratios are not attributed to the provenance helper.
+
+The `f9a3b7a` hosted exact-trio job passes all 80 interaction rows and 50
+effects. The full hosted run catches an omitted update of the explicit
+unsharded-workload ledger. Correcting that set now also tests the nine-row
+mandatory exact-trio command; the generic shard partition remains intact.
+Receipt recovery catches another failure that a green job alone misses:
+GitHub's 50-annotation/job cap drops one ROI chunk even though each step fits
+its ten-notice limit. The collector rejects it. Ordinary detailed progress
+plus lossless payloads and a checked joint budget (12 reserved notices) avoid
+truncation; nine transport and 88 typed-parity tests pass. New-head hosted
+acceptance is still required. No exhaustive defect-absence or universally
+fastest-implementation claim is made, and no outside approval is fabricated.
 
 ## Design decisions and alternatives
 
