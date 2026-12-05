@@ -23,7 +23,7 @@ import subprocess
 import tempfile
 import time
 
-from check_library_fold import ROOT, CASES, source, clean_env, sha
+from check_library_fold import ROOT, CASES, HEADER, source, clean_env, sha
 from check_ipa_pta_live_range import require_timing_oracles, host_cpu, escape_annotation
 
 FLAGS = ['-std=gnu17', '-O2', '-Wall', '-Wextra', '-Werror']
@@ -47,8 +47,21 @@ def representatives():
         if case.name in ('bounded_literal_format', 'bounded_string_format'):
             case = replace(case, body=case.body.replace('snprintf(p,4,', 'snprintf(p,6,'),
                            writes=('104', '101', '108', '108', '111', '0'))
+        # Clang diagnoses string + integer as suspicious under -Wall.
+        # The address-of-index form is the identical pointer expression.
+        case = replace(case, body=re.sub(r'("[^"\n]*")\+([0-9]+)', r'&\1[\2]', case.body))
         result.append(case)
     return result
+
+
+def kernel_source(cases):
+    # Use the platform's actual FILE declaration, not the fixture's opaque
+    # pointer stand-in: Clang checks standard library prototype redeclarations.
+    text = source(cases, plain=True, runtime=False)
+    assert text.startswith(HEADER)
+    return ('#define _GNU_SOURCE 1\n#include <string.h>\n#include <strings.h>\n'
+            '#include <stdio.h>\n#include <stdlib.h>\n#define NI __attribute__((noinline))\n'
+            + text[len(HEADER):])
 
 
 def driver_source(cases):
@@ -193,7 +206,7 @@ def main():
             p = Path(tmp); kernels = p / 'kernels.c'; driver = p / 'driver.c'
             # All five compilers receive this identical source, including
             # ordinary names rather than compiler-specific builtin aliases.
-            kernels.write_text(source(cases, plain=True, runtime=False))
+            kernels.write_text(kernel_source(cases))
             driver.write_text(driver_source(cases))
             driver_obj = p / 'driver.o'
             run([ns.gcc, *FLAGS, '-fno-lto', '-c', driver, '-o', driver_obj], env)
@@ -263,7 +276,7 @@ def main():
                 print('::notice::LIBRARY_COMPILE ' + escape_annotation(json.dumps(row, sort_keys=True)), flush=True)
         report['complete'] = True
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
-        report['failures'].append(str(error)); print('FAIL', error, flush=True)
+        report['failures'].append(str(error)); print('::error::LIBRARY_FAILURE ' + escape_annotation(str(error)), flush=True)
     finally:
         path = Path(ns.json); path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(report, indent=2) + '\n')

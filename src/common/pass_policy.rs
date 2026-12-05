@@ -226,7 +226,7 @@ impl BuiltinPolicy {
 
 /// The command line's builtin flags: the [`BuiltinPolicy`] that travels
 /// with the IR, plus `-fno-builtin-<name>` for names outside [`Libcall`]
-/// (`strlen`, `sqrt`, ...), which only per-call facts need and which
+/// (`sqrt`, `strnlen`, ...), which only per-call facts need and which
 /// `passes::builtin_policy::apply` folds into `CallInfo::assume_library`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BuiltinFlags {
@@ -323,7 +323,7 @@ mod tests {
         for l in Libcall::ALL {
             assert_eq!(Libcall::from_name(l.name()), Some(l));
         }
-        assert_eq!(Libcall::from_name("strlen"), None);
+        assert_eq!(Libcall::from_name("sqrt"), None);
     }
 
     #[test]
@@ -361,14 +361,19 @@ mod tests {
         let mut f = BuiltinFlags::default();
         f.withdraw_name("strlen");
         f.withdraw_name("memcpy");
+        f.withdraw_name("sqrt");
         f.withdraw_name("strlen");
+        f.withdraw_name("sqrt");
         f.restore_all();
         assert!(!f.may_assume("strlen") && !f.may_assume("memcpy"));
-        assert!(f.may_assume("sqrt") && f.may_assume("memset"));
+        assert!(!f.may_assume("sqrt"));
+        assert!(f.may_assume("fabs") && f.may_assume("memset"));
+        assert!(!f.policy().may_synthesize(Libcall::Strlen));
         assert!(!f.policy().may_synthesize(Libcall::Memcpy));
         assert!(f.policy().may_synthesize(Libcall::Memset));
         // Only Libcall names live in the Copy policy.
-        assert!(f.policy().may_assume("strlen"));
+        assert!(!f.policy().may_assume("strlen"));
+        assert!(f.policy().may_assume("sqrt"));
     }
 
     #[test]

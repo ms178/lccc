@@ -28,6 +28,13 @@ class LibraryMeasureTests(unittest.TestCase):
         self.assertEqual(cases[0].writes, ('104', '101', '108', '108', '111', '0'))
         self.assertIn('unsigned char bytes[32]', m.driver_source(cases))
 
+    def test_kernel_source_uses_real_stdio_types_and_equivalent_pointer_syntax(self):
+        source = m.kernel_source(m.representatives())
+        self.assertIn('#include <stdio.h>', source)
+        self.assertNotIn('extern size_t fread(', source)
+        self.assertNotIn('"abcdef"+2', source)
+        self.assertIn('&"abcdef"[2]', source)
+
     def test_character_expression_is_not_textually_corrupted(self):
         source = m.driver_source(m.representatives())
         self.assertNotIn('255har', source)

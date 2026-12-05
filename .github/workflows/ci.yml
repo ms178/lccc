@@ -1647,18 +1647,29 @@ jobs:
     - name: SIMD folded-index correctness and runner failure contracts
       run: |
         set -euo pipefail
-        python3 -m unittest discover -s tests/simd -p 'test_*.py'
+        run_gate() {
+          local label=$1 rc=0
+          shift
+          local log="$RUNNER_TEMP/simd-$label.log"
+          "$@" >"$log" 2>&1 || rc=$?
+          cat "$log"
+          if ((rc != 0)); then
+            python3 scripts/ci_annotate_log.py --title "SIMD $label" "$log"
+            return "$rc"
+          fi
+        }
+        run_gate unit python3 -m unittest discover -s tests/simd -p 'test_*.py'
         # SA-53: the audit pack's own self-tests ran here, but the driver was
         # never run against the built compiler, so its `fixed` rows were
         # decoration -- SA-05 and SA-33 stayed broken behind green CI.  The
         # asm/diag rows need no host ISA; the runtime rows SKIP with an
         # explicit reason where the runner lacks AVX-512.
-        python3 tests/simd/check_audit_2026-11-08.py --lccc target/fastbuild/lccc --reference gcc-16
-        python3 tests/simd/check_scoreboard.py --check-clock-failure --lccc target/fastbuild/lccc --reference gcc-16
-        python3 tests/simd/check_lightpixel.py --require-native --lccc target/fastbuild/lccc --reference gcc-16
-        python3 tests/simd/check_joint_pixels.py --lccc target/fastbuild/lccc --reference gcc-16
-        python3 tests/simd/aos_pair_shapes.py --lccc target/fastbuild/lccc --reference gcc-16
-        python3 tests/simd/aos_pair_shapes.py --guarded --mixed --stride 4 \
+        run_gate audit python3 tests/simd/check_audit_2026-11-08.py --lccc target/fastbuild/lccc --reference gcc-16
+        run_gate scoreboard python3 tests/simd/check_scoreboard.py --check-clock-failure --lccc target/fastbuild/lccc --reference gcc-16
+        run_gate lightpixel python3 tests/simd/check_lightpixel.py --require-native --lccc target/fastbuild/lccc --reference gcc-16
+        run_gate joint python3 tests/simd/check_joint_pixels.py --lccc target/fastbuild/lccc --reference gcc-16
+        run_gate aos python3 tests/simd/aos_pair_shapes.py --lccc target/fastbuild/lccc --reference gcc-16
+        run_gate aos-guarded python3 tests/simd/aos_pair_shapes.py --guarded --mixed --stride 4 \
           --lccc target/fastbuild/lccc --reference gcc-16
     - name: Verify synthesized CFI invariants (corpus, x86-64 + i686)
       env:
