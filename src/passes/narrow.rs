@@ -1749,6 +1749,113 @@ mod tests {
     }
 
     #[test]
+    /// A signed compare over two zero-extensions of the same unsigned ring is
+    /// that ring's UNSIGNED compare, and it must be narrowed into the ring --
+    /// with the predicate moved, not just the width.
+    ///
+    /// The first attempt at this rule removed the signedness guard and left
+    /// the predicate alone, which is a miscompile rather than a pessimisation:
+    /// `cmpw` + `setl` compares the truncated values as SIGNED, so
+    /// `(uint16_t)40000 <= x` came out true for x = 0.  The exhaustive
+    /// uint16 harness caught it at every -O2/-O3 configuration; this test pins
+    /// the IR-level property so the same edit cannot land again.
+    #[test]
+    fn signed_cmp_of_two_zero_extensions_narrows_to_unsigned_in_the_ring() {
+        for (from, to) in [
+            (IrCmpOp::Slt, IrCmpOp::Ult),
+            (IrCmpOp::Sle, IrCmpOp::Ule),
+            (IrCmpOp::Sgt, IrCmpOp::Ugt),
+            (IrCmpOp::Sge, IrCmpOp::Uge),
+        ] {
+            // %1 = zext %0 (U16 -> I32);  %3 = zext %2 (U16 -> I32)
+            // %4 = Cmp <signed> %1, %3 : I32
+            //   =>  Cmp <unsigned> %0, %2 : U16
+            let mut func = make_func_with_blocks(vec![BasicBlock {
+                label: BlockId(0),
+                instructions: vec![
+                    Instruction::Cast {
+                        dest: Value(1),
+                        src: Operand::Value(Value(0)),
+                        from_ty: IrType::U16,
+                        to_ty: IrType::I32,
+                    },
+                    Instruction::Cast {
+                        dest: Value(3),
+                        src: Operand::Value(Value(2)),
+                        from_ty: IrType::U16,
+                        to_ty: IrType::I32,
+                    },
+                    Instruction::Cmp {
+                        dest: Value(4),
+                        op: from,
+                        lhs: Operand::Value(Value(1)),
+                        rhs: Operand::Value(Value(3)),
+                        ty: IrType::I32,
+                    },
+                ],
+                terminator: Terminator::Return(Some(Operand::Value(Value(4)))),
+                source_spans: Vec::new(),
+                source_inline_ids: Vec::new(),
+            }]);
+
+            let changes = narrow_function(&mut func);
+            assert!(changes > 0, "{from:?} over zero-extensions must narrow");
+            match &func.blocks[0].instructions[2] {
+                Instruction::Cmp {
+                    op, lhs, rhs, ty, ..
+                } => {
+                    assert_eq!(*ty, IrType::U16, "{from:?}: must land in the ring");
+                    assert_eq!(
+                        *op, to,
+                        "{from:?} must become {to:?}: a signed predicate at the \
+                         narrow width compares the truncated values signed"
+                    );
+                    assert_eq!(*lhs, Operand::Value(Value(0)));
+                    assert_eq!(*rhs, Operand::Value(Value(2)));
+                }
+                other => panic!("expected a narrowed Cmp, got {other:?}"),
+            }
+        }
+    }
+
+    /// The mixed case must stay wide: with only ONE side zero-extended the
+    /// wide operand can exceed the ring and the orderings genuinely differ.
+    #[test]
+    fn signed_cmp_with_one_widened_operand_stays_wide() {
+        let mut func = make_func_with_blocks(vec![BasicBlock {
+            label: BlockId(0),
+            instructions: vec![
+                Instruction::Cast {
+                    dest: Value(1),
+                    src: Operand::Value(Value(0)),
+                    from_ty: IrType::U16,
+                    to_ty: IrType::I32,
+                },
+                Instruction::Cmp {
+                    dest: Value(4),
+                    op: IrCmpOp::Slt,
+                    lhs: Operand::Value(Value(1)),
+                    rhs: Operand::Value(Value(2)),
+                    ty: IrType::I32,
+                },
+            ],
+            terminator: Terminator::Return(Some(Operand::Value(Value(4)))),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }]);
+        narrow_function(&mut func);
+        assert!(
+            matches!(
+                &func.blocks[0].instructions[1],
+                Instruction::Cmp {
+                    ty: IrType::I32,
+                    ..
+                }
+            ),
+            "a compare against an unextended wide value must keep its width"
+        );
+    }
+
     fn test_narrow_cmp_sge() {
         // %1 = Cast %0, I32->I64     (widen)
         // %2 = Cmp Sge %1, I64(256), I64
