@@ -12,6 +12,8 @@
 #endif
 #if VARIANT == 3 && (CASE == 2 || CASE == 7 || CASE == 8)
 #include <emmintrin.h>
+#elif VARIANT == 4 && (CASE == 2 || CASE == 7)
+#include <immintrin.h>
 #endif
 
 __attribute__((noinline)) uint64_t query(const unsigned char *a, const unsigned char *b,
@@ -20,8 +22,15 @@ __attribute__((noinline)) uint64_t query(const unsigned char *a, const unsigned 
 #if CASE == 0
 #if VARIANT == 0
     return memchr(a, c, 1024) == a;
-#else
+#elif VARIANT == 1
+    /* Address zero can be mapped (e.g. QEMU/kernel code). Only a proven
+     * nonzero source makes a later match indistinguishable from no match. */
+    if (!a) return memchr(a, c, 1024) == a;
     return *a == (unsigned char)c;
+#else
+    /* Competing early-match shape: more fallback calls on ordinary input. */
+    if (*a == (unsigned char)c) return 1;
+    return memchr(a, c, 1024) == a;
 #endif
 #elif CASE == 1
 #if VARIANT == 0
@@ -48,7 +57,16 @@ __attribute__((noinline)) uint64_t query(const unsigned char *a, const unsigned 
 #else
 #define COUNT 31
 #endif
-#if VARIANT == 3
+#if VARIANT == 4
+    __m256i equal = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)a),
+                                     _mm256_loadu_si256((const __m256i *)b));
+#if COUNT == 64
+    __m256i high = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)(a+32)),
+                                    _mm256_loadu_si256((const __m256i *)(b+32)));
+    equal = _mm256_and_si256(equal, high);
+#endif
+    return _mm256_movemask_epi8(equal) == -1;
+#elif VARIANT == 3
     __m128i lo = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)a),
                                _mm_loadu_si128((const __m128i *)b));
     __m128i hi = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(a+COUNT-16)),

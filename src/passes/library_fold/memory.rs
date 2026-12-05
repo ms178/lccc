@@ -10,6 +10,7 @@ pub(super) fn head_observation(
     info: &CallInfo,
     facts: &Facts<'_>,
     head_only: bool,
+    config: &Config,
 ) -> Option<()> {
     if !head_only
         || name != "memchr"
@@ -21,47 +22,63 @@ pub(super) fn head_observation(
     let Operand::Value(base) = info.args[0] else {
         return None;
     };
-    // All observations are ==/!= the input pointer. A later match and null
-    // are indistinguishable there. Nonzero length licenses exactly one byte;
-    // dynamic/zero lengths must not speculate a load from a null input.
     let literal_byte = facts
         .bytes(info.args[0])
         .and_then(|bytes| bytes.first())
         .copied();
+    // At address zero a later match and a null result ARE distinguishable.
+    // A dereference, even a valid mapped-zero read, is not a nonnull proof.
+    // Retain the original scan on that edge. The measured guarded shape is
+    // speed-only on x86; other targets and unsplittable CFGs retain the call.
+    if literal_byte.is_none() && !config.allow_null_guard {
+        return None;
+    }
     let byte = if let Some(byte) = literal_byte {
         Operand::Const(IrConst::I8(byte as i8))
     } else {
         Operand::Value(b.load(base, 0, IrType::U8))
     };
     let needle = b.cast(info.args[1], IrType::I32, IrType::U8);
-    if literal_byte.is_some() {
-        // A known literal supplies both its byte and an independent nonnull
-        // storage proof. No read or pointer select is necessary. Do NOT use
-        // a dereference-implies-nonnull assumption for an arbitrary source:
-        // LCCC preserves null checks, including -fno-delete-null-pointer-checks.
-        b.insts.push(Instruction::Cmp {
-            dest: info.dest?,
-            op: IrCmpOp::Eq,
-            lhs: byte,
-            rhs: needle,
-            ty: IrType::U8,
-        });
-        b.source_predicate = true;
+    let dest = info.dest?;
+    let fast = if literal_byte.is_some() {
+        dest
     } else {
-        let same = b.fresh();
-        b.insts.push(Instruction::Cmp {
-            dest: same,
-            op: IrCmpOp::Eq,
-            lhs: byte,
-            rhs: needle,
-            ty: IrType::U8,
-        });
-        b.insts.push(Instruction::Select {
-            dest: info.dest?,
-            cond: Operand::Value(same),
-            true_val: info.args[0],
-            false_val: Operand::Const(IrConst::ptr_int(0)),
-            ty: IrType::Ptr,
+        b.fresh()
+    };
+    b.insts.push(Instruction::Cmp {
+        dest: fast,
+        op: IrCmpOp::Eq,
+        lhs: byte,
+        rhs: needle,
+        ty: IrType::U8,
+    });
+    b.source_predicate = true;
+    if literal_byte.is_none() {
+        let (pointer, slow, condition) = (b.fresh(), b.fresh(), b.fresh());
+        let mut fallback = info.clone();
+        fallback.dest = Some(pointer);
+        // This is the original call under the guard, not another fold site.
+        fallback.assume_library = false;
+        fallback.cold = true;
+        b.null_guard = Some(NullGuard {
+            source: info.args[0],
+            condition,
+            dest,
+            fast,
+            slow,
+            fallback: vec![
+                Instruction::Call {
+                    func: name.into(),
+                    info: fallback,
+                },
+                Instruction::Cmp {
+                    dest: slow,
+                    op: IrCmpOp::Eq,
+                    lhs: Operand::Value(pointer),
+                    rhs: info.args[0],
+                    ty: IrType::Ptr,
+                },
+            ],
         });
     }
     Some(())

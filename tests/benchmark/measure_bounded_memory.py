@@ -123,10 +123,17 @@ def require_mechanism(asm, case, arm, m32):
     callee = "strnlen" if case == 4 else "memchr" if case in (0, 5, 6, 10) else "memcmp"
     # Calls may be tail jumps, so match the symbol rather than an opcode.
     present = re.search(r"(?<![\w.])" + callee + r"(?![\w.])", asm) is not None
-    keep = arm == "disabled" or case == 9
+    keep = arm == "disabled" or case in (0, 9)
     keep |= arm == "size" and case in (1, 2, 3, 6, 7, 8)
     keep |= m32 and case in (1, 2, 7, 8)
     keep |= arm == "scalar" and case == 7
+    if case == 0 and arm not in ("disabled", "size"):
+        if not re.search(r"\b(?:movzbl|cmpb|movb)\b[^\n]*\(", asm) or not re.search(
+            r"\bj(?:e|ne|z|nz)\b", asm
+        ):
+            raise ValueError(
+                f"{arm}: missing explicit nonzero guard or one-byte fast path"
+            )
     if present != keep:
         raise ValueError(
             f"{CASES[case]}/{arm}/m32={m32}: expected {callee} call={keep}"
@@ -180,6 +187,15 @@ def main():
         flags += ["-m32"]
     if a.native:
         flags += ["-march=native"]
+    cpu_rows = [
+        dict(line.split(":", 1) for line in block.splitlines() if ":" in line)
+        for block in Path("/proc/cpuinfo").read_text().split("\n\n")
+    ]
+    cpu_rows = [{k.strip(): v.strip() for k, v in row.items()} for row in cpu_rows]
+    cpu_avx2 = any(
+        row.get("processor") == str(cpu) and "avx2" in row.get("flags", "").split()
+        for row in cpu_rows
+    )
     receipt = {
         "complete": False,
         "scope": "same-source bounded kernels, not whole-application or cross-ISA performance",
@@ -247,11 +263,14 @@ def main():
                 arms.append(("proposed", cc["baseline"], 1, "-O2", {}))
             if not a.m32:
                 arms.append(("scalar", cc["candidate"], 0, "-O2", {}))
-            if case in [1, 2, 3, 6, 7, 8]:
+            if case in [0, 1, 2, 3, 6, 7, 8]:
                 arms.append(("alternative", cc["baseline"], 2, "-O2", {}))
             if not a.m32 and case in [2, 6, 7, 8]:
                 arms.append(("packed", cc["baseline"], 3, "-O2", {}))
                 arms.append(("packed-gcc", cc["gcc"], 3, "-O2", {}))
+            if a.native and not a.m32 and cpu_avx2 and case in (2, 7):
+                arms.append(("packed-wide", cc["baseline"], 4, "-O2", {}))
+                arms.append(("packed-wide-gcc", cc["gcc"], 4, "-O2", {}))
             data = {
                 "objects": {},
                 "ns_per_call": {},

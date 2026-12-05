@@ -43,11 +43,13 @@ class BoundedMemoryMeasureTests(unittest.TestCase):
             for case in range(11):
                 callee = 'strnlen' if case == 4 else 'memchr' if case in (0, 5, 6, 10) else 'memcmp'
                 for arm in ('candidate', 'o3', 'disabled', 'size', 'scalar'):
-                    keep = arm == 'disabled' or case == 9
+                    keep = arm == 'disabled' or case in (0, 9)
                     keep |= arm == 'size' and case in (1, 2, 3, 6, 7, 8)
                     keep |= m32 and case in (1, 2, 7, 8)
                     keep |= arm == 'scalar' and case == 7
                     called = f'query:\n    jmp {callee}@PLT\n'
+                    if case == 0 and arm not in ('disabled', 'size'):
+                        called += '    testq %rdi,%rdi\n    je .cold\n    movzbl (%rdi),%eax\n'
                     inline = 'query:\n    ret\n'
                     with self.subTest(m32=m32, case=case, arm=arm):
                         memory.require_mechanism(called if keep else inline, case, arm, m32)

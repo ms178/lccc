@@ -15,12 +15,23 @@ pub(super) struct Config {
     pub policy: BuiltinPolicy,
     pub optimize_for_size: bool,
     pub x86_simd: bool,
+    pub allow_null_guard: bool,
 }
 
 pub(super) struct Rewrite {
     pub insts: Vec<Instruction>,
     pub next_value: u32,
     pub source_predicate: bool,
+    pub null_guard: Option<NullGuard>,
+}
+
+pub(super) struct NullGuard {
+    pub source: Operand,
+    pub condition: Value,
+    pub dest: Value,
+    pub fast: Value,
+    pub slow: Value,
+    pub fallback: Vec<Instruction>,
 }
 
 struct Builder {
@@ -32,6 +43,7 @@ struct Builder {
     equality_limit: usize,
     terminal_overlap: bool,
     source_predicate: bool,
+    null_guard: Option<NullGuard>,
 }
 
 impl Builder {
@@ -546,11 +558,29 @@ fn equality(
             rhs,
             ty,
         });
-        terms.push(x);
+        // Outside the measured x86-64 overlap path, reduce as each chunk
+        // arrives. Deferring all ORs until after the loads lengthened live
+        // ranges and added six spills on i686 (15 bytes: 94 -> 118 code
+        // bytes, 7-17% slower). Retain the original interleaved schedule.
+        if !b.terminal_overlap
+            && let Some(previous) = terms.pop()
+        {
+            let dest = b.fresh();
+            b.insts.push(Instruction::BinOp {
+                dest,
+                op: IrBinOp::Or,
+                lhs: Operand::Value(previous),
+                rhs: Operand::Value(x),
+                ty,
+            });
+            terms.push(dest);
+        } else {
+            terms.push(x);
+        }
         offset += count;
     }
     // The measured x86-64 budget has at most four terms. Keep their reduction
-    // shallow; other targets retain the existing byte-safe, linear shape.
+    // shallow; other targets already reduced incrementally above.
     while terms.len() > 1 {
         let mut next = Vec::new();
         let step = if b.terminal_overlap { 2 } else { terms.len() };
@@ -700,6 +730,7 @@ pub(super) fn fold(
         },
         terminal_overlap: config.target == Target::X86_64 && !config.optimize_for_size,
         source_predicate: false,
+        null_guard: None,
     };
     // A rejected alternative must not leak its staged instructions into the
     // next one. Each classifier validates all shape/data facts before it emits
@@ -728,11 +759,13 @@ pub(super) fn fold(
             b.insts.clear();
             b.next = next;
             b.source_predicate = false;
+            b.null_guard = None;
             if $expr.is_some() {
                 return Some(Rewrite {
                     insts: b.insts,
                     next_value: b.next,
                     source_predicate: b.source_predicate,
+                    null_guard: b.null_guard,
                 });
             }
         };
@@ -745,7 +778,7 @@ pub(super) fn fold(
     ));
     attempt!(equality(&mut b, name, info, facts, zero_only));
     attempt!(memory::head_observation(
-        &mut b, name, info, facts, head_only
+        &mut b, name, info, facts, head_only, config
     ));
     attempt!(memory::ordering(
         &mut b,

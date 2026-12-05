@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "tests/regression/fixtures/library_fold/bounded_memory.c"
 GUARD = ROOT / "tests/regression/fixtures/library_fold/bounded_memory_guard.c"
 ISA = ROOT / "tests/regression/fixtures/library_fold/bounded_memory_isa.c"
+ZERO = ROOT / "tests/regression/fixtures/library_fold/bounded_memory_zero.c"
 HELPERS = ROOT / "tests/regression/fixtures/library_fold/freestanding_libc.c"
 FLAGS = ["-std=gnu17", "-Wall", "-Wextra", "-Werror"]
 ENV = {
@@ -122,12 +123,30 @@ def mechanisms(cc, arch, work):
                 "bm_equal63",
                 "bm_equal64",
             }
-            keep = bool(extra_flags or extra_env or size_keep or target_keep)
+            guarded_head = name in {"bm_head", "bm_head_reverse"}
+            keep = bool(
+                extra_flags or extra_env or size_keep or target_keep or guarded_head
+            )
             if has_call(text, name, callee) != keep:
                 raise RuntimeError(
                     f"mechanism {arch}/{opt}/{extra_flags}/{extra_env}/{name}: expected call={keep}\n"
                     + body(text, name)
                 )
+            if (
+                guarded_head
+                and arch in {"x86_64", "i686"}
+                and opt == "-O2"
+                and not extra_flags
+                and not extra_env
+            ):
+                code = body(text, name)
+                if not re.search(
+                    r"\b(?:movzbl|cmpb|movb)\b[^\n]*\(", code
+                ) or not re.search(r"\bj(?:e|ne|z|nz)\b", code):
+                    raise RuntimeError(
+                        f"{arch}/{name}: missing nonzero fast path or guard"
+                    )
+                count += 1
             count += 1
         for name, callee in RETAIN.items():
             if not has_call(text, name, callee):
@@ -177,8 +196,8 @@ def isa_controls(cc, work):
 
 
 def null_observation_contract(cc, work):
-    """A mapped address zero is not available here: pin IR/assembly policy,
-    not a claimed native execution at null. A direct-byte mutation must fail.
+    """Pin the explicit guard in native assembly; the separate QEMU test
+    executes mapped guest zero without changing the host's mmap policy.
     """
     checks = 0
 
@@ -220,6 +239,83 @@ def null_observation_contract(cc, work):
             "null-check mechanism ratchet cannot distinguish a direct byte test"
         )
     return checks
+
+
+def mapped_zero_contract(candidate, gcc, clang, work):
+    driver = work / "zero-driver.o"
+    checked(
+        [
+            gcc,
+            *FLAGS,
+            "-m32",
+            "-O2",
+            "-fno-builtin",
+            "-fno-delete-null-pointer-checks",
+            "-c",
+            ZERO,
+            "-o",
+            driver,
+        ]
+    )
+    executions = 0
+    for cc in (candidate, gcc, clang):
+        for opt in ("-O0", "-O2", "-O3", "-Os"):
+            for flags in ([], ["-fno-delete-null-pointer-checks"]):
+                obj, exe = work / "zero.o", work / "zero"
+                # This tests LCCC's mapped-zero extension against actual
+                # libc. Clang's builtin head fold does not honor it, so that
+                # optimizer is not a contractual oracle for address zero.
+                builtin = [] if cc == candidate else ["-fno-builtin"]
+                checked(
+                    [
+                        cc,
+                        *FLAGS,
+                        "-m32",
+                        opt,
+                        *flags,
+                        *builtin,
+                        "-DBM_NO_MAIN",
+                        "-c",
+                        FIXTURE,
+                        "-o",
+                        obj,
+                    ]
+                )
+                checked([gcc, "-m32", driver, obj, "-o", exe])
+                checked(["qemu-i386", "-B", "0x200000000", exe])
+                executions += 1
+    # The formerly shipped pointer-select shape still has a pointer compare
+    # but gets a late match at guest zero wrong. Detect it by execution.
+    original = FIXTURE.read_text()
+    before = "return memchr(a,c,1024)==a;"
+    if original.count(before) != 1:
+        raise RuntimeError("mapped-zero mutation witness drifted")
+    source = work / "zero-mutant.c"
+    source.write_text(
+        original.replace(
+            before,
+            "const void *found="
+            "*(const unsigned char *)a==(unsigned char)c?a:(const void *)0; return found==a;",
+        )
+    )
+    checked(
+        [
+            gcc,
+            *FLAGS,
+            "-m32",
+            "-O2",
+            "-fno-builtin",
+            "-fno-delete-null-pointer-checks",
+            "-DBM_NO_MAIN",
+            "-c",
+            source,
+            "-o",
+            work / "zero-mutant.o",
+        ]
+    )
+    checked([gcc, "-m32", driver, work / "zero-mutant.o", "-o", work / "zero-mutant"])
+    checked(["qemu-i386", "-B", "0x200000000", work / "zero-mutant"], status=1)
+    return executions
 
 
 def scoped_isa_contract(candidate, gcc, clang, work):
@@ -344,6 +440,8 @@ def main():
                 checked([args.gcc, *arch, driver, obj, "-o", exe])
                 checked([exe])
                 executions += 1
+        if args.cross:
+            executions += mapped_zero_contract(candidate, args.gcc, args.clang, work)
         structural += null_observation_contract(candidate, work)
         scoped_executions, diagnostics = scoped_isa_contract(
             candidate, args.gcc, args.clang, work
@@ -456,7 +554,7 @@ def main():
     print(
         f"PASS bounded memory: {executions} executions; {structural} mechanism/policy checks; "
         f"{diagnostics} scoped-ISA diagnostics; "
-        f"{len(mutations) + 3} mutations detected"
+        f"{len(mutations) + 3 + int(args.cross)} mutations detected"
     )
 
 

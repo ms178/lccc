@@ -129,10 +129,10 @@ will establish correctness only, not native non-x86 profitability.
 
 ## Current bounded-memory evidence and follow-up
 
-The seven BM rules and their refinements pass **93 native/m32/four-ISA
-executions, 510 mechanism/policy checks, three scoped-ISA diagnostics and six
+The seven BM rules and their refinements pass **117 native/m32/four-ISA
+executions, 514 mechanism/policy checks, three scoped-ISA diagnostics and seven
 mutation controls**. Guard pages cover 21 equality lengths, both ends of the
-accessible page and 16 alignments. The 29 library-fold, 16 driver-pipeline and
+accessible page and 16 alignments. The 33 library-fold, 16 driver-pipeline and
 49 focused CFG units pass. Fastbuild and warnings-denied Clippy pass. The
 neighboring null policy and vectorization gates pass, as do all 1,298 legacy
 SSE permission/legality compiler legs across both x86 ABIs, with zero skips.
@@ -160,18 +160,43 @@ packet ends exactly at the range boundary; balanced ANDs feed one movemask.
 The independent scalar budget stays 32 bytes. Equality at 128 bytes is the
 retained-call/unchanged-text timing control; 64 bytes no longer is.
 
-A critical-path audit also rejected deriving nonnullness merely from a
-load. Unknown-source head queries retain pointer semantics, including the
-null comparison. Proven literal storage can directly replace all Eq/Ne
-readers with a byte predicate, with no load or pointer select. IR and final
-assembly controls enforce the distinction, explicit `-fno-delete-null-pointer-checks`
-is inert, and a direct-byte mutation is detected by the policy ratchet.
+A mapped-zero execution probe found that keeping the final pointer comparison
+alone was insufficient: a later match at address zero differs from no match.
+The replacement now guards the nonzero source and retains the original scan
+on the zero edge. A QEMU i686 guest base maps real guest address zero without
+changing the host's mapping policy. Both Eq/Ne, repeated calls, conditional and
+loop joins, byte conversions and argument effects are exercised against actual
+libc. The old pointer-select shape is a live failing mutation. Clang's optimized
+builtin disagrees on this extension even with `-fno-delete-null-pointer-checks`;
+it is not used as the mapped-zero oracle (its `-fno-builtin` libc execution is).
 
-The expanded gate took **18.10/18.37/18.02 seconds** locally; 18.37 seconds is
-registered in the lighter CI shard. The eleven-case delivered-code harness
-now includes scalar/SSE2 and literal-head comparisons, and preserves paired
-raw samples, checksums, code hashes, dispersion and bootstrap intervals.
-New delivered-code timings and final-head hosted acceptance are still pending.
-Hosted portable/native research requires exact GCC 16.2, Clang 23.1.7 and
-Intel-PPA ICX 2026.2. Neither QEMU execution nor kernel timings establish
-whole-application or native non-x86 profitability.
+Guard expansion is speed-only on x86, bounded to four sites per function,
+and refuses asm-goto/computed-goto or malformed provenance. Labels, values,
+PHI edges and instruction/terminator provenance are preserved transactionally.
+Proven literal storage still needs neither a load nor a guard. GDB's byte-one
+read watchpoint remains silent on the nonzero fast path. Eleven paired rounds
+measure the guarded delivered head rule at **0.294–0.512 of baseline time**
+with native tuning (30→58 bytes), and **0.235–0.681** in m32 (64→100 bytes).
+The competing early-match-first prototype loses the late/mixed distributions.
+
+The m32 screen also caught an unintended scalar scheduling regression:
+deferring all reductions extended live ranges, added six spills and made the
+15-byte case 7–17% slower. Restoring interleaved reduction outside the x86-64
+speed path restores the exact 94-byte baseline `.text`, SHA256
+`39179c35e45c4a2cdefc75a53b0857d2ccd174088811ad9655e1cd1b7680a753`.
+Its remaining timing variation is noise, not a claimed improvement. The
+neighboring library gate passes 2,159 checks; its case count is not a work-item
+count.
+
+The expanded gate took **24.08 seconds** in the latest quiet run, registered
+in the lighter CI shard. The eleven-case harness preserves scalar/SSE2,
+retained-call and literal-head controls, paired raw samples, checksums, code
+hashes, dispersion and bootstrap intervals. A native-only AVX2 prototype
+screen is the next refinement: current/32-byte-packet time is **1.119–1.160**
+for equality32 and **1.225–1.268** for equality64, with 39→24 and 69→39 bytes.
+Those are prototype alternatives, not delivered wider-packet gains.
+
+Final-head hosted acceptance remains pending. Hosted portable/native research
+requires exact GCC 16.2, Clang 23.1.7 and Intel-PPA ICX 2026.2. Neither QEMU
+execution nor kernel timings establish whole-application or native non-x86
+profitability. Literal-bound/native vendor gaps also remain open.

@@ -16,6 +16,7 @@ use crate::backend::Target;
 use crate::backend::x86::isa::X86Isa;
 use crate::common::fx_hash::{FxHashMap, FxHashSet};
 
+mod guard;
 mod rewrite;
 use crate::common::types::IrType;
 use crate::ir::reexports::{
@@ -659,6 +660,9 @@ pub(crate) fn run(
             optimize_for_size,
             x86_simd: target == Target::X86_64
                 && x86_isa.with_target_features(&func.target_features).simd,
+            allow_null_guard: !optimize_for_size
+                && matches!(target, Target::X86_64 | Target::I686)
+                && guard::splittable(func),
         };
         // Cross-check the cached allocator, all ordinary/asm definitions and
         // every use, including terminators. max_value_id trusts the cache.
@@ -666,6 +670,26 @@ pub(crate) fn run(
         if next == u32::MAX {
             continue;
         }
+        let mut next_label = func.next_label.max(
+            func.blocks
+                .iter()
+                .map(|b| b.label.0)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1),
+        );
+        let initial_label = next_label;
+        // Bound CFG growth and whole-function PHI updates. Existing cold
+        // fallback calls count too, so a second invocation cannot reset it.
+        let mut guarded = func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .filter(|i| {
+                matches!(i, Instruction::Call { func, info }
+                if func == "memchr" && info.cold && !info.assume_library)
+            })
+            .count();
         let mut decisions = Vec::new();
         let mut source_predicates = FxHashSet::default();
         for (bi, block) in func.blocks.iter().enumerate() {
@@ -690,6 +714,7 @@ pub(crate) fn run(
                         insts: vec![inst],
                         next_value: next,
                         source_predicate: false,
+                        null_guard: None,
                     })
                 } else {
                     rewrite::fold(
@@ -704,13 +729,27 @@ pub(crate) fn run(
                     )
                 };
                 if let Some(decision) = decision {
+                    let labels = if decision.null_guard.is_some() {
+                        if guarded >= 4 {
+                            continue;
+                        }
+                        let Some(after) = next_label.checked_add(3) else {
+                            continue;
+                        };
+                        let labels = Some(next_label);
+                        next_label = after;
+                        guarded += 1;
+                        labels
+                    } else {
+                        None
+                    };
                     next = decision.next_value;
                     if decision.source_predicate {
                         if let Some(dest) = info.dest {
                             source_predicates.insert(dest);
                         }
                     }
-                    decisions.push((bi, ii, decision.insts));
+                    decisions.push((bi, ii, decision, labels));
                     total += 1;
                 }
             }
@@ -719,16 +758,23 @@ pub(crate) fn run(
         // Snapshot proofs cannot see a partially rewritten function; reverse
         // edits preserve instruction indices and BasicBlock owns span/inline
         // provenance updates, including removal and one-to-many expansion.
-        for (bi, ii, insts) in decisions.into_iter().rev() {
-            func.blocks[bi].splice_inst(ii, insts);
+        for (bi, ii, decision, labels) in decisions.into_iter().rev() {
+            if let (Some(guard), Some(labels)) = (decision.null_guard, labels) {
+                guard::apply(func, bi, ii, decision.insts, guard, labels);
+            } else {
+                func.blocks[bi].splice_inst(ii, decision.insts);
+            }
+        }
+        if next_label != initial_label {
+            func.next_label = next_label;
         }
         rewrite_source_observations(func, &source_predicates);
     }
     total
 }
 
-/// A proven-literal source-only memchr result now carries the byte-equality
-/// predicate, not a synthetic pointer. The all-uses proof permits ONLY these readers;
+/// A proven-literal or explicitly guarded source-only memchr result carries
+/// a boolean, not a synthetic pointer. The all-uses proof permits ONLY these readers;
 /// rewriting them together removes the select/compare dependency chain without
 /// needing general nonnull or pointer-flow analysis. This one sweep is linear
 /// in the function, never one rescan per rewritten call.

@@ -350,6 +350,7 @@ class ParallelLayout(unittest.TestCase):
                 'src/passes/library_fold.rs',
                 'src/passes/library_fold/rewrite.rs',
                 'src/passes/library_fold/memory.rs',
+                'src/passes/library_fold/guard.rs',
                 'src/passes/library_fold_tests.rs',
                 'src/passes/cfg_simplify.rs',
                 'src/driver/pipeline.rs',

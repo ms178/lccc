@@ -41,6 +41,21 @@ NI int bm_head_effect(const void *p,unsigned *calls,int *c) {
     return memchr(((*calls)++,p),(*c)++,1024)==p;
 }
 
+NI int bm_two_heads(const void *p,int c,int d) {
+    return (memchr(p,c,1024)==p)+2*(memchr(p,d,1024)!=p);
+}
+NI int bm_head_branch(const void *p,int c,int which) {
+    int result;
+    if(which) result=memchr(p,c,1024)==p;
+    else result=5;
+    return result+which;
+}
+NI int bm_head_loop(const void *p,int c) {
+    int sum=0;
+    for(int i=0;i<3;++i) sum+=memchr(p,c+i,1024)==p;
+    return sum;
+}
+
 #ifndef BM_NO_MAIN
 static int equal_at(const unsigned char *a,const unsigned char *b,unsigned n) {
     for(unsigned i=0;i<n;++i) if(a[i]!=b[i]) return 0;
@@ -78,6 +93,11 @@ int main(void) {
             if(bm_head_literal(c)!=((unsigned char)c=='a')||bm_head_literal_reverse(c)==((unsigned char)c=='a')) return 21;
             void *found=find_at(a,c,1024);
             if(bm_head(a,c)!=first||bm_head_reverse(a,c)==first) return 4;
+            if(bm_two_heads(a,c,c+1)!=first+2*(a[0]!=(unsigned char)(c+1))) return 22;
+            if(bm_head_branch(a,c,1)!=first+1||bm_head_branch(a,c,0)!=5) return 23;
+            int sum=0;
+            for(int i=0;i<3;++i) sum+=a[0]==(unsigned char)(c+i);
+            if(bm_head_loop(a,c)!=sum) return 24;
             if(bm_full(a,c)!=found||bm_multi(a,c)!=(found==a)+2*(found!=0)) return 5;
             if(bm_other(a,a+1,c)!=(found==a+1)) return 6;
             if(bm_head_dynamic(a,c,0)!=0||bm_head_dynamic(a,c,1)!=first) return 7;
