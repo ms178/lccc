@@ -134,3 +134,34 @@ dummy Void destination is unused rather than assuming no destination exists.
 Remaining: per-effect distinctness/ROI review, compiled mutation experiment,
 exact-trio library measurements, application/compiler-work controls, final
 hosted CI and annotation audit. No full local CI run is authorized or claimed.
+
+## First native performance screen (not the exact-trio final gate)
+
+`engineering/evidence/backlog-next50/local-measure.json` preserves nine
+random-order, CPU-pinned samples per arm/effect, an excluded warm-up,
+calibration/iteration counts, full-value/buffer/stream checksums, source,
+compiler/object/executable hashes and function sizes. The common driver is
+compiled separately by GCC; no LTO/caller constant propagation can delete
+calls. All arms receive identical kernel source. Deliberately warning-producing
+truncation/zero-strncpy witnesses stay in the correctness suite; the timing
+representative uses a safe nontruncating bound and the already-grouped
+stpncpy alias, with no warning suppression.
+
+On this virtual Xeon 2.60 GHz host all 50 candidate representatives improve
+versus the same-source disabled arm: candidate/disabled median ratios are
+below 0.907; the smallest observed gain is the NUL-search→strlen rewrite
+(0.907, paired sign p=0.039). This is a microkernel screen, not 50 independent
+application-speedup claims or a multiplicity-corrected statistical discovery.
+GCC 16.2.0 and the preserved main binary participate locally; missing local
+Clang 23.1.6/ICX downloads prevent exact-trio acceptance here. A mandatory
+hosted exact-trio step is now wired, including a nine-test harness refusal
+suite; a local partial mode cannot satisfy that invocation contract.
+
+Compile latency of the all-effect TU falls from 70.21 to 53.75 ms median
+(candidate/disabled 0.766). Gzip/Expat compile controls are 0.999/1.002, with
+byte-identical baseline/candidate/disabled objects. The canonical benchmark
+runner remeasured six current ROI controls with nine paired rounds: all agree
+with GCC outputs and candidate/baseline ratios stay within 0.998–1.008.
+Historical rankings are not current gains: Huffman is already 0.931× GCC on
+this host, whereas SQLite serial decode remains 1.128×. Short compare256/LZ4
+samples are explicitly noise-limited. No corpus/app speedup is claimed.

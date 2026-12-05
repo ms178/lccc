@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Negative controls for the library-fold native measurement harness itself."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'regression'))
+import measure_library_fold as m
+
+
+class LibraryMeasureTests(unittest.TestCase):
+    def test_effect_representatives_are_unique_and_cover_all_rules(self):
+        representatives = m.representatives()
+        self.assertEqual(len(representatives), len({c.effect for c in m.CASES}))
+        self.assertEqual({c.effect for c in representatives}, {c.effect for c in m.CASES})
+        self.assertNotIn('zero_string_copy', {c.name for c in representatives})
+        self.assertIn('zero_string_endcopy', {c.name for c in representatives})
+
+    def test_warning_free_bound_variant_keeps_the_exact_buffer_contract(self):
+        cases = [c for c in m.representatives() if c.name == 'bounded_string_format']
+        self.assertEqual(len(cases), 1)
+        self.assertIn('snprintf(p,6,', cases[0].body)
+        self.assertEqual(cases[0].writes, ('104', '101', '108', '108', '111', '0'))
+        self.assertIn('unsigned char bytes[32]', m.driver_source(cases))
+
+    def test_character_expression_is_not_textually_corrupted(self):
+        source = m.driver_source(m.representatives())
+        self.assertNotIn('255har', source)
+        self.assertIn('lf_character_format,1,{255,0,', source)
+
+    def test_invalid_or_empty_timings_are_refused(self):
+        for values in [[], [0], [-1], [float('nan')], [float('inf')]]:
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                m.summary(values)
+
+    def test_summary_keeps_every_sample_and_dispersion(self):
+        result = m.summary([1, 2, 3, 4, 100])
+        self.assertEqual(result['samples'], [1, 2, 3, 4, 100])
+        self.assertEqual((result['median'], result['mad'], result['minimum'], result['maximum']), (3, 1, 1, 100))
+
+    def test_sign_test_is_paired_and_does_not_call_ties_significant(self):
+        self.assertEqual(m.sign_test([1] * 9, [2] * 9), 1 / 256)
+        self.assertEqual(m.sign_test([1] * 9, [1] * 9), 1)
+        for a, b in [([], []), ([1], [2, 3])]:
+            with self.assertRaises(ValueError):
+                m.sign_test(a, b)
+
+    def test_bad_checksum_duration_and_malformed_output_fail(self):
+        case = next(c for c in m.CASES if c.expected == 1)
+        for text in ['0 10 5\n', '20 11 5\n', '20 10 5', 'NaN 10 5\n', 'noise\n20 10 5\n']:
+            with self.subTest(text=text), patch.object(m, 'run', return_value=(text, 1)), self.assertRaises(ValueError):
+                m.sample('unused', 0, 10, {}, case)
+        with patch.object(m, 'run', return_value=('200 10 5\n', 1)):
+            self.assertEqual(m.sample('unused', 0, 10, {}, case), (20, 10, 5))
+
+    def test_process_failure_is_not_a_timing_sample(self):
+        class Failed:
+            returncode = 7
+            stdout = '20 10 5\n'
+            stderr = ''
+        with patch.object(m.subprocess, 'run', return_value=Failed()), self.assertRaises(RuntimeError):
+            m.run(['unused'], {})
+
+    def test_missing_exact_oracle_writes_incomplete_failure_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'receipt.json'
+            with patch.object(sys, 'argv', ['measure', '--json', str(path)]), \
+                 patch.object(m, 'require_timing_oracles', side_effect=ValueError('missing exact ICX')), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(m.main(), 1)
+            result = json.loads(path.read_text())
+            self.assertFalse(result['complete'])
+            self.assertEqual(result['mode'], 'exact-trio')
+            self.assertEqual(result['effects'], [])
+            self.assertEqual(result['failures'], ['missing exact ICX'])
+
+
+if __name__ == '__main__':
+    unittest.main()
