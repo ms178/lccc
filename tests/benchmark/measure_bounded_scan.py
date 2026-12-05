@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Price bounded scan unroll budgets against an unchanged kernel and driver.
+
+The exact GCC/Clang/ICX trio is required in hosted mode (--icx). Local runs may
+omit ICX but cannot claim that comparison. These are kernel measurements, not
+compression throughput; QEMU is never used for timings. Raw samples stay in
+scratch/CI artifacts, not checked-in engineering evidence.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import random
+import re
+import shutil
+import statistics
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE = ROOT / 'tests/benchmark/programs/zlib_ng_compare256.c'
+DRIVER = ROOT / 'tests/benchmark/fixtures/bounded_scan_driver.c'
+GUARD = ROOT / 'tests/regression/zlib_compare256_guard.c'
+MODES = ('early', 'late', 'equal', 'mixed')
+
+
+def checked(command, env):
+    result = subprocess.run([str(x) for x in command], capture_output=True, env=env, timeout=120)
+    if result.returncode or result.stderr:
+        raise RuntimeError(f'{command}: rc={result.returncode}: {result.stderr.decode(errors="replace")}')
+    return result.stdout.decode()
+
+
+def digest(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def parse_sample(text, mode, passes):
+    elapsed, calls, checksum = map(int, text.split())
+    positions = [[c % 8 for c in range(64)], [248 + c % 8 for c in range(64)],
+                 [256] * 64, [(c * 73) % 256 if c != 63 else 256 for c in range(64)]][mode]
+    if elapsed <= 0 or calls != passes * 64 or checksum != passes * sum(p + c for c, p in enumerate(positions)):
+        raise ValueError('timing driver returned an invalid time/call count/checksum')
+    return elapsed / calls
+
+
+def summary(samples):
+    median = statistics.median(samples)
+    return {'median': median, 'min': min(samples), 'max': max(samples),
+            'relative_mad': statistics.median(abs(x - median) for x in samples) / median,
+            'samples': samples}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--lccc', default='target/fastbuild/lccc')
+    ap.add_argument('--baseline', required=True)
+    ap.add_argument('--gcc', default='gcc-16')
+    ap.add_argument('--clang', required=True)
+    ap.add_argument('--icx')
+    ap.add_argument('--rounds', type=int, default=11)
+    ap.add_argument('--passes', type=int, default=262144)
+    ap.add_argument('--native', action='store_true')
+    ap.add_argument('--json', required=True)
+    args = ap.parse_args()
+    if args.rounds < 9 or not 1 <= args.passes <= 10000000:
+        raise ValueError('at least nine paired rounds and a valid positive work size are required')
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('CCC_', 'LCCC_'))}
+    env.update(CCC_VERIFY_IR='abort', CCC_VERIFY_REGALLOC='1')
+    compilers = {'candidate': args.lccc, 'baseline': args.baseline,
+                 'gcc': args.gcc, 'clang': args.clang}
+    if args.icx:
+        compilers['icx'] = args.icx
+    compilers = {k: str(Path(shutil.which(v) or v).resolve()) for k, v in compilers.items()}
+    identities = {k: {'path': p, 'sha256': digest(p), 'version': checked([p, '--version'], env).splitlines()[0]}
+                  for k, p in compilers.items()}
+    if checked([compilers['gcc'], '-dumpfullversion'], env).strip() != '16.2.0':
+        raise ValueError('requires GCC 16.2.0')
+    if checked([compilers['clang'], '-dumpversion'], env).strip() != '23.1.7':
+        raise ValueError('requires Clang 23.1.7')
+    if args.icx and not re.search(r'Compiler 2026\.2(?:\.\d+)?\b', identities['icx']['version']):
+        raise ValueError('requires Intel PPA ICX 2026.2')
+    cpu = min(os.sched_getaffinity(0))
+    os.sched_setaffinity(0, {cpu})
+    flags = ['-std=gnu17', '-Wall', '-Wextra', '-Werror', '-fno-pie', '-fno-pic']
+    if args.native:
+        flags.append('-march=native')
+    arms = [(name, cc, '-O2', {}) for name, cc in compilers.items()]
+    arms += [('disabled', compilers['candidate'], '-O2', {'CCC_DISABLE_PASSES': 'early_exit_unroll'}),
+             ('o3', compilers['candidate'], '-O3', {}),
+             ('shared_exit', compilers['candidate'], '-O2', {'CCC_DISABLE_PASSES': 'early_exit_return'})]
+    arms += [(f'factor{n}', compilers['candidate'], '-O2', {'CCC_EARLY_EXIT_UNROLL_FACTOR': str(n)})
+             for n in (1, 2, 4, 8)]
+    record = {'complete': False, 'scope': 'same-kernel x86-64 native execution; not whole-program speed',
+              'host': platform.platform(), 'cpu': cpu,
+              'cpu_model': next((s.split(':', 1)[1].strip() for s in Path('/proc/cpuinfo').read_text().splitlines()
+                                 if s.startswith('model name')), 'unknown'),
+              'compilers': identities, 'flags': flags, 'rounds': args.rounds, 'passes': args.passes,
+              'source_sha256': digest(SOURCE), 'driver_sha256': digest(DRIVER), 'objects': {},
+              'round_order': [], 'ns_per_call': {}, 'paired_candidate_ratios': {}}
+    with tempfile.TemporaryDirectory(prefix='lccc-scan-budgets-') as tmp:
+        p = Path(tmp)
+        driver, guard, control = p / 'driver.o', p / 'guard.o', p / 'control.o'
+        for src, obj in [(DRIVER, driver), (GUARD, guard)]:
+            checked([compilers['gcc'], *flags, '-O2', '-c', src, '-o', obj], env)
+        control_src = p / 'control.c'
+        control_src.write_text('int benchmark_main(void); int main(void) { return benchmark_main(); }\n')
+        checked([compilers['gcc'], *flags, '-O2', '-c', control_src, '-o', control], env)
+        executables = {}
+        for name, cc, opt, extra in arms:
+            arm_env = env | extra
+            obj, asm, exe = p / f'{name}.o', p / f'{name}.s', p / name
+            common = [cc, *flags, opt, '-DPASSES=2', '-Dmain=benchmark_main']
+            checked([*common, '-c', SOURCE, '-o', obj], arm_env)
+            checked([*common, '-S', SOURCE, '-o', asm], arm_env)
+            for label, helper in [('guard', guard), ('control', control), ('timer', driver)]:
+                target = exe if label == 'timer' else p / f'{name}-{label}'
+                checked([compilers['gcc'], '-no-pie', obj, helper, '-o', target], env)
+                if label != 'timer':
+                    output = checked([target], env)
+                    expected = '' if label == 'guard' else 'zlib_ng_compare256 checksum=10322246725779703789\n'
+                    if output != expected:
+                        raise ValueError(f'{name} failed {label}: {output!r}')
+            symbol = next(line for line in checked(['nm', '-S', obj], env).splitlines()
+                          if line.endswith(' zlib_compare256_64'))
+            record['objects'][name] = {'sha256': digest(obj), 'symbol_bytes': int(symbol.split()[1], 16),
+                                       'flags': [*flags, opt], 'env': extra}
+            if name.startswith('factor') or name in ('candidate', 'disabled'):
+                kernel = re.search(r'^zlib_compare256_64:.*?^\.size zlib_compare256_64,[^\n]*$',
+                                   asm.read_text(), re.M | re.S)
+                if not kernel:
+                    raise ValueError(f'missing assembly witness: {name}')
+                count = len(re.findall(r'^\s*cmpq\b', kernel.group(), re.M))
+                wanted = int(name[6:]) if name.startswith('factor') else 1 if name == 'disabled' else None
+                if wanted is not None and count != wanted:
+                    raise ValueError(f'{name} did not take effect: {count} word comparisons, expected {wanted}')
+                record['objects'][name]['word_comparisons'] = count
+                record['objects'][name]['callee_saved_pushes'] = len(re.findall(r'^\s*pushq\b', kernel.group(), re.M))
+            executables[name] = exe
+        samples = {mode: {name: [] for name in executables} for mode in MODES}
+        # Warm every executable/distribution before collecting paired samples.
+        for mode in range(4):
+            for exe in executables.values():
+                parse_sample(checked([exe, mode, 4096], env), mode, 4096)
+        rng = random.Random(20261203)
+        for _ in range(args.rounds):
+            order = [(mode, name) for mode in range(4) for name in executables]
+            rng.shuffle(order)
+            record['round_order'].append(order)
+            for mode, name in order:
+                value = parse_sample(checked([executables[name], mode, args.passes], env), mode, args.passes)
+                samples[MODES[mode]][name].append(value)
+        for mode in MODES:
+            record['ns_per_call'][mode] = {name: summary(values) for name, values in samples[mode].items()}
+            record['paired_candidate_ratios'][mode] = {
+                name: summary([a / b for a, b in zip(samples[mode]['candidate'], values)])
+                for name, values in samples[mode].items() if name != 'candidate'}
+            print(mode, 'ns/call', ' '.join(f'{name}={statistics.median(v):.3f}' for name, v in samples[mode].items()))
+        record['complete'] = True
+    output = Path(args.json)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(record, indent=2) + '\n')
+    print('PASS: exact values and guarded tails for every arm; paired timing samples saved to', output)
+
+
+if __name__ == '__main__':
+    main()

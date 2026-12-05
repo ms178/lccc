@@ -44,13 +44,13 @@ pub(crate) use reduction::set_enabled as set_reduction_enabled;
 
 #[path = "loop_unroll_early_exit.rs"]
 mod early_exit;
-pub(crate) use early_exit::set_enabled as set_early_exit_enabled;
+pub(crate) use early_exit::{Config as EarlyExitConfig, set_enabled as set_early_exit_enabled};
 
 /// Partial unrolling of bounded read-only early-exit `do-while` loops.
 /// Runs after `ptr_iv_collapse` so unrolled steps inherit single-index SIB
 /// addressing instead of duplicating per-pointer increments; each unrolled
 /// loop grows from 2 blocks to `k + 1` blocks so the loop terminates cleanly.
-pub(crate) fn unroll_early_exit_loops(func: &mut IrFunction) -> usize {
+pub(crate) fn unroll_early_exit_loops(func: &mut IrFunction, config: EarlyExitConfig) -> usize {
     if func.blocks.len() < 2 {
         return 0;
     }
@@ -68,7 +68,7 @@ pub(crate) fn unroll_early_exit_loops(func: &mut IrFunction) -> usize {
             .collect();
         two_block.sort_by_key(|lp| lp.header);
         for lp in &two_block {
-            if early_exit::try_unroll(func, lp, &cfg) {
+            if early_exit::try_unroll(func, lp, &cfg, config) {
                 count += 1;
                 did = true;
                 break;

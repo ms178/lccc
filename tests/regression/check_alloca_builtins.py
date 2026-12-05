@@ -93,6 +93,25 @@ def diagnose(cc, tmp, env):
             if not want and (result.returncode < 0 or b'panic' in result.stderr.lower()):
                 raise RuntimeError(f'{cc}: invalid call crashed the compiler')
             count += 1
+    # Explicit declarations used to bypass the immediate checks and could
+    # reach lowering as an unresolved library call (or an unchecked max).
+    for name, extra_types, values in [
+        ('__builtin_alloca_with_align', ', __SIZE_TYPE__', ('n', '512')),
+        ('__builtin_alloca_with_align_and_max', ', __SIZE_TYPE__, __SIZE_TYPE__', ('512, n', '512, 1')),
+    ]:
+        for index, value in enumerate(values):
+            src = tmp / 'declared.c'
+            src.write_text(f'extern void *{name}(__SIZE_TYPE__{extra_types});\n'
+                           f'void f(__SIZE_TYPE__ n) {{ void *p = {name}(n, {value}); '
+                           '__asm__ volatile("" :: "r"(p) : "memory"); }\n')
+            for phase in ('-S', '-fsyntax-only'):
+                result = invoke([cc, '-O2', '-Werror', phase, src, '-o', tmp / 'declared.s'], env)
+                want = index == 1
+                if (result.returncode == 0) != want or (want and result.stderr):
+                    raise RuntimeError(f'{cc} explicit declaration {name}/{value}: {result.stderr!r}')
+                if not want and (result.returncode < 0 or b'error:' not in result.stderr):
+                    raise RuntimeError(f'{cc}: missing an ordinary constraint diagnostic')
+                count += 1
     return count
 
 

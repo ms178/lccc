@@ -4,7 +4,7 @@
 Every timing sample verifies the return checksum, complete destination/source
 buffers and stream state. Kernels and the common GCC-built driver are separate
 objects (no LTO), so caller optimization cannot delete the measured calls.
-Default acceptance requires exactly GCC 16.2, Clang 23.1.6 and ICX 2026.2.x.
+Default acceptance requires exactly GCC 16.2, Clang 23.1.7 and ICX 2026.2.x.
 --local-screen is explicitly partial evidence, never the hosted acceptance mode.
 """
 from __future__ import annotations

@@ -4722,11 +4722,28 @@ pub(crate) fn run_passes(
             }
         }
     }
-    // Bounded read-only early-exit `do-while` loop partial unrolling (-O3,
-    // after `ptr_iv_collapse` has collapsed shared pointer induction variables
-    // onto a single counter so unrolled steps inherit SIB addressing).
-    if opt_level >= 3 && !optimize_for_size && !dis.unroll {
-        let n = module.for_each_function(loop_unroll::unroll_early_exit_loops);
+    // Bounded read-only early-exit `do-while` loops. A smaller x86-64 O2
+    // budget limits growth and live-out phi pressure; other targets retain
+    // their O3-only policy. Run after pointer-IV collapse for SIB addressing.
+    // The diagnostic cap prices 1/2/4/8-way alternatives on identical input;
+    // it never bypasses legality, size mode or the pass-disable controls.
+    if opt_level >= 2
+        && !optimize_for_size
+        && !dis.unroll
+        && (opt_level >= 3 || target == crate::backend::Target::X86_64)
+    {
+        let factor_override = std::env::var("CCC_EARLY_EXIT_UNROLL_FACTOR")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|n| matches!(n, 1 | 2 | 4 | 8));
+        let max_factor = factor_override.unwrap_or(if opt_level >= 3 { 8 } else { 4 });
+        let config = loop_unroll::EarlyExitConfig {
+            max_factor,
+            compact_return: target == crate::backend::Target::X86_64
+                && !pass_disabled(&disabled, "early_exit_return"),
+            require_compact_return: opt_level == 2 && factor_override.is_none(),
+        };
+        let n = module.for_each_function(|f| loop_unroll::unroll_early_exit_loops(f, config));
         if n > 0 {
             verify::verify_after_pass(module, "early_exit_unroll");
             simplify::run(module);

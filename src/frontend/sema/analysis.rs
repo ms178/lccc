@@ -4800,6 +4800,12 @@ impl SemanticAnalyzer {
                 );
             }
             if builtins::is_builtin(name) {
+                // An explicit prototype does not turn a reserved alloca
+                // immediate into a runtime operand. Bare alloca definitions
+                // still follow ordinary user-function binding.
+                if name != "alloca" || self.symbol_table.lookup(name).is_none() {
+                    self.check_alloca_builtin_call(name, args, *callee_span);
+                }
                 self.check_builtin_vector_arguments(name, args);
                 self.check_ms_varargs_builtin(name, args, *callee_span);
                 // A builtin under its own name carries no prototype, so
@@ -8707,15 +8713,15 @@ dereference it before applying '->' to it?"
 
     /// Formal conversions precede GCC's alignment/max constant checks.
     /// Keep these constraints at O0 too, before lowering can index operands.
-    fn check_alloca_builtin_call(&self, name: &str, args: &[Expr], span: Span) -> bool {
+    fn check_alloca_builtin_call(&self, name: &str, args: &[Expr], span: Span) {
         use crate::frontend::sema::alloca;
         let Some(arity) = alloca::arity(name) else {
-            return false;
+            return;
         };
         let params = vec![(alloca::size_type(), None); arity];
         self.check_call_arguments(name, args, &params, false, span);
         if args.len() != arity {
-            return true;
+            return;
         }
         // At O0 GCC requires a constant now; with optimization it also
         // folds ordinary const objects. Never trust the general initializer
@@ -8749,13 +8755,9 @@ dereference it before applying '->' to it?"
                 args[2].span(),
             );
         }
-        true
     }
 
     fn check_c2y_builtin_call(&mut self, name: &str, args: &[Expr], span: Span) {
-        if self.check_alloca_builtin_call(name, args, span) {
-            return;
-        }
         // These GCC 17 compatibility intrinsics have no ordinary
         // declaration in the translation unit. Validate their implicit
         // prototypes here, before lowering can index or convert unchecked
