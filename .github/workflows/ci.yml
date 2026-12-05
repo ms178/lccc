@@ -1089,6 +1089,9 @@ jobs:
     - name: GCC 16.2 diagnostic severity parity
       run: |
         set -euo pipefail
+        # Also name unwrapped invocation-contract gates; their argv must stay
+        # in command position for the fail-closed CI/local parity checker.
+        trap 'status=$?; printf "::error title=Frontend diagnostic contracts::exit %s: %s\n" "$status" "$BASH_COMMAND"' ERR
         # Every gate in this step is independent, and a bare `exit 1` in the
         # check UI names none of them -- three debugging rounds on this branch
         # were spent guessing which contract had broken, with the log

@@ -1460,6 +1460,7 @@ impl<'a> ExprTypeChecker<'a> {
             folding_initializer: false,
             pre_c99: self.pre_c99,
             named_constants_only: false,
+            fold_invariant_inputs: true,
             param_overlay: self.param_overlay,
         }
     }

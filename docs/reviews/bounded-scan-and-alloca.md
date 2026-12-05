@@ -126,6 +126,12 @@ integer-times-zero identities may still prove a value without answering the
 query. They compare converted constants bitwise (including signed zero) and
 never discard volatile/atomic reads or side-effecting conditions. In contrast,
 `__builtin_choose_expr` resolves its selector immediately, even at O2.
+Source diagnostics use a separate proof mode: a value-only identity must not
+silence `-Wint-in-bool-context` for `n * 0` or `n ? 3 : 3`. Constant selected
+arms also retain the warning when another arm has nonconstant source form.
+Diagnostic constant queries follow GCC's optimization-level policy: an
+unproven query resolves to zero at O0 and stays deferred at optimized levels.
+The warning and `-Werror` controls run at O0/O2 across all four targets.
 The review also caught 128-bit truncation in conditional constant conversion;
 sema and lowering now share a full-width integer conversion. The controls cover
 wide upper bits, GNU omitted-middle conditionals, signed zero and observable

@@ -220,6 +220,20 @@ def semantics():
     return out
 
 
+def folded_boolean_contexts():
+    """Value identities must not erase GCC's source-level boolean warning."""
+    expressions = ('x*0', '0*x', 'x?3:3', 'x?0:0', 'x?1:1',
+                   '1?x*0:3', '0?x*0:3', '0*x?3:4', '(x?0:0)*3',
+                   '__builtin_constant_p(x)*0', '__builtin_constant_p(x)?3:3',
+                   '__builtin_constant_p(1)*0', '(int)0.0*x', '2*3',
+                   '1?3:4', 'sizeof(x)*0')
+    return [Case(10, f'source-bool/{expression}/{opt}/{policy}',
+                 f'int f(int x){{return ({expression}) ? 1 : 0;}}',
+                 (opt, policy))
+            for expression in expressions for opt in ('-O0', '-O2')
+            for policy in ('-Wint-in-bool-context', '-Werror=int-in-bool-context')]
+
+
 def range_boundaries():
     """Live-oracle signedness/LP64/ILP32 matrix, including silent controls.
 
@@ -337,7 +351,7 @@ def main():
     version=subprocess.check_output([ns.gcc,'-dumpfullversion'],text=True).strip()
     if version!='16.2.0':raise SystemExit('requires GCC 16.2.0, not '+version)
     selected=set(map(int,ns.items.split(','))) if ns.items else None
-    cases=[c for c in ANCHORS+semantics()+range_boundaries()+boolean_boundaries()+policy() if selected is None or c.item in selected]
+    cases=[c for c in ANCHORS+semantics()+folded_boolean_contexts()+range_boundaries()+boolean_boundaries()+policy() if selected is None or c.item in selected]
     lccc=str(Path(ns.lccc).resolve())
     targets=[('x86_64',lccc,[])]
     for name,filename,flags in [('i686','lccc-i686',[]),('aarch64','lccc-arm',[]),('riscv64','lccc-riscv',[])]:
@@ -354,7 +368,7 @@ def main():
             r=subprocess.run(cmd,env=ENV,capture_output=True,text=True,timeout=40)
             return r.returncode,signature(r.stderr),r.stderr
         for case in cases:
-            for arch,compiler,flags in targets if case in ANCHORS or case.name.startswith(("converted-range/", "converted-bool/", "bool-vector/")) else targets[:1]:
+            for arch,compiler,flags in targets if case in ANCHORS or case.name.startswith(("converted-range/", "converted-bool/", "bool-vector/", "source-bool/")) else targets[:1]:
                 gcc=run(ns.gcc,case.source,case.flags,arch)
                 got=run(compiler,case.source,(*flags,*case.flags),arch)
                 ok=gcc[:2]==got[:2] and (not case.positive or bool(gcc[1]))

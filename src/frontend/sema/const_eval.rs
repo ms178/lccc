@@ -81,6 +81,10 @@ pub struct SemaConstEval<'a> {
     /// _Static_assert(k, "");` is "not constant": GCC 16.2). Set for static
     /// assertions; the bottom-up cache, which holds such values, is skipped.
     pub named_constants_only: bool,
+    /// Value-only identities may discard unknown, unobservable inputs (x * 0,
+    /// equal conditional arms). Source diagnostics must still see those
+    /// operators, even when an immediate/value context can prove their result.
+    pub fold_invariant_inputs: bool,
     /// Temporary parameter/enumerator scope active while resolving a parameter list.
     pub(crate) param_overlay: Option<&'a RefCell<Vec<ParamOverlay>>>,
 }
@@ -691,6 +695,9 @@ impl<'a> SemaConstEval<'a> {
     /// non-atomic qualifiers; calls, dereferences and compound expressions stay
     /// conservative rather than inventing a second general effect analysis.
     fn discardable_constant_input(&self, expr: &Expr) -> bool {
+        if !self.fold_invariant_inputs {
+            return false;
+        }
         match expr {
             Expr::FunctionCall(callee, args, _) => {
                 args.len() == 1

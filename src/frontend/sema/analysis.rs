@@ -3107,6 +3107,7 @@ impl SemanticAnalyzer {
             folding_initializer: false,
             pre_c99: self.pre_c99,
             named_constants_only: false,
+            fold_invariant_inputs: true,
             param_overlay: Some(&self.param_overlay),
         };
         let value = evaluator.eval_const_expr(expr)?;
@@ -5149,6 +5150,7 @@ impl SemanticAnalyzer {
             folding_initializer: false,
             pre_c99: self.pre_c99,
             named_constants_only: false,
+            fold_invariant_inputs: true,
             param_overlay: Some(&self.param_overlay),
         };
         if let Some(val) = evaluator.eval_const_expr(expr) {
@@ -11639,6 +11641,7 @@ dereference it before applying '->' to it?"
             folding_initializer: false,
             pre_c99: self.pre_c99,
             named_constants_only: false,
+            fold_invariant_inputs: true,
             param_overlay: Some(&self.param_overlay),
         }
     }

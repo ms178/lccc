@@ -77,6 +77,21 @@ def _linker_runner_module():
 
 
 class SeverityStartupAnnotations(unittest.TestCase):
+    def test_unwrapped_frontend_gate_names_its_command_and_preserves_failure(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        body = next(step['run'] for step in workflow['jobs']['frontend-b']['steps']
+                    if step.get('name') == 'GCC 16.2 diagnostic severity parity')
+        trap = next(line.strip() for line in body.splitlines()
+                    if line.strip().startswith('trap ')
+                    and 'Frontend diagnostic contracts' in line)
+        command = '\n'.join(('set -euo pipefail', trap,
+                             "python3 -c 'raise SystemExit(7)'", 'echo WRONG-SUCCESS'))
+        result = subprocess.run(['bash', '-c', command], cwd=ROOT,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 7)
+        self.assertIn('Frontend diagnostic contracts::exit 7: python3', result.stdout)
+        self.assertNotIn('WRONG-SUCCESS', result.stdout)
+
     def test_missing_compiler_is_annotated_before_temp_setup(self):
         result = subprocess.run(
             ["bash", str(ROOT / "tests/regression/check_gcc162_diagnostic_severity.sh")],

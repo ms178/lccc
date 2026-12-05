@@ -583,7 +583,10 @@ impl SemanticAnalyzer {
         {
             return;
         }
-        if self.integer_for_warning(expr).is_some() {
+        // This is a source-shape warning, not an optimization remark. A
+        // constant selected arm does not make a runtime operand in the other
+        // arm disappear from the diagnostic (`0 ? x * 0 : 3`, GCC 16.2).
+        if self.integer_for_warning(expr).is_some() && self.is_integer_constant_expr(expr) {
             return;
         }
         let message = match expr {

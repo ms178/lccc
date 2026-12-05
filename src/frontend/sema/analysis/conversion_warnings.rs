@@ -142,8 +142,12 @@ impl SemanticAnalyzer {
     pub(super) fn diagnostic_constant(&self, expr: &Expr) -> Option<crate::ir::reexports::IrConst> {
         SemaConstEval {
             const_values: None,
+            fold_invariant_inputs: false,
             named_constants_only: !self.diagnostic_static_initializer.get(),
-            folding_initializer: self.diagnostic_static_initializer.get(),
+            // GCC resolves constant queries immediately at O0, but leaves
+            // unproven queries visible to source diagnostics when optimizing.
+            folding_initializer: !self.optimize_builtin_constants
+                || self.diagnostic_static_initializer.get(),
             ..self.sema_const_eval()
         }
         .eval_const_expr(expr)
