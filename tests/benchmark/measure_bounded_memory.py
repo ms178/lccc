@@ -140,13 +140,89 @@ def require_mechanism(asm, case, arm, m32):
 
 
 def unchanged_control(case, m32, objects):
-    if case != 9 and not (m32 and case == 3):
+    if case != 9 and not (m32 and case in (1, 2, 3, 7, 8)):
         return None
     if objects["candidate"]["text_sha256"] != objects["baseline"]["text_sha256"]:
         raise ValueError(
             f"{CASES[case]}: unchanged-text control changed; reprice and relabel it"
         )
     return True
+
+
+def ratio_range(cells, arm):
+    rows = [row[arm] for row in cells.values()]
+    return [
+        round(value, 4)
+        for value in (
+            min(row["median"] for row in rows),
+            max(row["median"] for row in rows),
+            min(row["median_ci95"][0] for row in rows),
+            max(row["median_ci95"][1] for row in rows),
+        )
+    ]
+
+
+def ci_summaries(data, profile):
+    """Keep both profiles and all vendor gaps visible within Actions' notice
+    budget. Raw per-round samples stay in the artifact; arrays name columns.
+    """
+    if not data.get("complete"):
+        raise ValueError("cannot publish incomplete measurements")
+    arms = [
+        arm for arm in ("baseline", "gcc", "clang", "icx") if arm in data["compilers"]
+    ]
+    compact = {
+        "profile": profile,
+        "cpu": data["cpu_model"],
+        "rounds": data["rounds"],
+        "passes": data["passes"],
+        "arms": arms,
+        "byte_columns": ["candidate", *arms],
+        "ratio_columns": ["min_median", "max_median", "min_ci95_low", "max_ci95_high"],
+        "cases": {},
+    }
+    alternatives = []
+    for case, row in data["cases"].items():
+        cells = row["paired_candidate_ratios"]
+        if {str(mode) for mode in cells} != {"0", "1", "2", "3"}:
+            raise ValueError("cannot publish missing distributions")
+        compact["cases"][case] = {
+            "bytes": [
+                row["objects"][arm]["symbol_bytes"] for arm in ["candidate", *arms]
+            ],
+            "ratios": [ratio_range(cells, arm) for arm in arms],
+            "unchanged_text": row.get("unchanged_text", False),
+        }
+        extra = [
+            arm for arm in row["objects"] if arm.startswith(("packed-wide", "xor-test"))
+        ]
+        if extra:
+            alternatives.append(
+                (
+                    "Bounded memory alternatives",
+                    {
+                        "profile": profile,
+                        "case": case,
+                        "cpu": data["cpu_model"],
+                        "rounds": data["rounds"],
+                        "bytes": {
+                            arm: row["objects"][arm]["symbol_bytes"]
+                            for arm in ["candidate", *extra]
+                        },
+                        "candidate_ratios": {
+                            str(mode): {
+                                arm: [
+                                    round(r[arm]["median"], 4),
+                                    *[round(x, 4) for x in r[arm]["median_ci95"]],
+                                ]
+                                for arm in extra
+                            }
+                            for mode, r in cells.items()
+                        },
+                    },
+                )
+            )
+    return [("Bounded memory budgets", compact), *alternatives]
 
 
 def main():
@@ -277,9 +353,14 @@ def main():
             if not a.m32 and case in [2, 6, 7, 8]:
                 arms.append(("packed", cc["baseline"], 3, "-O2", {}))
                 arms.append(("packed-gcc", cc["gcc"], 3, "-O2", {}))
-            if a.native and not a.m32 and cpu_avx2 and case in (2, 7):
+            if a.native and not a.m32 and cpu_avx2 and case in (2, 7, 9):
                 arms.append(("packed-wide", cc["baseline"], 4, "-O2", {}))
-                arms.append(("packed-wide-gcc", cc["gcc"], 4, "-O2", {}))
+                arms.append(("xor-test", cc["candidate"], 5, "-O2", {}))
+                arms.append(("xor-test-before", cc["baseline"], 5, "-O2", {}))
+                for vendor in ("gcc", "clang", "icx"):
+                    if vendor in cc:
+                        arms.append((f"packed-wide-{vendor}", cc[vendor], 4, "-O2", {}))
+                        arms.append((f"xor-test-{vendor}", cc[vendor], 5, "-O2", {}))
             data = {
                 "distribution_names": (
                     ["first", "tail-1023", "absent", "mixed-0-1023-absent-37"]

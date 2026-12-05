@@ -807,6 +807,23 @@ EOF
     done
 done
 
+# A scalar test result must remain eligible for a GPR when widened. Merely
+# returning int hid a missing allocator classification: the final peephole
+# removed that store, but a long consumer retained a frame and a dependent
+# spill/reload. Pointer inputs avoid an unrelated public vector ABI home.
+for src in "$tmp"/vtest-*.c "$tmp"/ptest-256-*.c; do
+    stem=$(basename "$src" .c)
+    sed 's/int test(vec a, vec b)/long test(const vec *pa, const vec *pb)/;
+         s/(a, b);/(*pa, *pb);/' "$src" > "$tmp/$stem-wide-result.c"
+    asm="$tmp/$stem-wide-result.s"
+    "$ccc" -O2 -m64 -mavx -mno-avx2 -Wall -Wextra -Werror -S \
+        "$tmp/$stem-wide-result.c" -o "$asm"
+    if grep -Eq '%[re]sp|%[re]bp' "$asm"; then
+        cat "$asm" >&2
+        fail "$stem: widened scalar test acquired a frame or a stack round-trip"
+    fi
+done
+
 # A function that wrote YMM state must clean it before every `ret` (IS-20;
 # GCC 16.2 does the same on both ABIs); a 128-bit-only function must not pay
 # for a vzeroupper it does not need.

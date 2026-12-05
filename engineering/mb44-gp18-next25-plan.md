@@ -131,7 +131,8 @@ will establish correctness only, not native non-x86 profitability.
 The seven BM rules and their refinements pass **137 native/m32/four-ISA
 executions, 574 mechanism/policy checks, three scoped-ISA diagnostics and eight
 mutation controls**, including 20 native AVX2 cells. Guard pages cover 21
-equality lengths, both ends of the accessible page and 16 alignments. The
+equality lengths, every pair of 64 cache-line offsets and all four combinations
+of accessible-page ends, plus identical and partially overlapping ranges. The
 focused library-fold, inliner-ISA, driver-pipeline and CFG units pass, alongside
 fastbuild and warnings-denied Clippy. The neighboring library gate passes
 2,159 checks; the null policy and vectorization gates pass, as do all 1,298
@@ -215,8 +216,48 @@ native literal-bound is 1.173–1.286 times Clang time, and equality64 spans
 Raw samples, code hashes, dispersion, bootstrap intervals and controls remain
 in ignored scratch/hosted artifacts; unchanged text is never counted as a win.
 
-Three quiet expanded-gate runs took 30.68–31.48 seconds; the conservative
-**31.48-second** cost is registered in the lighter CI shard. Final-head hosted
+Three expanded-gate runs took 32.11–33.64 seconds; the conservative
+**33.64-second** cost is registered in the lighter CI shard. Final-head hosted
 acceptance remains pending and requires exact GCC 16.2, Clang 23.1.7 and
 Intel-PPA ICX 2026.2. QEMU proves correctness, not native non-x86 profitability;
 whole-application, dynamic/large-scan and broader formatting gaps remain open.
+
+### Scalar-result reduction audit
+
+A 15-round pre-change alternative screen exposed a pre-existing allocator
+classification gap: typed AVX `VTEST`/`VPTEST` returns were forced through a
+stack slot when widened to 64 bits. The emitter already confines scratch to
+reserved registers and lands via `store_rax_to`; the fix admits that exact
+family to the existing x86-64 GPR contract, not arbitrary intrinsics or i686
+emitters. All 15 family members now join the 48 existing emitter contracts,
+each checked in both register pools. Fifteen compile-only widened-result
+witnesses forbid the old frame; a new runtime corpus keeps six independent
+GPR values live across every flag result.
+
+The repaired XOR/test prototypes take **0.479–0.498 / 0.562–0.597** of their
+own previous time for 32/64-byte equality, with **41→23 / 55→37 bytes**.
+These are paired 15-round measurements of the same alternative before/after
+the allocator fix, not gains attributed to the unchanged packed memory rule.
+The delivered compare/AND/movemask still beats the repaired XOR/test on this
+host, so the memory lowering is **not** switched. Literal-index alternatives
+shrank text but did not establish a consistent LCCC runtime gain; they also
+remain unshipped. A four-packet 128-byte alternative is priced separately;
+the production 128-byte path remains a retained-call control until the
+exact-trio, same-host measurements justify changing its budget.
+
+Fastbuild, warnings-denied Clippy, the 126 emitter landing/scratch cases,
+ISA-permission checks (121 explicit oracle verdicts, no skips), and six
+native/i686 regression entries passed. The new flag/liveness corpus also
+passes all 24 LCCC/GCC 16.2/Clang 23.1.7 × ABI × optimization cells; hosted
+CI adds exact Intel-PPA ICX. The object gate remains 152 executions, 1,020
+diagnostics and seven mutations after adding effectful constant-condition
+queries. Fresh GDB read watchpoints stayed silent for both query metadata
+and the head fast path; deliberate read mutations triggered exits 91/93.
+`objdump` confirms the removed spill/frame. `objtool` and `pahole` are not
+installed here; no results from them are claimed.
+
+Hosted notices now preserve all eleven cases and both profiles inside the
+annotation budget, with named columns, interval extrema, unchanged-text
+controls and separate reduction alternatives. Raw distributions remain in
+artifacts. All six retained/restored m32 controls are byte-identity checked.
+This repair and added coverage are refinements, not extra quota items.

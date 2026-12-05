@@ -255,6 +255,9 @@ jobs:
           python3 - <<'PYMEMORY'
           import json
           from pathlib import Path
+          import sys
+          sys.path.insert(0, 'tests/benchmark')
+          from measure_bounded_memory import ci_summaries
           for profile in ('portable', 'native'):
               data = json.loads(Path(f'results/research/memory-{profile}.json').read_text())
               assert data['complete'] and 'icx' in data['compilers'] and len(data['cases']) == 11
@@ -265,17 +268,10 @@ jobs:
                   text = json.dumps(identities, separators=(',', ':'))
                   assert len(text.encode()) <= 3900
                   print('::notice title=Bounded memory compiler identities::' + text.replace('%', '%25'))
-              for case, row in data['cases'].items():
-                  summary = {'profile': profile, 'case': case, 'cpu': data['cpu_model'],
-                             'rounds': data['rounds'], 'passes': data['passes'],
-                             'bytes': {k: v['symbol_bytes'] for k, v in row['objects'].items()},
-                             'candidate_ratios': {m: {k: [round(v['median'], 4),
-                                                         *[round(x, 4) for x in v['median_ci95']]]
-                                                      for k, v in rows.items()}
-                                                  for m, rows in row['paired_candidate_ratios'].items()}}
+              for title, summary in ci_summaries(data, profile):
                   text = json.dumps(summary, separators=(',', ':'))
                   assert len(text.encode()) <= 3900
-                  print('::notice title=Bounded memory budgets::' + text.replace('%', '%25'))
+                  print(f'::notice title={title}::' + text.replace('%', '%25'))
           PYMEMORY
       - name: Dual-mode native AVX API contracts with exact current tools
         timeout-minutes: 5
@@ -284,7 +280,7 @@ jobs:
           set -euo pipefail
           test "$(gcc-16 -dumpfullversion)" = 16.2.0
           python3 tests/regression/check_gnu_builtin_diagnostics.py --lccc target/fastbuild/lccc --gcc gcc-16
-          for family in avx_vtest_sign_bits avx2_widen_native gnu_native_builtin_types gnu_byte_shift_counts gnu_builtin_scalar_conversions native_packed_scalar_shift_counts; do
+          for family in avx_vtest_sign_bits avx_scalar_test_results avx_ptest256_payload_bits avx2_widen_native gnu_native_builtin_types gnu_byte_shift_counts gnu_builtin_scalar_conversions native_packed_scalar_shift_counts; do
             python3 scripts/ci_test_report.py -- \
               python3 tests/regression/run_regression.py \
                 --lccc target/fastbuild/lccc --gcc gcc-16 -j 2 \
@@ -293,7 +289,7 @@ jobs:
           python3 - <<'PYCONTRACT'
           import json
           from pathlib import Path
-          for family in ('avx_vtest_sign_bits', 'avx2_widen_native', 'gnu_native_builtin_types', 'gnu_byte_shift_counts', 'gnu_builtin_scalar_conversions', 'native_packed_scalar_shift_counts'):
+          for family in ('avx_vtest_sign_bits', 'avx_scalar_test_results', 'avx_ptest256_payload_bits', 'avx2_widen_native', 'gnu_native_builtin_types', 'gnu_byte_shift_counts', 'gnu_builtin_scalar_conversions', 'native_packed_scalar_shift_counts'):
               report = json.loads(Path(f'results/research/{family}.json').read_text())
               expected = {'total': 2, 'passed': 2, 'failed': 0, 'skipped_compare': 0, 'skipped_run': 0}
               actual = {key: report[key] for key in expected}
@@ -301,6 +297,26 @@ jobs:
                   raise SystemExit(f'{family}: required real amd64+i686 execution, got {actual}')
               print(f'::notice title=Native AVX dual-mode execution::{family}: {json.dumps(actual, sort_keys=True)}; GCC 16.2.0')
           PYCONTRACT
+          python3 - <<'PYFLAGS'
+          import os, subprocess
+          from pathlib import Path
+          source = Path('tests/regression/avx_scalar_test_results.c')
+          output = Path('results/research/avx-scalar-results')
+          output.mkdir(parents=True, exist_ok=True)
+          for label in ('CLANG', 'ICX'):
+              compiler = os.environ[label]
+              for opt in ('-O0', '-O2', '-O3', '-Os'):
+                  exe = output / f'{label.lower()}{opt}'
+                  command = [compiler, opt, '-std=gnu17', '-mavx', '-mno-avx2',
+                             '-Wall', '-Wextra', '-Werror', str(source), '-o', str(exe)]
+                  built = subprocess.run(command, capture_output=True, check=True, timeout=90)
+                  if built.stderr:
+                      raise SystemExit(f'{label}/{opt}: accepted compiler output: {built.stderr!r}')
+                  ran = subprocess.run([str(exe)], capture_output=True, check=True, timeout=90)
+                  if ran.stderr or ran.stdout != b'AVX scalar flag widening and GPR neighbours passed\n':
+                      raise SystemExit(f'{label}/{opt}: scalar flag contract failed: {ran}')
+          print('::notice title=AVX scalar result oracles::Exact Clang and Intel-PPA ICX: all eight optimization-mode executions passed')
+          PYFLAGS
       - name: Public native SIMD type and cross-compiler ABI contracts
         timeout-minutes: 15
         shell: bash

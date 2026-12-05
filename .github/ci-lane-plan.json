@@ -776,12 +776,12 @@
     "backend-contracts-b": {
       "group": "backend-contracts",
       "mode": "shell",
-      "predicted_gate_seconds": 572.42,
+      "predicted_gate_seconds": 574.58,
       "shards": 2,
       "step": "Verify remaining fast local contracts (shard b of 2)",
       "steps": [
         {
-          "measured_s": 31.48,
+          "measured_s": 33.64,
           "name": "python3 tests/regression/check_bounded_memory.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang \"${CLANG:-clang-23}\" --cross"
         },
         {

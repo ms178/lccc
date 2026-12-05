@@ -12,7 +12,7 @@
 #endif
 #if VARIANT == 3 && (CASE == 2 || CASE == 7 || CASE == 8)
 #include <emmintrin.h>
-#elif VARIANT == 4 && (CASE == 2 || CASE == 7)
+#elif (VARIANT == 4 || VARIANT == 5) && (CASE == 2 || CASE == 7 || CASE == 9)
 #include <immintrin.h>
 #endif
 
@@ -49,21 +49,46 @@ __attribute__((noinline)) uint64_t query(const unsigned char *a, const unsigned 
     }
     return 0;
 #endif
-#elif CASE == 2 || CASE == 7 || CASE == 8
+#elif CASE == 2 || CASE == 7 || CASE == 8 || (CASE == 9 && VARIANT >= 4)
 #if CASE == 2
 #define COUNT 32
 #elif CASE == 7
 #define COUNT 64
+#elif CASE == 9
+#define COUNT 128
 #else
 #define COUNT 31
 #endif
-#if VARIANT == 4
+#if VARIANT == 5
+    __m256i diff = _mm256_xor_si256(_mm256_loadu_si256((const __m256i *)a),
+                                   _mm256_loadu_si256((const __m256i *)b));
+#if COUNT >= 64
+    __m256i high = _mm256_xor_si256(_mm256_loadu_si256((const __m256i *)(a+32)),
+                                   _mm256_loadu_si256((const __m256i *)(b+32)));
+    diff = _mm256_or_si256(diff, high);
+#endif
+#if COUNT == 128
+    __m256i tail0 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i *)(a+64)),
+                                    _mm256_loadu_si256((const __m256i *)(b+64)));
+    __m256i tail1 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i *)(a+96)),
+                                    _mm256_loadu_si256((const __m256i *)(b+96)));
+    diff = _mm256_or_si256(diff, _mm256_or_si256(tail0, tail1));
+#endif
+    return _mm256_testz_si256(diff, diff);
+#elif VARIANT == 4
     __m256i equal = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)a),
                                      _mm256_loadu_si256((const __m256i *)b));
-#if COUNT == 64
+#if COUNT >= 64
     __m256i high = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)(a+32)),
                                     _mm256_loadu_si256((const __m256i *)(b+32)));
     equal = _mm256_and_si256(equal, high);
+#endif
+#if COUNT == 128
+    __m256i tail0 = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)(a+64)),
+                                     _mm256_loadu_si256((const __m256i *)(b+64)));
+    __m256i tail1 = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)(a+96)),
+                                     _mm256_loadu_si256((const __m256i *)(b+96)));
+    equal = _mm256_and_si256(equal, _mm256_and_si256(tail0, tail1));
 #endif
     return _mm256_movemask_epi8(equal) == -1;
 #elif VARIANT == 3

@@ -110,6 +110,14 @@ int main(void) {
     REQUIRE(Q(a + -atomic_index, 0) == UNKNOWN, 44);
     REQUIRE(Q(a + sizeof(char[++effects]), 0) == UNKNOWN, 45);
     REQUIRE(Q(a + (effects ? 0 : volatile_index), 0) == UNKNOWN, 46);
+    /* A known right-hand comma value must not erase the query's refusal
+     * of evaluated condition effects, nor execute the volatile/atomic read. */
+    REQUIRE(S((effects++, 1) ? a : a+1, 0) == UNKNOWN, 56);
+    REQUIRE(Q((effects++, 0) ? a : a+1, 0) == UNKNOWN, 57);
+    REQUIRE(S((volatile_index, 1) ? a : a+1, 0) == UNKNOWN, 58);
+    REQUIRE(Q((volatile_index, 0) ? a : a+1, 0) == UNKNOWN, 59);
+    REQUIRE(S((atomic_index, 1) ? a : a+1, 0) == UNKNOWN, 60);
+    REQUIRE(Q((atomic_index, 0) ? a : a+1, 0) == UNKNOWN, 61);
 #endif
     REQUIRE(effects == 0, 40);
 #if TEST_PRECISE_EXTENTS || defined(__OPTIMIZE__)

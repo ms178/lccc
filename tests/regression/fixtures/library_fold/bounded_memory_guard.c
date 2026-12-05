@@ -25,23 +25,35 @@ int main(void) {
     };
     for(unsigned k=0;k<sizeof(cases)/sizeof(cases[0]);++k) {
         unsigned n=cases[k].n;
-        for(unsigned edge=0;edge<2;++edge) {
-          for(unsigned shift=0;shift<16;++shift) {
-            unsigned char *a=left+(edge?shift:page-n-shift);
-            unsigned char *b=right+(edge?shift:page-n-shift);
-            for(unsigned i=0;i<n;++i) a[i]=b[i]=(unsigned char)(i*17+128);
-            if(!cases[k].equal(a,b)) return 1;
-            for(unsigned i=0;i<n;++i) {
-                b[i]^=128;
-                if(cases[k].equal(a,b)) return 2;
-                if(n==8) {
-                    int want=(a[i]>b[i])-(a[i]<b[i]);
-                    if(bm_order8(a,b)!=want||bm_order8(b,a)!=-want) return 3;
+        /* Independently vary both page ends and every cache-line offset.
+         * Matching offsets alone miss address-swap and one-sided tail bugs. */
+        for(unsigned left_edge=0;left_edge<2;++left_edge) {
+          for(unsigned right_edge=0;right_edge<2;++right_edge) {
+            for(unsigned left_shift=0;left_shift<64;++left_shift) {
+              for(unsigned right_shift=0;right_shift<64;++right_shift) {
+                unsigned char *a=left+(left_edge?left_shift:page-n-left_shift);
+                unsigned char *b=right+(right_edge?right_shift:page-n-right_shift);
+                for(unsigned i=0;i<n;++i) a[i]=b[i]=(unsigned char)(i*17+128);
+                if(!cases[k].equal(a,b)||!cases[k].equal(a,a)||!cases[k].equal(b,b)) return 1;
+                for(unsigned i=0;i<n;++i) {
+                    unsigned char bit=(unsigned char)(1u<<(i%8));
+                    b[i]^=bit;
+                    if(cases[k].equal(a,b)||cases[k].equal(b,a)) return 2;
+                    if(n==8) {
+                        int want=(a[i]>b[i])-(a[i]<b[i]);
+                        if(bm_order8(a,b)!=want||bm_order8(b,a)!=-want) return 3;
+                    }
+                    b[i]^=bit;
                 }
-                b[i]^=128;
+              }
             }
           }
         }
+        /* Real, partially overlapping ranges (neither an alias UB nor a
+         * restrict promise). The final byte of the shifted range is legal. */
+        unsigned char *overlap=left+page-n-1;
+        for(unsigned i=0;i<=n;++i) overlap[i]=(unsigned char)(i*31);
+        if(cases[k].equal(overlap,overlap+1)||cases[k].equal(overlap+1,overlap)) return 5;
     }
     unsigned char *tail=left+page-1024;
     for(unsigned i=0;i<1024;++i) tail[i]=0;
