@@ -1,22 +1,39 @@
 #!/usr/bin/env bash
-# Strict-FP reduction unrolling: shape contract + bit-exact results.
+# Strict-FP reduction: bit-exact results, and the accumulator chain stays legal.
 #
-# `float sum(const float *v, int n)` called once with a constant trip is the
-# corpus' worst callgrind row (`reduction_vecreg`: 3.28e9 vs GCC 16.2's 1.72e9,
-# ratio 1.905).  The reference compilers unroll it 4x; this compiler kept one
-# element per `add`/`cmp`/`jl` because the two-block unroller's profitability
-# veto only admitted store-carrying latches and private unsigned reductions, and
-# because IPCP (which turns `n` into the call site's constant) ran AFTER every
-# loop transform of iteration 0, so the unroller never saw a constant trip.
+# HISTORY, because this gate used to assert the opposite and was wrong.
+#
+# `float sum(const float *v, int n)` specialized to a constant trip used to be
+# the corpus' worst callgrind row (`reduction_vecreg`: 3.28e9 vs GCC 16.2's
+# 1.72e9, ratio 1.905) and this gate was written to force a 4x unroll of the
+# serial accumulator chain.  That fixed the INSTRUCTION COUNT and not the
+# runtime.  Measured on this exact shape (262144 `vaddss`, 2000 repetitions,
+# best-of-11 on an idle 2-core host):
+#
+#     4x unroll   64.79 ms
+#     rolled      64.76 ms
+#     GCC 16.2    64.77 ms
+#
+# Identical to the hundredth of a millisecond.  The reason is in the disassembly:
+# both forms issue exactly one `vaddss MEM, %xmm, %xmm` per element, so both are
+# load-port bound at 3 loads/cycle.  The 4x body drops the per-element cost from
+# 4 instructions to ~1.75, which is what callgrind counts -- but the loop was
+# never front-end bound, so the count is not time.  `reduction_vecreg` itself
+# then ran 628.4 -> 453.9 ms once the unroll was REMOVED (-27.8%), because the
+# unrolled body's per-clone register shuffling (`vaddss -> %xmm4 -> %xmm4 ->
+# %xmm2`) costs more than the latch it saves.
+#
+# So the shape contract is now the reverse: a serial FP accumulator must stay
+# ROLLED (one `addss` per loop-closing branch), because every clone appends to
+# the same register and the dependency chain is `trip` links whatever the factor
+# is.  Integer accumulators are unaffected -- a 1-cycle integer add is not the
+# bottleneck and their unroll repays itself through the load port.
 #
 # Two contracts:
 #
-#  1. SHAPE (asm): the specialized callees are unrolled — at least four
-#     `addss`/`addsd` and at most one conditional branch plus one loop-closing
-#     `jmp`/branch per group.  A rolled loop has exactly one `addss` per branch,
-#     so the assertion is stated as "addss count is at least four times the
-#     count of loop-closing conditional branches" to survive block reordering
-#     and layout changes.
+#  1. SHAPE (asm): the serial FP accumulator is NOT unrolled -- at most one
+#     `addss`/`addsd` per loop-closing conditional branch in the body.  A 4x
+#     body has four accumulates per branch and is what this rejects now.
 #  2. RESULTS (runtime): bit-identical answers against a sequential reference on
 #     association-sensitive payloads (1.0 / 1e8 / -1e8), every trip residue
 #     modulo 8 (the divisibility guard), empty and single-iteration runtime
@@ -92,28 +109,26 @@ def body(name):
     return m.group(1)
 
 CASES = {
-    # name: (accumulating mnemonic, minimum occurrences)
-    "sum_lit_f32": ("addss", 4),
-    "sum_lit_f64": ("addsd", 4),
-    "dot_lit": ("addss", 4),
-    # Parameter trip, ONE literal call site: unrollable only if IPCP runs
-    # before iteration 0's loop transforms.
-    "sum_once_f32": ("addss", 4),
+    # name: accumulating mnemonic
+    "sum_lit_f32": "addss",
+    "sum_lit_f64": "addsd",
+    "dot_lit": "addss",
+    "sum_once_f32": "addss",
 }
-for name, (acc, least) in CASES.items():
+for name, acc in CASES.items():
     b = body(name)
     n_acc = len(re.findall(rf"\b{acc}\b", b))
-    if n_acc < least:
-        raise SystemExit(
-            f"{name}: expected an unrolled body (>= {least} {acc}), found {n_acc}"
-        )
-    # Loop-closing conditional branches inside the body: an unrolled group has
-    # one, a rolled loop has one per element.
+    # Loop-closing conditional branches inside the body: a rolled serial chain
+    # has one accumulate per branch; a 4x body has four and is rejected here.
     n_branch = len(re.findall(r"\bj[a-z]+\b", b))
-    if n_acc < 2 * n_branch:
+    if n_acc == 0:
+        raise SystemExit(f"{name}: no {acc} at all -- the reduction vanished")
+    if n_acc > n_branch:
         raise SystemExit(
-            f"{name}: {n_acc} {acc} against {n_branch} branches — the loop is "
-            f"still rolled (one accumulate per branch)"
+            f"{name}: {n_acc} {acc} against {n_branch} branches — the serial "
+            f"accumulator must stay rolled (one accumulate per branch); "
+            f"unrolling it measured identical to the rolled form and 27.8% "
+            f"slower on reduction_vecreg"
         )
     # No packed FP operation: the transform must not vectorize the chain.
     if re.search(r"\b(?:addps|addpd|mulps|mulpd|vfmadd|haddps|haddpd)\b", b):

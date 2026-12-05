@@ -442,3 +442,37 @@ emitted code, not about speed.
 Taken with §7.3, both of today's apparent size defects dissolved under
 measurement. The standing rule for the rest of this campaign: an instruction
 count is a hypothesis, and only an interleaved run with medians is evidence.
+
+### 7.5 The serial-FP unroll was pinned by a gate that measured the wrong thing
+
+`tests/regression/check_fp_reduction_unroll.sh` existed to FORCE a 4x unroll of
+a serial float accumulator, on the strength of a callgrind row (3.28e9 vs GCC's
+1.72e9, ratio 1.905). The commit that removed the unroll made that gate fail,
+which is exactly what a shape gate should do — but the gate was wrong and the
+measurement settles it.
+
+The same shape, timed rather than counted (262144 `vaddss`, 2000 repetitions,
+best-of-11 on an idle host):
+
+| form | min |
+|---|---:|
+| 4x unroll | 64.79 ms |
+| rolled | 64.76 ms |
+| GCC 16.2 | 64.77 ms |
+
+Identical. The disassembly explains why: both forms issue one
+`vaddss MEM, %xmm, %xmm` per element, so both are bound by the load port at
+3 loads/cycle. The 4x body drops the per-element instruction count from 4 to
+approximately 1.75 — which is precisely what callgrind reports — but the loop
+was never front-end bound, so the count is not time. On the corpus program
+itself the unroll is worse than neutral: 628.4 -> 453.9 ms once removed
+(−27.8%), because the unrolled body's per-clone register shuffling
+(`vaddss -> %xmm4 -> %xmm4 -> %xmm2`) costs more than the latch it saves while
+the rolled body keeps the operand in the addressing mode.
+
+The gate now asserts the reverse (at most one accumulate per loop-closing
+branch) with this measurement recorded in its header. **The general lesson,
+which is the same one §7.3 and §7.4 produced, is now the dominant theme of this
+session: an instruction count is a hypothesis.** Callgrind rows, `objdump`
+counts and code-size deltas all predicted the wrong answer three times today;
+interleaved wall-clock with minima decided every one of them.
