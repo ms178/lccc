@@ -145,6 +145,9 @@ verdicts through initializer cloning into lowering, just as the alignment map
 carries the alloca verdict. The independent runtime expectation covers file,
 automatic and local-static storage, eager choose-expression selectors and
 unevaluated effects; wrong file-scope and O0-local values are mutation controls.
+A global declaration is evidence only when it is the query operand's actual
+binding: a shadowing parameter/local must remain available to later inlining
+and propagation, not inherit the hidden global's negative answer.
 The same review restores signed constant-arithmetic overflow diagnostics and
 the fixed unsigned argument conversions of traditional bit builtins. A
 constant invalid shift retains its shift warning without gaining a spurious

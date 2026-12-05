@@ -237,6 +237,8 @@ def folded_boolean_contexts():
 def nested_diagnostic_queries():
     """A query's value proof must not inherit its enclosing source-warning mode."""
     probes = {
+        'shadowed-parameter': 'extern int x; int f(int x){return (__builtin_constant_p(x)*0)?1:0;}',
+        'shadowed-local': 'extern int x; int f(void){int x=7; return (__builtin_constant_p(x)*0)?1:0;}',
         'zero-conversion': 'unsigned char f(int x){return x*0;}',
         'equal-conversion': 'unsigned char f(int x){return x?3:3;}',
         'invariant-shift': 'unsigned f(int x){return 1u << (x*0+32);}',

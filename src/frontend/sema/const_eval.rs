@@ -1232,7 +1232,7 @@ impl<'a> SemaConstEval<'a> {
         // prove them constant later.
         if self.folding_initializer
             || self.constant_query_has_effects(arg)
-            || matches!(arg, Expr::Identifier(id, _) if self.symbols.lookup_global(id).is_some())
+            || matches!(arg, Expr::Identifier(id, _) if self.symbols.lookup_depth(id) == Some(0))
         {
             return Some(IrConst::I32(0));
         }

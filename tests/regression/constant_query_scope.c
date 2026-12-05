@@ -3,8 +3,14 @@
    so only with optimization, including local-static initialization and eager
    __builtin_choose_expr selectors. Query arguments remain unevaluated. */
 #define NOINLINE __attribute__((noinline))
+/* The dedicated gate supplies an independent expectation. The automatic
+   standalone corpus also compiles this file, using its normal mode macro. */
 #ifndef EXPECT_OBJECT_QUERY
-#error The harness must supply the independent GCC query expectation
+#ifdef __OPTIMIZE__
+#define EXPECT_OBJECT_QUERY 1
+#else
+#define EXPECT_OBJECT_QUERY 0
+#endif
 #endif
 
 static const int file_constant = 3;
@@ -52,6 +58,15 @@ NOINLINE static int value_identities(int value) {
         + __builtin_constant_p(value ? 3 : 3);
 }
 
+/* A same-named file-scope declaration is not the parameter's binding. Its
+   existence must not prematurely answer a query that inlining can prove. */
+static inline int shadowed_parameter(int file_constant) {
+    return __builtin_constant_p(file_constant);
+}
+static inline int unshadowed_parameter(int other) {
+    return __builtin_constant_p(other);
+}
+
 int main(void) {
     if (file_query != 0 || file_nested_query != 17) return 1;
     if (local_query() != EXPECT_OBJECT_QUERY) return 2;
@@ -61,5 +76,7 @@ int main(void) {
     if (required_selector() != (EXPECT_OBJECT_QUERY ? 13 : 17)) return 6;
     if (queries_of_effects() != 0 || effects != 0) return 7;
     if (value_identities(7) != 2) return 8;
+    if (shadowed_parameter(7) != EXPECT_OBJECT_QUERY) return 9;
+    if (unshadowed_parameter(7) != EXPECT_OBJECT_QUERY) return 10;
     return 0;
 }
