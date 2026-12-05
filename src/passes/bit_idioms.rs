@@ -1519,6 +1519,186 @@ fn fold_shift_pair_into_mask(
     shift_pair_to_mask(*dest, *source, *ty, bits as u32, amount as usize, true)
 }
 
+/// `(x & M) == C` where `M` is a leading run of ones in its own field and `C`
+/// is that field's sign bit — the UTF-8 continuation-byte test and its
+/// relatives — narrowed to a single signed comparison of a NATIVE-WIDTH
+/// temporary.
+///
+/// **The field is defined by the mask, not by the IR type.**  A mask with no
+/// bit at or above position `f` describes an `f`-bit field; if its top `n` bits
+/// are the run `1…1` (`M = ((1 << n) - 1) << (f - n)`) and `C` is `1 << (f-1)`,
+/// then "the top `n` bits are `0…01`" is exactly "the field read as signed is
+/// below `2^(f-n) - 2^(f-1)`":
+///
+/// ```text
+/// f = 64 - M.leading_zeros()          /* the field's width               */
+/// n = f - M.trailing_zeros()          /* leading ones, contiguous with f */
+/// (x & M) == 2^(f-1)  <=>  (int_f)x < 2^(f-n) - 2^(f-1)
+/// ```
+///
+/// This is why the fold needs no proof about the bits above the field: the
+/// rewrite *casts* `x` to `int_f`, and the cast truncates them away, exactly as
+/// the masked equality does.  Checked exhaustively over every value of the 8-
+/// and 16-bit rings for every leading-run mask in each, plus a 32-bit sweep, in
+/// `passes::bit_idioms::mask_interval_tests`.
+///
+/// The win is a narrower test, not a shorter one: `(w & 192) == 128` on a
+/// `uint32_t` — the IR after C integer promotion — becomes a comparison
+/// against an **i8** boundary, so the backend emits `cmpb $-64`, and the AND
+/// disappears outright when the source is a byte already in a register.  GCC
+/// 16.2 does this (`andl $-64, %eax; cmpb $-128, %al`), Clang 23 does the AND
+/// half, and lccc did neither — what LLVM issue #249178 reports for LLVM.
+///
+/// The rewrite is spelled the way the FRONTEND spells a narrow signed compare:
+/// a cast of the source to the signed type of the field, then a compare
+/// against a constant of that type — `Cast(U8 -> I8); Cmp Slt, ty = I8;
+/// Const(I8 -64)` — because that pair is what the existing narrow-comparison
+/// lowering already recognises.  The cast's destination is fresh, so nothing is
+/// retyped in place: the AND and its other readers are untouched, and when this
+/// was its last reader the ordinary dead-code pass removes it.  For `n >= f`
+/// the boundary is the field's signed minimum, which lowers to a test of the
+/// field's sign bit.
+///
+/// Only `Eq` is folded.  `Ne` and the sign-swapped `Gt` spellings each want
+/// their own predicate mapping, and a rule that is certainly right about one
+/// predicate is worth more than one that guesses at three.
+fn fold_masked_eq_sign_bit(
+    inst: &Instruction,
+    defs: &[Option<Instruction>],
+    next_value_id: &mut u32,
+) -> Option<MaskedEqNarrowing> {
+    let Instruction::Cmp {
+        dest,
+        op: IrCmpOp::Eq,
+        lhs,
+        rhs,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !ty.is_integer() {
+        return None;
+    }
+    let ty = *ty;
+    let bits = ty.size() * 8;
+    let (masked, constant) = match (const_in_ring(*lhs, bits), const_in_ring(*rhs, bits)) {
+        (Some(c), None) => (*rhs, c),
+        (None, Some(c)) => (*lhs, c),
+        _ => return None,
+    };
+    if constant == 0 {
+        return None;
+    }
+    let Operand::Value(v) = peel_copies(masked, defs) else {
+        return None;
+    };
+    let Some(Instruction::BinOp {
+        op: IrBinOp::And,
+        lhs: and_lhs,
+        rhs: and_rhs,
+        ty: and_ty,
+        ..
+    }) = defs.get(v.0 as usize).and_then(Option::as_ref)
+    else {
+        return None;
+    };
+    if *and_ty != ty {
+        return None;
+    }
+    let mask = const_in_ring(*and_rhs, bits).or_else(|| const_in_ring(*and_lhs, bits))?;
+    let source = if const_in_ring(*and_rhs, bits).is_some() {
+        *and_lhs
+    } else {
+        *and_rhs
+    };
+    if mask == 0 {
+        return None;
+    }
+    // The field's width, and the run of ones that must be its top bits.
+    let field = 64 - mask.leading_zeros();
+    if !matches!(field, 8 | 16 | 32 | 64) || field > bits as u32 {
+        return None;
+    }
+    let trailing = mask.trailing_zeros();
+    let run = (1u64 << (field - trailing)) - 1;
+    if mask != run << trailing {
+        return None;
+    }
+    // The constant must be exactly the field's sign bit, and the run must be
+    // strictly shorter than the field (see the boundary note below), i.e.
+    // at least one field bit below the run survives.
+    if constant != 1u64 << (field - 1) || trailing == 0 {
+        return None;
+    }
+    let signed_ty = match field {
+        8 => IrType::I8,
+        16 => IrType::I16,
+        32 => IrType::I32,
+        _ => IrType::I64,
+    };
+    // `2^(f-n) - 2^(f-1)` in the signed ring of the field, where `n` is the
+    // number of ones in the run.  `n == f` is excluded above rather than
+    // special-cased: there the boundary is the field's own minimum, the
+    // comparison is `<=` (not `<`), and every lowerer already folds such a
+    // compare to a sign-bit test, so there is nothing to win.
+    let ones = field - trailing;
+    let boundary: i64 = (1i64 << (field - ones)) - (1i64 << (field - 1));
+    // The id is drawn here, but nothing is mutated: `next_value_id` is only
+    // advanced by the caller once the expansion is actually spliced, so a
+    // later-abandoned fold cannot leak a value id.
+    let cast_dest = Value(*next_value_id);
+    Some(MaskedEqNarrowing {
+        cast_dest,
+        expr: MaskedEqNarrowingExpr {
+            source,
+            from_ty: ty,
+            boundary,
+        },
+        signed_ty,
+        dest: *dest,
+    })
+}
+
+/// Result of [`fold_masked_eq_sign_bit`]: the cast value to synthesize, the
+/// recipe for that cast, and the comparison that replaces the original (which
+/// names the cast).  The caller allocates nothing: the value id is drawn by the
+/// matcher so the returned comparison is already complete.
+#[derive(Clone)]
+struct MaskedEqNarrowing {
+    cast_dest: Value,
+    expr: MaskedEqNarrowingExpr,
+    signed_ty: IrType,
+    dest: Value,
+}
+
+#[derive(Clone)]
+struct MaskedEqNarrowingExpr {
+    source: Operand,
+    from_ty: IrType,
+    boundary: i64,
+}
+
+impl MaskedEqNarrowing {
+    /// `(cast, cmp)`: the two instructions that replace the original compare.
+    fn into_instructions(self) -> (Instruction, Instruction) {
+        let cast = Instruction::Cast {
+            dest: self.cast_dest,
+            src: self.expr.source,
+            from_ty: self.expr.from_ty,
+            to_ty: self.signed_ty,
+        };
+        let cmp = Instruction::Cmp {
+            dest: self.dest,
+            op: IrCmpOp::Slt,
+            lhs: Operand::Value(self.cast_dest),
+            rhs: Operand::Const(IrConst::from_i64(self.expr.boundary, self.signed_ty)),
+            ty: self.signed_ty,
+        };
+        (cast, cmp)
+    }
+}
+
 /// `x & mask` for the shift pair `(x << k) >>u k` (`keep_low`) or its mirror
 /// `(x >>u k) << k`, or `None` when the replacement is not strictly cheaper.
 ///
@@ -3479,6 +3659,34 @@ pub(crate) fn recognize_function_with_bmi2(
                     &mut expansions,
                 )
             {
+                changes += 1;
+                index += 1;
+                continue;
+            }
+
+            // The masked-equality narrowing is a 1 -> 2 rewrite (a cast, then
+            // the comparison), so it is spliced as an expansion rather than
+            // in place; it runs before the single-instruction folds because a
+            // compare that this rule owns should not be claimed by a general
+            // one first.
+            if let Some(narrowing) =
+                fold_masked_eq_sign_bit(&block.instructions[index], &defs, &mut next_value_id)
+            {
+                let (cast, cmp) = narrowing.clone().into_instructions();
+                next_value_id += 1;
+                // Splice at the very end, together with the other expansions:
+                // growing the block mid-scan would invalidate every index
+                // after this one, and the deferred `defs` rebuild already
+                // gives later iterations a coherent view.
+                expansions.push(Expansion {
+                    block: block_bi,
+                    index,
+                    dest: narrowing.dest,
+                    replacement: vec![cast, cmp],
+                });
+                // The comparison keeps producing the same value, so its
+                // readers still see a correct definition.  Do not advance:
+                // the remaining folds must not match this compare again.
                 changes += 1;
                 index += 1;
                 continue;

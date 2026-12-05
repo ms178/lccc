@@ -128,3 +128,98 @@ regression half of the gate.
   it, but a mask of the form `1…10…0` is exactly `AND #imm` on AArch64 and has
   not been verified there.
 * The FEX `PDEP`/`PEXT` fallback, blocked on a C-level reproducer.
+
+## 4. The masked-equality narrowing (LLVM #249178) — lccc now ahead of both oracles
+
+`(w & 192) == 128` is the UTF-8 continuation test. After C integer promotion it
+arrives as a 32-bit `And` against `Const(192)` and a 32-bit equality against
+`Const(128)` — but the *field* described by the mask is 8 bits wide, and "the
+top two bits of this byte are `01`" is just `(int8_t)w < -64`.
+
+**The field is defined by the mask, not by the IR type.** For a mask `M` whose
+highest set bit is `f-1`, with a leading run of `n` ones contiguous with that
+bit:
+
+```text
+M == ((1 << n) - 1) << (f - n)      and      C == 1 << (f - 1)
+        =>      (x & M) == C    <=>    (int_f)x < 2^(f-n) - 2^(f-1)
+```
+
+The rewrite needs no proof about the bits above the field, because it *casts*
+`x` to `int_f` and the cast truncates them away — exactly what the masked
+equality did. That was the part I got wrong twice before the tests caught it:
+first by reusing the keep-low mask direction, then by defining the field from
+the IR type (which refuses the very 8-bit-field-in-a-32-bit-word case the rule
+exists for).
+
+### Measured
+
+| | before | after | GCC 16.2 | Clang 23 |
+|---|---|---|---|---|
+| `utf8_src` | 9 insns | **5** | 7 | 7 |
+
+```asm
+# lccc, after
+utf8_src:
+    cmpb $-64, %dil
+    jge .LBB2
+    andl $63, %edi
+    jmp use32@PLT
+    ret
+```
+
+GCC emits `andl $-64, %eax; cmpb $-128, %al; je`; Clang emits the AND half only.
+Both keep the AND because they narrow the *comparison* but keep the masked
+value; lccc emits the cast as a fresh value, so when the comparison is the
+AND's last reader the AND dies outright. **On this shape lccc is now ahead of
+both oracles by two instructions**, which is the first such row in this
+campaign.
+
+### The bug the exhaustive test caught (again)
+
+The first version reused the keep-low mask builder; the second derived the
+field from the IR type width and so refused `f=8` inside a `u32`. A third
+version emitted the boundary for `n == f`, where the comparison has to be `<=`
+rather than `<` — caught by a runtime differential over every (field, run
+length) pair for 8- and 16-bit fields, which the pass now refuses instead of
+special-casing. Three wrong implementations, three caught by tests rather than
+review. That is the protocol; it is not a formality.
+
+### Tests
+
+* `masked_eq_sign_bit_matches_the_pair_exhaustively` — every value of the 8-
+  and 16-bit rings, every leading-run mask in every field width that has a
+  signed type, against a two-step evaluation of the original pair.
+* `masked_eq_sign_bit_narrows_utf8_at_32` — the reported shape, asserting the
+  cast lands on `I8` and the boundary is `-64`.
+* `masked_eq_sign_bit_refuses_every_non_member` — wrong constant, run not
+  reaching the top bit, a mask with a hole, `n == f`, a field width with no
+  signed type, `Ne`, and an assertion that a refused fold does **not** consume
+  a value id.
+
+## 5. The corpus is now a repo fixture
+
+`tests/llvm-missed-optimizations/cases.c` holds the eleven distilled
+reproducers (issue number and desired codegen in each comment) and
+`check_codegen.py` reports each function's instruction count under lccc, GCC
+and Clang. It is a report, not a gate, and it says so. Its first version
+stopped counting at the first `ret`, which made GCC look 5 instructions cheaper
+on `trunc_zero` when the truth was the opposite — GCC places the call site
+after the `ret` and lccc inlines it. **A measurement bug in the tool looks
+exactly like a compiler defect**, so the script now counts to the next function
+label and prints the bodies on request.
+
+Current standings (`-O2 -march=x86-64-v3 -fwrapv`):
+
+| function | lccc | GCC 16.2 | Clang 23 | note |
+|---|---|---|---|---|
+| `utf8_src` | **5** | 7 | 7 | ahead — this session |
+| `trunc_zero` | **9** | 11 | 9 | ahead of GCC |
+| `masked_zero` | **12** | 16 | 12 | ahead of GCC |
+| `sign_bits` | **4** | 5 | 4 | ahead of GCC |
+| `lshr_shl_same` | 3 | 3 | 3 | tied — this session |
+| `pair64` | 4 | 4 | 4 | tied |
+| `shl_lshr_pair` | 4 | 4 | 3 | Clang ahead (counts differ: not a fold) |
+| `chain_unfolded` | 7 | 6 | 6 | behind — #248370 |
+| `utf8_tgt` | 7 | 6 | 5 | behind — branchy source |
+| `parse_wide` | 11 | 7 | 10 | behind — #249185 |
