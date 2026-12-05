@@ -4225,8 +4225,25 @@ pub(crate) fn recognize_function_with_bmi2(
     // relying on push order — a stale index is silently dropped by the
     // destination check below.
     expansions.sort_by(|a, b| (b.block, b.index).cmp(&(a.block, a.index)));
-    // Preserve each replaced instruction's source span on ALL nodes, including
-    // the original dest.
+    splice_expansions(func, expansions);
+    // The demand-driven consumer sweep runs after all coordinate-based
+    // producer edits/expansions, so its `defs` must describe the FINAL layout.
+    let defs = rebuild_unique_defs(func, defs, def_counts);
+    changes + observe::run(func, &defs) + demand::run(func) + facts::run_with_bmi2(func, has_bmi2)
+}
+
+/// Apply queued multi-instruction rewrites, back to front.
+///
+/// `expansions` must already be sorted by descending `(block, index)`:
+/// splicing a replacement in changes the coordinates of every later
+/// instruction in that block, and working backwards is what makes the
+/// recorded indices stay valid. The destination guard is the second line of
+/// defence -- if an earlier rewrite already claimed the slot, the queued
+/// expansion is dropped rather than corrupting an unrelated instruction.
+/// `splice_inst` carries the original instruction's source span onto every
+/// replacement node, so debug info points at the C expression, not at the
+/// pass that synthesised the code.
+fn splice_expansions(func: &mut IrFunction, expansions: Vec<Expansion>) {
     for Expansion {
         block: bi,
         index: ii,
@@ -4240,10 +4257,23 @@ pub(crate) fn recognize_function_with_bmi2(
         }
         block.splice_inst(ii, replacement);
     }
-    // The demand-driven consumer sweep runs after all coordinate-based
-    // producer edits/expansions. Reuse the existing allocations, but rebuild
-    // a coherent immutable snapshot from the final layout. Ambiguous defs
-    // must not supply algebraic facts.
+}
+
+/// Rebuild the `value -> definition` map after the rewrite loop, keeping only
+/// values with exactly ONE definition.
+///
+/// A value defined twice is not a usable algebraic fact: the rewrite loop
+/// clones instructions across blocks, and a duplicate definition means some
+/// copy's provenance is ambiguous. Dropping it (rather than picking one) is
+/// what keeps `observe`/`demand`/`facts` from reasoning about the wrong
+/// instruction. The caller's allocations are reused so this costs no new
+/// allocation in the steady state; `def_counts` is scratch for this call only
+/// and is dropped here rather than handed back to a caller that cannot use it.
+fn rebuild_unique_defs(
+    func: &IrFunction,
+    mut defs: Vec<Option<Instruction>>,
+    mut def_counts: Vec<u32>,
+) -> Vec<Option<Instruction>> {
     defs.resize(func.max_value_id() as usize + 1, None);
     defs.fill(None);
     def_counts.resize(defs.len(), 0);
@@ -4261,7 +4291,7 @@ pub(crate) fn recognize_function_with_bmi2(
             *definition = None;
         }
     }
-    changes + observe::run(func, &defs) + demand::run(func) + facts::run_with_bmi2(func, has_bmi2)
+    defs
 }
 
 /// Lower surviving single-use `Popcount(x)` predicates after all `facts::run`
