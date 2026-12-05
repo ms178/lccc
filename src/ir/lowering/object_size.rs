@@ -222,7 +222,7 @@ impl Lowerer {
             // A not-yet-emitted record may acquire a flexible-array image.
             let key = match &ty {
                 CType::Struct(k) | CType::Union(k) => k,
-                _ => unreachable!(),
+                _ => return None,
             };
             let layouts = self.types.borrow_struct_layouts();
             if layouts
