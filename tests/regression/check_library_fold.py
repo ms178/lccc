@@ -40,6 +40,18 @@ extern char *strcat(char *, const char *);
 extern char *strncat(char *, const char *, size_t);
 extern char *strncpy(char *, const char *, size_t);
 extern char *stpncpy(char *, const char *, size_t);
+extern char *strcpy(char *, const char *);
+extern char *stpcpy(char *, const char *);
+extern int sprintf(char *, const char *, ...);
+extern int snprintf(char *, size_t, const char *, ...);
+extern size_t fread(void *, size_t, size_t, void *);
+extern size_t fwrite(const void *, size_t, size_t, void *);
+extern void free(void *);
+extern void *tmpfile(void);
+extern int fclose(void *);
+extern int ferror(void *);
+extern int feof(void *);
+extern long ftell(void *);
 #define NI __attribute__((noinline))
 '''
 
@@ -51,6 +63,10 @@ class Case:
     body: str
     expected: int
     effect: str
+    writes: tuple[str, ...] = ()
+    size_keep: bool = False
+    explicit: bool = True
+    replacement: str | None = None
 
 
 CASES = [
@@ -88,21 +104,61 @@ CASES = [
 ]
 
 
+# A separate reproduced rule per effect, not one entry per spelling or target.
+CASES += [
+    Case('offset_length', 'strlen', 'return __builtin_strlen("abcdef"+2);', 4, 'literal-offset-provenance'),
+    Case('bounded_equal_literals', 'strncmp', 'return __builtin_strncmp("abX"+1,"abY"+1,1);', 0, 'bounded-equal-literals'),
+    Case('self_substring', 'strstr', 'return __builtin_strstr(p,p)==p;', 1, 'reflexive-substring'),
+    Case('self_reject', 'strcspn', 'return __builtin_strcspn(p,p);', 0, 'reflexive-reject-span'),
+    Case('self_set', 'strpbrk', 'return __builtin_strpbrk(p,p)==p;', 1, 'reflexive-set-search'),
+    Case('self_span', 'strspn', 'return __builtin_strspn(p,p);', 5, 'reflexive-accept-span', replacement='strlen'),
+    Case('nul_scan', 'strchr', 'return __builtin_strchr(p,0)-p;', 5, 'nul-search-length', replacement='strlen'),
+    Case('singleton_set', 'strpbrk', 'return __builtin_strpbrk(p,"b")-p;', 1, 'singleton-set-search', replacement='strchr'),
+    Case('singleton_substring', 'strstr', 'return __builtin_strstr(p,"b")-p;', 1, 'singleton-substring', replacement='strchr'),
+    Case('literal_copy', 'strcpy', 'return __builtin_strcpy(p,"abc")==p;', 1, 'literal-copy', ('97','98','99','0')),
+    Case('literal_endcopy', 'stpcpy', 'return __builtin_stpcpy(p,"abc")-p;', 3, 'literal-endcopy', ('97','98','99','0')),
+    Case('bounded_literal_copy', 'strncpy', 'return __builtin_strncpy(p,"abc",8)==p;', 1, 'bounded-literal-copy', ('97','98','99','0','0','0','0','0'), True),
+    Case('bounded_literal_endcopy', 'stpncpy', 'return __builtin_stpncpy(p,"abc",8)-p;', 3, 'bounded-literal-endcopy', ('97','98','99','0','0','0','0','0'), True),
+    Case('small_memory_endcopy', 'mempcpy', 'return (char*)__builtin_mempcpy(p,q,8)-p;', 8, 'small-memory-endcopy', ('120','121','0','0','0','0','0','0'), True),
+    Case('one_byte_compare', 'memcmp', 'return __builtin_memcmp(p,q,1);', -23, 'one-byte-compare'),
+    Case('empty_string_compare', 'strcmp', 'return __builtin_strcmp(p,"");', 97, 'empty-string-compare'),
+    Case('length_zero_test', 'strlen', 'return __builtin_strlen(p)==0;', 0, 'zero-only-length'),
+    Case('one_byte_search', 'memchr', 'return __builtin_memchr(p,97,1)==p;', 1, 'one-byte-search'),
+    Case('literal_format', 'sprintf', 'return __builtin_sprintf(p,"hello");', 5, 'literal-format', ('104','101','108','108','111','0'), True),
+    Case('character_format', 'sprintf', 'return __builtin_sprintf(p,"%c",c);', 1, 'character-format', ('(unsigned char)c','0')),
+    Case('string_format', 'sprintf', 'return __builtin_sprintf(p,"%s","hello");', 5, 'string-format', ('104','101','108','108','111','0'), True),
+    Case('bounded_literal_format', 'snprintf', 'return __builtin_snprintf(p,4,"hello");', 5, 'bounded-literal-format', ('104','101','108','0')),
+    Case('bounded_character_format', 'snprintf', 'return __builtin_snprintf(p,4,"%c",c);', 1, 'bounded-character-format', ('(unsigned char)c','0')),
+    Case('bounded_string_format', 'snprintf', 'return __builtin_snprintf(p,4,"%s","hello");', 5, 'bounded-string-format', ('104','101','108','0')),
+    Case('zero_read', 'fread', 'return fread(p,0,n,stream);', 0, 'zero-element-read', explicit=False),
+    Case('zero_write', 'fwrite', 'return __builtin_fwrite(p,0,n,stream);', 0, 'zero-element-write'),
+    Case('null_free', 'free', '__builtin_free((void*)0);return 0;', 0, 'null-free'),
+    Case('empty_reject_set', 'strcspn', 'return __builtin_strcspn(p,"");', 5, 'empty-reject-set-length', replacement='strlen'),
+    Case('word_equality', 'memcmp', 'return __builtin_memcmp(p,q,8)==0;', 0, 'fixed-byte-equality', size_keep=True),
+]
+assert len({case.effect for case in CASES}) == 50
+
+
 def source(cases=CASES, plain=False, runtime=True):
     lines = [HEADER]
     for case in cases:
         body = case.body.replace('__builtin_', '') if plain else case.body
-        lines.append(f'NI long lf_{case.name}(char*p,const char*q,size_t n,int c){{'
-                     '(void)p;(void)q;(void)n;(void)c;' + body + '}')
+        lines.append(f'NI long lf_{case.name}(char*p,const char*q,size_t n,int c,void*stream){{'
+                     '(void)p;(void)q;(void)n;(void)c;(void)stream;' + body + '}')
     if runtime:
-        lines.append('volatile unsigned input=0; int main(void){'
-                     'for(unsigned k=0;k<9;k++){char p[32]="ababa",q[32]="xy";'
-                     'size_t n=(k+input)%8; int c=(int)k*129-257;')
+        lines.append('volatile unsigned input=0; int main(void){void*stream=tmpfile();'
+                     'if(!stream)return 120;'
+                     'for(unsigned k=0;k<9;k++){size_t n=(k+input)%8; int c=(int)k*129-257;')
         for i, case in enumerate(cases):
-            lines.append(f'if(lf_{case.name}(p,q,n,c)!={case.expected})return {i+1};')
-        lines.append('for(unsigned j=0;j<5;j++){if(p[j]!=(j%2?98:97))return 100;}'
-                     'if(p[5]!=0||q[0]!=120||q[1]!=121||q[2]!=0)return 101;'
-                     '}return 0;}')
+            expected = ['97','98','97','98','97'] + ['0'] * 27
+            expected[:len(case.writes)] = case.writes
+            lines.append('{char p[32]="ababa",q[32]="xy"; unsigned char expected[32]={'
+                         + ','.join(expected) + '};'
+                         + f'if(lf_{case.name}(p,q,n,c,stream)!={case.expected})return {i+1};'
+                         + 'for(unsigned j=0;j<32;j++){if((unsigned char)p[j]!=expected[j])return 100;}'
+                         + 'if(q[0]!=120||q[1]!=121||q[2]!=0)return 101;}')
+        lines.append('}if(feof(stream)||ferror(stream)||ftell(stream)!=0)return 102;'
+                     'return fclose(stream)!=0;}')
     return '\n'.join(lines) + '\n'
 
 
@@ -180,6 +236,19 @@ def main():
                     checked([compiler, *flags, *extra, opt, src, '-o', exe], env)
                     checked([exe], env)
                     record(f'runtime/{label}/{opt}', True, source_sha256=sha(src))
+            # Exhaustive byte-domain, full-value observation and argument
+            # side-effect controls against native libc, independently of the
+            # tiny freestanding helper used by the four-ISA execution gate.
+            adversarial = (ROOT / 'tests/regression/fixtures/library_fold/adversarial.c').read_text()
+            for label, compiler in [('gcc-libc', ns.gcc), ('candidate', candidate)]:
+                src.write_text(HEADER + (adversarial.replace('__builtin_', '')
+                                        if label == 'gcc-libc' else adversarial))
+                extra = ['-fno-builtin'] if label == 'gcc-libc' else []
+                for opt in ['-O0', '-O1', '-O2', '-O3', '-Os', '-Oz']:
+                    exe = p / 'adversarial'
+                    checked([compiler, *flags, *extra, opt, src, '-o', exe], env)
+                    checked([exe], env)
+                    record(f'adversarial/{label}/{opt}', True, source_sha256=sha(src))
             src.write_text(source())
             targets = [('x86_64', candidate)]
             for arch, file in [('i686', 'lccc-i686'), ('aarch64', 'lccc-arm'), ('riscv64', 'lccc-riscv')]:
@@ -194,11 +263,15 @@ def main():
                         text = asm.read_text()
                         for case in CASES:
                             seen = has_callee(text, case)
-                            # Some zero cases already fold in old frontend or
-                            # backend paths; only positive on-state is required
-                            # here. Baseline accounting below records that fact.
-                            if mode == 'on': record(f'mechanism/{arch}/{opt}/{case.name}', not seen)
-                            else: record(f'disabled/{arch}/{opt}/{case.name}', True, call_retained=seen)
+                            # Every selected rule has a reproduced old call.
+                            # The size budget is independently negative-tested;
+                            # an off arm must retain the original call.
+                            if mode == 'on':
+                                expected_call = opt == '-Os' and case.size_keep
+                                record(f'mechanism/{arch}/{opt}/{case.name}', seen == expected_call,
+                                       call_retained=seen, expected_call=expected_call)
+                            else:
+                                record(f'disabled/{arch}/{opt}/{case.name}', seen, call_retained=seen)
                 if ns.baseline:
                     compiler_base = Path(ns.baseline).resolve()
                     if arch != 'x86_64': compiler_base = compiler_base.with_name(compiler.name)
@@ -220,7 +293,36 @@ def main():
                 asm = p / 'explicit.s'
                 checked([candidate, *flags, '-O2', flag, '-S', src, '-o', asm], env)
                 for case in CASES:
-                    record(f'explicit/{flag}/{case.name}', not has_callee(asm.read_text(), case))
+                    record(f'explicit/{flag}/{case.name}', has_callee(asm.read_text(), case) == (not case.explicit or case.replacement is not None))
+            # Definitions after the caller and asm redirection must still
+            # withdraw the original or synthesized symbol's assumptions.
+            for label, declarations, kernel, definition, retained, want in [
+                ('definition', 'extern size_t strnlen(const char*,size_t);',
+                 'return strnlen(p,0);',
+                 'volatile unsigned calls; NI size_t strnlen(const char*p,size_t n){(void)p;(void)n;++calls;return 77;}', 'strnlen', 77),
+                ('redirect', 'extern size_t strnlen(const char*,size_t) __asm__("redirected");',
+                 'return strnlen(p,0);',
+                 'volatile unsigned calls; NI size_t redirected(const char*p,size_t n){(void)p;(void)n;++calls;return 66;}', 'redirected', 66),
+                ('replacement-length', 'extern char *strchr(const char*,int);',
+                 'return strchr(p,0)-p;',
+                 'NI size_t strlen(const char*p){(void)p;return 99;}', 'strchr', 3),
+                ('replacement-search', 'extern char *strstr(const char*,const char*);',
+                 'return strstr(p,"b")-p;',
+                 'NI char *strchr(const char*p,int c){(void)p;(void)c;return 0;}', 'strstr', 1),
+            ]:
+                src.write_text('typedef __SIZE_TYPE__ size_t;\n#define NI __attribute__((noinline))\n'
+                               + declarations + '\nNI long lf_policy(char*p){' + kernel + '}\n'
+                               + definition + f'\nint main(void){{char p[]="abc";return lf_policy(p)!={want};}}\n')
+                for arch, compiler in targets:
+                    asm = p / f'{label}-{arch}.s'
+                    checked([compiler, *flags, '-O2', '-S', src, '-o', asm], env)
+                    seen = re.search(r'(?<![\w.])' + retained + r'(?![\w.])', body(asm.read_text(), 'lf_policy'))
+                    record(f'interposition/{label}/{arch}', bool(seen))
+                    if arch == 'x86_64':
+                        exe = p / label
+                        checked([compiler, *flags, '-O2', src, '-o', exe], env)
+                        checked([exe], env)
+                        record(f'interposition-runtime/{label}', True)
         report['complete'] = True
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         failures.append(str(error)); print('FAIL', error, flush=True)

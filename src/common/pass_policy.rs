@@ -79,6 +79,10 @@ libcalls! {
     // Withdrawing it (`-fno-builtin-memchr`, `-ffreestanding`, or a TU that
     // defines `memchr`) keeps that loop scalar.
     Memchr = "memchr",
+    // Post-inline string identities may replace a scan with one of these.
+    // Original-call permission never authorizes a replacement symbol.
+    Strlen = "strlen",
+    Strchr = "strchr",
     MemsetChk = "__memset_chk",
     MemcpyChk = "__memcpy_chk",
     Printf = "printf",

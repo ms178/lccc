@@ -2676,6 +2676,8 @@ gate "compare-dominance-fold" fast \
 # quarantine.
 gate "cross-alu-abs-runtime" fast \
     env CCC=target/fastbuild/lccc bash tests/regression/check_cross_alu_abs_runtime.sh
+gate "library-fold-cross" fast \
+    python3 tests/regression/check_library_fold_cross.py --lccc target/fastbuild/lccc --json target/library-fold-cross.json
 
 # RISC-V psABI narrow integers: an `unsigned int` argument (register or stack
 # slot) and result travel sign-extended, every other narrow type both ways,

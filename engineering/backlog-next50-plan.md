@@ -93,3 +93,44 @@ base-to-head `ms178-1.patch` with archived snapshots after validated fixes.
 
 The old `ms178-1.patch` is the finished previous delivery. Do not relabel that
 artifact as this campaign or replace it with an empty baseline diff.
+
+## Expanded tranche — correctness accepted, performance acceptance pending
+
+The integrated expansion now covers 60 fixtures grouped into 50 **candidate**
+effect IDs. This grouping is a screening ledger, not a completed-50 claim.
+The bounded module adds exact-range copies/padding/end pointers, byte queries,
+zero-only equality/length observations, literal/character formatting and
+zero-element I/O/null-free identities. Replacement `strlen`/`strchr` calls
+require their own synthesis permission; the musl `strchr` → `__strchrnul` →
+public `strlen` edge is included conservatively. Normal/size expansion limits
+are 16/4 bytes; their profitability still requires measurement.
+
+Local fastbuild identity `79ec2dd93da03acc92f0468c35d43741c998199535d8fb8b55b04fc1063eef25`:
+
+- 22 targeted Rust units pass, including unsigned bytes, repeated-prefix
+  linear-time search, native-width/intermediate pointer bounds, full-value
+  observers, independent synthesis policy, exact write extents, budgets,
+  transactional refusals, span/inline provenance and sparse/fresh SSA IDs.
+- 2,024 native/mechanism/policy checks pass against GCC 16.2.0/libc and the
+  preserved current-main binary. The baseline retains all 60 selected calls
+  on each of the four drivers. O0 remains unchanged; disabled-pass and Os
+  budget controls retain the required calls.
+- 28 cross-ISA runs pass (baseline/candidate O0/O2/Os plus disabled O2,
+  four targets). Each executes 60 kernels × nine rows plus adversarial
+  byte domains, unaligned comparisons and argument-side-effect controls.
+  x86-64/i686 execute natively; AArch64/RISC-V use QEMU. The separately
+  compiled O0 helper supplies bounded semantics, not a complete libc;
+  native actual-libc checks are an independent gate. RISC-V startup must
+  initialize `gp` without relaxation, as the psABI requires.
+
+New unit tests first reproduced an allocator-cache OOM (206,158,429,776-byte
+request) and stale-cache index panic in the candidate. Facts now use sparse
+actual-definition storage, invalidate inline-asm definitions too, and obtain
+fresh IDs through `sound_next_value_id()`. Those failures and the fixed
+acceptance receipts are preserved in ignored campaign evidence; neither is
+counted as an extra delivered effect. The free-null fix proves the lowering's
+dummy Void destination is unused rather than assuming no destination exists.
+
+Remaining: per-effect distinctness/ROI review, compiled mutation experiment,
+exact-trio library measurements, application/compiler-work controls, final
+hosted CI and annotation audit. No full local CI run is authorized or claimed.

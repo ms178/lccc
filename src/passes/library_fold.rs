@@ -2,8 +2,9 @@
 //!
 //! The existing literal-comparison fold retains its sign/magnitude policy.
 //! This pass adds searches, spans, identity/zero-length cases and literal
-//! offsets. It neither speculates a load nor invents a library call. Argument
-//! evaluation has already happened in IR, so replacing a call does not drop
+//! offsets. The expansion module admits exact-range small accesses and separately
+//! policy-checked replacement calls. Argument evaluation already happened in IR,
+//! so replacing a call does not drop
 //! volatile reads, calls or increments in its arguments.
 //!
 //! Only `CallInfo::assume_library` grants permission. A symbol's spelling is
@@ -11,7 +12,10 @@
 //! by builtin_policy before this pass. Facts follow unique Copy definitions
 //! and byte GEPs, never integer casts, loads, mutable globals or phi guesses.
 
-use crate::common::fx_hash::FxHashMap;
+use crate::backend::Target;
+use crate::common::fx_hash::{FxHashMap, FxHashSet};
+
+mod rewrite;
 use crate::common::types::IrType;
 use crate::ir::reexports::{
     CallInfo, Instruction, IrBinOp, IrConst, IrFunction, IrModule, Operand, Value,
@@ -27,7 +31,7 @@ enum Def {
 /// A second definition invalidates a fact, including a later supported def
 /// following an unsupported one. The pass also works on non-SSA test inputs.
 struct Facts<'a> {
-    defs: Vec<Option<Def>>,
+    defs: FxHashMap<Value, Option<Def>>,
     literals: &'a [Vec<u8>],
 }
 
@@ -38,18 +42,24 @@ impl<'a> Facts<'a> {
         literals: &'a [Vec<u8>],
         pointer_size: usize,
     ) -> Self {
-        let size = func.max_value_id() as usize + 1;
-        let mut defs = vec![None; size];
-        let mut seen = vec![false; size];
+        // IDs can be sparse and the allocator cache can be stale. Allocate
+        // in proportion to actual definitions, not the highest/cached ID.
+        let mut defs = FxHashMap::default();
         for inst in func.blocks.iter().flat_map(|block| &block.instructions) {
-            let Some(dest) = inst.dest() else { continue };
-            let id = dest.0 as usize;
-            if seen[id] {
-                defs[id] = None;
-                continue;
+            if let Instruction::InlineAsm { outputs, .. } = inst {
+                for (_, dest, _) in outputs {
+                    defs.insert(*dest, None);
+                }
             }
-            seen[id] = true;
-            defs[id] = match inst {
+            let Some(dest) = inst.dest() else { continue };
+            let entry = match defs.entry(dest) {
+                std::collections::hash_map::Entry::Vacant(entry) => entry,
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    entry.insert(None);
+                    continue;
+                }
+            };
+            entry.insert(match inst {
                 Instruction::GlobalAddr { name, .. } => {
                     labels.get(name.as_str()).copied().map(Def::Literal)
                 }
@@ -87,13 +97,13 @@ impl<'a> Facts<'a> {
                     ..
                 } => Some(Def::Copy(*src)),
                 _ => None,
-            };
+            });
         }
         Self { defs, literals }
     }
 
     fn definition(&self, value: Value) -> Option<Def> {
-        self.defs.get(value.0 as usize).copied().flatten()
+        self.defs.get(&value).copied().flatten()
     }
 
     fn copy(&self, mut op: Operand) -> Operand {
@@ -196,19 +206,38 @@ fn known_callee(name: &str) -> bool {
             | "strncat"
             | "strncpy"
             | "stpncpy"
+            | "strcpy"
+            | "stpcpy"
+            | "sprintf"
+            | "snprintf"
+            | "fread"
+            | "fwrite"
+            | "free"
     )
 }
 
-fn shape(info: &CallInfo, types: &[IrType], result: IrType) -> bool {
-    !info.is_variadic
+fn scalar_abi(info: &CallInfo) -> bool {
+    info.calling_convention == Default::default()
+        && !info.is_fastcall
+        && info.regparm.is_none()
         && !info.is_sret
         && !info.ret_is_vector128
         && !info.ret_is_f128_sse
+        && info.ret_eightbyte_classes.is_empty()
+        && info.struct_arg_sizes.iter().all(Option::is_none)
+        && info.struct_arg_aligns.iter().all(Option::is_none)
+        && info.struct_arg_classes.iter().all(Vec::is_empty)
+        && info.struct_arg_fp_agg_classes.iter().all(Option::is_none)
+        && info.struct_arg_is_f128_sse.iter().all(|&flag| !flag)
+}
+
+fn shape(info: &CallInfo, types: &[IrType], result: IrType) -> bool {
+    scalar_abi(info)
+        && !info.is_variadic
         && info.args.len() == types.len()
         && info.num_fixed_args == types.len()
         && info.arg_types == types
         && info.return_type == result
-        && info.struct_arg_sizes.iter().all(Option::is_none)
 }
 
 fn constant(dest: Value, value: i64, ty: IrType) -> Instruction {
@@ -448,17 +477,92 @@ fn fold_no_write(
     })
 }
 
-pub(crate) fn run(module: &mut IrModule, size_t_is_u32: bool) -> usize {
-    let size_ty = if size_t_is_u32 {
+/// Values whose EVERY observation is an integer equality/inequality with
+/// zero. No cast, return, phi, store or second full-value reader may survive.
+fn observations(func: &IrFunction, facts: &Facts<'_>) -> (FxHashSet<u32>, FxHashSet<u32>) {
+    let mut candidates: FxHashSet<u32> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.instructions)
+        .filter_map(|inst| match inst {
+            Instruction::Call { func, info }
+                if info.assume_library
+                    && matches!(func.as_str(), "strlen" | "strnlen" | "memcmp" | "bcmp") =>
+            {
+                info.dest.map(|v| v.0)
+            }
+            _ => None,
+        })
+        .collect();
+    let mut unused: FxHashSet<u32> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.instructions)
+        .filter_map(|inst| match inst {
+            Instruction::Call { func, info } if func == "free" && info.assume_library => {
+                info.dest.map(|v| v.0)
+            }
+            _ => None,
+        })
+        .collect();
+    if candidates.is_empty() && unused.is_empty() {
+        return (candidates, unused);
+    }
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            let accepted = match inst {
+                Instruction::Cmp {
+                    op: crate::ir::reexports::IrCmpOp::Eq | crate::ir::reexports::IrCmpOp::Ne,
+                    lhs,
+                    rhs,
+                    ty,
+                    ..
+                } if ty.is_integer() => {
+                    if facts.integer(*rhs) == Some(0) {
+                        Some(*lhs)
+                    } else if facts.integer(*lhs) == Some(0) {
+                        Some(*rhs)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            inst.for_each_used_value(|id| {
+                unused.remove(&id);
+                if accepted != Some(Operand::Value(Value(id))) {
+                    candidates.remove(&id);
+                }
+            });
+        }
+        block.terminator.for_each_used_value(|id| {
+            candidates.remove(&id);
+            unused.remove(&id);
+        });
+    }
+    (candidates, unused)
+}
+
+pub(crate) fn run(module: &mut IrModule, target: Target, optimize_for_size: bool) -> usize {
+    let size_ty = if target.is_32bit() {
         IrType::U32
     } else {
         IrType::U64
     };
+    let candidate_function = |func: &IrFunction| {
+        !func.is_declaration && func.blocks.iter().flat_map(|b| &b.instructions).any(|i| {
+            matches!(i, Instruction::Call { func, info } if info.assume_library && known_callee(func))
+        })
+    };
+    // Do not decode a translation unit's literals when it has no applicable
+    // library call. This is the common case in compiler-work control TUs.
+    if !module.functions.iter().any(candidate_function) {
+        return 0;
+    }
     let mut labels = FxHashMap::default();
     let mut literals = Vec::new();
     for (label, text) in &module.string_literals {
-        // One C execution byte per Rust char, NOT the UTF-8 encoding. Decline
-        // a representation outside that established narrow-literal contract.
+        // One C execution byte per Rust char, NOT the UTF-8 encoding.
         if let Some(mut bytes) = text
             .chars()
             .map(|c| u8::try_from(c as u32).ok())
@@ -471,27 +575,75 @@ pub(crate) fn run(module: &mut IrModule, size_t_is_u32: bool) -> usize {
     }
     let mut total = 0;
     for func in &mut module.functions {
-        if func.is_declaration || !func.blocks.iter().flat_map(|b| &b.instructions).any(|i| {
-            matches!(i, Instruction::Call { func, info } if info.assume_library && known_callee(func))
-        }) { continue; }
-        let facts = Facts::new(func, &labels, &literals, if size_t_is_u32 { 4 } else { 8 });
-        for block in &mut func.blocks {
-            for inst in &mut block.instructions {
+        if !candidate_function(func) {
+            continue;
+        }
+        let facts = Facts::new(
+            func,
+            &labels,
+            &literals,
+            if target.is_32bit() { 4 } else { 8 },
+        );
+        let (zero_only, unused) = observations(func, &facts);
+        let config = rewrite::Config {
+            target,
+            size_ty,
+            policy: func.pass_policy.builtins,
+            optimize_for_size,
+        };
+        // Cross-check the cached allocator, all ordinary/asm definitions and
+        // every use, including terminators. max_value_id trusts the cache.
+        let mut next = func.sound_next_value_id();
+        if next == u32::MAX {
+            continue;
+        }
+        let mut decisions = Vec::new();
+        for (bi, block) in func.blocks.iter().enumerate() {
+            for (ii, inst) in block.instructions.iter().enumerate() {
                 let Instruction::Call { func: name, info } = inst else {
                     continue;
                 };
-                if !info.assume_library {
+                if !info.assume_library
+                    || !known_callee(name)
+                    || info.calling_convention != Default::default()
+                    || info.is_fastcall
+                    || info.regparm.is_some()
+                {
                     continue;
                 }
-                let replacement = fold_search(name, info, &facts, size_ty)
+                let simple = fold_search(name, info, &facts, size_ty)
                     .or_else(|| fold_length(name, info, &facts, size_ty))
                     .or_else(|| fold_compare(name, info, &facts, size_ty))
                     .or_else(|| fold_no_write(name, info, &facts, size_ty));
-                if let Some(replacement) = replacement {
-                    *inst = replacement;
+                let decision = if let Some(inst) = simple {
+                    Some(rewrite::Rewrite {
+                        insts: vec![inst],
+                        next_value: next,
+                    })
+                } else {
+                    rewrite::fold(
+                        name,
+                        info,
+                        &facts,
+                        &config,
+                        info.dest.is_some_and(|v| zero_only.contains(&v.0)),
+                        next,
+                        info.dest.is_none_or(|v| unused.contains(&v.0)),
+                    )
+                };
+                if let Some(decision) = decision {
+                    next = decision.next_value;
+                    decisions.push((bi, ii, decision.insts));
                     total += 1;
                 }
             }
+        }
+        func.next_value_id = next;
+        // Snapshot proofs cannot see a partially rewritten function; reverse
+        // edits preserve instruction indices and BasicBlock owns span/inline
+        // provenance updates, including removal and one-to-many expansion.
+        for (bi, ii, insts) in decisions.into_iter().rev() {
+            func.blocks[bi].splice_inst(ii, insts);
         }
     }
     total

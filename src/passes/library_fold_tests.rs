@@ -71,6 +71,14 @@ fn module(strings: &[&str], mut instructions: Vec<Instruction>) -> IrModule {
     }
 }
 
+fn copy_module(module: &IrModule) -> IrModule {
+    IrModule {
+        functions: module.functions.clone(),
+        string_literals: module.string_literals.clone(),
+        ..IrModule::default()
+    }
+}
+
 fn last(module: &IrModule) -> &Instruction {
     module.functions[0].blocks[0].instructions.last().unwrap()
 }
@@ -113,7 +121,7 @@ fn all_search_characters_are_unsigned_and_nul_is_searchable() {
                     IrType::Ptr,
                 )],
             );
-            assert_eq!(run(&mut m, false), 1);
+            assert_eq!(run(&mut m, Target::X86_64, false), 1);
             let bytes = [97, 128, 98, 255, 97, 0];
             let positions: Vec<_> = bytes
                 .iter()
@@ -147,7 +155,7 @@ fn memchr_sees_embedded_nuls_but_never_leaves_known_storage() {
                     IrType::Ptr,
                 )],
             );
-            assert_eq!(run(&mut m, false), usize::from(n <= 5));
+            assert_eq!(run(&mut m, Target::X86_64, false), usize::from(n <= 5));
             if n <= 5 {
                 let bytes = [97, 0, 98, 255, 0];
                 let index = bytes[..n as usize].iter().position(|&v| v == c as u8);
@@ -174,7 +182,14 @@ fn literal_length_is_bounded_in_both_size_t_models() {
                     ty,
                 )],
             );
-            assert_eq!(run(&mut m, narrow), 1);
+            assert_eq!(
+                run(
+                    &mut m,
+                    if narrow { Target::I686 } else { Target::X86_64 },
+                    false
+                ),
+                1
+            );
             assert_constant(&m, n.min(3));
         }
     }
@@ -211,7 +226,7 @@ fn substring_spans_and_set_search_handle_empty_and_high_bytes() {
                         ret,
                     )],
                 );
-                assert_eq!(run(&mut m, false), 1);
+                assert_eq!(run(&mut m, Target::X86_64, false), 1);
                 match name {
                     "strstr" => {
                         let pos = if p.is_empty() {
@@ -269,7 +284,7 @@ fn policy_arity_and_type_negatives_keep_the_call() {
             _ => unreachable!(),
         }
         let mut m = module(&["abc"], vec![inst]);
-        assert_eq!(run(&mut m, false), 0);
+        assert_eq!(run(&mut m, Target::X86_64, false), 0);
         assert!(matches!(last(&m), Instruction::Call { .. }));
     }
 }
@@ -312,7 +327,7 @@ fn facts_do_not_cross_unknown_duplicate_or_narrowing_definitions() {
         ],
     ] {
         let mut m = module(&["abc"], instructions);
-        assert_eq!(run(&mut m, false), 0);
+        assert_eq!(run(&mut m, Target::X86_64, false), 0);
     }
     let mut m = module(
         &[],
@@ -328,7 +343,7 @@ fn facts_do_not_cross_unknown_duplicate_or_narrowing_definitions() {
             query(0),
         ],
     );
-    assert_eq!(run(&mut m, false), 0);
+    assert_eq!(run(&mut m, Target::X86_64, false), 0);
 }
 
 #[test]
@@ -359,7 +374,11 @@ fn provenance_checks_each_intermediate_offset_not_only_the_final_sum() {
                 call("strlen", vec![value(4)], vec![IrType::Ptr], IrType::U64),
             ],
         );
-        assert_eq!(run(&mut m, false), usize::from(folded), "{first}, {second}");
+        assert_eq!(
+            run(&mut m, Target::X86_64, false),
+            usize::from(folded),
+            "{first}, {second}"
+        );
         if folded {
             assert_constant(&m, length);
         }
@@ -376,7 +395,7 @@ fn unknown_values_do_not_prevent_zero_length_or_reflexive_identities() {
             types.push(IrType::U64);
         }
         let mut m = module(&[], vec![call(name, args, types, IrType::I32)]);
-        assert_eq!(run(&mut m, false), 1);
+        assert_eq!(run(&mut m, Target::X86_64, false), 1);
         assert_constant(&m, 0);
     }
     for name in ["mempcpy", "memmove", "strncpy", "stpncpy", "strncat"] {
@@ -389,7 +408,7 @@ fn unknown_values_do_not_prevent_zero_length_or_reflexive_identities() {
                 IrType::Ptr,
             )],
         );
-        assert_eq!(run(&mut m, false), 1);
+        assert_eq!(run(&mut m, Target::X86_64, false), 1);
         assert_pointer(&m, 10, 0);
     }
 }
@@ -406,7 +425,7 @@ fn strcmp_memcmp_sign_and_strncmp_magnitude_policy_remain_separate() {
             }
             let mut m = module(&[a, b], vec![call(name, args, types, IrType::I32)]);
             let should_fold = name != "strncmp" || want == 0;
-            assert_eq!(run(&mut m, false), usize::from(should_fold));
+            assert_eq!(run(&mut m, Target::X86_64, false), usize::from(should_fold));
             if should_fold {
                 assert_constant(&m, want);
             }
@@ -431,7 +450,7 @@ fn unknown_nonzero_sizes_mutable_globals_and_negative_lengths_stay() {
                 IrType::U64,
             )],
         );
-        assert_eq!(run(&mut m, false), 0);
+        assert_eq!(run(&mut m, Target::X86_64, false), 0);
     }
     let mut m = module(
         &[],
@@ -443,5 +462,506 @@ fn unknown_nonzero_sizes_mutable_globals_and_negative_lengths_stay() {
             call("strlen", vec![value(0)], vec![IrType::Ptr], IrType::U64),
         ],
     );
-    assert_eq!(run(&mut m, false), 0);
+    assert_eq!(run(&mut m, Target::X86_64, false), 0);
+}
+
+#[test]
+fn linear_substring_search_matches_exhaustive_small_words_and_repeated_prefixes() {
+    fn words(len: usize) -> Vec<Vec<u8>> {
+        (0..1usize << len)
+            .map(|bits| (0..len).map(|i| b'a' + ((bits >> i) & 1) as u8).collect())
+            .collect()
+    }
+    for n in 0..8 {
+        for text in words(n) {
+            for m in 0..6 {
+                for needle in words(m) {
+                    let expected = (0..=text.len()).find(|&i| text[i..].starts_with(&needle));
+                    assert_eq!(substring(&text, &needle), expected);
+                }
+            }
+        }
+    }
+    let mut text = vec![b'a'; 131_072];
+    let mut needle = vec![b'a'; 65_536];
+    *needle.last_mut().unwrap() = b'b';
+    assert_eq!(substring(&text, &needle), None);
+    *text.last_mut().unwrap() = b'b';
+    assert_eq!(substring(&text, &needle), Some(65_536));
+}
+
+#[test]
+fn native_width_pointer_arithmetic_rejects_other_widths_and_wrapping_offsets() {
+    for target in [
+        Target::X86_64,
+        Target::I686,
+        Target::Aarch64,
+        Target::Riscv64,
+    ] {
+        let size_ty = if target.is_32bit() {
+            IrType::U32
+        } else {
+            IrType::U64
+        };
+        for ty in [
+            IrType::I16,
+            IrType::I32,
+            IrType::I64,
+            IrType::I128,
+            IrType::F64,
+        ] {
+            let mut m = module(
+                &["abcdef"],
+                vec![
+                    Instruction::BinOp {
+                        dest: Value(3),
+                        op: IrBinOp::Add,
+                        lhs: value(0),
+                        rhs: number(2),
+                        ty,
+                    },
+                    call("strlen", vec![value(3)], vec![IrType::Ptr], size_ty),
+                ],
+            );
+            let permitted = ty.is_integer() && ty.size() == size_ty.size();
+            assert_eq!(run(&mut m, target, false), usize::from(permitted));
+            if permitted {
+                assert_constant(&m, 4);
+            }
+        }
+    }
+    for (op, n) in [
+        (IrBinOp::Add, i64::MAX),
+        (IrBinOp::Sub, i64::MIN),
+        (IrBinOp::Sub, 1),
+    ] {
+        let mut m = module(
+            &["abc"],
+            vec![
+                Instruction::BinOp {
+                    dest: Value(3),
+                    op,
+                    lhs: value(0),
+                    rhs: number(n),
+                    ty: IrType::I64,
+                },
+                call("strlen", vec![value(3)], vec![IrType::Ptr], IrType::U64),
+            ],
+        );
+        assert_eq!(run(&mut m, Target::X86_64, false), 0);
+    }
+}
+
+fn stored_bytes(m: &IrModule, root: Value) -> Vec<Option<u8>> {
+    let mut offsets = FxHashMap::default();
+    offsets.insert(root, 0usize);
+    let mut bytes = vec![None; 32];
+    for inst in &m.functions[0].blocks[0].instructions {
+        match inst {
+            Instruction::GetElementPtr {
+                dest,
+                base,
+                offset: Operand::Const(c),
+                ..
+            } => {
+                if let Some(&offset) = offsets.get(base) {
+                    offsets.insert(*dest, offset + c.to_i64().unwrap() as usize);
+                }
+            }
+            Instruction::Store {
+                ptr,
+                val: Operand::Const(c),
+                ty,
+                volatile,
+                ..
+            } => {
+                assert!(!volatile);
+                let offset = offsets[ptr];
+                let payload = (c.to_i64().unwrap() as u64).to_le_bytes();
+                for (i, &byte) in payload[..ty.size()].iter().enumerate() {
+                    assert!(
+                        bytes[offset + i].replace(byte).is_none(),
+                        "overlapping synthesized stores"
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    bytes
+}
+
+#[test]
+fn bounded_copies_write_exactly_the_requested_padding_and_return_the_end() {
+    for target in [
+        Target::X86_64,
+        Target::I686,
+        Target::Aarch64,
+        Target::Riscv64,
+    ] {
+        let size_ty = if target.is_32bit() {
+            IrType::U32
+        } else {
+            IrType::U64
+        };
+        for n in 1..=17 {
+            for name in ["strncpy", "stpncpy"] {
+                let mut m = module(
+                    &["a\u{ff}c"],
+                    vec![call(
+                        name,
+                        vec![value(10), value(0), number(n)],
+                        vec![IrType::Ptr, IrType::Ptr, size_ty],
+                        IrType::Ptr,
+                    )],
+                );
+                let old_next = m.functions[0].next_value_id;
+                assert_eq!(run(&mut m, target, false), usize::from(n <= 16));
+                if n > 16 {
+                    assert_eq!(old_next, m.functions[0].next_value_id);
+                    continue;
+                }
+                let bytes = stored_bytes(&m, Value(10));
+                for (i, actual) in bytes.into_iter().enumerate() {
+                    let expected = if i < n as usize {
+                        Some(if i < 3 { [97, 255, 99][i] } else { 0 })
+                    } else {
+                        None
+                    };
+                    assert_eq!(actual, expected, "{name}/{target:?}/{n}/{i}");
+                }
+                assert_pointer(&m, 10, if name == "stpncpy" { n.min(3) } else { 0 });
+                assert!(m.functions[0].next_value_id >= old_next);
+                if matches!(target, Target::Aarch64 | Target::Riscv64) {
+                    assert!(
+                        m.functions[0].blocks[0]
+                            .instructions
+                            .iter()
+                            .all(|i| !matches!(i, Instruction::Store { ty, .. } if ty.size() != 1))
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn copy_expansion_budget_is_a_negative_control_in_size_modes() {
+    for n in 1..=17 {
+        let mut m = module(
+            &["abcdefgh"],
+            vec![call(
+                "strncpy",
+                vec![value(10), value(0), number(n)],
+                vec![IrType::Ptr, IrType::Ptr, IrType::U64],
+                IrType::Ptr,
+            )],
+        );
+        assert_eq!(run(&mut m, Target::X86_64, true), usize::from(n <= 4));
+    }
+}
+
+fn zero_test_module(name: &str, length: Option<i64>) -> IrModule {
+    let mut args = vec![value(10)];
+    let mut types = vec![IrType::Ptr];
+    let (result, cmp_ty) = if name == "memcmp" {
+        args.push(value(11));
+        args.push(number(length.unwrap()));
+        types.extend([IrType::Ptr, IrType::U64]);
+        (IrType::I32, IrType::I32)
+    } else {
+        (IrType::U64, IrType::U64)
+    };
+    let mut m = module(
+        &[],
+        vec![
+            call(name, args, types, result),
+            Instruction::Cmp {
+                dest: Value(21),
+                op: crate::ir::reexports::IrCmpOp::Eq,
+                lhs: value(20),
+                rhs: number(0),
+                ty: cmp_ty,
+            },
+        ],
+    );
+    m.functions[0].blocks[0].terminator = Terminator::Return(Some(value(21)));
+    m
+}
+
+#[test]
+fn zero_only_observation_refuses_every_surviving_full_value_use() {
+    for name in ["strlen", "memcmp"] {
+        let m = zero_test_module(name, Some(8));
+        let mut yes = copy_module(&m);
+        assert_eq!(run(&mut yes, Target::X86_64, false), 1);
+        for extra in [
+            Instruction::Copy {
+                dest: Value(22),
+                src: value(20),
+            },
+            Instruction::BinOp {
+                dest: Value(22),
+                op: IrBinOp::Add,
+                lhs: value(20),
+                rhs: number(3),
+                ty: IrType::I64,
+            },
+            Instruction::Store {
+                ptr: Value(12),
+                val: value(20),
+                ty: IrType::I64,
+                volatile: false,
+                seg_override: AddressSpace::Default,
+            },
+            Instruction::Cmp {
+                dest: Value(22),
+                op: crate::ir::reexports::IrCmpOp::Slt,
+                lhs: value(20),
+                rhs: number(0),
+                ty: IrType::I32,
+            },
+        ] {
+            let mut no = copy_module(&m);
+            no.functions[0].blocks[0].instructions.push(extra);
+            assert_eq!(run(&mut no, Target::X86_64, false), 0, "{name}");
+        }
+        let mut returned = m;
+        returned.functions[0].blocks[0].terminator = Terminator::Return(Some(value(20)));
+        assert_eq!(run(&mut returned, Target::X86_64, false), 0);
+    }
+}
+
+#[test]
+fn equality_loads_exactly_n_bytes_and_non_x86_targets_remain_byte_aligned() {
+    for target in [Target::X86_64, Target::Aarch64, Target::Riscv64] {
+        for n in 2..=17 {
+            let mut m = zero_test_module("memcmp", Some(n));
+            assert_eq!(run(&mut m, target, false), usize::from(n <= 16));
+            let types: Vec<_> = m.functions[0].blocks[0]
+                .instructions
+                .iter()
+                .filter_map(|i| {
+                    if let Instruction::Load { ty, .. } = i {
+                        Some(*ty)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert_eq!(
+                types.iter().map(IrType::size).sum::<usize>(),
+                if n <= 16 { 2 * n as usize } else { 0 }
+            );
+            if target != Target::X86_64 {
+                assert!(types.iter().all(|ty| *ty == IrType::U8));
+            }
+        }
+    }
+}
+
+#[test]
+fn replacement_names_need_separate_synthesis_permission() {
+    use crate::common::pass_policy::Libcall;
+    for (name, new_name, withdrawn) in [
+        ("strstr", "strchr", Libcall::Strchr),
+        ("strpbrk", "strchr", Libcall::Strchr),
+        ("strcspn", "strlen", Libcall::Strlen),
+    ] {
+        let text = if name == "strcspn" { "" } else { "x" };
+        let ret = if name == "strcspn" {
+            IrType::U64
+        } else {
+            IrType::Ptr
+        };
+        let original = module(
+            &[text],
+            vec![call(
+                name,
+                vec![value(10), value(0)],
+                vec![IrType::Ptr, IrType::Ptr],
+                ret,
+            )],
+        );
+        let mut yes = copy_module(&original);
+        assert_eq!(run(&mut yes, Target::X86_64, false), 1);
+        assert!(matches!(last(&yes), Instruction::Call { func, .. } if func == new_name));
+        let mut no = original;
+        no.functions[0]
+            .pass_policy
+            .builtins
+            .withdraw_libcall(withdrawn);
+        assert_eq!(run(&mut no, Target::X86_64, false), 0);
+        assert!(matches!(last(&no), Instruction::Call { func, .. } if func == name));
+    }
+}
+
+#[test]
+fn transitive_public_strlen_definition_also_blocks_strchr_synthesis() {
+    let mut m = module(
+        &["x"],
+        vec![call(
+            "strstr",
+            vec![value(10), value(0)],
+            vec![IrType::Ptr, IrType::Ptr],
+            IrType::Ptr,
+        )],
+    );
+    let mut defined = m.functions[0].clone();
+    defined.name = "strlen".into();
+    m.functions.push(defined);
+    crate::passes::builtin_policy::apply(&mut m, &Default::default());
+    assert_eq!(run(&mut m, Target::X86_64, false), 0);
+}
+
+#[test]
+fn void_free_dummy_dest_is_erased_only_when_it_is_unused() {
+    let mut inst = call("free", vec![number(0)], vec![IrType::Ptr], IrType::Void);
+    let original = module(&[], vec![inst.clone()]);
+    let mut used = copy_module(&original);
+    assert_eq!(run(&mut used, Target::X86_64, false), 0);
+    let mut unused = original;
+    unused.functions[0].blocks[0].terminator = Terminator::Return(None);
+    assert_eq!(run(&mut unused, Target::X86_64, false), 1);
+    assert!(unused.functions[0].blocks[0].instructions.is_empty());
+    if let Instruction::Call { info, .. } = &mut inst {
+        info.dest = None;
+    }
+    let mut absent = module(&[], vec![inst]);
+    absent.functions[0].blocks[0].terminator = Terminator::Return(None);
+    assert_eq!(run(&mut absent, Target::X86_64, false), 1);
+}
+
+#[test]
+fn expansion_rejects_non_scalar_abi_and_exhausted_allocator_transactionally() {
+    let original = module(
+        &["abcdefgh"],
+        vec![call(
+            "strcpy",
+            vec![value(10), value(0)],
+            vec![IrType::Ptr, IrType::Ptr],
+            IrType::Ptr,
+        )],
+    );
+    for mutation in 0..8 {
+        let mut m = copy_module(&original);
+        let Instruction::Call { info, .. } =
+            m.functions[0].blocks[0].instructions.last_mut().unwrap()
+        else {
+            unreachable!()
+        };
+        match mutation {
+            0 => info.is_fastcall = true,
+            1 => info.regparm = Some(1),
+            2 => info.struct_arg_sizes[0] = Some(8),
+            3 => info.struct_arg_aligns[0] = Some(8),
+            4 => info.struct_arg_is_f128_sse[0] = true,
+            5 => info.ret_is_f128_sse = true,
+            6 => info.ret_is_vector128 = true,
+            7 => m.functions[0].next_value_id = u32::MAX - 8,
+            _ => unreachable!(),
+        }
+        let before = format!("{:?}", m.functions[0]);
+        assert_eq!(run(&mut m, Target::X86_64, false), 0);
+        assert_eq!(format!("{:?}", m.functions[0]), before);
+    }
+}
+
+#[test]
+fn reverse_splices_keep_per_call_spans_inline_ids_and_fresh_value_ids() {
+    use crate::common::source::Span;
+    let mut first = call(
+        "strcpy",
+        vec![value(10), value(0)],
+        vec![IrType::Ptr, IrType::Ptr],
+        IrType::Ptr,
+    );
+    if let Instruction::Call { info, .. } = &mut first {
+        info.dest = Some(Value(20));
+    }
+    let mut removed = call("free", vec![number(0)], vec![IrType::Ptr], IrType::Void);
+    if let Instruction::Call { info, .. } = &mut removed {
+        info.dest = Some(Value(21));
+    }
+    let mut second = call(
+        "stpcpy",
+        vec![value(11), value(0)],
+        vec![IrType::Ptr, IrType::Ptr],
+        IrType::Ptr,
+    );
+    if let Instruction::Call { info, .. } = &mut second {
+        info.dest = Some(Value(22));
+    }
+    let mut m = module(&["abcdefgh"], vec![first, removed, second]);
+    m.functions[0].next_value_id = 1; // Deliberately stale allocator must be repaired.
+    let block = &mut m.functions[0].blocks[0];
+    block.terminator = Terminator::Return(Some(value(22)));
+    block.source_spans = (0..4).map(|i| Span::new(10 * i, 10 * i + 5, 1)).collect();
+    block.source_inline_ids = vec![1, 2, 3, 4];
+    assert_eq!(run(&mut m, Target::X86_64, false), 3);
+    let block = &m.functions[0].blocks[0];
+    assert!(block.spans_parallel() && block.inline_ids_parallel());
+    let mut definitions = FxHashSet::default();
+    let mut groups = vec![];
+    for (i, inst) in block.instructions.iter().enumerate() {
+        let id = block.source_inline_ids[i];
+        assert!([1, 2, 4].contains(&id)); // Removed call's provenance is gone.
+        assert_eq!(
+            block.source_spans[i],
+            Span::new(10 * (id - 1), 10 * (id - 1) + 5, 1)
+        );
+        if groups.last() != Some(&id) {
+            groups.push(id);
+        }
+        if let Some(dest) = inst.dest() {
+            assert!(definitions.insert(dest));
+            assert!(dest.0 < m.functions[0].next_value_id);
+            assert!(dest.0 == 0 || dest.0 == 20 || dest.0 == 22 || dest.0 >= 23);
+        }
+    }
+    assert_eq!(groups, [1, 2, 4]);
+    assert_eq!(run(&mut m, Target::X86_64, false), 0); // Idempotent.
+}
+
+#[test]
+fn sparse_ids_and_asm_definitions_do_not_resurrect_literal_facts() {
+    let asm = |dest| Instruction::InlineAsm {
+        template: String::new(),
+        outputs: vec![("=r".into(), dest, None)],
+        inputs: vec![],
+        clobbers: vec![],
+        operand_types: vec![IrType::Ptr],
+        goto_labels: vec![],
+        input_symbols: vec![],
+        seg_overrides: vec![AddressSpace::Default],
+    };
+    let mut m = module(
+        &["abc"],
+        vec![
+            asm(Value(0)),
+            call("strlen", vec![value(0)], vec![IrType::Ptr], IrType::U64),
+        ],
+    );
+    assert_eq!(run(&mut m, Target::X86_64, false), 0);
+    let sparse = u32::MAX - 1024;
+    let mut m = module(
+        &["abcd"],
+        vec![
+            asm(Value(sparse)),
+            call(
+                "strcpy",
+                vec![value(sparse), value(0)],
+                vec![IrType::Ptr, IrType::Ptr],
+                IrType::Ptr,
+            ),
+        ],
+    );
+    m.functions[0].next_value_id = 1;
+    assert_eq!(run(&mut m, Target::Aarch64, false), 1);
+    assert!(m.functions[0].next_value_id > sparse);
+    for inst in &m.functions[0].blocks[0].instructions {
+        if let Some(dest) = inst.dest() {
+            assert!(dest.0 == 0 || dest.0 == 20 || dest.0 > sparse);
+        }
+    }
 }

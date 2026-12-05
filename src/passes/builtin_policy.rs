@@ -79,6 +79,12 @@ fn reach(f: &str) -> &'static [&'static str] {
         "memset" => &["memset"],
         "memcpy" => &["memcpy"],
         "memchr" => &["memchr"],
+        // musl strchr -> hidden __strchrnul -> public strlen when c == 0
+        // (musl 7813e9119e, src/string/{strchr,strchrnul,strlen}.c).
+        // Keep the transitive edge even though today's synthesis uses a
+        // nonzero singleton: permission belongs to the symbol, not that site.
+        "strlen" => &["strlen"],
+        "strchr" => &["strchr", "strlen"],
         "putchar" => &["putchar"],
         "fputc" => &["fputc"],
         "fwrite" => &["fwrite"],
@@ -87,7 +93,7 @@ fn reach(f: &str) -> &'static [&'static str] {
 }
 
 /// The calls a pass can create (see the module docs).
-const SYNTHESIZED: [Libcall; 9] = [
+const SYNTHESIZED: [Libcall; 11] = [
     Libcall::Memset,
     Libcall::Memcpy,
     Libcall::Memmove,
@@ -95,6 +101,8 @@ const SYNTHESIZED: [Libcall; 9] = [
     // TU-defined `memchr` would not withdraw it, and the rewrite would turn
     // that function's own scan loop into a call to itself.
     Libcall::Memchr,
+    Libcall::Strlen,
+    Libcall::Strchr,
     Libcall::Puts,
     Libcall::Fputs,
     Libcall::Putchar,
