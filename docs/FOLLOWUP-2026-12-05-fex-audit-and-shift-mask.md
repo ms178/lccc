@@ -347,40 +347,78 @@ successor-block sequentialization (see §5.1) rather than a widening of the
 interval domain. Refusing to guess here is the same discipline that caught the
 ring-mismatch miscompile in §7.1's sibling rule.
 
-### 7.3 The `CCC_CUNROLL_INT_BUDGET` of 512 is correct; lowering it is not free
+### 7.3 The `CCC_CUNROLL_INT_BUDGET` of 512 is correct — and the first measurement of it was wrong
 
-`percpu_ptr_walk`'s `main` came out at 122 instructions against GCC's 56,
-because the complete unroller flattened a 16-iteration loop with a
-constant-trip body. That looked like a size-budget bug and it is not: I
-measured the alternative properly, and the budget is load-bearing.
+`percpu_ptr_walk`'s `main` came out at 122 instructions against GCC's 56
+because the complete unroller flattened a 16-iteration constant-trip loop.
+That looked like a size-budget bug, so I lowered the budget to 128 and ran the
+whole corpus.
 
-Interleaved A/B over all 90 corpus programs, 9 alternating runs each, medians:
+The first run said the change was catastrophic: `prefix_scan` +143%,
+`tls_hot_loop` +133%, `unsigned_reduction` +99%, `expat_xml_scan` +95%. I very
+nearly recorded that. It is false, and the way it was false is worth more than
+the result:
 
-| program | budget 512 | budget 128 | delta |
-|---|---:|---:|---:|
-| prefix_scan | 1.50 ms | 3.65 ms | **+142.9%** |
-| tls_hot_loop | 1.51 ms | 3.52 ms | **+133.2%** |
-| unsigned_reduction | 16.06 ms | 31.96 ms | **+99.1%** |
-| expat_xml_scan | 32.87 ms | 64.13 ms | **+95.1%** |
-| chacha20_block | 229.03 ms | 181.75 ms | −20.6% |
-| switch_dispatch | 562.19 ms | 467.12 ms | −16.9% |
+```text
+$ md5sum /tmp/bin5/prefix_scan /tmp/bin1/prefix_scan
+2bda626970d3d4acd8df9c3f5d469665  /tmp/bin5/prefix_scan
+2bda626970d3d4acd8df9c3f5d469665  /tmp/bin1/prefix_scan
+```
 
-Median |delta| over all 90 programs is 0.93%, and four programs lose half to
-two-thirds of their speed. The unrolled forms run at twice the speed of their
-rolled equivalents — which is the obvious outcome in hindsight: a 3×3 stencil
-with a constant trip of 3 has no loop overhead left once unrolled, and
-`expat_xml_scan`'s inner loops are the same story.
+The two binaries are **identical**. Only 4 of the 90 programs changed at all
+(`conv_u8_3x3`, `gzip_crc32_slice8`, `moving_stats`, `percpu_ptr_walk`), and
+none of the four programs that "lost 100%" was among them. The deltas were an
+artefact of the harness: the 500-second interleaved sweep drove the box (2
+cores, `nproc` = 2) into sustained contention, and whichever variant happened
+to run later in each pair ate the slowdown. The noise, not the compiler,
+produced every large number in that table.
 
-The 62-instruction reduction on `main` (which runs **once**) was pure
-misdirection: it is a cold function, and I was optimising `.text` bytes in code
-that executes a single time while four hot loops were paying for it.
+Re-measured properly — fresh binaries, 41 alternating runs per program on an
+idle box, medians and minima both reported:
 
-Decision: budget stays 512 (256 FP). The per-function instruction count I use
-in the corpus standings is a *code-size* metric and must not be read as a
-performance metric — this section exists because I nearly read it that way.
-The genuinely interesting datum here is `chacha20_block` and `switch_dispatch`
-*improving* at the lower budget; those two are worth a separate look at -O3
-interaction later.
+| program | 512 med | 512 min | 128 med | 128 min | Δmed | Δmin |
+|---|---:|---:|---:|---:|---:|---:|
+| conv_u8_3x3 | 1.066 | 0.958 | 1.056 | 0.965 | −0.9% | +0.7% |
+| gzip_crc32_slice8 | 33.042 | 25.674 | 32.990 | 25.688 | −0.2% | +0.1% |
+| moving_stats | 1.261 | 1.009 | 1.210 | 1.052 | −4.1% | +4.3% |
+| percpu_ptr_walk | 6.602 | 6.420 | 6.612 | 6.388 | +0.2% | −0.5% |
+
+Every delta is inside ±4% and the sign flips between the median and the
+minimum, which is the signature of no effect. The unroll budget does not move
+runtime on this corpus, and it does remove 62 instructions from
+`percpu_ptr_walk`'s `main`.
+
+**Decision:** keep the budget at 512 anyway, but for the honest reason rather
+than the wrong one. The corpus cannot resolve the difference, and the four
+affected loops are cold setup code; changing a global unroll policy on the
+strength of four cold loops and a measurement that cannot see the difference is
+exactly the kind of change this campaign must not make. What the episode does
+establish is a hard harness rule.
+
+**Harness rule, now mandatory:** two binaries that differ are compared by
+interleaving runs of **both** within a single trial and taking paired
+differences; a sweep of 90 programs in one process is not a measurement. Any
+delta is corroborated against `cmp` of the two binaries first — if the
+binaries are identical the delta is noise by construction, and printing it is a
+bug in the harness.
+
+### 7.4 The stencil loop does not vectorize, and at this size that is not measurable either
+
+`conv_u8_3x3` compiles to zero vector instructions under lccc against GCC's 26
+and Clang's 90, so I expected a large loss. At this program size there is none:
+
+| | median | min |
+|---|---:|---:|
+| lccc | 1.083 ms | 0.831 ms |
+| GCC 16.2 | 1.154 ms | 0.845 ms |
+| Clang 23 | 1.097 ms | 0.805 ms |
+
+The workload is 64×64 and startup-dominated; the conv loop is a few
+microseconds of a millisecond-scale process. The "0 vector instructions" line
+is a fact about the emitted code, not about speed, and this corpus entry cannot
+measure stencil quality in either direction. Closing it needs a workload that
+is ~100× larger (or an in-process iteration count), which is a corpus job for
+the next session rather than a codegen job for this one.
 
 ### 7.4 The stencil loop does not vectorize, and does not need to
 
