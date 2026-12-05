@@ -116,20 +116,8 @@ established which of the two masks the identity actually names.
 The existing keep-low tests are unchanged and still pass, which is the
 regression half of the gate.
 
-## 3. What is still open
 
-* `(x << k) >> k` where the inner `Shl` has another live use — LLVM's
-  `#248371` shape. lccc rewrites only the consumer and lets DCE remove the
-  shifts, so a second use currently blocks the fold. A demand-aware variant
-  would keep the `Shl` and still fold the consumer; the profitability question
-  is whether one more instruction is worth it when the shift is already live.
-* Windows of the same family on AArch64 (`UBFX`/`SBFX` selection for these
-  masks) — x86 gained the single `AND` automatically because the *IR* now has
-  it, but a mask of the form `1…10…0` is exactly `AND #imm` on AArch64 and has
-  not been verified there.
-* The FEX `PDEP`/`PEXT` fallback, blocked on a C-level reproducer.
-
-## 4. The masked-equality narrowing (LLVM #249178) — lccc now ahead of both oracles
+## 3. The masked-equality narrowing (LLVM #249178) — lccc now ahead of both oracles
 
 `(w & 192) == 128` is the UTF-8 continuation test. After C integer promotion it
 arrives as a 32-bit `And` against `Const(192)` and a 32-bit equality against
@@ -197,7 +185,7 @@ review. That is the protocol; it is not a formality.
   signed type, `Ne`, and an assertion that a refused fold does **not** consume
   a value id.
 
-## 5. The corpus is now a repo fixture
+## 4. The corpus is now a repo fixture
 
 `tests/llvm-missed-optimizations/cases.c` holds the eleven distilled
 reproducers (issue number and desired codegen in each comment) and
@@ -223,3 +211,70 @@ Current standings (`-O2 -march=x86-64-v3 -fwrapv`):
 | `chain_unfolded` | 7 | 6 | 6 | behind — #248370 |
 | `utf8_tgt` | 7 | 6 | 5 | behind — branchy source |
 | `parse_wide` | 11 | 7 | 10 | behind — #249185 |
+
+## 5. Two findings handed to the next stage (not built this session)
+
+### 6.1 `parse_wide` (#249185) needs a cross-block range fact
+
+The IR after frontend is:
+
+```text
+v8  = Sub(v6, 48)          ; v6 = (int)ch
+v9  = Trunc v8 -> u16
+v16 = Sub(v12, 48)         ; v12 = (int)ch, same value
+v19 = ZExt v9 -> i32
+v21 = Cmp Slt v19, 10
+```
+
+`v16` is `v8` and `(u16)v16 < 10`, so `v16` is in `[0, 10)` as a *signed* value
+too, so the later `Cmp Sgt(v16, -1)` is constant-true and the sentinel select
+is not a select at all. That is a value-range analysis with two requirements
+lccc's `bit_idioms` does not have today: the fact must cross the `Trunc` cast
+(`v9`), and it must be available in a successor block after the `CondBranch`.
+Half of that is the existing `facts` module; the other half (a range lattice
+carried along dominator edges) is a new pass. Building it badly is worse than
+not building it, so it is recorded with the exact IR above rather than
+half-done.
+
+### 6.2 The double zero-extension is a backend defect, not a pass defect
+
+`trunc_zero`'s IR is already minimal:
+
+```text
+v5  = LShr v1, 32
+v7  = Trunc v5 -> u8
+v10 = Cmp Eq v7, 0           ; branch here
+v14 = And v5, 255            ; <- the value handed to `use`
+```
+
+and lccc's emitted body is 9 instructions against GCC's 11 and Clang's 9, so
+nothing is lost. But two of those nine are redundant:
+
+```asm
+    movzbl %dil, %ebx     ; zero-extends the byte
+    ...
+    movzbl %bl, %eax      ; zero-extends the SAME byte again
+```
+
+because the compare reads `%bl` (the 8-bit view) and the return reads the
+4/8-bit view, and isel rematerialises the extension instead of reusing `%ebx`,
+which already holds the very same zero-extended value. This is an isel
+matching gap (`src/backend/x86/codegen/isel.rs` / `emit.rs`: a `Trunc` whose
+source is already a zero-extended register should reuse that register for the
+wider view), not something a passes-level fold can fix. It costs one
+instruction and one dependency edge on a path that already runs, so it is
+small; it is written down here because "the pass is fine, the backend is not"
+is the answer that saves the next agent from re-deriving it.
+
+## 6. What is still open
+
+* `(x << k) >> k` where the inner `Shl` has another live use — LLVM's
+  `#248371` shape. lccc rewrites only the consumer and lets DCE remove the
+  shifts, so a second use currently blocks the fold. A demand-aware variant
+  would keep the `Shl` and still fold the consumer; the profitability question
+  is whether one more instruction is worth it when the shift is already live.
+* Windows of the same family on AArch64 (`UBFX`/`SBFX` selection for these
+  masks) — x86 gained the single `AND` automatically because the *IR* now has
+  it, but a mask of the form `1…10…0` is exactly `AND #imm` on AArch64 and has
+  not been verified there.
+* The FEX `PDEP`/`PEXT` fallback, blocked on a C-level reproducer.
