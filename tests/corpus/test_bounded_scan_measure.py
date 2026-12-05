@@ -79,5 +79,32 @@ class BoundedScanMeasureTests(unittest.TestCase):
         self.assertEqual(result['relative_mad'], 1 / 3)
 
 
+class PointerIvShapeTests(unittest.TestCase):
+    def test_each_unrolled_pair_shares_its_index_not_every_iteration(self):
+        from tests.regression.lib.ptr_iv_shape import require_indexed_pairs
+        body = '\n'.join(f'    movq (%{base}, %{index}), %rax'
+                         for index in ('rdx', 'r8', 'r9', 'r10')
+                         for base in ('rdi', 'rsi'))
+        require_indexed_pairs(body, 4)
+        mutants = [body.replace('%rsi, %r8', '%rsi, %r11'),
+                   body.replace('%rsi', '%rdi'),
+                   body.replace('(%rdi, %r8)', '8(%rdi, %r8)'),
+                   body.replace('(%rdi, %r8)', '(%rdi)'),
+                   body + '\n    leaq 32(%rdi), %rdi',
+                   body + '\n    addl $32, %edi',
+                   body.rsplit('\n', 1)[0], '']
+        for mutant in mutants:
+            with self.subTest(mutant=mutant), self.assertRaises(ValueError):
+                require_indexed_pairs(mutant, 4)
+
+    def test_missing_or_truncated_function_is_not_a_shape(self):
+        from tests.regression.lib.ptr_iv_shape import function_body
+        body = 'compare256_64:\n    ret\n.size compare256_64, .-compare256_64'
+        self.assertEqual(function_body(body), body)
+        for mutant in ('', body.split('.size')[0], body.replace('compare256_64', 'other')):
+            with self.subTest(mutant=mutant), self.assertRaises(ValueError):
+                function_body(mutant)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -36,7 +36,7 @@
 #                       is rolling-major by policy, so a lane that does not ask
 #                       for 16.2 must not be judged against it.  The first
 #                       version of this script defaulted the expectation to
-#                       16.2 and turned every unpinned lane red in run
+#                       16.2 and turned every then-unpinned lane red in run
 #                       39822157492, where `Build and package compiler` and
 #                       `Assertion-enabled units and corpus` had installed the
 #                       distribution's 16.0.1 exactly as their gates expect.
@@ -65,7 +65,7 @@
 # ci_provision_toolchain.sh.
 #
 # Usage:
-#   scripts/ci_verify_oracles.sh [--gcc-version 16.2] [--clang-version 23.1.5]
+#   scripts/ci_verify_oracles.sh [--gcc-version 16.2] [--clang-version 23.1.7]
 #                                [--require gcc,multilib,valgrind,pyyaml]
 #                                [--valgrind-tool NAME]
 #   scripts/ci_verify_oracles.sh --self-test

@@ -56,7 +56,24 @@ BENCH_SHARDS = {'benchmark-a', 'benchmark-b'}
 LANES = CONSUMERS | PRODUCERS | BENCH_SHARDS | {'benchmark'}
 
 
+def validate_exact_oracles(workflow):
+    for lane, job in workflow['jobs'].items():
+        steps = job.get('steps', [])
+        for index, step in enumerate(steps):
+            if step.get('name') != "Verify the lane's oracle toolchain":
+                continue
+            assert re.search(r'--gcc-version\s+16\.2(?:\s|$)', step['run']), lane
+            installs = [i for i, item in enumerate(steps)
+                        if 'scripts/ci_install_gcc_oracle.sh --version 16.2' in item.get('run', '')]
+            assert installs and min(installs) < index, lane
+            for i, item in enumerate(steps):
+                if item.get('name') == 'Select GCC 16 for legacy oracle invocations':
+                    assert index < i, lane
+
+
 def validate(workflow, benchmark):
+    validate_exact_oracles(workflow)
+    validate_exact_oracles(benchmark)
     jobs = workflow['jobs']
     assert set(jobs) == LANES | {'test'}
     aggregate = jobs['test']
@@ -182,6 +199,32 @@ class ParallelLayout(unittest.TestCase):
 
     def test_actual_layout(self):
         validate(self.workflow, self.benchmark)
+
+    def test_every_oracle_lane_installs_and_asserts_the_release_before_legacy_shims(self):
+        for lane in ('build', 'debug', 'corpus', 'unit', 'codegen-a', 'codegen-b',
+                     'backend-a', 'backend-e'):
+            for mutation in ('missing-pin', 'missing-install', 'install-after-verify', 'shim-before-verify'):
+                with self.subTest(lane=lane, mutation=mutation):
+                    changed = deepcopy(self.workflow)
+                    steps = changed['jobs'][lane]['steps']
+                    verify = next(step for step in steps
+                                  if step.get('name') == "Verify the lane's oracle toolchain")
+                    install = next(step for step in steps
+                                   if 'scripts/ci_install_gcc_oracle.sh --version 16.2' in step.get('run', ''))
+                    if mutation == 'missing-pin':
+                        verify['run'] = verify['run'].replace('--gcc-version 16.2', '')
+                    elif mutation == 'missing-install':
+                        steps.remove(install)
+                    elif mutation == 'install-after-verify':
+                        steps.remove(install)
+                        steps.append(install)
+                    else:
+                        shim = next(step for step in steps
+                                    if step.get('name') == 'Select GCC 16 for legacy oracle invocations')
+                        steps.remove(shim)
+                        steps.insert(0, shim)
+                    with self.assertRaises(AssertionError):
+                        validate_exact_oracles(changed)
 
     def test_missing_lane_dependency_rejected(self):
         for lane in ('debug', 'benchmark', 'frontend-b', 'frontend-c',

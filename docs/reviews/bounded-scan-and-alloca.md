@@ -34,6 +34,11 @@ The independent controls are:
 - `CCC_EARLY_EXIT_UNROLL_FACTOR=1|2|4|8`: price an explicit budget without
   bypassing trip-count, memory-safety or scalar code-growth requirements.
 
+The census records exactly one new knob for this bounded measurement control;
+no function-size, panic, unsafe or undocumented-knob threshold is raised. The
+alloca lowering is a separate helper rather than growing the builtin dispatcher
+past its existing function-size budget.
+
 `check_zlib_compare256.py` compares unchanged kernel values, every mismatch and
 alignment, protected-page tails, and seven held-out byte/word/reverse/dynamic/
 volatile/write shapes. Separate return-value and speculative-load mutations

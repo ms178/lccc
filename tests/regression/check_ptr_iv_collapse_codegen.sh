@@ -27,6 +27,8 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 tmp=${TMPDIR:-/tmp}/lccc-ptriv.$$
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"
+# Diagnostic overrides from a developer shell must not change the gate.
+unset CCC_DISABLE_PASSES CCC_EARLY_EXIT_UNROLL_FACTOR
 fail=0
 
 note() { printf '%s\n' "$*"; }
@@ -40,15 +42,18 @@ body() { awk -v fn="$2" '$0 ~ ("^" fn ":") { on = 1 } on { print } $0 ~ ("^\\.si
 
 # ── 1. pointer IV collapse ──────────────────────────────────────────────────
 src="$repo/tests/regression/ptr_iv_collapse_scan.c"
-"$CCC" -O2 -S "$src" -o "$tmp/on.s"
-CCC_DISABLE_PASSES=ptr_iv_collapse "$CCC" -O2 -S "$src" -o "$tmp/off.s"
+# Isolate the rolled instruction-selection contract from the independent
+# early-exit unroller. The default pipeline is checked separately below, not
+# exempted: it must retain paired indices across every guarded copy.
+CCC_DISABLE_PASSES=early_exit_unroll "$CCC" -O2 -S "$src" -o "$tmp/on.s"
+CCC_DISABLE_PASSES=early_exit_unroll,ptr_iv_collapse "$CCC" -O2 -S "$src" -o "$tmp/off.s"
 
 # The collapsed loop addresses both arrays through ONE index register:
 # `(%rdi,%rdx)` and `(%rsi,%rdx)` share the index.  Extract the memory
 # operands of the compare256_64 body and compare the index registers.
 indices() {  # indices <file> <function> <base-substring>
   body "$1" "$2" |
-    grep -oE "\((%r[a-z0-9]+), %r[a-z0-9]+\)" |
+    { grep -oE "\((%r[a-z0-9]+), %r[a-z0-9]+\)" || true; } |
     tr -d '()' | tr ',' '\n' | awk 'NR % 2 == 0' | sort -u | tr '\n' ' '
 }
 
@@ -71,6 +76,13 @@ fi
 if [ "$(indices "$tmp/off.s" compare256_64 | wc -w)" = "1" ]; then
   bad "with the pass disabled compare256_64 still uses a single index (positive control is vacuous)"
 fi
+
+# Composition contract: unrolling creates derived indices for each copy,
+# not new loop-carried pointers. Every pair still shares its index and offset.
+"$CCC" -O2 -S "$src" -o "$tmp/default-on.s"
+CCC_DISABLE_PASSES=ptr_iv_collapse "$CCC" -O2 -S "$src" -o "$tmp/default-off.s"
+python3 "$repo/tests/regression/lib/ptr_iv_shape.py" \
+  --on "$tmp/default-on.s" --off "$tmp/default-off.s" --factor 4
 
 # The pass must be semantics-preserving on the whole file, not just this loop.
 "$CCC" -O2 -o "$tmp/scan" "$src"

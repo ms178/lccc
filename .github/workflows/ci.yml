@@ -71,8 +71,15 @@ jobs:
       env:
         LCCC_CI_APT_ARCHIVE_DIR: /home/runner/.cache/lccc-apt
       run: bash scripts/ci_provision_toolchain.sh --multilib
+    - name: Cache the pinned GCC 16.2 oracle
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/gcc-oracle
+        key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
+    - name: Install the pinned GCC 16.2 oracle
+      run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
     - name: Verify the lane's oracle toolchain
-      run: bash scripts/ci_verify_oracles.sh
+      run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2
     - name: Select GCC 16 for legacy oracle invocations
       run: |
         mkdir -p "$RUNNER_TEMP/lccc-oracles"
@@ -202,8 +209,15 @@ jobs:
       env:
         LCCC_CI_APT_ARCHIVE_DIR: /home/runner/.cache/lccc-apt
       run: bash scripts/ci_provision_toolchain.sh --multilib
+    - name: Cache the pinned GCC 16.2 oracle
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/gcc-oracle
+        key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
+    - name: Install the pinned GCC 16.2 oracle
+      run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
     - name: Verify the lane's oracle toolchain
-      run: bash scripts/ci_verify_oracles.sh
+      run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2
     - name: Select GCC 16 for legacy oracle invocations
       run: |
         mkdir -p "$RUNNER_TEMP/lccc-oracles"
@@ -289,8 +303,15 @@ jobs:
       env:
         LCCC_CI_APT_ARCHIVE_DIR: /home/runner/.cache/lccc-apt
       run: bash scripts/ci_provision_toolchain.sh --multilib
+    - name: Cache the pinned GCC 16.2 oracle
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/gcc-oracle
+        key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
+    - name: Install the pinned GCC 16.2 oracle
+      run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
     - name: Verify the lane's oracle toolchain
-      run: bash scripts/ci_verify_oracles.sh
+      run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2
     - name: Select GCC 16 for legacy oracle invocations
       run: |
         mkdir -p "$RUNNER_TEMP/lccc-oracles"
@@ -407,8 +428,15 @@ jobs:
       env:
         LCCC_CI_APT_ARCHIVE_DIR: /home/runner/.cache/lccc-apt
       run: bash scripts/ci_provision_toolchain.sh --multilib
+    - name: Cache the pinned GCC 16.2 oracle
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/gcc-oracle
+        key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
+    - name: Install the pinned GCC 16.2 oracle
+      run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
     - name: Verify the lane's oracle toolchain
-      run: bash scripts/ci_verify_oracles.sh
+      run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2
     - name: Select GCC 16 for legacy oracle invocations
       run: |
         mkdir -p "$RUNNER_TEMP/lccc-oracles"
@@ -1615,8 +1643,15 @@ jobs:
       env:
         LCCC_CI_APT_ARCHIVE_DIR: /home/runner/.cache/lccc-apt
       run: bash scripts/ci_provision_toolchain.sh --multilib
+    - name: Cache the pinned GCC 16.2 oracle
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/gcc-oracle
+        key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
+    - name: Install the pinned GCC 16.2 oracle
+      run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
     - name: Verify the lane's oracle toolchain
-      run: bash scripts/ci_verify_oracles.sh
+      run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2
     - name: Select GCC 16 for legacy oracle invocations
       run: |
         mkdir -p "$RUNNER_TEMP/lccc-oracles"
@@ -1874,8 +1909,15 @@ jobs:
       env:
         LCCC_CI_APT_ARCHIVE_DIR: /home/runner/.cache/lccc-apt
       run: bash scripts/ci_provision_toolchain.sh --multilib
+    - name: Cache the pinned GCC 16.2 oracle
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/gcc-oracle
+        key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
+    - name: Install the pinned GCC 16.2 oracle
+      run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
     - name: Verify the lane's oracle toolchain
-      run: bash scripts/ci_verify_oracles.sh
+      run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2
     - name: Select GCC 16 for legacy oracle invocations
       run: |
         mkdir -p "$RUNNER_TEMP/lccc-oracles"
@@ -2162,8 +2204,21 @@ jobs:
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
     - name: Install Clang 23.1.7 oracle for SIMD encodings
       run: bash scripts/ci_install_clang_oracle.sh
+    - name: Cache the pinned GCC 16.2 oracle
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/gcc-oracle
+        key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
+    - name: Locate the pinned GCC 16.2 oracle
+      id: gcc162
+      run: |
+        set -Eeuo pipefail
+        bin=$(bash scripts/ci_install_gcc_oracle.sh --version 16.2 --print-bin | tail -1)
+        [ -x "$bin" ] || { echo "::error title=GCC 16.2 oracle::not executable: $bin"; exit 1; }
+        printf 'oracle: %s (%s)\n' "$bin" "$("$bin" -dumpversion)"
+        echo "bin=$bin" >> "$GITHUB_OUTPUT"
     - name: Verify the lane's oracle toolchain
-      run: bash scripts/ci_verify_oracles.sh --clang-version 23.1.7
+      run: bash scripts/ci_verify_oracles.sh --clang-version 23.1.7 --gcc-version 16.2
     - name: Select GCC 16 for legacy oracle invocations
       run: |
         mkdir -p "$RUNNER_TEMP/lccc-oracles"
@@ -2204,26 +2259,6 @@ jobs:
     # i386-cpuinfo.h, extend.texi), which the runner's binary oracle bundle does
     # not carry.  Wiring it would add a step that cannot run.
     #
-    # This job's own `gcc-16` is the apt package, which is 16.0.1 on the current
-    # runner image -- not the 16.2.0 the table records, and the generator
-    # (correctly) refuses to validate against anything else.  The pinned oracle
-    # is therefore resolved to an explicit path and passed to each gate, rather
-    # than installed onto PATH: the "Select GCC 16 for legacy oracle invocations"
-    # step above already pinned `gcc` for the rest of this job, and two later
-    # steps still ask for `gcc-16` by name.
-    - name: Cache the pinned GCC 16.2 oracle
-      uses: actions/cache@v6
-      with:
-        path: ~/.cache/lccc/gcc-oracle
-        key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
-    - name: Locate the pinned GCC 16.2 oracle
-      id: gcc162
-      run: |
-        set -Eeuo pipefail
-        bin=$(bash scripts/ci_install_gcc_oracle.sh --version 16.2 --print-bin | tail -1)
-        [ -x "$bin" ] || { echo "::error title=GCC 16.2 oracle::not executable: $bin"; exit 1; }
-        printf 'oracle: %s (%s)\n' "$bin" "$("$bin" -dumpversion)"
-        echo "bin=$bin" >> "$GITHUB_OUTPUT"
     - name: Cache GNU as 2.47 prefixes
       uses: actions/cache@v6
       with:
@@ -2440,8 +2475,21 @@ jobs:
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
     - name: Install Clang 23.1.7 oracle for SIMD encodings
       run: bash scripts/ci_install_clang_oracle.sh
+    - name: Cache the pinned GCC 16.2 oracle
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/gcc-oracle
+        key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
+    - name: Locate the pinned GCC 16.2 oracle
+      id: gcc162
+      run: |
+        set -Eeuo pipefail
+        bin=$(bash scripts/ci_install_gcc_oracle.sh --version 16.2 --print-bin | tail -1)
+        [ -x "$bin" ] || { echo "::error title=GCC 16.2 oracle::not executable: $bin"; exit 1; }
+        printf 'oracle: %s (%s)\n' "$bin" "$("$bin" -dumpversion)"
+        echo "bin=$bin" >> "$GITHUB_OUTPUT"
     - name: Verify the lane's oracle toolchain
-      run: bash scripts/ci_verify_oracles.sh --clang-version 23.1.7
+      run: bash scripts/ci_verify_oracles.sh --clang-version 23.1.7 --gcc-version 16.2
     - name: Select GCC 16 for legacy oracle invocations
       run: |
         mkdir -p "$RUNNER_TEMP/lccc-oracles"
@@ -2482,26 +2530,6 @@ jobs:
     # i386-cpuinfo.h, extend.texi), which the runner's binary oracle bundle does
     # not carry.  Wiring it would add a step that cannot run.
     #
-    # This job's own `gcc-16` is the apt package, which is 16.0.1 on the current
-    # runner image -- not the 16.2.0 the table records, and the generator
-    # (correctly) refuses to validate against anything else.  The pinned oracle
-    # is therefore resolved to an explicit path and passed to each gate, rather
-    # than installed onto PATH: the "Select GCC 16 for legacy oracle invocations"
-    # step above already pinned `gcc` for the rest of this job, and two later
-    # steps still ask for `gcc-16` by name.
-    - name: Cache the pinned GCC 16.2 oracle
-      uses: actions/cache@v6
-      with:
-        path: ~/.cache/lccc/gcc-oracle
-        key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
-    - name: Locate the pinned GCC 16.2 oracle
-      id: gcc162
-      run: |
-        set -Eeuo pipefail
-        bin=$(bash scripts/ci_install_gcc_oracle.sh --version 16.2 --print-bin | tail -1)
-        [ -x "$bin" ] || { echo "::error title=GCC 16.2 oracle::not executable: $bin"; exit 1; }
-        printf 'oracle: %s (%s)\n' "$bin" "$("$bin" -dumpversion)"
-        echo "bin=$bin" >> "$GITHUB_OUTPUT"
     - name: Cache GNU as 2.47 prefixes
       uses: actions/cache@v6
       with:
@@ -2747,8 +2775,21 @@ jobs:
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
     - name: Install Clang 23.1.7 oracle for SIMD encodings
       run: bash scripts/ci_install_clang_oracle.sh
+    - name: Cache the pinned GCC 16.2 oracle
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/gcc-oracle
+        key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
+    - name: Locate the pinned GCC 16.2 oracle
+      id: gcc162
+      run: |
+        set -Eeuo pipefail
+        bin=$(bash scripts/ci_install_gcc_oracle.sh --version 16.2 --print-bin | tail -1)
+        [ -x "$bin" ] || { echo "::error title=GCC 16.2 oracle::not executable: $bin"; exit 1; }
+        printf 'oracle: %s (%s)\n' "$bin" "$("$bin" -dumpversion)"
+        echo "bin=$bin" >> "$GITHUB_OUTPUT"
     - name: Verify the lane's oracle toolchain
-      run: bash scripts/ci_verify_oracles.sh --clang-version 23.1.7
+      run: bash scripts/ci_verify_oracles.sh --clang-version 23.1.7 --gcc-version 16.2
     - name: Select GCC 16 for legacy oracle invocations
       run: |
         mkdir -p "$RUNNER_TEMP/lccc-oracles"
@@ -2789,26 +2830,6 @@ jobs:
     # i386-cpuinfo.h, extend.texi), which the runner's binary oracle bundle does
     # not carry.  Wiring it would add a step that cannot run.
     #
-    # This job's own `gcc-16` is the apt package, which is 16.0.1 on the current
-    # runner image -- not the 16.2.0 the table records, and the generator
-    # (correctly) refuses to validate against anything else.  The pinned oracle
-    # is therefore resolved to an explicit path and passed to each gate, rather
-    # than installed onto PATH: the "Select GCC 16 for legacy oracle invocations"
-    # step above already pinned `gcc` for the rest of this job, and two later
-    # steps still ask for `gcc-16` by name.
-    - name: Cache the pinned GCC 16.2 oracle
-      uses: actions/cache@v6
-      with:
-        path: ~/.cache/lccc/gcc-oracle
-        key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
-    - name: Locate the pinned GCC 16.2 oracle
-      id: gcc162
-      run: |
-        set -Eeuo pipefail
-        bin=$(bash scripts/ci_install_gcc_oracle.sh --version 16.2 --print-bin | tail -1)
-        [ -x "$bin" ] || { echo "::error title=GCC 16.2 oracle::not executable: $bin"; exit 1; }
-        printf 'oracle: %s (%s)\n' "$bin" "$("$bin" -dumpversion)"
-        echo "bin=$bin" >> "$GITHUB_OUTPUT"
     - name: Cache GNU as 2.47 prefixes
       uses: actions/cache@v6
       with:
@@ -3039,8 +3060,21 @@ jobs:
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
     - name: Install Clang 23.1.7 oracle for SIMD encodings
       run: bash scripts/ci_install_clang_oracle.sh
+    - name: Cache the pinned GCC 16.2 oracle
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/gcc-oracle
+        key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
+    - name: Locate the pinned GCC 16.2 oracle
+      id: gcc162
+      run: |
+        set -Eeuo pipefail
+        bin=$(bash scripts/ci_install_gcc_oracle.sh --version 16.2 --print-bin | tail -1)
+        [ -x "$bin" ] || { echo "::error title=GCC 16.2 oracle::not executable: $bin"; exit 1; }
+        printf 'oracle: %s (%s)\n' "$bin" "$("$bin" -dumpversion)"
+        echo "bin=$bin" >> "$GITHUB_OUTPUT"
     - name: Verify the lane's oracle toolchain
-      run: bash scripts/ci_verify_oracles.sh --clang-version 23.1.7
+      run: bash scripts/ci_verify_oracles.sh --clang-version 23.1.7 --gcc-version 16.2
     - name: Select GCC 16 for legacy oracle invocations
       run: |
         mkdir -p "$RUNNER_TEMP/lccc-oracles"
@@ -3081,26 +3115,6 @@ jobs:
     # i386-cpuinfo.h, extend.texi), which the runner's binary oracle bundle does
     # not carry.  Wiring it would add a step that cannot run.
     #
-    # This job's own `gcc-16` is the apt package, which is 16.0.1 on the current
-    # runner image -- not the 16.2.0 the table records, and the generator
-    # (correctly) refuses to validate against anything else.  The pinned oracle
-    # is therefore resolved to an explicit path and passed to each gate, rather
-    # than installed onto PATH: the "Select GCC 16 for legacy oracle invocations"
-    # step above already pinned `gcc` for the rest of this job, and two later
-    # steps still ask for `gcc-16` by name.
-    - name: Cache the pinned GCC 16.2 oracle
-      uses: actions/cache@v6
-      with:
-        path: ~/.cache/lccc/gcc-oracle
-        key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
-    - name: Locate the pinned GCC 16.2 oracle
-      id: gcc162
-      run: |
-        set -Eeuo pipefail
-        bin=$(bash scripts/ci_install_gcc_oracle.sh --version 16.2 --print-bin | tail -1)
-        [ -x "$bin" ] || { echo "::error title=GCC 16.2 oracle::not executable: $bin"; exit 1; }
-        printf 'oracle: %s (%s)\n' "$bin" "$("$bin" -dumpversion)"
-        echo "bin=$bin" >> "$GITHUB_OUTPUT"
     - name: Cache GNU as 2.47 prefixes
       uses: actions/cache@v6
       with:
@@ -3376,8 +3390,21 @@ jobs:
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
     - name: Install Clang 23.1.7 oracle for SIMD encodings
       run: bash scripts/ci_install_clang_oracle.sh
+    - name: Cache the pinned GCC 16.2 oracle
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/gcc-oracle
+        key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
+    - name: Locate the pinned GCC 16.2 oracle
+      id: gcc162
+      run: |
+        set -Eeuo pipefail
+        bin=$(bash scripts/ci_install_gcc_oracle.sh --version 16.2 --print-bin | tail -1)
+        [ -x "$bin" ] || { echo "::error title=GCC 16.2 oracle::not executable: $bin"; exit 1; }
+        printf 'oracle: %s (%s)\n' "$bin" "$("$bin" -dumpversion)"
+        echo "bin=$bin" >> "$GITHUB_OUTPUT"
     - name: Verify the lane's oracle toolchain
-      run: bash scripts/ci_verify_oracles.sh --clang-version 23.1.7
+      run: bash scripts/ci_verify_oracles.sh --clang-version 23.1.7 --gcc-version 16.2
     - name: Select GCC 16 for legacy oracle invocations
       run: |
         mkdir -p "$RUNNER_TEMP/lccc-oracles"
@@ -3418,26 +3445,6 @@ jobs:
     # i386-cpuinfo.h, extend.texi), which the runner's binary oracle bundle does
     # not carry.  Wiring it would add a step that cannot run.
     #
-    # This job's own `gcc-16` is the apt package, which is 16.0.1 on the current
-    # runner image -- not the 16.2.0 the table records, and the generator
-    # (correctly) refuses to validate against anything else.  The pinned oracle
-    # is therefore resolved to an explicit path and passed to each gate, rather
-    # than installed onto PATH: the "Select GCC 16 for legacy oracle invocations"
-    # step above already pinned `gcc` for the rest of this job, and two later
-    # steps still ask for `gcc-16` by name.
-    - name: Cache the pinned GCC 16.2 oracle
-      uses: actions/cache@v6
-      with:
-        path: ~/.cache/lccc/gcc-oracle
-        key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
-    - name: Locate the pinned GCC 16.2 oracle
-      id: gcc162
-      run: |
-        set -Eeuo pipefail
-        bin=$(bash scripts/ci_install_gcc_oracle.sh --version 16.2 --print-bin | tail -1)
-        [ -x "$bin" ] || { echo "::error title=GCC 16.2 oracle::not executable: $bin"; exit 1; }
-        printf 'oracle: %s (%s)\n' "$bin" "$("$bin" -dumpversion)"
-        echo "bin=$bin" >> "$GITHUB_OUTPUT"
     - name: Cache GNU as 2.47 prefixes
       uses: actions/cache@v6
       with:

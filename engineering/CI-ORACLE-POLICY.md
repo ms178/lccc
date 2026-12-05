@@ -11,8 +11,11 @@ GCC/Clang/ICX execution coverage.
   `tests/correctness/run_correctness.py` check local outputs and correctness.
 - `scripts/codegen_oracle.py` remains an explicitly invoked research tool.
 
-The mandatory benchmark lane uses the verified GCC 16.2 release-cache oracle
-on every shard, not the rolling GCC 16 package used for base provisioning. Its
+All main CI oracle lanes, including the mandatory benchmark shards, use the
+verified GCC 16.2 release-cache oracle, not the rolling GCC 16 package used
+for base provisioning. The release prefix is installed and version-checked
+before the legacy `gcc`/`g++` shims are created. Restoring a working apt bundle
+alone establishes dependencies, not the comparison release. The benchmark's
 strict mode catches compile/run/output failures, selected failure warnings and
 unavailable requested compilers; it does **not** fail on a measured speed-ratio
 threshold. Mandatory execution still adds latency and infrastructure/timeout risk.
