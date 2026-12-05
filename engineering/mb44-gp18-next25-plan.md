@@ -126,3 +126,19 @@ item or a demonstrated gain. Terminal overlap is the distinct BM-22 change.
 Final generated-code costs, effects, guarded tails and native timings must
 still be checked after the actual pass implementation. Cross-target execution
 will establish correctness only, not native non-x86 profitability.
+
+## Development checkpoint
+
+The seven BM rules now have draft implementations, exact-range/observation
+unit tests, a standalone adversarial corpus, guard-page tests and a paired
+runtime harness. They are **not counted as completed** until the execution,
+mechanism and current-code timing gates pass. The larger corpus also exposed
+a baseline CFG defect: constant terminator pruning removed a live edge but
+left its PHI input. The shared cleanup now removes dropped-edge inputs while
+preserving coincident asm-goto edges; a focused conditional/switch regression
+covers reachable targets with and without other dead blocks.
+
+The checkpoint has a warning-denied fastbuild and library Clippy result.
+The expanded native/m32/four-ISA gate and updated focused units are still
+running. Hosted final-head acceptance and exact-trio current-code timing
+remain pending; no new runtime improvement is claimed at this checkpoint.

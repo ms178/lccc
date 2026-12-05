@@ -6,6 +6,9 @@ use crate::common::pass_policy::{BuiltinPolicy, Libcall};
 use crate::common::types::AddressSpace;
 use crate::ir::reexports::{IrCmpOp, IrUnaryOp};
 
+#[path = "memory.rs"]
+mod memory;
+
 pub(super) struct Config {
     pub target: Target,
     pub size_ty: IrType,
@@ -24,6 +27,8 @@ struct Builder {
     target: Target,
     size_ty: IrType,
     byte_limit: usize,
+    equality_limit: usize,
+    terminal_overlap: bool,
 }
 
 impl Builder {
@@ -505,21 +510,27 @@ fn equality(
         return None;
     }
     let n = facts.size(info.args[2])?;
-    if !(2..=b.byte_limit).contains(&n) {
+    if !(2..=b.equality_limit).contains(&n) {
         return None;
     }
     let (Operand::Value(left), Operand::Value(right)) = (info.args[0], info.args[1]) else {
         return None;
     };
     let mut offset = 0;
-    let mut acc = None;
+    let mut terms = Vec::new();
     let ty = if b.target == Target::X86_64 {
         IrType::U64
     } else {
         IrType::U32
     };
     while offset < n {
-        let (count, load_ty) = chunk(b.max_chunk().min(n - offset));
+        let (count, load_ty) = if b.terminal_overlap {
+            let word = chunk(b.max_chunk().min(n));
+            offset = offset.min(n - word.0);
+            word
+        } else {
+            chunk(b.max_chunk().min(n - offset))
+        };
         let l = b.load(left, offset, load_ty);
         let r = b.load(right, offset, load_ty);
         let lhs = b.cast(Operand::Value(l), load_ty, ty);
@@ -532,26 +543,35 @@ fn equality(
             rhs,
             ty,
         });
-        acc = Some(match acc {
-            None => x,
-            Some(previous) => {
+        terms.push(x);
+        offset += count;
+    }
+    // The measured x86-64 budget has at most four terms. Keep their reduction
+    // shallow; other targets retain the existing byte-safe, linear shape.
+    while terms.len() > 1 {
+        let mut next = Vec::new();
+        let step = if b.terminal_overlap { 2 } else { terms.len() };
+        for group in terms.chunks(step) {
+            let mut acc = group[0];
+            for &term in &group[1..] {
                 let dest = b.fresh();
                 b.insts.push(Instruction::BinOp {
                     dest,
                     op: IrBinOp::Or,
-                    lhs: Operand::Value(previous),
-                    rhs: Operand::Value(x),
+                    lhs: Operand::Value(acc),
+                    rhs: Operand::Value(term),
                     ty,
                 });
-                dest
+                acc = dest;
             }
-        });
-        offset += count;
+            next.push(acc);
+        }
+        terms = next;
     }
     b.insts.push(Instruction::Cmp {
         dest: info.dest?,
         op: IrCmpOp::Ne,
-        lhs: Operand::Value(acc?),
+        lhs: Operand::Value(*terms.first()?),
         rhs: Operand::Const(IrConst::I64(0).coerce_to(ty)),
         ty,
     });
@@ -653,6 +673,7 @@ pub(super) fn fold(
     facts: &Facts<'_>,
     config: &Config,
     zero_only: bool,
+    head_only: bool,
     next: u32,
     unused: bool,
 ) -> Option<Rewrite> {
@@ -667,6 +688,14 @@ pub(super) fn fold(
         target: config.target,
         size_ty: config.size_ty,
         byte_limit: if config.optimize_for_size { 4 } else { 16 },
+        equality_limit: if config.optimize_for_size {
+            4
+        } else if config.target == Target::X86_64 {
+            32
+        } else {
+            16
+        },
+        terminal_overlap: config.target == Target::X86_64 && !config.optimize_for_size,
     };
     // A rejected alternative must not leak its staged instructions into the
     // next one. Each classifier validates all shape/data facts before it emits
@@ -706,6 +735,24 @@ pub(super) fn fold(
     attempt!(small_copy(&mut b, name, info, facts));
     attempt!(byte_queries(&mut b, name, info, facts, zero_only));
     attempt!(equality(&mut b, name, info, facts, zero_only));
+    attempt!(memory::head_observation(
+        &mut b, name, info, facts, head_only
+    ));
+    attempt!(memory::ordering(
+        &mut b,
+        name,
+        info,
+        facts,
+        config.optimize_for_size
+    ));
+    attempt!(memory::bounded_length(&mut b, name, info, facts));
+    attempt!(memory::literal_search(
+        &mut b,
+        name,
+        info,
+        facts,
+        config.optimize_for_size
+    ));
     attempt!(formatting(&mut b, name, info, facts));
     attempt!(no_io(&mut b, name, info, facts, unused));
     attempt!(replacement_call(&mut b, name, info, facts, config.policy));

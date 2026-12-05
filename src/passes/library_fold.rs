@@ -477,9 +477,14 @@ fn fold_no_write(
     })
 }
 
-/// Values whose EVERY observation is an integer equality/inequality with
-/// zero. No cast, return, phi, store or second full-value reader may survive.
-fn observations(func: &IrFunction, facts: &Facts<'_>) -> (FxHashSet<u32>, FxHashSet<u32>) {
+/// Results observed only as zero/nonzero, unused results, and memchr results
+/// compared only with their original source. Every surviving use must qualify;
+/// a cast, return, phi, store or second full-value reader defeats the proof.
+fn observations(
+    func: &IrFunction,
+    facts: &Facts<'_>,
+    size_ty: IrType,
+) -> (FxHashSet<u32>, FxHashSet<u32>, FxHashSet<u32>) {
     let mut candidates: FxHashSet<u32> = func
         .blocks
         .iter()
@@ -505,8 +510,52 @@ fn observations(func: &IrFunction, facts: &Facts<'_>) -> (FxHashSet<u32>, FxHash
             _ => None,
         })
         .collect();
-    if candidates.is_empty() && unused.is_empty() {
-        return (candidates, unused);
+    let mut heads: FxHashMap<u32, Operand> = func
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|inst| match inst {
+            Instruction::Call { func, info } if info.assume_library && func == "memchr" => {
+                Some((info.dest?.0, facts.copy(*info.args.first()?)))
+            }
+            _ => None,
+        })
+        .collect();
+    // Multiple definitions (including asm outputs) invalidate the observation
+    // proof even in non-SSA input. Neither the result nor its source may be
+    // redefined: the same value ID could otherwise name a different pointer
+    // at the later comparison. Copy normalization already requires uniqueness.
+    if !heads.is_empty() {
+        let mut definitions: FxHashMap<u32, usize> = heads.keys().map(|&id| (id, 0)).collect();
+        for &base in heads.values() {
+            if let Operand::Value(v) = base {
+                definitions.entry(v.0).or_default();
+            }
+        }
+        for inst in func.blocks.iter().flat_map(|block| &block.instructions) {
+            if let Some(dest) = inst.dest()
+                && let Some(count) = definitions.get_mut(&dest.0)
+            {
+                *count += 1;
+            }
+            if let Instruction::InlineAsm { outputs, .. } = inst {
+                for (_, value, _) in outputs {
+                    if let Some(count) = definitions.get_mut(&value.0) {
+                        *count += 1;
+                    }
+                }
+            }
+        }
+        heads.retain(|id, base| {
+            definitions.get(id) == Some(&1)
+                && match base {
+                    Operand::Value(v) => definitions.get(&v.0).is_some_and(|&n| n <= 1),
+                    Operand::Const(_) => true,
+                }
+        });
+    }
+    if candidates.is_empty() && unused.is_empty() && heads.is_empty() {
+        return (candidates, unused, FxHashSet::default());
     }
     for block in &func.blocks {
         for inst in &block.instructions {
@@ -533,14 +582,26 @@ fn observations(func: &IrFunction, facts: &Facts<'_>) -> (FxHashSet<u32>, FxHash
                 if accepted != Some(Operand::Value(Value(id))) {
                     candidates.remove(&id);
                 }
+                if let Some(&base) = heads.get(&id) {
+                    let observed = matches!(inst, Instruction::Cmp {
+                        op: crate::ir::reexports::IrCmpOp::Eq | crate::ir::reexports::IrCmpOp::Ne,
+                        lhs, rhs, ty, ..
+                    } if (*ty == IrType::Ptr || (ty.is_integer() && ty.size() == size_ty.size()))
+                        && ((*lhs == Operand::Value(Value(id)) && facts.copy(*rhs) == base)
+                        || (*rhs == Operand::Value(Value(id)) && facts.copy(*lhs) == base)));
+                    if !observed {
+                        heads.remove(&id);
+                    }
+                }
             });
         }
         block.terminator.for_each_used_value(|id| {
             candidates.remove(&id);
             unused.remove(&id);
+            heads.remove(&id);
         });
     }
-    (candidates, unused)
+    (candidates, unused, heads.into_keys().collect())
 }
 
 pub(crate) fn run(module: &mut IrModule, target: Target, optimize_for_size: bool) -> usize {
@@ -584,7 +645,7 @@ pub(crate) fn run(module: &mut IrModule, target: Target, optimize_for_size: bool
             &literals,
             if target.is_32bit() { 4 } else { 8 },
         );
-        let (zero_only, unused) = observations(func, &facts);
+        let (zero_only, unused, head_only) = observations(func, &facts, size_ty);
         let config = rewrite::Config {
             target,
             size_ty,
@@ -627,6 +688,7 @@ pub(crate) fn run(module: &mut IrModule, target: Target, optimize_for_size: bool
                         &facts,
                         &config,
                         info.dest.is_some_and(|v| zero_only.contains(&v.0)),
+                        info.dest.is_some_and(|v| head_only.contains(&v.0)),
                         next,
                         info.dest.is_none_or(|v| unused.contains(&v.0)),
                     )

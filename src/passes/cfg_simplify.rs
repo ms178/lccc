@@ -1005,43 +1005,49 @@ fn plan_thread_phis(
 /// Scope discipline: only direct `Operand::Const` is folded here. This gate
 /// is a pure local CFG computation; cross-block constant resolution stays
 /// `simplify_cfg`'s richer -O1+ contract (`fold_constant_cond_branches`).
-/// Phi entries for not-taken/dead targets are cleaned uniformly by the
-/// `dead_blocks` sweep below, so no extra phi bookkeeping is needed here.
+/// A not-taken target can remain reachable through another predecessor.
+/// Remove the dropped edge's phi entries immediately, not only entries from
+/// dead blocks. Preserve a coincident asm-goto edge from the same predecessor.
 /// Float condition constants keep C11 6.3.1.2 truthiness (NaN != 0 -> true);
 /// float switch values are not a valid IR shape and are left unfolded.
 fn fold_constant_terminators(func: &mut IrFunction) -> usize {
     let mut folded = 0usize;
+    let mut dropped: FxHashMap<BlockId, FxHashSet<BlockId>> = FxHashMap::default();
     for block in &mut func.blocks {
-        match &block.terminator {
+        let target = match &block.terminator {
             Terminator::CondBranch {
-                cond,
+                cond: Operand::Const(c),
                 true_label,
                 false_label,
-            } => {
-                if let Operand::Const(c) = cond {
-                    let taken = if c.is_nonzero() {
-                        *true_label
-                    } else {
-                        *false_label
-                    };
-                    block.terminator = Terminator::Branch(taken);
-                    folded += 1;
-                }
-            }
+            } => Some(if c.is_nonzero() {
+                *true_label
+            } else {
+                *false_label
+            }),
             Terminator::Switch {
-                val,
+                val: Operand::Const(c),
                 cases,
                 default,
                 ty,
-            } => {
-                if let Operand::Const(c) = val {
-                    if let Some(target) = constant_switch_target(c, *ty, cases, *default) {
-                        block.terminator = Terminator::Branch(target);
-                        folded += 1;
-                    }
-                }
+            } => constant_switch_target(c, *ty, cases, *default),
+            _ => None,
+        };
+        let Some(target) = target else { continue };
+        let asm_targets: FxHashSet<_> = asm_goto_successors(block).collect();
+        for_each_terminator_target(&block.terminator, |old| {
+            if old != target && !asm_targets.contains(&old) {
+                dropped.entry(old).or_default().insert(block.label);
             }
-            _ => {}
+        });
+        block.terminator = Terminator::Branch(target);
+        folded += 1;
+    }
+    if !dropped.is_empty() {
+        let labels = build_label_to_idx(func);
+        for (target, predecessors) in dropped {
+            if let Some(&index) = labels.get(&target) {
+                remove_phi_entries_from_set(&mut func.blocks[index], &predecessors);
+            }
         }
     }
     folded
@@ -2060,6 +2066,92 @@ fn consts_equal_for_phi(a: &IrConst, b: &IrConst) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pruning_constant_edges_repairs_live_phis_even_without_dead_blocks() {
+        for switch in [false, true] {
+            for asm_edge in [false, true] {
+                for dead_block in [false, true] {
+                    let mut f = IrFunction::new("live_phi".into(), IrType::I32, vec![], false);
+                    let terminator = if switch {
+                        Terminator::Switch {
+                            val: Operand::Const(IrConst::I32(1)),
+                            cases: vec![(1, BlockId(1)), (2, BlockId(2)), (3, BlockId(2))],
+                            default: BlockId(2),
+                            ty: IrType::I32,
+                        }
+                    } else {
+                        Terminator::CondBranch {
+                            cond: Operand::Const(IrConst::I32(1)),
+                            true_label: BlockId(1),
+                            false_label: BlockId(2),
+                        }
+                    };
+                    let instructions = if asm_edge {
+                        vec![Instruction::InlineAsm {
+                            template: "# edge %l[merge]".into(),
+                            outputs: vec![],
+                            inputs: vec![],
+                            clobbers: vec![],
+                            operand_types: vec![],
+                            goto_labels: vec![("merge".into(), BlockId(2))],
+                            input_symbols: vec![],
+                            seg_overrides: vec![],
+                        }]
+                    } else {
+                        vec![]
+                    };
+                    f.blocks
+                        .push(make_block(BlockId(0), instructions, terminator));
+                    f.blocks.push(make_block(
+                        BlockId(1),
+                        vec![],
+                        Terminator::Branch(BlockId(2)),
+                    ));
+                    let mut incoming = vec![
+                        (Operand::Const(IrConst::I32(10)), BlockId(0)),
+                        (Operand::Const(IrConst::I32(20)), BlockId(1)),
+                    ];
+                    if dead_block {
+                        incoming.push((Operand::Const(IrConst::I32(30)), BlockId(3)));
+                    }
+                    f.blocks.push(make_block(
+                        BlockId(2),
+                        vec![Instruction::Phi {
+                            dest: Value(0),
+                            ty: IrType::I32,
+                            incoming,
+                        }],
+                        Terminator::Return(Some(Operand::Value(Value(0)))),
+                    ));
+                    if dead_block {
+                        f.blocks.push(make_block(
+                            BlockId(3),
+                            vec![],
+                            Terminator::Branch(BlockId(2)),
+                        ));
+                    }
+                    assert_eq!(
+                        eliminate_unreachable_blocks(&mut f),
+                        1 + usize::from(dead_block)
+                    );
+                    assert_eq!(f.blocks.len(), 3);
+                    let Instruction::Phi { incoming, .. } = &f.blocks[2].instructions[0] else {
+                        panic!("lost phi")
+                    };
+                    assert_eq!(incoming.len(), 1 + usize::from(asm_edge));
+                    assert_eq!(incoming.iter().any(|(_, p)| *p == BlockId(0)), asm_edge);
+                    let mut errors = Vec::new();
+                    crate::passes::verify::verify_function(
+                        &f,
+                        "constant-edge-pruning",
+                        &mut errors,
+                    );
+                    assert!(errors.is_empty(), "{errors:?}");
+                }
+            }
+        }
+    }
 
     /// Create a basic block for testing. Reduces boilerplate since
     /// `source_spans` is always empty in tests.
