@@ -18,6 +18,7 @@ from check_library_fold_cross import TARGETS
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'tests/regression/builtin_alloca_aligned.c'
+BINDINGS = ROOT / 'tests/regression/builtin_alloca_binding.c'
 FLAGS = ['-std=gnu17', '-Wall', '-Wextra', '-Werror', '-fno-pic', '-fno-pie']
 # (expression, accepted at O0, accepted with optimization).
 DIAGNOSTICS = [
@@ -115,18 +116,18 @@ def diagnose(cc, tmp, env):
     return count
 
 
-def runtime(cc, tmp, env, *, shared=False, flags=()):
+def runtime(cc, tmp, env, *, shared=False, flags=(), source=SOURCE):
     count = 0
     for opt in ('-O0', '-O1', '-O2', '-O3', '-Os'):
         binary = tmp / 'alloca-test'
         checked([cc, *FLAGS, *flags, opt, *(['-DSHARED_CLANG'] if shared else []),
-                 '-no-pie', SOURCE, '-o', binary], env)
+                 '-no-pie', source, '-o', binary], env)
         checked([binary], env)
         count += 1
     return count
 
 
-def cross(candidate, tmp, env):
+def cross(candidate, tmp, env, *, source=SOURCE):
     count = 0
     for arch, (driver, machine, emulator, stub) in TARGETS.items():
         cc = candidate if arch == 'x86_64' else candidate.with_name(driver)
@@ -139,7 +140,7 @@ def cross(candidate, tmp, env):
         checked([cc, '-c', startup, '-o', start_obj], env)
         for opt in ('-O0', '-O2', '-O3', '-Os'):
             obj, exe = tmp / 'alloca.o', tmp / 'alloca'
-            checked([cc, *FLAGS, '-ffreestanding', opt, '-c', SOURCE, '-o', obj], env)
+            checked([cc, *FLAGS, '-ffreestanding', opt, '-c', source, '-o', obj], env)
             checked([cc, '-nostdlib', '-static', start_obj, obj, '-o', exe], env)
             header = checked(['readelf', '-h', exe], env).decode()
             segments = checked(['readelf', '-l', exe], env).decode()
@@ -168,16 +169,19 @@ def main():
     with tempfile.TemporaryDirectory(prefix='lccc-aligned-alloca-') as td:
         tmp = Path(td)
         diagnostics = diagnose(args.gcc, tmp, env) + diagnose(candidate, tmp, env)
-        runs = 0
+        runs = bindings = 0
         for flags in ([(), ('-m32',)] if args.m32 else [()]):
             for cc in (args.gcc, candidate):
                 runs += runtime(cc, tmp, env, flags=flags)
+                bindings += runtime(cc, tmp, env, flags=flags, source=BINDINGS)
             if args.clang:
                 runs += runtime(args.clang, tmp, env, flags=flags, shared=True)
         # Explicit builtins remain available when ordinary libc inference is off.
         runs += runtime(candidate, tmp, env, flags=('-fno-builtin', '-ffreestanding'))
+        bindings += runtime(candidate, tmp, env, flags=('-fno-builtin', '-ffreestanding'), source=BINDINGS)
         if args.cross:
             runs += cross(candidate, tmp, env)
+            bindings += cross(candidate, tmp, env, source=BINDINGS)
         # The self-check must detect a mismatched byte, not merely run to exit 0.
         mutant = tmp / 'mutant.c'
         needle = 'if (p[i] != (unsigned char)(tag + i * 13)) return 1;'
@@ -187,8 +191,8 @@ def main():
         checked([args.gcc, *FLAGS, '-O2', '-no-pie', mutant, '-o', binary], env)
         if invoke([binary], env).returncode != 1:
             raise RuntimeError('self-check failed to detect the byte-comparison mutation')
-    print(f'PASS aligned alloca: {diagnostics} diagnostics, {runs} runtime modes, '
-          '258 sizes per run, exact max-hint semantics and detected mutation')
+    print(f'PASS aligned alloca: {diagnostics} diagnostics, {runs} allocation runtime modes '
+          f'(258 sizes each), {bindings} binding runtime modes, exact max hints and detected mutation')
 
 
 if __name__ == '__main__':

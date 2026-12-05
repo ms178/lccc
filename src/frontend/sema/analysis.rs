@@ -4803,9 +4803,7 @@ impl SemanticAnalyzer {
                 // An explicit prototype does not turn a reserved alloca
                 // immediate into a runtime operand. Bare alloca definitions
                 // still follow ordinary user-function binding.
-                if name != "alloca" || self.symbol_table.lookup(name).is_none() {
-                    self.check_alloca_builtin_call(name, args, *callee_span);
-                }
+                self.check_alloca_builtin_call(name, args, *callee_span);
                 self.check_builtin_vector_arguments(name, args);
                 self.check_ms_varargs_builtin(name, args, *callee_span);
                 // A builtin under its own name carries no prototype, so
@@ -8718,6 +8716,13 @@ dereference it before applying '->' to it?"
         let Some(arity) = alloca::arity(name) else {
             return;
         };
+        let binding = self.symbol_table.lookup(name);
+        if (name == "alloca" && binding.is_some())
+            || binding.is_some_and(|symbol| !matches!(symbol.ty, CType::Function(_)))
+            || self.scoped_call_entity(name).is_some()
+        {
+            return;
+        }
         let params = vec![(alloca::size_type(), None); arity];
         self.check_call_arguments(name, args, &params, false, span);
         if args.len() != arity {
