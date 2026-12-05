@@ -23,6 +23,7 @@ use crate::ir::reexports::{Instruction, IrBinOp, IrConst, IrFunction, Operand, T
 use std::sync::Arc;
 
 mod hot_web;
+mod i686_hazards;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PhysReg(pub u8);
@@ -6692,59 +6693,8 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
     // set with the real pointer homes and hand the newly hazard-free
     // caller-saved registers to the values Phase 2 had to refuse.
     if !config.ra_config.no_load_hazard_refine && i686_scratch_pool(config) {
-        let mut ecx_clean_ptrs: FxHashSet<u32> = FxHashSet::default();
-        {
-            // Alloca destinations resolve through slot/alignment machinery
-            // (OverAligned stages via %ecx) — never direct-dereferenceable.
-            let mut alloca_dests: FxHashSet<u32> = FxHashSet::default();
-            for block in &func.blocks {
-                for inst in &block.instructions {
-                    if let Instruction::Alloca { dest, .. } = inst {
-                        alloca_dests.insert(dest.0);
-                    }
-                }
-            }
-            // A pointer is ecx-clean only if EVERY load using it takes the
-            // direct-dereference path: the pointer must be register-resident
-            // AND the load's DEST must be register-resident (that is what
-            // routes emission through try_emit_load_direct's `movX (%ptr),%d`
-            // form).  One slot-dest load with the same pointer would stage
-            // through %ecx, so all loads must qualify.
-            let mut ptr_all_clean: FxHashMap<u32, bool> = FxHashMap::default();
-            for block in &func.blocks {
-                for inst in &block.instructions {
-                    if let Instruction::Load { ptr, dest, ty, .. } = inst {
-                        let gpr32 = matches!(
-                            ty,
-                            IrType::I8
-                                | IrType::U8
-                                | IrType::I16
-                                | IrType::U16
-                                | IrType::I32
-                                | IrType::U32
-                                | IrType::Ptr
-                        );
-                        if !gpr32 {
-                            continue;
-                        }
-                        let clean_here = assignments.contains_key(&ptr.0)
-                            && !alloca_dests.contains(&ptr.0)
-                            && assignments.contains_key(&dest.0);
-                        *ptr_all_clean.entry(ptr.0).or_insert(true) &= clean_here;
-                    }
-                }
-            }
-            for (ptr, clean) in ptr_all_clean {
-                if clean {
-                    ecx_clean_ptrs.insert(ptr);
-                }
-            }
-            // Never-materialised pointers (folded absolute globals) emit
-            // absolute addressing and touch no scratch register at all.
-            for &v in &config.never_materialized {
-                ecx_clean_ptrs.insert(v);
-            }
-        }
+        let ecx_clean_ptrs =
+            i686_hazards::clean_load_pointers(func, &assignments, &config.never_materialized);
         if !ecx_clean_ptrs.is_empty() {
             let (ecx_hazards2, edx_hazards2) = collect_i686_scratch_hazard_points_refined(
                 func,
@@ -7104,49 +7054,8 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
     if !config.ra_config.no_iterated_hazard && i686_scratch_pool(config) {
         // Phase 2d's pointer-cleanliness set (loads whose pointers stage no
         // %ecx) — recomputed here for the refined hazard collection.
-        let ecx_clean_ptrs_2h: FxHashSet<u32> = {
-            let mut alloca_dests: FxHashSet<u32> = FxHashSet::default();
-            for block in &func.blocks {
-                for inst in &block.instructions {
-                    if let Instruction::Alloca { dest, .. } = inst {
-                        alloca_dests.insert(dest.0);
-                    }
-                }
-            }
-            let mut ptr_all_clean: FxHashMap<u32, bool> = FxHashMap::default();
-            for block in &func.blocks {
-                for inst in &block.instructions {
-                    if let Instruction::Load { ptr, dest, ty, .. } = inst {
-                        let gpr32 = matches!(
-                            ty,
-                            IrType::I8
-                                | IrType::U8
-                                | IrType::I16
-                                | IrType::U16
-                                | IrType::I32
-                                | IrType::U32
-                                | IrType::Ptr
-                        );
-                        if !gpr32 {
-                            continue;
-                        }
-                        let clean_here = assignments.contains_key(&ptr.0)
-                            && !alloca_dests.contains(&ptr.0)
-                            && assignments.contains_key(&dest.0);
-                        *ptr_all_clean.entry(ptr.0).or_insert(true) &= clean_here;
-                    }
-                }
-            }
-            let mut set: FxHashSet<u32> = ptr_all_clean
-                .into_iter()
-                .filter(|(_, c)| *c)
-                .map(|(v, _)| v)
-                .collect();
-            for &v in &config.never_materialized {
-                set.insert(v);
-            }
-            set
-        };
+        let ecx_clean_ptrs_2h =
+            i686_hazards::clean_load_pointers(func, &assignments, &config.never_materialized);
         for round in 0..2 {
             let (ecx_hazards_h, edx_hazards_h) = collect_i686_scratch_hazard_points_refined(
                 func,
@@ -8467,9 +8376,9 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
 
     // Bisect aid: CCC_RA_DROP=<vid,...> (scoped by CCC_RA_DROP_FUNC=<name>)
     // demotes the listed values to stack slots after every allocation
-    // authority has run. Dropping a home is always sound, so a delta-debug
-    // over the home list isolates the one value whose register home the
-    // emitted code violates (used to localize the preboot-ZSTD failures).
+    // authority has run. A demotion can restore emitter scratch writes, so
+    // the final i686 scratch proof below must run AFTER this bisection aid
+    // too (as well as after hot-web steals and overlap repair).
     if let Some(list) = &config.ra_config.ra_drop {
         let scoped = config
             .ra_config
@@ -8491,6 +8400,21 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
             }
         }
     }
+
+    // Assignment-sensitive hazard proofs expire when a later phase spills
+    // their pointer, load destination or divisor. Revalidate the final homes
+    // to a monotone fixpoint; demote whole coalesced classes, never disable
+    // the stealing/refinement optimizations or the library transform that
+    // exposed this seam (three-byte memcmp at i686 -Os).
+    i686_hazards::repair(
+        func,
+        config,
+        &liveness,
+        &non_gpr_values,
+        &coalesce_member_of,
+        &applied_phi_coalesce,
+        &mut assignments,
+    );
 
     let final_reg_ids: FxHashSet<u8> = assignments.values().map(|reg| reg.0).collect();
     let mut used_regs: Vec<PhysReg> = config

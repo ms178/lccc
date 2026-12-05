@@ -6,6 +6,15 @@ previous 25-effect task's base). Read the
 [adverse-case review](../../../docs/reviews/backlog-next50-redteam.md) before
 interpreting counts or timing ratios.
 
+## Acceptance status
+
+The complete hosted audit of `4e5bbefb6f1c` is red (25 success / three skipped /
+three failed), notwithstanding its successful exact-trio timing lane. The
+receipts below predate the i686 scratch, x87 byte-image and load-snapshot
+repairs currently being validated. They must not be relabelled as final-head
+correctness acceptance. See the campaign plan and adverse-case review for
+the reproduced defects, controls and remaining hosted gate.
+
 ## Receipts
 
 | File | What it proves / limitation |

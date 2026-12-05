@@ -11,9 +11,30 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'regression'))
 import measure_library_fold as m
+import check_library_fold as correctness
 
 
 class LibraryMeasureTests(unittest.TestCase):
+    def test_correctness_command_requires_exact_stdout_and_no_diagnostics(self):
+        from subprocess import CompletedProcess
+        for status, stdout, stderr, expected, passes in [
+            (0, '', '', '', True),
+            (0, 'OK 0\n', '', 'OK 0\n', True),
+            (0, 'FAIL\n', '', 'OK 0\n', False),
+            (0, '', '', 'OK 0\n', False),
+            (0, 'OK 0\nextra\n', '', 'OK 0\n', False),
+            (0, 'OK 0\n', 'warning\n', 'OK 0\n', False),
+            (1, 'OK 0\n', '', 'OK 0\n', False),
+            (0, 'unexpected output\n', '', '', False),
+        ]:
+            with self.subTest(status=status, stdout=stdout, stderr=stderr, expected=expected), \
+                 patch.object(correctness.subprocess, 'run', return_value=CompletedProcess([], status, stdout, stderr)):
+                if passes:
+                    self.assertEqual(correctness.checked(['unused'], expected_stdout=expected).stdout, expected)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        correctness.checked(['unused'], expected_stdout=expected)
+
     def test_effect_representatives_are_unique_and_cover_all_rules(self):
         representatives = m.representatives()
         self.assertEqual(len(representatives), len({c.effect for c in m.CASES}))

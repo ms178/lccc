@@ -6,6 +6,35 @@ in [backlog-next50-ledger.md](backlog-next50-ledger.md). Hosted final-head
 acceptance is still pending; local partial comparisons are not substituted
 for the required exact GCC/Clang/ICX gate.
 
+## Newly reproduced correctness failures — repair validation pending
+
+The full hosted audit of head `4e5bbefb6f1c` failed, despite the earlier
+focused results below. The candidate's new small comparisons exposed two
+pre-existing downstream defects; disabling this pass would hide, not repair,
+them. GDB traced an i686 ECX value clobber after a late pointer spill. The
+allocator now revalidates final homes to a monotone whole-class fixpoint,
+after hot-web steals, overlap repair and explicit bisection drops. A one-shot
+scan is insufficient because demoting a load destination can change another
+load's scratch requirements. Non-i686 targets return immediately.
+
+`maskfacts` also treated internal binary128 constants as x87 memory images.
+The repair refuses F128 stores/loads as well as LongDouble constants, so
+zero and scalar-copy spellings cannot bypass the type guard. Segment
+overrides cannot name the proven alloca. A new direct snapshot test found a
+third defect: a scalar load observed a write made after that load. Producer
+coordinates now anchor scalar/vector/computed-intrinsic images; ambiguous
+SSA definitions have neither a definition fact nor a producer coordinate,
+even after a third redefinition. These are correctness repairs, not extra
+effects in the 50-rule ledger.
+
+The original runtime failures have clean baseline/GCC/disabled controls.
+New whole-pipeline matrices cover optimization/data-model/PIC combinations,
+and the four-ISA gate now executes every long-double value byte (excluding
+unspecified x87 padding). Results for this repair are still pending; the
+historical assertion-corpus detail is transport-blocked and remains a
+separate acceptance obligation. No claim that all defects have been found
+or that any implementation is universally optimal is made.
+
 ## Design decisions and alternatives
 
 - **Placement:** post-inline IR folding finds both ordinary and explicit

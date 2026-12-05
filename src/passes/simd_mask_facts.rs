@@ -236,9 +236,9 @@ fn exact_i64(c: IrConst) -> Option<i64> {
 }
 
 /// Little-endian bytes of an `IrConst`, written into a fixed stack buffer.
-/// The common integer/FP spellings are entirely allocation-free; the exotic
-/// decimal/long-double containers fall back to `to_le_bytes()` and are then
-/// refused by every consumer that needs an exact width.
+/// Integer/FP/decimal bit containers are allocation-free. LongDouble is
+/// REFUSED: its internal bytes are binary128, not the target's memory image
+/// (x87 stores ten value bytes and leaves padding unspecified).
 #[inline]
 fn ir_const_bytes(c: IrConst) -> Option<ByteImage> {
     use IrConst as C;
@@ -280,10 +280,7 @@ fn ir_const_bytes(c: IrConst) -> Option<ByteImage> {
             buf[..8].copy_from_slice(&v.to_le_bytes());
             8
         }
-        C::LongDouble(_, bytes) => {
-            buf[..16].copy_from_slice(&bytes);
-            16
-        }
+        C::LongDouble(..) => return None,
         C::Zero => 1, // `to_le_bytes()` yields exactly one zero byte
     };
     ByteImage::from_slice(&buf[..n])
@@ -1071,6 +1068,9 @@ fn window_in_bounds(
 struct Facts<'a> {
     func: &'a IrFunction,
     defs: FxHashMap<Value, &'a Instruction>,
+    /// Producer positions for nested SSA image proofs. A loaded/computed
+    /// value observes memory at its definition, not at its eventual consumer.
+    sites: FxHashMap<Value, (usize, usize)>,
     /// Every SSA value that is actually READ.  `for_each_used_value` excludes
     /// destinations, so this is exactly the set that must be protected when
     /// an instruction is deleted or replaced.  Built once per snapshot and
@@ -1288,11 +1288,21 @@ impl<'a> Facts<'a> {
         unobservable_globals: Option<&'a FxHashSet<String>>,
     ) -> Self {
         let mut defs = FxHashMap::default();
+        let mut sites = FxHashMap::default();
+        let mut ambiguous = FxHashSet::default();
         let mut used = FxHashSet::default();
-        for block in &func.blocks {
-            for inst in &block.instructions {
+        for (bi, block) in func.blocks.iter().enumerate() {
+            for (ii, inst) in block.instructions.iter().enumerate() {
                 if let Some(dest) = inst.dest() {
-                    defs.insert(dest, inst);
+                    if !ambiguous.contains(&dest) {
+                        if defs.insert(dest, inst).is_some() {
+                            defs.remove(&dest);
+                            sites.remove(&dest);
+                            ambiguous.insert(dest);
+                        } else {
+                            sites.insert(dest, (bi, ii));
+                        }
+                    }
                 }
                 used.extend(inst.used_values());
             }
@@ -1318,6 +1328,7 @@ impl<'a> Facts<'a> {
         Self {
             func,
             defs,
+            sites,
             used,
             mentions,
             escaping,
@@ -1616,13 +1627,10 @@ impl<'a> Facts<'a> {
     /// the store's declared width, the pointer must resolve to an `Alloca`,
     /// and the source window must itself be provable.  A volatile load, a
     /// computed value, or a source whose image is not constant refuses.
-    #[allow(clippy::too_many_arguments)]
     fn known_scalar_bytes(
         &self,
         v: Value,
         width: usize,
-        read_block: usize,
-        read_index: usize,
         budget: &mut usize,
         visiting: &mut Vec<Value>,
     ) -> Option<ByteImage> {
@@ -1651,8 +1659,9 @@ impl<'a> Facts<'a> {
                         ptr,
                         ty,
                         volatile: false,
+                        seg_override: AddressSpace::Default,
                         ..
-                    } => break 'resolve (*ptr, *ty),
+                    } if !ty.is_long_double() => break 'resolve (*ptr, *ty),
                     _ => return None,
                 }
             }
@@ -1664,6 +1673,7 @@ impl<'a> Facts<'a> {
         }
         let mut zero = 0i64;
         let base = self.resolve_pointer(ptr, &mut zero, budget)?;
+        let &(read_block, read_index) = self.sites.get(&cur)?;
         self.object_image(base, zero, width, read_block, read_index, budget, visiting)
     }
 
@@ -1720,6 +1730,11 @@ impl<'a> Facts<'a> {
                             dest_ptr: None,
                             ..
                         } => {
+                            // SSA results capture any address operands at
+                            // the PRODUCER. This applies to vector loads and
+                            // computed intrinsics accepting memory operands,
+                            // not just to the later VecStore consumer.
+                            let &(read_block, read_index) = self.sites.get(&v)?;
                             if zero_vector_width(*op) == Some(width) {
                                 return ByteImage::zeros(width);
                             }
@@ -2044,9 +2059,14 @@ impl<'a> Facts<'a> {
                 ptr,
                 ty,
                 volatile,
-                ..
+                seg_override,
             } => {
-                if *volatile {
+                // The abstract LongDouble encoding is not an object image;
+                // F128 stores/loads can also preserve unspecified x87 padding
+                // or quiet a NaN. Refuse the TYPE as well as the constant so
+                // Zero and scalar-load/copy spellings cannot bypass the guard.
+                // A segment override does not address the proven alloca.
+                if *volatile || ty.is_long_double() || *seg_override != AddressSpace::Default {
                     return Reject;
                 }
                 let mut zero = 0i64;
@@ -2061,9 +2081,7 @@ impl<'a> Facts<'a> {
                     // i686's aggregate-copy lowering: the store's value is a
                     // scalar Load from ANOTHER proven constant object, not an
                     // `IrConst`.
-                    Operand::Value(v) => {
-                        self.known_scalar_bytes(*v, ty.size(), at_block, at_index, budget, visiting)
-                    }
+                    Operand::Value(v) => self.known_scalar_bytes(*v, ty.size(), budget, visiting),
                 };
                 let Some(bytes) = bytes else {
                     return Reject;

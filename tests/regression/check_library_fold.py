@@ -168,10 +168,10 @@ def clean_env():
                 'LC_ALL': 'C', 'CCC_VERIFY_IR': 'abort'}
 
 
-def checked(command, env=None):
+def checked(command, env=None, *, expected_stdout=''):
     r = subprocess.run([str(x) for x in command], env=env, capture_output=True,
                        text=True, timeout=90)
-    if r.returncode or r.stderr or r.stdout:
+    if r.returncode or r.stderr or r.stdout != expected_stdout:
         raise RuntimeError(f'{command!r}: status {r.returncode}\n{r.stdout}\n{r.stderr}')
     return r
 
@@ -263,6 +263,32 @@ def main():
                     checked([ns.gcc, driver, obj, '-o', exe], env)
                     checked([exe], env)
                     record(f'guard-pages/{label}/{opt}', True, object_sha256=sha(obj), executable_sha256=sha(exe))
+            # Full-pipeline interaction regressions found by the hosted
+            # corpus: x87 object bytes vs internal binary128, and an i686
+            # scratch proof invalidated by a late pointer spill. Exercise
+            # actual executables (not just -S, whose default PIC policy can
+            # change register pressure), both data models and PIC policies.
+            interaction_arms = [('candidate', candidate, {}), ('gcc', ns.gcc, {}),
+                                ('disabled', candidate, {'CCC_DISABLE_PASSES': 'library_fold'})]
+            if ns.baseline:
+                interaction_arms.append(('baseline', Path(ns.baseline).resolve(), {}))
+            for name in ['memcmp_long_double_image', 'memcmp_spilled_pointer_i686']:
+                regression = ROOT / 'tests/regression' / (name + '.c')
+                for label, compiler, extra_env in interaction_arms:
+                    opts = ['-O0', '-O1', '-O2', '-O3', '-Os', '-Oz'] if label in ('candidate', 'gcc') else ['-O2', '-Os']
+                    for model in ['-m64', '-m32']:
+                        for pic, extra in [('pic', ['-fPIC', '-pie']),
+                                           ('no-pic', ['-fno-pic', '-fno-pie', '-no-pie'])]:
+                            for opt in opts:
+                                exe = p / 'interaction'
+                                checked([compiler, *flags, model, *extra, opt, regression, '-o', exe], env | extra_env)
+                                expected = 'OK long double image\n' if name == 'memcmp_long_double_image' else 'OK 0\n'
+                                # These corpus fixtures print their verdict.
+                                # Require it exactly, with no stderr, rather
+                                # than accepting any output with exit zero.
+                                result = checked([exe], env, expected_stdout=expected)
+                                record(f'interaction/{name}/{label}/{model}/{pic}/{opt}', True,
+                                       stdout=result.stdout, source_sha256=sha(regression), executable_sha256=sha(exe))
             src.write_text(source())
             targets = [('x86_64', candidate)]
             for arch, file in [('i686', 'lccc-i686'), ('aarch64', 'lccc-arm'), ('riscv64', 'lccc-riscv')]:

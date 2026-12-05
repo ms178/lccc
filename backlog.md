@@ -776,6 +776,10 @@ ranked whole-workload gaps still need measured solutions. Selected native
 microkernel improvements do not close these parent programmes or turn any
 historical corpus ratio below into a new application win. Final PR-head CI
 acceptance is tracked in the plan rather than inferred from a local screen.
+The `4e5bbefb6f1c` hosted corpus exposed i686 stale scratch-allocation and x87
+object-image defects; producer-snapshot review found a further image-proof
+bug. Their root-cause repairs and new native/four-ISA regressions are tracked
+in the plan, not counted as extra effects or accepted before final-head CI.
 
 The corpus ranking tool could not read five of the six checked-in evidence
 reports (they predate the nested `runtime` schema), so it wrote them off as

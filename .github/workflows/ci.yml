@@ -335,6 +335,9 @@ jobs:
           -j 2 \
           --gcc gcc-16 \
           --json regression-dbgassert-results.json 2>&1 | tee regression-dbgassert-results.log
+    - name: Surface assertion-enabled corpus failures in annotations
+      if: failure()
+      run: python3 scripts/ci_annotate_log.py --title "Assertion-enabled regression corpus" --context 12 regression-dbgassert-results.log
     - name: Upload regression results
       id: upload_debug_regression_results
       if: always()

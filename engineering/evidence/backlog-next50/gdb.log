@@ -1,0 +1,10 @@
+Breakpoint 1 at 0x401760: file tests/regression/fixtures/library_fold/boundary_kernels.c, line 17.
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib/x86_64-linux-gnu/libthread_db.so.1".
+
+Breakpoint 1, copy_padded_end (p=<optimized out>, q=<optimized out>, c=<optimized out>) at tests/regression/fixtures/library_fold/boundary_kernels.c:17
+17	COPY(copy_padded_end, return __builtin_stpncpy(p,"abc",16)-p;)
+#0  copy_padded_end (p=<optimized out>, q=<optimized out>, c=<optimized out>) at tests/regression/fixtures/library_fold/boundary_kernels.c:17
+#1  0x0000000000401294 in main () at tests/regression/fixtures/library_fold/boundary_driver.c:82
+[Inferior 1 (process 173837) exited normally]
+$1 = 0

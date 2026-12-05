@@ -42,6 +42,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix='lccc-library-cross-') as tmp:
             p = Path(tmp); src = p / 'values.c'; src.write_text(source())
             adversarial = ROOT / 'tests/regression/fixtures/library_fold/adversarial.c'
+            long_double = ROOT / 'tests/regression/memcmp_long_double_image.c'
             for arch, (driver, machine, emulator, stub) in TARGETS.items():
                 cc = candidate if arch == 'x86_64' else candidate.with_name(driver)
                 if not cc.is_file(): raise ValueError('missing driver: ' + str(cc))
@@ -83,7 +84,15 @@ def main():
                                  '-fno-pic', '-fno-pie', '-c', adversarial, '-o', adversarial_obj], env | extra)
                         checked([cc, '-nostdlib', '-static', entry_obj, adversarial_obj, helper_obj, '-o', adversarial_exe], env)
                         checked([*executor, adversarial_exe], env)
+                        ld_obj = p / f'{arch}-{label}-{opt[1:]}-long-double.o'
+                        ld_exe = ld_obj.with_suffix('')
+                        checked([compiler, '-std=gnu17', '-Wall', '-Wextra', '-Werror', opt,
+                                 '-DLF_FREESTANDING', '-fno-pic', '-fno-pie', '-c', long_double, '-o', ld_obj], env | extra)
+                        checked([cc, '-nostdlib', '-static', entry_obj, ld_obj, helper_obj, '-o', ld_exe], env)
+                        checked([*executor, ld_exe], env)
                         row = dict(arch=arch, arm=label, optimization=opt, executor=version,
+                                   long_double_source_sha256=sha(long_double),
+                                   long_double_executable_sha256=sha(ld_exe),
                                    source_sha256=sha(src), adversarial_source_sha256=sha(adversarial),
                                    adversarial_executable_sha256=sha(adversarial_exe),
                                    helper_source_sha256=sha(helpers),

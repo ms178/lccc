@@ -5090,7 +5090,7 @@ fn exact_i64_refuses_every_truncating_or_non_integer_constant() {
 }
 
 #[test]
-fn ir_const_bytes_is_bit_exact_for_every_spelling() {
+fn ir_const_bytes_is_bit_exact_for_target_independent_spellings() {
     assert_eq!(ir_const_bytes(IrConst::Zero).unwrap().as_slice(), &[0]);
     assert_eq!(ir_const_bytes(IrConst::I8(-1)).unwrap().as_slice(), &[0xFF]);
     assert_eq!(
@@ -5136,13 +5136,9 @@ fn ir_const_bytes_is_bit_exact_for_every_spelling() {
             .as_slice(),
         &0x0123_4567_89AB_CDEFu64.to_le_bytes()
     );
-    let ld = [0x5Au8; 16];
-    assert_eq!(
-        ir_const_bytes(IrConst::LongDouble(1.5, ld))
-            .unwrap()
-            .as_slice(),
-        &ld
-    );
+    // The compiler stores binary128 internally even on x87 targets. These
+    // are NOT object bytes; every target-independent image proof must refuse.
+    assert!(ir_const_bytes(IrConst::long_double_from_u64((1u64 << 63) + 1)).is_none());
     // Agreement with the pre-existing encoder on the whole integer domain.
     for v in [0i64, 1, -1, 255, -128, i32::MAX as i64, i64::MIN, i64::MAX] {
         assert_eq!(
@@ -7202,4 +7198,230 @@ fn volatile_fence_atomic_and_inline_asm_all_veto_the_global_operand_proof() {
             "{label} must veto the global purity proof"
         );
     }
+}
+
+// The library-fold CI exposed object-image proofs that confused an internal
+// constant encoding with target bytes. Probe the proof directly as well as
+// executing memcmp_long_double_image.c through the complete compiler.
+#[test]
+fn long_double_stores_never_supply_a_target_independent_byte_image() {
+    let c = IrConst::long_double_from_u64((1u64 << 63) + 1);
+    assert_ne!(c.to_le_bytes()[..10], c.x87_bytes()[..10]);
+    for value in [c, IrConst::long_double(-0.0), IrConst::Zero] {
+        let mut f = IrFunction::new("ld_image".into(), IrType::U64, vec![], false);
+        f.blocks.push(block(
+            vec![
+                alloca(Value(0), 16, false, false),
+                typed_store(Value(0), value, IrType::F128),
+                scalar_load(
+                    Value(1),
+                    Value(0),
+                    IrType::U64,
+                    false,
+                    AddressSpace::Default,
+                ),
+            ],
+            Terminator::Return(Some(Operand::Value(Value(1)))),
+            true,
+        ));
+        f.next_value_id = 2;
+        run_function(&mut f);
+        assert!(folded_const(&f, Value(1)).is_none(), "{value:?}");
+        assert!(
+            f.blocks[0]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, Instruction::Load { dest: Value(1), .. }))
+        );
+    }
+}
+
+#[test]
+fn long_double_scalar_load_store_and_segment_overrides_cannot_bypass_image_guard() {
+    for (src_ty, dst_ty, segment, expected) in [
+        (IrType::I128, IrType::I128, AddressSpace::Default, true),
+        (IrType::F128, IrType::F128, AddressSpace::Default, false),
+        (IrType::F128, IrType::I128, AddressSpace::Default, false),
+        (IrType::I128, IrType::F128, AddressSpace::Default, false),
+        (IrType::I128, IrType::I128, AddressSpace::SegFs, false),
+        (IrType::I128, IrType::I128, AddressSpace::SegGs, false),
+    ] {
+        let mut f = IrFunction::new("typed_image".into(), IrType::U64, vec![], false);
+        let mut insts = vec![
+            alloca(Value(0), 16, false, false),
+            alloca(Value(1), 16, false, false),
+        ];
+        insts.extend(tiled_bytes(Value(0), &[0xa5; 16], 100));
+        insts.extend([
+            scalar_load(Value(2), Value(0), src_ty, false, segment),
+            Instruction::Store {
+                val: Operand::Value(Value(2)),
+                ptr: Value(1),
+                ty: dst_ty,
+                volatile: false,
+                seg_override: AddressSpace::Default,
+            },
+            scalar_load(
+                Value(3),
+                Value(1),
+                IrType::U64,
+                false,
+                AddressSpace::Default,
+            ),
+        ]);
+        f.blocks.push(block(
+            insts,
+            Terminator::Return(Some(Operand::Value(Value(3)))),
+            true,
+        ));
+        f.next_value_id = 300;
+        let facts = Facts::new(&f);
+        let mut budget = MAX_WORK;
+        let image = facts.object_image(
+            Value(1),
+            0,
+            8,
+            0,
+            f.blocks[0].instructions.len() - 1,
+            &mut budget,
+            &mut Vec::new(),
+        );
+        assert_eq!(
+            image.is_some(),
+            expected,
+            "{src_ty:?} -> {dst_ty:?} / {segment:?}"
+        );
+        if let Some(image) = image {
+            assert_eq!(image.as_slice(), &[0xa5; 8]);
+        }
+    }
+    let mut f = IrFunction::new("segment_store".into(), IrType::U64, vec![], false);
+    let mut store = typed_store(Value(0), IrConst::I64(42), IrType::U64);
+    if let Instruction::Store { seg_override, .. } = &mut store {
+        *seg_override = AddressSpace::SegFs;
+    }
+    f.blocks.push(block(
+        vec![alloca(Value(0), 8, false, false), store],
+        Terminator::Return(None),
+        false,
+    ));
+    let mut budget = MAX_WORK;
+    assert!(
+        Facts::new(&f)
+            .object_image(Value(0), 0, 8, 0, 2, &mut budget, &mut Vec::new())
+            .is_none()
+    );
+}
+
+/// A loaded SSA value is a snapshot at its producer, not at its later store
+/// or vector consumer. Exercise both scalar aggregate copies and vectors.
+#[test]
+fn scalar_and_vector_load_images_are_anchored_at_the_load() {
+    for vector in [false, true] {
+        for write_position in [0, 1, 2] {
+            let mut f = IrFunction::new("load_snapshot".into(), IrType::U32, vec![], false);
+            let mut body = vec![
+                alloca(Value(0), 16, false, false),
+                alloca(Value(1), 16, false, false),
+            ];
+            body.extend(tiled_bytes(Value(0), &[0x80; 16], 100));
+            if write_position == 1 {
+                body.push(byte_store(Value(0), 0x7f, false));
+            }
+            body.push(if vector {
+                intrinsic(
+                    Some(Value(2)),
+                    IntrinsicOp::VecLoadI8x16,
+                    None,
+                    vec![Operand::Value(Value(0)), Operand::Const(IrConst::I64(0))],
+                )
+            } else {
+                scalar_load(
+                    Value(2),
+                    Value(0),
+                    IrType::I128,
+                    false,
+                    AddressSpace::Default,
+                )
+            });
+            if write_position == 2 {
+                body.push(byte_store(Value(0), 0x7f, false));
+            }
+            body.push(copy(Value(3), Operand::Value(Value(2))));
+            body.push(if vector {
+                intrinsic(
+                    None,
+                    IntrinsicOp::VecStoreI8x16,
+                    None,
+                    vec![
+                        Operand::Value(Value(1)),
+                        Operand::Const(IrConst::I64(0)),
+                        Operand::Value(Value(3)),
+                    ],
+                )
+            } else {
+                Instruction::Store {
+                    val: Operand::Value(Value(3)),
+                    ptr: Value(1),
+                    ty: IrType::I128,
+                    volatile: false,
+                    seg_override: AddressSpace::Default,
+                }
+            });
+            body.push(scalar_load(
+                Value(4),
+                Value(1),
+                IrType::U32,
+                false,
+                AddressSpace::Default,
+            ));
+            f.blocks.push(block(
+                body,
+                Terminator::Return(Some(Operand::Value(Value(4)))),
+                true,
+            ));
+            f.next_value_id = 300;
+            let facts = Facts::new(&f);
+            let mut budget = MAX_WORK;
+            let got = facts.object_image(
+                Value(1),
+                0,
+                4,
+                0,
+                f.blocks[0].instructions.len() - 1,
+                &mut budget,
+                &mut Vec::new(),
+            );
+            if write_position == 2 {
+                assert!(
+                    got.is_none() || got.unwrap().as_slice() == &[0x80; 4],
+                    "post-load write changed SSA snapshot: vector={vector}, {got:?}"
+                );
+            } else {
+                let first = if write_position == 1 { 0x7f } else { 0x80 };
+                assert_eq!(
+                    got.unwrap().as_slice(),
+                    &[first, 0x80, 0x80, 0x80],
+                    "positive control vector={vector}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn image_producer_positions_refuse_redefined_value_ids() {
+    let (mut f, _) = anchored_memcpy_function(false);
+    // A redefined address/value has no unique producer position. In
+    // particular the third definition must not resurrect the last writer.
+    f.blocks[0].instructions.extend([
+        copy(Value(480), Operand::Const(IrConst::I64(1))),
+        copy(Value(480), Operand::Const(IrConst::I64(2))),
+        copy(Value(480), Operand::Const(IrConst::I64(3))),
+    ]);
+    let facts = Facts::new(&f);
+    assert!(!facts.defs.contains_key(&Value(480)));
+    assert!(!facts.sites.contains_key(&Value(480)));
+    assert!(facts.defs.contains_key(&Value(0)));
+    assert!(facts.sites.contains_key(&Value(0)));
 }

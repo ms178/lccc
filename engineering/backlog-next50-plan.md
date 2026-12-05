@@ -7,6 +7,41 @@ This is a **new campaign**, not the prior 25-effect delivery in
 still being screened; the number of test cases, function aliases, target
 widths and assertions is **not** a completion count.
 
+## Current correctness repair (supersedes historical local acceptance below)
+
+The complete hosted audit of `4e5bbefb6f1cc54aca592e21d5b8e856fe7a63ce`
+is **red**: 25 successful checks, three skipped and three failed (SSA corpus,
+assertion-enabled corpus, and their aggregate). Its exact-trio performance
+receipts are not a substitute for correctness acceptance.
+
+Two corpus defects have been reproduced with warning-free baseline/GCC/
+candidate/disabled controls: x87 object bytes were confused with internal
+binary128 in `maskfacts`, and a late i686 pointer spill invalidated the earlier
+ECX scratch proof. GDB observed the live word `0x1003` overwritten by the
+staged pointer `0xffffd628`. A new direct proof test also exposed scalar load
+images incorrectly observing a later write. Corrections and regressions are
+being pushed promptly for hosted validation, not labelled accepted yet:
+
+- Revalidate final i686 homes after every allocation/eviction authority;
+  demote whole copy/applied-phi classes to a monotone fixpoint. Retain the
+  hot-web/refinement and bounded-library optimizations.
+- Refuse target-independent F128/LongDouble and segment-overridden byte
+  images; anchor scalar/vector image proofs at their unique producers.
+  Repeated definitions cannot resurrect an ambiguous producer.
+- Exercise both data models, PIC policies and optimization levels against
+  exact GCC 16.2 and preserved baseline/disabled controls, plus four-ISA
+  long-double value-byte execution. Require exact program output, no
+  diagnostics, and successful exit; add harness rejection tests.
+- Surface assertion-enabled corpus diagnostics through Checks annotations.
+  The old artifact download is transport-blocked, so its detailed cause is
+  still unverified and is not silently equated with the two SSA failures.
+
+Targeted fastbuild tests and runtime validation are in progress with 8 GiB
+swap; no full local CI is run. Latest main was fetched and remains the base
+above. Final acceptance requires all final-head hosted checks and annotation
+audit, followed by a strict-replay patch snapshot. No external reviewer or
+universal-optimality approval is claimed.
+
 ## Selection method
 
 1. Reproduce a current-main gap; historical ratios and blanket missing-feature
