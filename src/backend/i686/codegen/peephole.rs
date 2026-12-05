@@ -29903,6 +29903,18 @@ mod slot_compare_probe_tests {
 }
 
 #[cfg(test)]
+mod ranges_overlap_tests {
+    use super::ranges_overlap;
+
+    #[test]
+    fn ranges_overlap_widens_endpoints_before_adding_sizes() {
+        assert!(ranges_overlap(i32::MAX - 3, 8, i32::MAX, 2));
+        assert!(!ranges_overlap(i32::MAX - 4, 2, i32::MAX, 1));
+        assert!(ranges_overlap(i32::MIN, 4, i32::MIN + 2, 3));
+    }
+}
+
+#[cfg(test)]
 mod xmm_map_fold_tests {
     use super::peephole_optimize;
 
@@ -29993,6 +30005,40 @@ mod xmm_map_fold_tests {
         );
         // The binop itself must remain.
         assert!(out.contains("mulps %xmm1, %xmm0"), "{out}");
+    }
+
+    /// `data_ebp_view` substitutes `(%ebp)` only for slot analysis. Rewriting
+    /// the load must retain the machine address; emitting its analysis view
+    /// silently changes the pointer and can fault or read unrelated data.
+    #[test]
+    fn map_fold_emits_original_ebp_indirect_address() {
+        let asm = r#"f:
+	.cfi_startproc
+	movups (%eax), %xmm0
+	movups %xmm0, 64(%esp)
+	movups (%ebp), %xmm0
+	movups %xmm0, 48(%esp)
+	movups 64(%esp), %xmm0
+	movups 48(%esp), %xmm1
+	addps %xmm1, %xmm0
+	movups %xmm0, (%edx)
+	ret
+	.cfi_endproc
+.size f, .-f
+"#;
+        let out = peephole_optimize(asm.to_string());
+        assert!(
+            out.contains("movups (%ebp), %xmm1"),
+            "fold did not preserve and retarget the original %ebp address:\n{out}"
+        );
+        assert!(
+            !out.contains("movups (%ecx), %xmm1"),
+            "analysis-only %ecx substitution escaped into emitted code:\n{out}"
+        );
+        assert!(
+            !out.contains("movups %xmm0, 64(%esp)"),
+            "expected the fold to eliminate the first spill:\n{out}"
+        );
     }
 
     /// `%xmm1` liveness: a read of `%xmm1` between the clobbering load and
