@@ -1604,7 +1604,7 @@ impl Lowerer {
     /// stores both results to an alloca, and returns the loaded result.
     /// ms178: Ternary whose condition is an arbitrary C expression lowered via
     /// `lower_condition_branch` (cmp; jcc branch tree for && / || chains).
-    fn emit_ternary_branch_cond(
+    pub(super) fn emit_ternary_branch_cond(
         &mut self,
         cond_expr: &Expr,
         result_ty: IrType,

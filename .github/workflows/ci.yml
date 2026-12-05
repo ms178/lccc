@@ -3767,6 +3767,7 @@ jobs:
         trap 'rc=$?; printf "::error title=Fast contract failed::%s (exit %s)\n" "$BASH_COMMAND" "$rc"; exit "$rc"' ERR
         python3 tests/regression/check_library_fold_cross.py --lccc target/fastbuild/lccc --json target/library-fold-cross.json
         python3 tests/regression/check_alloca_builtins.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang "${CLANG:-clang-23}" --m32 --cross
+        python3 tests/regression/check_object_size.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang "${CLANG:-clang-23}" --cross
         # EDG/corpus compiler-free tooling contracts: the
         # miner self-tests, the mocked corpus-runner verdict contracts,
         # and the corpus-exclusion path tests gate the TEST
