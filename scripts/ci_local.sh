@@ -1149,6 +1149,10 @@ gate "c17-c23-diagnostics" fast \
 # Backlog delivery: mirror the five hosted effect gates. These registrations
 # do not substitute local acceptance for hosted CI and do not run the opt-in
 # source-mutating experiment as part of an ordinary suite.
+gate "library-fold" fast \
+    python3 tests/regression/check_library_fold.py \
+        --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" --require-cross \
+        --json target/library-fold.json
 gate "backlog50-expressions" fast \
     python3 tests/regression/check_backlog50_expressions.py \
         --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" --require-cross \

@@ -69,6 +69,7 @@ pub(crate) mod iv_strength_reduce;
 pub(crate) mod iv_widen;
 mod join_store_forward;
 pub(crate) mod jump_thread;
+mod library_fold;
 pub(crate) mod licm;
 pub(crate) mod limb_unroll;
 pub(crate) mod live_range_shrinkage;
@@ -2443,6 +2444,9 @@ pub(crate) fn run_passes(
         // at -O1 (measured: gcc 14.2 and clang 23.1.3 print the sign at -O1/-O2
         // and glibc's magnitude at -O0), so this is parity, not aggression.
         constant_fold::fold_string_library_calls(module);
+        if !pass_disabled(&disabled, "library_fold") {
+            library_fold::run(module, target.is_32bit());
+        }
         o1_checkpoint!("string_library_fold");
         // Resolve remaining __builtin_constant_p queries BEFORE the final DCE:
         // an unresolved IsConstant node keeps both select arms alive, so the
@@ -2584,6 +2588,10 @@ pub(crate) fn run_passes(
     // (glibc _startup_fatal) resolve to 1 and the not-constant fallback
     // disappears.
     constant_fold::fold_string_library_calls(module);
+    if !pass_disabled(&disabled, "library_fold") {
+        library_fold::run(module, target.is_32bit());
+        preloop_dump!("library_fold");
+    }
     constant_fold::resolve_remaining_is_constant(module);
     // A library `memcpy` of small constant length gets the native Memcpy
     // the `__builtin_` spelling already lowers to (see the pass doc); again

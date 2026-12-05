@@ -766,6 +766,14 @@ Accept: clean-tree gates pass; wrong-family, W, digit and uncovered mutations
 fail. Full operand/feature and architecture audits remain separate obligations.
 
 ### MB-44 · P0 · R — close the runtime gaps the ranker can now report
+
+The follow-on [next-50 campaign](engineering/backlog-next50-plan.md) starts
+from merged main `dfb6a4e`. Its first current-main screen finds bounded
+library-call elimination gaps; aliases, target widths and assertions do not
+count as independent effects. Implementation and runtime/cost acceptance
+are in progress. **MB-44 remains open**; no historical corpus ratio below
+is a measured win of this campaign.
+
 The corpus ranking tool could not read five of the six checked-in evidence
 reports (they predate the nested `runtime` schema), so it wrote them off as
 "INCORRECT/FAILED" and the worst-workload list has been derived by hand since.

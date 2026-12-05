@@ -30,6 +30,18 @@ The `-O` flags still set `__OPTIMIZE__` / `__OPTIMIZE_SIZE__` for kernel-style `
 passes; the backend peepholes are documented per backend
 (`src/backend/<arch>/codegen/`). Landed since this page was written:
 
+- **Bounded library identities** (`library_fold.rs`, `-O1` and above, after
+  inlining/literal comparison folding) -- folds known string searches and
+  spans, reflexive comparisons/moves, zero-bound operations and empty
+  arguments. Unique definitions and bounded literal-offset proofs preserve
+  embedded NULs and unsigned execution bytes. Argument side effects stay in
+  IR; exact prototypes and per-call builtin policy are required. Constant
+  substring search is linear, not a repeated-prefix quadratic scan. The
+  older `strncmp` nonzero magnitude refusal is unchanged. Disable with
+  `CCC_DISABLE_PASSES=library_fold`; this does not disable the older literal
+  comparison fold. `tests/regression/check_library_fold.py` checks native
+  values, all four drivers and builtin-policy controls. Campaign acceptance
+  remains tracked in `engineering/backlog-next50-plan.md`.
 - **Path-duplicating jump threading** (`jump_thread.rs`, IR pass, `>= -O2`
   except `-Os`/`-Oz`, after the main loop) -- duplicates a path of at most 4
   blocks / 8 instructions for a predecessor that decides a later branch

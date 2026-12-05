@@ -747,6 +747,23 @@ INVOCATION_CONTRACTS: tuple[InvocationContract, ...] = (
         local_gate=("pr824-boundaries", "fast"),
     ),
     InvocationContract(
+        program="tests/regression/check_library_fold.py",
+        name="library-fold-local",
+        sides=frozenset({"local"}),
+        option_spec={"--lccc": ("$LCCC",), "--gcc": ("${GCC16:-gcc-16}",),
+                     "--json": ("target/library-fold.json",)},
+        rest_spec=("--require-cross",),
+        local_gate=("library-fold", "fast"),
+    ),
+    InvocationContract(
+        program="tests/regression/check_library_fold.py",
+        name="library-fold-hosted",
+        sides=frozenset({"hosted"}),
+        option_spec={"--lccc": ("target/fastbuild/lccc",), "--gcc": ("gcc-16",),
+                     "--json": ("$RUNNER_TEMP/library-fold.json",)},
+        rest_spec=("--require-cross",),
+    ),
+    InvocationContract(
         program="tests/regression/check_backlog50_expressions.py",
         name="backlog50-expressions-local",
         sides=frozenset({"local"}),
