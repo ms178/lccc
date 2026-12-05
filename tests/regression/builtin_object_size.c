@@ -73,6 +73,13 @@ int main(void) {
     REQUIRE(BOS((++effects, a), 0) == UNKNOWN && effects == 0, 31);
 #endif
     REQUIRE(effects == 0, 32);
+#if !defined(__clang__)
+    REQUIRE(BOS(a, (effects++, 1)) == 24 && effects == 1, 33);
+    REQUIRE(DBOS(a, (effects++, 1) + 1) == 24 && effects == 2, 34);
+    REQUIRE(BOS(a, (int)(effects++, 2.9)) == 24 && effects == 3, 35);
+    REQUIRE(BOS(a, (effects++ & 0) + 1) == 24 && effects == 4, 36);
+    REQUIRE(DBOS(a, (effects++ * 0) + 1) == 24 && effects == 5, 37);
+#endif
     result = static_vla(runtime_size);
     if (result) return result;
     result = incomplete(&image);

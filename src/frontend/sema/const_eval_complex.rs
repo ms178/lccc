@@ -12,6 +12,9 @@ use super::{
 
 struct Projection<'a, 'sema> {
     evaluator: &'a SemaConstEval<'sema>,
+    // A normal immediate parameter still evaluates its comma-left effects.
+    // Alloca metadata does not use this value-only projection mode.
+    parameter_effects: bool,
     // Cache both answers and refusals: a left-deep chain of complex products
     // otherwise recomputes both components exponentially at every level.
     components: RefCell<FxHashMap<(ExprId, bool), Option<IrConst>>>,
@@ -38,6 +41,30 @@ fn finite(value: IrConst, ty: &CType) -> bool {
 }
 
 impl SemaConstEval<'_> {
+    /// Object-size's second formal parameter is `int`, not size_t. Reuse
+    /// the exact real projection but apply the actual parameter conversion.
+    pub(crate) fn eval_int_parameter_constant(&self, expr: &Expr) -> Option<i32> {
+        let projection = Projection {
+            evaluator: self,
+            parameter_effects: true,
+            components: RefCell::new(FxHashMap::default()),
+        };
+        let (value, ty) = projection.alloca_scalar_constant(expr)?;
+        if ty.is_integer() {
+            let mut bits = value.to_i128()?;
+            if ty.is_unsigned() && ty.size() < 16 {
+                bits &= (1i128 << (ty.size() * 8)) - 1;
+            }
+            return Some(bits as i32);
+        }
+        let bytes = shared_const_eval::f128_bytes_of(&value, Some(&ty))?;
+        // The general initializer converter deliberately saturates and maps
+        // NaN to zero. Neither is a proof of a valid immediate parameter:
+        // require a finite, representable truncated int instead.
+        crate::common::long_double::f128_bytes_to_i128(&bytes)
+            .and_then(|value| i32::try_from(value).ok())
+    }
+
     /// C11 6.3.1.7 discards the imaginary component before the formal size_t
     /// conversion. This is not permission to discard that component's effects.
     pub(crate) fn eval_alloca_constant(&self, expr: &Expr) -> Option<u64> {
@@ -49,6 +76,7 @@ impl SemaConstEval<'_> {
         }
         let projection = Projection {
             evaluator: self,
+            parameter_effects: false,
             components: RefCell::new(FxHashMap::default()),
         };
         let (value, ty) = projection.alloca_scalar_constant(expr)?;
@@ -59,6 +87,29 @@ impl SemaConstEval<'_> {
 impl Projection<'_, '_> {
     fn alloca_scalar_constant(&self, expr: &Expr) -> Option<(IrConst, CType)> {
         let ty = self.evaluator.const_ctype(expr)?;
+        if self.parameter_effects
+            && let Expr::Comma(_, right, _) = expr
+        {
+            return self.alloca_scalar_constant(right);
+        }
+        if self.parameter_effects
+            && let Expr::BinaryOp(BinOp::BitAnd | BinOp::Mul, left, right, _) = expr
+            && ty.is_integer()
+            && [left, right].into_iter().any(|operand| {
+                self.evaluator
+                    .const_ctype(operand)
+                    .is_some_and(|source| source.is_integer())
+                    && self
+                        .evaluator
+                        .eval_const_expr(operand)
+                        .is_some_and(|value| value.to_i128() == Some(0))
+            })
+        {
+            // Only this value-only parameter proof may ignore an operand's
+            // effects: lowering still evaluates the entire mode expression.
+            // A floating multiply by zero is NOT such an identity.
+            return Some((IrConst::I128(0), ty));
+        }
         if ty.is_complex() {
             return Some((
                 self.complex_component(expr, false)?,

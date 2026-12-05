@@ -2,9 +2,9 @@
 //! Keep query-only pointer analysis independent of runtime pointer evaluation.
 
 use super::lower::Lowerer;
-use crate::common::types::{CType, IrType};
+use crate::common::types::CType;
 use crate::frontend::parser::ast::{BinOp, Expr};
-use crate::ir::reexports::{IrBinOp, IrCmpOp, Operand};
+use crate::ir::reexports::Operand;
 
 impl Lowerer {
     pub(super) fn lower_object_size_builtin(
@@ -13,13 +13,34 @@ impl Lowerer {
         args: &[Expr],
     ) -> Option<Operand> {
         let is_dynamic = name == "__builtin_dynamic_object_size";
-        let obj_type = if args.len() >= 2 {
-            self.eval_const_expr(&args[1])
-                .and_then(|c| c.to_i64())
-                .unwrap_or(0)
-        } else {
-            0
+        let [arg0, mode] = args else {
+            self.emit_error(
+                "object-size query expects exactly two arguments",
+                args.first()
+                    .map_or(crate::common::source::Span::dummy(), Expr::span),
+            );
+            return Some(Self::uconst(Self::size_ir_type(), 0));
         };
+        let obj_type = self
+            .sema_object_size_modes
+            .get(&mode.span())
+            .copied()
+            .or_else(|| {
+                self.eval_const_expr(mode)?
+                    .to_i64()
+                    .and_then(|v| u8::try_from(v).ok())
+                    .filter(|v| *v <= 3)
+            });
+        let Some(obj_type) = obj_type else {
+            self.emit_error(
+                "object-size query mode must be constant between 0 and 3",
+                mode.span(),
+            );
+            return Some(Self::uconst(Self::size_ir_type(), 0));
+        };
+        // Only the pointer operand is unevaluated. A proven mode such as
+        // (tick(), 1) is still an ordinary evaluated int parameter.
+        let _ = self.lower_expr(mode);
         let sz_ty = Self::size_ir_type();
         let unknown_op = if obj_type == 2 || obj_type == 3 {
             Self::uconst(sz_ty, 0)
@@ -27,97 +48,131 @@ impl Lowerer {
             Self::uconst(sz_ty, u64::MAX)
         };
 
-        let Some(arg0) = args.first() else {
-            return Some(unknown_op);
-        };
-
-        if !is_dynamic && Self::expr_may_have_side_effects(arg0) {
+        if self.object_query_has_effects(arg0, false, 64) {
             return Some(unknown_op);
         }
 
         if is_dynamic {
-            if let Some(dyn_bytes) = self.try_lower_counted_by_object_size(arg0, sz_ty) {
-                return Some(dyn_bytes);
-            }
+            return Some(self.dynamic_object_extent(arg0, obj_type, unknown_op));
         }
-
-        let subobj = (obj_type & 1) != 0;
-        if let Some(known_sz) = self.try_static_object_size(arg0, subobj) {
-            return Some(Self::uconst(sz_ty, known_sz as u64));
+        if let Some(size) = self.static_object_extent(arg0, obj_type, 64) {
+            return Some(Self::uconst(sz_ty, size as u64));
         }
 
         Some(unknown_op)
     }
 
-    fn try_lower_counted_by_object_size(&mut self, arg0: &Expr, sz_ty: IrType) -> Option<Operand> {
-        let (
-            cnt_member,
-            cnt_ct,
-            CType::Array(elem_ct, None | Some(0)) | CType::Pointer(elem_ct, _),
-        ) = self.resolve_counted_by_member_expr(arg0)?
-        else {
-            return None;
-        };
-        let elem_sz = elem_ct.size_ctx(&*self.types.borrow_struct_layouts());
-        let cnt_expr = match arg0 {
-            Expr::MemberAccess(base, _, span) => {
-                Expr::MemberAccess(base.clone(), cnt_member, *span)
-            }
-            Expr::PointerMemberAccess(base, _, span) => {
-                Expr::PointerMemberAccess(base.clone(), cnt_member, *span)
-            }
-            _ => return None,
-        };
-        if elem_sz == 0 {
-            let _ = self.lower_expr(&cnt_expr);
-            return Some(Self::uconst(sz_ty, 0));
+    pub(super) fn static_object_extent(&self, arg: &Expr, mode: u8, depth: usize) -> Option<usize> {
+        let depth = depth.checked_sub(1)?;
+        if let Some(selected) = self.object_query_selected(arg) {
+            return self.static_object_extent(selected, mode, depth);
         }
-        let cnt_op = if cnt_ct.is_unsigned() {
-            self.lower_expr_with_type(&cnt_expr, sz_ty)
-        } else {
-            let signed_sz_ty = if sz_ty == IrType::U64 {
-                IrType::I64
+        if let Expr::Conditional(_, yes, no, _) = arg {
+            let left = self.static_object_extent(yes, mode, depth);
+            let right = self.static_object_extent(no, mode, depth);
+            return if mode & 2 != 0 {
+                Some(left.unwrap_or(0).min(right.unwrap_or(0)))
             } else {
-                IrType::I32
+                Some(left?.max(right?))
             };
-            let raw_cnt = self.lower_expr_with_type(&cnt_expr, signed_sz_ty);
-            let neg = self.emit_cmp_val(
-                IrCmpOp::Slt,
-                raw_cnt,
-                Self::uconst(signed_sz_ty, 0),
-                signed_sz_ty,
-            );
-            let clamped = self.emit_select_val(
-                Operand::Value(neg),
-                Self::uconst(signed_sz_ty, 0),
-                raw_cnt,
-                signed_sz_ty,
-            );
-            Operand::Value(self.emit_cast_val(Operand::Value(clamped), signed_sz_ty, sz_ty))
+        }
+        self.try_static_object_size(arg, mode & 1 != 0)
+    }
+
+    /// Select only constant conditionals or the actual GNU choose builtin.
+    /// A shadowing object/nested function must never acquire query semantics.
+    pub(super) fn object_query_selected<'a>(&self, expr: &'a Expr) -> Option<&'a Expr> {
+        match expr {
+            Expr::Conditional(cond, yes, no, _) => {
+                let value = self.eval_const_expr(cond)?;
+                let truth = crate::common::const_eval::const_truth(
+                    &value,
+                    self.get_expr_ctype(cond).as_ref(),
+                );
+                Some(if truth { yes } else { no })
+            }
+            Expr::FunctionCall(callee, args, _) if args.len() == 3 => {
+                let Expr::Identifier(name, _) = callee.as_ref() else {
+                    return None;
+                };
+                if name != "__builtin_choose_expr"
+                    || self
+                        .func_state
+                        .as_ref()
+                        .is_some_and(|fs| fs.locals.contains_key(name))
+                    || self
+                        .sema_functions
+                        .get(name)
+                        .is_some_and(|function| function.is_defined)
+                {
+                    return None;
+                }
+                let truth = self.eval_required_constant(&args[0])?.is_nonzero();
+                Some(if truth { &args[1] } else { &args[2] })
+            }
+            _ => None,
+        }
+    }
+
+    /// Query operands are unevaluated. In particular dynamic object-size does
+    /// not grant permission to call get_pointer(), increment an index or read
+    /// a volatile/atomic pointer/index merely to discover a size. Addressing a
+    /// volatile array is different: no array element is read by its decay.
+    pub(super) fn object_query_has_effects(
+        &self,
+        expr: &Expr,
+        address: bool,
+        depth: usize,
+    ) -> bool {
+        let Some(depth) = depth.checked_sub(1) else {
+            return true;
         };
-        let bytes = if elem_sz == 1 {
-            cnt_op
-        } else if elem_sz.is_power_of_two() {
-            let sh = elem_sz.trailing_zeros() as u64;
-            Operand::Value(self.emit_binop_val(
-                IrBinOp::Shl,
-                cnt_op,
-                Self::uconst(sz_ty, sh),
-                sz_ty,
-            ))
-        } else {
-            Operand::Value(self.emit_binop_val(
-                IrBinOp::Mul,
-                cnt_op,
-                Self::uconst(sz_ty, elem_sz as u64),
-                sz_ty,
-            ))
-        };
-        Some(bytes)
+        if let Some(selected) = self.object_query_selected(expr) {
+            return self.object_query_has_effects(selected, address, depth);
+        }
+        if !address
+            && !matches!(self.get_expr_ctype(expr), Some(CType::Array(..)))
+            && (self.expr_access_is_volatile(expr) || self.lvalue_is_atomic(expr))
+        {
+            return true;
+        }
+        match expr {
+            Expr::AddressOf(inner, _) => self.object_query_has_effects(inner, true, depth),
+            Expr::Deref(inner, _) | Expr::PointerMemberAccess(inner, _, _) => {
+                self.object_query_has_effects(inner, false, depth)
+            }
+            Expr::MemberAccess(inner, _, _) => self.object_query_has_effects(inner, true, depth),
+            Expr::ArraySubscript(base, index, _) => {
+                self.object_query_has_effects(base, false, depth)
+                    || self.object_query_has_effects(index, false, depth)
+            }
+            Expr::Cast(_, inner, _, _) => self.object_query_has_effects(inner, false, depth),
+            Expr::UnaryOp(op, inner, _) => {
+                matches!(
+                    op,
+                    crate::frontend::parser::ast::UnaryOp::PreInc
+                        | crate::frontend::parser::ast::UnaryOp::PreDec
+                ) || self.object_query_has_effects(inner, false, depth)
+            }
+            // A sizeof type containing a VLA bound can execute that bound.
+            // Refuse nonconstant forms instead of leaking its side effects
+            // through the normally unevaluated-sizeof shortcut.
+            Expr::Sizeof(..) | Expr::Countof(..) => self.eval_const_expr(expr).is_none(),
+            Expr::BinaryOp(_, left, right, _) => {
+                self.object_query_has_effects(left, false, depth)
+                    || self.object_query_has_effects(right, false, depth)
+            }
+            Expr::Conditional(cond, yes, no, _) => {
+                self.object_query_has_effects(cond, false, depth)
+                    || self.object_query_has_effects(yes, address, depth)
+                    || self.object_query_has_effects(no, address, depth)
+            }
+            _ => Self::expr_may_have_side_effects(expr),
+        }
     }
 
     pub(super) fn try_static_object_size(&self, arg: &Expr, subobj: bool) -> Option<usize> {
-        if Self::expr_may_have_side_effects(arg) {
+        if self.object_query_has_effects(arg, false, 64) {
             return None;
         }
         let (size, offset) = self.resolve_ptr_object_and_offset(arg, subobj, 64)?;
@@ -126,7 +181,7 @@ impl Lowerer {
 
     // CType::Array(_, None) has a pointer-sized recovery layout, NOT an
     // object extent. Genuine zero-length complete arrays remain size zero.
-    fn complete_object_size(&self, ty: &CType) -> Option<usize> {
+    pub(super) fn complete_object_size(&self, ty: &CType) -> Option<usize> {
         match ty {
             CType::Array(_, None) | CType::Void | CType::Function(_) => None,
             CType::Array(element, Some(count)) => {
@@ -182,7 +237,7 @@ impl Lowerer {
         self.complete_object_size(&ty)
     }
 
-    fn address_preserving_cast(&self, outer: &Expr, inner: &Expr) -> bool {
+    pub(super) fn address_preserving_cast(&self, outer: &Expr, inner: &Expr) -> bool {
         let Some(from) = self.get_expr_ctype(inner).map(|t| t.decayed_value_ctype()) else {
             return false;
         };
@@ -205,7 +260,7 @@ impl Lowerer {
         }
     }
 
-    fn object_index(&self, expr: &Expr) -> Option<i128> {
+    pub(super) fn object_index(&self, expr: &Expr) -> Option<i128> {
         let ty = self.get_expr_ctype(expr)?;
         if !ty.is_integer() {
             return None;
@@ -220,7 +275,7 @@ impl Lowerer {
         Some(value)
     }
 
-    fn object_stride(&self, expr: &Expr) -> Option<usize> {
+    pub(super) fn object_stride(&self, expr: &Expr) -> Option<usize> {
         match self.get_expr_ctype(expr)? {
             CType::Pointer(element, _) | CType::Array(element, _) => {
                 if matches!(element.as_ref(), CType::Void) {
@@ -235,7 +290,7 @@ impl Lowerer {
 
     /// Resolve a pointer to its proven object and signed byte displacement.
     /// The depth budget is a refusal boundary, never an invented size.
-    fn resolve_ptr_object_and_offset(
+    pub(super) fn resolve_ptr_object_and_offset(
         &self,
         expr: &Expr,
         subobj: bool,
@@ -243,7 +298,7 @@ impl Lowerer {
     ) -> Option<(usize, i128)> {
         let depth = depth.checked_sub(1)?;
         match expr {
-            Expr::StringLiteral(s, _) => Some((s.len().checked_add(1)?, 0)),
+            Expr::StringLiteral(s, _) => Some((s.chars().count().checked_add(1)?, 0)),
             Expr::WideStringLiteral(s, _) => {
                 Some((s.chars().count().checked_add(1)?.checked_mul(4)?, 0))
             }
@@ -375,7 +430,7 @@ impl Lowerer {
     }
 }
 
-fn remaining_bytes(size: usize, offset: i128) -> usize {
+pub(super) fn remaining_bytes(size: usize, offset: i128) -> usize {
     usize::try_from(offset)
         .ok()
         .map_or(0, |offset| size.saturating_sub(offset))

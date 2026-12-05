@@ -235,7 +235,7 @@
     "backend-contracts-a": {
       "group": "backend-contracts",
       "mode": "shell",
-      "predicted_gate_seconds": 544.61,
+      "predicted_gate_seconds": 556.93,
       "shards": 2,
       "step": "Verify remaining fast local contracts (shard a of 2)",
       "steps": [
@@ -248,7 +248,7 @@
           "name": "python3 tests/regression/check_alloca_builtins.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang \"${CLANG:-clang-23}\" --m32 --cross"
         },
         {
-          "measured_s": 1.39,
+          "measured_s": 13.71,
           "name": "python3 tests/regression/check_object_size.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang \"${CLANG:-clang-23}\" --cross"
         },
         {
@@ -2648,8 +2648,8 @@
     },
     "backend-contracts": {
       "costs": ".github/ci-backend-contract-costs.tsv",
-      "measured_seconds_total": 1081.89,
-      "source": "Retained measured costs, including three Clang command keys migrated without remeasuring; aligned alloca is local worst of three with GCC 16.2 / Clang 23.1.7 and four-target execution."
+      "measured_seconds_total": 1094.21,
+      "source": "Retained measured costs, including three Clang command keys migrated without remeasuring; aligned alloca is local worst of three with GCC 16.2 / Clang 23.1.7 and four-target execution. Expanded object-size gate: local worst of three (13.68/13.33/13.71 s), exact same toolchains and four-target execution."
     },
     "backend-contracts-peephole": {
       "costs": "measured_seconds: plan record for check_peephole_whitespace.sh",

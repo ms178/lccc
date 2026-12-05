@@ -3573,6 +3573,7 @@ impl Driver {
         .with_default_visibility(self.default_visibility.clone())
         .with_builtin_policy(self.builtin_policy.clone())
         .with_alloca_alignments(sema_result.alloca_alignments)
+        .with_object_size_modes(sema_result.object_size_modes)
         .with_constant_queries(sema_result.constant_queries)
         .with_enumerator_refs(sema_result.enumerator_refs)
         .with_local_address_returns(sema_result.local_address_returns)
