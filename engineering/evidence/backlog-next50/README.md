@@ -20,7 +20,7 @@ interpreting counts or timing ratios.
 | `budget-screen.json` | All 24 size variants, including three adverse retained-call/layout measurements. This first screen intentionally remains a failed receipt. Variants are not additional effects. |
 | `budget-alignment-screen.json` | Separate nine-case alignment control; 16-byte transforms remain faster, retained 17/32-byte controls become 0.994–1.002. Production alignment and gate thresholds were not changed. |
 | `mutation.json` | One compiled compound mutant: 54 value failures + six mechanism-only failures; all 60 cases / 50 effect groups detected. Not 50 independent mutation builds. |
-| `compound-mutation.patch` | Exact deliberately wrong source delta, evidence only; never part of the production source or ordinary CI execution. |
+| `compound-mutation.json` | Exact deliberately wrong unified diff with digest, JSON-escaped to preserve blank context without trailing whitespace in the delivery patch; evidence only; never part of the production source or ordinary CI execution. |
 | `restoration.json` | Byte-identical restoration of all six compiler/linker executables after the mutant experiment. |
 | `gdb.log`, `frames.log` | GDB 18.1 source/breakpoint/unwind/normal-exit check and decoded emitted frame records. No objtool/pahole success is claimed. |
 | `compiler-sources.json`, `libc-sources.json` | Pinned LLVM/GCC and musl/glibc source provenance/hashes used for legality and dependency review. |
