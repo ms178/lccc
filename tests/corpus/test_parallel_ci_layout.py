@@ -349,6 +349,14 @@ class ParallelLayout(unittest.TestCase):
                 'tests/regression/builtin_*object_size*.c',
                 'src/passes/library_fold.rs',
                 'src/passes/library_fold/rewrite.rs',
+                'src/passes/library_fold/memory.rs',
+                'src/passes/library_fold_tests.rs',
+                'src/passes/cfg_simplify.rs',
+                'tests/regression/check_bounded_memory.py',
+                'tests/regression/fixtures/library_fold/bounded_memory*.c',
+                'tests/benchmark/measure_bounded_memory.py',
+                'tests/benchmark/fixtures/bounded_memory_*.c',
+                'tests/corpus/test_bounded_memory_measure.py',
                 'tests/regression/check_object_size.py',
                 'tests/benchmark/measure_bounded_scan.py',
                 'tests/benchmark/fixtures/bounded_scan_driver.c',
@@ -385,6 +393,12 @@ class ParallelLayout(unittest.TestCase):
         self.assertIn('scripts/ci_test_report.py -- python3 tests/benchmark/measure_bounded_scan.py', scan['run'])
         self.assertIn('--icx "$ICX"', scan['run'])
         self.assertIn('for profile in portable native', scan['run'])
+        memory = next(step for step in steps
+                      if step.get('name') == 'Price bounded memory rules against exact current oracles')
+        self.assertIn('scripts/ci_test_report.py -- python3 tests/benchmark/measure_bounded_memory.py', memory['run'])
+        self.assertIn('--icx "$ICX"', memory['run'])
+        self.assertIn('for profile in portable native', memory['run'])
+        self.assertNotIn('continue-on-error', memory)
         cases = research['jobs']['evidence']['env']['RESEARCH_CASES']
         alternatives = [set(value.split(',')) for value in re.findall(r"'([a-z0-9_,]+)'", cases)
                         if ',' in value]

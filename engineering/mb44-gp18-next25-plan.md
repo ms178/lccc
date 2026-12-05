@@ -28,13 +28,13 @@ remain pending until their own implementation and adversarial controls land.
 | OE-16 | Dynamic pointer offsets use checked type/stride/range reasoning | implemented; targeted checks passed |
 | OE-17 | Compose counted-by extents with offsets without fabricating static sizes | implemented; targeted checks passed |
 | OE-18 | Preserve unevaluated query effects and volatile/atomic refusal boundaries | implemented; targeted checks passed |
-| BM-19 | Source-only memchr observations become a single-byte test; refuse any other surviving use | pending |
-| BM-20 | Exact-range short memory ordering, unsigned-byte lexicographic semantics | pending |
-| BM-21 | Larger equality-only memory compares with explicit target/code-size budgets | pending |
-| BM-22 | Balanced equality reduction and in-bounds overlapping terminal chunks | pending |
-| BM-23 | Dynamic bound on a known string becomes an unsigned length clamp | pending |
-| BM-24 | Dynamic bound on a known raw search becomes a guarded known offset | pending |
-| BM-25 | Short proven-literal search with a dynamic byte needle; preserve first match and embedded NULs | pending |
+| BM-19 | Source-only memchr observations become a single-byte test; refuse any other surviving use | implemented; targeted execution/mechanism checks passed |
+| BM-20 | Exact-range short memory ordering, unsigned-byte lexicographic semantics | implemented; targeted execution/mechanism checks passed |
+| BM-21 | Larger equality-only memory compares with explicit target/code-size budgets | implemented; targeted execution/mechanism checks passed |
+| BM-22 | Balanced equality reduction and in-bounds overlapping terminal chunks | implemented; targeted execution/mechanism checks passed |
+| BM-23 | Dynamic bound on a known string becomes an unsigned length clamp | implemented; targeted execution/mechanism checks passed |
+| BM-24 | Dynamic bound on a known raw search becomes a guarded known offset | implemented; targeted execution/mechanism checks passed |
+| BM-25 | Short proven-literal search with a dynamic byte needle; preserve first match and embedded NULs | implemented; targeted execution/mechanism checks passed |
 
 ## Choice and acceptance discipline
 
@@ -68,8 +68,8 @@ universal optimality, exhaustive defect absence or outside expert approval.
 
 ## Current object-extent slice
 
-All 18 OE items are implemented with targeted checks; the seven BM items
-remain pending. The object gate passes **152 native/m32/freestanding execution
+All 18 OE items and seven BM items are implemented with targeted checks;
+final-head hosted acceptance remains pending. The object gate passes **152 native/m32/freestanding execution
 cells, 1,020 diagnostic comparisons and seven mutation controls**. It keeps
 candidate precision mandatory even at O0, while marking GCC/Clang precision
 and warning-policy differences instead of claiming universal output parity.
@@ -127,18 +127,44 @@ Final generated-code costs, effects, guarded tails and native timings must
 still be checked after the actual pass implementation. Cross-target execution
 will establish correctness only, not native non-x86 profitability.
 
-## Development checkpoint
+## Current bounded-memory evidence and follow-up
 
-The seven BM rules now have draft implementations, exact-range/observation
-unit tests, a standalone adversarial corpus, guard-page tests and a paired
-runtime harness. They are **not counted as completed** until the execution,
-mechanism and current-code timing gates pass. The larger corpus also exposed
-a baseline CFG defect: constant terminator pruning removed a live edge but
-left its PHI input. The shared cleanup now removes dropped-edge inputs while
-preserving coincident asm-goto edges; a focused conditional/switch regression
-covers reachable targets with and without other dead blocks.
+The seven BM rules pass **50 native/m32/four-ISA executions, 304
+mechanism/policy checks and four mutation controls**. Guard pages cover all
+15 equality lengths and misalignments. The 27 library-fold units and 49
+focused CFG units pass. The shared CFG repair removes PHI inputs for dropped
+live edges, retaining coincident asm-goto edges; its new fixture initializes
+both allocator counters so the verifier also checks that invariant.
 
-The checkpoint has a warning-denied fastbuild and library Clippy result.
-The expanded native/m32/four-ISA gate and updated focused units are still
-running. Hosted final-head acceptance and exact-trio current-code timing
-remain pending; no new runtime improvement is claimed at this checkpoint.
+The following **delivered-code** candidate/baseline paired median ratios
+are from eleven native rounds on the same Xeon host and GCC-built driver.
+The harness independently checks every distribution's integer checksum,
+records raw samples/MAD/bootstrap median intervals and proves the intended
+call/expansion path. These do not include ICX yet; the new hosted portable
+and native step requires the exact GCC/Clang/Intel-PPA trio.
+
+| Rule | Ratio range across four distributions | Baseline → candidate symbol bytes |
+| --- | --- | --- |
+| Source-only observation | 0.244–0.452 | 30 → 24 |
+| Eight-byte ordering | 0.347–0.410 | 45 → 27 |
+| 32-byte equality | 0.504–0.649 | 29 → 48 |
+| 15-byte terminal overlap | 0.898–0.940 | 60 → 26 |
+| Literal length clamp | 0.357–0.477 | 15 → 14 |
+| Literal bounded search | 0.359–0.456 | 45 → 47 |
+| Literal dynamic needle | 0.442–0.468 | 48 → 76 |
+
+The rejected 64-byte scalar expansion stays rejected: its candidate and
+baseline `.text` are byte-identical (29 bytes). Its noisy timing ratios are
+not evidence of a changed implementation. The expanded regression gate costs
+14.33/11.65/11.61 seconds locally; its measured worst case is registered in
+the lighter CI shard, and both CI registration and research triggers are
+checked programmatically.
+
+Two remaining measured quality gaps drive the next refinement rather than
+an optimality claim: head observations still construct a redundant pointer
+select, and Clang's 32-byte equality is about 24% faster than the current
+scalar expansion. A direct predicate and an SSE2 exact-range alternative
+are being compared. Wide scalar expansion, speculative unknown-buffer loads,
+unchecked ISA permissions and early-exit shapes that lose on mixed inputs
+are not acceptable shortcuts. Whole-application and native non-x86
+profitability remain separate open questions.

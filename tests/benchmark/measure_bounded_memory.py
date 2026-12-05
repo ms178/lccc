@@ -9,7 +9,6 @@ attributed to the candidate. Hosted runs require the exact ICX comparator.
 
 import argparse
 import hashlib
-import json
 import os
 from pathlib import Path
 import random
@@ -18,6 +17,8 @@ import shutil
 import statistics
 import subprocess
 import time
+
+from measure_bounded_scan import measurement_env, saved_record
 
 HERE = Path(__file__).resolve().parent / "fixtures"
 CASES = [
@@ -50,18 +51,83 @@ def digest(p):
 
 def summary(samples):
     m = statistics.median(samples)
+    rng = random.Random(20261203)
+    medians = sorted(
+        statistics.median(rng.choices(samples, k=len(samples))) for _ in range(2000)
+    )
     return {
         "median": m,
+        "min": min(samples),
+        "max": max(samples),
+        "median_ci95": [medians[49], medians[1949]],
         "relative_mad": statistics.median(abs(x - m) for x in samples) / m,
         "samples": samples,
     }
 
 
-def sample(command, passes, env):
-    elapsed, calls, checksum = map(int, checked([*command, passes], env).split())
-    if elapsed <= 0 or calls != passes * 64:
-        raise ValueError("invalid timer accounting")
+def checksum_for(case, mode, passes):
+    """Independent integer model of the driver's 64 rows (including wrap)."""
+    if not 0 <= case < len(CASES) or not 0 <= mode < 4 or passes <= 0:
+        raise ValueError("invalid case, distribution or work count")
+    total = 0
+    for row in range(64):
+        n = [0, 17, (1 << 64) - 1, (row * 11) % 24][mode]
+        if case == 0:
+            byte = (row * 19) & 255
+            c = [byte, (1023 * 37 + row * 19) & 255, 0x1FF, (row * 37) % 512 - 128][
+                mode
+            ]
+            value = int(byte == c & 255)
+        elif case in (1, 2, 3, 7, 8):
+            limit = {1: 8, 2: 32, 3: 15, 7: 64, 8: 31}[case]
+            at = [0, limit - 1, limit, (row * 7) % (limit + 1)][mode]
+            if case == 1:
+                byte = (at * 37 + row * 19) & 255
+                other = byte ^ (1 << (row % 8))
+                value = (int(byte > other) - int(byte < other)) if at < limit else 0
+            else:
+                value = int(at >= limit)
+        elif case == 4:
+            value = min(n, 17)
+        elif case == 5:
+            value = 6 if n > 5 else 0
+        else:
+            needles = [97, 98, 99, 128, 122, 0, -128, 0x161]
+            c = [97, 128, 122, needles[row % 8]][mode] & 255
+            value = b"abac\x80".find(bytes([c])) + 1
+        total += value + row
+    return (total * passes) & ((1 << 64) - 1)
+
+
+def parse_sample(text, case, mode, passes):
+    elapsed, calls, checksum = map(int, text.split())
+    if (
+        elapsed <= 0
+        or calls != passes * 64
+        or checksum != checksum_for(case, mode, passes)
+    ):
+        raise ValueError("invalid timer accounting or independent checksum")
     return elapsed / calls
+
+
+def sample(command, case, mode, passes, env):
+    return parse_sample(checked([*command, mode, passes], env), case, mode, passes)
+
+
+def require_mechanism(asm, case, arm, m32):
+    """Make a timing arm prove it took the intended path, not just its name."""
+    if arm not in ("candidate", "disabled", "size", "o3"):
+        return
+    callee = "strnlen" if case == 4 else "memchr" if case in (0, 5, 6) else "memcmp"
+    # Calls may be tail jumps, so match the symbol rather than an opcode.
+    present = re.search(r"(?<![\w.])" + callee + r"(?![\w.])", asm) is not None
+    keep = arm == "disabled" or case == 7
+    keep |= arm == "size" and case in (1, 2, 3, 6, 8)
+    keep |= m32 and case in (1, 2, 8)
+    if present != keep:
+        raise ValueError(
+            f"{CASES[case]}/{arm}/m32={m32}: expected {callee} call={keep}"
+        )
 
 
 def main():
@@ -71,20 +137,25 @@ def main():
     ap.add_argument("--gcc", default="gcc-16")
     ap.add_argument("--clang", required=True)
     ap.add_argument("--icx")
+    ap.add_argument(
+        "--cases", help="comma-separated targeted subset; default: all nine cases"
+    )
     ap.add_argument("--m32", action="store_true")
     ap.add_argument("--native", action="store_true")
     ap.add_argument("--rounds", type=int, default=11)
     ap.add_argument("--passes", type=int, default=65536)
     ap.add_argument("--json", required=True)
     a = ap.parse_args()
+    selected = a.cases.split(",") if a.cases else CASES
+    if (
+        len(selected) != len(set(selected))
+        or not selected
+        or not set(selected) <= set(CASES)
+    ):
+        raise ValueError("unknown or duplicate benchmark case")
     if a.rounds < 9 or not 1 <= a.passes <= 10000000:
         raise ValueError("invalid sampling budget")
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k == "LCCC_SYSROOT" or not k.startswith(("CCC_", "LCCC_"))
-    }
-    env.update(CCC_VERIFY_IR="abort", CCC_VERIFY_REGALLOC="1")
+    env = measurement_env(os.environ)
     cc = {"candidate": a.lccc, "baseline": a.baseline, "gcc": a.gcc, "clang": a.clang}
     if a.icx:
         cc["icx"] = a.icx
@@ -101,7 +172,7 @@ def main():
         raise ValueError("ICX must be Intel PPA 2026.2")
     cpu = min(os.sched_getaffinity(0))
     os.sched_setaffinity(0, {cpu})
-    flags = ["-O2", "-std=gnu17", "-Wall", "-Wextra", "-Werror", "-fno-pie", "-fno-pic"]
+    flags = ["-std=gnu17", "-Wall", "-Wextra", "-Werror", "-fno-pie", "-fno-pic"]
     if a.m32:
         flags += ["-m32"]
     if a.native:
@@ -131,20 +202,24 @@ def main():
             n: digest(HERE / n)
             for n in ["bounded_memory_kernels.c", "bounded_memory_driver.c"]
         },
+        "selected_cases": selected,
         "cases": {},
     }
     output = Path(a.json)
     artifacts = output.with_suffix("")
     artifacts.mkdir(parents=True, exist_ok=True)
     rng = random.Random(20261203)
-    try:
+    with saved_record(output, receipt):
         for case, name in enumerate(CASES):
+            if name not in selected:
+                continue
             print("case", name, flush=True)
             driver = artifacts / f"{case}-driver.o"
             checked(
                 [
                     cc["gcc"],
                     *flags,
+                    "-O2",
                     f"-DCASE={case}",
                     "-c",
                     HERE / "bounded_memory_driver.c",
@@ -164,9 +239,13 @@ def main():
                     {"CCC_DISABLE_PASSES": "library_fold"},
                 ),
                 ("size", cc["candidate"], 0, "-Os", {}),
+                ("o3", cc["candidate"], 0, "-O3", {}),
             ]
             if case in [1, 2, 3, 6, 7, 8]:
                 arms.append(("alternative", cc["baseline"], 2, "-O2", {}))
+            if not a.m32 and case in [2, 6, 7, 8]:
+                arms.append(("packed", cc["baseline"], 3, "-O2", {}))
+                arms.append(("packed-gcc", cc["gcc"], 3, "-O2", {}))
             data = {
                 "objects": {},
                 "ns_per_call": {},
@@ -176,6 +255,7 @@ def main():
             receipt["cases"][name] = data
             executables = {}
             for label, compiler, variant, opt, extra in arms:
+                receipt["active_arm"] = f"{name}/{label}"
                 obj = artifacts / f"{case}-{label}.o"
                 asm = obj.with_suffix(".s")
                 exe = obj.with_suffix("")
@@ -194,6 +274,9 @@ def main():
                     [*common, "-S", HERE / "bounded_memory_kernels.c", "-o", asm],
                     env | extra,
                 )
+                require_mechanism(asm.read_text(), case, label, a.m32)
+                text = obj.with_suffix(".text")
+                checked(["objcopy", "--dump-section", f".text={text}", obj], env)
                 link = cc["icx"] if label == "icx" else cc["gcc"]
                 checked(
                     [
@@ -214,20 +297,33 @@ def main():
                 )
                 data["objects"][label] = {
                     "sha256": digest(obj),
+                    "assembly_sha256": digest(asm),
+                    "text_sha256": digest(text),
+                    "driver_sha256": digest(driver),
                     "symbol_bytes": int(symbol.split()[1], 16),
+                    "flags": common[1:],
+                    "env": extra,
+                    "link_driver": link,
                 }
                 executables[label] = exe
+            if case == 7:
+                # Same bytes separate a deliberately unchanged path from noisy
+                # per-process timings; this is NOT a license to hide wrong code.
+                data["unchanged_text"] = (
+                    data["objects"]["candidate"]["text_sha256"]
+                    == data["objects"]["baseline"]["text_sha256"]
+                )
             samples = {mode: {label: [] for label in executables} for mode in range(4)}
             for mode in range(4):
                 for exe in executables.values():
-                    sample([exe, mode], 4096, env)
+                    sample([exe], case, mode, 4096, env)
             for _ in range(a.rounds):
                 order = [(m, k) for m in range(4) for k in executables]
                 rng.shuffle(order)
                 data["order"].append(order)
                 for mode, label in order:
                     samples[mode][label].append(
-                        sample([executables[label], mode], a.passes, env)
+                        sample([executables[label]], case, mode, a.passes, env)
                     )
             for mode in range(4):
                 data["ns_per_call"][mode] = {
@@ -247,12 +343,8 @@ def main():
                     ),
                     flush=True,
                 )
+        receipt.pop("active_arm")
         receipt["complete"] = True
-    except Exception as error:
-        receipt["failure"] = f"{type(error).__name__}: {error}"
-        raise
-    finally:
-        output.write_text(json.dumps(receipt, indent=2) + "\n")
     print("PASS checked bounded-memory comparisons", output, flush=True)
 
 

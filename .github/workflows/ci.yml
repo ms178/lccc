@@ -4346,6 +4346,7 @@ jobs:
         # through tee so a failure attaches the gate's own diagnostics.
         fast_contracts() {
         trap 'rc=$?; printf "::error title=Fast contract failed::%s (exit %s)\n" "$BASH_COMMAND" "$rc"; exit "$rc"' ERR
+        python3 tests/regression/check_bounded_memory.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang "${CLANG:-clang-23}" --cross
         bash tests/regression/check_loop_store_motion.sh
         bash tests/regression/check_tls_runtime_oracle.sh
         # Dedicated-preheader transform, asserted on emitted assembly.

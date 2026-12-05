@@ -2073,6 +2073,8 @@ mod tests {
             for asm_edge in [false, true] {
                 for dead_block in [false, true] {
                     let mut f = IrFunction::new("live_phi".into(), IrType::I32, vec![], false);
+                    f.next_label = 4;
+                    f.next_value_id = 1;
                     let terminator = if switch {
                         Terminator::Switch {
                             val: Operand::Const(IrConst::I32(1)),

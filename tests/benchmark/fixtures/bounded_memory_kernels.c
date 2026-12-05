@@ -10,6 +10,9 @@
 #ifndef VARIANT
 #define VARIANT 0
 #endif
+#if VARIANT == 3 && (CASE == 2 || CASE == 7 || CASE == 8)
+#include <emmintrin.h>
+#endif
 
 __attribute__((noinline)) uint64_t query(const unsigned char *a, const unsigned char *b,
                                         size_t n, int c) {
@@ -45,7 +48,21 @@ __attribute__((noinline)) uint64_t query(const unsigned char *a, const unsigned 
 #else
 #define COUNT 31
 #endif
-#if VARIANT == 0
+#if VARIANT == 3
+    __m128i lo = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)a),
+                               _mm_loadu_si128((const __m128i *)b));
+    __m128i hi = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(a+COUNT-16)),
+                               _mm_loadu_si128((const __m128i *)(b+COUNT-16)));
+#if COUNT == 64
+    __m128i mid0 = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(a+16)),
+                                 _mm_loadu_si128((const __m128i *)(b+16)));
+    __m128i mid1 = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(a+32)),
+                                 _mm_loadu_si128((const __m128i *)(b+32)));
+    lo = _mm_and_si128(lo, mid0);
+    hi = _mm_and_si128(hi, mid1);
+#endif
+    return _mm_movemask_epi8(_mm_and_si128(lo, hi)) == 65535;
+#elif VARIANT == 0
     return memcmp(a, b, COUNT) == 0;
 #else
 #define DIFF(name, offset) uint64_t name, name##_r; \
@@ -106,6 +123,14 @@ __attribute__((noinline)) uint64_t query(const unsigned char *a, const unsigned 
     unsigned char needle = (unsigned char)c;
     const char *found = needle == 'a' ? text : needle == 'b' ? text+1 :
         needle == 'c' ? text+3 : needle == 128 ? text+4 : (const char *)0;
+#elif VARIANT == 3
+    /* Little-endian raw storage, including the high-bit fifth byte. The
+     * subtraction may mark bytes AFTER the first zero, never before it.
+     * Restrict the mask to the five searched bytes, and guard ctz(0). */
+    uint64_t spread = (uint64_t)(unsigned char)c * UINT64_C(0x0101010101010101);
+    uint64_t x = UINT64_C(0x8063616261) ^ spread;
+    uint64_t mask = (x - UINT64_C(0x0101010101010101)) & ~x & UINT64_C(0x8080808080);
+    return mask ? (uint64_t)(__builtin_ctzll(mask) / 8) + 1 : 0;
 #else
     unsigned char needle = (unsigned char)c;
     if (needle == 'a') return 1;
@@ -114,7 +139,7 @@ __attribute__((noinline)) uint64_t query(const unsigned char *a, const unsigned 
     if (needle == 128) return 5;
     return 0;
 #endif
-#if VARIANT != 2
+#if VARIANT != 2 && VARIANT != 3
     return found ? (uint64_t)(found-text)+1 : 0;
 #endif
 #else

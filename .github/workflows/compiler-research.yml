@@ -17,6 +17,14 @@ on:
       - 'tests/regression/builtin_*object_size*.c'
       - 'src/passes/library_fold.rs'
       - 'src/passes/library_fold/rewrite.rs'
+      - 'src/passes/library_fold/memory.rs'
+      - 'src/passes/library_fold_tests.rs'
+      - 'src/passes/cfg_simplify.rs'
+      - 'tests/regression/check_bounded_memory.py'
+      - 'tests/regression/fixtures/library_fold/bounded_memory*.c'
+      - 'tests/benchmark/measure_bounded_memory.py'
+      - 'tests/benchmark/fixtures/bounded_memory_*.c'
+      - 'tests/corpus/test_bounded_memory_measure.py'
       - 'tests/regression/check_object_size.py'
       - 'tests/benchmark/measure_bounded_scan.py'
       - 'tests/benchmark/fixtures/bounded_scan_driver.c'
@@ -228,6 +236,45 @@ jobs:
               assert len(text.encode()) <= 3900
               print('::notice title=Bounded scan budgets::' + text.replace('%', '%25'))
           PYSCAN
+      - name: Price bounded memory rules against exact current oracles
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          for profile in portable native; do
+            flags=()
+            if [[ "$profile" == native ]]; then flags+=(--native); fi
+            python3 scripts/ci_test_report.py -- python3 tests/benchmark/measure_bounded_memory.py \
+              --lccc target/fastbuild/lccc \
+              --baseline "$RUNNER_TEMP/research-main-target/fastbuild/lccc" \
+              --gcc gcc-16 --clang "$CLANG" --icx "$ICX" \
+              --rounds 11 "${flags[@]}" --json "results/research/memory-$profile.json"
+          done
+          python3 - <<'PYMEMORY'
+          import json
+          from pathlib import Path
+          for profile in ('portable', 'native'):
+              data = json.loads(Path(f'results/research/memory-{profile}.json').read_text())
+              assert data['complete'] and 'icx' in data['compilers'] and len(data['cases']) == 9
+              if profile == 'portable':
+                  identities = {'head': Path('results/research/candidate.sha').read_text().strip(),
+                                'baseline': Path('results/research/baseline.sha').read_text().strip(),
+                                'compilers': data['compilers']}
+                  text = json.dumps(identities, separators=(',', ':'))
+                  assert len(text.encode()) <= 3900
+                  print('::notice title=Bounded memory compiler identities::' + text.replace('%', '%25'))
+              for case, row in data['cases'].items():
+                  summary = {'profile': profile, 'case': case, 'cpu': data['cpu_model'],
+                             'rounds': data['rounds'], 'passes': data['passes'],
+                             'bytes': {k: v['symbol_bytes'] for k, v in row['objects'].items()},
+                             'candidate_ratios': {m: {k: [round(v['median'], 4),
+                                                         *[round(x, 4) for x in v['median_ci95']]]
+                                                      for k, v in rows.items()}
+                                                  for m, rows in row['paired_candidate_ratios'].items()}}
+                  text = json.dumps(summary, separators=(',', ':'))
+                  assert len(text.encode()) <= 3900
+                  print('::notice title=Bounded memory budgets::' + text.replace('%', '%25'))
+          PYMEMORY
       - name: Dual-mode native AVX API contracts with exact current tools
         timeout-minutes: 5
         shell: bash
