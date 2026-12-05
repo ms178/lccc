@@ -11,6 +11,11 @@ on:
       - 'src/passes/slp_vectorizer.rs'
       - 'src/passes/vectorize.rs'
       - 'src/passes/vectorize_prefix_scan.rs'
+      - 'src/passes/loop_unroll.rs'
+      - 'src/passes/loop_unroll_early_exit.rs'
+      - 'tests/benchmark/measure_bounded_scan.py'
+      - 'tests/benchmark/fixtures/bounded_scan_driver.c'
+      - 'tests/regression/zlib_compare256_guard.c'
       - 'src/backend/x86/codegen/intrinsics.rs'
       - 'src/backend/arm/codegen/intrinsics.rs'
       - 'scripts/benchmark_prefix_scans.py'
@@ -189,7 +194,7 @@ jobs:
           for profile in portable native; do
             flags=()
             if [[ "$profile" == native ]]; then flags+=(--native); fi
-            python3 tests/benchmark/measure_bounded_scan.py \
+            python3 scripts/ci_test_report.py -- python3 tests/benchmark/measure_bounded_scan.py \
               --lccc target/fastbuild/lccc \
               --baseline "$RUNNER_TEMP/research-main-target/fastbuild/lccc" \
               --gcc gcc-16 --clang "$CLANG" --icx "$ICX" \

@@ -9,6 +9,7 @@ scratch/CI artifacts, not checked-in engineering evidence.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -55,6 +56,29 @@ def summary(samples):
             'samples': samples}
 
 
+def measurement_env(source):
+    # Remove inherited experiments, not the authenticated runtime selected by
+    # ci_export_gcc_runtime.sh. A private sysroot is toolchain configuration.
+    env = {k: v for k, v in source.items()
+           if k == 'LCCC_SYSROOT' or not k.startswith(('CCC_', 'LCCC_'))}
+    env.update(CCC_VERIFY_IR='abort', CCC_VERIFY_REGALLOC='1')
+    return env
+
+
+@contextmanager
+def saved_record(output, record):
+    """Retain an explicitly incomplete receipt if compilation/correctness fails."""
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        yield
+    except Exception as error:
+        record['failure'] = f'{type(error).__name__}: {error}'
+        raise
+    finally:
+        output.write_text(json.dumps(record, indent=2) + '\n')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--lccc', default='target/fastbuild/lccc')
@@ -69,8 +93,7 @@ def main():
     args = ap.parse_args()
     if args.rounds < 9 or not 1 <= args.passes <= 10000000:
         raise ValueError('at least nine paired rounds and a valid positive work size are required')
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('CCC_', 'LCCC_'))}
-    env.update(CCC_VERIFY_IR='abort', CCC_VERIFY_REGALLOC='1')
+    env = measurement_env(os.environ)
     compilers = {'candidate': args.lccc, 'baseline': args.baseline,
                  'gcc': args.gcc, 'clang': args.clang}
     if args.icx:
@@ -102,7 +125,7 @@ def main():
               'compilers': identities, 'flags': flags, 'rounds': args.rounds, 'passes': args.passes,
               'source_sha256': digest(SOURCE), 'driver_sha256': digest(DRIVER), 'objects': {},
               'round_order': [], 'ns_per_call': {}, 'paired_candidate_ratios': {}}
-    with tempfile.TemporaryDirectory(prefix='lccc-scan-budgets-') as tmp:
+    with saved_record(args.json, record), tempfile.TemporaryDirectory(prefix='lccc-scan-budgets-') as tmp:
         p = Path(tmp)
         driver, guard, control = p / 'driver.o', p / 'guard.o', p / 'control.o'
         for src, obj in [(DRIVER, driver), (GUARD, guard)]:
@@ -112,6 +135,7 @@ def main():
         checked([compilers['gcc'], *flags, '-O2', '-c', control_src, '-o', control], env)
         executables = {}
         for name, cc, opt, extra in arms:
+            record['active_arm'] = name
             arm_env = env | extra
             obj, asm, exe = p / f'{name}.o', p / f'{name}.s', p / name
             common = [cc, *flags, opt, '-DPASSES=2', '-Dmain=benchmark_main']
@@ -141,6 +165,7 @@ def main():
                 record['objects'][name]['word_comparisons'] = count
                 record['objects'][name]['callee_saved_pushes'] = len(re.findall(r'^\s*pushq\b', kernel.group(), re.M))
             executables[name] = exe
+        record.pop('active_arm')
         samples = {mode: {name: [] for name in executables} for mode in MODES}
         # Warm every executable/distribution before collecting paired samples.
         for mode in range(4):
@@ -161,10 +186,7 @@ def main():
                 for name, values in samples[mode].items() if name != 'candidate'}
             print(mode, 'ns/call', ' '.join(f'{name}={statistics.median(v):.3f}' for name, v in samples[mode].items()))
         record['complete'] = True
-    output = Path(args.json)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(record, indent=2) + '\n')
-    print('PASS: exact values and guarded tails for every arm; paired timing samples saved to', output)
+    print('PASS: exact values and guarded tails for every arm; paired timing samples saved to', args.json)
 
 
 if __name__ == '__main__':

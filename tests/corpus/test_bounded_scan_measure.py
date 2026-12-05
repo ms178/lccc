@@ -1,6 +1,8 @@
 """The scan timing harness must reject wrong values and dirty compiler runs."""
 from pathlib import Path
 import sys
+import json
+import tempfile
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -28,6 +30,29 @@ class BoundedScanMeasureTests(unittest.TestCase):
             with patch.object(scan.subprocess, 'run', return_value=subprocess.CompletedProcess([], code, b'', stderr)):
                 with self.assertRaises(RuntimeError):
                     scan.checked(['compiler'], {})
+
+    def test_clean_environment_preserves_private_runtime_not_experiments(self):
+        source = {'PATH': '/tools', 'LD_LIBRARY_PATH': '/gcc/lib64',
+                  'LCCC_SYSROOT': '/reviewed/runtime', 'CCC_DISABLE_PASSES': 'early_exit_unroll',
+                  'CCC_EARLY_EXIT_UNROLL_FACTOR': '8', 'LCCC_FORCE_SSE2': '1',
+                  'LCCC_PGO_USE': '/stale/profile', 'CCC_VERIFY_IR': 'off'}
+        env = scan.measurement_env(source)
+        self.assertEqual(env, {'PATH': '/tools', 'LD_LIBRARY_PATH': '/gcc/lib64',
+                               'LCCC_SYSROOT': '/reviewed/runtime',
+                               'CCC_VERIFY_IR': 'abort', 'CCC_VERIFY_REGALLOC': '1'})
+        self.assertIn('CCC_DISABLE_PASSES', source)
+
+    def test_failed_run_keeps_an_incomplete_record_and_reraises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'nested' / 'failure.json'
+            record = {'complete': False, 'active_arm': 'icx', 'objects': {}}
+            with self.assertRaisesRegex(RuntimeError, 'bad checksum'):
+                with scan.saved_record(path, record):
+                    raise RuntimeError('bad checksum')
+            saved = json.loads(path.read_text())
+            self.assertFalse(saved['complete'])
+            self.assertEqual(saved['active_arm'], 'icx')
+            self.assertEqual(saved['failure'], 'RuntimeError: bad checksum')
 
     def test_summary_preserves_samples_and_reports_dispersion(self):
         samples = [1, 2, 3, 4, 5]

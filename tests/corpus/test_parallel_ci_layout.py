@@ -258,6 +258,11 @@ class ParallelLayout(unittest.TestCase):
                 'src/passes/slp_vectorizer.rs',
                 'src/passes/vectorize.rs',
                 'src/passes/vectorize_prefix_scan.rs',
+                'src/passes/loop_unroll.rs',
+                'src/passes/loop_unroll_early_exit.rs',
+                'tests/benchmark/measure_bounded_scan.py',
+                'tests/benchmark/fixtures/bounded_scan_driver.c',
+                'tests/regression/zlib_compare256_guard.c',
                 'src/backend/x86/codegen/intrinsics.rs',
                 'src/backend/arm/codegen/intrinsics.rs',
                 'scripts/benchmark_prefix_scans.py',
@@ -285,6 +290,11 @@ class ParallelLayout(unittest.TestCase):
         self.assertIn('scripts/restore_llvm_oracle_slice.py', steps[pin]['run'])
         self.assertIn('test "$("$clang" -dumpversion)" = 23.1.7', steps[pin]['run'])
         self.assertIn('echo "CLANG=$clang" >> "$GITHUB_ENV"', steps[pin]['run'])
+        scan = next(step for step in steps
+                    if step.get('name') == 'Price bounded scan budgets against exact current oracles')
+        self.assertIn('scripts/ci_test_report.py -- python3 tests/benchmark/measure_bounded_scan.py', scan['run'])
+        self.assertIn('--icx "$ICX"', scan['run'])
+        self.assertIn('for profile in portable native', scan['run'])
         cases = research['jobs']['evidence']['env']['RESEARCH_CASES']
         alternatives = [set(value.split(',')) for value in re.findall(r"'([a-z0-9_,]+)'", cases)
                         if ',' in value]
