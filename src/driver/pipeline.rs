@@ -1703,7 +1703,7 @@ impl Driver {
             source_manager.set_macro_expansions(macro_expansions);
             let mut lexer = Lexer::new(source_manager.get_content(file_id), file_id);
             lexer.set_gnu_extensions(self.gnu_extensions);
-            lexer.set_c23(self.c23_dialect());
+            lexer.set_language_revision(self.language_revision());
             let tokens = lexer.tokenize();
 
             // Parse.
@@ -2642,15 +2642,11 @@ impl Driver {
         }
         // Dialect-selected `__STDC_VERSION__`, applied BEFORE the user's
         // `-D`s so an explicit `-D__STDC_VERSION__=...` still wins.
-        preprocessor.set_c23(self.c23_dialect());
+        preprocessor.set_language_revision(self.language_revision());
         preprocessor.set_gnu_extensions(self.gnu_extensions);
         // Feature queries answer for the selected dialect, not for a
         // user-redefined __STDC_VERSION__ macro.  C89/C90 have no macro value.
-        let stdc = self
-            .stdc_version
-            .flatten()
-            .and_then(|v| v.trim_end_matches('L').parse::<u32>().ok())
-            .unwrap_or(0);
+        let stdc = self.language_revision();
         let pedantic_errors = self
             .effective_warning_config()
             .is_dialect_error(crate::common::error::WarningKind::Pedantic);
@@ -3326,7 +3322,7 @@ impl Driver {
         source_manager.set_macro_expansions(macro_expansions);
         let mut lexer = Lexer::new(source_manager.get_content(file_id), file_id);
         lexer.set_gnu_extensions(self.gnu_extensions);
-        lexer.set_c23(self.c23_dialect());
+        lexer.set_language_revision(self.language_revision());
         let tokens = lexer.tokenize();
         if time_phases {
             crate::common::cli_output::stderr_line(format_args!(
@@ -3510,7 +3506,8 @@ impl Driver {
             // resolved_i686_sse2() holds (same predicate as the frontend's
             // 16-byte whole-vector lowering above).  AVX/YMM/SSE4.1/AVX512
             // stay x86-64-only: x86_isa() pins them off for I686.
-            let i686_sse2_vec = self.target == Target::I686 && self.resolved_i686_sse2();
+            let i686_sse2_vec =
+                self.target == Target::I686 && self.resolved_i686_sse2() && !self.general_regs_only;
             crate::passes::vectorize::set_x86_simd_isa(
                 isa.simd || i686_sse2_vec,
                 self.target == Target::X86_64 && isa.avx,
@@ -3529,9 +3526,7 @@ impl Driver {
             // future admission path cannot offer an unlowerable op just
             // because SSE2 happens to be off.
             crate::passes::vectorize::set_x86_vec_i686_subset(
-                self.target == Target::I686
-                    && self.resolved_i686_sse()
-                    && !self.general_regs_only,
+                self.target == Target::I686 && self.resolved_i686_sse() && !self.general_regs_only,
             );
         }
         // SSE1 is a *separate* permission from the SSE2 SIMD gate above:
@@ -4022,27 +4017,9 @@ impl Driver {
             self.resolved_fp_contract(),
             self.math_errno,
             // Code-generation ISA permission — one struct shared with the
-            // backend (see backend::x86::isa for the policy). i686 joins the
-            // 128-bit SSE2 middle-end vectorizer when resolved_i686_sse2()
-            // holds: publish `simd` here so run_passes' per-TU refresh
-            // (which overwrites the lower_c_tu_to_ir set) keeps the gate open.
-            // AVX/YMM/SSE4.1 stay off for I686 (x86_isa() pins them); the
-            // backend's own packed-lowering ceiling reads resolved_i686_sse2
-            // independently and is unaffected by this middle-end bit.
-            {
-                let mut isa = self.x86_isa();
-                if self.target == Target::I686 && self.resolved_i686_sse2() {
-                    isa.simd = true;
-                }
-                isa
-            },
-            // SSE1 permission for run_passes' per-TU refresh: independent of
-            // the SSE2 `isa.simd` bit published above, so an SSE1-only i686
-            // TU keeps its typed F32 map grant across the re-set.
-            (self.target == Target::X86_64
-                || (self.target == Target::I686 && self.resolved_i686_sse()))
-                && !self.no_sse
-                && !self.general_regs_only,
+            // backend (see backend::x86::isa for the policy).
+            self.resolved_pass_x86_isa(),
+            self.resolved_pass_sse1(),
             self.target == Target::X86_64
                 && self.enable_avx
                 && !self.no_sse
@@ -6323,12 +6300,37 @@ impl Driver {
     }
 
     /// Whether the active dialect is C23 or later (c23/gnu23/c2x/gnu2x/c2y/gnu2y).
+    /// Middle-end vectorizer x86 ISA permission passed to `run_passes`.
+    /// Extends `self.x86_isa()` with 128-bit SSE2 vectorization on i686 when
+    /// `resolved_i686_sse2()` holds and `-mgeneral-regs-only` is not set.
+    fn resolved_pass_x86_isa(&self) -> crate::backend::x86::isa::X86Isa {
+        let mut isa = self.x86_isa();
+        if self.target == Target::I686 && self.resolved_i686_sse2() && !self.general_regs_only {
+            isa.simd = true;
+        }
+        isa
+    }
+
+    /// Middle-end SSE1 permission for `run_passes`, independent of the SSE2
+    /// bit so an SSE1-only i686 TU (`-msse -mno-sse2`) keeps its F32 maps.
+    fn resolved_pass_sse1(&self) -> bool {
+        (self.target == Target::X86_64 || (self.target == Target::I686 && self.resolved_i686_sse()))
+            && !self.no_sse
+            && !self.general_regs_only
+    }
+
     /// GCC 16.2's default is GNU C23 (`__STDC_VERSION__` 202311L); an explicit
     /// older `-std=` selects its own mode. Lexer keywords, `#if true`, `auto`
     /// type inference and the other C23-only meanings key off this one fact.
+    pub(crate) fn language_revision(&self) -> u32 {
+        self.stdc_version
+            .flatten()
+            .and_then(|v| v.trim_end_matches('L').parse::<u32>().ok())
+            .unwrap_or(0)
+    }
+
     pub(crate) fn c23_dialect(&self) -> bool {
-        matches!(self.stdc_version, Some(Some(v))
-            if v.trim_end_matches('L').parse::<u32>().is_ok_and(|n| n >= 202311))
+        self.language_revision() >= 202311
     }
 }
 #[cfg(test)]

@@ -123,7 +123,8 @@ impl MoveSize {
 /// Check if two byte ranges `[a, a+a_size)` and `[b, b+b_size)` overlap.
 #[inline]
 fn ranges_overlap(a_off: i32, a_size: i32, b_off: i32, b_size: i32) -> bool {
-    a_off < b_off + b_size && b_off < a_off + a_size
+    let (a, asz, b, bsz) = (a_off as i64, a_size as i64, b_off as i64, b_size as i64);
+    a < b + bsz && b < a + asz
 }
 
 #[derive(Clone, Copy)]
@@ -3007,13 +3008,10 @@ fn forward_immediate_slot_loads(store: &mut LineStore, infos: &mut [LineInfo]) -
     changed
 }
 
-
 /// 16-byte move mnemonics whose register operand is an XMM and whose memory
 /// operand may be a frame slot.  `movss`/`movsd` are deliberately absent:
 /// they touch 4/8 bytes and have their own width-sensitive rules.
-const XMM_SLOT_MOVES: &[&str] = &[
-    "movups", "movaps", "movdqu", "movdqa", "movupd", "movapd",
-];
+const XMM_SLOT_MOVES: &[&str] = &["movups", "movaps", "movdqu", "movdqa", "movupd", "movapd"];
 
 /// Parse `movups %xmmN, OFF(%esp)` / `movups OFF(%ebp), %xmmN`.
 ///
@@ -3033,8 +3031,7 @@ fn parse_xmm_slot_move(s: &str) -> Option<(bool, &str, i32)> {
     if rest == s {
         return None;
     }
-    let Some(comma) = crate::backend::peephole_common::last_top_level_comma(rest.as_bytes())
-    else {
+    let Some(comma) = crate::backend::peephole_common::last_top_level_comma(rest.as_bytes()) else {
         return None;
     };
     let lhs = rest[..comma].trim();
@@ -3104,6 +3101,35 @@ fn line_reads_xmm_not_writes(s: &str, name: &str) -> bool {
     true
 }
 
+/// Does this line write XMM register `name` without reading it (a pure
+/// overwrite)?  Two-operand SSE arithmetic (`addps %xmm1, %xmm1`) reads the
+/// incoming value, so only register/memory moves count: `movaps %xmm0,
+/// %xmm1` and `movups (%eax), %xmm1` overwrite without reading.  A
+/// self-move (`movaps %xmm1, %xmm1`) reads, and single-operand forms fail
+/// closed.  Liveness proofs that need "the incoming value is dead" must
+/// use this, not [`line_writes_xmm`] — the latter also fires for RMW.
+fn line_purely_overwrites_xmm(s: &str, name: &str) -> bool {
+    if !line_writes_xmm(s, name) {
+        return false;
+    }
+    let Some(mn) = s.split_whitespace().next() else {
+        return false;
+    };
+    if !mn.starts_with("mov") {
+        return false;
+    }
+    let Some(comma) = crate::backend::peephole_common::last_top_level_comma(s.as_bytes()) else {
+        return false;
+    };
+    s[..comma].trim() != name
+}
+
+/// Does this line read XMM register `name` (including read-modify-write)?
+/// Any mention that is not a pure overwrite reads the incoming value.
+fn line_reads_xmm(s: &str, name: &str) -> bool {
+    s.contains(name) && !line_purely_overwrites_xmm(s, name)
+}
+
 /// Forward `movups %xmmN, SLOT` … `movups SLOT, %xmmM` when the window leaves
 /// both `%xmmN` and `SLOT` untouched.
 ///
@@ -3122,21 +3148,21 @@ fn line_reads_xmm_not_writes(s: &str, name: &str) -> bool {
 /// address could alias).  A `call` is a barrier: it clobbers every caller-
 /// saved XMM.
 fn forward_xmm_slot_loads(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
-    if std::env::var("CCC_NO_XMM_SLOT_FORWARD").is_ok() {
-        return false;
-    }
     let len = infos.len();
     let mut changed = false;
     const WINDOW: usize = 48;
+    let extents = function_extents(store, infos);
 
     for i in 0..len {
         if infos[i].is_nop() {
             continue;
         }
-        let s_i = trimmed(store, &infos[i], i).to_string();
+        let s_i = data_ebp_view(trimmed(store, &infos[i], i), infos[i].ebp_gpr);
         let Some((true, src_xmm, slot)) = parse_xmm_slot_move(&s_i) else {
             continue;
         };
+        let src_xmm = src_xmm.to_owned();
+        drop(s_i);
         // Only the scalar XMM0..XMM7 homes the map lowering uses; a wider
         // name would not compare equal to a later load anyway, but bail
         // early so a future AVX spelling cannot slip through unexamined.
@@ -3154,17 +3180,25 @@ fn forward_xmm_slot_loads(store: &mut LineStore, infos: &mut [LineInfo]) -> bool
             if infos[j].is_barrier() {
                 break;
             }
-            let s_j = trimmed(store, &infos[j], j).to_string();
+            let s_j = data_ebp_view(trimmed(store, &infos[j], j), infos[j].ebp_gpr);
 
             // Identify the line BEFORE the clobber test: the reload we are
             // about to forward *is* a write to `src_xmm` (its destination),
             // and treating it as a kill made same-reg forwarding dead for
             // every `movups SLOT, %xmm0` the map lowering emits.
-            match parse_xmm_slot_move(&s_j) {
+            let slot_move = parse_xmm_slot_move(&s_j)
+                .map(|(is_store, reg, slot)| (is_store, reg.to_owned(), slot));
+            match slot_move {
                 Some((false, dst_xmm, load_slot)) if load_slot == slot => {
+                    // Reclaim the spill immediately when this is the slot's
+                    // only read and no address escaped; otherwise retain it
+                    // for the conservative whole-function dead-store pass.
+                    let reclaim_spill = extents.iter().any(|&(fs, fe)| i >= fs && i < fe)
+                        && slot_exclusive_to_pair(store, infos, &extents, slot, i, j);
                     // The reload we can forward.
                     if dst_xmm == src_xmm {
                         // Same register: pure no-op.
+                        drop(s_j);
                         infos[j].kind = LineKind::Nop;
                         changed = true;
                     } else {
@@ -3172,8 +3206,13 @@ fn forward_xmm_slot_loads(store: &mut LineStore, infos: &mut [LineInfo]) -> bool
                         // `movaps` is the canonical SSE spelling; both are
                         // 3-byte reg,reg and neither checks alignment for
                         // register operands.
+                        drop(s_j);
                         store.replace(j, format!("    movaps {src_xmm}, {dst_xmm}"));
                         infos[j] = classify_line_ctx(store.get(j), infos[j].ebp_gpr);
+                        changed = true;
+                    }
+                    if reclaim_spill {
+                        infos[i].kind = LineKind::Nop;
                         changed = true;
                     }
                     j += 1;
@@ -3205,7 +3244,7 @@ fn forward_xmm_slot_loads(store: &mut LineStore, infos: &mut [LineInfo]) -> bool
                     // Not an XMM slot move.  Any write to the source XMM
                     // kills the forwarded value (a *different* register's
                     // reload was handled above).
-                    if line_writes_xmm(&s_j, src_xmm) {
+                    if line_writes_xmm(&s_j, &src_xmm) {
                         break;
                     }
                     // Any indirect access could alias the slot.
@@ -3215,17 +3254,17 @@ fn forward_xmm_slot_loads(store: &mut LineStore, infos: &mut [LineInfo]) -> bool
                     // A GP store to the same frame location would clobber —
                     // parse it with the shared frame-offset helper and
                     // compare biased keys.
-                    let off = parse_ebp_offset_in_line(&s_j);
+                    let view_j = data_ebp_view(&s_j, infos[j].ebp_gpr);
+                    let off = parse_ebp_offset_in_line(&view_j);
                     if off != EBP_OFFSET_NONE {
                         // Only a WRITE to that offset kills; reads are fine.
                         // AT&T: memory operand last ⇒ write.
-                        let last = crate::backend::peephole_common::last_top_level_comma(
-                            s_j.as_bytes(),
-                        )
-                        .map(|c| s_j[c + 1..].trim())
-                        .unwrap_or("");
+                        let last =
+                            crate::backend::peephole_common::last_top_level_comma(s_j.as_bytes())
+                                .map(|c| s_j[c + 1..].trim())
+                                .unwrap_or("");
                         let writes_mem = last.contains('(');
-                        if writes_mem && off == slot {
+                        if writes_mem && ranges_overlap(off, 16, slot, 16) {
                             break;
                         }
                     }
@@ -3277,9 +3316,6 @@ fn forward_xmm_slot_loads(store: &mut LineStore, infos: &mut [LineInfo]) -> bool
 /// * `%xmm1` is dead at the `c` load — either never mentioned earlier in
 ///   the extent, or last written before it with no intervening read.
 fn forward_xmm_map_operands(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
-    if std::env::var("CCC_NO_XMM_MAP_FOLD").is_ok() {
-        return false;
-    }
     let len = infos.len();
     let mut changed = false;
 
@@ -3295,7 +3331,7 @@ fn forward_xmm_map_operands(store: &mut LineStore, infos: &mut [LineInfo]) -> bo
             continue;
         }
         // Anchor: `movups %xmm0, P` — spill of the value already in xmm0.
-        let s0 = trimmed(store, &infos[i], i).to_string();
+        let s0 = data_ebp_view(trimmed(store, &infos[i], i), infos[i].ebp_gpr);
         let Some((true, src0, slot_p)) = parse_xmm_slot_move(&s0) else {
             i += 1;
             continue;
@@ -3325,7 +3361,8 @@ fn forward_xmm_map_operands(store: &mut LineStore, infos: &mut [LineInfo]) -> bo
                 gp_ok = false;
                 break;
             }
-            let off = parse_ebp_offset_in_line(sk);
+            let sk_view = data_ebp_view(sk, infos[k].ebp_gpr);
+            let off = parse_ebp_offset_in_line(&sk_view);
             if off != EBP_OFFSET_NONE {
                 let last = crate::backend::peephole_common::last_top_level_comma(sk.as_bytes())
                     .map(|c| sk[c + 1..].trim())
@@ -3346,7 +3383,7 @@ fn forward_xmm_map_operands(store: &mut LineStore, infos: &mut [LineInfo]) -> bo
         // MEM is a register-indirect address (`(%eax)`), not a frame slot, so
         // `parse_xmm_slot_move` (frame-slot only) cannot see it; match any
         // packed load into `%xmm0` and keep the operand text for the rewrite.
-        let s_load = trimmed(store, &infos[k], k).to_string();
+        let s_load = data_ebp_view(trimmed(store, &infos[k], k), infos[k].ebp_gpr);
         let Some(dst_load) = parse_xmm_mem_load_dst(&s_load) else {
             i += 1;
             continue;
@@ -3357,12 +3394,12 @@ fn forward_xmm_map_operands(store: &mut LineStore, infos: &mut [LineInfo]) -> bo
         }
 
         // Next: spill of the second operand.
-        let k1 = next_insn(infos, k + 1);
-        if k1 >= len {
+        let k1 = next_same_block_insn(infos, k + 1);
+        if k1 == usize::MAX || k1 >= len {
             i += 1;
             continue;
         }
-        let s_spill2 = trimmed(store, &infos[k1], k1).to_string();
+        let s_spill2 = data_ebp_view(trimmed(store, &infos[k1], k1), infos[k1].ebp_gpr);
         let Some((true, src_spill2, slot_c)) = parse_xmm_slot_move(&s_spill2) else {
             i += 1;
             continue;
@@ -3373,16 +3410,24 @@ fn forward_xmm_map_operands(store: &mut LineStore, infos: &mut [LineInfo]) -> bo
         }
 
         // Reload P into xmm0, reload C into xmm1, then the binop.
-        let k2 = next_insn(infos, k1 + 1);
-        let k3 = next_insn(infos, k2 + 1);
-        let k4 = next_insn(infos, k3 + 1);
-        if k4 >= len {
+        let k2 = next_same_block_insn(infos, k1 + 1);
+        if k2 == usize::MAX {
             i += 1;
             continue;
         }
-        let s_rp = trimmed(store, &infos[k2], k2).to_string();
-        let s_rc = trimmed(store, &infos[k3], k3).to_string();
-        let s_bin = trimmed(store, &infos[k4], k4).to_string();
+        let k3 = next_same_block_insn(infos, k2 + 1);
+        if k3 == usize::MAX {
+            i += 1;
+            continue;
+        }
+        let k4 = next_same_block_insn(infos, k3 + 1);
+        if k4 == usize::MAX || k4 >= len {
+            i += 1;
+            continue;
+        }
+        let s_rp = data_ebp_view(trimmed(store, &infos[k2], k2), infos[k2].ebp_gpr);
+        let s_rc = data_ebp_view(trimmed(store, &infos[k3], k3), infos[k3].ebp_gpr);
+        let s_bin = trimmed(store, &infos[k4], k4);
         let Some((false, dst_rp, slot_rp)) = parse_xmm_slot_move(&s_rp) else {
             i += 1;
             continue;
@@ -3391,11 +3436,7 @@ fn forward_xmm_map_operands(store: &mut LineStore, infos: &mut [LineInfo]) -> bo
             i += 1;
             continue;
         };
-        if dst_rp != "%xmm0"
-            || dst_rc != "%xmm1"
-            || slot_rp != slot_p
-            || slot_rc != slot_c
-        {
+        if dst_rp != "%xmm0" || dst_rc != "%xmm1" || slot_rp != slot_p || slot_rc != slot_c {
             i += 1;
             continue;
         }
@@ -3426,10 +3467,11 @@ fn forward_xmm_map_operands(store: &mut LineStore, infos: &mut [LineInfo]) -> bo
         // by the exclusivity check), both reloads.
         // `s_load` is the full line (`movups (%eax), %xmm0`); the rewrite
         // needs only the memory operand, not a second mnemonic.
-        store.replace(
-            k,
-            format!("    movups {}, %xmm1", packed_load_mem_operand(&s_load)),
-        );
+        let Some(mem_op) = packed_load_mem_operand(&s_load) else {
+            i += 1;
+            continue;
+        };
+        store.replace(k, format!("    movups {mem_op}, %xmm1"));
         infos[k] = classify_line_ctx(store.get(k), infos[k].ebp_gpr);
         infos[i].kind = LineKind::Nop; // spill P — xmm0 never leaves
         infos[k1].kind = LineKind::Nop; // spill C — loaded straight to xmm1
@@ -3473,8 +3515,13 @@ fn parse_xmm_mem_load_dst(s: &str) -> Option<&str> {
 /// lowering emits with that exact operand order.
 fn is_xmm_binop(s: &str) -> bool {
     const OPS: &[&str] = &[
-        "addps", "subps", "mulps", "divps", "andps", "orps", "xorps", "minps", "maxps",
-        "addpd", "subpd", "mulpd", "divpd", "andpd", "orpd", "xorpd", "minpd", "maxpd",
+        "addps", "subps", "mulps", "divps", "andps", "orps", "xorps", "minps", "maxps", "addpd",
+        "subpd", "mulpd", "divpd", "andpd", "orpd", "xorpd", "minpd", "maxpd",
+        // SSE2 packed integer ops the i686 vector lowering emits for
+        // integer maps (same `%xmm1, %xmm0` shape).
+        "paddb", "paddw", "paddd", "paddq", "psubb", "psubw", "psubd", "psubq", "pand", "pandn",
+        "por", "pxor", "pmullw", "pmuludq", "pminub", "pmaxub", "pminsw", "pmaxsw", "psubusb",
+        "psubusw", "psubsb", "psubsw",
     ];
     let mut it = s.split_whitespace();
     let Some(mn) = it.next() else { return false };
@@ -3486,23 +3533,21 @@ fn is_xmm_binop(s: &str) -> bool {
 }
 
 /// The memory operand text of a load (`(a)` from `movups (a), %xmm0`).
-fn memory_operand_of(s: &str) -> &str {
-    let comma = crate::backend::peephole_common::last_top_level_comma(s.as_bytes())
-        .expect("binop/load line has a comma");
-    s[..comma].trim()
+fn memory_operand_of(s: &str) -> Option<&str> {
+    let comma = crate::backend::peephole_common::last_top_level_comma(s.as_bytes())?;
+    Some(s[..comma].trim())
 }
 
 /// Memory operand of a packed load, stripping the mnemonic first:
 /// `movups (%eax), %xmm0` → `(%eax)`.  [`memory_operand_of`] alone would
 /// return `movups (%eax)`, which format!s into a doubled mnemonic.
-fn packed_load_mem_operand(s: &str) -> &str {
+fn packed_load_mem_operand(s: &str) -> Option<&str> {
     for mn in XMM_SLOT_MOVES {
         if let Some(r) = s.strip_prefix(*mn) {
             if r.starts_with(' ') {
                 let rest = r.trim_start();
-                let comma = crate::backend::peephole_common::last_top_level_comma(rest.as_bytes())
-                    .expect("packed load has a comma");
-                return rest[..comma].trim();
+                let comma = crate::backend::peephole_common::last_top_level_comma(rest.as_bytes())?;
+                return Some(rest[..comma].trim());
             }
         }
     }
@@ -3512,6 +3557,19 @@ fn packed_load_mem_operand(s: &str) -> &str {
 /// True when every read of `slot` in `[start, end)` other than the store at
 /// `store_idx` and the load at `load_idx` is absent — i.e. the pair is the
 /// slot's only consumer, so deleting both is safe.
+///
+/// Soundness notes:
+/// * `%ebp` is a frame base only where the prologue establishes it; under
+///   `-fomit-frame-pointer` a `(%ebp)` operand is a pointer deref, so every
+///   parse goes through [`data_ebp_view`] with the line's `ebp_gpr` flag.
+/// * `%esp`-relative offsets are normalized to a frame-anchored coordinate
+///   (offset − sp_down, tracked through push/pop/subl/addl $imm,%esp) so
+///   the same slot compares equal across ESP motion; an unsound walk
+///   (call, unbalanced label, opaque ESP write) fails closed.
+/// * Any indirect memory access (a taken slot address could alias) or any
+///   16-byte-overlapping access disqualifies: the vector slot is 16 bytes,
+///   so a GP store into its middle (`slot+4`) is a use even though its
+///   offset differs from `slot`.
 fn slot_exclusive_to_pair(
     store: &LineStore,
     infos: &[LineInfo],
@@ -3520,26 +3578,135 @@ fn slot_exclusive_to_pair(
     store_idx: usize,
     load_idx: usize,
 ) -> bool {
-    let (fs, fe) = match extents.iter().find(|&&(s, e)| store_idx >= s && store_idx < e) {
+    let (fs, fe) = match extents
+        .iter()
+        .find(|&&(s, e)| store_idx >= s && store_idx < e)
+    {
         Some(&(s, e)) => (s, e),
         None => return false,
+    };
+    let is_esp = slot >= ESP_SLOT_BIAS;
+    // Normalize each ESP reference to the function-entry stack coordinate:
+    // effective = displacement - bytes_subtracted_from_ESP. A control-flow
+    // edge or call makes a linear walk insufficient, so fail closed.
+    let mut sp_down: i64 = 0;
+    let mut frame_depth: Option<i64> = None;
+    let mut norm: Vec<i32> = vec![0; fe - fs];
+    for i in fs..fe {
+        if infos[i].is_nop() {
+            continue;
+        }
+        let s = trimmed(store, &infos[i], i);
+        norm[i - fs] = sp_down as i32;
+        match infos[i].kind {
+            LineKind::Push { .. } => sp_down += 4,
+            LineKind::Pop { .. } => sp_down -= 4,
+            LineKind::Label => {
+                if is_esp && sp_down != 0 && frame_depth != Some(sp_down) {
+                    return false;
+                }
+            }
+            // Calls preserve the caller's ESP. A stack address passed to a
+            // callee is separately rejected by the escape checks below.
+            LineKind::Call | LineKind::Jmp | LineKind::CondJmp => {}
+            _ => {
+                if let Some(rest) = s.strip_prefix("subl $") {
+                    if let Some(n) = rest
+                        .strip_suffix(", %esp")
+                        .and_then(|v| v.parse::<i64>().ok())
+                    {
+                        sp_down += n;
+                        frame_depth.get_or_insert(sp_down);
+                        continue;
+                    }
+                }
+                if let Some(rest) = s.strip_prefix("addl $") {
+                    if let Some(n) = rest
+                        .strip_suffix(", %esp")
+                        .and_then(|v| v.parse::<i64>().ok())
+                    {
+                        sp_down -= n;
+                        continue;
+                    }
+                }
+                if matches!(infos[i].kind, LineKind::Other { dest_reg } if dest_reg == REG_ESP)
+                    || (s.contains("%esp") && !s.contains("(%esp)"))
+                {
+                    if is_esp {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    let normalize = |off: i32, idx: usize| -> i32 {
+        if off >= ESP_SLOT_BIAS {
+            off - ESP_SLOT_BIAS - norm[idx - fs]
+        } else {
+            off
+        }
+    };
+    let slot_norm = if is_esp {
+        slot - ESP_SLOT_BIAS - norm[store_idx - fs]
+    } else {
+        slot
     };
     for idx in fs..fe {
         if idx == store_idx || idx == load_idx || infos[idx].is_nop() {
             continue;
         }
         let s = trimmed(store, &infos[idx], idx);
-        // Any mention of the biased slot key as a frame offset is a use.
-        let off = parse_ebp_offset_in_line(s);
-        if off != EBP_OFFSET_NONE && off == slot {
+        let view = data_ebp_view(s, infos[idx].ebp_gpr);
+        if infos[idx].kind == LineKind::InlineAsm
+            || view.starts_with("pushl %esp")
+            || (!infos[idx].ebp_gpr && view.starts_with("pushl %ebp"))
+        {
+            return false;
+        }
+        // Indexed stack references have no single statically known slot.
+        // Ordinary pointer-based array accesses are fine unless the frame
+        // address escaped (checked below).
+        if (view.contains("(%esp,") || view.contains("(%ebp,")) && infos[idx].has_indirect_mem {
+            return false;
+        }
+        // A frame address can escape through LEA or raw frame-pointer data
+        // flow; without proving all aliases, the slot is not exclusive.
+        let takes_stack_address = (view.starts_with("leal ")
+            && (view.contains("(%esp)") || view.contains("(%ebp)")))
+            || (view.contains("%esp")
+                && !view.contains("(%esp)")
+                && !view.starts_with("subl $")
+                && !view.starts_with("addl $")
+                && view != "movl %esp, %ebp"
+                && view != "movl %ebp, %esp"
+                && !matches!(
+                    infos[idx].kind,
+                    LineKind::Push { .. } | LineKind::Pop { .. }
+                ))
+            || (!infos[idx].ebp_gpr
+                && view.contains("%ebp")
+                && !view.contains("(%ebp)")
+                && view != "movl %esp, %ebp"
+                && view != "movl %ebp, %esp"
+                && !matches!(
+                    infos[idx].kind,
+                    LineKind::Push { .. } | LineKind::Pop { .. }
+                ));
+        if takes_stack_address {
+            return false;
+        }
+        // XMM slot moves touch 16 bytes.
+        if let Some((_, _, mov_slot)) = parse_xmm_slot_move(&view) {
+            if ranges_overlap(normalize(mov_slot, idx), 16, slot_norm, 16) {
+                return false;
+            }
+        }
+        // Any other frame access: assume up to 8 bytes (movq maximum).
+        let off = parse_ebp_offset_in_line(&view);
+        if off != EBP_OFFSET_NONE && ranges_overlap(normalize(off, idx), 8, slot_norm, 16) {
             // A pure read would still force us to keep the spill; treat
             // any use as disqualifying — the fold is an optimization.
             return false;
-        }
-        if let Some((_, _, mov_slot)) = parse_xmm_slot_move(s) {
-            if mov_slot == slot {
-                return false;
-            }
         }
     }
     true
@@ -3573,9 +3740,7 @@ fn xmm_dead_at(
     // The instruction at `at` is the load we are about to retarget; if it
     // itself reads `%xmm1` (read-modify-write shapes), the incoming value
     // is consumed in place and must not be clobbered.
-    if !infos[at].is_nop()
-        && line_reads_xmm_not_writes(trimmed(store, &infos[at], at), "%xmm1")
-    {
+    if !infos[at].is_nop() && line_reads_xmm(trimmed(store, &infos[at], at), "%xmm1") {
         return false;
     }
     let _ = fs;
@@ -3590,11 +3755,11 @@ fn xmm_dead_at(
             return false;
         }
         let s = trimmed(store, &infos[idx], idx);
-        if line_writes_xmm(s, "%xmm1") {
+        if line_purely_overwrites_xmm(s, "%xmm1") {
             return true; // overwritten before any read: incoming value dead
         }
-        if line_reads_xmm_not_writes(s, "%xmm1") {
-            return false; // read before overwrite: incoming value live
+        if line_reads_xmm(s, "%xmm1") {
+            return false; // read (incl. RMW) before overwrite: incoming live
         }
     }
     true // `%xmm1` never mentioned after `at`: incoming value dead
@@ -5316,6 +5481,26 @@ fn next_insn(infos: &[LineInfo], from: usize) -> usize {
         k += 1;
     }
     k
+}
+
+/// Next line index that carries an instruction in the same basic block:
+/// like [`next_insn`] but returns `usize::MAX` when a barrier (label, jump,
+/// call, push/pop, `%esp` write) intervenes.  Multi-line folds that must
+/// stay within one block (the XMM map fold) use this so a label between
+/// the spill and the binop cannot be stepped over.
+fn next_same_block_insn(infos: &[LineInfo], from: usize) -> usize {
+    let mut k = from;
+    while k < infos.len() {
+        if infos[k].is_nop() || infos[k].kind == LineKind::Empty {
+            k += 1;
+            continue;
+        }
+        if infos[k].is_barrier() {
+            return usize::MAX;
+        }
+        return k;
+    }
+    usize::MAX
 }
 
 /// `movl A, B` -> ("A", "B").
@@ -14815,19 +15000,15 @@ fn eliminate_never_read_stores_range(
                     // `eliminate_never_read_stores` could never reclaim the
                     // round-trips the XMM forwarder had already drained.
                     let pure_store = {
-                        let after = crate::backend::peephole_common::last_top_level_comma(
-                            s.as_bytes(),
-                        )
-                        .map(|c| s[c + 1..].trim())
-                        .unwrap_or("");
-                        let before = crate::backend::peephole_common::last_top_level_comma(
-                            s.as_bytes(),
-                        )
-                        .map(|c| s[..c].trim())
-                        .unwrap_or(s);
-                        after.contains('(')
-                            && !before.contains('(')
-                            && (s.starts_with("mov") || s.starts_with("mov"))
+                        let after =
+                            crate::backend::peephole_common::last_top_level_comma(s.as_bytes())
+                                .map(|c| s[c + 1..].trim())
+                                .unwrap_or("");
+                        let before =
+                            crate::backend::peephole_common::last_top_level_comma(s.as_bytes())
+                                .map(|c| s[..c].trim())
+                                .unwrap_or(s);
+                        after.contains('(') && !before.contains('(') && s.starts_with("mov")
                     };
                     if !pure_store {
                         // Conservatively treat as a 16-byte read. 4 bytes (the

@@ -20384,7 +20384,30 @@ fn map_dynamic_i64_byte_limit(
     .then(|| i64::MAX / i64::from(elem_size))
 }
 
+fn map_dynamic_i686_32_byte_limit(
+    iv_ty: IrType,
+    limit: &Operand,
+    op: IrCmpOp,
+    elem_size: u32,
+) -> Option<(i64, bool)> {
+    if !x86_vec_i686_subset() || !matches!(limit, Operand::Value(_)) || elem_size <= 1 {
+        return None;
+    }
+    match (iv_ty, op) {
+        (IrType::I32, IrCmpOp::Slt) => Some((i64::from(i32::MAX) / i64::from(elem_size), true)),
+        (IrType::U32, IrCmpOp::Ult) => Some((i64::from(u32::MAX) / i64::from(elem_size), false)),
+        _ => None,
+    }
+}
+
 fn map_offset_proof_limit(iv_ty: IrType, limit: &Operand, op: IrCmpOp, elem_size: u32) -> Operand {
+    if let Some((n, signed)) = map_dynamic_i686_32_byte_limit(iv_ty, limit, op, elem_size) {
+        return Operand::Const(if signed {
+            IrConst::I32(n as i32)
+        } else {
+            IrConst::I32(n as u32 as i32)
+        });
+    }
     map_dynamic_u64_byte_limit(iv_ty, limit, op, elem_size)
         .or_else(|| map_dynamic_i64_byte_limit(iv_ty, limit, op, elem_size))
         .map_or_else(|| limit.clone(), |n| Operand::Const(IrConst::I64(n)))
@@ -20439,6 +20462,62 @@ fn guard_map_quotient(
         true_val: Operand::Value(upper_selected),
         false_val: Operand::Const(IrConst::I64(0)),
         ty: IrType::I64,
+    });
+    Operand::Value(selected)
+}
+
+/// i686 keeps an I32/U32 byte IV in one machine word. Cap the packed quotient
+/// to the largest source trip count whose byte endpoint fits that carrier;
+/// otherwise execute zero packed iterations and let the exact scalar mirror
+/// process the original loop.
+fn guard_map_quotient_i686_32(
+    limit: Value,
+    quotient: Operand,
+    max_trip: i64,
+    signed: bool,
+    ty: IrType,
+    instructions: &mut Vec<Instruction>,
+    next_value_id: &mut u32,
+) -> Operand {
+    debug_assert!(matches!(ty, IrType::I32 | IrType::U32));
+    let upper_safe = Value(*next_value_id);
+    let upper_selected = Value(*next_value_id + 1);
+    *next_value_id += 2;
+    let max_const = IrConst::I32(max_trip as i32);
+    let zero = Operand::Const(IrConst::I32(0));
+    instructions.push(Instruction::Cmp {
+        dest: upper_safe,
+        op: if signed { IrCmpOp::Sle } else { IrCmpOp::Ule },
+        lhs: Operand::Value(limit),
+        rhs: Operand::Const(max_const),
+        ty,
+    });
+    instructions.push(Instruction::Select {
+        dest: upper_selected,
+        cond: Operand::Value(upper_safe),
+        true_val: quotient,
+        false_val: zero,
+        ty,
+    });
+    if !signed {
+        return Operand::Value(upper_selected);
+    }
+    let nonnegative = Value(*next_value_id);
+    let selected = Value(*next_value_id + 1);
+    *next_value_id += 2;
+    instructions.push(Instruction::Cmp {
+        dest: nonnegative,
+        op: IrCmpOp::Sge,
+        lhs: Operand::Value(limit),
+        rhs: zero,
+        ty,
+    });
+    instructions.push(Instruction::Select {
+        dest: selected,
+        cond: Operand::Value(nonnegative),
+        true_val: Operand::Value(upper_selected),
+        false_val: zero,
+        ty,
     });
     Operand::Value(selected)
 }
@@ -28124,6 +28203,29 @@ fn dynamic_map_byte_limit_supported(iv_ty: IrType, elem_size: u32) -> bool {
         && (!matches!(iv_ty, IrType::I64 | IrType::U64) || elem_size == 1)
 }
 
+fn constant_map_byte_limit_for_carrier(
+    divided_limit: IrConst,
+    iv_ty: IrType,
+    signed: bool,
+    stride_bytes: u64,
+    byte_iv_ty: IrType,
+) -> Option<Operand> {
+    if matches!(byte_iv_ty, IrType::I32 | IrType::U32) {
+        let trips = integer_const_in_cmp_domain(divided_limit, iv_ty, signed)?;
+        let byte_limit = trips.checked_mul(i128::from(stride_bytes))?;
+        return if signed {
+            i32::try_from(byte_limit)
+                .ok()
+                .map(|value| Operand::Const(IrConst::I32(value)))
+        } else {
+            u32::try_from(byte_limit)
+                .ok()
+                .map(|value| Operand::Const(IrConst::I32(value as i32)))
+        };
+    }
+    constant_map_byte_limit(divided_limit, iv_ty, signed, stride_bytes)
+}
+
 fn constant_map_byte_limit(
     divided_limit: IrConst,
     iv_ty: IrType,
@@ -33580,12 +33682,9 @@ fn transform_map_vector(
         };
         Some((vec_op, imm))
     };
-    let blendv_op = if x86_vec_i686_subset() {
-        // i686 has no blendv lowering (SSE4.1 blendv* / VEX vpblendvb);
-        // Select-shaped map trees fail closed through map_tree_ops_available
-        // and stay scalar rather than ICE in the emitter.
-        None
-    } else {
+    let blendv_op = {
+        // The i686 backend lowers these value-form blends with SSE2 bitwise
+        // operations; no SSE4.1/VEX instruction is required.
         match (pattern.elem_ty, avx2) {
             (IrType::F64, true) => Some(IntrinsicOp::VecBlendvF64x4),
             (IrType::F64, false) => Some(IntrinsicOp::VecBlendvF64x2),
@@ -33632,13 +33731,9 @@ fn transform_map_vector(
             // the wide order agree.  i686 has no pminub/pmaxub value-form
             // arm yet: decline there so the map stays scalar.
             (IrType::U8, true, false) => Some(IntrinsicOp::VecMinU8x32),
-            (IrType::U8, false, false) if !x86_vec_i686_subset() => {
-                Some(IntrinsicOp::VecMinU8x16)
-            }
+            (IrType::U8, false, false) => Some(IntrinsicOp::VecMinU8x16),
             (IrType::U8, true, true) => Some(IntrinsicOp::VecMaxU8x32),
-            (IrType::U8, false, true) if !x86_vec_i686_subset() => {
-                Some(IntrinsicOp::VecMaxU8x16)
-            }
+            (IrType::U8, false, true) => Some(IntrinsicOp::VecMaxU8x16),
             // Signed byte min/max (OP-05f).  `vpminsb`/`vpmaxsb` are
             // SSE4.1/AVX2, so only the 256-bit path has them; the 128-bit
             // baseline returns `None` and `map_tree_ops_available` keeps the
@@ -33654,13 +33749,9 @@ fn transform_map_vector(
             // them; the unsigned pair is SSE4.1 and therefore AVX2-only.
             // i686 lacks the 128-bit pminsw/pmaxsw value-form arm: decline.
             (IrType::I16, true, false) => Some(IntrinsicOp::VecMinI16x16),
-            (IrType::I16, false, false) if !x86_vec_i686_subset() => {
-                Some(IntrinsicOp::VecMinI16x8)
-            }
+            (IrType::I16, false, false) => Some(IntrinsicOp::VecMinI16x8),
             (IrType::I16, true, true) => Some(IntrinsicOp::VecMaxI16x16),
-            (IrType::I16, false, true) if !x86_vec_i686_subset() => {
-                Some(IntrinsicOp::VecMaxI16x8)
-            }
+            (IrType::I16, false, true) => Some(IntrinsicOp::VecMaxI16x8),
             (IrType::U16, true, false) => Some(IntrinsicOp::VecMinU16x16),
             (IrType::U16, true, true) => Some(IntrinsicOp::VecMaxU16x16),
             _ => None,
@@ -33722,6 +33813,34 @@ fn transform_map_vector(
         pattern.expr.clone()
     };
 
+    // i686 address offsets are 32-bit. Keep I32/U32 source maps in a
+    // 32-bit byte-IV domain and cap unsafe dynamic trip counts below; wider
+    // source IVs and other targets retain the I64 carrier.
+    let byte_iv_ty = if x86_vec_i686_subset() && matches!(pattern.iv_ty, IrType::I32 | IrType::U32)
+    {
+        pattern.iv_ty
+    } else {
+        IrType::I64
+    };
+    if matches!(byte_iv_ty, IrType::I32 | IrType::U32) {
+        if let Operand::Const(c) = &pattern.limit {
+            let Some(q) = map_constant_quotient(*c, pattern.iv_ty, signed_limit, packed_width)
+            else {
+                return 0;
+            };
+            if constant_map_byte_limit_for_carrier(
+                q,
+                pattern.iv_ty,
+                signed_limit,
+                (i64::from(elem_size) * packed_width as i64) as u64,
+                byte_iv_ty,
+            )
+            .is_none()
+            {
+                return 0;
+            }
+        }
+    }
     // Reserve the byte IV's SSA ids up front: the remainder mirror names it
     // (it recovers its resume index from the byte offset, not from the
     // element counter -- see OP-06 below), and the mirror is built before the
@@ -33743,6 +33862,7 @@ fn transform_map_vector(
             pattern,
             &expr,
             byte_iv,
+            byte_iv_ty,
             elem_size,
             &mut next_val_id,
             &mut next_label,
@@ -33815,7 +33935,7 @@ fn transform_map_vector(
             cmp_op: &cmp_op,
             minmax_op: &minmax_op,
             blendv_op,
-            sat_sub_op: if (neon || x86_64_vector_intrinsics_available())
+            sat_sub_op: if (neon || x86_64_vector_intrinsics_available() || x86_vec_i686_subset())
                 && pattern.elem_ty == IrType::U16
             {
                 Some(if avx2 {
@@ -33986,13 +34106,22 @@ fn transform_map_vector(
                 quotient
             };
             let quotient = Operand::Value(div_dest);
-            let dynamic_byte_guard = map_dynamic_u64_byte_limit(
+            let dynamic_byte_guard = map_dynamic_i686_32_byte_limit(
                 pattern.iv_ty,
                 &pattern.limit,
                 pattern.exit_cmp_op,
                 elem_size,
             )
-            .map(|max| (max, false))
+            .map(|(max, signed)| (max, signed, true))
+            .or_else(|| {
+                map_dynamic_u64_byte_limit(
+                    pattern.iv_ty,
+                    &pattern.limit,
+                    pattern.exit_cmp_op,
+                    elem_size,
+                )
+                .map(|max| (max, false, false))
+            })
             .or_else(|| {
                 map_dynamic_i64_byte_limit(
                     pattern.iv_ty,
@@ -34000,20 +34129,32 @@ fn transform_map_vector(
                     pattern.exit_cmp_op,
                     elem_size,
                 )
-                .map(|max| (max, true))
+                .map(|max| (max, true, false))
             });
-            let quotient = if let Some((max_trip, signed)) = dynamic_byte_guard {
+            let quotient = if let Some((max_trip, signed, narrow)) = dynamic_byte_guard {
                 // Every stream passed its offset proof under this exact bound
                 // in analysis. Unsafe domains execute zero packed iterations
-                // and the untouched scalar mirror, not widened offset math.
-                guard_map_quotient(
-                    *limit_val,
-                    quotient,
-                    max_trip,
-                    signed,
-                    &mut quotient_insts,
-                    &mut next_val_id,
-                )
+                // and the untouched scalar mirror, not wrapped byte arithmetic.
+                if narrow {
+                    guard_map_quotient_i686_32(
+                        *limit_val,
+                        quotient,
+                        max_trip,
+                        signed,
+                        pattern.iv_ty,
+                        &mut quotient_insts,
+                        &mut next_val_id,
+                    )
+                } else {
+                    guard_map_quotient(
+                        *limit_val,
+                        quotient,
+                        max_trip,
+                        signed,
+                        &mut quotient_insts,
+                        &mut next_val_id,
+                    )
+                }
             } else {
                 quotient
             };
@@ -34070,9 +34211,15 @@ fn transform_map_vector(
         phi_pos,
         Instruction::Phi {
             dest: byte_iv,
-            ty: IrType::I64,
+            ty: byte_iv_ty,
             incoming: vec![
-                (Operand::Const(IrConst::I64(0)), preheader_label),
+                (
+                    Operand::Const(match byte_iv_ty {
+                        IrType::I32 | IrType::U32 => IrConst::I32(0),
+                        _ => IrConst::I64(0),
+                    }),
+                    preheader_label,
+                ),
                 (Operand::Value(byte_iv_next), latch_label),
             ],
         },
@@ -34083,8 +34230,11 @@ fn transform_map_vector(
             dest: byte_iv_next,
             op: IrBinOp::Add,
             lhs: Operand::Value(byte_iv),
-            rhs: Operand::Const(IrConst::I64((elem_size as u64 * packed_width) as i64)),
-            ty: IrType::I64,
+            rhs: Operand::Const(match byte_iv_ty {
+                IrType::I32 | IrType::U32 => IrConst::I32((elem_size as u64 * packed_width) as i32),
+                _ => IrConst::I64((elem_size as u64 * packed_width) as i64),
+            }),
+            ty: byte_iv_ty,
         },
         crate::common::source::Span::dummy(),
     );
@@ -34146,8 +34296,30 @@ fn transform_map_vector(
         // is an exception: T=0 or T*S <= max_trip*elem_size <= I64::MAX.
         // The constant case is checked exactly in its source comparison domain.
         let byte_limit = match &divided_limit {
-            Operand::Const(c) => {
-                constant_map_byte_limit(*c, pattern.iv_ty, signed_limit, stride_bytes as u64)
+            Operand::Const(c) => constant_map_byte_limit_for_carrier(
+                *c,
+                pattern.iv_ty,
+                signed_limit,
+                stride_bytes as u64,
+                byte_iv_ty,
+            ),
+            Operand::Value(t) if matches!(byte_iv_ty, IrType::I32 | IrType::U32) => {
+                // This path is guarded to a source limit whose byte endpoint
+                // fits the 32-bit carrier; scaling in that same domain avoids
+                // materializing an I64 byte IV on i686.
+                let scaled = Value(next_val_id);
+                next_val_id += 1;
+                func.blocks[preheader_idx].push_inst(
+                    Instruction::BinOp {
+                        dest: scaled,
+                        op: IrBinOp::Mul,
+                        lhs: Operand::Value(*t),
+                        rhs: Operand::Const(IrConst::I32(stride_bytes as i32)),
+                        ty: byte_iv_ty,
+                    },
+                    crate::common::source::Span::dummy(),
+                );
+                Some(Operand::Value(scaled))
             }
             Operand::Value(_t)
                 if !dynamic_map_byte_limit_supported(pattern.iv_ty, elem_size)
@@ -34233,7 +34405,7 @@ fn transform_map_vector(
                 op, lhs, rhs, ty, ..
             } = &mut func.blocks[cmp_block].instructions[cmp_idx]
             {
-                *ty = IrType::I64;
+                *ty = byte_iv_ty;
                 if iv_on_lhs {
                     *op = if inclusive {
                         if lt_op == IrCmpOp::Ult {
@@ -34822,6 +34994,7 @@ fn build_map_remainder_loop(
     pattern: &MapPattern,
     expr: &MapExpr,
     byte_iv: Value,
+    byte_iv_ty: IrType,
     elem_size: u32,
     next_val_id: &mut u32,
     next_label: &mut u32,
@@ -34912,22 +35085,25 @@ fn build_map_remainder_loop(
                 dest: v,
                 op: IrBinOp::LShr,
                 lhs: Operand::Value(byte_iv),
-                rhs: Operand::Const(IrConst::I64(i64::from(shift))),
-                ty: IrType::I64,
+                rhs: Operand::Const(match byte_iv_ty {
+                    IrType::I32 | IrType::U32 => IrConst::I32(shift as i32),
+                    _ => IrConst::I64(i64::from(shift)),
+                }),
+                ty: byte_iv_ty,
             });
             v
         };
-        if matches!(pattern.iv_ty, IrType::I32 | IrType::U32) {
-            insts.push(Instruction::Cast {
-                dest: i_rem_start,
-                src: Operand::Value(resume_i64),
-                from_ty: IrType::I64,
-                to_ty: pattern.iv_ty,
-            });
-        } else {
+        if pattern.iv_ty == byte_iv_ty {
             insts.push(Instruction::Copy {
                 dest: i_rem_start,
                 src: Operand::Value(resume_i64),
+            });
+        } else {
+            insts.push(Instruction::Cast {
+                dest: i_rem_start,
+                src: Operand::Value(resume_i64),
+                from_ty: byte_iv_ty,
+                to_ty: pattern.iv_ty,
             });
         }
         BasicBlock {

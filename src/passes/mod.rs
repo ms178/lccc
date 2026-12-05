@@ -2024,9 +2024,7 @@ pub(crate) fn run_passes(
     // widening / guarded reductions the i686 emitter does not implement),
     // not ISA level.  Gating it on `x86_isa.simd` left SSE1-only TUs
     // unrestricted; `x86_sse1` is the driver's resolved i686-SSE bit.
-    vectorize::set_x86_vec_i686_subset(
-        target == crate::backend::Target::I686 && x86_sse1,
-    );
+    vectorize::set_x86_vec_i686_subset(target == crate::backend::Target::I686 && x86_sse1);
     // Pass B (two-block guard-free unroll) kill switch, resolved once here for
     // the same reason as the ISA gates above: the unroller is a hot path and
     // must not read the process environment per call, and per-thread state
@@ -3332,8 +3330,11 @@ pub(crate) fn run_passes(
             // The PostVec phase also unlocks the guard-free two-block partial
             // unroll (see `UnrollPhase`): loops the vectorizer declined are
             // exactly its feedstock, and the k concatenated bodies in one
-            // block feed the BB-SLP packer right below.
-            if !dis.unroll {
+            // block feed the BB-SLP packer right below (x86-64 only).
+            // i686 is excluded: it has no BB-SLP and only 6 GPRs / 8 XMMs,
+            // so 4× post-vec partial unrolling of declined scalar loops only
+            // spills registers and bloats code (e.g. sha256_transform).
+            if !dis.unroll && target != crate::backend::Target::I686 {
                 let n = timed_pass!(
                     "loop_unroll_post_vec",
                     run_on_visited(module, &dirty, &mut changed, |f| {

@@ -697,7 +697,9 @@ impl I686Codegen {
         // Resolved as a method call after each mutable emit so the borrow
         // checker never sees overlapping `&mut self` / `&self` borrows.
         let mem_src = |cg: &Self, source: &Operand| -> Option<String> {
-            let Operand::Value(v) = source else { return None };
+            let Operand::Value(v) = source else {
+                return None;
+            };
             cg.state.get_slot(v.0).map(|s| cg.slot_ref(s))
         };
 
@@ -743,18 +745,31 @@ impl I686Codegen {
                 self.state.out.emit("    fstp %st(1)");
             }
         } else {
-            // Pending value is the rhs.  Its slot already holds the rounded
-            // copy, so dropping the register form and reloading lhs yields
-            // the same two-operand sequence the no-pending path uses.
-            self.flush_x87_pending_copy();
-            self.emit_f64_load_to_x87(lhs);
-            if let Some(sr) = mem_src(self, rhs) {
-                emit!(self.state, "    f{}l {}", plain_mnemonic, sr);
+            // Pending value is the rhs and already sits in st(0) (already
+            // rounded to F64 by the defer path). When lhs has a frame slot,
+            // fold lhs directly as a memory operand in one instruction
+            // (`fsubrl`/`fdivrl` compute `mem - st(0)` / `mem / st(0)`),
+            // saving the `fstp` + `fldl` round-trip.
+            if let Some(sr) = mem_src(self, lhs) {
+                let rev_mnemonic = match op {
+                    crate::backend::cast::FloatOp::Add => "add",
+                    crate::backend::cast::FloatOp::Sub => "subr",
+                    crate::backend::cast::FloatOp::Mul => "mul",
+                    crate::backend::cast::FloatOp::Div => "divr",
+                };
+                self.state.x87_pending = None;
+                emit!(self.state, "    f{}l {}", rev_mnemonic, sr);
             } else {
-                // Unreachable while every F64 is slot-homed; keep the
-                // register-register fallback for an unexpected non-homed rhs.
-                self.emit_f64_load_to_x87(rhs);
-                emit!(self.state, "    f{}p %st, %st(1)", mnemonic);
+                // Non-homed lhs (constant): flush pending copy and take the
+                // classic load-lhs + mem/push-rhs path.
+                self.flush_x87_pending_copy();
+                self.emit_f64_load_to_x87(lhs);
+                if let Some(sr) = mem_src(self, rhs) {
+                    emit!(self.state, "    f{}l {}", plain_mnemonic, sr);
+                } else {
+                    self.emit_f64_load_to_x87(rhs);
+                    emit!(self.state, "    f{}p %st, %st(1)", mnemonic);
+                }
             }
         }
 
@@ -4569,30 +4584,61 @@ impl ArchCodegen for I686Codegen {
 
     /// emit_copy_value: handles F128, wide (F64/I64/U64), vector, and 32-bit copies.
     fn emit_copy_value(&mut self, dest: &Value, src: &Operand) {
-        // 128-bit vector-image copies (VecZero/VecLoad/… results homed in
-        // `vector_values` / `vector128_values`): full 16-byte semantics.
-        // The wide (8-byte) path below would truncate three of the four
-        // dwords — observed as multi-reduction accumulator resets that only
-        // zeroed the low lane (`movl zero_slot, acc_slot`), leaving the
-        // upper 96 bits of the accumulator carrying garbage into every
-        // pass after the first unrolled copy.  Only a slot-to-slot Value
-        // source is intercepted; anything else falls through.
-        if matches!(src, Operand::Value(_))
-            && (self.state.vector128_values.contains(&dest.0)
-                || self.state.vector_values.contains(&dest.0))
-        {
-            if let (Some(dslot), Operand::Value(sv)) = (self.state.get_slot(dest.0), src) {
-                if let Some(sslot) = self.state.get_slot(sv.0) {
-                    // Four dword moves keep the copy in the integer unit
-                    // (no xmm dependency) and match the i128 path's shape.
-                    for k in 0..4i64 {
-                        let ssr = self.slot_ref_offset(sslot, 4 * k);
-                        let dsr = self.slot_ref_offset(dslot, 4 * k);
-                        emit!(self.state, "    movl {}, %eax", ssr);
-                        emit!(self.state, "    movl %eax, {}", dsr);
+        // Vector-image copies (`vector128_values` = 16 bytes; wider
+        // `vector_values` = 32 bytes). The wide (8-byte) path below would
+        // truncate upper lanes. Note that `vector128_values` entries are also
+        // inserted into `vector_values`, so check `vector128_values` first to
+        // pick the exact slot width (16 vs 32 bytes).
+        let is_vec128 = self.state.vector128_values.contains(&dest.0);
+        let is_vec256 = !is_vec128 && self.state.vector_values.contains(&dest.0);
+        if is_vec128 || is_vec256 {
+            let chunks16: i64 = if is_vec256 { 2 } else { 1 };
+            if let Some(dslot) = self.state.get_slot(dest.0) {
+                match src {
+                    Operand::Value(sv) => {
+                        if let Some(sslot) = self.state.get_slot(sv.0) {
+                            if dslot.0 == sslot.0 {
+                                return;
+                            }
+                            if self.sse2_scalar_enabled {
+                                // 16-byte XMM copy avoids 4B->16B store-
+                                // forwarding stalls when the consumer loads
+                                // with `movups`, leaves `%eax` intact, and
+                                // feeds `forward_xmm_slot_loads`.
+                                for c in 0..chunks16 {
+                                    let ssr = self.slot_ref_offset(sslot, 16 * c);
+                                    let dsr = self.slot_ref_offset(dslot, 16 * c);
+                                    emit!(self.state, "    movups {}, %xmm0", ssr);
+                                    emit!(self.state, "    movups %xmm0, {}", dsr);
+                                }
+                            } else {
+                                for k in 0..(4 * chunks16) {
+                                    let ssr = self.slot_ref_offset(sslot, 4 * k);
+                                    let dsr = self.slot_ref_offset(dslot, 4 * k);
+                                    emit!(self.state, "    movl {}, %eax", ssr);
+                                    emit!(self.state, "    movl %eax, {}", dsr);
+                                }
+                                self.state.reg_cache.invalidate_acc();
+                            }
+                            return;
+                        }
                     }
-                    self.state.reg_cache.invalidate_acc();
-                    return;
+                    Operand::Const(IrConst::Zero) => {
+                        if self.sse2_scalar_enabled {
+                            self.state.emit("    xorps %xmm0, %xmm0");
+                            for c in 0..chunks16 {
+                                let dsr = self.slot_ref_offset(dslot, 16 * c);
+                                emit!(self.state, "    movups %xmm0, {}", dsr);
+                            }
+                        } else {
+                            for k in 0..(4 * chunks16) {
+                                let dsr = self.slot_ref_offset(dslot, 4 * k);
+                                emit!(self.state, "    movl $0, {}", dsr);
+                            }
+                        }
+                        return;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -6556,11 +6602,7 @@ mod tests {
         );
         assert_eq!(
             emitted(&cg),
-            [
-                "fldl -16(%ebp)",
-                "fmull -32(%ebp)",
-                "fstpl -48(%ebp)",
-            ],
+            ["fldl -16(%ebp)", "fmull -32(%ebp)", "fstpl -48(%ebp)",],
             "homed rhs must be a memory operand, not a second push"
         );
     }
@@ -6610,18 +6652,14 @@ mod tests {
         );
         assert_eq!(
             emitted(&cg),
-            [
-                "faddl -32(%ebp)",
-                "fstpl -48(%ebp)",
-                "fldl -48(%ebp)",
-            ],
+            ["faddl -32(%ebp)", "fstpl -48(%ebp)", "fldl -48(%ebp)",],
             "pending lhs + homed rhs: no load, no fstp, defer round-trip only"
         );
         assert_eq!(cg.state.x87_pending, Some(3), "defer re-arms on the result");
     }
 
-    /// Pending-as-rhs: drop the register copy (slot already holds the rounded
-    /// value), reload lhs, fold rhs as a memory operand.
+    /// Pending-as-rhs with homed lhs: consume st(0) in place with the reversed
+    /// memory operand (`fsubrl` = mem - st(0)), avoiding `fstp` + `fldl`.
     #[test]
     fn x87_f64_pending_rhs_flushes_then_folds_memory() {
         let mut cg = I686Codegen::new();
@@ -6638,13 +6676,8 @@ mod tests {
         );
         assert_eq!(
             emitted(&cg),
-            [
-                "fstp %st(0)", // flush the pending register copy
-                "fldl -16(%ebp)",
-                "fsubl -32(%ebp)",
-                "fstpl -48(%ebp)",
-            ],
-            "lhs − pending_rhs via memory after the flush"
+            ["fsubrl -16(%ebp)", "fstpl -48(%ebp)",],
+            "lhs − pending_rhs folded in place via fsubrl"
         );
         assert_eq!(cg.state.x87_pending, None);
     }

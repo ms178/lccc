@@ -3023,7 +3023,7 @@ pub(crate) fn compute_i686_divrem_pairs_with_config(
 /// handed to another value in the head..tail window and silently clobbered.
 /// This patches both the fat intervals and the hole-aware segments, then
 /// restores the segments' `(start, value_id)` sort order.
-fn patch_divrem_tail_intervals(
+pub(crate) fn patch_divrem_tail_intervals(
     func: &IrFunction,
     liveness: &mut LivenessResult,
     ra_config: &RaConfig,
@@ -3473,13 +3473,21 @@ pub(crate) fn compute_i686_mulacc_chains_with_config(
 /// fused head also reads the feeder SOURCES (whose natural death is their
 //  zext cast, potentially before the head). Patch both interval families
 /// before any interval map is derived — the divrem-tail contract.
-fn patch_mulacc_intervals(func: &IrFunction, liveness: &mut LivenessResult, ra_config: &RaConfig) {
+pub(crate) fn patch_mulacc_intervals(
+    func: &IrFunction,
+    liveness: &mut LivenessResult,
+    ra_config: &RaConfig,
+) {
     let chains = compute_i686_mulacc_chains_with_config(func, ra_config);
     if chains.chains.is_empty() {
         return;
     }
     // Feeder cast dest -> source operand (re-walked here; the table keeps
     // only value-ids so the emitter can re-resolve against final homes).
+    // Include BOTH widening casts (u8/u16/u32/i8/i16/i32/ptr -> i64/u64) AND
+    // same-width 64-bit no-op casts (i64 <-> u64, tracked in `dead_nop_casts`):
+    // when a chain fuses, those casts emit nothing and the head reads their
+    // underlying source directly at `head_point`.
     let mut feeder_cast_src: FxHashMap<u32, Operand> = FxHashMap::default();
     for block in &func.blocks {
         for inst in &block.instructions {
@@ -3490,16 +3498,7 @@ fn patch_mulacc_intervals(func: &IrFunction, liveness: &mut LivenessResult, ra_c
                 to_ty,
             } = inst
             {
-                // ALL widening feeders (zext AND sext): the fused head reads
-                // the 32-bit SOURCE directly in both cases — zext for the
-                // rhs (bhi=0 proof), sext for the addend (AddendHi::Sext,
-                // sarl replication). Restricting the source-liveness
-                // extension to zext feeders left a use-after-death window
-                // for SEXT addend feeders whose cast precedes the head:
-                // the source's interval ended at the cast, the RA reused
-                // its home between cast and head, and the fused head read
-                // the clobbered register.
-                let widening = matches!(
+                let widening_or_nop64 = matches!(
                     (from_ty, to_ty),
                     (
                         IrType::U8
@@ -3508,16 +3507,30 @@ fn patch_mulacc_intervals(func: &IrFunction, liveness: &mut LivenessResult, ra_c
                             | IrType::Ptr
                             | IrType::I8
                             | IrType::I16
-                            | IrType::I32,
+                            | IrType::I32
+                            | IrType::I64
+                            | IrType::U64,
                         IrType::I64 | IrType::U64
                     )
                 );
-                if widening {
+                if widening_or_nop64 {
                     feeder_cast_src.insert(dest.0, src.clone());
                 }
             }
         }
     }
+    let extend_to_head = |liveness: &mut LivenessResult, val_id: u32, head_point: u32| {
+        for iv in &mut liveness.intervals {
+            if iv.value_id == val_id && iv.end < head_point {
+                iv.end = head_point;
+            }
+        }
+        for seg in &mut liveness.segments {
+            if seg.value_id == val_id && seg.end < head_point {
+                seg.end = head_point;
+            }
+        }
+    };
     for chain in &chains.chains {
         // Tail dest born at the head point.
         for iv in &mut liveness.intervals {
@@ -3530,21 +3543,19 @@ fn patch_mulacc_intervals(func: &IrFunction, liveness: &mut LivenessResult, ra_c
                 seg.start = chain.head_point;
             }
         }
-        // Feeder sources live until the head point.
-        for f in chain.feeders() {
+        // Feeder sources, dead nop-cast sources, and stripped chain operands
+        // must remain live until the fused head reads them.
+        for f in chain.feeders().chain(chain.dead_nop_casts.iter().copied()) {
             let Some(src) = feeder_cast_src.get(&f) else {
                 continue;
             };
-            let Operand::Value(sv) = src else { continue };
-            for iv in &mut liveness.intervals {
-                if iv.value_id == sv.0 && iv.end < chain.head_point {
-                    iv.end = chain.head_point;
-                }
+            if let Operand::Value(sv) = src {
+                extend_to_head(liveness, sv.0, chain.head_point);
             }
-            for seg in &mut liveness.segments {
-                if seg.value_id == sv.0 && seg.end < chain.head_point {
-                    seg.end = chain.head_point;
-                }
+        }
+        for op in [&chain.rhs, &chain.addend] {
+            if let Operand::Value(sv) = op {
+                extend_to_head(liveness, sv.0, chain.head_point);
             }
         }
     }
@@ -13958,6 +13969,87 @@ fn inst_kind_name(inst: &Instruction) -> &'static str {
     }
 }
 
+/// True for i686 128-bit SSE vector intrinsics whose emitter never clobbers
+/// `%ecx` or `%edx` (only XMM registers, stack slots, and `%eax`).
+fn is_i686_vec_gpr_clean(op: crate::ir::intrinsics::IntrinsicOp) -> bool {
+    use crate::ir::intrinsics::IntrinsicOp as O;
+    matches!(
+        op,
+        O::VecLoadI8x16
+            | O::VecLoadI16x8
+            | O::VecLoadI32x4
+            | O::VecLoadI64x2
+            | O::VecLoadF32x4
+            | O::VecLoadF64x2
+            | O::VecStoreI8x16
+            | O::VecStoreI16x8
+            | O::VecStoreI32x4
+            | O::VecStoreI64x2
+            | O::VecStoreF32x4
+            | O::VecStoreF64x2
+            | O::VecAddF64x2
+            | O::VecSubF64x2
+            | O::VecMulF64x2
+            | O::VecDivF64x2
+            | O::VecXorF64x2
+            | O::VecMaxF64x2
+            | O::VecMinF64x2
+            | O::VecSqrtF64x2
+            | O::VecAddF32x4
+            | O::VecSubF32x4
+            | O::VecMulF32x4
+            | O::VecDivF32x4
+            | O::VecXorF32x4
+            | O::VecMaxF32x4
+            | O::VecMinF32x4
+            | O::VecSqrtF32x4
+            | O::VecAddI32x4
+            | O::VecSubI32x4
+            | O::VecMulI32x4
+            | O::VecAndI32x4
+            | O::VecOrI32x4
+            | O::VecXorI32x4
+            | O::VecShufdI32x4
+            | O::VecAddI64x2
+            | O::VecSubI64x2
+            | O::VecAndI64x2
+            | O::VecOrI64x2
+            | O::VecXorI64x2
+            | O::VecAddI16x8
+            | O::VecSubI16x8
+            | O::VecMulI16x8
+            | O::VecAndI16x8
+            | O::VecOrI16x8
+            | O::VecXorI16x8
+            | O::VecMinI16x8
+            | O::VecMaxI16x8
+            | O::VecSubSatU16x8
+            | O::VecAddI8x16
+            | O::VecSubI8x16
+            | O::VecAndI8x16
+            | O::VecOrI8x16
+            | O::VecXorI8x16
+            | O::VecMinU8x16
+            | O::VecMaxU8x16
+            | O::VecCmpI8x16
+            | O::VecCmpI16x8
+            | O::VecCmpI32x4
+            | O::VecCmpF32x4
+            | O::VecCmpF64x2
+            | O::VecBlendvF32x4
+            | O::VecBlendvF64x2
+            | O::VecBlendvI32x4
+            | O::VecBlendvI16x8
+            | O::VecBlendvI8x16
+            | O::VecZeroI32x4
+            | O::VecZeroI64x2
+            | O::VecZeroF32x4
+            | O::VecZeroF64x2
+            | O::BroadcastLoadF64
+            | O::MulAddF64x2Hoisted
+    )
+}
+
 /// i686 scratch-hazard scan for the ecx/edx caller-saved pool.
 ///
 /// Returns, for (%ecx, %edx), the sorted list of program points at which
@@ -14228,6 +14320,12 @@ fn collect_i686_scratch_hazard_points_refined(
                 Instruction::Select { ty, .. } if is_gpr32(ty) => (true, true),
                 Instruction::ParamRef { ty, .. } if is_gpr32(ty) => (true, true),
                 Instruction::GlobalAddr { .. } | Instruction::LabelAddr { .. } => (true, true),
+                // Pure 128-bit SSE value-form intrinsics and SIB/slot-add
+                // VecLoad/VecStore on i686 only touch XMM registers, stack
+                // slots, and %eax — never %ecx or %edx. Whitelisting them
+                // keeps both caller-saved GPRs available inside vectorized
+                // loops (pointers + byte IV stay in registers).
+                Instruction::Intrinsic { op, .. } if is_i686_vec_gpr_clean(*op) => (true, true),
                 _ => (false, false),
             };
             if !ecx_clean {

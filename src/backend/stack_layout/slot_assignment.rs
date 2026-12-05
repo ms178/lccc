@@ -1425,80 +1425,15 @@ fn classify_value(
 /// value is last used, we can reuse its stack slot for later values. This is
 /// critical for functions like blake2s_compress_generic where macro expansion
 /// creates thousands of short-lived intermediates in a single loop body block.
-pub(super) fn assign_tier3_block_local_slots(
-    state: &crate::backend::state::CodegenState,
+
+/// Per-block last-use / definition-index computation for Tier-3 block-local
+/// slot coloring (extracted from `assign_tier3_block_local_slots` to keep
+/// that function under the audit census limit).
+fn compute_tier3_block_local_liveness(
     func: &IrFunction,
     ctx: &StackLayoutContext,
-    coalesce: bool,
-    block_local_values: &[BlockLocalValue],
-    deferred_slots: &mut Vec<DeferredSlot>,
-    block_space: &mut FxHashMap<usize, i64>,
-    max_block_local_space: &mut i64,
-    assign_slot: &impl Fn(i64, i64, i64) -> (i64, i64),
-) {
-    if block_local_values.is_empty() {
-        return;
-    }
-
-    if !coalesce {
-        // Fallback: no reuse, just accumulate. Offsets keep natural
-        // alignment (8 for ≥8-byte slots) so the finalize-time mapping
-        // cannot shift a wide slot onto a neighbour (see the coalescing
-        // path's alignment note).
-        for blv in block_local_values {
-            let bs = block_space.entry(blv.block_idx).or_insert(0);
-            // 16/32-byte vector slots are 16-byte aligned in the pool:
-            // legacy-SSE memory-form consumers (andnpd/pandn/memfolds) read
-            // vector homes directly and fault on unaligned operands.
-            let vec_align = blv.slot_size >= 16;
-            let before = if vec_align {
-                (*bs + 15) & !15
-            } else if blv.slot_size >= 8 {
-                (*bs + 7) & !7
-            } else {
-                *bs
-            };
-            let (_, new_space) = assign_slot(before, blv.slot_size, if vec_align { 16 } else { 0 });
-            // new_space already includes the closure's FPO shift for the
-            // align-16 entries, so the bs advance absorbs it exactly.
-            *bs = new_space.max(before + blv.slot_size);
-            if new_space > *max_block_local_space {
-                *max_block_local_space = new_space;
-            }
-            deferred_slots.push(DeferredSlot {
-                dest_id: blv.dest_id,
-                size: blv.slot_size,
-                align: if vec_align { 16 } else { 0 },
-                block_offset: before,
-            });
-        }
-        return;
-    }
-
-    // Probe the arch closure's FPO alignment shift ONCE (x86 FPO returns
-    // -24 for a 16-byte/16-aligned probe allocation, everything else -16 or
-    // a positive slot): 16/32-byte deferred entries map with align=16 and
-    // their finalize-time +8 address shift must be pre-absorbed here by
-    // advancing the block space past the shifted window, exactly like the
-    // single-block coalescable-alloca path already does via assign_slot's
-    // new_space.
-    let fpo_vec_shift = {
-        let probe = assign_slot(0, 16, 16).0;
-        if probe < 0 { (-16 - probe).max(0) } else { 0 }
-    };
-    // Effective window of a deferred entry: align-16 entries sit +shift
-    // into their pool reservation (the finalize mapping rounds the END up
-    // and shifts by the same amount).
-    let window = |off: i64, size: i64| -> (i64, i64) {
-        if size >= 16 {
-            (off + fpo_vec_shift, size)
-        } else {
-            (off, size)
-        }
-    };
-
-    // Pre-compute per-block last-use and definition instruction indices.
-    let block_local_set: FxHashSet<u32> = block_local_values.iter().map(|v| v.dest_id).collect();
+    block_local_set: &FxHashSet<u32>,
+) -> (FxHashMap<u32, usize>, FxHashMap<u32, usize>) {
     let mut last_use: FxHashMap<u32, usize> = FxHashMap::default();
     let mut def_inst_idx: FxHashMap<u32, usize> = FxHashMap::default();
 
@@ -1595,13 +1530,237 @@ pub(super) fn assign_tier3_block_local_slots(
         }
     }
 
-    // Group block-local values by block, preserving definition order.
+    (last_use, def_inst_idx)
+}
+
+/// Patch Tier-3 block-local def/last_use intervals for backend-fused
+/// same-block div/rem pairs and i686 mul-acc chains, mirroring
+/// `patch_divrem_tail_intervals` and `patch_mulacc_intervals` in regalloc.
+/// Without this, a fused tail dest written at its head instruction can have
+/// its slot reused by an intervening value in `[head..tail)`, and a virtual
+/// mul-acc feeder or dead I64<->U64 nop-cast source whose cast emits
+/// nothing can have its slot expired and overwritten before the fused head
+/// reads it.
+fn patch_tier3_fused_intervals(
+    func: &IrFunction,
+    ctx: &StackLayoutContext,
+    block_local_set: &FxHashSet<u32>,
+    last_use: &mut FxHashMap<u32, usize>,
+    def_inst_idx: &mut FxHashMap<u32, usize>,
+) {
+    let ra_config = crate::backend::regalloc::RaConfig::from_process_env();
+    let mut block_start: Vec<u32> = Vec::with_capacity(func.blocks.len());
+    let mut pt = 0u32;
+    for block in &func.blocks {
+        block_start.push(pt);
+        pt += block.instructions.len() as u32 + 1;
+    }
+    let pt_to_block_inst = |p: u32| -> Option<(usize, usize)> {
+        let bi = block_start.partition_point(|&s| s <= p).checked_sub(1)?;
+        let local = (p - block_start[bi]) as usize;
+        Some((bi, local))
+    };
+    let extend_last_use = |last_use: &mut FxHashMap<u32, usize>, val_id: u32, idx: usize| {
+        if block_local_set.contains(&val_id) {
+            let cur = last_use.get(&val_id).copied().unwrap_or(0);
+            if idx > cur {
+                last_use.insert(val_id, idx);
+            }
+        }
+        if let Some(&root) = ctx.copy_alias.get(&val_id) {
+            if block_local_set.contains(&root) {
+                let cur = last_use.get(&root).copied().unwrap_or(0);
+                if idx > cur {
+                    last_use.insert(root, idx);
+                }
+            }
+        }
+    };
+    let pull_def_earlier =
+        |def_inst_idx: &mut FxHashMap<u32, usize>, val_id: u32, head_idx: usize| {
+            if block_local_set.contains(&val_id) {
+                let cur = def_inst_idx.get(&val_id).copied().unwrap_or(usize::MAX);
+                if head_idx < cur {
+                    def_inst_idx.insert(val_id, head_idx);
+                }
+            }
+            if let Some(&root) = ctx.copy_alias.get(&val_id) {
+                if block_local_set.contains(&root) {
+                    let cur = def_inst_idx.get(&root).copied().unwrap_or(usize::MAX);
+                    if head_idx < cur {
+                        def_inst_idx.insert(root, head_idx);
+                    }
+                }
+            }
+        };
+    if let Some(target) = crate::backend::regalloc::divrem_target_for_current_arch() {
+        let pairs = crate::backend::regalloc::compute_i686_divrem_pairs_with_config(
+            func, target, &ra_config,
+        );
+        for (&tail_dest, &head_pt) in &pairs.head_point_of_tail {
+            if let Some((_, head_idx)) = pt_to_block_inst(head_pt) {
+                let orig_def = def_inst_idx.get(&tail_dest).copied().unwrap_or(head_idx);
+                pull_def_earlier(&mut *def_inst_idx, tail_dest, head_idx);
+                // Keep the tail slot alive at least through its IR def point
+                // in case the backend falls back to non-fused emission.
+                extend_last_use(&mut *last_use, tail_dest, orig_def);
+            }
+        }
+    }
+    if crate::common::types::target_is_32bit() {
+        let chains =
+            crate::backend::regalloc::compute_i686_mulacc_chains_with_config(func, &ra_config);
+        if !chains.chains.is_empty() {
+            let mut cast_src: FxHashMap<u32, Operand> = FxHashMap::default();
+            for block in &func.blocks {
+                for inst in &block.instructions {
+                    if let Instruction::Cast {
+                        dest,
+                        src,
+                        from_ty,
+                        to_ty,
+                    } = inst
+                    {
+                        if matches!(
+                            (from_ty, to_ty),
+                            (
+                                IrType::U8
+                                    | IrType::U16
+                                    | IrType::U32
+                                    | IrType::Ptr
+                                    | IrType::I8
+                                    | IrType::I16
+                                    | IrType::I32
+                                    | IrType::I64
+                                    | IrType::U64,
+                                IrType::I64 | IrType::U64
+                            )
+                        ) {
+                            cast_src.insert(dest.0, src.clone());
+                        }
+                    }
+                }
+            }
+            for chain in &chains.chains {
+                if let Some((_, head_idx)) = pt_to_block_inst(chain.head_point) {
+                    let tail_orig = def_inst_idx
+                        .get(&chain.tail_dest)
+                        .copied()
+                        .unwrap_or(head_idx);
+                    let end_idx = head_idx.max(tail_orig);
+                    pull_def_earlier(&mut *def_inst_idx, chain.tail_dest, head_idx);
+                    extend_last_use(&mut *last_use, chain.tail_dest, end_idx);
+                    for f in chain.feeders().chain(chain.dead_nop_casts.iter().copied()) {
+                        if let Some(Operand::Value(sv)) = cast_src.get(&f) {
+                            extend_last_use(&mut *last_use, sv.0, end_idx);
+                        }
+                    }
+                    for op in [&chain.rhs, &chain.addend] {
+                        if let Operand::Value(sv) = op {
+                            extend_last_use(&mut *last_use, sv.0, end_idx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn assign_tier3_block_local_slots(
+    state: &crate::backend::state::CodegenState,
+    func: &IrFunction,
+    ctx: &StackLayoutContext,
+    coalesce: bool,
+    block_local_values: &[BlockLocalValue],
+    deferred_slots: &mut Vec<DeferredSlot>,
+    block_space: &mut FxHashMap<usize, i64>,
+    max_block_local_space: &mut i64,
+    assign_slot: &impl Fn(i64, i64, i64) -> (i64, i64),
+) {
+    if block_local_values.is_empty() {
+        return;
+    }
+
+    if !coalesce {
+        // Fallback: no reuse, just accumulate. Offsets keep natural
+        // alignment (8 for ≥8-byte slots) so the finalize-time mapping
+        // cannot shift a wide slot onto a neighbour (see the coalescing
+        // path's alignment note).
+        for blv in block_local_values {
+            let bs = block_space.entry(blv.block_idx).or_insert(0);
+            // 16/32-byte vector slots are 16-byte aligned in the pool:
+            // legacy-SSE memory-form consumers (andnpd/pandn/memfolds) read
+            // vector homes directly and fault on unaligned operands.
+            let vec_align = blv.slot_size >= 16;
+            let before = if vec_align {
+                (*bs + 15) & !15
+            } else if blv.slot_size >= 8 {
+                (*bs + 7) & !7
+            } else {
+                *bs
+            };
+            let (_, new_space) = assign_slot(before, blv.slot_size, if vec_align { 16 } else { 0 });
+            // new_space already includes the closure's FPO shift for the
+            // align-16 entries, so the bs advance absorbs it exactly.
+            *bs = new_space.max(before + blv.slot_size);
+            if new_space > *max_block_local_space {
+                *max_block_local_space = new_space;
+            }
+            deferred_slots.push(DeferredSlot {
+                dest_id: blv.dest_id,
+                size: blv.slot_size,
+                align: if vec_align { 16 } else { 0 },
+                block_offset: before,
+            });
+        }
+        return;
+    }
+
+    // Probe the arch closure's FPO alignment shift ONCE (x86 FPO returns
+    // -24 for a 16-byte/16-aligned probe allocation, everything else -16 or
+    // a positive slot): 16/32-byte deferred entries map with align=16 and
+    // their finalize-time +8 address shift must be pre-absorbed here by
+    // advancing the block space past the shifted window, exactly like the
+    // single-block coalescable-alloca path already does via assign_slot's
+    // new_space.
+    let fpo_vec_shift = {
+        let probe = assign_slot(0, 16, 16).0;
+        if probe < 0 { (-16 - probe).max(0) } else { 0 }
+    };
+    // Effective window of a deferred entry: align-16 entries sit +shift
+    // into their pool reservation (the finalize mapping rounds the END up
+    // and shifts by the same amount).
+    let window = |off: i64, size: i64| -> (i64, i64) {
+        if size >= 16 {
+            (off + fpo_vec_shift, size)
+        } else {
+            (off, size)
+        }
+    };
+
+    let block_local_set: FxHashSet<u32> = block_local_values.iter().map(|v| v.dest_id).collect();
+    let (mut last_use, mut def_inst_idx) =
+        compute_tier3_block_local_liveness(func, ctx, &block_local_set);
+    patch_tier3_fused_intervals(
+        func,
+        ctx,
+        &block_local_set,
+        &mut last_use,
+        &mut def_inst_idx,
+    );
+
+    // Group block-local values by block, preserving effective definition order.
     let mut per_block: FxHashMap<usize, Vec<(u32, i64)>> = FxHashMap::default();
     for blv in block_local_values {
         per_block
             .entry(blv.block_idx)
             .or_default()
             .push((blv.dest_id, blv.slot_size));
+    }
+    // Restore definition-order soundness invariant after pulling fused
+    // divrem/mulacc tail definitions earlier to their head instruction index.
+    for values in per_block.values_mut() {
+        values.sort_by_key(|&(dest_id, _)| def_inst_idx.get(&dest_id).copied().unwrap_or(0));
     }
 
     // For each block, assign slots with greedy coloring.
@@ -1874,7 +2033,15 @@ pub(super) fn assign_tier2_liveness_packed_slots(
         return;
     }
 
-    let liveness = cached_liveness.unwrap_or_else(|| compute_live_intervals(func));
+    let liveness = cached_liveness.unwrap_or_else(|| {
+        let mut lv = compute_live_intervals(func);
+        let ra_config = crate::backend::regalloc::RaConfig::from_process_env();
+        crate::backend::regalloc::patch_divrem_tail_intervals(func, &mut lv, &ra_config);
+        if crate::common::types::target_is_32bit() {
+            crate::backend::regalloc::patch_mulacc_intervals(func, &mut lv, &ra_config);
+        }
+        lv
+    });
     let values: Vec<(u32, i64)> = multi_block_values
         .iter()
         .map(|value| (value.dest_id, value.slot_size))
