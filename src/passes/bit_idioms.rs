@@ -1500,17 +1500,6 @@ fn fold_shift_pair_into_mask(
     if amount == 0 || amount as usize >= bits {
         return None;
     }
-    // Only masks that fit an unsigned 32-bit immediate.  A wider mask has to be
-    // materialized: `(x << 1) >>u 1` on u64 became `movabsq $0x7fff…, %rax;
-    // andq %rax, %rdi`, four instructions and ten bytes of constant, where the
-    // shift pair was four instructions and eight bytes, and GCC emits
-    // `movq; btrq $63` — three.  Counting instructions alone called that a tie;
-    // the corpus sweep found it in clang-c/C2y/n3369_3.c.  The guard keeps the
-    // fold where every supported target has a one-instruction AND, and leaves
-    // wider masks to the backend, which can still choose the pair.
-    if bits - amount as usize > 32 {
-        return None;
-    }
     let Operand::Value(v) = peel_copies(*lhs, defs) else {
         return None;
     };
@@ -1527,15 +1516,139 @@ fn fold_shift_pair_into_mask(
     if *shl_ty != *ty || const_in_ring(*shl_amount, bits)? != amount {
         return None;
     }
-    // `1 <= amount < bits`, so `bits - amount` is in `1..=63`.
-    let mask = (1u64 << (bits - amount as usize)) - 1;
+    shift_pair_to_mask(*dest, *source, *ty, bits as u32, amount as usize, true)
+}
+
+/// `x & mask` for the shift pair `(x << k) >>u k` (`keep_low`) or its mirror
+/// `(x >>u k) << k`, or `None` when the replacement is not strictly cheaper.
+///
+/// Both pairs have **identical constant counts**, so each composition keeps one
+/// contiguous field of the word and clears the rest:
+///
+/// ```text
+/// (x <<  k) >>u k == x &  ((1 << (W - k)) - 1)   /* keep the low  W-k bits */
+/// (x >>u k) <<  k == x & ~((1 <<  k     ) - 1)   /* keep the high W-k bits */
+/// ```
+///
+/// Each mask is a single run of ones, so every target this project emits
+/// encodes it in one immediate operand: x86's sign-extended imm32 `and`,
+/// AArch64's `AND #imm` (whose logical-immediate encoding exists precisely to
+/// express a rotated run of ones), RISC-V's `andi`/`lui+and`.  The pair it
+/// replaces costs two instructions, and the AND leaves the dependency chain
+/// the pair created — a shifted index or a byte/nibble extractor no longer
+/// serialises through two shift latencies.  That is the real prize; the
+/// instruction saved is the visible one.
+///
+/// **The admission guard is asymmetric and is not a cost model.**  It rejects
+/// exactly the shapes whose mask cannot be an immediate on x86-64, where it
+/// would have to be materialised and the pair is cheaper:
+///
+/// * keep-low: the mask has `W - k` significant bits and must encode as an
+///   unsigned imm32 (or as one narrow `movl`), so `W - k <= 32`.
+/// * clear-low: the mask is `-(1 << k)`, a sign-extended imm32 exactly when
+///   the run of leading ones is at most 31.
+///
+/// The keep-low guard is the historical one: `(x << 1) >>u 1` on u64 became
+/// `movabsq $0x7fff…, %rax; andq %rax, %rdi` — four instructions and ten bytes
+/// of constant, against four instructions and eight bytes for the pair and
+/// three for GCC's `movq; btrq $63`.  Counting instructions called that a tie;
+/// the corpus sweep found it in clang-c/C2y/n3369_3.c.  The clear-low guard is
+/// its mirror image and was established the same way: `>> 32 << 32` on u64
+/// needs `0xffffffff00000000`, which is not an imm32, so that shape keeps its
+/// pair — the same shape LLVM's instcombine refuses.
+fn shift_pair_to_mask(
+    dest: Value,
+    source: Operand,
+    ty: IrType,
+    bits: u32,
+    amount: usize,
+    keep_low: bool,
+) -> Option<Instruction> {
+    // Callers establish `1 <= amount < bits`; restating it keeps the shifts
+    // below in range even if that ever stops being true.
+    if amount == 0 || amount as u32 >= bits || bits > 64 {
+        return None;
+    }
+    let ring = if bits == 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
+    let mask = if keep_low {
+        let width = bits - amount as u32;
+        if width > 32 {
+            return None;
+        }
+        (1u64 << width) - 1
+    } else {
+        if amount > 31 {
+            return None;
+        }
+        let run = (1u64 << amount) - 1;
+        ring & !run
+    };
     Some(Instruction::BinOp {
-        dest: *dest,
+        dest,
         op: IrBinOp::And,
-        lhs: *source,
-        rhs: Operand::Const(IrConst::from_i64(mask as i64, *ty)),
-        ty: *ty,
+        lhs: source,
+        rhs: Operand::Const(IrConst::from_i64(mask as i64, ty)),
+        ty,
     })
+}
+
+/// `(x >>u k) << k` written the other way round: a left shift whose operand is
+/// a right shift by the SAME constant count, i.e. the mirror of
+/// [`fold_shift_pair_into_mask`].  C sources spell it as an align-down or a
+/// field clear — `idx = (size_t)(w >> 6) << 6`, `(uint32_t)(x >> 16) << 16` —
+/// and the IR order is `Shl(LShr(x, k), k)`.
+///
+/// The identity is `x & ~((1 << k) - 1)`; see [`shift_pair_to_mask`] for the
+/// mask guard and the immediate-encoding reasoning.  `AShr` as the inner shift
+/// is refused (`(x >>s k) << k` sign-extends the surviving low field, which the
+/// mask does not reproduce for negative `x`), as are mismatched counts (a
+/// rotation, or a different mask), `k == 0` (the identity) and `k >= W`
+/// (undefined in C).  Casts are NOT peeled: `(uint32_t)(u64 >> k) << k`
+/// truncates and is not `x & mask` in the wider ring, so only `Copy` chains —
+/// which preserve both value and width — are followed.
+fn fold_lshr_shl_pair_into_mask(
+    inst: &Instruction,
+    defs: &[Option<Instruction>],
+) -> Option<Instruction> {
+    let Instruction::BinOp {
+        dest,
+        op: IrBinOp::Shl,
+        lhs,
+        rhs,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !ty.is_integer() {
+        return None;
+    }
+    let bits = ty.size() * 8;
+    let amount = const_in_ring(*rhs, bits)?;
+    if amount == 0 || amount as usize >= bits {
+        return None;
+    }
+    let Operand::Value(v) = peel_copies(*lhs, defs) else {
+        return None;
+    };
+    let Some(Instruction::BinOp {
+        op: IrBinOp::LShr,
+        lhs: source,
+        rhs: lshr_amount,
+        ty: lshr_ty,
+        ..
+    }) = defs.get(v.0 as usize).and_then(Option::as_ref)
+    else {
+        return None;
+    };
+    if *lshr_ty != *ty || const_in_ring(*lshr_amount, bits)? != amount {
+        return None;
+    }
+    shift_pair_to_mask(*dest, *source, *ty, bits as u32, amount as usize, false)
 }
 
 /// A comparison of one SSA value against a constant, viewed through `Copy`
@@ -3379,6 +3492,7 @@ pub(crate) fn recognize_function_with_bmi2(
                 .or_else(|| fold_same_condition_select(&block.instructions[index], &defs))
                 .or_else(|| fold_sign_choice_zero(&block.instructions[index], &defs))
                 .or_else(|| fold_shift_pair_into_mask(&block.instructions[index], &defs))
+                .or_else(|| fold_lshr_shl_pair_into_mask(&block.instructions[index], &defs))
                 .or_else(|| {
                     (!compare_dominance_disabled)
                         .then(|| {
