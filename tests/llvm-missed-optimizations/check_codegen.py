@@ -115,7 +115,15 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--local", default="target/fastbuild/lccc")
     ap.add_argument("--flags", default=" ".join(DEFAULT_FLAGS))
     ap.add_argument("--bodies", action="store_true", help="print every body")
-    args = ap.parse_args(argv)
+    # `functions` is a `nargs="*"` positional sitting before several optionals,
+    # which plain `parse_args` cannot intersperse: on CPython 3.12.3 (the hosted
+    # runner) `check_codegen.py utf8_src --local BIN` makes the positional
+    # swallow nothing and then rejects `--local` as unrecognised, and
+    # `... --local BIN utf8_src` starves the positional entirely. Every other
+    # tool in this repo uses `parse_intermixed_args` for this shape, and
+    # `tests/corpus/test_callgrind_contracts.py` pins that (it flagged this
+    # file on the PR). No subparsers here, so the remedy is safe.
+    args = ap.parse_intermixed_args(argv)
 
     local = args.local
     if not Path(local).exists():
