@@ -14,7 +14,7 @@ integer refinement for each guarded iteration, resolving those phis per edge
 and giving every copy fresh SSA definitions. It never moves the loads or the
 nonzero bit-scan refinement above the mismatch guard.
 
-The new O2 policy is x86-64-only, capped at four iterations and conditional on
+The new O2 policy is x86-64-only, capped at two iterations and conditional on
 compact-return eligibility. O3 retains the existing factor-eight opportunity;
 size optimization remains rolled. These are bounded policies, not claims that
 the same factor is optimal on every CPU.
@@ -42,9 +42,14 @@ past its existing function-size budget.
 `check_zlib_compare256.py` compares unchanged kernel values, every mismatch and
 alignment, protected-page tails, and seven held-out byte/word/reverse/dynamic/
 volatile/write shapes. Separate return-value and speculative-load mutations
-must fail. The codegen control requires four guarded refinements without
+must fail. The codegen control requires two guarded refinements without
 callee-saved pushes in the canonical O2 kernel; its disabled and size controls
-retain one word comparison. Cross execution checks values, not speed.
+retain one word comparison. Explicit 1/2/4/8-way controls keep their exact
+comparison counts and protected-page behavior; invalid factors fall back to
+the default, and neither size mode nor pass-disable controls can be bypassed.
+The pointer-IV gate checks its original single-counter shape with unrolling
+isolated, then separately proves paired indices in the default unrolled code.
+Cross execution checks values, not speed.
 
 `measure_bounded_scan.py` uses one GCC-built driver object for all arms,
 randomized paired rounds on one pinned CPU, exact checksums and guarded loads
@@ -54,6 +59,43 @@ An error retains an explicitly incomplete record and cannot earn a timing
 verdict. Whole-program gzip/LZ4/Huffman comparisons are separate from this
 kernel: neither static instruction counts nor a kernel win establish a
 compression-throughput win.
+
+## Why the generic O2 budget is two copies
+
+The [same-host experiment](https://github.com/ms178/lccc/actions/runs/47527340099)
+used candidate `eb28212`, main `532437d`, GCC 16.2.0, Clang 23.1.7 and Intel's
+PPA ICX 2026.2.1. All arms passed values and guard pages before 11 randomized
+paired timing rounds on one pinned AMD EPYC 9V45 CPU. These are measured
+median nanoseconds per call, not a significance claim or an application win:
+
+| Profile / arm | Early | Late | Equal | Mixed | Symbol bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Portable main | 1.262 | 8.479 | 6.730 | 6.261 | 55 |
+| Portable two copies | 1.269 | 6.545 | 5.501 | 4.154 | 89 |
+| Portable four copies | 1.280 | 7.996 | 7.780 | 3.904 | 158 |
+| Portable GCC | 1.369 | 7.489 | 8.461 | 5.913 | 81 |
+| Portable Clang | 1.380 | 5.529 | 5.715 | 4.020 | 121 |
+| Portable ICX | 1.268 | 7.788 | 8.008 | 5.325 | 79 |
+| Native main | 1.240 | 8.357 | 6.758 | 6.454 | 56 |
+| Native two copies | 1.246 | 6.937 | 5.601 | 4.203 | 93 |
+| Native four copies | 1.253 | 8.079 | 7.807 | 3.922 | 166 |
+| Native GCC | 1.338 | 7.519 | 8.797 | 6.046 | 86 |
+| Native Clang | 1.339 | 5.310 | 5.420 | 3.698 | 399 |
+| Native ICX | 1.236 | 7.878 | 8.144 | 5.232 | 79 |
+
+Four copies won more mixed matches but regressed equal scans by about 16% in
+the portable experiment. Two copies traded about 6% of that mixed-match gain
+for a smaller body and better late/equal behavior. The earlier Intel Xeon
+experiment favored four copies, but two still improved its late/equal/mixed
+medians over the rolled control. A generic target cannot assume either CPU,
+so two is the conservative default; eight remains an O3 opportunity, not an
+assertion that more copies always help. The final default must be remeasured
+at its own head, not represented as the source of this earlier experiment.
+
+The whole-program Huffman/LZ4/gzip executables in that hosted experiment were
+byte-identical to main; their timing fluctuations do not establish a speedup.
+ICX objects use the vendor link driver for their required Intel runtime, while
+all scan arms retain the same GCC-built timing and guard helper objects.
 
 ## Keep alloca checking and lowering in the same context
 
@@ -78,6 +120,26 @@ alignment once produced an unresolved call to `__builtin_alloca_with_align`.
 The sparse verdict map uses source spans so initializer canonicalization can
 clone expressions without losing the decision. An invalid lowering-only
 immediate emits a diagnostic rather than falling through to a library call.
+At optimized levels an unresolved `__builtin_constant_p(n)` stays unresolved:
+`constant_p(n) ? n : 512` cannot justify a fixed alignment. Equal-arm and
+integer-times-zero identities may still prove a value without answering the
+query. They compare converted constants bitwise (including signed zero) and
+never discard volatile/atomic reads or side-effecting conditions. In contrast,
+`__builtin_choose_expr` resolves its selector immediately, even at O2.
+The review also caught 128-bit truncation in conditional constant conversion;
+sema and lowering now share a full-width integer conversion. The controls cover
+wide upper bits, GNU omitted-middle conditionals, signed zero and observable
+conditions, not just alignment values. A local function-pointer or nested
+function named `__builtin_constant_p` remains an effectful ordinary call; a
+linked prototype alone retains the builtin interface.
+
+The GNU runtime conditional had a separate width bug: it compared the already
+lowered condition at machine-word width. It now reuses the ordinary typed
+Boolean conversion without re-evaluating the condition. High integer limbs,
+floating signed zero, subnormals and NaNs keep their scalar truth semantics;
+a complex else arm cannot make a scalar condition an address of a complex
+object. The freestanding `conditional_gnu_truth.c` witness checks these paths,
+arm conversions, and exactly-once/short-circuit effects on all four targets.
 
 The regression matrix includes syntax-only/assembly diagnostics, all five
 optimization modes, native/m32/freestanding bindings, four-target execution,

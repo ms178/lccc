@@ -4724,7 +4724,9 @@ pub(crate) fn run_passes(
     }
     // Bounded read-only early-exit `do-while` loops. A smaller x86-64 O2
     // budget limits growth and live-out phi pressure; other targets retain
-    // their O3-only policy. Run after pointer-IV collapse for SIB addressing.
+    // their O3-only policy. Two O2 copies avoid the measured equal-scan
+    // regression of four copies on EPYC while improving mixed scans on both
+    // measured hosts. Run after pointer-IV collapse for SIB addressing.
     // The diagnostic cap prices 1/2/4/8-way alternatives on identical input;
     // it never bypasses legality, size mode or the pass-disable controls.
     if opt_level >= 2
@@ -4736,7 +4738,7 @@ pub(crate) fn run_passes(
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
             .filter(|n| matches!(n, 1 | 2 | 4 | 8));
-        let max_factor = factor_override.unwrap_or(if opt_level >= 3 { 8 } else { 4 });
+        let max_factor = factor_override.unwrap_or(if opt_level >= 3 { 8 } else { 2 });
         let config = loop_unroll::EarlyExitConfig {
             max_factor,
             compact_return: target == crate::backend::Target::X86_64

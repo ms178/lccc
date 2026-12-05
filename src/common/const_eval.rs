@@ -34,6 +34,40 @@ pub(crate) fn string_literal_condition(expr: &Expr) -> bool {
     )
 }
 
+/// Convert a conditional's live integer arm to the C common type without
+/// narrowing the carrier first. Both constant evaluators use this: an i64
+/// extraction can turn `((unsigned __int128)1 << 100) ?: 7` into zero.
+pub(crate) fn conditional_integer_value(
+    value: IrConst,
+    live: &CType,
+    then_ct: &CType,
+    else_ct: &CType,
+) -> Option<IrConst> {
+    if !live.is_integer() || !then_ct.is_integer() || !else_ct.is_integer() {
+        return None;
+    }
+    let common = CType::conditional_composite_type(
+        Some(then_ct.clone()),
+        Some(else_ct.clone()),
+        false,
+        false,
+    )?;
+    if common.size() <= 8 {
+        return Some(IrConst::I64(CType::ternary_value_as_i64(
+            then_ct,
+            else_ct,
+            value.to_i64()?,
+        )));
+    }
+    let mut bits = value.to_i128()?;
+    // An unsigned narrow carrier can have its sign bit set. Zero-extend
+    // from the LIVE arm's width, not from the common 128-bit result width.
+    if live.is_unsigned() && live.size() < 16 {
+        bits &= (1i128 << (live.size() * 8)) - 1;
+    }
+    Some(IrConst::I128(bits))
+}
+
 /// Evaluate a literal expression to an IrConst.
 /// Returns None for non-literal expressions.
 #[inline]
@@ -2376,6 +2410,46 @@ mod floating_to_integer_carrier_tests {
         assert_eq!(
             convert(18446744073709549568.0, &CType::ULongLong),
             IrConst::I64(0xffff_ffff_ffff_f800u64 as i64)
+        );
+    }
+}
+
+#[cfg(test)]
+mod conditional_integer_tests {
+    use super::*;
+
+    #[test]
+    fn conditional_integer_preserves_wide_bits_and_unsigned_extension() {
+        for (value, live, expected) in [
+            (IrConst::I128(1 << 100), CType::UInt128, 1 << 100),
+            (IrConst::I128(i128::MIN), CType::Int128, i128::MIN),
+            (IrConst::I64(-1), CType::ULongLong, u64::MAX as i128),
+            (IrConst::I32(-1), CType::UInt, u32::MAX as i128),
+            (IrConst::I64(-1), CType::LongLong, -1),
+        ] {
+            for (left, right) in [(&live, &CType::UInt128), (&CType::UInt128, &live)] {
+                assert_eq!(
+                    conditional_integer_value(value, &live, left, right),
+                    Some(IrConst::I128(expected))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn conditional_integer_keeps_narrow_common_type_and_rejects_fp() {
+        assert_eq!(
+            conditional_integer_value(IrConst::I32(-1), &CType::Int, &CType::Int, &CType::UInt),
+            Some(IrConst::I64(u32::MAX as i64))
+        );
+        assert_eq!(
+            conditional_integer_value(
+                IrConst::F64(-0.0),
+                &CType::Double,
+                &CType::Double,
+                &CType::Double
+            ),
+            None
         );
     }
 }

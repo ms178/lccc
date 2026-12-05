@@ -24,7 +24,7 @@ use crate::common::const_arith;
 use crate::common::const_eval as shared_const_eval;
 use crate::common::fx_hash::FxHashMap;
 use crate::common::symbol_table::{FoldedValue, SymbolTable};
-use crate::common::types::{CType, ExtVectorLayout};
+use crate::common::types::{CType, ExtVectorLayout, PtrQuals};
 use crate::frontend::parser::ast::{
     BinOp, DerivedDeclarator, Expr, ExprId, SizeofArg, StructFieldDecl, TypeSpecifier, UnaryOp,
 };
@@ -304,6 +304,27 @@ impl<'a> SemaConstEval<'a> {
                         return result;
                     }
                 }
+                // A deferred query (or an unobservable integer read) times
+                // zero is zero independently of its later value. Keep all 128
+                // bits when recognizing zero, and never apply this to FP.
+                if *op == BinOp::Mul
+                    && ((l.is_some_and(|v| v.to_i128() == Some(0))
+                        && self.discardable_constant_input(rhs))
+                        || (r.is_some_and(|v| v.to_i128() == Some(0))
+                            && self.discardable_constant_input(lhs)))
+                {
+                    let left = self.infer_expr_ctype(lhs)?;
+                    let right = self.infer_expr_ctype(rhs)?;
+                    if left.is_integer() && right.is_integer() {
+                        return Some(
+                            if CType::usual_arithmetic_conversion(&left, &right).size() > 8 {
+                                IrConst::I128(0)
+                            } else {
+                                IrConst::I64(0)
+                            },
+                        );
+                    }
+                }
                 // For LogicalOr/LogicalAnd, handle string literals and other
                 // always-nonzero expressions that can't be folded to numeric values.
                 if *op == BinOp::LogicalOr {
@@ -575,59 +596,25 @@ impl<'a> SemaConstEval<'a> {
                 if shared_const_eval::string_literal_condition(cond) {
                     return self.eval_const_expr(then_e);
                 }
-                let cond_val = self.eval_const_expr(cond)?;
-                let live = if self.const_truth(&cond_val, cond) {
-                    then_e
-                } else {
-                    else_e
-                };
-                let value = self.eval_const_expr(live)?;
-                // The result is a value of the operator's C common type (C11
-                // 6.5.15p5), so the live arm's constant must be reinterpreted at
-                // that width: folding `1 ? -1 : 1u` to a bare -1 loses the
-                // `unsigned int` value 4294967295, and every enclosing conversion
-                // then sign-extends it instead of zero-extending it. Likewise,
-                // an integer branch of a floating conditional converts by its
-                // own signedness and a float branch widens to double/long double.
-                match (self.infer_expr_ctype(then_e), self.infer_expr_ctype(else_e)) {
-                    (Some(then_ct), Some(else_ct))
-                        if then_ct.is_integer() && else_ct.is_integer() =>
-                    {
-                        if let Some(bits) = value.to_i64() {
-                            return Some(IrConst::I64(CType::ternary_value_as_i64(
-                                &then_ct, &else_ct, bits,
-                            )));
-                        }
-                        Some(value)
-                    }
-                    (Some(then_ct), Some(else_ct))
-                        if (then_ct.is_integer() || then_ct.is_floating())
-                            && (else_ct.is_integer() || else_ct.is_floating()) =>
-                    {
-                        let common_ct = CType::usual_arithmetic_conversion(&then_ct, &else_ct);
-                        let live_ct = self
-                            .lookup_expr_type(live)
-                            .or_else(|| self.infer_expr_ctype(live));
-                        if common_ct.is_floating() {
-                            if let Some(arm) = live_ct.as_ref().filter(|ct| ct.is_integer()) {
-                                return self.integer_arm_to_floating(&value, arm, &common_ct);
-                            }
-                        }
-                        match common_ct {
-                            CType::Double => match value {
-                                IrConst::F32(f) => Some(IrConst::F64(f as f64)),
-                                other => Some(other),
-                            },
-                            CType::LongDouble => match value {
-                                IrConst::F32(f) => Some(IrConst::long_double(f as f64)),
-                                IrConst::F64(f) => Some(IrConst::long_double(f)),
-                                other => Some(other),
-                            },
-                            _ => Some(value),
-                        }
-                    }
-                    _ => Some(value),
+                if let Some(cond_val) = self.eval_const_expr(cond) {
+                    let live = if self.const_truth(&cond_val, cond) {
+                        then_e
+                    } else {
+                        else_e
+                    };
+                    return self.eval_conditional_arm(live, then_e, else_e);
                 }
+                // A deferred query need not be answered when both arms have
+                // the same value AFTER the common-type conversion. Do not
+                // erase a volatile/atomic read or a side-effecting condition.
+                if !self.discardable_constant_input(cond) {
+                    return None;
+                }
+                let a = self.eval_conditional_arm(then_e, then_e, else_e)?;
+                let b = self.eval_conditional_arm(else_e, then_e, else_e)?;
+                // Numeric equality would merge +0.0 with -0.0 (and erase the
+                // selected sign). Constant identity is bitwise, not arithmetic.
+                (a.to_hash_key() == b.to_hash_key()).then_some(a)
             }
 
             // GNU conditional (a ?: b)
@@ -635,50 +622,12 @@ impl<'a> SemaConstEval<'a> {
                 // `a ?: b` obeys the same common-type rule as `a ? a : b`:
                 // `-1 ?: 1u` is an `unsigned int` holding 4294967295.
                 let cond_val = self.eval_const_expr(cond)?;
-                let (live, value) = if self.const_truth(&cond_val, cond) {
-                    (cond.as_ref(), cond_val)
+                let live = if self.const_truth(&cond_val, cond) {
+                    cond
                 } else {
-                    (else_e.as_ref(), self.eval_const_expr(else_e)?)
+                    else_e
                 };
-                match (self.infer_expr_ctype(cond), self.infer_expr_ctype(else_e)) {
-                    (Some(then_ct), Some(else_ct))
-                        if then_ct.is_integer() && else_ct.is_integer() =>
-                    {
-                        if let Some(bits) = value.to_i64() {
-                            return Some(IrConst::I64(CType::ternary_value_as_i64(
-                                &then_ct, &else_ct, bits,
-                            )));
-                        }
-                        Some(value)
-                    }
-                    (Some(then_ct), Some(else_ct))
-                        if (then_ct.is_integer() || then_ct.is_floating())
-                            && (else_ct.is_integer() || else_ct.is_floating()) =>
-                    {
-                        let common_ct = CType::usual_arithmetic_conversion(&then_ct, &else_ct);
-                        let live_ct = self
-                            .lookup_expr_type(live)
-                            .or_else(|| self.infer_expr_ctype(live));
-                        if common_ct.is_floating() {
-                            if let Some(arm) = live_ct.as_ref().filter(|ct| ct.is_integer()) {
-                                return self.integer_arm_to_floating(&value, arm, &common_ct);
-                            }
-                        }
-                        match common_ct {
-                            CType::Double => match value {
-                                IrConst::F32(f) => Some(IrConst::F64(f as f64)),
-                                other => Some(other),
-                            },
-                            CType::LongDouble => match value {
-                                IrConst::F32(f) => Some(IrConst::long_double(f as f64)),
-                                IrConst::F64(f) => Some(IrConst::long_double(f)),
-                                other => Some(other),
-                            },
-                            _ => Some(value),
-                        }
-                    }
-                    _ => Some(value),
-                }
+                self.eval_conditional_arm(live, cond, else_e)
             }
 
             // __builtin_types_compatible_p
@@ -736,6 +685,78 @@ impl<'a> SemaConstEval<'a> {
         }
     }
 
+    /// A small, deliberately closed set of unknown values that can be dropped
+    /// by equal-arm / integer-zero identities. A constant query never evaluates
+    /// its argument. Ordinary object reads require known non-volatile and
+    /// non-atomic qualifiers; calls, dereferences and compound expressions stay
+    /// conservative rather than inventing a second general effect analysis.
+    fn discardable_constant_input(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::FunctionCall(callee, args, _) => {
+                args.len() == 1
+                    && matches!(&**callee, Expr::Identifier(name, _) if name == "__builtin_constant_p")
+                    && self.constant_query_is_builtin()
+            }
+            Expr::Identifier(..) => {
+                self.infer_expr_ctype(expr)
+                    .is_some_and(|ty| ty.is_integer())
+                    && self
+                        .type_checker()
+                        .lvalue_object_cvr(expr)
+                        .is_some_and(|cvr| cvr & (PtrQuals::VOLATILE | PtrQuals::ATOMIC) == 0)
+            }
+            _ => false,
+        }
+    }
+
+    fn eval_conditional_arm(&self, live: &Expr, then_e: &Expr, else_e: &Expr) -> Option<IrConst> {
+        let value = self.eval_const_expr(live)?;
+        // The result is a value of the operator's C common type (C11
+        // 6.5.15p5), so the live arm's constant must be reinterpreted at
+        // that width: folding `1 ? -1 : 1u` to a bare -1 loses the
+        // `unsigned int` value 4294967295, and every enclosing conversion
+        // then sign-extends it instead of zero-extending it. Likewise,
+        // an integer branch of a floating conditional converts by its
+        // own signedness and a float branch widens to double/long double.
+        match (self.infer_expr_ctype(then_e), self.infer_expr_ctype(else_e)) {
+            (Some(then_ct), Some(else_ct)) if then_ct.is_integer() && else_ct.is_integer() => {
+                shared_const_eval::conditional_integer_value(
+                    value,
+                    &self.infer_expr_ctype(live)?,
+                    &then_ct,
+                    &else_ct,
+                )
+            }
+            (Some(then_ct), Some(else_ct))
+                if (then_ct.is_integer() || then_ct.is_floating())
+                    && (else_ct.is_integer() || else_ct.is_floating()) =>
+            {
+                let common_ct = CType::usual_arithmetic_conversion(&then_ct, &else_ct);
+                let live_ct = self
+                    .lookup_expr_type(live)
+                    .or_else(|| self.infer_expr_ctype(live));
+                if common_ct.is_floating() {
+                    if let Some(arm) = live_ct.as_ref().filter(|ct| ct.is_integer()) {
+                        return self.integer_arm_to_floating(&value, arm, &common_ct);
+                    }
+                }
+                match common_ct {
+                    CType::Double => match value {
+                        IrConst::F32(f) => Some(IrConst::F64(f as f64)),
+                        other => Some(other),
+                    },
+                    CType::LongDouble => match value {
+                        IrConst::F32(f) => Some(IrConst::long_double(f as f64)),
+                        IrConst::F64(f) => Some(IrConst::long_double(f)),
+                        other => Some(other),
+                    },
+                    _ => Some(value),
+                }
+            }
+            _ => Some(value),
+        }
+    }
+
     /// A compile-time builtin call in a constant expression; `None` for any
     /// other call (and for a builtin whose value is not yet known).
     fn eval_call_const(&self, func: &Expr, args: &[Expr]) -> Option<IrConst> {
@@ -760,7 +781,10 @@ impl<'a> SemaConstEval<'a> {
                     &args[2]
                 })
             }
-            "__builtin_constant_p" => self.eval_builtin_constant_p(args.first()?),
+            "__builtin_constant_p" => self
+                .constant_query_is_builtin()
+                .then(|| self.eval_builtin_constant_p(args.first()?))
+                .flatten(),
             "__builtin_assoc_barrier" if args.len() == 1 => self.eval_const_expr(&args[0]),
             "__builtin_counted_by_ref" if args.len() == 1 => {
                 if self
@@ -1112,6 +1136,28 @@ impl<'a> SemaConstEval<'a> {
                 .map(|symbol| matches!(symbol.ty, CType::Function(_))),
             self.symbols.lookup_depth(name),
         )
+    }
+
+    /// A query name can be a local function-pointer object or GNU nested
+    /// function. Those calls evaluate their arguments and must not acquire a
+    /// constant result (or permission to drop effects) from the spelling.
+    /// A linked prototype alone does not withdraw the compiler interface.
+    fn constant_query_is_builtin(&self) -> bool {
+        let name = "__builtin_constant_p";
+        match self.symbols.lookup(name) {
+            None => true,
+            Some(symbol) => {
+                matches!(symbol.ty, CType::Function(_))
+                    && self
+                        .symbols
+                        .diagnostic_binding(name)
+                        .is_none_or(|(_, binding)| binding.linked)
+                    && !self
+                        .functions
+                        .get(name)
+                        .is_some_and(|function| function.is_defined)
+            }
+        }
     }
 
     /// `__builtin_constant_p(arg)`: 1 once proven, 0 where the answer can no

@@ -1431,15 +1431,21 @@ impl Lowerer {
         let cond_ct = self.expr_ctype(cond);
         let else_ct = self.expr_ctype(else_expr);
         let result_is_complex = cond_ct.is_complex() || else_ct.is_complex();
+        // Reuse the already evaluated condition, but test it at its OWN type:
+        // target-int comparison discards high integer limbs and mistakes -0.0
+        // for true. A complex ELSE arm does not make a scalar condition an
+        // address of a complex object. This is the same conversion as _Bool.
+        let cond_bool = if cond_ct.is_complex() {
+            let ptr = self.operand_to_value(cond_val);
+            self.lower_complex_to_bool(ptr, &cond_ct)
+        } else {
+            self.emit_expr_bool_conversion(cond_val, cond_ty, cond)
+        };
 
         if result_is_complex {
-            // Complex condition: convert to bool via (real != 0) || (imag != 0)
             let common_ct = self.common_complex_type(&cond_ct, &else_ct);
-            let cond_ptr = self.operand_to_value(cond_val);
-            let cond_bool_op = self.lower_complex_to_bool(cond_ptr, &cond_ct);
-            let cond_bool_val = self.operand_to_value(cond_bool_op);
             return self.emit_ternary_branch(
-                Operand::Value(cond_bool_val),
+                cond_bool,
                 IrType::Ptr,
                 |s| s.convert_to_complex(cond_val, &cond_ct, &common_ct),
                 |s| {
@@ -1457,31 +1463,8 @@ impl Lowerer {
         if cond_ct.is_soft_float() || else_ct.is_soft_float() {
             let common_ct = CType::usual_arithmetic_conversion(&cond_ct, &else_ct);
             let common_ir = IrType::from_ctype(&common_ct);
-            // Booleanize the condition: soft-float truthiness for decimal /
-            // _Float128 conditions, the generic != 0 comparison otherwise (a raw
-            // integer is not a valid branch condition).
-            let cond_bool_val = if cond_ct.is_soft_float() {
-                let truthy = self.lower_soft_float_truthiness(cond_val, &cond_ct);
-                self.operand_to_value(truthy)
-            } else {
-                let int_ty = crate::common::types::target_int_ir_type();
-                let zero = if int_ty == IrType::I32 {
-                    IrConst::I32(0)
-                } else {
-                    IrConst::I64(0)
-                };
-                let b = self.fresh_value();
-                self.emit(Instruction::Cmp {
-                    dest: b,
-                    op: IrCmpOp::Ne,
-                    lhs: cond_val,
-                    rhs: Operand::Const(zero),
-                    ty: int_ty,
-                });
-                b
-            };
             return self.emit_ternary_branch(
-                Operand::Value(cond_bool_val),
+                cond_bool,
                 common_ir,
                 |s| s.convert_scalar_ctype(cond_val, cond_ty, &cond_ct, &common_ct),
                 |s| {
@@ -1493,24 +1476,8 @@ impl Lowerer {
 
         let common_ty = Self::common_type(cond_ty, else_ty);
 
-        // Convert condition to boolean for branching
-        let int_ty = crate::common::types::target_int_ir_type();
-        let zero = if int_ty == IrType::I32 {
-            IrConst::I32(0)
-        } else {
-            IrConst::I64(0)
-        };
-        let cond_bool = self.fresh_value();
-        self.emit(Instruction::Cmp {
-            dest: cond_bool,
-            op: IrCmpOp::Ne,
-            lhs: cond_val,
-            rhs: Operand::Const(zero),
-            ty: int_ty,
-        });
-
         self.emit_ternary_branch(
-            Operand::Value(cond_bool),
+            cond_bool,
             common_ty,
             |s| s.emit_implicit_cast(cond_val, cond_ty, common_ty),
             |s| {

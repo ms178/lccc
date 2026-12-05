@@ -19,6 +19,12 @@ __attribute__((noinline)) static void *three(size_type n, size_type a, size_type
 __attribute__((noinline)) static size_type request(void)
 { ++evaluations; return 17; }
 
+static volatile unsigned int query_calls, query_arguments;
+__attribute__((noinline)) static int query_observe(int n)
+{ ++query_calls; return n; }
+__attribute__((noinline)) static int query_argument(void)
+{ ++query_arguments; return 7; }
+
 int main(void)
 {
     unsigned char *p = __builtin_alloca(request());
@@ -43,5 +49,23 @@ int main(void)
         volatile size_type alignment = 3;
         if (__builtin_alloca_with_align(request(), alignment) != &marker) return 6;
     }
-    return wrong_body || calls != 4 || evaluations != 7;
+    /* A query-shaped ordinary call still has effects when its value is
+     * discarded by multiplication or an equal-arm conditional. */
+    {
+        int (*__builtin_constant_p)(int) = query_observe;
+        volatile int n = 7;
+        if (__builtin_constant_p(query_argument()) * 0 + 512 != 512) return 7;
+        if ((__builtin_constant_p(n) ? 512 : 512) != 512) return 8;
+    }
+    {
+        int __builtin_constant_p(int n) { return query_observe(n); }
+        if (__builtin_constant_p(query_argument()) * 0 + 512 != 512) return 9;
+    }
+    {
+        extern int __builtin_constant_p(int);
+        if (__builtin_constant_p(query_argument()) != 0) return 10;
+    }
+    if (__builtin_constant_p(7) != 1) return 11;
+    return wrong_body || calls != 4 || evaluations != 7
+           || query_calls != 3 || query_arguments != 2;
 }

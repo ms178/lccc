@@ -1121,10 +1121,13 @@ impl Lowerer {
         let left_ct = self.expr_ctype(left);
         let right_ct = self.expr_ctype(right);
         if left_ct.is_integer() && right_ct.is_integer() {
-            if let Some(bits) = value.to_i64() {
-                return IrConst::I64(CType::ternary_value_as_i64(&left_ct, &right_ct, bits));
-            }
-            return value;
+            return shared_const_eval::conditional_integer_value(
+                value,
+                &self.expr_ctype(live),
+                &left_ct,
+                &right_ct,
+            )
+            .unwrap_or(value);
         }
         if (left_ct.is_integer() || left_ct.is_floating())
             && (right_ct.is_integer() || right_ct.is_floating())

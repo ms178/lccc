@@ -8744,18 +8744,21 @@ dereference it before applying '->' to it?"
         if args.len() != arity {
             return;
         }
-        // At O0 GCC requires a constant now; with optimization it also
-        // folds ordinary const objects. Never trust the general initializer
-        // cache to decide this mode-dependent distinction.
+        // At O0 GCC requires a constant now. With optimization it folds
+        // const objects but leaves unproven __builtin_constant_p queries
+        // deferred: `constant_p(n) ? n : 512` is NOT a known alignment.
+        // __builtin_choose_expr still resolves its condition immediately.
+        // Never let the general initializer cache decide this distinction.
         let evaluator = SemaConstEval {
             const_values: None,
             not_const: None,
+            folding_initializer: !self.optimize_builtin_constants,
             named_constants_only: !self.optimize_builtin_constants,
             ..self.sema_const_eval()
         };
         let constant = |arg: &Expr| {
             let ty = self.expr_type_checker().infer_expr_ctype(arg)?;
-            let value = evaluator.eval_required_constant(arg)?;
+            let value = evaluator.eval_const_expr(arg)?;
             alloca::size_constant(value, &ty)
         };
         let alignment = (arity >= 2)

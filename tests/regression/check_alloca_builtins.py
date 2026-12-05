@@ -19,6 +19,7 @@ from check_library_fold_cross import TARGETS
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'tests/regression/builtin_alloca_aligned.c'
 BINDINGS = ROOT / 'tests/regression/builtin_alloca_binding.c'
+CONDITIONALS = ROOT / 'tests/regression/conditional_gnu_truth.c'
 FLAGS = ['-std=gnu17', '-Wall', '-Wextra', '-Werror', '-fno-pic', '-fno-pie']
 # (expression, accepted at O0, accepted with optimization).
 DIAGNOSTICS = [
@@ -42,6 +43,24 @@ DIAGNOSTICS = [
     ('__builtin_alloca_with_align(n, __builtin_constant_p(c) ? 3 : 512)', True, False),
     ('__builtin_alloca_with_align(n, __builtin_constant_p(c) ? 512 : 3)', False, True),
     ('__builtin_alloca_with_align(n, (__builtin_constant_p(c) ? 128 : 512) * sizeof(char))', True, True),
+    ('__builtin_alloca_with_align(n, __builtin_constant_p(n) ? n : 512)', True, False),
+    ('__builtin_alloca_with_align(n, __builtin_constant_p(n) ? 512 : 128)', True, False),
+    ('__builtin_alloca_with_align(n, __builtin_constant_p(n) ? 3 : 512)', True, False),
+    ('__builtin_alloca_with_align(n, __builtin_constant_p(n) ? 512 : 3)', False, False),
+    ('__builtin_alloca_with_align(n, __builtin_constant_p(n) ? 512 : 512)', True, True),
+    ('__builtin_alloca_with_align(n, __builtin_constant_p(n) ? 512UL : 512)', True, True),
+    ('__builtin_alloca_with_align(n, __builtin_constant_p(n) ? 512.0 : 512.0)', True, True),
+    ('__builtin_alloca_with_align(n, __builtin_constant_p(n++) ? 512 : 512)', True, True),
+    ('__builtin_alloca_with_align(n, (__builtin_constant_p(n) * 0) + 512)', True, True),
+    ('__builtin_alloca_with_align(n, __builtin_choose_expr(__builtin_constant_p(n), n, 512))', True, True),
+    ('__builtin_alloca_with_align(n, n ? 512 : 512)', True, True),
+    ('__builtin_alloca_with_align(n, (n * 0) + 512)', True, True),
+    ('__builtin_alloca_with_align(n, n++ ? 512 : 512)', False, False),
+    ('__builtin_alloca_with_align(n, vc ? 512 : 512)', False, False),
+    ('__builtin_alloca_with_align(n, atomic_value ? 512 : 512)', False, False),
+    ('__builtin_alloca_with_align(n, atomic_value * 0 + 512)', False, False),
+    ('__builtin_alloca_with_align(n, (n++ * 0) + 512)', False, False),
+    ('__builtin_alloca_with_align(n, (vc * 0) + 512)', False, False),
     ('__builtin_alloca_with_align(n, vc)', False, False),
     ('__builtin_alloca_with_align(n, (1, 512))', False, False),
     ('__builtin_alloca_with_align(n, 0)', False, False),
@@ -60,6 +79,9 @@ DIAGNOSTICS = [
     ('__builtin_alloca_with_align_and_max(n, 512, 3.5)', True, True),
     ('__builtin_alloca_with_align_and_max(n, 512, sizeof(n++))', True, True),
     ('__builtin_alloca_with_align_and_max(n, 512, c)', False, True),
+    ('__builtin_alloca_with_align_and_max(n, 512, __builtin_constant_p(n) ? n : 1)', True, False),
+    ('__builtin_alloca_with_align_and_max(n, 512, __builtin_constant_p(n) ? -1 : 4294967295U)', True, True),
+    ('__builtin_alloca_with_align_and_max(n, 512, __builtin_constant_p(n) ? -1L : 4294967295U)', True, False),
     ('__builtin_alloca_with_align_and_max(n, 512, n)', False, False),
     ('__builtin_alloca_with_align_and_max(n, 512, n++)', False, False),
     ('__builtin_alloca_with_align_and_max(n, 512)', False, False),
@@ -84,7 +106,7 @@ def diagnose(cc, tmp, env):
     for opt, phase in ((o, p) for o in ('-O0', '-O2') for p in ('-S', '-fsyntax-only')):
         for index, (expr, plain, optimized) in enumerate(DIAGNOSTICS):
             src = tmp / 'diagnostic.c'
-            src.write_text('enum { A = 512 }; static const int c = 512; static const volatile int vc = 512;\n'
+            src.write_text('enum { A = 512 }; static const int c = 512; static const volatile int vc = 512; static _Atomic int atomic_value;\n'
                            'void f(unsigned long n) { void *p = ' + expr + '; '
                            '__asm__ volatile("" :: "r"(p) : "memory"); }\n')
             # The unused const declaration is intentional in the matrix.
@@ -127,7 +149,10 @@ def runtime(cc, tmp, env, *, shared=False, flags=(), source=SOURCE):
         binary = tmp / 'alloca-test'
         checked([cc, *FLAGS, *flags, opt, *(['-DSHARED_CLANG'] if shared else []),
                  '-no-pie', source, '-o', binary], env)
-        checked([binary], env)
+        try:
+            checked([binary], env)
+        except RuntimeError as error:
+            raise RuntimeError(f'{cc} {opt} {flags} {source.name}: {error}') from error
         count += 1
     return count
 
@@ -151,7 +176,10 @@ def cross(candidate, tmp, env, *, source=SOURCE):
             segments = checked(['readelf', '-l', exe], env).decode()
             if machine not in header or 'INTERP' in segments:
                 raise RuntimeError(f'wrong architecture/loader for {arch}')
-            checked([*executor, exe], env)
+            try:
+                checked([*executor, exe], env)
+            except RuntimeError as error:
+                raise RuntimeError(f'{arch} {opt} {source.name}: {error}') from error
             count += 1
     return count
 
@@ -174,19 +202,23 @@ def main():
     with tempfile.TemporaryDirectory(prefix='lccc-aligned-alloca-') as td:
         tmp = Path(td)
         diagnostics = diagnose(args.gcc, tmp, env) + diagnose(candidate, tmp, env)
-        runs = bindings = 0
+        runs = bindings = choices = 0
         for flags in ([(), ('-m32',)] if args.m32 else [()]):
             for cc in (args.gcc, candidate):
                 runs += runtime(cc, tmp, env, flags=flags)
                 bindings += runtime(cc, tmp, env, flags=flags, source=BINDINGS)
+                choices += runtime(cc, tmp, env, flags=flags, source=CONDITIONALS)
             if args.clang:
                 runs += runtime(args.clang, tmp, env, flags=flags, shared=True)
+                choices += runtime(args.clang, tmp, env, flags=flags, source=CONDITIONALS)
         # Explicit builtins remain available when ordinary libc inference is off.
         runs += runtime(candidate, tmp, env, flags=('-fno-builtin', '-ffreestanding'))
         bindings += runtime(candidate, tmp, env, flags=('-fno-builtin', '-ffreestanding'), source=BINDINGS)
+        choices += runtime(candidate, tmp, env, flags=('-fno-builtin', '-ffreestanding'), source=CONDITIONALS)
         if args.cross:
             runs += cross(candidate, tmp, env)
             bindings += cross(candidate, tmp, env, source=BINDINGS)
+            choices += cross(candidate, tmp, env, source=CONDITIONALS)
         # The self-check must detect a mismatched byte, not merely run to exit 0.
         mutant = tmp / 'mutant.c'
         needle = 'if (p[i] != (unsigned char)(tag + i * 13)) return 1;'
@@ -197,7 +229,8 @@ def main():
         if invoke([binary], env).returncode != 1:
             raise RuntimeError('self-check failed to detect the byte-comparison mutation')
     print(f'PASS aligned alloca: {diagnostics} diagnostics, {runs} allocation runtime modes '
-          f'(258 sizes each), {bindings} binding runtime modes, exact max hints and detected mutation')
+          f'(258 sizes each), {bindings} binding runtime modes, {choices} typed conditional modes, '
+          'exact max hints and detected mutation')
 
 
 if __name__ == '__main__':

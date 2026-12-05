@@ -59,8 +59,15 @@ def unroll_control(compiler, work):
     off = ENV | {'CCC_DISABLE_PASSES': 'early_exit_unroll'}
     counts = {}
     shared = ENV | {'CCC_DISABLE_PASSES': 'early_exit_return'}
-    for opt, env, label in [('-O2', ENV, 'on'), ('-O2', off, 'off'),
-                            ('-O2', shared, 'shared'), ('-Os', ENV, 'size')]:
+    modes = [('-O2', ENV, 'on'), ('-O2', off, 'off'),
+             ('-O2', shared, 'shared'), ('-Os', ENV, 'size')]
+    modes += [('-O2', ENV | {'CCC_EARLY_EXIT_UNROLL_FACTOR': str(factor)}, f'factor{factor}')
+              for factor in (1, 2, 4, 8)]
+    modes += [('-Os', ENV | {'CCC_EARLY_EXIT_UNROLL_FACTOR': '8'}, 'size-override'),
+              ('-O2', off | {'CCC_EARLY_EXIT_UNROLL_FACTOR': '8'}, 'disabled-override'),
+              ('-O2', ENV | {'CCC_EARLY_EXIT_UNROLL_FACTOR': '3'}, 'invalid-factor'),
+              ('-O2', ENV | {'CCC_EARLY_EXIT_UNROLL_FACTOR': 'bogus'}, 'invalid-text')]
+    for opt, env, label in modes:
         assembly = work / f'unroll-{label}.s'
         result = run([compiler, opt, '-S', str(SOURCE), '-o', str(assembly)], env=env)
         if result.returncode or result.stderr:
@@ -70,14 +77,19 @@ def unroll_control(compiler, work):
         if not match:
             raise RuntimeError('missing compare256 codegen witness')
         counts[label] = len(re.findall(r'^\s*cmpq\b', match.group(), re.M))
-        if label == 'on':
+        if label in ('on', 'factor2', 'factor4'):
             if re.search(r'^\s*pushq\b', match.group(), re.M):
                 raise RuntimeError('compact scan exits regressed to callee-saved register homes')
             scans = len(re.findall(r'^\s*(?:tzcntq|bsfq)\b', match.group(), re.M))
             if scans != counts[label]:
                 raise RuntimeError('each guarded exit must have its own nonzero bit-scan refinement')
-    if counts['on'] != 4 or counts['shared'] != 4 or counts['off'] != 1 or counts['size'] != 1:
+    expected = {'on': 2, 'off': 1, 'shared': 2, 'size': 1,
+                'factor1': 1, 'factor2': 2, 'factor4': 4, 'factor8': 8,
+                'size-override': 1, 'disabled-override': 1, 'invalid-factor': 2, 'invalid-text': 2}
+    if counts != expected:
         raise RuntimeError(f'bounded O2 unroll/disable/size contract changed: {counts}')
+    for opt, env, _ in modes:
+        guard_pages(compiler, work, [opt], env=env)
     guard_pages(compiler, work, ['-O2'], env=off)
     guard_pages(compiler, work, ['-O2'], env=shared)
     result = work / 'disabled'

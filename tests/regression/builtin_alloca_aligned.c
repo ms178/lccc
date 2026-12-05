@@ -82,6 +82,18 @@ __attribute__((noinline)) static int run(size_type n)
             || ((pointer_bits)buffers[1] & 63)) return 9;
         if (touch(buffers[0], n, 71) || touch(buffers[1], n, 99)) return 10;
     }
+    /* The immediate does not need a resolved query when its value is
+     * invariant. Even a query of a side-effecting expression is unevaluated. */
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n),
+                __builtin_constant_p(n) ? 512UL : 512), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n),
+                __builtin_constant_p(requested(n)) ? 512 : 512), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n),
+                __builtin_constant_p(n) * 0 + 512), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n), n ? 512 : 512), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n), n * 0 + 512), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n),
+                __builtin_choose_expr(__builtin_constant_p(n), n, 512)), 64);
     CHECK_ALLOC(__builtin_alloca_with_align_and_max(requested(n), 512, 1), 64);
     CHECK_ALLOC(__builtin_alloca_with_align_and_max(requested(n), 512, 0), 64);
     CHECK_ALLOC(__builtin_alloca_with_align_and_max(requested(n), 512, (size_type)-1), 64);
@@ -117,9 +129,59 @@ __attribute__((noinline)) static int run(size_type n)
     return 0;
 }
 
+/* Equal-arm folding must compare converted values and preserve signed zero
+ * and condition effects in ordinary value contexts too. */
+__attribute__((noinline)) static unsigned long long zero_bits(unsigned int n)
+{
+    union { double value; unsigned long long bits; } result;
+    result.value = n ? 0.0 : -0.0;
+    return result.bits;
+}
+
+__attribute__((noinline)) static unsigned long converted_arms(unsigned int n)
+{
+    return n ? 512 : 512UL;
+}
+
+__attribute__((noinline)) static unsigned int effectful_equal_arms(void)
+{
+    return ++calls ? 512 : 512;
+}
+
+#ifdef __SIZEOF_INT128__
+typedef unsigned __int128 wide_type;
+__attribute__((noinline)) static wide_type wide_product(unsigned long n)
+{
+    return n * ((wide_type)1 << 64);
+}
+__attribute__((noinline)) static wide_type wide_condition(unsigned int n)
+{
+    return n ? ((wide_type)1 << 100) : ((wide_type)1 << 101);
+}
+__attribute__((noinline)) static wide_type wide_constant(void)
+{
+    return 1 ? ((wide_type)1 << 100) : 0;
+}
+__attribute__((noinline)) static wide_type wide_gnu(void)
+{
+    return ((wide_type)1 << 100) ?: 7;
+}
+#endif
+
 int main(void)
 {
     size_type n;
+#ifdef __SIZEOF_INT128__
+    if (wide_product(3) != ((wide_type)3 << 64)) return 5;
+    if (wide_condition(0) != ((wide_type)1 << 101)
+        || wide_condition(1) != ((wide_type)1 << 100)) return 6;
+    if (wide_constant() != ((wide_type)1 << 100)
+        || wide_gnu() != ((wide_type)1 << 100)) return 7;
+#endif
+    if (zero_bits(0) != (1ULL << 63) || zero_bits(1) != 0) return 2;
+    if (converted_arms(0) != 512UL || converted_arms(1) != 512UL) return 3;
+    calls = 0;
+    if (effectful_equal_arms() != 512 || calls != 1) return 4;
     for (n = 0; n <= 257; ++n)
         if (run(n)) return 1;
     return 0;

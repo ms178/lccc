@@ -82,7 +82,7 @@ fi
 "$CCC" -O2 -S "$src" -o "$tmp/default-on.s"
 CCC_DISABLE_PASSES=ptr_iv_collapse "$CCC" -O2 -S "$src" -o "$tmp/default-off.s"
 python3 "$repo/tests/regression/lib/ptr_iv_shape.py" \
-  --on "$tmp/default-on.s" --off "$tmp/default-off.s" --factor 4
+  --on "$tmp/default-on.s" --off "$tmp/default-off.s" --factor 2
 
 # The pass must be semantics-preserving on the whole file, not just this loop.
 "$CCC" -O2 -o "$tmp/scan" "$src"
