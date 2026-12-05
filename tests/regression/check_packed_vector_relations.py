@@ -56,6 +56,18 @@ def main():
             run([args.compiler, "-O2", *base_flags, str(SOURCE), "-o", str(executable)], env=off)
             if run([str(executable)]) != expected:
                 raise ValueError(f"disabled-control mismatch at {width}")
+        # Keep the i686 data-%ebp address regression isolated from the broad
+        # 120-form matrix: the peephole must analyze a fake data_ebp_view but
+        # emit the original effective address, or this executable crashes.
+        focused = ROOT / "tests/regression/i686_peephole_data_ebp_address.c"
+        oracle = directory / "ebp-address-gcc"
+        run([args.gcc, "-O2", "-m32", "-msse2", str(focused), "-o", str(oracle)])
+        focused_expected = run([str(oracle)])
+        executable = directory / "ebp-address-lccc"
+        run([args.compiler, "-O2", "-m32", "-msse2", str(focused), "-o", str(executable)], env=env)
+        if run([str(executable)]) != focused_expected:
+            raise ValueError("i686 data-%ebp peephole regression mismatch")
+
         assembly = {}
         for label, settings in [("enabled", env), ("disabled", off)]:
             path = directory / f"{label}.s"

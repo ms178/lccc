@@ -3467,7 +3467,13 @@ fn forward_xmm_map_operands(store: &mut LineStore, infos: &mut [LineInfo]) -> bo
         // by the exclusivity check), both reloads.
         // `s_load` is the full line (`movups (%eax), %xmm0`); the rewrite
         // needs only the memory operand, not a second mnemonic.
-        let Some(mem_op) = packed_load_mem_operand(&s_load) else {
+        // `data_ebp_view` is an analysis-only fiction: for functions where
+        // %ebp is a data register it rewrites `(%ebp)` to `(%ecx)` so frame
+        // slot recognizers do not mistake an indirect access for a frame
+        // slot. Never use that view to emit a real address — doing so changes
+        // the effective address and can dereference an unrelated register.
+        let raw_load = trimmed(store, &infos[k], k);
+        let Some(mem_op) = packed_load_mem_operand(raw_load) else {
             i += 1;
             continue;
         };
