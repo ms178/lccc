@@ -18,6 +18,7 @@ mod expr_builtins_gcc16;
 mod expr_builtins_gcc17;
 mod expr_builtins_intrin;
 mod expr_builtins_lcccsimd;
+mod object_size;
 // The x86 backend's SIMD tests resolve mnemonics through the front end's own
 // table rather than hard-coding a second copy, so a rename in the lowering
 // table fails the test instead of silently testing a stale spelling.  That

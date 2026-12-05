@@ -2696,6 +2696,7 @@ gate "library-fold-cross" fast \
     python3 tests/regression/check_library_fold_cross.py --lccc target/fastbuild/lccc --json target/library-fold-cross.json
 gate "alloca-builtins" fast \
     python3 tests/regression/check_alloca_builtins.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang "${CLANG:-clang-23}" --m32 --cross
+    python3 tests/regression/check_object_size.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang "${CLANG:-clang-23}" --cross
 
 # RISC-V psABI narrow integers: an `unsigned int` argument (register or stack
 # slot) and result travel sign-extended, every other narrow type both ways,
