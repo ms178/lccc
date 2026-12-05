@@ -31,6 +31,16 @@ class BoundedScanMeasureTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     scan.checked(['compiler'], {})
 
+    def test_icx_link_supplies_vendor_runtime_without_rebuilding_the_driver(self):
+        compilers = {'gcc': '/gcc/bin/gcc-16', 'icx': '/intel/bin/icx'}
+        for arm in ('candidate', 'baseline', 'gcc', 'clang', 'icx', 'factor8', 'shared_exit'):
+            expected = compilers['icx' if arm == 'icx' else 'gcc']
+            with self.subTest(arm=arm), patch.object(scan, 'checked') as checked:
+                self.assertEqual(scan.link_executable(arm, compilers, 'kernel.o',
+                                                      'shared-gcc-driver.o', 'program', {}), expected)
+                checked.assert_called_once_with([expected, '-no-pie', 'kernel.o',
+                                                 'shared-gcc-driver.o', '-o', 'program'], {})
+
     def test_clean_environment_preserves_private_runtime_not_experiments(self):
         source = {'PATH': '/tools', 'LD_LIBRARY_PATH': '/gcc/lib64',
                   'LCCC_SYSROOT': '/reviewed/runtime', 'CCC_DISABLE_PASSES': 'early_exit_unroll',

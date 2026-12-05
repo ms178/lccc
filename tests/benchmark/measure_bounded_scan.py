@@ -56,6 +56,15 @@ def summary(samples):
             'samples': samples}
 
 
+def link_executable(arm, compilers, kernel, helper, target, env):
+    # ICX's object can reference _intel_fast_memcpy even when the timed
+    # function itself is inline-only. Let its driver supply the runtime;
+    # keep the SAME GCC-built helper object and unchanged kernel in every arm.
+    driver = compilers['icx'] if arm == 'icx' else compilers['gcc']
+    checked([driver, '-no-pie', kernel, helper, '-o', target], env)
+    return driver
+
+
 def measurement_env(source):
     # Remove inherited experiments, not the authenticated runtime selected by
     # ci_export_gcc_runtime.sh. A private sysroot is toolchain configuration.
@@ -143,7 +152,7 @@ def main():
             checked([*common, '-S', SOURCE, '-o', asm], arm_env)
             for label, helper in [('guard', guard), ('control', control), ('timer', driver)]:
                 target = exe if label == 'timer' else p / f'{name}-{label}'
-                checked([compilers['gcc'], '-no-pie', obj, helper, '-o', target], env)
+                link_driver = link_executable(name, compilers, obj, helper, target, env)
                 if label != 'timer':
                     output = checked([target], env)
                     expected = '' if label == 'guard' else 'zlib_ng_compare256 checksum=10322246725779703789\n'
@@ -152,7 +161,7 @@ def main():
             symbol = next(line for line in checked(['nm', '-S', obj], env).splitlines()
                           if line.endswith(' zlib_compare256_64'))
             record['objects'][name] = {'sha256': digest(obj), 'symbol_bytes': int(symbol.split()[1], 16),
-                                       'flags': [*flags, opt], 'env': extra}
+                                       'flags': [*flags, opt], 'env': extra, 'link_driver': link_driver}
             if name.startswith('factor') or name in ('candidate', 'disabled'):
                 kernel = re.search(r'^zlib_compare256_64:.*?^\.size zlib_compare256_64,[^\n]*$',
                                    asm.read_text(), re.M | re.S)

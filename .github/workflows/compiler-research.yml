@@ -206,6 +206,13 @@ jobs:
           for profile in ('portable', 'native'):
               data = json.loads(Path(f'results/research/scan-{profile}.json').read_text())
               assert data['complete'] and 'icx' in data['compilers']
+              if profile == 'portable':
+                  identities = {'head': Path('results/research/candidate.sha').read_text().strip(),
+                                'baseline': Path('results/research/baseline.sha').read_text().strip(),
+                                'compilers': data['compilers']}
+                  text = json.dumps(identities, separators=(',', ':'))
+                  assert len(text.encode()) <= 3900
+                  print('::notice title=Bounded scan compiler identities::' + text.replace('%', '%25'))
               summary = {'profile': profile, 'cpu': data['cpu_model'], 'rounds': data['rounds'],
                          'bytes': {k: v['symbol_bytes'] for k, v in data['objects'].items()},
                          'ns_per_call': {m: {k: round(v['median'], 4) for k, v in rows.items()}
