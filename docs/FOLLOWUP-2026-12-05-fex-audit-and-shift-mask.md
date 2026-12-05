@@ -346,3 +346,61 @@ What actually proves the sentinel redundant is the pair of facts "`v16 mod
 successor-block sequentialization (see §5.1) rather than a widening of the
 interval domain. Refusing to guess here is the same discipline that caught the
 ring-mismatch miscompile in §7.1's sibling rule.
+
+### 7.3 The `CCC_CUNROLL_INT_BUDGET` of 512 is correct; lowering it is not free
+
+`percpu_ptr_walk`'s `main` came out at 122 instructions against GCC's 56,
+because the complete unroller flattened a 16-iteration loop with a
+constant-trip body. That looked like a size-budget bug and it is not: I
+measured the alternative properly, and the budget is load-bearing.
+
+Interleaved A/B over all 90 corpus programs, 9 alternating runs each, medians:
+
+| program | budget 512 | budget 128 | delta |
+|---|---:|---:|---:|
+| prefix_scan | 1.50 ms | 3.65 ms | **+142.9%** |
+| tls_hot_loop | 1.51 ms | 3.52 ms | **+133.2%** |
+| unsigned_reduction | 16.06 ms | 31.96 ms | **+99.1%** |
+| expat_xml_scan | 32.87 ms | 64.13 ms | **+95.1%** |
+| chacha20_block | 229.03 ms | 181.75 ms | −20.6% |
+| switch_dispatch | 562.19 ms | 467.12 ms | −16.9% |
+
+Median |delta| over all 90 programs is 0.93%, and four programs lose half to
+two-thirds of their speed. The unrolled forms run at twice the speed of their
+rolled equivalents — which is the obvious outcome in hindsight: a 3×3 stencil
+with a constant trip of 3 has no loop overhead left once unrolled, and
+`expat_xml_scan`'s inner loops are the same story.
+
+The 62-instruction reduction on `main` (which runs **once**) was pure
+misdirection: it is a cold function, and I was optimising `.text` bytes in code
+that executes a single time while four hot loops were paying for it.
+
+Decision: budget stays 512 (256 FP). The per-function instruction count I use
+in the corpus standings is a *code-size* metric and must not be read as a
+performance metric — this section exists because I nearly read it that way.
+The genuinely interesting datum here is `chacha20_block` and `switch_dispatch`
+*improving* at the lower budget; those two are worth a separate look at -O3
+interaction later.
+
+### 7.4 The stencil loop does not vectorize, and does not need to
+
+`conv_u8_3x3` compiles to zero vector instructions under lccc against GCC's 26
+and Clang's 90, so I expected a large loss. There is none:
+
+| | median | min |
+|---|---:|---:|
+| lccc | 1.083 ms | 0.831 ms |
+| GCC 16.2 | 1.154 ms | 0.845 ms |
+| Clang 23 | 1.097 ms | 0.805 ms |
+
+lccc is fastest at the median. The program is 64×64 and dominated by process
+startup; the conv loop itself is a few microseconds. This is a benchmark-sizing
+artefact, not a codegen result, and the honest conclusion is that this corpus
+entry cannot measure stencil quality in either direction. A proper stencil
+workload needs to be an order of magnitude larger before vectorization shows up
+in wall time; until then the "0 vector instructions" line is a fact about the
+emitted code, not about speed.
+
+Taken with §7.3, both of today's apparent size defects dissolved under
+measurement. The standing rule for the rest of this campaign: an instruction
+count is a hypothesis, and only an interleaved run with medians is evidence.
