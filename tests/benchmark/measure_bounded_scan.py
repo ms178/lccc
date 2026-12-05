@@ -25,7 +25,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'tests/benchmark/programs/zlib_ng_compare256.c'
 DRIVER = ROOT / 'tests/benchmark/fixtures/bounded_scan_driver.c'
-GUARD = ROOT / 'tests/regression/zlib_compare256_guard.c'
+GUARD = ROOT / 'tests/regression/fixtures/zlib/compare256_guard.c'
 MODES = ('early', 'late', 'equal', 'mixed')
 
 

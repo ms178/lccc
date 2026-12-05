@@ -15,7 +15,7 @@ on:
       - 'src/passes/loop_unroll_early_exit.rs'
       - 'tests/benchmark/measure_bounded_scan.py'
       - 'tests/benchmark/fixtures/bounded_scan_driver.c'
-      - 'tests/regression/zlib_compare256_guard.c'
+      - 'tests/regression/fixtures/zlib/compare256_guard.c'
       - 'src/backend/x86/codegen/intrinsics.rs'
       - 'src/backend/arm/codegen/intrinsics.rs'
       - 'scripts/benchmark_prefix_scans.py'

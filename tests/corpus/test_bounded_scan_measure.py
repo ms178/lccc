@@ -12,6 +12,13 @@ import measure_bounded_scan as scan
 
 
 class BoundedScanMeasureTests(unittest.TestCase):
+    def test_linked_guard_is_not_a_standalone_corpus_program(self):
+        from tests.regression import run_regression, check_zlib_compare256
+        self.assertTrue(scan.GUARD.is_file())
+        self.assertEqual(scan.GUARD, check_zlib_compare256.GUARDS)
+        standalone = {case.source for case in run_regression.discover([scan.ROOT / 'tests/regression'])}
+        self.assertNotIn(scan.GUARD, standalone)
+
     def test_sample_checks_every_distribution_checksum_and_call_count(self):
         sums = [sum(c + c % 8 for c in range(64)),
                 sum(c + 248 + c % 8 for c in range(64)),

@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "tests/benchmark/programs/zlib_ng_compare256.c"
 EXPECTED = b"zlib_ng_compare256 checksum=10322246725779703789\n"
-GUARDS = ROOT / "tests/regression/zlib_compare256_guard.c"
+GUARDS = ROOT / "tests/regression/fixtures/zlib/compare256_guard.c"
 SHAPES = ROOT / "tests/regression/bounded_scan_shapes.c"
 ENV = dict(os.environ, CCC_VERIFY_IR='abort', CCC_VERIFY_REGALLOC='1')
 ENV.pop('CCC_DISABLE_PASSES', None)
