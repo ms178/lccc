@@ -747,6 +747,15 @@ INVOCATION_CONTRACTS: tuple[InvocationContract, ...] = (
         local_gate=("pr824-boundaries", "fast"),
     ),
     InvocationContract(
+        program="tests/regression/check_alloca_builtins.py",
+        name="alloca-builtins",
+        sides=_BOTH,
+        option_spec={"--lccc": ("target/fastbuild/lccc",), "--gcc": ("gcc-16",),
+                     "--clang": ("${CLANG:-clang-23}",)},
+        rest_spec=("--m32", "--cross"),
+        local_gate=("alloca-builtins", "fast"),
+    ),
+    InvocationContract(
         program="tests/regression/check_library_fold_cross.py",
         name="library-fold-cross",
         sides=_BOTH,

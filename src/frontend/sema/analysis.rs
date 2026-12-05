@@ -398,6 +398,8 @@ pub struct SemanticAnalyzer {
     /// The dialect predates C99 (`-std=c90`/`gnu89`/`iso9899:199409`): GCC
     /// then still treats an overflowing signed left shift as a constant.
     pre_c99: bool,
+    /// GCC folds ordinary const objects in builtin immediates only with optimization.
+    optimize_builtin_constants: bool,
     wrap_signed_overflow: bool,
     checked_if_chains: RefCell<FxHashSet<Span>>,
     array_parameter_spans: FxHashSet<Span>,
@@ -573,6 +575,7 @@ impl SemanticAnalyzer {
             file_scope_unused_diagnostics: true,
             builtin_policy: crate::common::pass_policy::BuiltinFlags::default(),
             pre_c99: false,
+            optimize_builtin_constants: false,
             wrap_signed_overflow: false,
             checked_if_chains: RefCell::new(FxHashSet::default()),
             array_parameter_spans: FxHashSet::default(),
@@ -749,6 +752,10 @@ impl SemanticAnalyzer {
     pub fn set_weak_pragma_names<'n>(&mut self, names: impl IntoIterator<Item = &'n str>) {
         self.weak_symbols
             .extend(names.into_iter().map(str::to_string));
+    }
+
+    pub fn set_optimize_builtin_constants(&mut self, optimize: bool) {
+        self.optimize_builtin_constants = optimize;
     }
 
     pub fn set_pre_c99_dialect(&mut self, pre_c99: bool) {
@@ -8698,7 +8705,57 @@ dereference it before applying '->' to it?"
         true
     }
 
+    /// Formal conversions precede GCC's alignment/max constant checks.
+    /// Keep these constraints at O0 too, before lowering can index operands.
+    fn check_alloca_builtin_call(&self, name: &str, args: &[Expr], span: Span) -> bool {
+        use crate::frontend::sema::alloca;
+        let Some(arity) = alloca::arity(name) else {
+            return false;
+        };
+        let params = vec![(alloca::size_type(), None); arity];
+        self.check_call_arguments(name, args, &params, false, span);
+        if args.len() != arity {
+            return true;
+        }
+        // At O0 GCC requires a constant now; with optimization it also
+        // folds ordinary const objects. Never trust the general initializer
+        // cache to decide this mode-dependent distinction.
+        let evaluator = SemaConstEval {
+            const_values: None,
+            named_constants_only: !self.optimize_builtin_constants,
+            ..self.sema_const_eval()
+        };
+        let constant = |arg: &Expr| {
+            let ty = self.expr_type_checker().infer_expr_ctype(arg)?;
+            let value = evaluator.eval_required_constant(arg)?;
+            alloca::size_constant(value, &ty)
+        };
+        if arity >= 2
+            && constant(&args[1])
+                .and_then(alloca::alignment_bytes)
+                .is_none()
+        {
+            self.diagnostics.borrow_mut().error(
+                format!("second argument to function '{}' must be a constant integer power of 2 between '8' and '2147483648' bits", name),
+                args[1].span(),
+            );
+        }
+        if arity == 3 && constant(&args[2]).is_none() {
+            self.diagnostics.borrow_mut().error(
+                format!(
+                    "third argument to function '{}' must be a constant integer",
+                    name
+                ),
+                args[2].span(),
+            );
+        }
+        true
+    }
+
     fn check_c2y_builtin_call(&mut self, name: &str, args: &[Expr], span: Span) {
+        if self.check_alloca_builtin_call(name, args, span) {
+            return;
+        }
         // These GCC 17 compatibility intrinsics have no ordinary
         // declaration in the translation unit. Validate their implicit
         // prototypes here, before lowering can index or convert unchecked

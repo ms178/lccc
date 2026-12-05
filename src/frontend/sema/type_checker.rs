@@ -1722,6 +1722,7 @@ impl<'a> ExprTypeChecker<'a> {
 
             // Memory/string builtins returning pointers
             "__builtin_alloca_with_align"
+            | "__builtin_alloca_with_align_and_max"
             | "alloca"
             | "__builtin_frame_address"
             | "__builtin_return_address"

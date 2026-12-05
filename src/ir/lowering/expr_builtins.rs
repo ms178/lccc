@@ -412,33 +412,35 @@ impl Lowerer {
             return Some(Operand::Const(IrConst::I64(0)));
         }
 
-        // Handle alloca specially - it needs dynamic stack allocation
-        match name {
-            "__builtin_alloca" | "__builtin_alloca_with_align" | "alloca" => {
-                if let Some(size_expr) = args.first() {
-                    let size_operand = self.lower_expr(size_expr);
-                    let align = if name == "__builtin_alloca_with_align" && args.len() >= 2 {
-                        // align is in bits
-                        if let Expr::IntLiteral(bits, _) = &args[1] {
-                            (*bits as usize) / 8
-                        } else {
-                            16
-                        }
-                    } else {
-                        16 // default alignment
-                    };
-                    let dest = self.fresh_value();
-                    self.emit(Instruction::DynAlloca {
-                        dest,
-                        size: size_operand,
-                        align,
-                        vla_span: None,
-                    });
-                    return Some(Operand::Value(dest));
-                }
-                return Some(Operand::Const(IrConst::I64(0)));
-            }
-            _ => {}
+        // Every argument is checked by sema before lowering. Only the first
+        // is runtime work; the optional maximum is diagnostic metadata, NOT
+        // a cap on the requested allocation or a runtime expression.
+        if let Some(arity) = crate::frontend::sema::alloca::arity(name) {
+            let size_expr = args.first()?;
+            let size_ct = crate::frontend::sema::alloca::size_type();
+            let from_ty = self.get_expr_type(size_expr);
+            let from_ct = self.expr_ctype(size_expr);
+            let size = self.lower_expr(size_expr);
+            let size = self.convert_scalar_ctype(size, from_ty, &from_ct, &size_ct);
+            let align = if arity >= 2 {
+                let arg = args.get(1)?;
+                let bits = crate::frontend::sema::alloca::size_constant(
+                    self.eval_required_constant(arg)?,
+                    &self.expr_ctype(arg),
+                )?;
+                // No silent fallback: sema and lowering share the same rule.
+                crate::frontend::sema::alloca::alignment_bytes(bits)?
+            } else {
+                16
+            };
+            let dest = self.fresh_value();
+            self.emit(Instruction::DynAlloca {
+                dest,
+                size,
+                align,
+                vla_span: None,
+            });
+            return Some(Operand::Value(dest));
         }
         if let Some(value) = self.try_lower_varargs_builtin(name, args) {
             return Some(value);

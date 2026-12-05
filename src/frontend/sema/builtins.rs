@@ -323,6 +323,10 @@ static BUILTIN_MAP: LazyLock<FxHashMap<&'static str, BuiltinInfo>> = LazyLock::n
         "__builtin_alloca_with_align",
         BuiltinInfo::intrinsic(BuiltinIntrinsic::Alloca),
     );
+    m.insert(
+        "__builtin_alloca_with_align_and_max",
+        BuiltinInfo::intrinsic(BuiltinIntrinsic::Alloca),
+    );
     // Bare `alloca` is a builtin in GNU modes, exactly like GCC: code that
     // calls it without including <alloca.h> (30+ GCC torture execute tests)
     // must get the DynAlloca lowering, not an undefined external call.
