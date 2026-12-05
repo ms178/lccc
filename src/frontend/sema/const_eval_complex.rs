@@ -196,7 +196,17 @@ impl Projection<'_, '_> {
                 )
             }
             Expr::BinaryOp(op @ (BinOp::Mul | BinOp::Div), lhs, rhs, _) => {
-                self.complex_product_component(op, lhs, rhs, imag, &component)
+                // GNU folds the whole complex operation before projecting.
+                // A finite real result cannot hide an imaginary overflow or
+                // underflow. Cache both the paired proof and paired refusal.
+                let pair = self.complex_product(op, lhs, rhs, &component);
+                for part in [false, true] {
+                    self.components.borrow_mut().insert(
+                        (expr.id(), part),
+                        pair.map(|values| values[usize::from(part)]),
+                    );
+                }
+                pair.map(|values| values[usize::from(imag)])
             }
             Expr::Conditional(cond, yes, no, _) => {
                 let value = self.evaluator.eval_const_expr(cond)?;
@@ -232,14 +242,13 @@ impl Projection<'_, '_> {
         })
     }
 
-    fn complex_product_component(
+    fn complex_product(
         &self,
         op: &BinOp,
         lhs: &Expr,
         rhs: &Expr,
-        imag: bool,
         ty: &CType,
-    ) -> Option<IrConst> {
+    ) -> Option<[IrConst; 2]> {
         let parts = |expr| {
             Some([
                 shared_const_eval::f128_bytes_of(&self.component_as(expr, false, ty)?, Some(ty))?,
@@ -260,14 +269,18 @@ impl Projection<'_, '_> {
             ),
             _ => return None,
         };
-        let result = crate::common::long_double::finite_complex_component(
-            parts(lhs)?,
-            parts(rhs)?,
-            *op == BinOp::Div,
-            imag,
-            format,
-        )?;
-        shared_const_eval::f128_to_ctype(&result, ty).filter(|v| finite(*v, ty))
+        let (left, right) = (parts(lhs)?, parts(rhs)?);
+        let fold = |imag| {
+            let result = crate::common::long_double::finite_complex_component(
+                left,
+                right,
+                *op == BinOp::Div,
+                imag,
+                format,
+            )?;
+            shared_const_eval::f128_to_ctype(&result, ty).filter(|v| finite(*v, ty))
+        };
+        Some([fold(false)?, fold(true)?])
     }
 
     fn complex_call_component(

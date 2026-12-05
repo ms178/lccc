@@ -5,6 +5,8 @@
 //! In particular, this is NOT target-rounded `(a*c - b*d)` or the overflow-
 //! prone target-rounded `(c*c + d*d)` approximation. Non-finite inputs and
 //! zero denominators require complex-infinity rules and are not proven here.
+//! As in GNU immediate folding, reducing precision again at the target's
+//! subnormal boundary is a refusal, not permission to hide an underflow.
 
 use super::{BigUint, F128_EMIN, encode_f128_rounded, mul_big, ratio_to_binary_rne, sub_shifted};
 
@@ -149,14 +151,26 @@ pub(crate) fn finite_complex_component(
         return None;
     }
     let (precision, emin, emax) = format;
-    let (mantissa, exponent) = ratio_to_binary_rne(
+    let (mut mantissa, mut exponent) = ratio_to_binary_rne(
         numerator.magnitude,
         denominator.magnitude,
         numerator.exponent - denominator.exponent,
         precision,
-        emin,
+        // First round to the significand precision with unrestricted lower
+        // exponent, like GNU's MPC fold. Its subsequent format conversion
+        // must preserve that value; rounding a tiny result twice is refused.
+        i32::MIN,
         emax,
     )?;
+    let minimum_quantum = emin - (precision as i32 - 1);
+    if mantissa != 0 && exponent < minimum_quantum {
+        let shift = (minimum_quantum - exponent) as u32;
+        if shift > mantissa.trailing_zeros() {
+            return None;
+        }
+        mantissa >>= shift;
+        exponent = minimum_quantum;
+    }
     // The rounded float/double/x87 value is exact in binary128, including
     // subnormals. Encode directly instead of rounding it a second time.
     let sign = u128::from(numerator.negative) << 127;
@@ -242,8 +256,8 @@ mod tests {
         for (x, expected) in [
             (1.0 + 2f64.powi(-24), 1.0f32),
             (1.0 + 3.0 * 2f64.powi(-24), f32::from_bits(0x3f800002)),
-            (2f64.powi(-150), 0.0f32),
-            (3.0 * 2f64.powi(-150), f32::from_bits(2)),
+            (2f64.powi(-149), f32::from_bits(1)),
+            (2f64.powi(-148), f32::from_bits(2)),
         ] {
             let r = finite_complex_component(
                 [image(x), image(0.0)],
@@ -254,6 +268,20 @@ mod tests {
             )
             .unwrap();
             assert_eq!(value(&r), f64::from(expected));
+        }
+        // These have finite IEEE results but GNU constant folding refuses
+        // the extra target-subnormal rounding, including a lost nonzero.
+        for tiny in [2f64.powi(-150), 3.0 * 2f64.powi(-150)] {
+            assert!(
+                finite_complex_component(
+                    [image(tiny), image(0.0)],
+                    one,
+                    false,
+                    false,
+                    (24, -126, 127)
+                )
+                .is_none()
+            );
         }
         let r = finite_complex_component(
             [image(-0.0), image(0.0)],

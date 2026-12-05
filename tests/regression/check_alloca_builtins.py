@@ -155,6 +155,16 @@ COMPLEX_IMMEDIATES = [
     ('512.0 + (double)n * 1.0i', False),
     ('n ? 512.0 + 1.0i : 512.0 + 2.0i', False),
     ('(1024.0 + 4.0i) / (2.0 + 1.0i)', False),
+    ('__real__((0x1p800 + 0x1p800i) * (0x1p800 + 0x1p800i)) + 512.0', False),
+    ('__imag__((0x1p800 + 0x1p800i) * (0x1p800 - 0x1p800i)) + 512.0', False),
+    ('__real__((0x1p16000L + 0x1p16000Li) * (0x1p16000L + 0x1p16000Li)) + 512.0L', False),
+    ('__real__((0x1p-1074 + 0x1p-1074i) * (0.5 + 0.0i)) + 512.0', False),
+    ('__real__((0x1p-1074 + 0x1p-1074i) / (2.0 + 0.0i)) + 512.0', False),
+    ('__real__((0x1p-1022 + 0.0i) * (0x1.fffffffffffffp-1 + 0.0i)) + 512.0', False),
+    ('__real__((1.0 + 0x1p-1074i) * (0.5 + 0.0i)) * 1024.0', False),
+    ('__real__((0x1p-1074 + 0x1p-1074i) * (1.0 + 0.0i)) + 512.0', True),
+    ('__real__((0x1p-1073 + 0x1p-1073i) * (0.5 + 0.0i)) + 512.0', True),
+    ('__real__((1.0 + 0x1p-1074i) * (1.0 + 0.0i)) * 512.0', True),
 ]
 def exact_complex_rounding_cases():
     """Independent rational oracle, not Python's host complex arithmetic.

@@ -136,8 +136,11 @@ this preserves cancellation and avoids overflowing an intermediate squared
 denominator. A small component cache stores successes and refusals so nested
 products cannot cause exponential work. The regression's independent Python
 `Fraction` oracle amplifies one-ulp errors into invalid alignments. Non-finite
-arithmetic, zero division and unproved discarded computations stay refused;
-this is not a general complex constant-expression implementation.
+arithmetic, zero division and unproved discarded computations stay refused.
+Both result components must pass the whole-operation proof, even when only
+one will be projected. Exact subnormal values are allowed; an additional
+precision-losing subnormal conversion is not, matching GNU's folding boundary.
+This is not a general complex constant-expression implementation.
 
 The same review found a runtime size bug hidden by simple function-return
 witnesses: direct complex arithmetic produced a pair's address, which the
