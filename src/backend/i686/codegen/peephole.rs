@@ -3079,19 +3079,53 @@ fn split_frame_slot(mem: &str) -> Option<(&str, &str)> {
 /// AT&T puts the destination last for two-operand SSE, and a one-operand
 /// form (`pxor %xmm0, %xmm0`) writes its only operand.  Memory-destination
 /// SSE moves are not writes of the register.
+fn xmm_alias_mentioned(s: &str, name: &str) -> bool {
+    let Some(n) = name.strip_prefix("%xmm") else {
+        return s.contains(name);
+    };
+    if n.parse::<u8>().is_err() {
+        return s.contains(name);
+    }
+    ["%xmm", "%ymm", "%zmm"].iter().any(|prefix| {
+        s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '%'))
+            .any(|word| word.strip_prefix(prefix) == Some(n))
+    })
+}
+
+fn has_wide_vector_reg(s: &str) -> bool {
+    ["%ymm", "%zmm"].iter().any(|prefix| {
+        s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '%'))
+            .any(|word| {
+                word.strip_prefix(prefix)
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+    })
+}
+
 fn line_writes_xmm(s: &str, name: &str) -> bool {
+    let aliases = |operand: &str| {
+        let Some(n) = name.strip_prefix("%xmm") else {
+            return operand == name;
+        };
+        if n.parse::<u8>().is_err() {
+            return operand == name;
+        }
+        ["%xmm", "%ymm", "%zmm"]
+            .iter()
+            .any(|prefix| operand.strip_prefix(prefix) == Some(n))
+    };
     let Some(comma) = crate::backend::peephole_common::last_top_level_comma(s.as_bytes()) else {
         // Single-operand form: writes the operand if it is a register.
         let op = s.split_whitespace().nth(1).unwrap_or("");
-        return op == name;
+        return aliases(op);
     };
     let dst = s[comma + 1..].trim();
-    dst == name
+    aliases(dst)
 }
 
 /// Does this line READ XMM register `name` without writing it?
 fn line_reads_xmm_not_writes(s: &str, name: &str) -> bool {
-    if !s.contains(name) {
+    if !xmm_alias_mentioned(s, name) {
         return false;
     }
     if line_writes_xmm(s, name) {
@@ -3115,19 +3149,23 @@ fn line_purely_overwrites_xmm(s: &str, name: &str) -> bool {
     let Some(mn) = s.split_whitespace().next() else {
         return false;
     };
-    if !mn.starts_with("mov") {
-        return false;
-    }
     let Some(comma) = crate::backend::peephole_common::last_top_level_comma(s.as_bytes()) else {
         return false;
     };
-    s[..comma].trim() != name
+    if mn.starts_with('v') {
+        // VEX instructions have a distinct destination; source operands are
+        // everything before the final top-level comma. A YMM/ZMM destination
+        // aliases the corresponding XMM architectural state.
+        !xmm_alias_mentioned(&s[..comma], name)
+    } else {
+        mn.starts_with("mov") && !xmm_alias_mentioned(&s[..comma], name)
+    }
 }
 
 /// Does this line read XMM register `name` (including read-modify-write)?
 /// Any mention that is not a pure overwrite reads the incoming value.
 fn line_reads_xmm(s: &str, name: &str) -> bool {
-    s.contains(name) && !line_purely_overwrites_xmm(s, name)
+    xmm_alias_mentioned(s, name) && !line_purely_overwrites_xmm(s, name)
 }
 
 /// Forward `movups %xmmN, SLOT` … `movups SLOT, %xmmM` when the window leaves
@@ -3181,6 +3219,12 @@ fn forward_xmm_slot_loads(store: &mut LineStore, infos: &mut [LineInfo]) -> bool
                 break;
             }
             let s_j = data_ebp_view(trimmed(store, &infos[j], j), infos[j].ebp_gpr);
+            // This stack-slot parser models only 16-byte XMM accesses. A
+            // YMM/ZMM memory operation may overlap the slot at a different
+            // displacement, so stop rather than forwarding across it.
+            if has_wide_vector_reg(&s_j) {
+                break;
+            }
 
             // Identify the line BEFORE the clobber test: the reload we are
             // about to forward *is* a write to `src_xmm` (its destination),
@@ -3354,8 +3398,8 @@ fn forward_xmm_map_operands(store: &mut LineStore, infos: &mut [LineInfo]) -> bo
                 break;
             }
             let sk = trimmed(store, &infos[k], k);
-            if sk.contains("%xmm") {
-                break; // reached the load of the second operand
+            if sk.contains("%xmm") || has_wide_vector_reg(sk) {
+                break; // reached a vector op; wider regs may alias XMM state
             }
             if infos[k].has_indirect_mem {
                 gp_ok = false;
@@ -3662,6 +3706,13 @@ fn slot_exclusive_to_pair(
             continue;
         }
         let s = trimmed(store, &infos[idx], idx);
+        // Slot accounting below models scalar and 128-bit accesses. A wide
+        // vector operand can alias an XMM source register or touch a wider
+        // overlapping frame range; refuse the fold if one appears anywhere
+        // in the function extent.
+        if has_wide_vector_reg(s) {
+            return false;
+        }
         let view = data_ebp_view(s, infos[idx].ebp_gpr);
         if infos[idx].kind == LineKind::InlineAsm
             || view.starts_with("pushl %esp")
@@ -29917,6 +29968,82 @@ mod ranges_overlap_tests {
 #[cfg(test)]
 mod xmm_map_fold_tests {
     use super::peephole_optimize;
+
+    #[test]
+    fn slot_forwarding_stops_at_ymm_alias_of_xmm_source() {
+        let asm = r#"f:
+	.cfi_startproc
+	movups (%eax), %xmm0
+	movups %xmm0, 64(%esp)
+	vxorps %ymm0, %ymm0, %ymm0
+	movups 64(%esp), %xmm1
+	movups %xmm1, (%edx)
+	ret
+	.cfi_endproc
+.size f, .-f
+"#;
+        let out = peephole_optimize(asm.to_string());
+        assert!(
+            out.contains("movups %xmm0, 64(%esp)"),
+            "source spill removed across YMM clobber:\n{out}"
+        );
+        assert!(
+            out.contains("movups 64(%esp), %xmm1"),
+            "reload forwarded across YMM clobber:\n{out}"
+        );
+    }
+
+    #[test]
+    fn slot_forwarding_rejects_overlapping_ymm_stack_store() {
+        let asm = r#"f:
+	.cfi_startproc
+	movups (%eax), %xmm0
+	movups %xmm0, 64(%esp)
+	vmovups %ymm2, 48(%esp)
+	movups 64(%esp), %xmm1
+	movups %xmm1, (%edx)
+	ret
+	.cfi_endproc
+.size f, .-f
+"#;
+        let out = peephole_optimize(asm.to_string());
+        assert!(
+            out.contains("movups %xmm0, 64(%esp)"),
+            "source spill removed despite overlapping 32-byte store:\n{out}"
+        );
+        assert!(
+            out.contains("movups 64(%esp), %xmm1"),
+            "reload forwarded past overlapping 32-byte store:\n{out}"
+        );
+    }
+
+    #[test]
+    fn map_fold_stops_when_ymm_write_clobbers_product() {
+        let asm = r#"f:
+	.cfi_startproc
+	movups (%eax), %xmm0
+	movups %xmm0, 64(%esp)
+	vxorps %ymm0, %ymm0, %ymm0
+	movups (%ecx), %xmm0
+	movups %xmm0, 48(%esp)
+	movups 64(%esp), %xmm0
+	movups 48(%esp), %xmm1
+	addps %xmm1, %xmm0
+	movups %xmm0, (%edx)
+	ret
+	.cfi_endproc
+.size f, .-f
+"#;
+        let out = peephole_optimize(asm.to_string());
+        assert!(
+            out.contains("movups %xmm0, 64(%esp)"),
+            "product spill removed across YMM clobber:\n{out}"
+        );
+        assert!(
+            out.contains("movups (%ecx), %xmm0"),
+            "map load retargeted across YMM clobber:\n{out}"
+        );
+    }
 
     /// The exact `f32_sse1_map` hot-loop shape: spill P, GP address math,
     /// clobbering load of C into %xmm0, spill C, reload P/C, packed binop.
