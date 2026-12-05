@@ -15,6 +15,7 @@ pub(super) struct Config {
     pub policy: BuiltinPolicy,
     pub optimize_for_size: bool,
     pub x86_simd: bool,
+    pub x86_avx2: bool,
     pub allow_null_guard: bool,
 }
 
@@ -23,6 +24,7 @@ pub(super) struct Rewrite {
     pub next_value: u32,
     pub source_predicate: bool,
     pub null_guard: Option<NullGuard>,
+    pub x86_required: u64,
 }
 
 pub(super) struct NullGuard {
@@ -44,6 +46,7 @@ struct Builder {
     terminal_overlap: bool,
     source_predicate: bool,
     null_guard: Option<NullGuard>,
+    x86_required: u64,
 }
 
 impl Builder {
@@ -731,6 +734,7 @@ pub(super) fn fold(
         terminal_overlap: config.target == Target::X86_64 && !config.optimize_for_size,
         source_predicate: false,
         null_guard: None,
+        x86_required: 0,
     };
     // A rejected alternative must not leak its staged instructions into the
     // next one. Each classifier validates all shape/data facts before it emits
@@ -760,12 +764,14 @@ pub(super) fn fold(
             b.next = next;
             b.source_predicate = false;
             b.null_guard = None;
+            b.x86_required = 0;
             if $expr.is_some() {
                 return Some(Rewrite {
                     insts: b.insts,
                     next_value: b.next,
                     source_predicate: b.source_predicate,
                     null_guard: b.null_guard,
+                    x86_required: b.x86_required,
                 });
             }
         };

@@ -653,13 +653,18 @@ pub(crate) fn run(
             if target.is_32bit() { 4 } else { 8 },
         );
         let (zero_only, unused, head_only) = observations(func, &facts, size_ty);
+        let function_isa = if target == Target::X86_64 {
+            x86_isa.with_target_features(&func.target_features)
+        } else {
+            X86Isa::NONE
+        };
         let config = rewrite::Config {
             target,
             size_ty,
             policy: func.pass_policy.builtins,
             optimize_for_size,
-            x86_simd: target == Target::X86_64
-                && x86_isa.with_target_features(&func.target_features).simd,
+            x86_simd: function_isa.simd,
+            x86_avx2: function_isa.ymm,
             allow_null_guard: !optimize_for_size
                 && matches!(target, Target::X86_64 | Target::I686)
                 && guard::splittable(func),
@@ -715,6 +720,7 @@ pub(crate) fn run(
                         next_value: next,
                         source_predicate: false,
                         null_guard: None,
+                        x86_required: 0,
                     })
                 } else {
                     rewrite::fold(
@@ -759,6 +765,7 @@ pub(crate) fn run(
         // edits preserve instruction indices and BasicBlock owns span/inline
         // provenance updates, including removal and one-to-many expansion.
         for (bi, ii, decision, labels) in decisions.into_iter().rev() {
+            func.x86_isa_needs.relied |= decision.x86_required;
             if let (Some(guard), Some(labels)) = (decision.null_guard, labels) {
                 guard::apply(func, bi, ii, decision.insts, guard, labels);
             } else {

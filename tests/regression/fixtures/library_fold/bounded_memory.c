@@ -17,6 +17,12 @@ NI __attribute__((target("sse2"))) int bm_equal64_sse2(const void *a,const void 
 NI __attribute__((target("no-sse2"))) int bm_equal64_no_sse(const void *a,const void *b) {
     return memcmp(a,b,64)==0;
 }
+NI __attribute__((target("avx2"))) int bm_equal64_avx2(const void *a,const void *b) {
+    return memcmp(a,b,64)==0;
+}
+NI __attribute__((target("no-avx2"))) int bm_equal64_no_avx2(const void *a,const void *b) {
+    return memcmp(a,b,64)==0;
+}
 #endif
 NI int bm_order8(const void *a,const void *b) { int r=memcmp(a,b,8); return (r>0)-(r<0); }
 NI int bm_order64(const void *a,const void *b) { int r=memcmp(a,b,64); return (r>0)-(r<0); }
@@ -84,6 +90,10 @@ int main(void) {
             if(bm_bcmp31(a,b)==equal_at(a,b,31)||bm_bcmp64(a,b)==equal_at(a,b,64)) return 2;
 #if defined(__x86_64__)
             if(bm_equal64_sse2(a,b)!=equal_at(a,b,64)||bm_equal64_no_sse(a,b)!=equal_at(a,b,64)) return 20;
+            if(bm_equal64_no_avx2(a,b)!=equal_at(a,b,64)) return 25;
+#ifdef BM_RUN_AVX2
+            if(bm_equal64_avx2(a,b)!=equal_at(a,b,64)) return 26;
+#endif
 #endif
             if(bm_order8(a,b)!=order_at(a,b,8)||bm_order64(a,b)!=order_at(a,b,64)) return 3;
             if(position<129) b[position]^=(unsigned char)(1u<<(position%8));

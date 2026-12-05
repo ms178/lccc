@@ -50,11 +50,26 @@ int main(int argc, char **argv) {
     uint64_t answer=0;
     for (unsigned i=0; i<64; ++i) {
         a[i]=left[i]+i%16; b[i]=right[i]+(i*3)%16;
-        for (unsigned j=0; j<1024; ++j) a[i][j]=b[i][j]=(unsigned char)(j*37+i*19);
+        for (unsigned j=0; j<1024; ++j) {
+            unsigned char byte=(unsigned char)(j*37+i*19);
+            a[i][j]=b[i][j]=CASE==0 ? (unsigned char)(byte&127) : byte;
+        }
+        /* The head case needs a REAL tail match and a REAL absent byte.
+         * A full 256-byte cycle would find every byte before offset 256. */
+        if (CASE==0) a[i][1023]=128;
         unsigned limit = CASE == 1 ? 8 : CASE == 2 ? 32 : CASE == 3 ? 15 : CASE == 7 ? 64 : CASE == 9 ? 128 : 31;
         unsigned at=distribution==0?0:distribution==1?limit-1:distribution==2?limit:(i*7)%(limit+1);
         if (at<limit) b[i][at] ^= (unsigned char)(1u << (i%8));
         needle[i]=distribution==0?a[i][0]:distribution==1?a[i][1023]:distribution==2?0x1ff:(int)((i*37)%512)-128;
+        if (CASE==0 && distribution==3)
+            needle[i]=i%4==0?a[i][0]+256:i%4==1?128:i%4==2?-1:a[i][37];
+        if (CASE==0) {
+            unsigned first=0;
+            while (first<1024 && a[i][first]!=(unsigned char)needle[i]) ++first;
+            unsigned wanted=distribution==0?0:distribution==1?1023:distribution==2?1024:
+                i%4==0?0:i%4==1?1023:i%4==2?1024:37;
+            if (first!=wanted) return 6;
+        }
         bound[i]=distribution==0?0:distribution==1?17:distribution==2?(size_t)-1:(i*11)%24;
         if (CASE==6 || CASE==10) {
             static const int needles[8]={'a','b','c',128,'z',0,-128,0x161};

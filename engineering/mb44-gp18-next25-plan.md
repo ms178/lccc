@@ -28,7 +28,7 @@ remain pending until their own implementation and adversarial controls land.
 | OE-16 | Dynamic pointer offsets use checked type/stride/range reasoning | implemented; targeted checks passed |
 | OE-17 | Compose counted-by extents with offsets without fabricating static sizes | implemented; targeted checks passed |
 | OE-18 | Preserve unevaluated query effects and volatile/atomic refusal boundaries | implemented; targeted checks passed |
-| BM-19 | Source-only memchr observations become a single-byte test; refuse any other surviving use | implemented; targeted execution/mechanism checks passed |
+| BM-19 | Source-only memchr observations use a guarded single-byte fast path; preserve mapped-zero scans and refuse other uses | implemented; targeted execution/mechanism checks passed |
 | BM-20 | Exact-range short memory ordering, unsigned-byte lexicographic semantics | implemented; targeted execution/mechanism checks passed |
 | BM-21 | Larger equality-only memory compares with explicit target/code-size budgets | implemented; targeted execution/mechanism checks passed |
 | BM-22 | Balanced equality reduction and in-bounds overlapping terminal chunks | implemented; targeted execution/mechanism checks passed |
@@ -110,7 +110,6 @@ from the compiler changes**; ICX is still a hosted-only comparison.
 
 | Prototype | Paired ratio range | Decision |
 | --- | --- | --- |
-| Source-only memchr observation | 0.231–0.451 | Implement with an all-uses proof |
 | Swapped-word eight-byte ordering | 0.443–0.520 | Prefer to byte-by-byte branching |
 | 32-byte equality | 0.690–0.865 | Consider x86-64 speed mode only |
 | Overlapping-terminal 15-byte equality | 0.878–0.927 | Replace peeled tails on x86-64 |
@@ -127,76 +126,97 @@ Final generated-code costs, effects, guarded tails and native timings must
 still be checked after the actual pass implementation. Cross-target execution
 will establish correctness only, not native non-x86 profitability.
 
-## Current bounded-memory evidence and follow-up
+## Current bounded-memory evidence
 
-The seven BM rules and their refinements pass **117 native/m32/four-ISA
-executions, 514 mechanism/policy checks, three scoped-ISA diagnostics and seven
-mutation controls**. Guard pages cover 21 equality lengths, both ends of the
-accessible page and 16 alignments. The 33 library-fold, 16 driver-pipeline and
-49 focused CFG units pass. Fastbuild and warnings-denied Clippy pass. The
-neighboring null policy and vectorization gates pass, as do all 1,298 legacy
-SSE permission/legality compiler legs across both x86 ABIs, with zero skips.
+The seven BM rules and their refinements pass **137 native/m32/four-ISA
+executions, 574 mechanism/policy checks, three scoped-ISA diagnostics and eight
+mutation controls**, including 20 native AVX2 cells. Guard pages cover 21
+equality lengths, both ends of the accessible page and 16 alignments. The
+focused library-fold, inliner-ISA, driver-pipeline and CFG units pass, alongside
+fastbuild and warnings-denied Clippy. The neighboring library gate passes
+2,159 checks; the null policy and vectorization gates pass, as do all 1,298
+legacy SSE permission/legality compiler legs across both x86 ABIs. Counts of
+executions, widths and refinements are not additional work items.
 
 The shared CFG repair removes PHI inputs for dropped live edges, retaining
-coincident asm-goto edges. Function-local SSE grants now lift only the
-corresponding final-assembly fence: neighbors and top-level text remain
-checked, and an SSE1-only grant never lifts SSE2. Exact GCC/Clang compilation
-and execution cover local SSE2 under each of `-mno-sse`, `-mno-sse2` and
-`-mgeneral-regs-only`, including O0/O2/O3/Os.
+coincident asm-goto edges. Function-local SSE grants lift only their own
+final-assembly fence; neighbors and top-level text remain checked. An SSE1
+only grant never lifts SSE2. Exact GCC/Clang compilation and execution cover
+local SSE2 under `-mno-sse`, `-mno-sse2` and `-mgeneral-regs-only`, including
+O0/O2/O3/Os.
 
-The follow-up prototype screen used eleven paired rounds on the same Xeon:
+Eleven paired pre-change rounds chose SSE2 packets over scalar equality:
+previous/prototype time was 1.284–1.311 for 31 bytes, 1.296–1.339 for 32,
+and 1.655–2.376 for 64. Packed literal search was rejected (previous/packed
+0.824–0.833). A second, native-only screen priced AVX2 **before** its lowering:
+SSE2/32-byte-packet time was 1.119–1.160 for equality32 and 1.225–1.268 for
+64, shrinking 39→24 and 69→39 bytes. These are alternative screens, not
+measurements attributed to the later compiler.
 
-| Shape | Previous candidate / packed prototype time | Decision |
-| --- | --- | --- |
-| 31-byte equality | 1.284–1.311 | Exact-range SSE2 packets |
-| 32-byte equality | 1.296–1.339 | Exact-range SSE2 packets |
-| 64-byte equality | 1.655–2.376 | Packed path, **not** the rejected scalar expansion |
-| Literal dynamic needle | 0.824–0.833 | Reject packed search; retain selects |
+The delivered packed rule requires x86-64, speed mode, resolved per-function
+SSE2 and a constant 17–64-byte bound. Only exact **32/64** lengths use AVX2
+when permitted; unmeasured overlapping wide tails keep SSE2. Every packet
+stays in range; balanced ANDs feed one movemask, and AVX2 includes
+`vzeroupper`. Generated vectors record their SSE2/AVX2 requirements for late
+and transitive inlining. Direct IR tests exercise narrowing, granting and a
+missing-dependency mutation; emitted-code tests cover feature ordering,
+local grants/denials and native guard-page execution. The scalar budget
+remains 32 bytes, with the 128-byte call retained.
 
-These are **alternative-screen results**, not timings of the refined compiler.
-The packed equality rule requires resolved per-function SSE2 permission,
-x86-64, speed optimization and a constant 17–64 byte bound. Its terminal
-packet ends exactly at the range boundary; balanced ANDs feed one movemask.
-The independent scalar budget stays 32 bytes. Equality at 128 bytes is the
-retained-call/unchanged-text timing control; 64 bytes no longer is.
+A mapped-zero probe disproved the earlier pointer-select-only head rewrite:
+a later match at address zero differs from no match. The delivered rule
+checks the pointer first and retains the original scan on the zero edge.
+QEMU i686 maps real guest zero without altering the host's mapping policy;
+Eq/Ne, joins, repeated calls, loops, conversions and effects run against actual
+libc. The old pointer-select shape is a failing mutation. Clang's optimized
+builtin also violates this extension with `-fno-delete-null-pointer-checks`,
+so mapped-zero vendor runs use actual libc, not that optimization as oracle.
 
-A mapped-zero execution probe found that keeping the final pointer comparison
-alone was insufficient: a later match at address zero differs from no match.
-The replacement now guards the nonzero source and retains the original scan
-on the zero edge. A QEMU i686 guest base maps real guest address zero without
-changing the host's mapping policy. Both Eq/Ne, repeated calls, conditional and
-loop joins, byte conversions and argument effects are exercised against actual
-libc. The old pointer-select shape is a live failing mutation. Clang's optimized
-builtin disagrees on this extension even with `-fno-delete-null-pointer-checks`;
-it is not used as the mapped-zero oracle (its `-fno-builtin` libc execution is).
-
-Guard expansion is speed-only on x86, bounded to four sites per function,
+Guard expansion is speed-only on x86, limited to four sites per function,
 and refuses asm-goto/computed-goto or malformed provenance. Labels, values,
-PHI edges and instruction/terminator provenance are preserved transactionally.
-Proven literal storage still needs neither a load nor a guard. GDB's byte-one
-read watchpoint remains silent on the nonzero fast path. Eleven paired rounds
-measure the guarded delivered head rule at **0.294–0.512 of baseline time**
-with native tuning (30→58 bytes), and **0.235–0.681** in m32 (64→100 bytes).
-The competing early-match-first prototype loses the late/mixed distributions.
+PHI edges and source provenance are transactional. Literal storage needs
+neither a load nor a guard. GDB's byte-one read watchpoint stays silent on
+the nonzero fast path. Restored interleaved reduction also removes an i686
+six-spill regression: equality15 exactly matches the 94-byte baseline text,
+SHA256 `39179c35e45c4a2cdefc75a53b0857d2ccd174088811ad9655e1cd1b7680a753`.
+No speedup is attributed to that unchanged path.
 
-The m32 screen also caught an unintended scalar scheduling regression:
-deferring all reductions extended live ranges, added six spills and made the
-15-byte case 7–17% slower. Restoring interleaved reduction outside the x86-64
-speed path restores the exact 94-byte baseline `.text`, SHA256
-`39179c35e45c4a2cdefc75a53b0857d2ccd174088811ad9655e1cd1b7680a753`.
-Its remaining timing variation is noise, not a claimed improvement. The
-neighboring library gate passes 2,159 checks; its case count is not a work-item
-count.
+### Delivered-code costs
 
-The expanded gate took **24.08 seconds** in the latest quiet run, registered
-in the lighter CI shard. The eleven-case harness preserves scalar/SSE2,
-retained-call and literal-head controls, paired raw samples, checksums, code
-hashes, dispersion and bootstrap intervals. A native-only AVX2 prototype
-screen is the next refinement: current/32-byte-packet time is **1.119–1.160**
-for equality32 and **1.225–1.268** for equality64, with 39→24 and 69→39 bytes.
-Those are prototype alternatives, not delivered wider-packet gains.
+The latest receipts use eleven randomized paired rounds on the same pinned
+Xeon, exact GCC 16.2/Clang 23.1.7 and a shared GCC-built driver. A distribution
+audit found that cycling all 256 bytes made supposedly late/absent searches
+match earlier. The driver now checks actual first offsets **0, 1023, absent**
+and a mixed set before timing; restoring the old cycle fails the check. These
+receipts supersede all earlier head-distribution timings. Ratios are
+**candidate/baseline**, ranges across four distributions, not across CPUs.
+ICX remains a required hosted comparison, not a locally substituted compiler.
 
-Final-head hosted acceptance remains pending. Hosted portable/native research
-requires exact GCC 16.2, Clang 23.1.7 and Intel-PPA ICX 2026.2. Neither QEMU
-execution nor kernel timings establish whole-application or native non-x86
-profitability. Literal-bound/native vendor gaps also remain open.
+| Delivered shape | Portable | Native-tuned | m32 |
+| --- | --- | --- | --- |
+| Guarded head observation | 0.115–0.485 | 0.104–0.544 | 0.114–0.665 |
+| Eight-byte ordering | 0.352–0.408 | 0.336–0.411 | retained path |
+| Equality32 | 0.379–0.489 | 0.283–0.399 | retained call |
+| Overlapping equality15 | 0.891–0.954 | 0.668–0.705 | identical text |
+| Literal length clamp | 0.358–0.456 | 0.384–0.488 | 0.315–0.617 |
+| Literal dynamic bound | 0.366–0.459 | 0.370–0.477 | 0.616–0.660 |
+| Literal dynamic needle | 0.442–0.467 | 0.408–0.461 | 0.738–0.817 |
+| Equality64 | 0.396–0.561 | 0.335–0.485 | retained call |
+| Equality31 | 0.366–0.479 | 0.358–0.439 | retained call |
+| Proven-literal head | 0.361–0.379 | 0.301–0.321 | 0.498–0.513 |
+| Equality128 control | identical text | identical text | identical text |
+
+Native equality32/64 emit **24/39 bytes**; their measured time versus the
+narrow packed control is 0.822–0.871 / 0.800–0.841. Native guarded head grows
+30→58 bytes (m32 64→100); its correctness-preserving guard is not removed to
+match Clang's unsafe mapped-zero assumption. Vendor gaps remain explicit:
+native literal-bound is 1.173–1.286 times Clang time, and equality64 spans
+0.977–1.126. These kernel results do not establish universal vendor dominance.
+Raw samples, code hashes, dispersion, bootstrap intervals and controls remain
+in ignored scratch/hosted artifacts; unchanged text is never counted as a win.
+
+Three quiet expanded-gate runs took 30.68–31.48 seconds; the conservative
+**31.48-second** cost is registered in the lighter CI shard. Final-head hosted
+acceptance remains pending and requires exact GCC 16.2, Clang 23.1.7 and
+Intel-PPA ICX 2026.2. QEMU proves correctness, not native non-x86 profitability;
+whole-application, dynamic/large-scan and broader formatting gaps remain open.

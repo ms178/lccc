@@ -195,6 +195,87 @@ def isa_controls(cc, work):
     return executions, structural
 
 
+def wide_packet_contract(cc, gcc, work):
+    """Compile the permission matrix everywhere; execute AVX2 only when every
+    host CPU advertises it. QEMU timings are never a substitute for this.
+    """
+    flags_rows = [
+        set(line.split(":", 1)[1].split())
+        for line in Path("/proc/cpuinfo").read_text().splitlines()
+        if line.startswith("flags")
+    ]
+    native = bool(flags_rows) and all("avx2" in row for row in flags_rows)
+    executions = structural = mutations = 0
+    driver = work / "wide-guard-driver.o"
+    checked([gcc, *FLAGS, "-O2", "-c", GUARD, "-o", driver])
+    for flags, wide in [
+        (["-mavx2"], True),
+        (["-mavx2", "-mno-avx2"], False),
+        (["-mavx2", "-mno-avx"], False),
+        (["-mno-avx2", "-mavx2"], True),
+        (["-mno-avx", "-mavx2"], True),
+    ]:
+        for opt in ("-O2", "-O3"):
+            asm = work / "wide.s"
+            checked([cc, *FLAGS, *flags, opt, "-DBM_NO_MAIN", "-S", FIXTURE, "-o", asm])
+            text = asm.read_text()
+            for name, wanted in [
+                ("bm_equal32", wide),
+                ("bm_equal64", wide),
+                ("bm_equal31", False),
+                ("bm_equal33", False),
+                ("bm_equal64_no_avx2", False),
+                ("bm_equal64_avx2", True),
+            ]:
+                code = body(text, name)
+                if ("%ymm" in code) != wanted or has_call(text, name, "memcmp"):
+                    raise RuntimeError(
+                        f"wide packet permission {flags}/{opt}/{name}: {code}"
+                    )
+                if wanted and "vzeroupper" not in code:
+                    raise RuntimeError(f"{name}: missing caller transition cleanup")
+                structural += 1
+            if not native:
+                continue
+            exe = work / "wide-values"
+            checked([cc, *FLAGS, *flags, opt, "-DBM_RUN_AVX2", FIXTURE, "-o", exe])
+            checked([exe])
+            obj = work / "wide-guard.o"
+            checked([cc, *FLAGS, *flags, opt, "-DBM_NO_MAIN", "-c", FIXTURE, "-o", obj])
+            checked([gcc, driver, obj, "-o", exe])
+            checked([exe])
+            executions += 2
+    if native:
+        source = work / "wide-overread.c"
+        original = FIXTURE.read_text()
+        if original.count("EQ(32)") != 1:
+            raise RuntimeError("wide overread mutation witness drifted")
+        source.write_text(
+            original.replace(
+                "EQ(32)",
+                "NI int bm_equal32(const void*a,const void*b)"
+                "{return memcmp(a,b,64)==0;}",
+            )
+        )
+        checked(
+            [
+                cc,
+                *FLAGS,
+                "-O2",
+                "-mavx2",
+                "-DBM_NO_MAIN",
+                "-c",
+                source,
+                "-o",
+                work / "wide-overread.o",
+            ]
+        )
+        checked([gcc, driver, work / "wide-overread.o", "-o", work / "wide-overread"])
+        checked([work / "wide-overread"], status=-11)
+        mutations += 1
+    return executions, structural, mutations
+
+
 def null_observation_contract(cc, work):
     """Pin the explicit guard in native assembly; the separate QEMU test
     executes mapped guest zero without changing the host's mmap policy.
@@ -375,6 +456,7 @@ def main():
     if not re.search(rb"clang version 23\.1\.7\b", checked([args.clang, "--version"])):
         raise RuntimeError("requires exact Clang 23.1.7")
     executions = structural = diagnostics = 0
+    wide_executions = wide_mutations = 0
     with tempfile.TemporaryDirectory(prefix="lccc-bounded-memory-") as tmp:
         work = Path(tmp)
         for label, cc in [
@@ -442,6 +524,11 @@ def main():
                 executions += 1
         if args.cross:
             executions += mapped_zero_contract(candidate, args.gcc, args.clang, work)
+        wide_executions, wide_structural, wide_mutations = wide_packet_contract(
+            candidate, args.gcc, work
+        )
+        executions += wide_executions
+        structural += wide_structural
         structural += null_observation_contract(candidate, work)
         scoped_executions, diagnostics = scoped_isa_contract(
             candidate, args.gcc, args.clang, work
@@ -554,7 +641,8 @@ def main():
     print(
         f"PASS bounded memory: {executions} executions; {structural} mechanism/policy checks; "
         f"{diagnostics} scoped-ISA diagnostics; "
-        f"{len(mutations) + 3 + int(args.cross)} mutations detected"
+        f"{len(mutations) + 3 + int(args.cross) + wide_mutations} mutations detected; "
+        f"{wide_executions} native AVX2 execution cells"
     )
 
 

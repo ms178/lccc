@@ -75,10 +75,9 @@ def checksum_for(case, mode, passes):
     for row in range(64):
         n = [0, 17, (1 << 64) - 1, (row * 11) % 24][mode]
         if case == 0:
-            byte = (row * 19) & 255
-            c = [byte, (1023 * 37 + row * 19) & 255, 0x1FF, (row * 37) % 512 - 128][
-                mode
-            ]
+            byte = (row * 19) & 127
+            mixed = [byte + 256, 128, -1, (37 * 37 + row * 19) & 127][row % 4]
+            c = [byte, 128, 0x1FF, mixed][mode]
             value = int(byte == c & 255)
         elif case in (1, 2, 3, 7, 8, 9):
             limit = {1: 8, 2: 32, 3: 15, 7: 64, 8: 31, 9: 128}[case]
@@ -138,6 +137,16 @@ def require_mechanism(asm, case, arm, m32):
         raise ValueError(
             f"{CASES[case]}/{arm}/m32={m32}: expected {callee} call={keep}"
         )
+
+
+def unchanged_control(case, m32, objects):
+    if case != 9 and not (m32 and case == 3):
+        return None
+    if objects["candidate"]["text_sha256"] != objects["baseline"]["text_sha256"]:
+        raise ValueError(
+            f"{CASES[case]}: unchanged-text control changed; reprice and relabel it"
+        )
+    return True
 
 
 def main():
@@ -272,6 +281,11 @@ def main():
                 arms.append(("packed-wide", cc["baseline"], 4, "-O2", {}))
                 arms.append(("packed-wide-gcc", cc["gcc"], 4, "-O2", {}))
             data = {
+                "distribution_names": (
+                    ["first", "tail-1023", "absent", "mixed-0-1023-absent-37"]
+                    if case == 0
+                    else ["mode-0", "mode-1", "mode-2", "mode-3"]
+                ),
                 "objects": {},
                 "ns_per_call": {},
                 "paired_candidate_ratios": {},
@@ -333,13 +347,11 @@ def main():
                     "link_driver": link,
                 }
                 executables[label] = exe
-            if case == 9:
-                # Same bytes separate a deliberately unchanged path from noisy
-                # per-process timings; this is NOT a license to hide wrong code.
-                data["unchanged_text"] = (
-                    data["objects"]["candidate"]["text_sha256"]
-                    == data["objects"]["baseline"]["text_sha256"]
-                )
+            # Do not turn process-timing noise into a gain for an unchanged
+            # retained call, or the deliberately restored i686 scalar path.
+            control = unchanged_control(case, a.m32, data["objects"])
+            if control is not None:
+                data["unchanged_text"] = control
             samples = {mode: {label: [] for label in executables} for mode in range(4)}
             for mode in range(4):
                 for exe in executables.values():

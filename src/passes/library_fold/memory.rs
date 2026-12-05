@@ -122,17 +122,51 @@ pub(super) fn vector_equality(
     let (Operand::Value(left), Operand::Value(right)) = (info.args[0], info.args[1]) else {
         return None;
     };
+    // The native prototype screen measured 32/64-byte queries only:
+    // AVX2 packets improve them by 11-21% and shrink 39/69 to 24/39 bytes.
+    // Do not extrapolate that result to overlapping 32-byte tails. Other
+    // lengths keep the exact-range SSE2 plan, even on an AVX2-capable CPU.
+    let wide = config.x86_avx2 && matches!(n, 32 | 64);
+    // A late inliner may move a previously plain helper into a narrower
+    // target() caller. Generated vector IR is no longer ISA-neutral: carry
+    // its exact requirement through the existing inliner contract.
+    use crate::common::x86_features::X86Feature;
+    b.x86_required = 1
+        << if wide {
+            X86Feature::Avx2
+        } else {
+            X86Feature::Sse2
+        } as u8;
+    let (packet, load, compare, and, mask_op, full_mask) = if wide {
+        (
+            32,
+            IntrinsicOp::VecLoadI8x32,
+            IntrinsicOp::VecCmpI8x32,
+            IntrinsicOp::VecAndI8x32,
+            IntrinsicOp::Pmovmskb256,
+            -1,
+        )
+    } else {
+        (
+            16,
+            IntrinsicOp::VecLoadI8x16,
+            IntrinsicOp::VecCmpI8x16,
+            IntrinsicOp::VecAndI8x16,
+            IntrinsicOp::Pmovmskb128,
+            65535,
+        )
+    };
     let mut terms = [Value(0); 4];
     let (mut count, mut offset) = (0, 0);
     while offset < n {
         // Every unaligned load lies in [0,n). A partial terminal packet
         // overlaps bytes already tested, which cannot change equality.
-        offset = offset.min(n - 16);
+        offset = offset.min(n - packet);
         let mut loaded = [Value(0); 2];
         for (slot, base) in loaded.iter_mut().zip([left, right]) {
             *slot = vector_op(
                 b,
-                IntrinsicOp::VecLoadI8x16,
+                load,
                 vec![
                     Operand::Value(base),
                     Operand::Const(IrConst::I64(offset as i64)),
@@ -141,7 +175,7 @@ pub(super) fn vector_equality(
         }
         terms[count] = vector_op(
             b,
-            IntrinsicOp::VecCmpI8x16,
+            compare,
             vec![
                 Operand::Value(loaded[0]),
                 Operand::Value(loaded[1]),
@@ -149,13 +183,13 @@ pub(super) fn vector_equality(
             ],
         );
         count += 1;
-        offset += 16;
+        offset += packet;
     }
     while count > 1 {
         for pair in 0..count / 2 {
             terms[pair] = vector_op(
                 b,
-                IntrinsicOp::VecAndI8x16,
+                and,
                 vec![
                     Operand::Value(terms[2 * pair]),
                     Operand::Value(terms[2 * pair + 1]),
@@ -167,12 +201,12 @@ pub(super) fn vector_equality(
         }
         count = count.div_ceil(2);
     }
-    let mask = vector_op(b, IntrinsicOp::Pmovmskb128, vec![Operand::Value(terms[0])]);
+    let mask = vector_op(b, mask_op, vec![Operand::Value(terms[0])]);
     b.insts.push(Instruction::Cmp {
         dest: info.dest?,
         op: IrCmpOp::Ne,
         lhs: Operand::Value(mask),
-        rhs: Operand::Const(IrConst::I32(65535)),
+        rhs: Operand::Const(IrConst::I32(full_mask)),
         ty: IrType::I32,
     });
     Some(())

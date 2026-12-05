@@ -12,7 +12,7 @@ import measure_bounded_memory as memory
 class BoundedMemoryMeasureTests(unittest.TestCase):
     def test_independent_checksums_include_distribution_and_unsigned_wrap(self):
         # Sum of row indices is 2016; add the independently known answer.
-        expected = {(0, 0): 2080, (0, 1): 2016, (1, 2): 2016,
+        expected = {(0, 0): 2080, (0, 1): 2016, (0, 2): 2016, (0, 3): 2032, (1, 2): 2016,
                     (2, 0): 2016, (2, 2): 2080, (3, 2): 2080,
                     (4, 0): 2016, (4, 1): 3104, (4, 2): 3104,
                     (5, 0): 2016, (5, 1): 2400, (5, 2): 2400,
@@ -56,6 +56,16 @@ class BoundedMemoryMeasureTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             memory.require_mechanism(inline if keep else called, case, arm, m32)
 
+    def test_unchanged_controls_fail_when_their_bytes_change(self):
+        same = {'candidate': {'text_sha256': 'same'}, 'baseline': {'text_sha256': 'same'}}
+        different = {'candidate': {'text_sha256': 'new'}, 'baseline': {'text_sha256': 'old'}}
+        for case, m32 in ((9, False), (9, True), (3, True)):
+            self.assertTrue(memory.unchanged_control(case, m32, same))
+            with self.assertRaises(ValueError):
+                memory.unchanged_control(case, m32, different)
+        for case, m32 in ((3, False), (7, False), (0, True)):
+            self.assertIsNone(memory.unchanged_control(case, m32, different))
+
     def test_warnings_and_crashes_never_become_timing_samples(self):
         for code, stderr in ((0, b'warning'), (1, b''), (-11, b'')):
             result = subprocess.CompletedProcess([], code, b'', stderr)
@@ -80,6 +90,7 @@ class BoundedMemoryMeasureTests(unittest.TestCase):
         self.assertTrue(guards.is_file())
         sources = {case.source for case in run_regression.discover([root / 'tests/regression'])}
         self.assertNotIn(guards, sources)
+        self.assertNotIn(guards.with_name('bounded_memory_zero.c'), sources)
 
 
 if __name__ == '__main__':

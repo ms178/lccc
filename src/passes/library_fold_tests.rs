@@ -1363,40 +1363,183 @@ fn dynamic_needle_requires_bounded_immutable_storage_and_first_positions() {
 }
 
 #[test]
-fn packed_equality_is_exact_range_and_requires_the_resolved_function_isa() {
-    use crate::ir::reexports::IntrinsicOp;
-    for n in 17..=65 {
-        let mut m = zero_test_module("memcmp", Some(n));
-        assert_eq!(
-            super::run(&mut m, Target::X86_64, false, X86Isa::SSE2),
-            usize::from(n <= 64)
-        );
-        let mut coverage = [0u8; 65];
-        let mut loads = 0;
-        for inst in &m.functions[0].blocks[0].instructions {
-            if let Instruction::Intrinsic {
-                op: IntrinsicOp::VecLoadI8x16,
-                args,
-                ..
-            } = inst
-            {
-                let Operand::Const(offset) = args[1] else {
-                    panic!("variable packet")
-                };
-                let offset = offset.to_i64().unwrap() as usize;
-                assert!(offset + 16 <= n as usize);
-                for byte in &mut coverage[offset..offset + 16] {
-                    *byte += 1;
-                }
-                loads += 1;
+fn generated_vector_requirements_constrain_late_and_transitive_inlining() {
+    use crate::common::types::{set_target_elf_machine, target_elf_machine};
+    struct RestoreMachine(u16);
+    impl Drop for RestoreMachine {
+        fn drop(&mut self) {
+            set_target_elf_machine(self.0);
+        }
+    }
+    let _restore = RestoreMachine(target_elf_machine());
+    set_target_elf_machine(62);
+    let caller = |name: &str, callee: &str, attrs: &[&str]| {
+        let mut f = module(&[], vec![call(callee, vec![], vec![], IrType::I32)])
+            .functions
+            .remove(0);
+        f.name = name.into();
+        f.target_features = attrs.iter().map(|s| (*s).to_string()).collect();
+        f.next_label = 1;
+        f
+    };
+    let has_vectors = |m: &IrModule, name: &str| {
+        m.functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .any(|i| matches!(i, Instruction::Intrinsic { op, .. } if op.is_vector_op()))
+    };
+    for (isa, denied, granted) in [
+        (X86Isa::SSE2, "no-sse2", "sse2"),
+        (X86Isa::V3, "no-avx2", "avx2"),
+        (X86Isa::V3, "no-avx", "avx2"),
+        (X86Isa::V3, "arch=x86-64", "avx2"),
+    ] {
+        for transitive in [false, true] {
+            let mut m = zero_test_module("memcmp", Some(64));
+            let f = &mut m.functions[0];
+            f.is_static = true;
+            f.is_inline = true;
+            f.is_always_inline = true;
+            f.next_label = 1;
+            for (id, name) in [(10, "left"), (11, "right")] {
+                f.blocks[0].instructions.insert(
+                    0,
+                    Instruction::GlobalAddr {
+                        dest: Value(id),
+                        name: name.into(),
+                    },
+                );
+            }
+            assert_eq!(super::run(&mut m, Target::X86_64, false, isa), 1);
+            let needs = m.functions[0].x86_isa_needs.relied;
+            assert_ne!(needs, 0);
+            let callee = if transitive {
+                let mut wrapper = caller("wrapper", "probe", &[]);
+                wrapper.is_static = true;
+                wrapper.is_inline = true;
+                wrapper.is_always_inline = true;
+                m.functions.push(wrapper);
+                "wrapper"
+            } else {
+                "probe"
+            };
+            m.functions.push(caller("narrow", callee, &[denied]));
+            m.functions.push(caller("wide", callee, &[granted]));
+            let mut erased = copy_module(&m);
+            erased.functions[0].x86_isa_needs.relied = 0;
+            crate::passes::inline::run(&mut m);
+            assert!(
+                !has_vectors(&m, "narrow"),
+                "{denied}, transitive={transitive}"
+            );
+            assert!(has_vectors(&m, "wide"));
+            assert_eq!(
+                m.functions
+                    .iter()
+                    .find(|f| f.name == "wide")
+                    .unwrap()
+                    .x86_isa_needs
+                    .relied
+                    & needs,
+                needs
+            );
+            if isa.ymm {
+                // Without the generated AVX2 dependency, uses_fp_or_simd
+                // alone permits these vectors in the SSE2-only caller.
+                crate::passes::inline::run(&mut erased);
+                assert!(
+                    has_vectors(&erased, "narrow"),
+                    "missing-dependency mutation was not exposed"
+                );
             }
         }
-        if n <= 64 {
-            assert!((4..=8).contains(&loads));
-            assert!(coverage[..n as usize].iter().all(|&c| c >= 2));
-        } else {
-            assert_eq!(loads, 0);
+    }
+}
+
+#[test]
+fn packed_equality_is_exact_range_and_requires_the_resolved_function_isa() {
+    use crate::ir::reexports::IntrinsicOp;
+    for isa in [X86Isa::SSE2, X86Isa::V3] {
+        for n in 17..=65 {
+            let mut m = zero_test_module("memcmp", Some(n));
+            assert_eq!(
+                super::run(&mut m, Target::X86_64, false, isa),
+                usize::from(n <= 64)
+            );
+            let wide = isa.ymm && matches!(n, 32 | 64);
+            use crate::common::x86_features::X86Feature as F;
+            let expected_need = if n > 64 {
+                0
+            } else {
+                1 << if wide { F::Avx2 } else { F::Sse2 } as u8
+            };
+            assert_eq!(
+                m.functions[0].x86_isa_needs.relied, expected_need,
+                "generated vectors must not inline into a caller without their ISA"
+            );
+            let mut coverage = [0u8; 65];
+            let mut loads = 0;
+            for inst in &m.functions[0].blocks[0].instructions {
+                if let Instruction::Intrinsic { op, args, .. } = inst {
+                    let width = match op {
+                        IntrinsicOp::VecLoadI8x16 => 16,
+                        IntrinsicOp::VecLoadI8x32 => 32,
+                        _ => continue,
+                    };
+                    assert_eq!(width, if wide { 32 } else { 16 });
+                    let Operand::Const(offset) = args[1] else {
+                        panic!("variable packet")
+                    };
+                    let offset = offset.to_i64().unwrap() as usize;
+                    assert!(offset + width <= n as usize);
+                    for byte in &mut coverage[offset..offset + width] {
+                        *byte += 1;
+                    }
+                    loads += 1;
+                }
+            }
+            if n <= 64 {
+                if wide {
+                    assert_eq!(loads, 2 * n as usize / 32);
+                } else {
+                    assert!((4..=8).contains(&loads));
+                }
+                assert!(coverage[..n as usize].iter().all(|&c| c >= 2));
+            } else {
+                assert_eq!(loads, 0);
+            }
         }
+    }
+    for (isa, attrs, wide) in [
+        (X86Isa::V3, vec![], true),
+        (X86Isa::SSE2, vec![], false),
+        (X86Isa::V3, vec!["no-avx2"], false),
+        (X86Isa::V3, vec!["no-avx"], false),
+        (X86Isa::NONE, vec!["avx2"], true),
+        (X86Isa::V3, vec!["arch=x86-64"], false),
+        (X86Isa::V3, vec!["avx2", "no-avx2"], false),
+        (X86Isa::SSE2, vec!["no-avx2", "avx2"], true),
+    ] {
+        let mut m = zero_test_module("memcmp", Some(64));
+        m.functions[0].target_features = attrs.into_iter().map(String::from).collect();
+        assert_eq!(super::run(&mut m, Target::X86_64, false, isa), 1);
+        assert_eq!(
+            m.functions[0].blocks[0]
+                .instructions
+                .iter()
+                .any(|i| matches!(
+                    i,
+                    Instruction::Intrinsic {
+                        op: IntrinsicOp::VecLoadI8x32,
+                        ..
+                    }
+                )),
+            wide
+        );
     }
     for (target, isa, attrs, size, expected) in [
         (Target::X86_64, X86Isa::SSE2, vec![], false, true),
