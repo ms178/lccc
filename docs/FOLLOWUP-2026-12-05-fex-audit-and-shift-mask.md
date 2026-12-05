@@ -278,8 +278,19 @@ is the answer that saves the next agent from re-deriving it.
   it, but a mask of the form `1…10…0` is exactly `AND #imm` on AArch64 and has
   not been verified there.
 * The FEX `PDEP`/`PEXT` fallback, blocked on a C-level reproducer.
+* **The `slp` sibling-merge is destroying narrow-integer arithmetic** — see
+  §7.6. It is the largest measurable code-quality gap this session found
+  (58 of 92 corpus programs instruction-worse than GCC, worst +308) and it is
+  a type-correctness bug in a vectorizer fold, not a missing optimization.
+* The sqlite `movbe` byte-load reassembly (`mov` + `rorx` instead of one
+  load-and-swap). Measured at 15.51 / 14.24 / 14.32 ms (lccc / GCC / Clang) on
+  a serial VDBE workload where the byte loads are cold; the 16-bit fusion was
+  attempted and reverted as unfusable (`movbew` does not zero-extend and the
+  family is never dead because `ret` reads `%rax`). Any further work here has
+  to be justified by a workload where those loads are hot — the corpus entry is
+  not one.
 
-## 7. Two negative results, measured (kept so they are not repeated)
+## 7. Negative results and traps, measured (kept so they are not repeated)
 
 ### 7.1 The degenerate-arm select fold (#248370) is a pessimisation on x86-64
 
@@ -402,7 +413,7 @@ delta is corroborated against `cmp` of the two binaries first — if the
 binaries are identical the delta is noise by construction, and printing it is a
 bug in the harness.
 
-### 7.4 The stencil loop does not vectorize, and at this size that is not measurable either
+### 7.4 The stencil loop does not vectorize, and does not need to
 
 `conv_u8_3x3` compiles to zero vector instructions under lccc against GCC's 26
 and Clang's 90, so I expected a large loss. At this program size there is none:
@@ -413,31 +424,13 @@ and Clang's 90, so I expected a large loss. At this program size there is none:
 | GCC 16.2 | 1.154 ms | 0.845 ms |
 | Clang 23 | 1.097 ms | 0.805 ms |
 
-The workload is 64×64 and startup-dominated; the conv loop is a few
-microseconds of a millisecond-scale process. The "0 vector instructions" line
-is a fact about the emitted code, not about speed, and this corpus entry cannot
-measure stencil quality in either direction. Closing it needs a workload that
-is ~100× larger (or an in-process iteration count), which is a corpus job for
-the next session rather than a codegen job for this one.
-
-### 7.4 The stencil loop does not vectorize, and does not need to
-
-`conv_u8_3x3` compiles to zero vector instructions under lccc against GCC's 26
-and Clang's 90, so I expected a large loss. There is none:
-
-| | median | min |
-|---|---:|---:|
-| lccc | 1.083 ms | 0.831 ms |
-| GCC 16.2 | 1.154 ms | 0.845 ms |
-| Clang 23 | 1.097 ms | 0.805 ms |
-
 lccc is fastest at the median. The program is 64×64 and dominated by process
-startup; the conv loop itself is a few microseconds. This is a benchmark-sizing
-artefact, not a codegen result, and the honest conclusion is that this corpus
-entry cannot measure stencil quality in either direction. A proper stencil
-workload needs to be an order of magnitude larger before vectorization shows up
-in wall time; until then the "0 vector instructions" line is a fact about the
-emitted code, not about speed.
+startup; the conv loop itself is a few microseconds of a millisecond-scale
+process. The "0 vector instructions" line is a fact about the emitted code, not
+about speed, and this corpus entry cannot measure stencil quality in either
+direction. Closing it needs a workload that is ~100× larger (or an in-process
+iteration count), which is a corpus job for the next session rather than a
+codegen job for this one.
 
 Taken with §7.3, both of today's apparent size defects dissolved under
 measurement. The standing rule for the rest of this campaign: an instruction
@@ -476,3 +469,66 @@ which is the same one §7.3 and §7.4 produced, is now the dominant theme of thi
 session: an instruction count is a hypothesis.** Callgrind rows, `objdump`
 counts and code-size deltas all predicted the wrong answer three times today;
 interleaved wall-clock with minima decided every one of them.
+
+### 7.6 The narrow-integer arithmetic gap is a lost type, not a missing pass
+
+`(uint8_t)(x - 1)` costs lccc 3 instructions where GCC and Clang spend 1:
+lccc emits `movzbl %dil, %esi; subl $1, %esi; movzbl %sil, %eax` because it
+widens, computes in 32/64 bits, then truncates. Across the corpus this is
+systemic rather than rare — **58 of 92 programs are instruction-worse than GCC**
+even though the totals are nearly tied (lccc 15040 / GCC 15101), and the worst
+entries are the narrow-heavy ones (`expat_siphash24` +308, `unsigned_reduction`
++152, `zlib_ng_slide_hash` +89).
+
+The obvious fix looks like widening `passes::narrow`: the whole pipeline there
+(`widen_map`, `binop_map`, `narrow_binops_with_cast`, `try_narrow_operand`) is
+already written in terms of `to_ty.size() < from_ty.size()` and is width-
+agnostic, so relaxing the hardcoded `IrType::I64 | U64` gates to "any integer
+ring at or above 32 bits" is a three-line change that compiles and whose 99
+unit tests all still pass.
+
+**It does nothing, because the IR never presents the pattern.** Instrumenting
+`narrow_function` with `CCC_TIME_PASSES=1` shows it runs exactly once, at
+`iter=0`, reporting 0 changes; dumping after every pass
+(`CCC_DUMP_EACH_PASS=1 CCC_DUMP_FUNC=…`) shows why. The C frontend already
+emits the ideal narrow form:
+
+```text
+%6 = Sub %1, 48 : U16        ; one instruction, no casts
+%7 = Cast %6 : U16 -> I32
+```
+
+and that form survives all the way through `vec_load_sink`. The **`slp`** pass
+then merges the two sibling arithmetic spellings of `ch - 48` (one widened, one
+narrow) into a single instruction, choosing `ty: U16` but carrying the widened
+operand's `Const(I64(48))`:
+
+```text
+%6 = Sub %1, 48 : U16        lhs is the *unwidened* U16 ch, rhs is I64
+```
+
+Everything after that inherits a type-inconsistent `Sub`, the compare can no
+longer be narrowed, and the U8 widening work inside `narrow` has nothing left
+to do. So the defect is **the merge in `slp`, not a width gate in `narrow`** —
+and `is_wide_op_ring` was reverted rather than landed, because a pass change
+whose trigger never fires is shipped dead code with a misleading commit
+message.
+
+Two further traps found while chasing this, both recorded because they cost
+time and will cost the next reader the same:
+
+* `gdb` cannot break on `narrow::narrow_binops_with_cast` in the fastbuild
+  binary: it is inlined, and `info functions` does not list it. Break on
+  `narrow_function` (present as `passes::run_on_visited::<...narrow_function>`)
+  or on a source line inside the caller instead.
+* the round-trip through `CCC_DUMP_EACH_PASS` is the only cheap way to see
+  *which* pass changed a value. `CCC_DUMP_IR` alone shows the final shape and
+  invites the wrong conclusion (I attributed the widening to `iv_widen` and
+  `affold` before the per-pass dump named `slp`).
+
+The fix belongs in the `slp` sibling-merge: when two expressions differ only in
+the width they were spelled in, keep the ring that *both* operands agree on and
+rebuild the constant in it, rather than taking one side's type and the other
+side's operand. That is a real change to a vectorizer's scalar-fold path and
+needs its own differential run against the `narrow` semantics; it is the next
+session's first item, not a tail-end patch to this one.
