@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Opt-in, pinned LLVM 23.1.6 research slice: Clang, LLD and x86-64 ASan/UBSan.
+"""Opt-in, pinned LLVM 23.1.7 research slice: Clang, LLD and x86-64 ASan/UBSan.
 
-The reviewed agent cache/CI Clang 23.1.5 pin is NOT changed. This installs a
-separate current-release oracle, without building LLVM or unpacking its entire
-multi-GiB distribution. Requires zstd and a working host C linker/libc.
+The ABI, research, release and tag caches use this same official LLVM revision.
+Only selected tools are unpacked from its multi-GiB distribution. Requires zstd
+and a working host C linker/libc.
 
-  python3 scripts/restore_llvm_oracle_slice.py --prefix /large/drive/llvm-23.1.6
+  python3 scripts/restore_llvm_oracle_slice.py --prefix /large/drive/llvm-23.1.7
 
 --archive reuses a downloaded official archive (the same size/SHA checks apply).
 No system directories are modified, and an unverified existing prefix is never
@@ -30,12 +30,12 @@ import urllib.request
 
 from restore_agent_toolchain_cache import validate_restore_prefix
 
-VERSION = '23.1.6'
+VERSION = '23.1.7'
 TOP = f'LLVM-{VERSION}-Linux-X64'
 URL = f'https://github.com/llvm/llvm-project/releases/download/llvmorg-{VERSION}/{TOP}.tar.zst'
-# GitHub release metadata, published 2026-11-17, checked 2026-11-27.
-SHA256 = '59e14234f145927f982b50627e8bafaf2fca50151b7d973d6a0b40796ddcfe9a'
-ARCHIVE_SIZE = 1198414275
+# GitHub release metadata, published 2026-12-02.
+SHA256 = 'bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0'
+ARCHIVE_SIZE = 1201033408
 RECEIPT = '.lccc-llvm-slice.json'
 BINARIES = {'bin/clang', 'bin/clang-23', 'bin/lld', 'bin/lld-23', 'bin/ld.lld'}
 
@@ -175,7 +175,7 @@ def install(prefix: Path, archive: Path | None = None) -> dict:
         record = {'version': VERSION, 'url': URL, 'archive_sha256': SHA256,
                   'files': {name: digest(stage / name) for name in selected},
                   'aliases': aliases, 'probes': identities,
-                  'scope': 'optional research oracle; existing agent-cache/CI pins unchanged'}
+                  'scope': 'shared ABI/research Clang, LLD and x86-64 sanitizer oracle'}
         (stage / RECEIPT).write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
         os.replace(stage, prefix)
     return record

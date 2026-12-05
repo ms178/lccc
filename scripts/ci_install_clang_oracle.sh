@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install the Clang oracle the ext_vector_type gates compare against:
-# Clang 23.1.5, EXACTLY (tests/regression/lib/clang_oracle.sh states why the
+# Clang 23.1.7, EXACTLY (tests/regression/lib/clang_oracle.sh states why the
 # version is part of the contract). Hosted CI and developers without that
 # release on PATH both use this script; it is idempotent and cache-friendly.
 #
@@ -13,7 +13,7 @@
 # Usage:
 #   scripts/ci_install_clang_oracle.sh [--prefix DIR] [--print-bin]
 #
-# Exit status 0 means `$PREFIX/bin/clang -dumpversion` prints 23.1.5. Under
+# Exit status 0 means `$PREFIX/bin/clang -dumpversion` prints 23.1.7. Under
 # GitHub Actions the script also exports CLANG=<that binary> through
 # $GITHUB_ENV so every later step's gate resolves the oracle via $CLANG.
 #
@@ -24,13 +24,13 @@
 # tag payload were deleted, so no transport can serve a stale oracle.
 set -Eeuo pipefail
 
-VERSION=23.1.5
+VERSION=23.1.7
 ASSET="LLVM-$VERSION-Linux-X64.tar.zst"
 URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-$VERSION/$ASSET"
-# `gh api repos/llvm/llvm-project/releases/tags/llvmorg-23.1.5 --jq
-#  '.assets[] | select(.name=="LLVM-23.1.5-Linux-X64.tar.zst") | .digest'`
-# (published 2026-11-03; re-verified live against that API on 2026-11-05)
-SHA256=c3107384835f788768f614db610e87fba7077f125ca950eb02a78bab0a308065
+# `gh api repos/llvm/llvm-project/releases/tags/llvmorg-23.1.7 --jq
+#  '.assets[] | select(.name=="LLVM-23.1.7-Linux-X64.tar.zst") | .digest'`
+# (published 2026-12-02; digest and byte size from the release asset metadata)
+SHA256=bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0
 
 prefix=${LCCC_CLANG_ORACLE_PREFIX:-${XDG_CACHE_HOME:-$HOME/.cache}/lccc/clang-oracle/$VERSION}
 print_bin=0
@@ -140,10 +140,10 @@ errlog_or_null=$errlog
 # real cause (a full filesystem) is invisible and the retry loop just repeats
 # it. Asking the filesystem first turns it into a named, actionable condition.
 # The size comes from the server (a HEAD costs one round trip); the fallback
-# constant is the 23.1.5 asset plus extraction headroom.
+# constant is the 23.1.7 asset plus extraction headroom.
 asset_bytes=$(curl --head --location --silent --show-error --max-time 30 \
     -o /dev/null -w '%{size_download}' "$URL" 2>>"$errlog" || true)
-[ "${asset_bytes:-0}" -gt 1048576 ] 2>/dev/null || asset_bytes=1198896522
+[ "${asset_bytes:-0}" -gt 1048576 ] 2>/dev/null || asset_bytes=1201033408
 need_kb=$(( (asset_bytes * 11 / 10 + 209715200) / 1024 ))
 avail_kb=$(df -Pk "$work" 2>/dev/null | awk 'NR==2 {print $4}')
 if [ -n "${avail_kb:-}" ] && [ "$avail_kb" -lt "$need_kb" ]; then
