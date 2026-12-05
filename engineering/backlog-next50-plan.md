@@ -165,3 +165,37 @@ with GCC outputs and candidate/baseline ratios stay within 0.998–1.008.
 Historical rankings are not current gains: Huffman is already 0.931× GCC on
 this host, whereas SQLite serial decode remains 1.128×. Short compare256/LZ4
 samples are explicitly noise-limited. No corpus/app speedup is claimed.
+
+## Selection and red-team closure record
+
+The [50-rule ledger](../docs/reviews/backlog-next50-ledger.md) maps each
+observable rule to its grouped fixtures, proof/refusal boundary, native
+measurement and compiled-mutant detection. The
+[red-team review](../docs/reviews/backlog-next50-redteam.md) records alternatives,
+allocator defects, unsigned/full-value/bounds contracts, all target text sizes,
+size-window measurements and their adverse alignment controls. Parent MB-44,
+GP-18, the general backend programmes and unmeasured native ARM/RISC-V tuning
+remain open; no old next25 effect, alias or width variant is recounted.
+
+Current local acceptance is 2,031 checks, 22 library units, 108 policy-related
+units, 28 four-ISA runs, protected-page bounds, and an actual GDB optimized
+breakpoint/unwind/normal-exit check. One compiled compound mutant is detected
+by all 60 witnesses (54 value and six mechanism failures); source and all six
+executable hashes were restored exactly and the native gate rerun. The
+structured receipts, including adverse samples, are preserved under
+`engineering/evidence/backlog-next50/`.
+
+Hosted exact-trio library measurements and the six-workload shortlist passed
+at `966f8630d8c5061efb231137d4b3398a900d189c`, check `145501390777`, with
+GCC 16.2.0 / Clang 23.1.6 / authenticated ICX 2026.2.1. Two other checks exposed
+the missing cross-gate entry in the CI shard plan. The gate was timed three
+times (worst 40.63 s), then the existing splitter regenerated the full
+backend-contract partition at 538.9/538.7 predicted seconds. No gate was
+removed or tolerance changed. The partition self-test/audit and typed parity
+check now pass (673 commands / 72 invocation contracts).
+
+Final acceptance still requires the final pushed head's complete hosted
+check/annotation audit and latest-main confirmation. This work does not run a
+full local CI suite. A nonempty base-to-head `ms178-1.patch` is regenerated,
+archived outside campaign scratch wipes and strictly replayed after every
+validated push.

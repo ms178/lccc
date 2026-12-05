@@ -767,12 +767,15 @@ fail. Full operand/feature and architecture audits remain separate obligations.
 
 ### MB-44 · P0 · R — close the runtime gaps the ranker can now report
 
-The follow-on [next-50 campaign](engineering/backlog-next50-plan.md) starts
-from merged main `dfb6a4e`. Its first current-main screen finds bounded
-library-call elimination gaps; aliases, target widths and assertions do not
-count as independent effects. Implementation and runtime/cost acceptance
-are in progress. **MB-44 remains open**; no historical corpus ratio below
-is a measured win of this campaign.
+The bounded library-call slice is tracked by the
+[next-50 plan](engineering/backlog-next50-plan.md) and its
+[distinct-effect ledger](docs/reviews/backlog-next50-ledger.md), not by alias,
+width or assertion counts. **MB-44 remains open**: larger/dynamic scans and
+copies, broader formatting, target-native ARM/RISC-V profitability, and the
+ranked whole-workload gaps still need measured solutions. Selected native
+microkernel improvements do not close these parent programmes or turn any
+historical corpus ratio below into a new application win. Final PR-head CI
+acceptance is tracked in the plan rather than inferred from a local screen.
 
 The corpus ranking tool could not read five of the six checked-in evidence
 reports (they predate the nested `runtime` schema), so it wrote them off as

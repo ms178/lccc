@@ -39,9 +39,17 @@ passes; the backend peepholes are documented per backend
   substring search is linear, not a repeated-prefix quadratic scan. The
   older `strncmp` nonzero magnitude refusal is unchanged. Disable with
   `CCC_DISABLE_PASSES=library_fold`; this does not disable the older literal
-  comparison fold. `tests/regression/check_library_fold.py` checks native
-  values, all four drivers and builtin-policy controls. Campaign acceptance
-  remains tracked in `engineering/backlog-next50-plan.md`.
+  comparison fold. `library_fold/rewrite.rs` also expands bounded copies,
+  padding/end pointers, zero-only byte/equality queries, simple formatting
+  and no-I/O identities; replacement scans need separate synthesis policy.
+  Normal/size budgets are 16/4 bytes, with unaligned word accesses only on
+  x86 and exact-byte accesses elsewhere. Facts are sparse and expansion is
+  transactional, with fresh IDs and span/inline provenance preserved.
+  `check_library_fold.py` checks native values, guard-page bounds, all four
+  drivers and builtin policy; `check_library_fold_cross.py` executes all
+  four ISAs. `measure_library_fold.py` separately measures native kernels
+  and compiler work, requiring exact comparison toolchains by default.
+  Campaign acceptance is tracked in `engineering/backlog-next50-plan.md`.
 - **Path-duplicating jump threading** (`jump_thread.rs`, IR pass, `>= -O2`
   except `-Os`/`-Oz`, after the main loop) -- duplicates a path of at most 4
   blocks / 8 instructions for a predecessor that decides a later branch

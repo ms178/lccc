@@ -249,6 +249,20 @@ def main():
                     checked([compiler, *flags, *extra, opt, src, '-o', exe], env)
                     checked([exe], env)
                     record(f'adversarial/{label}/{opt}', True, source_sha256=sha(src))
+            boundary = ROOT / 'tests/regression/fixtures/library_fold'
+            driver = p / 'boundary-driver.o'
+            checked([ns.gcc, *flags, '-O2', '-c', boundary / 'boundary_driver.c', '-o', driver], env)
+            guard_arms = [('candidate', candidate, {}),
+                          ('disabled', candidate, {'CCC_DISABLE_PASSES': 'library_fold'})]
+            if ns.baseline:
+                guard_arms.append(('baseline', Path(ns.baseline).resolve(), {}))
+            for label, compiler, extra_env in guard_arms:
+                for opt in (['-O2'] if label == 'disabled' else ['-O0', '-O2', '-Os']):
+                    obj = p / f'boundary-{label}-{opt[1:]}.o'; exe = obj.with_suffix('')
+                    checked([compiler, *flags, opt, '-c', boundary / 'boundary_kernels.c', '-o', obj], env | extra_env)
+                    checked([ns.gcc, driver, obj, '-o', exe], env)
+                    checked([exe], env)
+                    record(f'guard-pages/{label}/{opt}', True, object_sha256=sha(obj), executable_sha256=sha(exe))
             src.write_text(source())
             targets = [('x86_64', candidate)]
             for arch, file in [('i686', 'lccc-i686'), ('aarch64', 'lccc-arm'), ('riscv64', 'lccc-riscv')]:

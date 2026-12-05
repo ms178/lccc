@@ -382,10 +382,15 @@ ipa_pta_live_range() (
         --compilers lccc,gcc,clang,icx --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
         --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --icx "$icx" \
         --reps 9 --strict --json target/library-roi-controls.json
+    python3 scripts/ci_publish_evidence.py target/library-fold-measure.json --label LIBRARY_MEASURE --parts 2 --part 0
+    python3 scripts/ci_publish_evidence.py target/library-fold-measure.json --label LIBRARY_MEASURE --parts 2 --part 1
+    python3 scripts/ci_publish_evidence.py target/library-roi-controls.json --label LIBRARY_ROI --parts 2 --part 0
+    python3 scripts/ci_publish_evidence.py target/library-roi-controls.json --label LIBRARY_ROI --parts 2 --part 1
 )
 gate "ipa-lrs-oracle-preflight" fast python3 tests/corpus/test_ipa_lrs_oracles.py
 gate "frontend-scaling-harness" fast python3 tests/corpus/test_frontend_scaling.py
 gate "library-measure-harness" fast python3 tests/corpus/test_library_measure.py
+gate "ci-evidence-transport" fast python3 tests/corpus/test_ci_publish_evidence.py
 gate "ipa-pta-live-range" fast ipa_pta_live_range
 
 gate "default-isa-policy" fast \

@@ -80,6 +80,8 @@ jobs:
         run: python3 tests/corpus/test_frontend_scaling.py
       - name: Test library measurement checksum and refusal controls
         run: python3 tests/corpus/test_library_measure.py
+      - name: Test lossless evidence annotation transport
+        run: python3 tests/corpus/test_ci_publish_evidence.py
       - name: Cache GCC 16.2 oracle
         uses: actions/cache@v6
         with:
@@ -141,6 +143,18 @@ jobs:
             --compilers lccc,gcc,clang,icx --lccc target/fastbuild/lccc --gcc gcc-16 \
             --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --icx "$LCCC_ICX_BIN" \
             --reps 9 --strict --json target/library-roi-controls.json
+      - name: Publish library_measure receipt part 1 of 2
+        if: always()
+        run: python3 scripts/ci_publish_evidence.py target/library-fold-measure.json --label LIBRARY_MEASURE --parts 2 --part 0
+      - name: Publish library_measure receipt part 2 of 2
+        if: always()
+        run: python3 scripts/ci_publish_evidence.py target/library-fold-measure.json --label LIBRARY_MEASURE --parts 2 --part 1
+      - name: Publish library_roi receipt part 1 of 2
+        if: always()
+        run: python3 scripts/ci_publish_evidence.py target/library-roi-controls.json --label LIBRARY_ROI --parts 2 --part 0
+      - name: Publish library_roi receipt part 2 of 2
+        if: always()
+        run: python3 scripts/ci_publish_evidence.py target/library-roi-controls.json --label LIBRARY_ROI --parts 2 --part 1
       - name: Publish measurement summary
         if: always()
         run: |

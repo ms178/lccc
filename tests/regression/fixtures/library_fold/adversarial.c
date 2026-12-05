@@ -2,11 +2,20 @@
  * a folded library call. All byte domains below are exhaustively enumerated. */
 typedef __SIZE_TYPE__ size_t;
 #define NI __attribute__((noinline))
+extern void *tmpfile(void);
+extern int fclose(void *);
+extern int ferror(void *);
+extern int feof(void *);
+extern long ftell(void *);
+extern size_t fread(void *,size_t,size_t,void *);
 static volatile unsigned left_effect, right_effect, size_effect;
 static volatile int supplied_char = 255;
 
 NI int byte_compare(const char *a, const char *b) {
     return __builtin_memcmp(a, b, 1);
+}
+NI int byte_equal_bcmp(const char *a, const char *b) {
+    return __builtin_bcmp(a, b, 1) == 0;
 }
 NI int bounded_byte_compare(const char *a, const char *b) {
     return __builtin_strncmp(a, b, 1);
@@ -50,6 +59,15 @@ NI int argument_effects(char *p, const char *q) {
     right_effect = 0;
     if (__builtin_sprintf(p, "%c", observed_char()) != 1 || right_effect != 1) { return 8; }
     if ((unsigned char)p[0] != 255 || p[1] != 0) { return 9; }
+    void *stream = tmpfile();
+    if (!stream) { return 10; }
+    left_effect = right_effect = size_effect = 0;
+    if (fread((++left_effect,p),(++size_effect,12),(++right_effect,0),stream)) { return 11; }
+    if (left_effect != 1 || size_effect != 1 || right_effect != 1) { return 12; }
+    left_effect = right_effect = size_effect = 0;
+    if (__builtin_fwrite((++left_effect,p),(++size_effect,12),(++right_effect,0),stream)) { return 13; }
+    if (left_effect != 1 || size_effect != 1 || right_effect != 1) { return 14; }
+    if (ferror(stream) || feof(stream) || ftell(stream) || fclose(stream)) { return 15; }
     return 0;
 }
 
@@ -65,6 +83,7 @@ int main(void) {
             b[0] = (char)y;
             int want = (int)x - (int)y;
             if (byte_compare(a, b) != want || bounded_byte_compare(a, b) != want) { return 5; }
+            if (byte_equal_bcmp(a,b) != (x == y)) { return 14; }
         }
         for (int c = -257; c < 512; ++c) {
             if (byte_search(a, c) != (x == (unsigned)(unsigned char)c)) { return 6; }
