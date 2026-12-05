@@ -1748,7 +1748,6 @@ mod tests {
         }
     }
 
-    #[test]
     /// A signed compare over two zero-extensions of the same unsigned ring is
     /// that ring's UNSIGNED compare, and it must be narrowed into the ring --
     /// with the predicate moved, not just the width.
@@ -1856,6 +1855,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn test_narrow_cmp_sge() {
         // %1 = Cast %0, I32->I64     (widen)
         // %2 = Cmp Sge %1, I64(256), I64
