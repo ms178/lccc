@@ -8,7 +8,7 @@ use crate::common::error::WarningKind;
 use crate::common::source::Span;
 use crate::common::types::{CType, PtrQuals};
 use crate::frontend::parser::ast::{BinOp, Expr, UnaryOp};
-use crate::frontend::sema::const_eval::SemaConstEval;
+use crate::frontend::sema::const_eval::{ConstantProofMode, SemaConstEval};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Integer {
@@ -37,7 +37,7 @@ impl Integer {
             Self::Signed(n) => signed && (bits == 128 || n >= -(1i128 << (bits - 1))),
         }
     }
-    fn converted(self, bits: u32, signed: bool) -> Self {
+    pub(super) fn converted(self, bits: u32, signed: bool) -> Self {
         let low = self.bits()
             & if bits == 128 {
                 u128::MAX
@@ -139,11 +139,61 @@ fn arithmetic_type_name(ty: &CType) -> String {
 }
 
 impl SemanticAnalyzer {
+    /// Traditional bit builtins have fixed unsigned prototypes, unlike their
+    /// type-generic `g` forms. Their implicit argument conversions still warn
+    /// inside an unevaluated constant query, exactly as an explicit call does.
+    pub(super) fn check_fixed_bit_builtin_call(
+        &self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> bool {
+        let parameter = match name {
+            "__builtin_clz" | "__builtin_ctz" | "__builtin_popcount" | "__builtin_parity" => {
+                CType::UInt
+            }
+            "__builtin_clzl" | "__builtin_ctzl" | "__builtin_popcountl" | "__builtin_parityl" => {
+                CType::ULong
+            }
+            "__builtin_clzll"
+            | "__builtin_ctzll"
+            | "__builtin_popcountll"
+            | "__builtin_parityll" => CType::ULongLong,
+            _ => return false,
+        };
+        self.check_call_arguments(name, args, &[(parameter, None)], false, span);
+        true
+    }
+
     pub(super) fn diagnostic_constant(&self, expr: &Expr) -> Option<crate::ir::reexports::IrConst> {
+        self.diagnostic_constant_mode(expr, false)
+    }
+
+    pub(super) fn source_diagnostic_constant(
+        &self,
+        expr: &Expr,
+    ) -> Option<crate::ir::reexports::IrConst> {
+        self.diagnostic_constant_mode(expr, true)
+    }
+
+    fn diagnostic_constant_mode(
+        &self,
+        expr: &Expr,
+        preserve_operators: bool,
+    ) -> Option<crate::ir::reexports::IrConst> {
         SemaConstEval {
             const_values: None,
+            not_const: None,
+            proof_mode: ConstantProofMode::Diagnostic {
+                preserve_operators,
+                fold_query_objects: self.optimize_builtin_constants
+                    && self.current_return_type.is_some(),
+            },
             named_constants_only: !self.diagnostic_static_initializer.get(),
-            folding_initializer: self.diagnostic_static_initializer.get(),
+            // GCC resolves constant queries immediately at O0, but leaves
+            // unproven queries visible to source diagnostics when optimizing.
+            folding_initializer: !self.optimize_builtin_constants
+                || self.diagnostic_static_initializer.get(),
             ..self.sema_const_eval()
         }
         .eval_const_expr(expr)

@@ -1,3 +1,4 @@
+pub(crate) mod alloca;
 pub(crate) mod analysis;
 pub(crate) mod builtins;
 pub(crate) mod const_eval;

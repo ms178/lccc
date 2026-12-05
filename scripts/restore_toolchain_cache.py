@@ -1,13 +1,9 @@
 #!/usr/bin/env python3
-"""Restore the reviewed Rust cache lock, never a remote self-signed hash.
+"""Restore reviewed Rust/Clang release assets, never a remote self-signed hash.
 
-Clang is deliberately NOT in VERSIONS. The obsolete 23.1.4 release asset was
-deleted from `harness-cache-4` and its lock entry removed; the live oracle is
-23.1.5, installed by scripts/ci_install_clang_oracle.sh from the official LLVM
-asset verified against the SHA-256 GitHub publishes for it. The refreshed
-agent cache tag stages that same verified prefix, so there is exactly one
-Clang transport and one digest. Restoring Rust from this lock and Clang from
-the installer keeps a gate from ever comparing against the wrong compiler.
+The Clang archive is the same Clang/LLD/sanitizer slice published in the
+GitHub-only agent tag. Its reviewed hash and exact version are mandatory;
+old assets cannot become acceptable through a label or a remote manifest.
 """
 import argparse
 import hashlib
@@ -28,7 +24,7 @@ if not hasattr(tarfile, 'data_filter'):
 import tempfile
 
 LOCK = Path(__file__).resolve().parent.parent / 'engineering/toolchains/cache-lock.json'
-VERSIONS = {'rust': '1.99.1'}
+VERSIONS = {'rust': '1.99.1', 'clang': '23.1.7'}
 
 
 def validate(entry, name):

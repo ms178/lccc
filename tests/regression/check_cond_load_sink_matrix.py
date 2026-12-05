@@ -569,7 +569,7 @@ def main() -> int:
     ap.add_argument("--lccc", default="target/fastbuild/lccc")
     ap.add_argument("--gcc", help="GCC 16.2 binary (default $GCC16 / $CC / gcc-16)")
     ap.add_argument(
-        "--clang", help="Clang 23.1.5 binary (default $CLANG23 / $CLANG / clang-23)"
+        "--clang", help="Clang 23.1.7 binary (default $CLANG23 / $CLANG / clang-23)"
     )
     ap.add_argument(
         "--icx", help="ICX 2026.2 binary (default $ICX / $LCCC_ICX_BIN / icx)"
@@ -595,11 +595,11 @@ def main() -> int:
         if not gcc:
             raise MatrixError("GCC 16.2 oracle not found")
         if not clang:
-            raise MatrixError("Clang 23.1.5 oracle not found")
+            raise MatrixError("Clang 23.1.7 oracle not found")
         icx = resolve(compiler_path(args.icx, "ICX", "LCCC_ICX_BIN") or "icx")
         versions = {
             "gcc16": require_version("GCC", gcc, r"16\.2\.0"),
-            "clang23": require_version("Clang", clang, r"23\.1\.5"),
+            "clang23": require_version("Clang", clang, r"23\.1\.7"),
         }
         oracles: list[tuple[str, str, bool]] = [
             ("lccc_on", lccc, False),

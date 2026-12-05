@@ -323,6 +323,10 @@ static BUILTIN_MAP: LazyLock<FxHashMap<&'static str, BuiltinInfo>> = LazyLock::n
         "__builtin_alloca_with_align",
         BuiltinInfo::intrinsic(BuiltinIntrinsic::Alloca),
     );
+    m.insert(
+        "__builtin_alloca_with_align_and_max",
+        BuiltinInfo::intrinsic(BuiltinIntrinsic::Alloca),
+    );
     // Bare `alloca` is a builtin in GNU modes, exactly like GCC: code that
     // calls it without including <alloca.h> (30+ GCC torture execute tests)
     // must get the DynAlloca lowering, not an undefined external call.
@@ -4845,6 +4849,18 @@ pub fn x86_vector_builtin_ctype(name: &str) -> Option<CType> {
         .then_some(16)?
     };
     Some(CType::Vector(Box::new(CType::LongLong), bytes))
+}
+
+/// The GNU complex constructor preserves the component format; it does not
+/// perform the usual arithmetic conversions between its two arguments.
+/// Extended formats without a corresponding complex CType are not guessed.
+pub(crate) fn complex_constructor_type(component: &CType) -> Option<CType> {
+    match component {
+        CType::Float => Some(CType::ComplexFloat),
+        CType::Double => Some(CType::ComplexDouble),
+        CType::LongDouble => Some(CType::ComplexLongDouble),
+        _ => None,
+    }
 }
 
 /// Every name the builtin table knows: for the tests that hold another table

@@ -111,7 +111,7 @@ if [[ ${1:-} == --self-test ]]; then
         || { echo 'self-test: exact GCC release rejected'; exit 1; }
     ! exact_release_ok 16.1.0 16.2.0 \
         || { echo 'self-test: wrong GCC release accepted'; exit 1; }
-    ! exact_release_ok 23.0.0 23.1.5 \
+    ! exact_release_ok 23.0.0 23.1.7 \
         || { echo 'self-test: wrong Clang release accepted'; exit 1; }
     icx_release_ok 'Intel(R) oneAPI DPC++/C++ Compiler 2026.2.0' \
         || { echo 'self-test: pinned ICX release rejected'; exit 1; }
@@ -150,7 +150,7 @@ else
     echo "SKIP gcc16 ($GCC16 unavailable)"
 fi
 if command -v "$CLANG23" >/dev/null 2>&1; then
-    require_release clang23 "$CLANG23" -dumpversion 23.1.5 || exit 1
+    require_release clang23 "$CLANG23" -dumpversion 23.1.7 || exit 1
     compile_run clang23 "$CLANG23"
 elif [[ -n ${CLANG:-} || ${CI:-} == true ]]; then
     echo "FAIL: pinned clang23 oracle unavailable ($CLANG23)"

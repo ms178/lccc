@@ -264,7 +264,7 @@ def main():
     parser.add_argument("--icx", default=os.environ.get("ICX"))
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
-    for compiler, pattern in [(args.gcc, r"16\.2\."), (args.clang, r"23\.1\.5\b")]:
+    for compiler, pattern in [(args.gcc, r"16\.2\."), (args.clang, r"23\.1\.7\b")]:
         version = run([compiler, "--version"])
         if version.returncode or not re.search(pattern, version.stdout.splitlines()[0]):
             parser.error(f"wrong or unavailable oracle: {compiler}: {version.stdout} {version.stderr}")

@@ -51,8 +51,8 @@ if [ "$icx_only" = 1 ]; then
 else
     "$gcc" --version 2>/dev/null | grep -c '16\.2' >/dev/null \
         || { echo "SKIP: gcc-16.2 oracle not on PATH" >&2; exit 0; }
-    "$clang" --version 2>/dev/null | grep -c '23\.1\.5' >/dev/null \
-        || { echo "SKIP: clang-23.1.5 oracle not on PATH" >&2; exit 0; }
+    "$clang" --version 2>/dev/null | grep -c '23\.1\.7' >/dev/null \
+        || { echo "SKIP: clang-23.1.7 oracle not on PATH" >&2; exit 0; }
 fi
 
 cat >"$work/matrix.c" <<'EOF'

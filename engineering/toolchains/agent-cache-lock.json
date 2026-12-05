@@ -1,6 +1,6 @@
 {
-  "cache_json_sha256": "1e0d625ae8ed2c8fba6861cd2687e4f6fddee5ee856442f9ab80b38e796dd3b9",
-  "commit_sha": "b99a445799cb7dcc48368b087bc98231b899a772",
+  "cache_json_sha256": "6ce89dacc1b6d08388a02aba1a3186c49dec043062a2072e86d036b5ecae40bf",
+  "commit_sha": "46a0a60e3733e93bd3f77f823819d7f5c784b501",
   "part_size": 94371840,
   "priority": [
     "rust",
@@ -17,7 +17,7 @@
   ],
   "provenance": {
     "binutils": "one-time build from pinned 2.47 source in Debian bookworm container",
-    "clang": "official LLVM 23.1.5 asset, staged by scripts/ci_install_clang_oracle.sh",
+    "clang": "official LLVM 23.1.7 asset sha256:bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0; Clang/LLD/ASan/UBSan slice, verified by scripts/restore_llvm_oracle_slice.py",
     "debian_sid_packages": "debian-debs.sha256 (QEMU user)",
     "gdb": "GNU GDB 18.1 built with -march=haswell by scripts/ci_install_gdb_oracle.sh",
     "kernel": "v7.3.1 stable kernel.org tree (sources pinned by tests/linker/setup_kernel_tools.sh)",
@@ -26,8 +26,8 @@
   },
   "repository": "ms178/lccc",
   "schema": 1,
-  "tag": "harness-cache-8",
-  "tag_sha": "d66c5ac881e2168790b8e228dd548f025ab83e59",
+  "tag": "harness-cache-9",
+  "tag_sha": "bfc4bb3c81762d59a7693ba20097328584158483",
   "tools": {
     "arm-a64-xml": {
       "file": "ISA_A64_xml_A_profile-2026-09_md.tar.gz",
@@ -54,12 +54,12 @@
       "version": "2.47"
     },
     "clang": {
-      "file": "clang-23.1.5-linux-x64.tar.xz",
+      "file": "clang-23.1.7-linux-x64.tar.xz",
       "kind": "tar.xz",
-      "root": "clang-23.1.5",
-      "sha256": "372d709127711df9a204e273873d7cd4f1af3edaab1ae3862864ff3317ce3a2d",
-      "size": 67294412,
-      "version": "23.1.5"
+      "root": "clang-23.1.7",
+      "sha256": "44a1719ac03153ceb3d8155cfcbbf85d9942c5dafffdb1862660a6ddf84df123",
+      "size": 108562228,
+      "version": "23.1.7"
     },
     "debs-bookworm": {
       "file": "debs-bookworm.tar.xz",
@@ -118,5 +118,5 @@
       "version": "1.99.1"
     }
   },
-  "tree_sha": "91b44d580ef065c868f2f5e100391d6041838842"
+  "tree_sha": "2fcf912ea37d214089f9e5ac613ab7827d57eb6f"
 }

@@ -36,8 +36,9 @@ interposable** dependencies, not hidden implementation-helper names:
 - `strchr` → hidden `__strchrnul` → public `strlen` for the NUL character in
   musl `7813e9119eb5fe681b6750b8a033a0490bca0941`. This transitive public
   edge remains in policy even though the new singleton replacements use a
-  nonzero character. The pinned musl/glibc audit is recorded in
-  `engineering/evidence/backlog-next50/libc-sources.json`.
+  nonzero character. The source path is
+  [`src/string/strchrnul.c`](https://github.com/ifduyue/musl/blob/7813e9119eb5fe681b6750b8a033a0490bca0941/src/string/strchrnul.c);
+  the dependency is protected by the policy regressions.
 
 The synthesizable symbol inventory and `Libcall::ALL` are distinct: the latter
 also represents fortified/stdio names used by existing-call policy. New names

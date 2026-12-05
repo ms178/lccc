@@ -84,6 +84,11 @@ impl<'s> IceChecker<'s> {
         self.form(expr, true) && (self.eval)(expr).is_some_and(|c| c.to_i128().is_some())
     }
 
+    /// Form only: do not treat a constant's invalid value as a runtime operand.
+    pub(super) fn has_constant_form(&self, expr: &Expr) -> bool {
+        self.form(expr, false)
+    }
+
     fn int_value(&self, expr: &Expr) -> Option<i128> {
         (self.eval)(expr)?.to_i128()
     }
@@ -406,6 +411,10 @@ mod tests {
             &|_| false,
             false,
         );
+        let invalid = binary(BinOp::Shl, integer(1), integer(32));
+        assert!(!checker.is_ice(&invalid));
+        assert!(checker.has_constant_form(&invalid));
+        assert!(!checker.has_constant_form(&binary(BinOp::Mul, runtime(), integer(0))));
         for (op, decided) in [(BinOp::LogicalAnd, 0), (BinOp::LogicalOr, 1)] {
             let zero_division = || binary(BinOp::Div, integer(1), integer(0));
             assert!(checker.is_ice(&binary(op, integer(decided), zero_division())));

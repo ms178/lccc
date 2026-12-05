@@ -285,7 +285,7 @@ def followup_ce_alias_provenance(c: Context) -> list[str]:
 def cache_no_obsolete_payload(c: Context) -> list[str]:
     lock = c.agent_lock
     out: list[str] = []
-    if lock.get("tag") != "harness-cache-8":
+    if lock.get("tag") != "harness-cache-9":
         out.append("CACHE-REDTEAM/1: reviewed lock does not name the refreshed tag")
     tools = lock.get("tools", {})
     if "gdb" not in tools:

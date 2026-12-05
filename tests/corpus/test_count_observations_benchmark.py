@@ -21,7 +21,7 @@ class CountBenchmarkTests(unittest.TestCase):
                 "--clang", "clang", "--icx", "icx", "--pairs", "2", "--rounds", "4",
                 "--output", str(output), *extra]
 
-    def fake(self, compiles, *, clang="23.1.6", icx="2026.2.1", bad_checksum=False):
+    def fake(self, compiles, *, clang="23.1.7", icx="2026.2.1", bad_checksum=False):
         versions = {"candidate": "lccc test fixture", "gcc": "gcc (GCC) 16.2.0",
                     "clang": f"clang version {clang}", "icx": f"Intel(R) Compiler {icx}"}
 
@@ -58,7 +58,7 @@ class CountBenchmarkTests(unittest.TestCase):
             self.assertTrue(all(len(samples) == 2 for samples in result["samples_s"].values()))
 
     def test_stale_oracle_versions_are_refused_before_compilation(self):
-        for versions in ({"clang": "23.1.5"}, {"clang": "23.1.60"}, {"icx": "2026.1.2"}):
+        for versions in ({"clang": "23.1.5"}, {"clang": "23.1.6"}, {"clang": "23.1.70"}, {"icx": "2026.1.2"}):
             with self.subTest(versions=versions), tempfile.TemporaryDirectory() as directory:
                 compiles = []
                 output = Path(directory) / "report.json"

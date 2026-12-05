@@ -1742,6 +1742,7 @@ impl Driver {
             sema.set_file_scope_unused_diagnostics(false);
             sema.set_builtin_policy(self.builtin_policy.clone());
             sema.set_pre_c99_dialect(self.pre_c99_dialect());
+            sema.set_optimize_builtin_constants(self.opt_level > 0);
             sema.set_gnu89_inline(self.gnu89_inline);
             sema.set_c23_dialect(self.c23_dialect());
             sema.set_signed_wrap_diagnostics(self.effective_wrap_signed_overflow());
@@ -3389,6 +3390,7 @@ impl Driver {
         let mut sema = SemanticAnalyzer::new();
         sema.set_builtin_policy(self.builtin_policy.clone());
         sema.set_pre_c99_dialect(self.pre_c99_dialect());
+        sema.set_optimize_builtin_constants(self.opt_level > 0);
         sema.set_gnu89_inline(self.gnu89_inline);
         sema.set_c23_dialect(self.c23_dialect());
         sema.set_signed_wrap_diagnostics(self.effective_wrap_signed_overflow());
@@ -3570,6 +3572,8 @@ impl Driver {
         .with_trivial_auto_var_init(self.trivial_auto_var_init)
         .with_default_visibility(self.default_visibility.clone())
         .with_builtin_policy(self.builtin_policy.clone())
+        .with_alloca_alignments(sema_result.alloca_alignments)
+        .with_constant_queries(sema_result.constant_queries)
         .with_enumerator_refs(sema_result.enumerator_refs)
         .with_local_address_returns(sema_result.local_address_returns)
         .with_qualifier_verdicts(sema_result.generic_choices, sema_result.atomic_lvalues);

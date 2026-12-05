@@ -11,6 +11,11 @@ on:
       - 'src/passes/slp_vectorizer.rs'
       - 'src/passes/vectorize.rs'
       - 'src/passes/vectorize_prefix_scan.rs'
+      - 'src/passes/loop_unroll.rs'
+      - 'src/passes/loop_unroll_early_exit.rs'
+      - 'tests/benchmark/measure_bounded_scan.py'
+      - 'tests/benchmark/fixtures/bounded_scan_driver.c'
+      - 'tests/regression/fixtures/zlib/compare256_guard.c'
       - 'src/backend/x86/codegen/intrinsics.rs'
       - 'src/backend/arm/codegen/intrinsics.rs'
       - 'scripts/benchmark_prefix_scans.py'
@@ -28,7 +33,7 @@ on:
   workflow_dispatch:
     inputs:
       refresh_toolchain_cache:
-        description: Also publish Rust 1.99.1 and Clang 23.1.5 hash-cache assets
+        description: Also publish Rust 1.99.1 and Clang 23.1.7 hash-cache assets
         type: boolean
         default: false
       patched_llvm_slp:
@@ -83,12 +88,12 @@ jobs:
           components: rustfmt, clippy
       - name: Install exact Clang release from its pinned upstream digest
         env:
-          LCCC_CLANG_ORACLE_PREFIX: ${{ runner.temp }}/clang-23.1.5
+          LCCC_CLANG_ORACLE_PREFIX: ${{ runner.temp }}/clang-23.1.7
         run: bash scripts/ci_install_clang_oracle.sh
       - name: Publish immutable assets without changing transport tags
         env:
           GH_TOKEN: ${{ github.token }}
-          LCCC_CLANG_ORACLE_PREFIX: ${{ runner.temp }}/clang-23.1.5
+          LCCC_CLANG_ORACLE_PREFIX: ${{ runner.temp }}/clang-23.1.7
         run: python3 scripts/publish_toolchain_cache.py "$RUNNER_TEMP/toolchain-cache"
       - uses: actions/upload-artifact@v6
         with:
@@ -125,22 +130,21 @@ jobs:
       - name: Install and identify instrumentation tools
         run: |
           python3 scripts/ci_test_report.py -- bash scripts/ci_prepare_research_tools.sh
-      # The historical cache/bootstrap pin stays independently tested. Every
-      # performance comparison below instead uses the requested exact 23.1.6.
+      # Cache/bootstrap and research comparisons use the same exact release.
       - name: Cache exact research comparison Clang
         uses: actions/cache@v6
         with:
-          path: ~/.cache/lccc/llvm-oracle-23.1.6
-          key: research-comparison-llvm-23.1.6-59e14234f145927f-${{ runner.os }}-${{ runner.arch }}
-      - name: Select exact Clang 23.1.6 for all research comparisons
+          path: ~/.cache/lccc/llvm-oracle-23.1.7
+          key: research-comparison-llvm-23.1.7-bfee2ae6c504a259-${{ runner.os }}-${{ runner.arch }}
+      - name: Select exact Clang 23.1.7 for all research comparisons
         run: |
           set -euo pipefail
-          python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
-          clang="$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang"
-          test "$("$clang" -dumpversion)" = 23.1.6
+          python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.7"
+          clang="$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang"
+          test "$("$clang" -dumpversion)" = 23.1.7
           echo "CLANG=$clang" >> "$GITHUB_ENV"
           mkdir -p results/research
-          cp "$HOME/.cache/lccc/llvm-oracle-23.1.6/.lccc-llvm-slice.json" results/research/clang-exact-install.json
+          cp "$HOME/.cache/lccc/llvm-oracle-23.1.7/.lccc-llvm-slice.json" results/research/clang-exact-install.json
           "$clang" --version > results/research/clang-exact-version.txt
       - name: Provision authenticated ICX 2026.2 for paired comparisons
         timeout-minutes: 8
@@ -182,6 +186,43 @@ jobs:
           fi
           sha256sum target/fastbuild/lccc "$RUNNER_TEMP/research-main-target/fastbuild/lccc" \
             > results/research/compiler-binaries.sha256
+      - name: Price bounded scan budgets against exact current oracles
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          for profile in portable native; do
+            flags=()
+            if [[ "$profile" == native ]]; then flags+=(--native); fi
+            python3 scripts/ci_test_report.py -- python3 tests/benchmark/measure_bounded_scan.py \
+              --lccc target/fastbuild/lccc \
+              --baseline "$RUNNER_TEMP/research-main-target/fastbuild/lccc" \
+              --gcc gcc-16 --clang "$CLANG" --icx "$ICX" \
+              --rounds 11 "${flags[@]}" --json "results/research/scan-$profile.json"
+          done
+          python3 - <<'PYSCAN'
+          import json
+          from pathlib import Path
+          for profile in ('portable', 'native'):
+              data = json.loads(Path(f'results/research/scan-{profile}.json').read_text())
+              assert data['complete'] and 'icx' in data['compilers']
+              if profile == 'portable':
+                  identities = {'head': Path('results/research/candidate.sha').read_text().strip(),
+                                'baseline': Path('results/research/baseline.sha').read_text().strip(),
+                                'compilers': data['compilers']}
+                  text = json.dumps(identities, separators=(',', ':'))
+                  assert len(text.encode()) <= 3900
+                  print('::notice title=Bounded scan compiler identities::' + text.replace('%', '%25'))
+              summary = {'profile': profile, 'cpu': data['cpu_model'], 'rounds': data['rounds'],
+                         'bytes': {k: v['symbol_bytes'] for k, v in data['objects'].items()},
+                         'ns_per_call': {m: {k: round(v['median'], 4) for k, v in rows.items()}
+                                         for m, rows in data['ns_per_call'].items()},
+                         'candidate_ratios': {m: {k: round(v['median'], 4) for k, v in rows.items()}
+                                              for m, rows in data['paired_candidate_ratios'].items()}}
+              text = json.dumps(summary, separators=(',', ':'))
+              assert len(text.encode()) <= 3900
+              print('::notice title=Bounded scan budgets::' + text.replace('%', '%25'))
+          PYSCAN
       - name: Dual-mode native AVX API contracts with exact current tools
         timeout-minutes: 5
         shell: bash
@@ -630,12 +671,12 @@ jobs:
         with:
           path: |
             ~/.cache/lccc/gcc-oracle/16.2
-            ~/.cache/lccc/clang-oracle/23.1.5
+            ~/.cache/lccc/clang-oracle/23.1.7
           key: llvm-slp-companions-${{ runner.os }}-${{ hashFiles('scripts/ci_install_gcc_oracle.sh', 'scripts/ci_install_clang_oracle.sh') }}
       - name: Install exact GCC 16.2
         run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
-      - name: Install exact Clang 23.1.5
-        run: bash scripts/ci_install_clang_oracle.sh --version 23.1.5
+      - name: Install exact Clang 23.1.7
+        run: bash scripts/ci_install_clang_oracle.sh --version 23.1.7
       - name: Select modern unversioned C and C++ commands
         run: |
           mkdir -p "$RUNNER_TEMP/modern-oracles"
@@ -645,7 +686,7 @@ jobs:
           ln -s "${CLANG%/clang}/clang++" "$RUNNER_TEMP/modern-oracles/clang++"
           echo "$RUNNER_TEMP/modern-oracles" >> "$GITHUB_PATH"
       - name: Verify the lane's oracle toolchain
-        run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2 --clang-version 23.1.5
+        run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2 --clang-version 23.1.7
       - uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/llvm-slp-oracles

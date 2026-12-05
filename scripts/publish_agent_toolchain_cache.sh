@@ -6,7 +6,7 @@
 # job); all bytes are verified before they enter the tag.
 set -Eeuo pipefail
 
-TAG=${TAG:-harness-cache-8}
+TAG=${TAG:-harness-cache-9}
 REMOTE=${REMOTE:-origin}
 WORK=${WORK:-${RUNNER_TEMP:-/tmp}/agent-toolchain-cache}
 REPO=${GITHUB_REPOSITORY:-ms178/lccc}
@@ -105,8 +105,9 @@ staged_clang=$("$WORK/clang-prefix/bin/clang" -dumpversion)
     die "staged Clang reports $staged_clang, expected $CLANG_VERSION"
 mkdir -p "$STAGE/$CLANG_ROOT"
 cp -a "$WORK/clang-prefix/." "$STAGE/$CLANG_ROOT/"
-printf 'Clang %s - official LLVM asset, verified by scripts/ci_install_clang_oracle.sh\n' \
-    "$CLANG_VERSION" > "$STAGE/$CLANG_ROOT/PIN"
+# Installation markers are not tool payload. Use the same canonical slice
+# layout/archive recipe as refresh_clang_toolchain_cache.py.
+rm -f "$STAGE/$CLANG_ROOT/.archive-sha256"
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -I 'xz -T2 -6' \
     -cf "$FILES/clang-$CLANG_VERSION-linux-x64.tar.xz" -C "$STAGE" "$CLANG_ROOT"
 
@@ -353,7 +354,7 @@ from pathlib import Path
 cache=json.loads(Path(sys.argv[1]).read_text()); files=Path(sys.argv[2])
 banned_names={'rust-msrv','clang-tag-tree'}
 bad=[n for n in list(cache['tools'])+cache.get('priority',[]) if n in banned_names]
-obsolete=('1.97.0','23.1.4','11.1.2','v7.3-x86_64','2.42.1')
+obsolete=('1.97.0','23.1.4','23.1.5','23.1.6','11.1.2','v7.3-x86_64','2.42.1')
 for name,spec in cache['tools'].items():
     if any(s in spec['file'] for s in obsolete):
         bad.append(f"{name}={spec['file']}")

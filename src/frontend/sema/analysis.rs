@@ -27,7 +27,7 @@ mod return_local_addr;
 mod statement_warnings;
 mod switch_warnings;
 
-use super::const_eval::{ConstMap, SemaConstEval};
+use super::const_eval::{ConstMap, ConstantProofMode, SemaConstEval};
 use super::type_context::{EnumConstant, FunctionTypedefInfo, TypeContext};
 use super::void_declarators::{VoidRole, void_declarator_error};
 use crate::common::error::DiagnosticEngine;
@@ -156,6 +156,9 @@ pub struct FunctionInfo {
     is_inline_definition: bool,
     /// Whether the function is declared with __attribute__((noreturn)) or _Noreturn
     pub is_noreturn: bool,
+    /// GNU pure/const calls can remain deferred inside constant_p; an ordinary
+    /// call cannot. This is semantic query metadata, not a code-motion license.
+    pub is_pure: bool,
     /// Whether the function's return type has a `const` base specifier (`const T *f()`).
     pub return_base_const: bool,
     /// `const` bits of the RETURN type's pointer levels (bit `L-1` is pointer
@@ -251,6 +254,14 @@ pub struct SemaResult {
     /// binary ops with proper signedness semantics). The lowerer consults
     /// this as an O(1) fast path before its own eval_const_expr.
     pub const_values: ConstMap,
+    /// Validated GNU alloca alignments in bytes. Their optimization-sensitive
+    /// constant context is not the general initializer context. Source spans
+    /// survive initializer canonicalization, which can clone AST expressions.
+    pub alloca_alignments: FxHashMap<Span, usize>,
+    /// Resolved constant-query verdicts keyed by their argument span. Like
+    /// alloca immediates these must survive initializer AST cloning; lowering
+    /// must not answer again using a different const-object policy.
+    pub constant_queries: FxHashMap<Span, bool>,
     /// Identifier uses that denote an enumeration constant, with its value.
     /// Sema resolves C's ordinary-identifier namespace with the scopes live
     /// (`SymbolTable::lookup_ordinary`), so this verdict is exact where the
@@ -298,6 +309,8 @@ impl Default for SemaResult {
             expr_types: ExprTypeMap::default(),
             call_entities: FxHashMap::default(),
             const_values: ConstMap::default(),
+            alloca_alignments: FxHashMap::default(),
+            constant_queries: FxHashMap::default(),
             enumerator_refs: FxHashMap::default(),
             local_address_returns: FxHashSet::default(),
             file_scope_objects: Vec::new(),
@@ -398,6 +411,8 @@ pub struct SemanticAnalyzer {
     /// The dialect predates C99 (`-std=c90`/`gnu89`/`iso9899:199409`): GCC
     /// then still treats an overflowing signed left shift as a constant.
     pre_c99: bool,
+    /// GCC folds ordinary const objects in builtin immediates only with optimization.
+    optimize_builtin_constants: bool,
     wrap_signed_overflow: bool,
     checked_if_chains: RefCell<FxHashSet<Span>>,
     array_parameter_spans: FxHashSet<Span>,
@@ -573,6 +588,7 @@ impl SemanticAnalyzer {
             file_scope_unused_diagnostics: true,
             builtin_policy: crate::common::pass_policy::BuiltinFlags::default(),
             pre_c99: false,
+            optimize_builtin_constants: false,
             wrap_signed_overflow: false,
             checked_if_chains: RefCell::new(FxHashSet::default()),
             array_parameter_spans: FxHashSet::default(),
@@ -751,6 +767,10 @@ impl SemanticAnalyzer {
             .extend(names.into_iter().map(str::to_string));
     }
 
+    pub fn set_optimize_builtin_constants(&mut self, optimize: bool) {
+        self.optimize_builtin_constants = optimize;
+    }
+
     pub fn set_pre_c99_dialect(&mut self, pre_c99: bool) {
         self.pre_c99 = pre_c99;
     }
@@ -850,6 +870,7 @@ impl SemanticAnalyzer {
             is_implicit: false,
             is_inline_definition: func.attrs.is_inline(),
             is_noreturn: func.attrs.is_noreturn(),
+            is_pure: func.attrs.is_pure() || func.attrs.is_const_attr(),
             return_base_const: self
                 .resolve_return_base_const(&func.return_type, func.return_base_const),
             return_pointer_const_levels: self.combine_return_const_levels(
@@ -871,6 +892,7 @@ impl SemanticAnalyzer {
         // the function is nested.
         if let Some(prior) = self.result.functions.get(&mangled) {
             func_info.is_noreturn |= prior.is_noreturn;
+            func_info.is_pure |= prior.is_pure;
             func_info.return_base_const |= prior.return_base_const;
             func_info.return_pointer_const_levels |= prior.return_pointer_const_levels;
             if func_info.prototype.is_none() {
@@ -1206,6 +1228,13 @@ impl SemanticAnalyzer {
             is_implicit: false,
             is_inline_definition: func.attrs.is_inline(),
             is_noreturn: func.attrs.is_noreturn() || prior_noreturn,
+            is_pure: func.attrs.is_pure()
+                || func.attrs.is_const_attr()
+                || self
+                    .result
+                    .functions
+                    .get(&func.name)
+                    .is_some_and(|f| f.is_pure),
             return_base_const: self
                 .resolve_return_base_const(&func.return_type, func.return_base_const)
                 || prior_base_const,
@@ -2165,6 +2194,7 @@ impl SemanticAnalyzer {
                     *entry |= ft.has_prototype;
                 }
                 let is_noreturn = init_decl.attrs.is_noreturn();
+                let is_pure = init_decl.attrs.is_pure() || init_decl.attrs.is_const_attr();
                 let prototype = ft.has_prototype.then(|| ft.as_ref().clone());
                 // A declaration inside a function body describes that body's view of
                 // the name, not the translation unit's. This matters because a GNU
@@ -2205,6 +2235,7 @@ impl SemanticAnalyzer {
                         match self.result.functions.get_mut(&mangled) {
                             Some(existing) => {
                                 existing.is_noreturn |= is_noreturn;
+                                existing.is_pure |= is_pure;
                                 if has_prototype {
                                     existing.prototype = prototype;
                                 }
@@ -2227,6 +2258,7 @@ impl SemanticAnalyzer {
                                         is_implicit: false,
                                         is_inline_definition: false,
                                         is_noreturn,
+                                        is_pure,
                                         return_base_const: self.resolve_return_base_const(
                                             &decl.type_spec,
                                             decl.is_const(),
@@ -2294,6 +2326,7 @@ impl SemanticAnalyzer {
                 );
                 if let Some(existing) = self.result.functions.get_mut(&init_decl.name) {
                     existing.is_noreturn |= is_noreturn;
+                    existing.is_pure |= is_pure;
                     existing.return_base_const |= return_base_const;
                     existing.return_pointer_const_levels |= return_levels;
                     // Even an old-style declaration replaces an implicit
@@ -2321,6 +2354,7 @@ impl SemanticAnalyzer {
                             is_implicit: false,
                             is_inline_definition: false,
                             is_noreturn,
+                            is_pure,
                             return_base_const,
                             return_pointer_const_levels: return_levels,
                             param_typedefs: Vec::new(),
@@ -3092,9 +3126,15 @@ impl SemanticAnalyzer {
             expr_types: Some(&self.result.expr_types),
             not_const: Some(&self.not_const_binops),
             builtin_policy: self.builtin_policy.clone(),
-            folding_initializer: false,
+            folding_initializer: !self.optimize_builtin_constants
+                || self.current_return_type.is_none(),
             pre_c99: self.pre_c99,
             named_constants_only: false,
+            proof_mode: ConstantProofMode::Value {
+                fold_query_objects: self.optimize_builtin_constants
+                    && self.current_return_type.is_some(),
+            },
+            call_entities: Some(&self.result.call_entities),
             param_overlay: Some(&self.param_overlay),
         };
         let value = evaluator.eval_const_expr(expr)?;
@@ -4793,6 +4833,10 @@ impl SemanticAnalyzer {
                 );
             }
             if builtins::is_builtin(name) {
+                // An explicit prototype does not turn a reserved alloca
+                // immediate into a runtime operand. Bare alloca definitions
+                // still follow ordinary user-function binding.
+                self.check_alloca_builtin_call(name, args, *callee_span);
                 self.check_builtin_vector_arguments(name, args);
                 self.check_ms_varargs_builtin(name, args, *callee_span);
                 // A builtin under its own name carries no prototype, so
@@ -5130,12 +5174,26 @@ impl SemanticAnalyzer {
             expr_types: Some(&self.result.expr_types),
             not_const: Some(&self.not_const_binops),
             builtin_policy: self.builtin_policy.clone(),
-            folding_initializer: false,
+            folding_initializer: !self.optimize_builtin_constants
+                || self.current_return_type.is_none(),
             pre_c99: self.pre_c99,
             named_constants_only: false,
+            proof_mode: ConstantProofMode::Value {
+                fold_query_objects: self.optimize_builtin_constants
+                    && self.current_return_type.is_some(),
+            },
+            call_entities: Some(&self.result.call_entities),
             param_overlay: Some(&self.param_overlay),
         };
         if let Some(val) = evaluator.eval_const_expr(expr) {
+            if let Expr::FunctionCall(callee, args, _) = expr
+                && matches!(&**callee, Expr::Identifier(name, _) if name == "__builtin_constant_p")
+                && let Some(arg) = args.first()
+            {
+                self.result
+                    .constant_queries
+                    .insert(arg.span(), val.is_nonzero());
+            }
             self.result.const_values.insert(expr.id(), val);
         } else if matches!(expr, Expr::BinaryOp(..)) {
             self.not_const_binops.insert(expr.id());
@@ -7638,6 +7696,17 @@ dereference it before applying '->' to it?"
             return;
         }
 
+        // Integer promotion changes an unsigned byte/short (or narrow
+        // unsigned bit-field) to int, but never gives it a negative value.
+        // GCC does not warn when that promoted value meets an unsigned peer.
+        // Inspect the original operand type, not just the promoted signedness;
+        // arithmetic such as `byte - 1` has type int and is NOT exempt.
+        if (lhs_promoted.is_signed() && lhs_type.is_unsigned())
+            || (rhs_promoted.is_signed() && rhs_type.is_unsigned())
+        {
+            return;
+        }
+
         if Self::is_boolean_result_expr(lhs, &lhs_type)
             || Self::is_boolean_result_expr(rhs, &rhs_type)
         {
@@ -8632,6 +8701,7 @@ dereference it before applying '->' to it?"
                         is_implicit: true,
                         is_inline_definition: false,
                         is_noreturn: false,
+                        is_pure: false,
                         return_base_const: false,
                         return_pointer_const_levels: 0,
                         param_typedefs: Vec::new(),
@@ -8698,13 +8768,106 @@ dereference it before applying '->' to it?"
         true
     }
 
+    /// Formal conversions precede GCC's alignment/max constant checks.
+    /// Keep these constraints at O0 too, before lowering can index operands.
+    fn check_alloca_builtin_call(&mut self, name: &str, args: &[Expr], span: Span) {
+        use crate::frontend::sema::alloca;
+        let Some(arity) = alloca::arity(name) else {
+            return;
+        };
+        let binding = self.symbol_table.lookup(name);
+        if (name == "alloca" && binding.is_some())
+            || binding.is_some_and(|symbol| !matches!(symbol.ty, CType::Function(_)))
+            || self.scoped_call_entity(name).is_some()
+        {
+            return;
+        }
+        let params = vec![(alloca::size_type(), None); arity];
+        self.check_call_arguments(name, args, &params, false, span);
+        if args.len() != arity {
+            return;
+        }
+        // At O0 GCC requires a constant now. With optimization it folds
+        // const objects but leaves unproven __builtin_constant_p queries
+        // deferred: `constant_p(n) ? n : 512` is NOT a known alignment.
+        // __builtin_choose_expr still resolves its condition immediately.
+        // Never let the general initializer cache decide this distinction.
+        let evaluator = SemaConstEval {
+            const_values: None,
+            not_const: None,
+            folding_initializer: !self.optimize_builtin_constants,
+            named_constants_only: !self.optimize_builtin_constants,
+            ..self.sema_const_eval()
+        };
+        let constant = |arg: &Expr| evaluator.eval_alloca_constant(arg);
+        let alignment = (arity >= 2)
+            .then(|| constant(&args[1]).and_then(alloca::alignment_bytes))
+            .flatten();
+        let valid_maximum = arity != 3 || constant(&args[2]).is_some();
+        if arity >= 2 {
+            if let Some(bytes) = alignment {
+                // Re-evaluation by lowering could take a different branch of
+                // __builtin_constant_p(const_object) at O0. Carry this exact
+                // verdict, not a value from the ordinary const-expression cache.
+                self.result.alloca_alignments.insert(args[1].span(), bytes);
+            } else {
+                self.diagnostics.borrow_mut().error(
+                    format!("second argument to function '{}' must be a constant integer power of 2 between '8' and '2147483648' bits", name),
+                    args[1].span(),
+                );
+            }
+        }
+        if !valid_maximum {
+            self.diagnostics.borrow_mut().error(
+                format!(
+                    "third argument to function '{}' must be a constant integer",
+                    name
+                ),
+                args[2].span(),
+            );
+        }
+    }
+
+    fn check_complex_constructor(&self, args: &[Expr], span: Span) {
+        let [real, imag] = args else {
+            self.diagnostics.borrow_mut().error(
+                format!(
+                    "wrong number of arguments to '__builtin_complex' (expected 2, have {})",
+                    args.len()
+                ),
+                span,
+            );
+            return;
+        };
+        let checker = self.expr_type_checker();
+        let real = checker.infer_value_ctype(real);
+        let imag = checker.infer_value_ctype(imag);
+        if real != imag
+            || real
+                .as_ref()
+                .and_then(builtins::complex_constructor_type)
+                .is_none()
+        {
+            self.diagnostics.borrow_mut().error(
+                "arguments to '__builtin_complex' must have the same supported real floating-point type".to_string(),
+                span,
+            );
+        }
+    }
+
     fn check_c2y_builtin_call(&mut self, name: &str, args: &[Expr], span: Span) {
+        if name == "__builtin_complex" {
+            self.check_complex_constructor(args, span);
+            return;
+        }
         // These GCC 17 compatibility intrinsics have no ordinary
         // declaration in the translation unit. Validate their implicit
         // prototypes here, before lowering can index or convert unchecked
         // operands. Keep the prototype table in one place so O0 and O2
         // reject exactly the same ill-typed calls.
-        if self.check_gcc17_builtin_call(name, args, span) {
+        if self.check_fixed_bit_builtin_call(name, args, span)
+            || self.check_gcc17_builtin_call(name, args, span)
+        {
             return;
         }
         use crate::frontend::sema::stdbit;
@@ -11524,6 +11687,8 @@ dereference it before applying '->' to it?"
             expr_types: Some(&self.result.expr_types),
             builtin_policy: self.builtin_policy.clone(),
             pre_c99: self.pre_c99,
+            fold_query_objects: self.optimize_builtin_constants
+                && self.current_return_type.is_some(),
             param_overlay: Some(&self.param_overlay),
         }
     }
@@ -11545,9 +11710,15 @@ dereference it before applying '->' to it?"
             expr_types: Some(&self.result.expr_types),
             not_const: Some(&self.not_const_binops),
             builtin_policy: self.builtin_policy.clone(),
-            folding_initializer: false,
+            folding_initializer: !self.optimize_builtin_constants
+                || self.current_return_type.is_none(),
             pre_c99: self.pre_c99,
             named_constants_only: false,
+            proof_mode: ConstantProofMode::Value {
+                fold_query_objects: self.optimize_builtin_constants
+                    && self.current_return_type.is_some(),
+            },
+            call_entities: Some(&self.result.call_entities),
             param_overlay: Some(&self.param_overlay),
         }
     }

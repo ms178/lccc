@@ -546,7 +546,7 @@ check "K&R host-CPU execution + oracle control ($rt_checks checks, -O0..-O3, zer
 d_oracles=("$GCC")
 d_names=("gcc 16.2")
 if command -v "$CLANG" >/dev/null 2>&1; then
-    d_oracles+=("$CLANG"); d_names+=("clang 23.1.5")
+    d_oracles+=("$CLANG"); d_names+=("clang 23.1.7")
 else
     printf 'D oracle note: Clang not installed; no Clang result claimed.\n'
 fi

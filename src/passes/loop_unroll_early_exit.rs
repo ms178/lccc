@@ -37,7 +37,15 @@ fn is_enabled() -> bool {
     ENABLED.with(|v| v.get())
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Config {
+    pub max_factor: usize,
+    pub compact_return: bool,
+    pub require_compact_return: bool,
+}
+
 struct EarlyExitPlan {
+    compact_return: bool,
     header: usize,
     latch: usize,
     early_exit_bi: usize,
@@ -57,11 +65,12 @@ pub(super) fn try_unroll(
     func: &mut IrFunction,
     lp: &loop_analysis::NaturalLoop,
     cfg: &CfgAnalysis,
+    config: Config,
 ) -> bool {
     if !is_enabled() {
         return false;
     }
-    let Some(plan) = analyze(func, lp, cfg) else {
+    let Some(plan) = analyze(func, lp, cfg, config) else {
         return false;
     };
     apply(func, plan);
@@ -302,6 +311,7 @@ fn analyze(
     func: &IrFunction,
     lp: &loop_analysis::NaturalLoop,
     cfg: &CfgAnalysis,
+    config: Config,
 ) -> Option<EarlyExitPlan> {
     if lp.body.len() != 2 {
         return None;
@@ -425,11 +435,11 @@ fn analyze(
     }
 
     let step_work = header_work.len() + latch_step_indices.len();
-    let k = if step_work <= 10 && trip >= 16 && trip % 8 == 0 {
+    let k = if config.max_factor >= 8 && step_work <= 10 && trip >= 16 && trip % 8 == 0 {
         8
-    } else if step_work <= 16 && trip >= 8 && trip % 4 == 0 {
+    } else if config.max_factor >= 4 && step_work <= 16 && trip >= 8 && trip % 4 == 0 {
         4
-    } else if step_work <= 24 && trip >= 4 && trip % 2 == 0 {
+    } else if config.max_factor >= 2 && step_work <= 24 && trip >= 4 && trip % 2 == 0 {
         2
     } else {
         return None;
@@ -460,6 +470,14 @@ fn analyze(
         && cfg.preds.row(early_exit_bi)[0] as usize == header;
     let normal_exit_exclusive = cfg.preds.row(normal_exit_bi).len() == 1
         && cfg.preds.row(normal_exit_bi)[0] as usize == latch;
+
+    // O2 must not buy loop throughput by imposing a large exit-phi web on
+    // every short match. Price a small terminal refinement separately. No
+    // loads/calls/FP, addressed labels, shared exits or successor repair.
+    let compact_return = early_exit_exclusive && compact_return_eligible(func, early_exit_bi, k);
+    if config.require_compact_return && !compact_return {
+        return None;
+    }
 
     let mut early_phi_seen: FxHashSet<u32> = FxHashSet::default();
     let mut early_phi_needed: Vec<(u32, IrType)> = Vec::new();
@@ -562,6 +580,7 @@ fn analyze(
     }
 
     Some(EarlyExitPlan {
+        compact_return: config.compact_return && compact_return,
         header,
         latch,
         early_exit_bi,
@@ -750,12 +769,19 @@ fn apply(func: &mut IrFunction, plan: EarlyExitPlan) {
                 *false_label = next_target;
             }
         }
+        let (source_spans, source_inline_ids) = step_provenance(
+            &func.blocks[plan.header],
+            &func.blocks[plan.latch],
+            plan.first_non_phi,
+            &plan.latch_step_indices,
+            step_const_copies[j].0.len(),
+        );
         new_blocks.push(BasicBlock {
             label: step_labels[j],
             instructions: insts,
             terminator: term,
-            source_spans: Vec::new(),
-            source_inline_ids: Vec::new(),
+            source_spans,
+            source_inline_ids,
         });
     }
 
@@ -797,8 +823,8 @@ fn apply(func: &mut IrFunction, plan: EarlyExitPlan) {
     let mut new_latch_term = latch_term;
     replace_values_in_terminator_map(&mut new_latch_term, &final_latch_map);
     func.blocks[plan.latch].instructions = new_latch_insts;
-    func.blocks[plan.latch].source_spans.clear();
-    func.blocks[plan.latch].source_inline_ids.clear();
+    // The last latch is an instruction-for-instruction clone; its original
+    // line and inline provenance remain parallel and must not be erased.
     func.blocks[plan.latch].terminator = new_latch_term;
 
     // Repair early_exit and normal_exit phis and dominance-scoped uses.
@@ -817,6 +843,180 @@ fn apply(func: &mut IrFunction, plan: EarlyExitPlan) {
     func.next_value_id = next_val;
     func.next_label = next_label.max(func.next_label);
     func.blocks.extend(new_blocks);
+    if plan.compact_return {
+        specialize_returns(func, plan.early_exit_bi, &step_labels);
+    }
+}
+
+/// An intermediate step contains the preceding latch work, synthesized
+/// constant-phi copies, then the header work. Copy the corresponding debug
+/// records in that same order rather than silently losing all cloned lines.
+fn step_provenance(
+    header: &BasicBlock,
+    latch: &BasicBlock,
+    first_non_phi: usize,
+    latch_steps: &[usize],
+    constant_copies: usize,
+) -> (Vec<Span>, Vec<u32>) {
+    if !header.spans_parallel() && !latch.spans_parallel() {
+        return (Vec::new(), Vec::new());
+    }
+    let inline = header.inline_ids_parallel() || latch.inline_ids_parallel();
+    let count = latch_steps.len() + constant_copies + header.instructions.len() - first_non_phi;
+    let mut spans = Vec::with_capacity(count);
+    let mut ids = if inline {
+        Vec::with_capacity(count)
+    } else {
+        Vec::new()
+    };
+    let records = latch_steps
+        .iter()
+        .map(|&i| (latch.span_at(i), latch.inline_id_at(i)))
+        .chain(std::iter::repeat_n(
+            (Span::dummy(), crate::ir::instruction::NO_INLINE_INSTANCE),
+            constant_copies,
+        ))
+        .chain(
+            (first_non_phi..header.instructions.len())
+                .map(|i| (header.span_at(i), header.inline_id_at(i))),
+        );
+    for (span, id) in records {
+        spans.push(span);
+        if inline {
+            ids.push(id);
+        }
+    }
+    (spans, ids)
+}
+
+/// Duplicate at most 24 scalar instructions, only on already-guarded return
+/// paths. This is a register-pressure trade, not speculation or another loop
+/// recognizer. Leave general CFGs and nontrivial exits on the O3 policy.
+fn compact_return_eligible(func: &IrFunction, exit: usize, factor: usize) -> bool {
+    let block = &func.blocks[exit];
+    let scalar = |ty: IrType| ty.is_integer() && ty.size() <= 8;
+    if !scalar(func.return_type)
+        || !matches!(block.terminator, Terminator::Return(_))
+        || block.instructions.len() > 6
+        || block.instructions.len().saturating_mul(factor - 1) > 24
+        || !block.instructions.iter().all(|inst| match inst {
+            Instruction::BinOp { op, ty, .. } => {
+                scalar(*ty)
+                    && matches!(
+                        op,
+                        IrBinOp::Add
+                            | IrBinOp::Sub
+                            | IrBinOp::And
+                            | IrBinOp::Or
+                            | IrBinOp::Xor
+                            | IrBinOp::Shl
+                            | IrBinOp::LShr
+                            | IrBinOp::AShr
+                    )
+            }
+            Instruction::UnaryOp { ty, .. } => scalar(*ty),
+            Instruction::Cmp { ty, .. } => scalar(*ty),
+            Instruction::Cast { from_ty, to_ty, .. } => scalar(*from_ty) && scalar(*to_ty),
+            Instruction::Copy { .. } => true,
+            _ => false,
+        })
+    {
+        return false;
+    }
+    !func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.instructions)
+        .any(|inst| match inst {
+            Instruction::LabelAddr { label, .. } => *label == block.label,
+            Instruction::InlineAsm { goto_labels, .. } => {
+                goto_labels.iter().any(|(_, l)| *l == block.label)
+            }
+            _ => false,
+        })
+}
+
+/// Resolve the freshly inserted exit phis per edge, then give each short
+/// return a private SSA namespace. The header guard still dominates every
+/// refinement (including CtzNonZero), and its loads are never hoisted.
+fn specialize_returns(func: &mut IrFunction, exit: usize, steps: &[BlockId]) {
+    let template = func.blocks[exit].clone();
+    let first_work = template
+        .instructions
+        .iter()
+        .position(|i| !matches!(i, Instruction::Phi { .. }))
+        .unwrap_or(template.instructions.len());
+    let mut next_value = func.sound_next_value_id();
+    let mut copies = Vec::with_capacity(steps.len());
+    for (index, &step) in steps.iter().enumerate() {
+        let label = if index == 0 {
+            template.label
+        } else {
+            let label = BlockId(func.next_label);
+            func.next_label += 1;
+            label
+        };
+        let mut vm = FxHashMap::default();
+        for inst in &template.instructions[first_work..] {
+            if let Some(dest) = inst.dest() {
+                vm.insert(dest.0, next_value);
+                next_value += 1;
+            }
+        }
+        let mut instructions = template.instructions[first_work..].to_vec();
+        let mut term = template.terminator.clone();
+        for inst in &mut instructions {
+            replace_values_in_inst_map(inst, &vm);
+            rename_inst_dest(inst, &vm);
+        }
+        replace_values_in_terminator_map(&mut term, &vm);
+        for phi in &template.instructions[..first_work] {
+            let Instruction::Phi { dest, incoming, .. } = phi else {
+                unreachable!()
+            };
+            let value = &incoming
+                .iter()
+                .find(|(_, from)| *from == step)
+                .expect("unroll exit phi has one input per guarded step")
+                .0;
+            for inst in &mut instructions {
+                replace_operand_value(inst, *dest, value.clone());
+            }
+            replace_terminator_value(&mut term, *dest, value.clone());
+        }
+        copies.push(BasicBlock {
+            label,
+            instructions,
+            terminator: term,
+            source_spans: template
+                .source_spans
+                .get(first_work..)
+                .unwrap_or(&[])
+                .to_vec(),
+            source_inline_ids: template
+                .source_inline_ids
+                .get(first_work..)
+                .unwrap_or(&[])
+                .to_vec(),
+        });
+        let header = func.blocks.iter_mut().find(|b| b.label == step).unwrap();
+        if let Terminator::CondBranch {
+            true_label,
+            false_label,
+            ..
+        } = &mut header.terminator
+        {
+            if *true_label == template.label {
+                *true_label = label;
+            }
+            if *false_label == template.label {
+                *false_label = label;
+            }
+        }
+    }
+    func.blocks[exit] = copies.remove(0);
+    func.blocks.extend(copies);
+    func.next_value_id = next_value;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1102,7 +1302,15 @@ mod tests {
             &cfg.idom,
         ));
         assert_eq!(loops.len(), 1);
-        assert!(try_unroll(&mut f, &loops[0], &cfg));
+        assert!(try_unroll(
+            &mut f,
+            &loops[0],
+            &cfg,
+            Config {
+                max_factor: 8,
+                ..Config::default()
+            }
+        ));
         // Original 5 blocks + 7 intermediate step blocks = 12 blocks.
         assert_eq!(f.blocks.len(), 12);
         // Early-exit block (index 3) must have 2 new phis (for len and diff),
@@ -1145,7 +1353,259 @@ mod tests {
             &cfg2.idom,
         ));
         assert_eq!(loops2.len(), 1);
-        assert!(!try_unroll(&mut f, &loops2[0], &cfg2));
+        assert!(!try_unroll(
+            &mut f,
+            &loops2[0],
+            &cfg2,
+            Config {
+                max_factor: 8,
+                ..Config::default()
+            }
+        ));
+    }
+
+    #[test]
+    fn capped_factors_repair_all_exit_edges_and_one_disables_without_mutation() {
+        for cap in [0, 1, 2, 4] {
+            let mut f = compare_loop(256, false, false);
+            let before = format!("{f:?}");
+            let count = super::super::unroll_early_exit_loops(
+                &mut f,
+                Config {
+                    max_factor: cap,
+                    ..Config::default()
+                },
+            );
+            if cap < 2 {
+                assert_eq!(count, 0);
+                assert_eq!(format!("{f:?}"), before);
+                continue;
+            }
+            assert_eq!(count, 1);
+            assert_eq!(f.blocks.len(), 5 + cap - 1);
+            for inst in &f.blocks[3].instructions {
+                if let Instruction::Phi { incoming, .. } = inst {
+                    assert_eq!(incoming.len(), cap);
+                }
+            }
+            let mut violations = Vec::new();
+            crate::passes::verify::verify_function(&f, "capped_early_exit", &mut violations);
+            assert!(violations.is_empty(), "IR violations: {violations:?}");
+            assert_eq!(
+                super::super::unroll_early_exit_loops(
+                    &mut f,
+                    Config {
+                        max_factor: cap,
+                        ..Config::default()
+                    }
+                ),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn compact_returns_keep_guards_and_private_ssa_at_each_budget_and_polarity() {
+        for factor in [2, 4, 8] {
+            for invert in [false, true] {
+                let mut f = compare_loop(256, false, false);
+                if invert
+                    && let Terminator::CondBranch {
+                        true_label,
+                        false_label,
+                        ..
+                    } = &mut f.blocks[1].terminator
+                {
+                    std::mem::swap(true_label, false_label);
+                }
+                f.blocks[3].source_spans = vec![Span::dummy(); 2];
+                f.blocks[3].source_inline_ids = vec![crate::ir::instruction::NO_INLINE_INSTANCE; 2];
+                let config = Config {
+                    max_factor: factor,
+                    compact_return: true,
+                    require_compact_return: true,
+                };
+                assert_eq!(super::super::unroll_early_exit_loops(&mut f, config), 1);
+                let returns: Vec<_> = f
+                    .blocks
+                    .iter()
+                    .filter(|b| {
+                        matches!(b.terminator, Terminator::Return(_)) && !b.instructions.is_empty()
+                    })
+                    .collect();
+                assert_eq!(returns.len(), factor);
+                for block in returns {
+                    assert_eq!(block.instructions.len(), 2);
+                    assert_eq!(block.source_spans.len(), 2);
+                    assert_eq!(block.source_inline_ids.len(), 2);
+                    assert!(
+                        block
+                            .instructions
+                            .iter()
+                            .all(|i| !matches!(i, Instruction::Phi { .. }))
+                    );
+                    assert!(f.blocks.iter().any(|b| matches!(&b.terminator,
+                        Terminator::CondBranch { true_label, false_label, .. }
+                        if *true_label == block.label || *false_label == block.label)));
+                }
+                let mut violations = Vec::new();
+                crate::passes::verify::verify_function(&f, "compact_early_exit", &mut violations);
+                assert!(violations.is_empty(), "{violations:?}");
+                assert_eq!(super::super::unroll_early_exit_loops(&mut f, config), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn cloned_steps_and_final_latch_preserve_line_and_inline_provenance() {
+        for factor in [2, 4, 8] {
+            let mut f = compare_loop(256, false, false);
+            f.debug_inline_instances = (0..2)
+                .map(|i| crate::ir::module::DebugInlineInstance {
+                    callee: format!("reader{i}"),
+                    call_span: Span::new(1, 2, 1),
+                    decl_span: Span::new(3, 4, 1),
+                    parent: None,
+                    declared_inline: true,
+                })
+                .collect();
+            for bi in [1, 2, 3] {
+                let b = &mut f.blocks[bi];
+                b.source_spans = (0..b.instructions.len())
+                    .map(|ii| {
+                        let start = (bi * 100 + ii) as u32;
+                        Span::new(start, start + 1, 1)
+                    })
+                    .collect();
+                b.source_inline_ids = (0..b.instructions.len())
+                    .map(|ii| (ii % 2) as u32)
+                    .collect();
+            }
+            let header = f.blocks[1].clone();
+            let latch = f.blocks[2].clone();
+            let expected_spans: Vec<_> = latch.source_spans[..3]
+                .iter()
+                .chain(&header.source_spans[3..])
+                .copied()
+                .collect();
+            let expected_ids: Vec<_> = latch.source_inline_ids[..3]
+                .iter()
+                .chain(&header.source_inline_ids[3..])
+                .copied()
+                .collect();
+            assert_eq!(
+                super::super::unroll_early_exit_loops(
+                    &mut f,
+                    Config {
+                        max_factor: factor,
+                        compact_return: true,
+                        require_compact_return: true,
+                    }
+                ),
+                1
+            );
+            let steps: Vec<_> = f
+                .blocks
+                .iter()
+                .filter(|b| {
+                    b.label.0 >= 5
+                        && b.instructions
+                            .iter()
+                            .any(|i| matches!(i, Instruction::Load { .. }))
+                })
+                .collect();
+            assert_eq!(steps.len(), factor - 1);
+            for b in steps {
+                assert_eq!(b.source_spans, expected_spans);
+                assert_eq!(b.source_inline_ids, expected_ids);
+            }
+            assert_eq!(f.blocks[2].source_spans, latch.source_spans);
+            assert_eq!(f.blocks[2].source_inline_ids, latch.source_inline_ids);
+            let mut violations = Vec::new();
+            crate::passes::verify::verify_function(&f, "early_exit_debug", &mut violations);
+            assert!(violations.is_empty(), "{violations:?}");
+        }
+    }
+
+    #[test]
+    fn step_provenance_handles_synthetic_and_partially_untracked_work() {
+        let mut f = compare_loop(256, false, false);
+        assert_eq!(
+            step_provenance(&f.blocks[1], &f.blocks[2], 3, &[0, 1, 2], 2),
+            (Vec::new(), Vec::new())
+        );
+        f.blocks[2].source_spans = vec![Span::new(11, 12, 2); 4];
+        let (spans, ids) = step_provenance(&f.blocks[1], &f.blocks[2], 3, &[0, 1, 2], 2);
+        assert_eq!(spans.len(), 9);
+        assert_eq!(&spans[..3], &[Span::new(11, 12, 2); 3]);
+        assert!(spans[3..].iter().all(|s| *s == Span::dummy()));
+        assert!(ids.is_empty());
+    }
+
+    #[test]
+    fn compact_return_rejects_memory_expensive_large_and_addressed_exits() {
+        let mut variants = Vec::new();
+        let mut memory = compare_loop(256, false, false);
+        memory.blocks[3].instructions.push(Instruction::Load {
+            dest: Value(30),
+            ptr: Value(4),
+            ty: IrType::U64,
+            seg_override: AddressSpace::Default,
+            volatile: false,
+        });
+        variants.push(memory);
+        let mut costly = compare_loop(256, false, false);
+        if let Instruction::BinOp { op, .. } = &mut costly.blocks[3].instructions[1] {
+            *op = IrBinOp::UDiv;
+        }
+        variants.push(costly);
+        let mut large = compare_loop(256, false, false);
+        for id in 30..36 {
+            large.blocks[3].instructions.push(Instruction::Copy {
+                dest: Value(id),
+                src: v(3),
+            });
+        }
+        variants.push(large);
+        let mut addressed = compare_loop(256, false, false);
+        addressed.blocks[0]
+            .instructions
+            .push(Instruction::LabelAddr {
+                dest: Value(30),
+                label: BlockId(3),
+            });
+        variants.push(addressed);
+        let mut nonterminal = compare_loop(256, false, false);
+        nonterminal.blocks[3].terminator = Terminator::Branch(BlockId(4));
+        variants.push(nonterminal);
+        for mut f in variants {
+            let before = format!("{f:?}");
+            assert!(!compact_return_eligible(&f, 3, 4));
+            assert_eq!(
+                super::super::unroll_early_exit_loops(
+                    &mut f,
+                    Config {
+                        max_factor: 4,
+                        compact_return: true,
+                        require_compact_return: true,
+                    }
+                ),
+                0
+            );
+            assert_eq!(format!("{f:?}"), before);
+        }
+        let mut f = compare_loop(256, false, false);
+        for id in 30..33 {
+            f.blocks[3].instructions.push(Instruction::Copy {
+                dest: Value(id),
+                src: v(3),
+            });
+        }
+        assert!(compact_return_eligible(&f, 3, 4));
+        assert!(
+            !compact_return_eligible(&f, 3, 8),
+            "24 added scalar instructions is a real cap"
+        );
     }
 
     #[test]
@@ -1163,7 +1623,18 @@ mod tests {
                 &cfg.succs,
                 &cfg.idom,
             ));
-            assert!(!try_unroll(&mut f, &loops[0], &cfg), "{name} must decline");
+            assert!(
+                !try_unroll(
+                    &mut f,
+                    &loops[0],
+                    &cfg,
+                    Config {
+                        max_factor: 8,
+                        ..Config::default()
+                    }
+                ),
+                "{name} must decline"
+            );
         }
     }
 

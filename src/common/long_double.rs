@@ -64,6 +64,10 @@ fn preparse_long_double(text: &str) -> PreparsedFloat<'_> {
     PreparsedFloat::Decimal(negative, text)
 }
 
+#[path = "long_double_complex.rs"]
+mod complex;
+pub(crate) use complex::finite_complex_component;
+
 // Simple big integer using Vec<u32> limbs (little-endian: limbs[0] is least significant)
 struct BigUint {
     limbs: Vec<u32>,
@@ -433,6 +437,25 @@ fn decimal_to_binary_rne(
     } else {
         den = pow10_big((-e10) as u32);
     }
+    ratio_to_binary_rne(num, den, 0, prec, emin, emax)
+}
+
+/// Round the exact rational `(num / den) * 2^binary_exp` once. Shared by
+/// decimal parsing and finite complex constant arithmetic; no binary128
+/// intermediate may round away a later cancellation or a target-format tie.
+fn ratio_to_binary_rne(
+    mut num: BigUint,
+    mut den: BigUint,
+    binary_exp: i32,
+    prec: u32,
+    emin: i32,
+    emax: i32,
+) -> Option<(u128, i32)> {
+    debug_assert!((2..=113).contains(&prec));
+    debug_assert!(!den.is_zero());
+    if num.is_zero() {
+        return Some((0, 0));
+    }
     // floor(log2(N/D)) is nb-db-1 or nb-db, so s gives the quotient
     // prec+3 or prec+4 bits (<= 117: fits a u128).
     let s = i64::from(prec) + 3 - (i64::from(num.bit_length()) - i64::from(den.bit_length()));
@@ -443,11 +466,11 @@ fn decimal_to_binary_rne(
     }
     let (q_big, inexact) = BigUint::div_rem_big(&num, &den);
     let q = q_big.to_u128();
-    let msb = 127 - i64::from(q.leading_zeros()) - s;
+    let msb = 127 - i64::from(q.leading_zeros()) - s + i64::from(binary_exp);
     let mut qexp = msb.max(i64::from(emin)) - (i64::from(prec) - 1);
     // Bits of `q` below the quantum: >= 3 by construction, more when the
     // result is subnormal.
-    let k = (qexp + s) as u64;
+    let k = (qexp + s - i64::from(binary_exp)) as u64;
     debug_assert!(k >= 3);
     let mut m = if k < 128 { q >> k } else { 0 };
     let guard = k - 1 < 128 && (q >> (k - 1)) & 1 != 0;

@@ -678,11 +678,10 @@ impl Lowerer {
                     if name == "__builtin_complex" {
                         if let Some(first_arg) = args.first() {
                             let arg_ct = self.expr_ctype(first_arg);
-                            return match arg_ct {
-                                CType::Float => CType::ComplexFloat,
-                                CType::LongDouble => CType::ComplexLongDouble,
-                                _ => CType::ComplexDouble,
-                            };
+                            return crate::frontend::sema::builtins::complex_constructor_type(
+                                &arg_ct,
+                            )
+                            .unwrap_or(CType::ComplexDouble);
                         }
                         return CType::ComplexDouble;
                     }

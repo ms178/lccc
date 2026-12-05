@@ -11,10 +11,22 @@ GCC/Clang/ICX execution coverage.
   `tests/correctness/run_correctness.py` check local outputs and correctness.
 - `scripts/codegen_oracle.py` remains an explicitly invoked research tool.
 
-The mandatory benchmark lane uses the verified GCC 16.2 release-cache oracle
-on every shard, not the rolling GCC 16 package used for base provisioning. Its
-strict mode catches compile/run/output failures, selected failure warnings and
-unavailable requested compilers; it does **not** fail on a measured speed-ratio
+All main CI oracle lanes, including the mandatory benchmark shards, use the
+verified GCC 16.2 release-cache oracle, not the rolling GCC 16 package used
+for base provisioning. The release prefix is installed and version-checked
+before the legacy `gcc`/`g++` shims are created. Restoring a working apt bundle
+alone establishes dependencies, not the comparison release.
+
+The compact GCC slice has no ASan/UBSan runtime. SIMD **fixture sanitation**
+uses the separately verified Clang 23.1.7 runtime (`LCCC_SANITIZER_CC`) when
+that library absence is proven; source errors cannot trigger the switch, and
+this never changes the GCC comparison or its reported identity. A `gcc` PATH shim is not an
+independent sanitizer installation. The fixture compiler is the installer's
+absolute `--print-bin` result, not an assumed `clang-23` PATH entry. Missing
+sanitizer support is a failure, not a silently skipped clean result.
+
+The benchmark's strict mode catches compile/run/output failures, selected
+failure warnings and unavailable requested compilers; it does **not** fail on a measured speed-ratio
 threshold. Mandatory execution still adds latency and infrastructure/timeout risk.
 
 ## Observe before changing the gate

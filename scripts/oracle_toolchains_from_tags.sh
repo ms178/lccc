@@ -7,7 +7,7 @@
 # WHY THIS EXISTS
 # ---------------
 # Every gate in this repository that says "compare against GCC 16.2 / Clang
-# 23.1.5" resolves its oracle by NAME on PATH (`gcc-16`, `clang-23`), and CI
+# 23.1.7" resolves its oracle by NAME on PATH (`gcc-16`, `clang-23`), and CI
 # provisions those names from a distribution repository or a vendor PPA. A
 # developer (or an agent) working on a host whose distribution does not carry
 # GCC 16 has exactly two options today: skip every gate that needs the oracle
@@ -24,10 +24,10 @@
 # that do not exist:
 #   * mold 3.0.0 (2026-10-05) superseded the tag's 2.42.1 binary and is
 #     installed by scripts/ci_install_mold_oracle.sh;
-#   * Clang 23.1.5 (2026-11-03) is installed by
+#   * Clang 23.1.7 is installed by
 #     scripts/ci_install_clang_oracle.sh from the official LLVM asset, pinned
 #     by the SHA-256 GitHub publishes for it. The obsolete 23.1.3/23.1.4
-#     transport copies were deleted; harness-cache-8 carries a payload staged
+#     transport copies were deleted; harness-cache-9 carries a payload staged
 #     from that installer, so the cache and CI resolve one Clang oracle.
 # gdb 18.1 is built from its pinned GNU source tarball by
 # scripts/ci_install_gdb_oracle.sh with -march=haswell, the ISA level the
@@ -88,7 +88,7 @@ OFFLINE=0
 # The pins. These are the versions the gates name; a tag that carries a
 # different version is a provisioning error, not a new default.
 GCC_VERSION=16.2.0
-CLANG_VERSION=23.1.5
+CLANG_VERSION=23.1.7
 RUST_VERSION=1.99.1
 MOLD_VERSION=3.0.0
 BINUTILS_VERSION=2.47

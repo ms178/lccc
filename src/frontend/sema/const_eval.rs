@@ -24,12 +24,15 @@ use crate::common::const_arith;
 use crate::common::const_eval as shared_const_eval;
 use crate::common::fx_hash::FxHashMap;
 use crate::common::symbol_table::{FoldedValue, SymbolTable};
-use crate::common::types::{CType, ExtVectorLayout};
+use crate::common::types::{CType, ExtVectorLayout, PtrQuals};
 use crate::frontend::parser::ast::{
     BinOp, DerivedDeclarator, Expr, ExprId, SizeofArg, StructFieldDecl, TypeSpecifier, UnaryOp,
 };
 use crate::ir::reexports::IrConst;
 use std::cell::RefCell;
+
+#[path = "const_eval_complex.rs"]
+mod complex;
 
 /// Map from AST expression node identity to its pre-computed compile-time constant.
 ///
@@ -38,6 +41,20 @@ use std::cell::RefCell;
 /// have their `IrConst` values stored here. The lowerer consults this map as
 /// an O(1) fast path before falling back to its own `eval_const_expr`.
 pub type ConstMap = FxHashMap<ExprId, IrConst>;
+
+/// A source warning must retain operators that a value-only proof can erase.
+/// Constant-query operands are value proofs even inside a source diagnostic;
+/// ordinary const objects participate there only in optimized function scope.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ConstantProofMode {
+    Value {
+        fold_query_objects: bool,
+    },
+    Diagnostic {
+        fold_query_objects: bool,
+        preserve_operators: bool,
+    },
+}
 
 /// Constant expression evaluator using only sema-available state.
 ///
@@ -81,6 +98,12 @@ pub struct SemaConstEval<'a> {
     /// _Static_assert(k, "");` is "not constant": GCC 16.2). Set for static
     /// assertions; the bottom-up cache, which holds such values, is skipped.
     pub named_constants_only: bool,
+    /// Value-only identities may discard unknown, unobservable inputs (x * 0,
+    /// equal conditional arms). Source diagnostics must still see those
+    /// operators, even when an immediate/value context can prove their result.
+    pub proof_mode: ConstantProofMode,
+    /// Captured lexical identities for nested calls, when the sema walk has them.
+    pub call_entities: Option<&'a FxHashMap<ExprId, String>>,
     /// Temporary parameter/enumerator scope active while resolving a parameter list.
     pub(crate) param_overlay: Option<&'a RefCell<Vec<ParamOverlay>>>,
 }
@@ -302,6 +325,27 @@ impl<'a> SemaConstEval<'a> {
                     );
                     if result.is_some() {
                         return result;
+                    }
+                }
+                // A deferred query (or an unobservable integer read) times
+                // zero is zero independently of its later value. Keep all 128
+                // bits when recognizing zero, and never apply this to FP.
+                if *op == BinOp::Mul
+                    && ((l.is_some_and(|v| v.to_i128() == Some(0))
+                        && self.discardable_constant_input(rhs))
+                        || (r.is_some_and(|v| v.to_i128() == Some(0))
+                            && self.discardable_constant_input(lhs)))
+                {
+                    let left = self.infer_expr_ctype(lhs)?;
+                    let right = self.infer_expr_ctype(rhs)?;
+                    if left.is_integer() && right.is_integer() {
+                        return Some(
+                            if CType::usual_arithmetic_conversion(&left, &right).size() > 8 {
+                                IrConst::I128(0)
+                            } else {
+                                IrConst::I64(0)
+                            },
+                        );
                     }
                 }
                 // For LogicalOr/LogicalAnd, handle string literals and other
@@ -575,59 +619,25 @@ impl<'a> SemaConstEval<'a> {
                 if shared_const_eval::string_literal_condition(cond) {
                     return self.eval_const_expr(then_e);
                 }
-                let cond_val = self.eval_const_expr(cond)?;
-                let live = if self.const_truth(&cond_val, cond) {
-                    then_e
-                } else {
-                    else_e
-                };
-                let value = self.eval_const_expr(live)?;
-                // The result is a value of the operator's C common type (C11
-                // 6.5.15p5), so the live arm's constant must be reinterpreted at
-                // that width: folding `1 ? -1 : 1u` to a bare -1 loses the
-                // `unsigned int` value 4294967295, and every enclosing conversion
-                // then sign-extends it instead of zero-extending it. Likewise,
-                // an integer branch of a floating conditional converts by its
-                // own signedness and a float branch widens to double/long double.
-                match (self.infer_expr_ctype(then_e), self.infer_expr_ctype(else_e)) {
-                    (Some(then_ct), Some(else_ct))
-                        if then_ct.is_integer() && else_ct.is_integer() =>
-                    {
-                        if let Some(bits) = value.to_i64() {
-                            return Some(IrConst::I64(CType::ternary_value_as_i64(
-                                &then_ct, &else_ct, bits,
-                            )));
-                        }
-                        Some(value)
-                    }
-                    (Some(then_ct), Some(else_ct))
-                        if (then_ct.is_integer() || then_ct.is_floating())
-                            && (else_ct.is_integer() || else_ct.is_floating()) =>
-                    {
-                        let common_ct = CType::usual_arithmetic_conversion(&then_ct, &else_ct);
-                        let live_ct = self
-                            .lookup_expr_type(live)
-                            .or_else(|| self.infer_expr_ctype(live));
-                        if common_ct.is_floating() {
-                            if let Some(arm) = live_ct.as_ref().filter(|ct| ct.is_integer()) {
-                                return self.integer_arm_to_floating(&value, arm, &common_ct);
-                            }
-                        }
-                        match common_ct {
-                            CType::Double => match value {
-                                IrConst::F32(f) => Some(IrConst::F64(f as f64)),
-                                other => Some(other),
-                            },
-                            CType::LongDouble => match value {
-                                IrConst::F32(f) => Some(IrConst::long_double(f as f64)),
-                                IrConst::F64(f) => Some(IrConst::long_double(f)),
-                                other => Some(other),
-                            },
-                            _ => Some(value),
-                        }
-                    }
-                    _ => Some(value),
+                if let Some(cond_val) = self.eval_const_expr(cond) {
+                    let live = if self.const_truth(&cond_val, cond) {
+                        then_e
+                    } else {
+                        else_e
+                    };
+                    return self.eval_conditional_arm(live, then_e, else_e);
                 }
+                // A deferred query need not be answered when both arms have
+                // the same value AFTER the common-type conversion. Do not
+                // erase a volatile/atomic read or a side-effecting condition.
+                if !self.discardable_constant_input(cond) {
+                    return None;
+                }
+                let a = self.eval_conditional_arm(then_e, then_e, else_e)?;
+                let b = self.eval_conditional_arm(else_e, then_e, else_e)?;
+                // Numeric equality would merge +0.0 with -0.0 (and erase the
+                // selected sign). Constant identity is bitwise, not arithmetic.
+                (a.to_hash_key() == b.to_hash_key()).then_some(a)
             }
 
             // GNU conditional (a ?: b)
@@ -635,50 +645,12 @@ impl<'a> SemaConstEval<'a> {
                 // `a ?: b` obeys the same common-type rule as `a ? a : b`:
                 // `-1 ?: 1u` is an `unsigned int` holding 4294967295.
                 let cond_val = self.eval_const_expr(cond)?;
-                let (live, value) = if self.const_truth(&cond_val, cond) {
-                    (cond.as_ref(), cond_val)
+                let live = if self.const_truth(&cond_val, cond) {
+                    cond
                 } else {
-                    (else_e.as_ref(), self.eval_const_expr(else_e)?)
+                    else_e
                 };
-                match (self.infer_expr_ctype(cond), self.infer_expr_ctype(else_e)) {
-                    (Some(then_ct), Some(else_ct))
-                        if then_ct.is_integer() && else_ct.is_integer() =>
-                    {
-                        if let Some(bits) = value.to_i64() {
-                            return Some(IrConst::I64(CType::ternary_value_as_i64(
-                                &then_ct, &else_ct, bits,
-                            )));
-                        }
-                        Some(value)
-                    }
-                    (Some(then_ct), Some(else_ct))
-                        if (then_ct.is_integer() || then_ct.is_floating())
-                            && (else_ct.is_integer() || else_ct.is_floating()) =>
-                    {
-                        let common_ct = CType::usual_arithmetic_conversion(&then_ct, &else_ct);
-                        let live_ct = self
-                            .lookup_expr_type(live)
-                            .or_else(|| self.infer_expr_ctype(live));
-                        if common_ct.is_floating() {
-                            if let Some(arm) = live_ct.as_ref().filter(|ct| ct.is_integer()) {
-                                return self.integer_arm_to_floating(&value, arm, &common_ct);
-                            }
-                        }
-                        match common_ct {
-                            CType::Double => match value {
-                                IrConst::F32(f) => Some(IrConst::F64(f as f64)),
-                                other => Some(other),
-                            },
-                            CType::LongDouble => match value {
-                                IrConst::F32(f) => Some(IrConst::long_double(f as f64)),
-                                IrConst::F64(f) => Some(IrConst::long_double(f)),
-                                other => Some(other),
-                            },
-                            _ => Some(value),
-                        }
-                    }
-                    _ => Some(value),
-                }
+                self.eval_conditional_arm(live, cond, else_e)
             }
 
             // __builtin_types_compatible_p
@@ -736,6 +708,87 @@ impl<'a> SemaConstEval<'a> {
         }
     }
 
+    /// A small, deliberately closed set of unknown values that can be dropped
+    /// by equal-arm / integer-zero identities. A constant query never evaluates
+    /// its argument. Ordinary object reads require known non-volatile and
+    /// non-atomic qualifiers; calls, dereferences and compound expressions stay
+    /// conservative rather than inventing a second general effect analysis.
+    fn discardable_constant_input(&self, expr: &Expr) -> bool {
+        if matches!(
+            self.proof_mode,
+            ConstantProofMode::Diagnostic {
+                preserve_operators: true,
+                ..
+            }
+        ) {
+            return false;
+        }
+        match expr {
+            Expr::FunctionCall(callee, args, _) => {
+                args.len() == 1
+                    && matches!(&**callee, Expr::Identifier(name, _) if name == "__builtin_constant_p")
+                    && self.constant_query_is_builtin()
+            }
+            Expr::Identifier(..) => {
+                self.infer_expr_ctype(expr)
+                    .is_some_and(|ty| ty.is_integer())
+                    && self
+                        .type_checker()
+                        .lvalue_object_cvr(expr)
+                        .is_some_and(|cvr| cvr & (PtrQuals::VOLATILE | PtrQuals::ATOMIC) == 0)
+            }
+            _ => false,
+        }
+    }
+
+    fn eval_conditional_arm(&self, live: &Expr, then_e: &Expr, else_e: &Expr) -> Option<IrConst> {
+        let value = self.eval_const_expr(live)?;
+        // The result is a value of the operator's C common type (C11
+        // 6.5.15p5), so the live arm's constant must be reinterpreted at
+        // that width: folding `1 ? -1 : 1u` to a bare -1 loses the
+        // `unsigned int` value 4294967295, and every enclosing conversion
+        // then sign-extends it instead of zero-extending it. Likewise,
+        // an integer branch of a floating conditional converts by its
+        // own signedness and a float branch widens to double/long double.
+        match (self.infer_expr_ctype(then_e), self.infer_expr_ctype(else_e)) {
+            (Some(then_ct), Some(else_ct)) if then_ct.is_integer() && else_ct.is_integer() => {
+                shared_const_eval::conditional_integer_value(
+                    value,
+                    &self.infer_expr_ctype(live)?,
+                    &then_ct,
+                    &else_ct,
+                )
+            }
+            (Some(then_ct), Some(else_ct))
+                if (then_ct.is_integer() || then_ct.is_floating())
+                    && (else_ct.is_integer() || else_ct.is_floating()) =>
+            {
+                let common_ct = CType::usual_arithmetic_conversion(&then_ct, &else_ct);
+                let live_ct = self
+                    .lookup_expr_type(live)
+                    .or_else(|| self.infer_expr_ctype(live));
+                if common_ct.is_floating() {
+                    if let Some(arm) = live_ct.as_ref().filter(|ct| ct.is_integer()) {
+                        return self.integer_arm_to_floating(&value, arm, &common_ct);
+                    }
+                }
+                match common_ct {
+                    CType::Double => match value {
+                        IrConst::F32(f) => Some(IrConst::F64(f as f64)),
+                        other => Some(other),
+                    },
+                    CType::LongDouble => match value {
+                        IrConst::F32(f) => Some(IrConst::long_double(f as f64)),
+                        IrConst::F64(f) => Some(IrConst::long_double(f)),
+                        other => Some(other),
+                    },
+                    _ => Some(value),
+                }
+            }
+            _ => Some(value),
+        }
+    }
+
     /// A compile-time builtin call in a constant expression; `None` for any
     /// other call (and for a builtin whose value is not yet known).
     fn eval_call_const(&self, func: &Expr, args: &[Expr]) -> Option<IrConst> {
@@ -760,7 +813,10 @@ impl<'a> SemaConstEval<'a> {
                     &args[2]
                 })
             }
-            "__builtin_constant_p" => self.eval_builtin_constant_p(args.first()?),
+            "__builtin_constant_p" => self
+                .constant_query_is_builtin()
+                .then(|| self.eval_builtin_constant_p(args.first()?))
+                .flatten(),
             "__builtin_assoc_barrier" if args.len() == 1 => self.eval_const_expr(&args[0]),
             "__builtin_counted_by_ref" if args.len() == 1 => {
                 if self
@@ -1114,6 +1170,28 @@ impl<'a> SemaConstEval<'a> {
         )
     }
 
+    /// A query name can be a local function-pointer object or GNU nested
+    /// function. Those calls evaluate their arguments and must not acquire a
+    /// constant result (or permission to drop effects) from the spelling.
+    /// A linked prototype alone does not withdraw the compiler interface.
+    fn constant_query_is_builtin(&self) -> bool {
+        let name = "__builtin_constant_p";
+        match self.symbols.lookup(name) {
+            None => true,
+            Some(symbol) => {
+                matches!(symbol.ty, CType::Function(_))
+                    && self
+                        .symbols
+                        .diagnostic_binding(name)
+                        .is_none_or(|(_, binding)| binding.linked)
+                    && !self
+                        .functions
+                        .get(name)
+                        .is_some_and(|function| function.is_defined)
+            }
+        }
+    }
+
     /// `__builtin_constant_p(arg)`: 1 once proven, 0 where the answer can no
     /// longer change, `None` while later folding may still prove it.
     fn eval_builtin_constant_p(&self, arg: &Expr) -> Option<IrConst> {
@@ -1122,9 +1200,29 @@ impl<'a> SemaConstEval<'a> {
             matches!(ty, CType::Pointer(..))
                 || (ty.is_integer() && ty.size() == crate::common::types::target_ptr_size())
         };
-        if self.eval_const_expr(arg).is_some()
+        // The query asks about a VALUE, not the source form of its operand.
+        // In particular constant_p(x * 0) is 1 while x * 0 itself must still
+        // produce a source-level boolean warning. Never inherit a diagnostic
+        // evaluator's ban on value identities into this unevaluated operand.
+        let input = Self {
+            builtin_policy: self.builtin_policy.clone(),
+            proof_mode: ConstantProofMode::Value {
+                fold_query_objects: self.fold_query_objects(),
+            },
+            // Ordinary initializer-value caches include plain const objects.
+            // They are NOT evidence that a query may use such an object at O0
+            // or file scope. Reuse them only in the object-folding context.
+            const_values: self
+                .fold_query_objects()
+                .then_some(self.const_values)
+                .flatten(),
+            not_const: None,
+            named_constants_only: !self.fold_query_objects(),
+            ..*self
+        };
+        if input.eval_const_expr(arg).is_some()
             || shared_const_eval::is_string_literal_address(arg, &cast_is_nop, &|e| {
-                self.eval_const_expr(e)
+                input.eval_const_expr(e)
             })
         {
             return Some(IrConst::I32(1));
@@ -1136,7 +1234,8 @@ impl<'a> SemaConstEval<'a> {
         // locals remain deferred so inlining/propagation may
         // prove them constant later.
         if self.folding_initializer
-            || matches!(arg, Expr::Identifier(id, _) if self.symbols.lookup_global(id).is_some())
+            || self.constant_query_has_effects(arg)
+            || matches!(arg, Expr::Identifier(id, _) if self.symbols.lookup_depth(id) == Some(0))
         {
             return Some(IrConst::I32(0));
         }
@@ -1153,6 +1252,95 @@ impl<'a> SemaConstEval<'a> {
             return Some(IrConst::I32(0));
         }
         None
+    }
+
+    fn fold_query_objects(&self) -> bool {
+        match self.proof_mode {
+            ConstantProofMode::Value { fold_query_objects }
+            | ConstantProofMode::Diagnostic {
+                fold_query_objects, ..
+            } => fold_query_objects,
+        }
+    }
+
+    /// Prove that a query cannot become constant, rather than treating every
+    /// unknown as zero. Query operands are unevaluated, but a volatile/atomic
+    /// read or an effectful call still makes constant_p answer zero. Calls
+    /// declared pure/const and unresolved builtin folds stay deferred.
+    fn constant_query_has_effects(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::FunctionCall(callee, args, _) => {
+                let Expr::Identifier(name, _) = &**callee else {
+                    return true;
+                };
+                if name == "__builtin_constant_p" && self.constant_query_is_builtin() {
+                    return false;
+                }
+                if name == "__builtin_choose_expr"
+                    && args.len() == 3
+                    && self.symbols.lookup(name).is_none()
+                {
+                    return self.eval_required_constant(&args[0]).is_some_and(|c| {
+                        self.constant_query_has_effects(&args[if c.is_nonzero() { 1 } else { 2 }])
+                    });
+                }
+                if args.iter().any(|a| self.constant_query_has_effects(a)) {
+                    return true;
+                }
+                let object = self
+                    .symbols
+                    .lookup(name)
+                    .is_some_and(|s| !matches!(s.ty, CType::Function(_)));
+                if object {
+                    return true;
+                }
+                let entity = self.call_entities.and_then(|m| m.get(&expr.id()));
+                if entity.is_none()
+                    && self
+                        .symbols
+                        .diagnostic_binding(name)
+                        .is_some_and(|(_, b)| !b.linked)
+                {
+                    return false; // A nested entity not yet captured: defer.
+                }
+                if let Some(info) = self
+                    .functions
+                    .get(entity.map_or(name.as_str(), String::as_str))
+                {
+                    return !info.is_pure;
+                }
+                // Unknown intrinsic effects are not a proof of nonconstancy.
+                !super::builtins::is_builtin(name)
+            }
+            Expr::Assign(..)
+            | Expr::CompoundAssign(..)
+            | Expr::PostfixOp(..)
+            | Expr::UnaryOp(UnaryOp::PreInc | UnaryOp::PreDec, ..)
+            | Expr::VaArg(..) => true,
+            Expr::Identifier(..)
+            | Expr::Deref(..)
+            | Expr::MemberAccess(..)
+            | Expr::PointerMemberAccess(..)
+            | Expr::ArraySubscript(..)
+                if self
+                    .type_checker()
+                    .lvalue_object_cvr(expr)
+                    .is_some_and(|q| q & (PtrQuals::VOLATILE | PtrQuals::ATOMIC) != 0) =>
+            {
+                true
+            }
+            Expr::Sizeof(..)
+            | Expr::Alignof(..)
+            | Expr::AlignofExpr(..)
+            | Expr::GnuAlignof(..)
+            | Expr::GnuAlignofExpr(..)
+            | Expr::AddressOf(..) => false,
+            _ => {
+                let mut effects = false;
+                expr.for_each_child(&mut |e| effects |= self.constant_query_has_effects(e));
+                effects
+            }
+        }
     }
 
     /// Evaluate the offsetof pattern: &((type*)0)->member
@@ -1322,6 +1510,7 @@ impl<'a> SemaConstEval<'a> {
             expr_types: self.expr_types,
             builtin_policy: self.builtin_policy.clone(),
             pre_c99: self.pre_c99,
+            fold_query_objects: self.fold_query_objects(),
             param_overlay: self.param_overlay,
         }
     }

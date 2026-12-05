@@ -30,6 +30,7 @@ mode and no way for a broken oracle to be waved through.
 from __future__ import annotations
 
 import argparse
+import os
 from dataclasses import dataclass
 from pathlib import Path
 import sys
@@ -45,6 +46,8 @@ try:
     )
 except ImportError as exc:  # pragma: no cover
     raise SystemExit(f'check_simd_shape_matrix: probe_utils unavailable: {exc}') from exc
+
+from sanitizer_tools import is_runtime_missing
 
 SOURCE = Path(__file__).with_name('simd_shape_matrix.c').resolve()
 C_STD = ('-std=c99',)
@@ -132,21 +135,6 @@ def classify(rows: dict[str, ShapeRow], reference: dict[str, ShapeRow],
         if got.fast != want.fast or got.ref != want.ref:
             problems.append(f'{name}: differs from -O0 reference')
     return len(problems), problems
-
-
-def is_runtime_missing(diagnostic: str) -> bool:
-    """Recognise a *missing sanitizer runtime*, not a source defect.
-
-    The staged GCC 16.2 / Clang 23.1.5 oracle bundles ship no ASan/UBSan
-    runtime (measured: `cannot find libasan_preinit.o`, `cannot find
-    -lasan/-lubsan`).  System gcc does.  Keep this a pure predicate so the
-    fallback decision is unit-testable and cannot absorb a real diagnostic.
-    """
-    markers = ('libasan_preinit.o', 'libasan', 'libubsan',
-               'libclang_rt.asan', 'libclang_rt.ubsan',
-               'cannot find -lasan', 'cannot find -lubsan')
-    low = diagnostic.lower()
-    return any(m.lower() in low for m in markers)
 
 
 def self_test() -> int:
@@ -331,11 +319,11 @@ def main(argv: list[str] | None = None) -> int:
             san_cc = cand
             rc, err = build(san_cc, san_flags, san_exe)
             if rc != 0 and is_runtime_missing(err):
-                # Only the INFRASTRUCTURE is missing.  Retry with the system
-                # compiler that carries the runtimes, and print the fallback
-                # so the receipt can never be mistaken for an oracle run.
+                # The GCC slice omits sanitizer libraries. CI supplies pinned
+                # Clang for fixture sanitation only; do not retry a `gcc` PATH
+                # alias that resolves to the identical runtime-less prefix.
                 try:
-                    fallback = compiler('gcc')
+                    fallback = compiler(os.environ.get('LCCC_SANITIZER_CC', 'clang-23'))
                 except ValueError:
                     fallback = None
                 if fallback and fallback != san_cc:
@@ -343,7 +331,7 @@ def main(argv: list[str] | None = None) -> int:
                     if rc2 == 0:
                         san_cc, rc, err = fallback, rc2, err2
                         print(f'NOTE  sanitizer runtime absent from {cand[0]}; '
-                              f'using system {fallback[0]} for this leg only')
+                              f'using {fallback[0]} for this fixture-only leg')
             if rc != 0:
                 failures.append(f'sanitizer build rc={rc}: {err.strip()[:160]}')
                 print('ERROR sanitizer build')

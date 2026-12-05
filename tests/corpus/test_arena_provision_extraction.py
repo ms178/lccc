@@ -176,13 +176,13 @@ class ExtractionPolicyTests(unittest.TestCase):
 
     def test_legacy_python_still_extracts_a_valid_archive(self):
         src = archive([
-            (member("clang-23.1.5", kind="dir"), None),
-            (member("clang-23.1.5/bin/clang", data=b"#!/bin/sh\n"), b"#!/bin/sh\n"),
+            (member("clang-23.1.7", kind="dir"), None),
+            (member("clang-23.1.7/bin/clang", data=b"#!/bin/sh\n"), b"#!/bin/sh\n"),
         ])
         with tempfile.TemporaryDirectory() as td, \
                 mock.patch.object(prov, "extractall_takes_filter", return_value=False):
             prov.extract_untrusted(src, Path(td))
-            self.assertEqual((Path(td) / "clang-23.1.5/bin/clang").read_bytes(),
+            self.assertEqual((Path(td) / "clang-23.1.7/bin/clang").read_bytes(),
                              b"#!/bin/sh\n")
 
     def test_unsafe_members_are_refused_before_any_write(self):
@@ -197,7 +197,7 @@ class ExtractionPolicyTests(unittest.TestCase):
         ]
         for label, bad in cases:
             with self.subTest(label=label), tempfile.TemporaryDirectory() as td:
-                good = member("clang-23.1.5/bin/clang", data=b"ok")
+                good = member("clang-23.1.7/bin/clang", data=b"ok")
                 src = archive([(good, b"ok"), (bad, None)])
                 with mock.patch.object(prov, "extractall_takes_filter",
                                        return_value=False), \

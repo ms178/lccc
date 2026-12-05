@@ -412,33 +412,8 @@ impl Lowerer {
             return Some(Operand::Const(IrConst::I64(0)));
         }
 
-        // Handle alloca specially - it needs dynamic stack allocation
-        match name {
-            "__builtin_alloca" | "__builtin_alloca_with_align" | "alloca" => {
-                if let Some(size_expr) = args.first() {
-                    let size_operand = self.lower_expr(size_expr);
-                    let align = if name == "__builtin_alloca_with_align" && args.len() >= 2 {
-                        // align is in bits
-                        if let Expr::IntLiteral(bits, _) = &args[1] {
-                            (*bits as usize) / 8
-                        } else {
-                            16
-                        }
-                    } else {
-                        16 // default alignment
-                    };
-                    let dest = self.fresh_value();
-                    self.emit(Instruction::DynAlloca {
-                        dest,
-                        size: size_operand,
-                        align,
-                        vla_span: None,
-                    });
-                    return Some(Operand::Value(dest));
-                }
-                return Some(Operand::Const(IrConst::I64(0)));
-            }
-            _ => {}
+        if let Some(arity) = crate::frontend::sema::alloca::arity(name) {
+            return self.lower_alloca_builtin(args, arity);
         }
         if let Some(value) = self.try_lower_varargs_builtin(name, args) {
             return Some(value);
@@ -573,6 +548,63 @@ impl Lowerer {
                 self.lower_builtin_intrinsic(intrinsic, name, args)
             }
         }
+    }
+
+    /// All arguments have been checked by sema. Only the size is runtime
+    /// work; the optional maximum is diagnostic metadata, not an allocation
+    /// cap or an expression to evaluate. Keep the checked alignment context.
+    fn lower_alloca_builtin(&mut self, args: &[Expr], arity: usize) -> Option<Operand> {
+        let size_expr = args.first()?;
+        let align = if arity >= 2 {
+            let arg = args.get(1)?;
+            let alignment = self
+                .sema_alloca_alignments
+                .get(&arg.span())
+                .copied()
+                .or_else(|| {
+                    // Lowering-only callers have no sema verdict. Never use
+                    // this path to replace a verdict made in a different
+                    // constant context (notably __builtin_constant_p at O0).
+                    let bits = crate::frontend::sema::alloca::size_constant(
+                        self.eval_required_constant(arg)?,
+                        &self.expr_ctype(arg),
+                    )?;
+                    crate::frontend::sema::alloca::alignment_bytes(bits)
+                });
+            let Some(alignment) = alignment else {
+                // An invalid immediate must not silently turn the
+                // intrinsic into an unresolved call with side effects.
+                self.emit_error("invalid alignment for stack allocation builtin", arg.span());
+                return Some(Operand::Const(IrConst::I64(0)));
+            };
+            alignment
+        } else {
+            16
+        };
+        let size_ct = crate::frontend::sema::alloca::size_type();
+        let from_ty = self.get_expr_type(size_expr);
+        let from_ct = self.expr_ctype(size_expr);
+        let size = self.lower_expr(size_expr);
+        let (size, from_ty, from_ct) = if from_ct.is_complex() {
+            // The complex IR value is an ADDRESS of two components, not
+            // the numeric size. Evaluate the complete expression once, then
+            // load its real component before the formal size_t conversion.
+            let ptr = self.operand_to_value(size);
+            let real = self.load_complex_real(ptr, &from_ct);
+            let component = from_ct.complex_component_type();
+            (real, IrType::from_ctype(&component), component)
+        } else {
+            (size, from_ty, from_ct)
+        };
+        let size = self.convert_scalar_ctype(size, from_ty, &from_ct, &size_ct);
+        let dest = self.fresh_value();
+        self.emit(Instruction::DynAlloca {
+            dest,
+            size,
+            align,
+            vla_span: None,
+        });
+        Some(Operand::Value(dest))
     }
 
     /// `__builtin_memcpy(d, s, N)` with a positive constant `N`: the native
@@ -2275,6 +2307,10 @@ impl Lowerer {
         let Some(arg) = args.first() else {
             return Some(Operand::Const(IrConst::I32(0)));
         };
+        // Sema's query context outranks a later const-object value cache.
+        if let Some(&value) = self.sema_constant_queries.get(&arg.span()) {
+            return Some(Operand::Const(IrConst::I32(i32::from(value))));
+        }
         // If already a compile-time constant at lowering time, resolve immediately.
         // A string literal's address is constant even though numeric const-eval
         // has no IrConst for an address (GCC's rule, shared with the static
@@ -2347,48 +2383,28 @@ impl Lowerer {
 
     /// Lower __builtin_complex(real, imag): construct a complex value on the stack.
     fn lower_complex_construct(&mut self, args: &[Expr]) -> Option<Operand> {
-        if args.len() < 2 {
+        let [real, imag] = args else {
+            self.emit_error(
+                "__builtin_complex requires two arguments",
+                args.first().map_or(Span::dummy(), Expr::span),
+            );
             return Some(Operand::Const(IrConst::I64(0)));
-        }
-        let real_val = self.lower_expr(&args[0]);
-        let imag_val = self.lower_expr(&args[1]);
-        let arg_ty = self.get_expr_type(&args[0]);
-        let (comp_ty, complex_size, comp_size) = if arg_ty == IrType::F32 {
-            (IrType::F32, 8usize, 4usize)
-        } else {
-            (IrType::F64, 16usize, 8usize)
         };
-        let alloca = self.fresh_value();
-        self.emit(Instruction::Alloca {
-            dest: alloca,
-            ty: IrType::Ptr,
-            size: complex_size,
-            align: 16,
-            volatile: false,
-            semantic_volatile: false,
-        });
-        self.emit(Instruction::Store {
-            volatile: false,
-            val: real_val,
-            ptr: alloca,
-            ty: comp_ty,
-            seg_override: AddressSpace::Default,
-        });
-        let imag_ptr = self.fresh_value();
-        self.emit(Instruction::GetElementPtr {
-            dest: imag_ptr,
-            base: alloca,
-            offset: Operand::Const(IrConst::I64(comp_size as i64)),
-            ty: IrType::I8,
-        });
-        self.emit(Instruction::Store {
-            volatile: false,
-            val: imag_val,
-            ptr: imag_ptr,
-            ty: comp_ty,
-            seg_override: AddressSpace::Default,
-        });
-        Some(Operand::Value(alloca))
+        let component = self.expr_ctype(real);
+        let Some(ctype) = builtins::complex_constructor_type(&component)
+            .filter(|_| self.expr_ctype(imag) == component)
+        else {
+            self.emit_error("invalid component types for __builtin_complex", real.span());
+            return Some(Operand::Const(IrConst::I64(0)));
+        };
+        let real = self.lower_expr(real);
+        let imag = self.lower_expr(imag);
+        // Use the same target layout and stores as every other complex value.
+        // The old double fallback truncated long double components and used
+        // 16 bytes even when the target's complex object needs 24 or 32.
+        let slot = self.alloca_complex(&ctype);
+        self.store_complex_parts(slot, real, imag, &ctype);
+        Some(Operand::Value(slot))
     }
 
     /// Native vectors, including nested GNU builtin results and equal-width

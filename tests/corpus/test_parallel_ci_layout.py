@@ -24,7 +24,9 @@ partition of the gates, and this one proves the DAG still wires them.
 from copy import deepcopy
 from pathlib import Path
 import importlib.util
+import os
 import re
+import subprocess
 import tempfile
 import unittest
 try:
@@ -56,7 +58,24 @@ BENCH_SHARDS = {'benchmark-a', 'benchmark-b'}
 LANES = CONSUMERS | PRODUCERS | BENCH_SHARDS | {'benchmark'}
 
 
+def validate_exact_oracles(workflow):
+    for lane, job in workflow['jobs'].items():
+        steps = job.get('steps', [])
+        for index, step in enumerate(steps):
+            if step.get('name') != "Verify the lane's oracle toolchain":
+                continue
+            assert re.search(r'--gcc-version\s+16\.2(?:\s|$)', step['run']), lane
+            installs = [i for i, item in enumerate(steps)
+                        if 'scripts/ci_install_gcc_oracle.sh --version 16.2' in item.get('run', '')]
+            assert installs and min(installs) < index, lane
+            for i, item in enumerate(steps):
+                if item.get('name') == 'Select GCC 16 for legacy oracle invocations':
+                    assert index < i, lane
+
+
 def validate(workflow, benchmark):
+    validate_exact_oracles(workflow)
+    validate_exact_oracles(benchmark)
     jobs = workflow['jobs']
     assert set(jobs) == LANES | {'test'}
     aggregate = jobs['test']
@@ -183,6 +202,72 @@ class ParallelLayout(unittest.TestCase):
     def test_actual_layout(self):
         validate(self.workflow, self.benchmark)
 
+    def test_every_oracle_lane_installs_and_asserts_the_release_before_legacy_shims(self):
+        for lane in ('build', 'debug', 'corpus', 'unit', 'codegen-a', 'codegen-b',
+                     'backend-a', 'backend-e'):
+            for mutation in ('missing-pin', 'missing-install', 'install-after-verify', 'shim-before-verify'):
+                with self.subTest(lane=lane, mutation=mutation):
+                    changed = deepcopy(self.workflow)
+                    steps = changed['jobs'][lane]['steps']
+                    verify = next(step for step in steps
+                                  if step.get('name') == "Verify the lane's oracle toolchain")
+                    install = next(step for step in steps
+                                   if 'scripts/ci_install_gcc_oracle.sh --version 16.2' in step.get('run', ''))
+                    if mutation == 'missing-pin':
+                        verify['run'] = verify['run'].replace('--gcc-version 16.2', '')
+                    elif mutation == 'missing-install':
+                        steps.remove(install)
+                    elif mutation == 'install-after-verify':
+                        steps.remove(install)
+                        steps.append(install)
+                    else:
+                        shim = next(step for step in steps
+                                    if step.get('name') == 'Select GCC 16 for legacy oracle invocations')
+                        steps.remove(shim)
+                        steps.insert(0, shim)
+                    with self.assertRaises(AssertionError):
+                        validate_exact_oracles(changed)
+
+    def test_codegen_sanitizers_use_pinned_clang_not_a_gcc_alias(self):
+        for lane in ('codegen-a', 'codegen-b'):
+            job = self.workflow['jobs'][lane]
+            self.assertNotIn('LCCC_SANITIZER_CC', job['env'])
+            runs = [step.get('run', '') for step in job['steps']]
+            install = next(i for i, run in enumerate(runs)
+                           if 'scripts/ci_install_clang_oracle.sh' in run)
+            verify = next(i for i, run in enumerate(runs)
+                          if 'scripts/ci_verify_oracles.sh' in run)
+            self.assertLess(install, verify)
+            self.assertIn('--clang-version 23.1.7', runs[verify])
+            self.assertIn('--gcc-version 16.2', runs[verify])
+            self.assertIn('--print-bin', runs[install])
+            # The installer exports CLANG, not PATH. Execute the real workflow
+            # stanza against a private-path installer, including its failure
+            # path, so a bare clang-23 alias cannot pass this wiring contract.
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                script = root / 'scripts/ci_install_clang_oracle.sh'
+                script.parent.mkdir()
+                compiler = root / 'private clang/bin/clang'
+                compiler.parent.mkdir(parents=True)
+                compiler.write_text('#!/bin/sh\nexit 0\n')
+                compiler.chmod(0o755)
+                output = root / 'github-env'
+                env = dict(os.environ, GITHUB_ENV=str(output),
+                           EXPECTED_CLANG=str(compiler))
+                script.write_text('test "$1" = --print-bin || exit 2\n'
+                                  'printf "%s\\n" "$EXPECTED_CLANG"\n')
+                result = subprocess.run(['bash', '-c', runs[install]], cwd=root,
+                                        env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output.read_text(), f'LCCC_SANITIZER_CC={compiler}\n')
+                output.unlink()
+                script.write_text('exit 3\n')
+                result = subprocess.run(['bash', '-c', runs[install]], cwd=root,
+                                        env=env, text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(output.exists())
+
     def test_missing_lane_dependency_rejected(self):
         for lane in ('debug', 'benchmark', 'frontend-b', 'frontend-c',
                      'backend-contracts-a'):
@@ -258,6 +343,11 @@ class ParallelLayout(unittest.TestCase):
                 'src/passes/slp_vectorizer.rs',
                 'src/passes/vectorize.rs',
                 'src/passes/vectorize_prefix_scan.rs',
+                'src/passes/loop_unroll.rs',
+                'src/passes/loop_unroll_early_exit.rs',
+                'tests/benchmark/measure_bounded_scan.py',
+                'tests/benchmark/fixtures/bounded_scan_driver.c',
+                'tests/regression/fixtures/zlib/compare256_guard.c',
                 'src/backend/x86/codegen/intrinsics.rs',
                 'src/backend/arm/codegen/intrinsics.rs',
                 'scripts/benchmark_prefix_scans.py',
@@ -278,13 +368,18 @@ class ParallelLayout(unittest.TestCase):
         self.assertEqual(evidence['env']['LCCC_CI_SWAP_SIZE'], '8G')
         steps = evidence['steps']
         pin = next(i for i, step in enumerate(steps)
-                   if step.get('name') == 'Select exact Clang 23.1.6 for all research comparisons')
+                   if step.get('name') == 'Select exact Clang 23.1.7 for all research comparisons')
         first_comparison = next(i for i, step in enumerate(steps)
                                 if step.get('name') == 'Early native floating-point comparison control')
         self.assertLess(pin, first_comparison, 'never compare with the bootstrap Clang pin')
         self.assertIn('scripts/restore_llvm_oracle_slice.py', steps[pin]['run'])
-        self.assertIn('test "$("$clang" -dumpversion)" = 23.1.6', steps[pin]['run'])
+        self.assertIn('test "$("$clang" -dumpversion)" = 23.1.7', steps[pin]['run'])
         self.assertIn('echo "CLANG=$clang" >> "$GITHUB_ENV"', steps[pin]['run'])
+        scan = next(step for step in steps
+                    if step.get('name') == 'Price bounded scan budgets against exact current oracles')
+        self.assertIn('scripts/ci_test_report.py -- python3 tests/benchmark/measure_bounded_scan.py', scan['run'])
+        self.assertIn('--icx "$ICX"', scan['run'])
+        self.assertIn('for profile in portable native', scan['run'])
         cases = research['jobs']['evidence']['env']['RESEARCH_CASES']
         alternatives = [set(value.split(',')) for value in re.findall(r"'([a-z0-9_,]+)'", cases)
                         if ',' in value]

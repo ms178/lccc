@@ -20,7 +20,7 @@ Both pass states are built: `CCC_NO_COND_LOAD_SINK=1` is the mutation control.
 The ON build MUST have strictly fewer emitted instructions than OFF on every
 ISA, so a harness that accepted two identical builds would be vacuous.
 
-TOOLS (hash-verified `harness-cache-8` toolchain prefix)
+TOOLS (hash-verified `harness-cache-9` toolchain prefix)
     clang-23 (integrated assembler), mold 3.0.0 (multi-target linker),
     qemu-i386 / qemu-aarch64 / qemu-riscv64 11.1.3, readelf 2.47.
     No cross sysroot: the fixture is static and libc-free.

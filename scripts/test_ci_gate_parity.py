@@ -1192,6 +1192,19 @@ class WorkflowTriggerSemanticsTest(unittest.TestCase):
                 self.assertNotIn("python3 scripts/asmdiff.py",
                                  parity.run_script_bodies(path))
 
+    def test_dispatch_input_defaults_parse_but_never_grant_pr_coverage(self) -> None:
+        path = self.workflow(
+            "on:\n  workflow_dispatch:\n    inputs:\n      refresh:\n"
+            "        type: boolean\n        default: true\n")
+        path.write_text(path.read_text().replace(
+            '        run: python3', '        if: ${{ inputs.refresh }}\n        run: python3'))
+        steps = list(parity.workflow_run_steps(path))
+        self.assertTrue(steps)
+        self.assertTrue(all(not step.active for step in steps))
+        self.assertNotIn('python3 scripts/asmdiff.py', parity.run_script_bodies(path))
+        with redirect_stderr(StringIO()):
+            self.assertEqual(parity.check_step_guards([path]), 1)
+
     def test_workflow_without_on_declares_nothing(self) -> None:
         # GitHub refuses to run a workflow with no `on:`; the walker must
         # not treat a missing trigger spec as "runs on everything".

@@ -32,13 +32,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--compiler", default=os.environ.get("CCC", str(ROOT / "target/fastbuild/lccc")))
     ap.add_argument("--gcc", default=os.environ.get("GCC", "gcc-16"))
-    ap.add_argument("--clang", help="exact Clang 23.1.6 oracle")
+    ap.add_argument("--clang", help="exact Clang 23.1.7 oracle")
     ap.add_argument("--icx", help="authenticated Intel ICX 2026.2 oracle")
     ap.add_argument("--baseline")
     ap.add_argument("--report", type=Path)
     args = ap.parse_args()
     versions = {}
-    for compiler, version in [(args.gcc, r"\b16\.2(?:\.0)?\b")] + ([(args.clang, r"\b23\.1\.6\b")] if args.clang else []) + ([(args.icx, r"\b2026\.2(?:\.\d+)?\b")] if args.icx else []):
+    for compiler, version in [(args.gcc, r"\b16\.2(?:\.0)?\b")] + ([(args.clang, r"\b23\.1\.7\b")] if args.clang else []) + ([(args.icx, r"\b2026\.2(?:\.\d+)?\b")] if args.icx else []):
         versions[compiler] = run([compiler, "--version"]).decode().splitlines()[0]
         if not re.search(version, versions[compiler]):
             raise ValueError(f"unexpected oracle version: {versions[compiler]}")

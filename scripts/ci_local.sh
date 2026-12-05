@@ -355,32 +355,32 @@ gate "trapv-boundary-matrix-m64" fast \
 gate "trapv-boundary-matrix-m32" fast \
     env CCC="$LCCC" bash tests/regression/check_trapv_boundary_matrix.sh --bits -m32
 
-# Timing is fail-closed on the exact three-oracle set. Keep the historical
-# Clang 23.1.5 ABI references separate; provisioning verifies the 23.1.6 slice
-# and the authenticated Intel package before the harness executes either.
+# Timing is fail-closed on the exact three-oracle set. Provisioning verifies
+# the shared Clang 23.1.7 slice and the authenticated Intel package before
+# the harness executes either; historical measurements keep their identities.
 ipa_pta_live_range() (
     set -euo pipefail
     local icx=${LCCC_ICX_BIN:-}
     if [ -z "$icx" ]; then
         icx=$(bash scripts/ensure_icx_2026.sh "${LCCC_ICX_PREFIX:-$HOME/.cache/intel-icx-2026.2}")
     fi
-    python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
+    python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.7"
     python3 tests/regression/check_ipa_pta_live_range.py \
         --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
-        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" \
         --icx "$icx" --reps 9 --output target/ipa-lrs-report.json
     python3 tests/regression/check_frontend_scaling.py \
         --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
-        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" \
         --icx "$icx" --reps 9 --output target/frontend-scaling.json
     python3 tests/regression/measure_library_fold.py \
         --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
-        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" \
         --icx "$icx" --reps 9 --json target/library-fold-measure.json
     python3 tests/benchmark/run_benchmarks.py \
         --only zlib_ng_compare256,zlib_ng_huffman_heap,gzip_longest_match,lz4_compress,expat_xml_scan,sqlite_vdbe_serial,zlib_ng_compare256_scaled,lz4_compress_scaled,sqlite_vdbe_serial_scaled \
         --compilers lccc,gcc,clang,icx --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
-        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --icx "$icx" \
+        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" --icx "$icx" \
         --reps 9 --strict --json target/library-roi-controls.json
     python3 scripts/ci_publish_evidence.py target/library-fold-measure.json target/library-roi-controls.json --check-budget --parts 2 --reserved-notices 12
     python3 scripts/ci_publish_evidence.py target/library-fold-measure.json --label LIBRARY_MEASURE --parts 2 --part 0
@@ -874,7 +874,7 @@ gate "oracle-toolchain-self-test" fast \
 gate "gcc-oracle-installer-self-test" fast \
     bash scripts/ci_install_gcc_oracle.sh --self-test
 gate "oracle-toolchain" fast \
-    bash scripts/ci_verify_oracles.sh --gcc-version 16.2 --clang-version 23.1.5
+    bash scripts/ci_verify_oracles.sh --gcc-version 16.2 --clang-version 23.1.7
 
 gate "rust-toolchain-selector" fast \
     bash tests/regression/check_rust_toolchain_selector.sh
@@ -903,7 +903,7 @@ gate "ext-vector-rvalue-subscript" fast \
 
 # The by-value ext-vector ABI grid: every shape (lane type x lane count) on
 # -m64 and -m32 at -O0/-O2, built as provider and caller by lccc and by the
-# pinned Clang 23.1.5 oracle and linked in all four combinations; shapes
+# pinned Clang 23.1.7 oracle and linked in all four combinations; shapes
 # Clang returns in register sequences lccc has no carrier for must be
 # rejected with the by-value diagnostic. Needs the exact oracle:
 # scripts/ci_install_clang_oracle.sh installs it (CLANG=... selects it).
@@ -919,7 +919,7 @@ gate "ext-vector-varargs-abi" fast \
 # The layout matrix is the other half of the ext-vector contract: the ABI grid
 # above pins how shapes cross a call boundary, this pins what sizeof/_Alignof
 # say and how lanes address inside an object, over 120 shapes x 2 targets at
-# -O0 and -O2, against the pinned Clang 23.1.5 oracle.  It needs no i686
+# -O0 and -O2, against the pinned Clang 23.1.7 oracle.  It needs no i686
 # headers (freestanding fixture) but does need the host driver to link -m32.
 gate "ext-vector-layout-matrix" fast \
     env CCC="$LCCC" bash tests/regression/check_ext_vector_layout_matrix.sh
@@ -1310,7 +1310,7 @@ gate "option-effect-ledger" fast \
         --lccc "$LCCC" --gcc "${GCC16:-gcc-16}"
 # Four-compiler measurement of the numeric -O / -Ofast decisions. ICX 2026.2
 # is optional locally (the authenticated hosted lane always has it); GCC 16.2
-# and Clang 23.1.5 are pinned here so the local gate is never vacuous.
+# and Clang 23.1.7 are pinned here so the local gate is never vacuous.
 icx_o_level_parity() {
     local -a icx_args=()
     if [ -n "${LCCC_ICX_BIN:-}" ] && [ -x "$LCCC_ICX_BIN" ]; then
@@ -1568,7 +1568,7 @@ gate "arithmetic-conversion-matrix-self-test" fast \
 gate "arithmetic-conversion-matrix" slow \
     python3 scripts/arithmetic_conversion_matrix.py --check --lccc "$LCCC" --gcc "${GCC16:-gcc-16}"
 
-# Clang ext_vector_type component access against the Clang 23.1.5 oracle:
+# Clang ext_vector_type component access against the Clang 23.1.7 oracle:
 # LCCC's diagnostics for ext_vector_select/errors.c equal Clang's (line,
 # column, message), LCCC accepts exactly the forms Clang accepts and puts the
 # first error at Clang's position, and select.c prints what Clang -O0 prints
@@ -2437,7 +2437,7 @@ gate "llvm-word-counts" fast python3 tests/regression/check_llvm_word_counts.py
 # Round 11: the AVX-512VL mask-compare differential is a hosted gate too
 # (.github/workflows/ci.yml, maskfacts-oracles job).  These registrations are
 # the local mirror's record so check_ci_gate_parity.py can prove neither side
-# silently drops a gate.  The harnesses need GCC 16.2 / Clang 23.1.5 exactly;
+# silently drops a gate.  The harnesses need GCC 16.2 / Clang 23.1.7 exactly;
 # the hosted job pins both names to the installed oracles.
 gate "maskfacts-vl-matrix" fast \
     python3 scripts/check_maskfacts_vl_matrix.py --asm-dir target/maskfacts-receipts/asm --require-code-size-parity --json target/maskfacts-receipts/matrix.json
@@ -2448,7 +2448,7 @@ gate "maskfacts-memory-safety" fast \
 
 # Round 12: the fourth-compiler (ICX 2026.2) leg.  The hosted ICX lane has the
 # authenticated Intel binary; the local mirror runs the identical contract
-# with GCC 16.2 / Clang 23.1.5 and adds ICX only when one is installed, so the
+# with GCC 16.2 / Clang 23.1.7 and adds ICX only when one is installed, so the
 # gate is never vacuous locally and never depends on an unavailable vendor
 # download.  ELF-level full-decode, leaf, no-roundtrip, global-layout and
 # narrowest-kmov ratchets run on EVERY host, even when execution is gated off.
@@ -2483,25 +2483,25 @@ pragma_pack_underflow() {
         --lccc target/fastbuild/lccc --reference "${GCC16:-gcc-16}"
 }
 gate "pragma-pack-underflow" fast pragma_pack_underflow
-# Keep the historical baseline cache intact; the new comparison is exact 23.1.6.
-gate "loop-closed-form-oracle" fast python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
-gate "count-observations" fast python3 tests/regression/check_count_observations.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang"
-gate "loop-closed-form" fast python3 tests/regression/check_loop_closed_form.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --cross
-gate "prefix-scan" fast python3 tests/regression/check_prefix_scan.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --cross
+# Every current comparison uses the reviewed Clang 23.1.7 slice.
+gate "loop-closed-form-oracle" fast python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.7"
+gate "count-observations" fast python3 tests/regression/check_count_observations.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang"
+gate "loop-closed-form" fast python3 tests/regression/check_loop_closed_form.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" --cross
+gate "prefix-scan" fast python3 tests/regression/check_prefix_scan.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" --cross
 prefix_scan_benchmark() (
     set -euo pipefail
     local icx=${LCCC_ICX_BIN:-}
     if [ -z "$icx" ]; then
         icx=$(bash scripts/ensure_icx_2026.sh "${LCCC_ICX_PREFIX:-$HOME/.cache/intel-icx-2026.2}")
     fi
-    python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
+    python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.7"
     mkdir -p target/prefix-scan-evidence
     python3 scripts/benchmark_prefix_scans.py \
-        --gcc "${GCC16:-gcc-16}" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --gcc "${GCC16:-gcc-16}" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" \
         --icx "$icx" --pairs 9 --sizes 8,12,16,64,1024,16384 \
         --output target/prefix-scan-evidence/timings.json
     python3 scripts/benchmark_prefix_scans.py \
-        --gcc "${GCC16:-gcc-16}" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --gcc "${GCC16:-gcc-16}" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" \
         --icx "$icx" --pairs 9 --sizes 8,12,16,64,1024,16384 \
         --cases sub-u32,exclusive-sub-u32,exclusive-and-u32,store-first-u32,store-first-u16 \
         --output target/prefix-scan-evidence/followup-timings.json
@@ -2513,10 +2513,10 @@ count_observations_benchmark() (
     if [ -z "$icx" ]; then
         icx=$(bash scripts/ensure_icx_2026.sh "${LCCC_ICX_PREFIX:-$HOME/.cache/intel-icx-2026.2}")
     fi
-    python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
+    python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.7"
     mkdir -p target/count-observation-evidence
     python3 scripts/benchmark_count_observations.py --baseline-disable-passes bit_idioms \
-        --gcc "${GCC16:-gcc-16}" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --gcc "${GCC16:-gcc-16}" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" \
         --icx "$icx" --pairs 9 --rounds 268435456 \
         --output target/count-observation-evidence/timings.json
 )
@@ -2694,6 +2694,8 @@ gate "cross-alu-abs-runtime" fast \
     env CCC=target/fastbuild/lccc bash tests/regression/check_cross_alu_abs_runtime.sh
 gate "library-fold-cross" fast \
     python3 tests/regression/check_library_fold_cross.py --lccc target/fastbuild/lccc --json target/library-fold-cross.json
+gate "alloca-builtins" fast \
+    python3 tests/regression/check_alloca_builtins.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang "${CLANG:-clang-23}" --m32 --cross
 
 # RISC-V psABI narrow integers: an `unsigned int` argument (register or stack
 # slot) and result travel sign-extended, every other narrow type both ways,
@@ -3373,7 +3375,7 @@ gate "asm-diff-oracle-gas-2.47" fast \
 # and no-SSE boundaries, with typed shuffles across every compiler pairing.
 # Mirrors the hosted ipa-lrs.yml step: GNU as 2.47 from the pin the gate
 # above provisioned (the script refuses any other `as`), and the exact
-# GCC 16.2 / Clang 23.1.5 oracles.
+# GCC 16.2 / Clang 23.1.7 oracles.
 gate "i686-gnu-vector-abi" fast \
     env PATH="$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin:$PATH" CCC="$LCCC" \
         bash tests/regression/check_i686_gnu_vector_abi.sh
