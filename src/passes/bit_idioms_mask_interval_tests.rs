@@ -507,12 +507,18 @@ fn lshr_shl_mask_matches_boundaries_at_32_and_64() {
             ]);
             let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
             for _ in 0..64 {
-                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                x = x
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 samples.push(x);
             }
             for x in samples {
                 let x = x & reach;
-                assert_eq!(lshr_shl_value(x, amount, bits), x & mask, "{ty:?} k={amount} x={x:#x}");
+                assert_eq!(
+                    lshr_shl_value(x, amount, bits),
+                    x & mask,
+                    "{ty:?} k={amount} x={x:#x}"
+                );
             }
         }
     }
@@ -581,7 +587,11 @@ fn lshr_shl_mask_is_a_skip_of_the_unfoldable_shapes_only() {
     // the opposite direction from the keep-low `0x7fff…` case.
     let (defs, inst) = lshr_shl_fixture(IrType::U64, 1);
     let folded = fold_lshr_shl_pair_into_mask(&inst, &defs).expect("imm32 mask folds");
-    let Some(Instruction::BinOp { rhs: Operand::Const(mask), .. }) = Some(folded) else {
+    let Some(Instruction::BinOp {
+        rhs: Operand::Const(mask),
+        ..
+    }) = Some(folded)
+    else {
         panic!("fold returns an AND");
     };
     assert_eq!(mask.to_i128(), Some(-2), "mask must be -(1 << 1)");
