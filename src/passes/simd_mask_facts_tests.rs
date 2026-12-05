@@ -7354,9 +7354,9 @@ fn scalar_and_vector_load_images_are_anchored_at_the_load() {
                     IntrinsicOp::VecStoreI8x16,
                     None,
                     vec![
+                        Operand::Value(Value(3)),
                         Operand::Value(Value(1)),
                         Operand::Const(IrConst::I64(0)),
-                        Operand::Value(Value(3)),
                     ],
                 )
             } else {
@@ -7399,6 +7399,10 @@ fn scalar_and_vector_load_images_are_anchored_at_the_load() {
                 );
             } else {
                 let first = if write_position == 1 { 0x7f } else { 0x80 };
+                assert!(
+                    got.is_some(),
+                    "positive control refused: vector={vector}, write_position={write_position}"
+                );
                 assert_eq!(
                     got.unwrap().as_slice(),
                     &[first, 0x80, 0x80, 0x80],
