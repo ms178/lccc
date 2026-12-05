@@ -158,7 +158,7 @@ impl SemanticAnalyzer {
     }
 
     fn integer_for_warning(&self, expr: &Expr) -> Option<i128> {
-        self.diagnostic_constant(expr)?.to_i128()
+        self.source_diagnostic_constant(expr)?.to_i128()
     }
 
     fn boolean_for_warning(&self, expr: &Expr) -> bool {
@@ -175,6 +175,7 @@ impl SemanticAnalyzer {
     }
 
     pub(super) fn warn_expression_binary(&self, op: BinOp, a: &Expr, b: &Expr, span: Span) {
+        self.warn_integer_arithmetic_overflow(op, a, b, span);
         match op {
             BinOp::Div => self.warn_sizeof_division(a, b, span),
             BinOp::Shl | BinOp::Shr => self.warn_shift(op, a, b, span),
@@ -368,6 +369,59 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// The wrapped carrier is not evidence that signed constant arithmetic
+    /// was in range. GCC retains its overflow warning even with -fwrapv.
+    fn warn_integer_arithmetic_overflow(&self, op: BinOp, a: &Expr, b: &Expr, span: Span) {
+        if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+            || !self.warning_on(W::Overflow, span)
+            || self.unevaluated_depth.get() != 0
+            || self.div_zero_quiet.get() != 0
+        {
+            return;
+        }
+        let checker = self.expr_type_checker();
+        let (Some(at), Some(bt)) = (checker.infer_expr_ctype(a), checker.infer_expr_ctype(b))
+        else {
+            return;
+        };
+        let ty = CType::usual_arithmetic_conversion(&at, &bt);
+        if !ty.is_integer() || !ty.is_signed() {
+            return;
+        }
+        let bits = (ty.size() * 8) as u32;
+        let (Some(av), Some(bv)) = (
+            self.diagnostic_integer(a, &at),
+            self.diagnostic_integer(b, &bt),
+        ) else {
+            return;
+        };
+        let (Integer::Signed(av), Integer::Signed(bv)) =
+            (av.converted(bits, true), bv.converted(bits, true))
+        else {
+            return;
+        };
+        let (exact, wrapped) = match op {
+            BinOp::Add => (av.checked_add(bv), av.wrapping_add(bv)),
+            BinOp::Sub => (av.checked_sub(bv), av.wrapping_sub(bv)),
+            BinOp::Mul => (av.checked_mul(bv), av.wrapping_mul(bv)),
+            _ => return,
+        };
+        let in_range = exact.is_some_and(|v| {
+            bits == 128 || (-(1i128 << (bits - 1))..(1i128 << (bits - 1))).contains(&v)
+        });
+        if !in_range {
+            self.report_source_warning(
+                W::Overflow,
+                format!(
+                    "integer overflow in expression of type '{}' results in '{}'",
+                    gcc_format_type_name(&ty),
+                    Integer::Signed(wrapped).converted(bits, true).text()
+                ),
+                span,
+            );
+        }
+    }
+
     fn warn_shift(&self, op: BinOp, a: &Expr, b: &Expr, span: Span) {
         if self.unevaluated_depth.get() != 0 || self.div_zero_quiet.get() != 0 {
             return;
@@ -392,7 +446,7 @@ impl SemanticAnalyzer {
             return;
         }
         let bits = (ty.size_ctx(&*self.result.type_context.borrow_struct_layouts()) * 8) as u32;
-        let left = self.integer_for_warning(a);
+        let left = self.diagnostic_constant(a).and_then(|v| v.to_i128());
         if op == BinOp::Shl
             && ty.is_signed()
             && !self.wrap_signed_overflow
@@ -405,7 +459,7 @@ impl SemanticAnalyzer {
                 W::ShiftNegativeValue,
             );
         }
-        let Some(count) = self.integer_for_warning(b) else {
+        let Some(count) = self.diagnostic_constant(b).and_then(|v| v.to_i128()) else {
             return;
         };
         let direction = if op == BinOp::Shl { "left" } else { "right" };
@@ -586,7 +640,9 @@ impl SemanticAnalyzer {
         // This is a source-shape warning, not an optimization remark. A
         // constant selected arm does not make a runtime operand in the other
         // arm disappear from the diagnostic (`0 ? x * 0 : 3`, GCC 16.2).
-        if self.integer_for_warning(expr).is_some() && self.is_integer_constant_expr(expr) {
+        if self.integer_for_warning(expr).is_some()
+            && self.expr_type_checker().has_integer_constant_form(expr)
+        {
             return;
         }
         let message = match expr {

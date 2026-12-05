@@ -27,7 +27,7 @@ mod return_local_addr;
 mod statement_warnings;
 mod switch_warnings;
 
-use super::const_eval::{ConstMap, SemaConstEval};
+use super::const_eval::{ConstMap, ConstantProofMode, SemaConstEval};
 use super::type_context::{EnumConstant, FunctionTypedefInfo, TypeContext};
 use super::void_declarators::{VoidRole, void_declarator_error};
 use crate::common::error::DiagnosticEngine;
@@ -156,6 +156,9 @@ pub struct FunctionInfo {
     is_inline_definition: bool,
     /// Whether the function is declared with __attribute__((noreturn)) or _Noreturn
     pub is_noreturn: bool,
+    /// GNU pure/const calls can remain deferred inside constant_p; an ordinary
+    /// call cannot. This is semantic query metadata, not a code-motion license.
+    pub is_pure: bool,
     /// Whether the function's return type has a `const` base specifier (`const T *f()`).
     pub return_base_const: bool,
     /// `const` bits of the RETURN type's pointer levels (bit `L-1` is pointer
@@ -255,6 +258,10 @@ pub struct SemaResult {
     /// constant context is not the general initializer context. Source spans
     /// survive initializer canonicalization, which can clone AST expressions.
     pub alloca_alignments: FxHashMap<Span, usize>,
+    /// Resolved constant-query verdicts keyed by their argument span. Like
+    /// alloca immediates these must survive initializer AST cloning; lowering
+    /// must not answer again using a different const-object policy.
+    pub constant_queries: FxHashMap<Span, bool>,
     /// Identifier uses that denote an enumeration constant, with its value.
     /// Sema resolves C's ordinary-identifier namespace with the scopes live
     /// (`SymbolTable::lookup_ordinary`), so this verdict is exact where the
@@ -303,6 +310,7 @@ impl Default for SemaResult {
             call_entities: FxHashMap::default(),
             const_values: ConstMap::default(),
             alloca_alignments: FxHashMap::default(),
+            constant_queries: FxHashMap::default(),
             enumerator_refs: FxHashMap::default(),
             local_address_returns: FxHashSet::default(),
             file_scope_objects: Vec::new(),
@@ -862,6 +870,7 @@ impl SemanticAnalyzer {
             is_implicit: false,
             is_inline_definition: func.attrs.is_inline(),
             is_noreturn: func.attrs.is_noreturn(),
+            is_pure: func.attrs.is_pure() || func.attrs.is_const_attr(),
             return_base_const: self
                 .resolve_return_base_const(&func.return_type, func.return_base_const),
             return_pointer_const_levels: self.combine_return_const_levels(
@@ -883,6 +892,7 @@ impl SemanticAnalyzer {
         // the function is nested.
         if let Some(prior) = self.result.functions.get(&mangled) {
             func_info.is_noreturn |= prior.is_noreturn;
+            func_info.is_pure |= prior.is_pure;
             func_info.return_base_const |= prior.return_base_const;
             func_info.return_pointer_const_levels |= prior.return_pointer_const_levels;
             if func_info.prototype.is_none() {
@@ -1218,6 +1228,13 @@ impl SemanticAnalyzer {
             is_implicit: false,
             is_inline_definition: func.attrs.is_inline(),
             is_noreturn: func.attrs.is_noreturn() || prior_noreturn,
+            is_pure: func.attrs.is_pure()
+                || func.attrs.is_const_attr()
+                || self
+                    .result
+                    .functions
+                    .get(&func.name)
+                    .is_some_and(|f| f.is_pure),
             return_base_const: self
                 .resolve_return_base_const(&func.return_type, func.return_base_const)
                 || prior_base_const,
@@ -2177,6 +2194,7 @@ impl SemanticAnalyzer {
                     *entry |= ft.has_prototype;
                 }
                 let is_noreturn = init_decl.attrs.is_noreturn();
+                let is_pure = init_decl.attrs.is_pure() || init_decl.attrs.is_const_attr();
                 let prototype = ft.has_prototype.then(|| ft.as_ref().clone());
                 // A declaration inside a function body describes that body's view of
                 // the name, not the translation unit's. This matters because a GNU
@@ -2217,6 +2235,7 @@ impl SemanticAnalyzer {
                         match self.result.functions.get_mut(&mangled) {
                             Some(existing) => {
                                 existing.is_noreturn |= is_noreturn;
+                                existing.is_pure |= is_pure;
                                 if has_prototype {
                                     existing.prototype = prototype;
                                 }
@@ -2239,6 +2258,7 @@ impl SemanticAnalyzer {
                                         is_implicit: false,
                                         is_inline_definition: false,
                                         is_noreturn,
+                                        is_pure,
                                         return_base_const: self.resolve_return_base_const(
                                             &decl.type_spec,
                                             decl.is_const(),
@@ -2306,6 +2326,7 @@ impl SemanticAnalyzer {
                 );
                 if let Some(existing) = self.result.functions.get_mut(&init_decl.name) {
                     existing.is_noreturn |= is_noreturn;
+                    existing.is_pure |= is_pure;
                     existing.return_base_const |= return_base_const;
                     existing.return_pointer_const_levels |= return_levels;
                     // Even an old-style declaration replaces an implicit
@@ -2333,6 +2354,7 @@ impl SemanticAnalyzer {
                             is_implicit: false,
                             is_inline_definition: false,
                             is_noreturn,
+                            is_pure,
                             return_base_const,
                             return_pointer_const_levels: return_levels,
                             param_typedefs: Vec::new(),
@@ -3104,10 +3126,15 @@ impl SemanticAnalyzer {
             expr_types: Some(&self.result.expr_types),
             not_const: Some(&self.not_const_binops),
             builtin_policy: self.builtin_policy.clone(),
-            folding_initializer: false,
+            folding_initializer: !self.optimize_builtin_constants
+                || self.current_return_type.is_none(),
             pre_c99: self.pre_c99,
             named_constants_only: false,
-            fold_invariant_inputs: true,
+            proof_mode: ConstantProofMode::Value {
+                fold_query_objects: self.optimize_builtin_constants
+                    && self.current_return_type.is_some(),
+            },
+            call_entities: Some(&self.result.call_entities),
             param_overlay: Some(&self.param_overlay),
         };
         let value = evaluator.eval_const_expr(expr)?;
@@ -5147,13 +5174,26 @@ impl SemanticAnalyzer {
             expr_types: Some(&self.result.expr_types),
             not_const: Some(&self.not_const_binops),
             builtin_policy: self.builtin_policy.clone(),
-            folding_initializer: false,
+            folding_initializer: !self.optimize_builtin_constants
+                || self.current_return_type.is_none(),
             pre_c99: self.pre_c99,
             named_constants_only: false,
-            fold_invariant_inputs: true,
+            proof_mode: ConstantProofMode::Value {
+                fold_query_objects: self.optimize_builtin_constants
+                    && self.current_return_type.is_some(),
+            },
+            call_entities: Some(&self.result.call_entities),
             param_overlay: Some(&self.param_overlay),
         };
         if let Some(val) = evaluator.eval_const_expr(expr) {
+            if let Expr::FunctionCall(callee, args, _) = expr
+                && matches!(&**callee, Expr::Identifier(name, _) if name == "__builtin_constant_p")
+                && let Some(arg) = args.first()
+            {
+                self.result
+                    .constant_queries
+                    .insert(arg.span(), val.is_nonzero());
+            }
             self.result.const_values.insert(expr.id(), val);
         } else if matches!(expr, Expr::BinaryOp(..)) {
             self.not_const_binops.insert(expr.id());
@@ -8661,6 +8701,7 @@ dereference it before applying '->' to it?"
                         is_implicit: true,
                         is_inline_definition: false,
                         is_noreturn: false,
+                        is_pure: false,
                         return_base_const: false,
                         return_pointer_const_levels: 0,
                         param_typedefs: Vec::new(),
@@ -8797,7 +8838,9 @@ dereference it before applying '->' to it?"
         // prototypes here, before lowering can index or convert unchecked
         // operands. Keep the prototype table in one place so O0 and O2
         // reject exactly the same ill-typed calls.
-        if self.check_gcc17_builtin_call(name, args, span) {
+        if self.check_fixed_bit_builtin_call(name, args, span)
+            || self.check_gcc17_builtin_call(name, args, span)
+        {
             return;
         }
         use crate::frontend::sema::stdbit;
@@ -11617,6 +11660,8 @@ dereference it before applying '->' to it?"
             expr_types: Some(&self.result.expr_types),
             builtin_policy: self.builtin_policy.clone(),
             pre_c99: self.pre_c99,
+            fold_query_objects: self.optimize_builtin_constants
+                && self.current_return_type.is_some(),
             param_overlay: Some(&self.param_overlay),
         }
     }
@@ -11638,10 +11683,15 @@ dereference it before applying '->' to it?"
             expr_types: Some(&self.result.expr_types),
             not_const: Some(&self.not_const_binops),
             builtin_policy: self.builtin_policy.clone(),
-            folding_initializer: false,
+            folding_initializer: !self.optimize_builtin_constants
+                || self.current_return_type.is_none(),
             pre_c99: self.pre_c99,
             named_constants_only: false,
-            fold_invariant_inputs: true,
+            proof_mode: ConstantProofMode::Value {
+                fold_query_objects: self.optimize_builtin_constants
+                    && self.current_return_type.is_some(),
+            },
+            call_entities: Some(&self.result.call_entities),
             param_overlay: Some(&self.param_overlay),
         }
     }

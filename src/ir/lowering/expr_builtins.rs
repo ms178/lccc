@@ -2296,6 +2296,10 @@ impl Lowerer {
         let Some(arg) = args.first() else {
             return Some(Operand::Const(IrConst::I32(0)));
         };
+        // Sema's query context outranks a later const-object value cache.
+        if let Some(&value) = self.sema_constant_queries.get(&arg.span()) {
+            return Some(Operand::Const(IrConst::I32(i32::from(value))));
+        }
         // If already a compile-time constant at lowering time, resolve immediately.
         // A string literal's address is constant even though numeric const-eval
         // has no IrConst for an address (GCC's rule, shared with the static

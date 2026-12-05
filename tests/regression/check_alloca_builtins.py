@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'tests/regression/builtin_alloca_aligned.c'
 BINDINGS = ROOT / 'tests/regression/builtin_alloca_binding.c'
 CONDITIONALS = ROOT / 'tests/regression/conditional_gnu_truth.c'
+QUERIES = ROOT / 'tests/regression/constant_query_scope.c'
 FLAGS = ['-std=gnu17', '-Wall', '-Wextra', '-Werror', '-fno-pic', '-fno-pie']
 # (expression, accepted at O0, accepted with optimization).
 DIAGNOSTICS = [
@@ -147,7 +148,8 @@ def runtime(cc, tmp, env, *, shared=False, flags=(), source=SOURCE):
     count = 0
     for opt in ('-O0', '-O1', '-O2', '-O3', '-Os'):
         binary = tmp / 'alloca-test'
-        checked([cc, *FLAGS, *flags, opt, *(['-DSHARED_CLANG'] if shared else []),
+        query_flags = [f'-DEXPECT_OBJECT_QUERY={int(opt != "-O0")}'] if source == QUERIES else []
+        checked([cc, *FLAGS, *flags, opt, *query_flags, *(['-DSHARED_CLANG'] if shared else []),
                  '-no-pie', source, '-o', binary], env)
         try:
             checked([binary], env)
@@ -170,7 +172,8 @@ def cross(candidate, tmp, env, *, source=SOURCE):
         checked([cc, '-c', startup, '-o', start_obj], env)
         for opt in ('-O0', '-O2', '-O3', '-Os'):
             obj, exe = tmp / 'alloca.o', tmp / 'alloca'
-            checked([cc, *FLAGS, '-ffreestanding', opt, '-c', source, '-o', obj], env)
+            query_flags = [f'-DEXPECT_OBJECT_QUERY={int(opt != "-O0")}'] if source == QUERIES else []
+            checked([cc, *FLAGS, '-ffreestanding', opt, *query_flags, '-c', source, '-o', obj], env)
             checked([cc, '-nostdlib', '-static', start_obj, obj, '-o', exe], env)
             header = checked(['readelf', '-h', exe], env).decode()
             segments = checked(['readelf', '-l', exe], env).decode()
@@ -202,12 +205,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix='lccc-aligned-alloca-') as td:
         tmp = Path(td)
         diagnostics = diagnose(args.gcc, tmp, env) + diagnose(candidate, tmp, env)
-        runs = bindings = choices = 0
+        runs = bindings = choices = queries = 0
         for flags in ([(), ('-m32',)] if args.m32 else [()]):
             for cc in (args.gcc, candidate):
                 runs += runtime(cc, tmp, env, flags=flags)
                 bindings += runtime(cc, tmp, env, flags=flags, source=BINDINGS)
                 choices += runtime(cc, tmp, env, flags=flags, source=CONDITIONALS)
+                # Query propagation is GCC-specific; Clang's O0/file-scope
+                # answers differ and are not an oracle for this contract.
+                queries += runtime(cc, tmp, env, flags=flags, source=QUERIES)
             if args.clang:
                 runs += runtime(args.clang, tmp, env, flags=flags, shared=True)
                 choices += runtime(args.clang, tmp, env, flags=flags, source=CONDITIONALS)
@@ -215,10 +221,27 @@ def main():
         runs += runtime(candidate, tmp, env, flags=('-fno-builtin', '-ffreestanding'))
         bindings += runtime(candidate, tmp, env, flags=('-fno-builtin', '-ffreestanding'), source=BINDINGS)
         choices += runtime(candidate, tmp, env, flags=('-fno-builtin', '-ffreestanding'), source=CONDITIONALS)
+        queries += runtime(candidate, tmp, env, flags=('-fno-builtin', '-ffreestanding'), source=QUERIES)
         if args.cross:
             runs += cross(candidate, tmp, env)
             bindings += cross(candidate, tmp, env, source=BINDINGS)
             choices += cross(candidate, tmp, env, source=CONDITIONALS)
+            queries += cross(candidate, tmp, env, source=QUERIES)
+        # Independent wrong-value mutations prove that neither a file-scope
+        # nor an O0 local query may silently fall back to ordinary value folding.
+        for old, new, status in (
+            ('static int file_query = __builtin_constant_p(file_constant);',
+             'static int file_query = 1;', 1),
+            ('return __builtin_constant_p(value);', '(void)value; return 1;', 2),
+        ):
+            text = QUERIES.read_text()
+            assert text.count(old) == 1
+            mutant = tmp / 'query-mutant.c'
+            mutant.write_text(text.replace(old, new))
+            binary = tmp / 'query-mutant'
+            checked([args.gcc, *FLAGS, '-O0', '-DEXPECT_OBJECT_QUERY=0', '-no-pie', mutant, '-o', binary], env)
+            if invoke([binary], env).returncode != status:
+                raise RuntimeError('query-context self-check missed a wrong-value mutation')
         # The self-check must detect a mismatched byte, not merely run to exit 0.
         mutant = tmp / 'mutant.c'
         needle = 'if (p[i] != (unsigned char)(tag + i * 13)) return 1;'
@@ -230,7 +253,7 @@ def main():
             raise RuntimeError('self-check failed to detect the byte-comparison mutation')
     print(f'PASS aligned alloca: {diagnostics} diagnostics, {runs} allocation runtime modes '
           f'(258 sizes each), {bindings} binding runtime modes, {choices} typed conditional modes, '
-          'exact max hints and detected mutation')
+          f'{queries} query-context modes, exact max hints and three detected mutations')
 
 
 if __name__ == '__main__':

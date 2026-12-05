@@ -234,6 +234,46 @@ def folded_boolean_contexts():
             for policy in ('-Wint-in-bool-context', '-Werror=int-in-bool-context')]
 
 
+def nested_diagnostic_queries():
+    """A query's value proof must not inherit its enclosing source-warning mode."""
+    probes = {
+        'zero-conversion': 'unsigned char f(int x){return x*0;}',
+        'equal-conversion': 'unsigned char f(int x){return x?3:3;}',
+        'invariant-shift': 'unsigned f(int x){return 1u << (x*0+32);}',
+        'zero-overflow': 'unsigned char f(int x){return __builtin_constant_p(x*0)?256:0;}',
+        'equal-overflow': 'unsigned char f(int x){return __builtin_constant_p(x?3:3)?256:0;}',
+        'zero-shift': 'unsigned f(int x){return 1u<<(__builtin_constant_p(x*0)?32:0);}',
+        'equal-bool': 'int f(int x){return (__builtin_constant_p(x?3:3)?3:0)?1:0;}',
+        'nested-bool': 'int f(int x){return (__builtin_constant_p(__builtin_constant_p(x))*0)?1:0;}',
+        'effect-bool': 'int f(int x){return (__builtin_constant_p(x++)*0)?1:0;}',
+        'call-bool': 'int h(void); int f(void){return (__builtin_constant_p(h())*0)?1:0;}',
+        'pure-call': '__attribute__((pure)) int h(int); int f(int x){return (__builtin_constant_p(h(x))*0)?1:0;}',
+        'const-call': '__attribute__((const)) int h(int); int f(int x){return (__builtin_constant_p(h(x))*0)?1:0;}',
+        'volatile-bool': 'int f(volatile int x){return (__builtin_constant_p(x)*0)?1:0;}',
+        'atomic-bool': 'int f(_Atomic int x){return (__builtin_constant_p(x)*0)?1:0;}',
+        'local-object': 'unsigned char f(void){const int c=3;return __builtin_constant_p(c)?256:0;}',
+        'static-object': 'static const int c=3; unsigned char f(void){return __builtin_constant_p(c)?256:0;}',
+        'file-initializer': 'static const int c=3; unsigned char n=__builtin_constant_p(c)?256:0;',
+        'local-static-initializer': 'void f(void){static const int c=3; static unsigned char n=__builtin_constant_p(c)?256:0;}',
+        'global-local-initializer': 'static const int c=3; int f(void){static unsigned char n=__builtin_constant_p(c)?256:0;return n;}',
+        'intrinsic-conversion': 'int f(int x){return (__builtin_constant_p(__builtin_popcount(x))*0)?1:0;}',
+        'invalid-query-shift': 'int f(int x){return (__builtin_constant_p(x)<<32)?1:0;}',
+        'invalid-literal-shift': 'int f(void){return (1<<32)?1:0;}',
+        'dead-arm-multiply': 'int f(int x){return ((0?x:1)*0)?1:0;}',
+        'overflow-multiply': 'int f(void){return (2147483647*2)?1:0;}',
+        'overflow-add': 'int f(void){return 2147483647+1;}',
+        'overflow-sub': 'int f(void){return (-2147483647-1)-1;}',
+        'dead-overflow': 'int f(void){return 0?(2147483647*2):1;}',
+        'unsigned-wrap': 'unsigned f(void){return 4294967295u*2u;}',
+        'non-overflow': 'int f(void){return 1073741823*2;}',
+        'floating-multiply': 'int f(void){return (1.0*2.0)?1:0;}',
+    }
+    return [Case(10, f'query-source/{name}/{opt}/{error}', source,
+                 (opt, '-Wconversion', '-Wint-in-bool-context', *error))
+            for name, source in probes.items() for opt in ('-O0', '-O2')
+            for error in ((), ('-Werror',))]
+
+
 def range_boundaries():
     """Live-oracle signedness/LP64/ILP32 matrix, including silent controls.
 
@@ -351,7 +391,7 @@ def main():
     version=subprocess.check_output([ns.gcc,'-dumpfullversion'],text=True).strip()
     if version!='16.2.0':raise SystemExit('requires GCC 16.2.0, not '+version)
     selected=set(map(int,ns.items.split(','))) if ns.items else None
-    cases=[c for c in ANCHORS+semantics()+folded_boolean_contexts()+range_boundaries()+boolean_boundaries()+policy() if selected is None or c.item in selected]
+    cases=[c for c in ANCHORS+semantics()+folded_boolean_contexts()+nested_diagnostic_queries()+range_boundaries()+boolean_boundaries()+policy() if selected is None or c.item in selected]
     lccc=str(Path(ns.lccc).resolve())
     targets=[('x86_64',lccc,[])]
     for name,filename,flags in [('i686','lccc-i686',[]),('aarch64','lccc-arm',[]),('riscv64','lccc-riscv',[])]:
@@ -368,7 +408,7 @@ def main():
             r=subprocess.run(cmd,env=ENV,capture_output=True,text=True,timeout=40)
             return r.returncode,signature(r.stderr),r.stderr
         for case in cases:
-            for arch,compiler,flags in targets if case in ANCHORS or case.name.startswith(("converted-range/", "converted-bool/", "bool-vector/", "source-bool/")) else targets[:1]:
+            for arch,compiler,flags in targets if case in ANCHORS or case.name.startswith(("converted-range/", "converted-bool/", "bool-vector/", "source-bool/", "query-source/")) else targets[:1]:
                 gcc=run(ns.gcc,case.source,case.flags,arch)
                 got=run(compiler,case.source,(*flags,*case.flags),arch)
                 ok=gcc[:2]==got[:2] and (not case.positive or bool(gcc[1]))

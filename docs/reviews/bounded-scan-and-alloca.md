@@ -129,9 +129,26 @@ never discard volatile/atomic reads or side-effecting conditions. In contrast,
 Source diagnostics use a separate proof mode: a value-only identity must not
 silence `-Wint-in-bool-context` for `n * 0` or `n ? 3 : 3`. Constant selected
 arms also retain the warning when another arm has nonconstant source form.
-Diagnostic constant queries follow GCC's optimization-level policy: an
-unproven query resolves to zero at O0 and stays deferred at optimized levels.
+Conversion and shift-count diagnostics still need the proved value, not the
+source-operator restriction. A nested `__builtin_constant_p(n * 0)` likewise
+uses a value proof for its unevaluated argument and returns one. Unproven
+queries resolve to zero at O0; optimized queries remain deferred unless
+volatile/atomic access or an effectful call proves the negative answer.
+GNU pure/const call metadata is kept with the resolved entity, not a basename
+that could refer to a shadowing local function or function-pointer object.
 The warning and `-Werror` controls run at O0/O2 across all four targets.
+
+Ordinary const objects are query inputs only in optimized function scope.
+They must not acquire a positive answer from an ordinary initializer-value
+cache at O0 or file scope. A sparse argument-span map carries resolved query
+verdicts through initializer cloning into lowering, just as the alignment map
+carries the alloca verdict. The independent runtime expectation covers file,
+automatic and local-static storage, eager choose-expression selectors and
+unevaluated effects; wrong file-scope and O0-local values are mutation controls.
+The same review restores signed constant-arithmetic overflow diagnostics and
+the fixed unsigned argument conversions of traditional bit builtins. A
+constant invalid shift retains its shift warning without gaining a spurious
+Boolean-operator warning; this source-form test never relaxes the ICE check.
 The review also caught 128-bit truncation in conditional constant conversion;
 sema and lowering now share a full-width integer conversion. The controls cover
 wide upper bits, GNU omitted-middle conditionals, signed zero and observable

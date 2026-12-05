@@ -207,6 +207,7 @@ pub struct Lowerer {
     pub(super) sema_const_values: ConstMap,
     /// Sema's mode-sensitive GNU alloca alignment verdicts, in bytes.
     pub(super) sema_alloca_alignments: FxHashMap<Span, usize>,
+    pub(super) sema_constant_queries: FxHashMap<Span, bool>,
     /// Sema's `SemaResult::enumerator_refs`: identifier uses that denote an
     /// enumeration constant. Authoritative over the lowerer's own lookup.
     pub(super) sema_enumerator_refs: FxHashMap<ExprId, i64>,
@@ -357,6 +358,12 @@ impl Lowerer {
     /// Preserve the exact constant context used to check alloca immediates.
     pub fn with_alloca_alignments(mut self, alignments: FxHashMap<Span, usize>) -> Self {
         self.sema_alloca_alignments = alignments;
+        self
+    }
+
+    /// Preserve query decisions across initializer canonicalization.
+    pub fn with_constant_queries(mut self, queries: FxHashMap<Span, bool>) -> Self {
+        self.sema_constant_queries = queries;
         self
     }
 
@@ -531,6 +538,7 @@ impl Lowerer {
             sema_expr_types,
             sema_const_values,
             sema_alloca_alignments: FxHashMap::default(),
+            sema_constant_queries: FxHashMap::default(),
             sema_enumerator_refs: FxHashMap::default(),
             sema_local_address_returns: FxHashSet::default(),
             refused_pragma_targets: FxHashSet::default(),

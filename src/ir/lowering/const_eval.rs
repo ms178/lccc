@@ -454,6 +454,13 @@ impl Lowerer {
             // Handle compile-time builtin function calls in constant expressions.
             Expr::FunctionCall(func, args, _) => {
                 if let Expr::Identifier(name, _) = func.as_ref() {
+                    if name == "__builtin_constant_p"
+                        && let Some(value) = args
+                            .first()
+                            .and_then(|a| self.sema_constant_queries.get(&a.span()))
+                    {
+                        return Some(IrConst::I32(i32::from(*value)));
+                    }
                     if name == "__builtin_choose_expr" && args.len() >= 3 {
                         return self.eval_const_expr(self.resolve_builtin_choose_expr(args));
                     }

@@ -52,6 +52,8 @@ pub struct ExprTypeChecker<'a> {
     /// The TU is C90/C94: an overflowing signed left shift is still an
     /// integer constant expression (see `ice.rs`).
     pub pre_c99: bool,
+    /// Const-object queries may fold only in optimized function scope.
+    pub fold_query_objects: bool,
     /// Temporary parameter/enumerator scope active while resolving a parameter list.
     pub(crate) param_overlay: Option<&'a RefCell<Vec<ParamOverlay>>>,
 }
@@ -1372,6 +1374,17 @@ impl<'a> ExprTypeChecker<'a> {
     }
 
     pub fn is_integer_constant_expr(&self, expr: &Expr) -> bool {
+        self.check_integer_constant_form(expr, true)
+    }
+
+    /// Syntactic constant operands without the ICE's defined-value requirement.
+    /// Source warnings must not add a boolean-operator warning to `1 << 32`;
+    /// the separate shift diagnostic still reports its undefined value.
+    pub(super) fn has_integer_constant_form(&self, expr: &Expr) -> bool {
+        self.check_integer_constant_form(expr, false)
+    }
+
+    fn check_integer_constant_form(&self, expr: &Expr, require_value: bool) -> bool {
         let evaluator = self.sema_const_eval();
         let eval = |e: &Expr| evaluator.eval_required_constant(e);
         let ctype = |e: &Expr| self.infer_expr_ctype(e);
@@ -1380,15 +1393,19 @@ impl<'a> ExprTypeChecker<'a> {
         };
         let named_constant = |e: &Expr| self.named_constant(e);
         let is_builtin = |name: &str| super::builtins::is_builtin(name);
-        super::ice::IceChecker::new(
+        let checker = super::ice::IceChecker::new(
             &eval,
             &ctype,
             &select,
             &named_constant,
             &is_builtin,
             self.pre_c99,
-        )
-        .is_ice(expr)
+        );
+        if require_value {
+            checker.is_ice(expr)
+        } else {
+            checker.has_constant_form(expr)
+        }
     }
 
     /// An integer constant expression with the value 0.
@@ -1457,10 +1474,13 @@ impl<'a> ExprTypeChecker<'a> {
             expr_types: self.expr_types,
             not_const: None,
             builtin_policy: self.builtin_policy.clone(),
-            folding_initializer: false,
+            folding_initializer: !self.fold_query_objects,
             pre_c99: self.pre_c99,
             named_constants_only: false,
-            fold_invariant_inputs: true,
+            proof_mode: super::const_eval::ConstantProofMode::Value {
+                fold_query_objects: self.fold_query_objects,
+            },
+            call_entities: None,
             param_overlay: self.param_overlay,
         }
     }
@@ -2177,6 +2197,7 @@ mod qualifier_composition_tests {
             expr_types: None,
             builtin_policy: Default::default(),
             pre_c99: false,
+            fold_query_objects: false,
             param_overlay: None,
         };
         let span = Span::new(0, 1, 0);

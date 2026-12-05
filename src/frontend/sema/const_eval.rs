@@ -39,6 +39,20 @@ use std::cell::RefCell;
 /// an O(1) fast path before falling back to its own `eval_const_expr`.
 pub type ConstMap = FxHashMap<ExprId, IrConst>;
 
+/// A source warning must retain operators that a value-only proof can erase.
+/// Constant-query operands are value proofs even inside a source diagnostic;
+/// ordinary const objects participate there only in optimized function scope.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ConstantProofMode {
+    Value {
+        fold_query_objects: bool,
+    },
+    Diagnostic {
+        fold_query_objects: bool,
+        preserve_operators: bool,
+    },
+}
+
 /// Constant expression evaluator using only sema-available state.
 ///
 /// This evaluator is created fresh for each expression evaluation, borrowing
@@ -84,7 +98,9 @@ pub struct SemaConstEval<'a> {
     /// Value-only identities may discard unknown, unobservable inputs (x * 0,
     /// equal conditional arms). Source diagnostics must still see those
     /// operators, even when an immediate/value context can prove their result.
-    pub fold_invariant_inputs: bool,
+    pub proof_mode: ConstantProofMode,
+    /// Captured lexical identities for nested calls, when the sema walk has them.
+    pub call_entities: Option<&'a FxHashMap<ExprId, String>>,
     /// Temporary parameter/enumerator scope active while resolving a parameter list.
     pub(crate) param_overlay: Option<&'a RefCell<Vec<ParamOverlay>>>,
 }
@@ -695,7 +711,13 @@ impl<'a> SemaConstEval<'a> {
     /// non-atomic qualifiers; calls, dereferences and compound expressions stay
     /// conservative rather than inventing a second general effect analysis.
     fn discardable_constant_input(&self, expr: &Expr) -> bool {
-        if !self.fold_invariant_inputs {
+        if matches!(
+            self.proof_mode,
+            ConstantProofMode::Diagnostic {
+                preserve_operators: true,
+                ..
+            }
+        ) {
             return false;
         }
         match expr {
@@ -1175,9 +1197,29 @@ impl<'a> SemaConstEval<'a> {
             matches!(ty, CType::Pointer(..))
                 || (ty.is_integer() && ty.size() == crate::common::types::target_ptr_size())
         };
-        if self.eval_const_expr(arg).is_some()
+        // The query asks about a VALUE, not the source form of its operand.
+        // In particular constant_p(x * 0) is 1 while x * 0 itself must still
+        // produce a source-level boolean warning. Never inherit a diagnostic
+        // evaluator's ban on value identities into this unevaluated operand.
+        let input = Self {
+            builtin_policy: self.builtin_policy.clone(),
+            proof_mode: ConstantProofMode::Value {
+                fold_query_objects: self.fold_query_objects(),
+            },
+            // Ordinary initializer-value caches include plain const objects.
+            // They are NOT evidence that a query may use such an object at O0
+            // or file scope. Reuse them only in the object-folding context.
+            const_values: self
+                .fold_query_objects()
+                .then_some(self.const_values)
+                .flatten(),
+            not_const: None,
+            named_constants_only: !self.fold_query_objects(),
+            ..*self
+        };
+        if input.eval_const_expr(arg).is_some()
             || shared_const_eval::is_string_literal_address(arg, &cast_is_nop, &|e| {
-                self.eval_const_expr(e)
+                input.eval_const_expr(e)
             })
         {
             return Some(IrConst::I32(1));
@@ -1189,6 +1231,7 @@ impl<'a> SemaConstEval<'a> {
         // locals remain deferred so inlining/propagation may
         // prove them constant later.
         if self.folding_initializer
+            || self.constant_query_has_effects(arg)
             || matches!(arg, Expr::Identifier(id, _) if self.symbols.lookup_global(id).is_some())
         {
             return Some(IrConst::I32(0));
@@ -1206,6 +1249,95 @@ impl<'a> SemaConstEval<'a> {
             return Some(IrConst::I32(0));
         }
         None
+    }
+
+    fn fold_query_objects(&self) -> bool {
+        match self.proof_mode {
+            ConstantProofMode::Value { fold_query_objects }
+            | ConstantProofMode::Diagnostic {
+                fold_query_objects, ..
+            } => fold_query_objects,
+        }
+    }
+
+    /// Prove that a query cannot become constant, rather than treating every
+    /// unknown as zero. Query operands are unevaluated, but a volatile/atomic
+    /// read or an effectful call still makes constant_p answer zero. Calls
+    /// declared pure/const and unresolved builtin folds stay deferred.
+    fn constant_query_has_effects(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::FunctionCall(callee, args, _) => {
+                let Expr::Identifier(name, _) = &**callee else {
+                    return true;
+                };
+                if name == "__builtin_constant_p" && self.constant_query_is_builtin() {
+                    return false;
+                }
+                if name == "__builtin_choose_expr"
+                    && args.len() == 3
+                    && self.symbols.lookup(name).is_none()
+                {
+                    return self.eval_required_constant(&args[0]).is_some_and(|c| {
+                        self.constant_query_has_effects(&args[if c.is_nonzero() { 1 } else { 2 }])
+                    });
+                }
+                if args.iter().any(|a| self.constant_query_has_effects(a)) {
+                    return true;
+                }
+                let object = self
+                    .symbols
+                    .lookup(name)
+                    .is_some_and(|s| !matches!(s.ty, CType::Function(_)));
+                if object {
+                    return true;
+                }
+                let entity = self.call_entities.and_then(|m| m.get(&expr.id()));
+                if entity.is_none()
+                    && self
+                        .symbols
+                        .diagnostic_binding(name)
+                        .is_some_and(|(_, b)| !b.linked)
+                {
+                    return false; // A nested entity not yet captured: defer.
+                }
+                if let Some(info) = self
+                    .functions
+                    .get(entity.map_or(name.as_str(), String::as_str))
+                {
+                    return !info.is_pure;
+                }
+                // Unknown intrinsic effects are not a proof of nonconstancy.
+                !super::builtins::is_builtin(name)
+            }
+            Expr::Assign(..)
+            | Expr::CompoundAssign(..)
+            | Expr::PostfixOp(..)
+            | Expr::UnaryOp(UnaryOp::PreInc | UnaryOp::PreDec, ..)
+            | Expr::VaArg(..) => true,
+            Expr::Identifier(..)
+            | Expr::Deref(..)
+            | Expr::MemberAccess(..)
+            | Expr::PointerMemberAccess(..)
+            | Expr::ArraySubscript(..)
+                if self
+                    .type_checker()
+                    .lvalue_object_cvr(expr)
+                    .is_some_and(|q| q & (PtrQuals::VOLATILE | PtrQuals::ATOMIC) != 0) =>
+            {
+                true
+            }
+            Expr::Sizeof(..)
+            | Expr::Alignof(..)
+            | Expr::AlignofExpr(..)
+            | Expr::GnuAlignof(..)
+            | Expr::GnuAlignofExpr(..)
+            | Expr::AddressOf(..) => false,
+            _ => {
+                let mut effects = false;
+                expr.for_each_child(&mut |e| effects |= self.constant_query_has_effects(e));
+                effects
+            }
+        }
     }
 
     /// Evaluate the offsetof pattern: &((type*)0)->member
@@ -1375,6 +1507,7 @@ impl<'a> SemaConstEval<'a> {
             expr_types: self.expr_types,
             builtin_policy: self.builtin_policy.clone(),
             pre_c99: self.pre_c99,
+            fold_query_objects: self.fold_query_objects(),
             param_overlay: self.param_overlay,
         }
     }
