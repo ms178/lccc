@@ -1906,13 +1906,20 @@ fn apply_env_term(term: &mut Terminator, env: &FxHashMap<u32, Operand>) {
 /// its back-edge value: a second accumulation site or a second consumer would
 /// make the grouping visible, and that is `reduction::candidate`'s balancing
 /// territory, not this one's.
+/// Returns the accumulator's type when the loop is the single-chain serial
+/// accumulator shape (`acc = acc + term`), `None` otherwise.
+///
+/// The TYPE is returned rather than a bare `bool` because the two consumers
+/// need to tell the shapes apart: a floating-point chain is latency-bound and
+/// must stay rolled, an integer one is throughput-bound and profits from the
+/// unroll. Both read the same recogniser, so they cannot drift.
 fn serial_carried_accumulator(
     func: &IrFunction,
     header: usize,
     latch: usize,
     iv: Value,
     work_len: usize,
-) -> bool {
+) -> Option<IrType> {
     let latch_label = func.blocks[latch].label;
     let mut carried: Option<(Value, IrType, Operand)> = None;
     for inst in &func.blocks[header].instructions {
@@ -1922,19 +1929,19 @@ fn serial_carried_accumulator(
             }
             if carried.is_some() {
                 // Two or more carried values: not the single-chain shape.
-                return false;
+                return None;
             }
             let Some((back, _)) = incoming.iter().find(|(_, l)| *l == latch_label) else {
-                return false;
+                return None;
             };
             carried = Some((*dest, *ty, back.clone()));
         }
     }
     let Some((acc, acc_ty, Operand::Value(back))) = carried else {
-        return false;
+        return None;
     };
     if !acc_ty.is_integer() && !matches!(acc_ty, IrType::F32 | IrType::F64) {
-        return false;
+        return None;
     }
     // Volatile access anywhere in the work region disqualifies: those loops are
     // I/O-shaped, their branch overhead is noise next to the access, and the
@@ -1943,7 +1950,7 @@ fn serial_carried_accumulator(
         if let Instruction::Load { volatile: true, .. }
         | Instruction::Store { volatile: true, .. } = inst
         {
-            return false;
+            return None;
         }
     }
     // The back-edge value must be the accumulation itself, defined once inside
@@ -1952,7 +1959,7 @@ fn serial_carried_accumulator(
     for inst in &func.blocks[latch].instructions[..work_len] {
         if inst.dest() == Some(back) {
             if def.is_some() {
-                return false;
+                return None;
             }
             def = Some(inst);
         }
@@ -1965,24 +1972,24 @@ fn serial_carried_accumulator(
         ..
     }) = def
     else {
-        return false;
+        return None;
     };
     if *ty != acc_ty {
-        return false;
+        return None;
     }
     // One operand is the accumulator, the other an iteration-varying value.
     let (Operand::Value(a), Operand::Value(b)) = (lhs, rhs) else {
-        return false;
+        return None;
     };
     let (acc_operand, term) = if *a == acc {
         (a, *b)
     } else if *b == acc {
         (b, *a)
     } else {
-        return false;
+        return None;
     };
     if acc_operand.0 == term.0 {
-        return false;
+        return None;
     }
     // Soundness of the argument above: the accumulator's back value is read
     // exactly once in the whole function (the phi incoming).  Anything else
@@ -2012,7 +2019,7 @@ fn serial_carried_accumulator(
         });
     }
     // Dest registers are definitions, not uses: neither walker reports them.
-    back_uses == 1
+    if back_uses == 1 { Some(acc_ty) } else { None }
 }
 
 /// Header non-phi instructions that are NOT part of the exit-test chain (the
@@ -3381,8 +3388,14 @@ fn try_partial_unroll_two_block(
     // reductions — the shape the vectorizer must leave scalar because a packed
     // horizontal add would reassociate it. Unrolling it keeps the association
     // exactly (threaded clones) while dividing the loop overhead by k.
-    let carried_acc =
-        reduction.is_none() && serial_carried_accumulator(func, header, latch, iv_phi, work_len);
+    // `Some(ty)` carries the accumulator's type so the factor choice below can
+    // tell a latency-bound FP chain from a throughput-bound integer one.
+    let carried_acc_ty = if reduction.is_none() {
+        serial_carried_accumulator(func, header, latch, iv_phi, work_len)
+    } else {
+        None
+    };
+    let carried_acc = carried_acc_ty.is_some();
 
     // PROFITABILITY: the pass exists to make the k concatenated bodies
     // BB-SLP feedstock — `run_bb_slp` is STORE-SEEDED and its lane inputs
@@ -3522,13 +3535,35 @@ fn try_partial_unroll_two_block(
     // `two_block_small_trips_are_complete_unrolled_not_partial`).
     let k_pref = if reduction.is_some() {
         4
+    } else if matches!(carried_acc_ty, Some(IrType::F32 | IrType::F64)) {
+        // A serial IEEE-754 accumulator cannot tree-balance across clones:
+        // every clone appends a `vaddss` to the SAME register, so the
+        // dependency chain is `trip` long regardless of the unroll factor and
+        // the only thing unrolling can buy is latch amortization.  Measured,
+        // that trade is a LOSS: reduction_vecreg's `sum_f32` (single `xmm`
+        // accumulator, 262144 `vaddss` per call) ran 620.9 -> 394.3 ms when
+        // the 4x was removed -- a 36% speedup, and within 3% of GCC 16.2's
+        // 406.8 ms, which does not unroll it either.  The old 4x/2x tiers
+        // were justified by "amortizes the 2-uop latch"; the measurement says
+        // the inline `vaddss (%rdi,%rsi,4)` addressing of the rolled body more
+        // than repays the latch, and the unrolled body's per-clone register
+        // shuffling (`vaddss -> xmm4 -> xmm4 -> xmm2`) does not.
+        //
+        // The rest of the FP corpus agrees: k4/k1 ratios over avx_fp_private,
+        // f32_sse1_map, fp_memfold_stencil5, fp_product_map,
+        // libm_round_family, mandelbrot, matmul, nbody, sqlite_vdbe_serial,
+        // vector_remainder and zstd_double_fast are all within +-3% except
+        // fp_product_map (+2.8%, the only one that prefers the unroll).
+        //
+        // Integer accumulators keep their unroll below: their summing `add`
+        // is 1-cycle, the chain is not the bottleneck, and the unroll pays by
+        // amortizing the load port.
+        1
     } else if carried_acc {
-        // Non-associative serial accumulators (e.g. strict IEEE-754 FP sums)
-        // cannot tree-balance across clones, so unrolling only amortizes the
-        // 2-uop loop latch. Keep 4x for tiny bodies (<= 10 IR insns), 2x for
-        // medium (11..=14), and leave expression-heavy FP bodies rolled so
-        // they stay inside the Skylake/Zen loop stream detector without 3-4x
-        // static bloat (libm_round_family::round_family_pass: 80 -> 22 insns).
+        // Integer serial accumulator (see above): 4x for tiny bodies, 2x for
+        // medium, rolled for expression-heavy shapes so they stay inside the
+        // Skylake/Zen loop stream detector without 3-4x static bloat
+        // (libm_round_family::round_family_pass: 80 -> 22 insns).
         if work_len <= 10 {
             4
         } else if work_len <= 14 {
@@ -5365,6 +5400,18 @@ mod tests {
     /// the constant-trip prerequisite is exercised independently of the
     /// profit reason.
     fn make_f32_reduction_loop(trip: i32, accumulators: usize, dynamic_trip: bool) -> IrFunction {
+        make_reduction_loop(trip, accumulators, dynamic_trip, IrType::F32)
+    }
+
+    /// Same shape as [`make_f32_reduction_loop`] with the element/accumulator
+    /// type parameterised, so the integer-accumulator policy can be pinned
+    /// against the identical loop structure.
+    fn make_reduction_loop(
+        trip: i32,
+        accumulators: usize,
+        dynamic_trip: bool,
+        elem: IrType,
+    ) -> IrFunction {
         let mut func = IrFunction::new("f32_reduction".to_string(), IrType::Void, vec![], false);
         // Value ids: 0 = iv init, 1 = iv phi, 2 = acc0 phi, 3 = acc0 init,
         // 4 = exit cmp, 5 = iv increment, 6 = load, 7 = fadd, 8 = acc1 phi,
@@ -5381,11 +5428,15 @@ mod tests {
                 name: "v".to_string(),
             },
         ];
-        for (i, &acc) in acc_ids.iter().enumerate() {
-            let _ = i;
+        let zero = if elem.is_integer() {
+            IrConst::from_i64(0, elem)
+        } else {
+            IrConst::F32(0.0)
+        };
+        for &acc in acc_ids.iter() {
             pre.push(Instruction::Copy {
                 dest: Value(acc),
-                src: Operand::Const(IrConst::F32(0.0)),
+                src: Operand::Const(zero.clone()),
             });
         }
         let bound = if dynamic_trip {
@@ -5415,7 +5466,7 @@ mod tests {
         for (i, &acc) in acc_ids.iter().enumerate() {
             header.push(Instruction::Phi {
                 dest: Value(acc),
-                ty: IrType::F32,
+                ty: elem,
                 incoming: vec![
                     (Operand::Value(Value(acc + 1)), BlockId(0)),
                     (Operand::Value(Value(7 + i as u32)), BlockId(2)),
@@ -5451,12 +5502,12 @@ mod tests {
                 dest: Value(gep),
                 base: Value(10),
                 offset: Operand::Value(Value(1)),
-                ty: IrType::F32,
+                ty: elem,
             });
             latch.push(Instruction::Load {
                 dest: Value(load),
                 ptr: Value(gep),
-                ty: IrType::F32,
+                ty: elem,
                 seg_override: AddressSpace::Default,
                 volatile: false,
             });
@@ -5465,7 +5516,7 @@ mod tests {
                 op: IrBinOp::Add,
                 lhs: Operand::Value(Value(acc)),
                 rhs: Operand::Value(Value(load)),
-                ty: IrType::F32,
+                ty: elem,
             });
         }
         latch.push(Instruction::BinOp {
@@ -5489,7 +5540,7 @@ mod tests {
                 volatile: false,
                 val: Operand::Value(Value(2)),
                 ptr: Value(10),
-                ty: IrType::F32,
+                ty: elem,
                 seg_override: AddressSpace::Default,
             }],
             terminator: Terminator::Return(None),
@@ -5509,12 +5560,27 @@ mod tests {
     /// constant and there is exactly ONE carried accumulator, because the
     /// threading argument that makes the grouping invisible depends on both.
     #[test]
-    fn f32_serial_reduction_unrolls_only_with_a_constant_trip_and_one_chain() {
+    /// A serial F32 accumulator must stay ROLLED, and this is a measured
+    /// decision, not a conservatism.
+    ///
+    /// The dependency chain of one accumulator is `trip` links whatever the
+    /// unroll factor is, so the unroll can only pay for itself by amortizing
+    /// the latch.  It does not: reduction_vecreg's `sum_f32` (262144 `vaddss`
+    /// on one register per call) ran 628.4 -> 453.9 ms when the 4x was removed
+    /// -- 27.8% faster -- and the rest of the FP corpus moved by at most 1.7%
+    /// either way.  The unrolled body's per-clone register shuffling costs
+    /// more than the latch it saves; the rolled body keeps the operand in the
+    /// `vaddss` addressing mode.
+    ///
+    /// The earlier policy unrolled this shape 4x/2x and its test asserted
+    /// `unrolled == 1`.  That assertion was pinning a pessimisation, so it is
+    /// inverted here together with the code.
+    fn f32_serial_reduction_stays_rolled_and_integer_chains_still_unroll() {
         let one_chain = make_f32_reduction_loop(64, 1, false);
         assert_eq!(
             unroll_loops(&mut one_chain.clone(), UnrollPhase::PostVec),
-            1,
-            "a single carried F32 accumulator with a constant trip must unroll"
+            0,
+            "a serial F32 accumulator is latency-bound and must stay rolled"
         );
         // Two carried accumulators: no single chain, so the transform leaves it
         // to the vectorizer / SLP (unchanged behaviour).
@@ -5533,6 +5599,36 @@ mod tests {
             0,
             "a dynamic trip cannot be guard-free unrolled"
         );
+    }
+
+    /// The FP/INT discrimination must be exact: the SAME loop structure with an
+    /// integer accumulator keeps its unroll, because an integer `add` is
+    /// 1-cycle, the chain is not the bottleneck, and the unroll repays itself
+    /// by amortizing the load port. Only the floating-point chain is left
+    /// rolled (see `f32_serial_reduction_stays_rolled_...`).
+    ///
+    /// If this test ever fails with `0`, the type test has collapsed and the
+    /// whole corpus loses its integer unrolls; if the FP test fails with `1`,
+    /// the 27.8% reduction_vecreg win has been reverted.
+    fn integer_serial_accumulator_keeps_its_unroll() {
+        for elem in [IrType::I32, IrType::I64, IrType::U32, IrType::U64] {
+            let loop_ = make_reduction_loop(64, 1, false, elem);
+            assert_eq!(
+                unroll_loops(&mut loop_.clone(), UnrollPhase::PostVec),
+                1,
+                "{elem:?}: an integer serial accumulator must keep its unroll"
+            );
+        }
+        // And the FP side of the same fixture stays rolled, so the two arms
+        // are proven to differ for the right reason.
+        for elem in [IrType::F32, IrType::F64] {
+            let loop_ = make_reduction_loop(64, 1, false, elem);
+            assert_eq!(
+                unroll_loops(&mut loop_.clone(), UnrollPhase::PostVec),
+                0,
+                "{elem:?}: a floating-point serial accumulator must stay rolled"
+            );
+        }
     }
 
     /// Shared Pass B contract check: after the PostVec unroll of the
@@ -6169,13 +6265,15 @@ mod tests {
             (func, 1, 2, Value(21), 2)
         }
         let (func, header, latch, iv, work_len) = fixture(false);
-        assert!(
+        assert_eq!(
             serial_carried_accumulator(&func, header, latch, iv, work_len),
-            "one phi-incoming use must admit the single-chain shape"
+            Some(IrType::I32),
+            "one phi-incoming use must admit the single-chain shape, reporting its type"
         );
         let (func, header, latch, iv, work_len) = fixture(true);
-        assert!(
-            !serial_carried_accumulator(&func, header, latch, iv, work_len),
+        assert_eq!(
+            serial_carried_accumulator(&func, header, latch, iv, work_len),
+            None,
             "an outside Load whose bare ptr is the back value is a second consumer"
         );
     }

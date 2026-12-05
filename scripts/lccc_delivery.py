@@ -49,13 +49,20 @@ def digest(path: Path) -> str:
 
 def inventory(root: Path, *, exclude: set[Path] = frozenset(),
               exclude_dirs: frozenset[str] = frozenset(),
-              exclude_paths: tuple[Path, ...] = ()) -> dict:
+              exclude_paths: tuple[Path, ...] = (),
+              exclude_names: frozenset[str] = frozenset()) -> dict:
     """Bounded, non-symlink-following census; excluded items are owned temps.
 
     `exclude` is exact-path (the tool's own temp files), `exclude_dirs` matches
     directory names anywhere (build/cache trees the harness does not persist),
-    and `exclude_paths` prunes whole subtrees (a checkout or artifact zone
-    whose contents are reconstructed by the patch/bundle, not by the budget).
+    `exclude_paths` prunes whole subtrees (a checkout or artifact zone whose
+    contents are reconstructed by the patch/bundle, not by the budget), and
+    `exclude_names` skips a basename anywhere, for a file or a directory -- it
+    exists for host scratch that lives in the same directory as the deliverable
+    and can never be published (an 8 GiB swap file would otherwise make every
+    snapshot fail at the census even though the tool writes only a ~100 KiB
+    patch and its ZIP). Only the exact basename matches: `swapfile.notes` is
+    still counted, so the rule cannot silently swallow a real deliverable.
     """
     files = size = symlinks = 0
     def fail(exc):
@@ -65,7 +72,7 @@ def inventory(root: Path, *, exclude: set[Path] = frozenset(),
     for directory, dirs, names in os.walk(root, followlinks=False, onerror=fail):
         for name in list(dirs):
             p = Path(directory) / name
-            if name in exclude_dirs or pruned(p):
+            if name in exclude_dirs or name in exclude_names or pruned(p):
                 files += 1  # the directory entry itself still exists on disk
                 dirs.remove(name)
                 continue
@@ -74,7 +81,7 @@ def inventory(root: Path, *, exclude: set[Path] = frozenset(),
                 dirs.remove(name)
         for name in names:
             p = Path(directory) / name
-            if p in exclude or pruned(p):
+            if p in exclude or pruned(p) or name in exclude_names:
                 continue
             s = p.lstat()
             if stat.S_ISREG(s.st_mode) or stat.S_ISLNK(s.st_mode):
@@ -165,7 +172,8 @@ def publish(patch: Path, workspace: Path, metadata: dict, *,
             max_bytes: int = MAX_WORKSPACE_BYTES,
             max_files: int = MAX_WORKSPACE_FILES,
             exclude_dirs: frozenset[str] = frozenset(),
-            exclude_paths: tuple[Path, ...] = ()) -> dict:
+            exclude_paths: tuple[Path, ...] = (),
+            exclude_names: frozenset[str] = frozenset()) -> dict:
     workspace = workspace.resolve(strict=True)
     # Reject the original path's symlink before resolving it.
     if patch.is_symlink() or not patch.is_file():
@@ -190,7 +198,8 @@ def publish(patch: Path, workspace: Path, metadata: dict, *,
     with writer_lock(workspace):
         # Reject already oversized workspaces before creating another archive.
         check_budget(inventory(workspace, exclude_dirs=exclude_dirs,
-                               exclude_paths=exclude_paths),
+                               exclude_paths=exclude_paths,
+                               exclude_names=exclude_names),
                      {}, max_bytes=max_bytes, max_files=max_files)
         identity = patch.stat()
         patch_sha = digest(patch)
@@ -241,7 +250,8 @@ def publish(patch: Path, workspace: Path, metadata: dict, *,
             receipt_data = canonical_json(receipt)
             projected = check_budget(inventory(workspace, exclude=temps,
                                                exclude_dirs=exclude_dirs,
-                                               exclude_paths=exclude_paths),
+                                               exclude_paths=exclude_paths,
+                                               exclude_names=exclude_names),
                                      {destinations[0]: archive.stat().st_size,
                                       destinations[1]: len(receipt_data), destinations[2]: len(readme)},
                                      max_bytes=max_bytes, max_files=max_files)
@@ -271,6 +281,10 @@ def main(argv=None) -> int:
                     help='directory name (any depth) to leave out of the census')
     ap.add_argument('--exclude-path', action='append', default=[], metavar='PATH',
                     help='subtree to leave out of the census (repeatable)')
+    ap.add_argument('--exclude-name', action='append', default=[], metavar='NAME',
+                    help='basename (any depth) to leave out of the census; for host '
+                         'scratch that can never be published, e.g. an active swap file '
+                         '(repeatable)')
     args = ap.parse_args(argv)
     exclude_paths = tuple(Path(p).resolve() for p in args.exclude_path)
     try:
@@ -278,7 +292,8 @@ def main(argv=None) -> int:
                          dict(base=args.base, head=args.head, snapshot=args.snapshot, ci_gate=args.ci_gate),
                          max_bytes=args.budget_mib*MIB, max_files=args.file_budget,
                          exclude_dirs=frozenset(args.exclude_dir),
-                         exclude_paths=exclude_paths)
+                         exclude_paths=exclude_paths,
+                         exclude_names=frozenset(args.exclude_name))
     except (DeliveryError, OSError, ValueError, zipfile.BadZipFile) as exc:
         ap.exit(1, f'delivery FAILED: {exc}\n')
     print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
