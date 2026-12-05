@@ -21,8 +21,9 @@ The compact GCC slice has no ASan/UBSan runtime. SIMD **fixture sanitation**
 uses the separately verified Clang 23.1.7 runtime (`LCCC_SANITIZER_CC`) when
 that library absence is proven; source errors cannot trigger the switch, and
 this never changes the GCC comparison or its reported identity. A `gcc` PATH shim is not an
-independent sanitizer installation. Missing sanitizer support is a failure,
-not a silently skipped clean result.
+independent sanitizer installation. The fixture compiler is the installer's
+absolute `--print-bin` result, not an assumed `clang-23` PATH entry. Missing
+sanitizer support is a failure, not a silently skipped clean result.
 
 The benchmark's strict mode catches compile/run/output failures, selected
 failure warnings and unavailable requested compilers; it does **not** fail on a measured speed-ratio

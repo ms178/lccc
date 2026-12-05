@@ -24,7 +24,9 @@ partition of the gates, and this one proves the DAG still wires them.
 from copy import deepcopy
 from pathlib import Path
 import importlib.util
+import os
 import re
+import subprocess
 import tempfile
 import unittest
 try:
@@ -229,7 +231,7 @@ class ParallelLayout(unittest.TestCase):
     def test_codegen_sanitizers_use_pinned_clang_not_a_gcc_alias(self):
         for lane in ('codegen-a', 'codegen-b'):
             job = self.workflow['jobs'][lane]
-            self.assertEqual(job['env']['LCCC_SANITIZER_CC'], 'clang-23')
+            self.assertNotIn('LCCC_SANITIZER_CC', job['env'])
             runs = [step.get('run', '') for step in job['steps']]
             install = next(i for i, run in enumerate(runs)
                            if 'scripts/ci_install_clang_oracle.sh' in run)
@@ -238,6 +240,33 @@ class ParallelLayout(unittest.TestCase):
             self.assertLess(install, verify)
             self.assertIn('--clang-version 23.1.7', runs[verify])
             self.assertIn('--gcc-version 16.2', runs[verify])
+            self.assertIn('--print-bin', runs[install])
+            # The installer exports CLANG, not PATH. Execute the real workflow
+            # stanza against a private-path installer, including its failure
+            # path, so a bare clang-23 alias cannot pass this wiring contract.
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                script = root / 'scripts/ci_install_clang_oracle.sh'
+                script.parent.mkdir()
+                compiler = root / 'private clang/bin/clang'
+                compiler.parent.mkdir(parents=True)
+                compiler.write_text('#!/bin/sh\nexit 0\n')
+                compiler.chmod(0o755)
+                output = root / 'github-env'
+                env = dict(os.environ, GITHUB_ENV=str(output),
+                           EXPECTED_CLANG=str(compiler))
+                script.write_text('test "$1" = --print-bin || exit 2\n'
+                                  'printf "%s\\n" "$EXPECTED_CLANG"\n')
+                result = subprocess.run(['bash', '-c', runs[install]], cwd=root,
+                                        env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output.read_text(), f'LCCC_SANITIZER_CC={compiler}\n')
+                output.unlink()
+                script.write_text('exit 3\n')
+                result = subprocess.run(['bash', '-c', runs[install]], cwd=root,
+                                        env=env, text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(output.exists())
 
     def test_missing_lane_dependency_rejected(self):
         for lane in ('debug', 'benchmark', 'frontend-b', 'frontend-c',

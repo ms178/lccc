@@ -1606,7 +1606,6 @@ jobs:
       CARGO_BUILD_JOBS: '2'
       CARGO_PROFILE_FASTBUILD_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
-      LCCC_SANITIZER_CC: clang-23
     steps:
     - name: Checkout
       uses: actions/checkout@v7
@@ -1657,7 +1656,11 @@ jobs:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
     - name: Install Clang 23.1.7 for sanitizer fixture validation
-      run: bash scripts/ci_install_clang_oracle.sh
+      run: |
+        set -euo pipefail
+        sanitizer_cc=$(bash scripts/ci_install_clang_oracle.sh --print-bin)
+        test -x "$sanitizer_cc"
+        echo "LCCC_SANITIZER_CC=$sanitizer_cc" >> "$GITHUB_ENV"
     - name: Verify the lane's oracle toolchain
       run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2 --clang-version 23.1.7
     - name: Select GCC 16 for legacy oracle invocations
@@ -1880,7 +1883,6 @@ jobs:
       CARGO_BUILD_JOBS: '2'
       CARGO_PROFILE_FASTBUILD_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
-      LCCC_SANITIZER_CC: clang-23
     steps:
     - name: Checkout
       uses: actions/checkout@v7
@@ -1931,7 +1933,11 @@ jobs:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
     - name: Install Clang 23.1.7 for sanitizer fixture validation
-      run: bash scripts/ci_install_clang_oracle.sh
+      run: |
+        set -euo pipefail
+        sanitizer_cc=$(bash scripts/ci_install_clang_oracle.sh --print-bin)
+        test -x "$sanitizer_cc"
+        echo "LCCC_SANITIZER_CC=$sanitizer_cc" >> "$GITHUB_ENV"
     - name: Verify the lane's oracle toolchain
       run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2 --clang-version 23.1.7
     - name: Select GCC 16 for legacy oracle invocations
