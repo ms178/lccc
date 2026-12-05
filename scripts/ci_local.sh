@@ -373,9 +373,25 @@ ipa_pta_live_range() (
         --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
         --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
         --icx "$icx" --reps 9 --output target/frontend-scaling.json
+    python3 tests/regression/measure_library_fold.py \
+        --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
+        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --icx "$icx" --reps 9 --json target/library-fold-measure.json
+    python3 tests/benchmark/run_benchmarks.py \
+        --only zlib_ng_compare256,zlib_ng_huffman_heap,gzip_longest_match,lz4_compress,expat_xml_scan,sqlite_vdbe_serial,zlib_ng_compare256_scaled,lz4_compress_scaled,sqlite_vdbe_serial_scaled \
+        --compilers lccc,gcc,clang,icx --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
+        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --icx "$icx" \
+        --reps 9 --strict --json target/library-roi-controls.json
+    python3 scripts/ci_publish_evidence.py target/library-fold-measure.json target/library-roi-controls.json --check-budget --parts 2 --reserved-notices 12
+    python3 scripts/ci_publish_evidence.py target/library-fold-measure.json --label LIBRARY_MEASURE --parts 2 --part 0
+    python3 scripts/ci_publish_evidence.py target/library-fold-measure.json --label LIBRARY_MEASURE --parts 2 --part 1
+    python3 scripts/ci_publish_evidence.py target/library-roi-controls.json --label LIBRARY_ROI --parts 2 --part 0
+    python3 scripts/ci_publish_evidence.py target/library-roi-controls.json --label LIBRARY_ROI --parts 2 --part 1
 )
 gate "ipa-lrs-oracle-preflight" fast python3 tests/corpus/test_ipa_lrs_oracles.py
 gate "frontend-scaling-harness" fast python3 tests/corpus/test_frontend_scaling.py
+gate "library-measure-harness" fast python3 tests/corpus/test_library_measure.py
+gate "ci-evidence-transport" fast python3 tests/corpus/test_ci_publish_evidence.py
 gate "ipa-pta-live-range" fast ipa_pta_live_range
 
 gate "default-isa-policy" fast \
@@ -1149,6 +1165,10 @@ gate "c17-c23-diagnostics" fast \
 # Backlog delivery: mirror the five hosted effect gates. These registrations
 # do not substitute local acceptance for hosted CI and do not run the opt-in
 # source-mutating experiment as part of an ordinary suite.
+gate "library-fold" fast \
+    python3 tests/regression/check_library_fold.py \
+        --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" --require-cross \
+        --json target/library-fold.json
 gate "backlog50-expressions" fast \
     python3 tests/regression/check_backlog50_expressions.py \
         --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" --require-cross \
@@ -2672,6 +2692,8 @@ gate "compare-dominance-fold" fast \
 # quarantine.
 gate "cross-alu-abs-runtime" fast \
     env CCC=target/fastbuild/lccc bash tests/regression/check_cross_alu_abs_runtime.sh
+gate "library-fold-cross" fast \
+    python3 tests/regression/check_library_fold_cross.py --lccc target/fastbuild/lccc --json target/library-fold-cross.json
 
 # RISC-V psABI narrow integers: an `unsigned int` argument (register or stack
 # slot) and result travel sign-extended, every other narrow type both ways,

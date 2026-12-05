@@ -1,0 +1,475 @@
+{
+  "identity": {
+    "scope": "isolated functional graph model, not full compiler runtime",
+    "old_helper_sha256": "e0f619b26726450c24ae768823f56685826a7d528aa04d7c72ea71dfb17c232f",
+    "proposed_helper_sha256": "31343c912a439efd9bbffd4899f974c5da264875cca7ec01cd051f8bcc2952fa",
+    "probe_sha256": "437b5ac4c0cf8ca9c96f45f59e7bd1d8ebc5d61daf093fe42f3beaefd2cf2547"
+  },
+  "correctness": [
+    {
+      "mode": "graphs",
+      "returncode": 0,
+      "stdout": "graphs=20736 queries=165888 PASS\n",
+      "stderr": ""
+    },
+    {
+      "mode": "old-stress",
+      "returncode": -6,
+      "stdout": "",
+      "stderr": "\nthread '<unknown>' (231760) has overflowed its stack\nfatal runtime error: stack overflow, aborting\n"
+    },
+    {
+      "mode": "new-stress",
+      "returncode": 0,
+      "stdout": "stress depth=100000 stack_bytes=131072 PASS\n",
+      "stderr": ""
+    }
+  ],
+  "timing": {
+    "scope": "isolated helper on model IR and repository FxHash; not generated-program or whole-compiler speedup",
+    "cpu": 0,
+    "seed": 40857,
+    "probe_sha256": "cb41a6b416bf01317d9d97fc9efc92607bba11c10b14b2176376ce979ab45b29",
+    "samples_per_arm": 9,
+    "rows": [
+      {
+        "depth": 32,
+        "query_order": "forward",
+        "rounds": 60606,
+        "orders_including_warmup": [
+          [
+            "old",
+            "new"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "new",
+            "old"
+          ]
+        ],
+        "ns_per_query": {
+          "old": [
+            30.835745335745337,
+            27.931848431848433,
+            27.915024915024915,
+            30.425260925260925,
+            29.174463174463174,
+            27.556150056150056,
+            30.716072216072217,
+            27.82178982178982,
+            27.424208424208423
+          ],
+          "new": [
+            23.42898892898893,
+            21.092460092460094,
+            21.452765952765954,
+            21.735992735992735,
+            21.52309352309352,
+            19.394769394769394,
+            23.776995276995276,
+            22.110468110468112,
+            23.91194991194991
+          ]
+        },
+        "new_over_old": 0.7781795318353846
+      },
+      {
+        "depth": 32,
+        "query_order": "reverse",
+        "rounds": 60606,
+        "orders_including_warmup": [
+          [
+            "new",
+            "old"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "old",
+            "new"
+          ]
+        ],
+        "ns_per_query": {
+          "old": [
+            36.95605845605846,
+            38.694369194369195,
+            40.377183877183874,
+            38.06842156842157,
+            39.172769672769675,
+            37.486864486864484,
+            37.412750912750916,
+            37.69177719177719,
+            36.58907958907959
+          ],
+          "new": [
+            25.84933784933785,
+            26.615235115235116,
+            26.032751532751533,
+            25.578420078420077,
+            26.88925438925439,
+            25.8995113995114,
+            27.15154365154365,
+            24.23969773969774,
+            26.315129815129815
+          ]
+        },
+        "new_over_old": 0.6906745574849364
+      },
+      {
+        "depth": 256,
+        "query_order": "forward",
+        "rounds": 7782,
+        "orders_including_warmup": [
+          [
+            "new",
+            "old"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "old",
+            "new"
+          ]
+        ],
+        "ns_per_query": {
+          "old": [
+            27.260619388052046,
+            24.588072144937883,
+            24.774171064223836,
+            28.997291964795544,
+            27.38531300906912,
+            25.538527500857512,
+            23.9958554461208,
+            24.019106748387728,
+            27.626647646419404
+          ],
+          "new": [
+            20.738654602509833,
+            20.041767042971557,
+            18.141154335006355,
+            22.11348697533068,
+            18.865574752471783,
+            23.48006424083513,
+            22.974448167826182,
+            21.832733825539734,
+            18.940852731085503
+          ]
+        },
+        "new_over_old": 0.8120536550830304
+      },
+      {
+        "depth": 256,
+        "query_order": "reverse",
+        "rounds": 7782,
+        "orders_including_warmup": [
+          [
+            "old",
+            "new"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "old",
+            "new"
+          ]
+        ],
+        "ns_per_query": {
+          "old": [
+            42.20493066409863,
+            40.78528770874021,
+            45.24114513488675,
+            43.41822993698918,
+            41.4497243464165,
+            38.90994082923078,
+            42.469718606341885,
+            43.38373448854835,
+            40.928315068095884
+          ],
+          "new": [
+            24.61614350986563,
+            22.463037519487752,
+            27.814351086564127,
+            25.528140365824754,
+            24.038974506668588,
+            23.530335894366626,
+            25.90467826081739,
+            25.19136448773834,
+            23.987309335021354
+          ]
+        },
+        "new_over_old": 0.5832527887743979
+      },
+      {
+        "depth": 2048,
+        "query_order": "forward",
+        "rounds": 1000,
+        "orders_including_warmup": [
+          [
+            "old",
+            "new"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "old",
+            "new"
+          ]
+        ],
+        "ns_per_query": {
+          "old": [
+            27.420861883845777,
+            27.681496339677892,
+            25.426462176671546,
+            27.20693850658858,
+            25.629406539775502,
+            27.423705222059542,
+            29.93502635431918,
+            28.225036115178135,
+            27.761999023914104
+          ],
+          "new": [
+            21.03511224987799,
+            21.321100536847243,
+            19.382763787213275,
+            21.164056124938995,
+            20.005448023426062,
+            21.94054075158614,
+            20.915990239141045,
+            22.36665300146413,
+            21.283253782332846
+          ]
+        },
+        "new_over_old": 0.7717431307537063
+      },
+      {
+        "depth": 2048,
+        "query_order": "reverse",
+        "rounds": 1000,
+        "orders_including_warmup": [
+          [
+            "new",
+            "old"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "old",
+            "new"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "new",
+            "old"
+          ],
+          [
+            "old",
+            "new"
+          ]
+        ],
+        "ns_per_query": {
+          "old": [
+            45.24854075158614,
+            43.80941386041972,
+            44.57452903855539,
+            46.67362176671547,
+            45.87644899951196,
+            42.59891849682772,
+            46.703523670082966,
+            43.09840361151782,
+            41.09485212298682
+          ],
+          "new": [
+            27.15569936554417,
+            24.484177647632993,
+            27.596183504148364,
+            26.581263543191803,
+            25.49941727672035,
+            26.3324065397755,
+            27.30614348462665,
+            25.301770619814544,
+            24.947338213762812
+          ]
+        },
+        "new_over_old": 0.5907500787501064
+      }
+    ]
+  },
+  "probe_source": "use std::{env, hint::black_box, time::Instant};\n#[path = \"/home/user/lccc/src/common/fx_hash.rs\"]\nmod fx_hash;\nuse fx_hash::{FxHashMap, FxHashSet};\n#[derive(Clone, Copy, Eq, PartialEq, Hash)]\nstruct Value(u32);\nenum Operand { Value(Value), Constant }\nenum Instruction {\n    Alloca { dest: Value },\n    Copy { src: Operand },\n    GetElementPtr { base: Value },\n}\n// The helper bodies below are extracted verbatim, with only their names changed.\n// The instruction graph is deliberately a small model, NOT a compiler benchmark.\nfn old_root(\n    v: u32,\n    defs: &FxHashMap<Value, &Instruction>,\n    memo: &mut FxHashMap<u32, Option<u32>>,\n    visiting: &mut FxHashSet<u32>,\n) -> Option<u32> {\n    if let Some(cached) = memo.get(&v) {\n        return *cached;\n    }\n    if !visiting.insert(v) {\n        return None; // provenance cycle: refuse\n    }\n    let result = match defs.get(&Value(v)) {\n        Some(Instruction::Alloca { dest, .. }) => Some(dest.0),\n        Some(Instruction::Copy {\n            src: Operand::Value(next),\n            ..\n        }) => old_root(next.0, defs, memo, visiting),\n        Some(Instruction::GetElementPtr { base, .. }) => old_root(base.0, defs, memo, visiting),\n        _ => None,\n    };\n    visiting.remove(&v);\n    memo.insert(v, result);\n    result\n}\n\nfn new_root(\n    v: u32,\n    defs: &FxHashMap<Value, &Instruction>,\n    memo: &mut FxHashMap<u32, Option<u32>>,\n    path: &mut Vec<u32>,\n) -> Option<u32> {\n    debug_assert!(path.is_empty());\n    let mut current = v;\n    let root = loop {\n        if let Some(&known) = memo.get(&current) {\n            break known;\n        }\n        // A pending node is also a sound negative result if a cycle closes.\n        // The explicit path is drained before another query can observe it.\n        memo.insert(current, None);\n        path.push(current);\n        match defs.get(&Value(current)) {\n            Some(Instruction::Alloca { dest, .. }) => break Some(dest.0),\n            Some(Instruction::Copy {\n                src: Operand::Value(next),\n                ..\n            }) => current = next.0,\n            Some(Instruction::GetElementPtr { base, .. }) => current = base.0,\n            _ => break None,\n        }\n    };\n    if root.is_some() {\n        for value in path.drain(..) {\n            memo.insert(value, root);\n        }\n    } else {\n        path.clear(); // every path entry already holds the negative result\n    }\n    root\n}\n\nfn reference(start: usize, graph: &[Instruction]) -> Option<u32> {\n    let mut seen = vec![false; graph.len()];\n    let mut current = start;\n    loop {\n        if current >= graph.len() || seen[current] { return None; }\n        seen[current] = true;\n        match graph[current] {\n            Instruction::Alloca { dest } => return Some(dest.0),\n            Instruction::Copy { src: Operand::Value(v) } | Instruction::GetElementPtr { base: v } => current = v.0 as usize,\n            Instruction::Copy { src: Operand::Constant } => return None,\n        }\n    }\n}\nfn graph_check() {\n    const N: usize = 4;\n    const CHOICES: usize = 2 + 2*(N+1);\n    for mut code in 0..CHOICES.pow(N as u32) {\n        let graph: Vec<_> = (0..N).map(|id| {\n            let choice = code % CHOICES; code /= CHOICES;\n            match choice {\n                0 => Instruction::Alloca { dest: Value(id as u32) },\n                1 => Instruction::Copy { src: Operand::Constant },\n                x if x < 2+N+1 => Instruction::Copy { src: Operand::Value(Value((x-2) as u32)) },\n                x => Instruction::GetElementPtr { base: Value((x-2-N-1) as u32) },\n            }\n        }).collect();\n        let defs: FxHashMap<_,_> = graph.iter().enumerate().map(|(i,inst)|(Value(i as u32),inst)).collect();\n        for reverse in [false,true] {\n            let (mut old, mut new) = (FxHashMap::default(), FxHashMap::default());\n            let (mut visiting, mut path) = (FxHashSet::default(), Vec::new());\n            for start in (0..N).map(|i|if reverse {N-1-i} else {i}) {\n                let expected = reference(start, &graph);\n                assert_eq!(old_root(start as u32,&defs,&mut old,&mut visiting),expected);\n                assert_eq!(new_root(start as u32,&defs,&mut new,&mut path),expected);\n                assert!(path.is_empty() && visiting.is_empty());\n            }\n            assert_eq!(old,new);\n        }\n    }\n    println!(\"graphs={} queries={} PASS\", CHOICES.pow(N as u32), CHOICES.pow(N as u32)*N*2);\n}\nfn chain(depth: usize) -> Vec<Instruction> {\n    std::iter::once(Instruction::Alloca { dest: Value(0) }).chain((1..=depth).map(|i|\n        if i%2==0 {Instruction::GetElementPtr { base: Value((i-1) as u32) }}\n        else {Instruction::Copy {src: Operand::Value(Value((i-1) as u32))}}\n    )).collect()\n}\nfn stress(old: bool) {\n    std::thread::Builder::new().stack_size(128*1024).spawn(move || {\n        let graph=chain(100_000);\n        let defs: FxHashMap<_,_> = graph.iter().enumerate().map(|(i,inst)|(Value(i as u32),inst)).collect();\n        let mut memo=FxHashMap::default();\n        let result=if old {old_root(100_000,&defs,&mut memo,&mut FxHashSet::default())}\n                   else {new_root(100_000,&defs,&mut memo,&mut Vec::new())};\n        assert_eq!(result,Some(0)); assert_eq!(memo.len(),100_001);\n        println!(\"stress depth=100000 stack_bytes=131072 PASS\");\n    }).unwrap().join().unwrap();\n}\nfn bench(old: bool, depth: usize, reverse: bool, rounds: usize) {\n    let graph=chain(depth);\n    let defs: FxHashMap<_,_> = graph.iter().enumerate().map(|(i,inst)|(Value(i as u32),inst)).collect();\n    let (mut memo, mut visiting, mut path)=(FxHashMap::default(),FxHashSet::default(),Vec::new());\n    let begin=Instant::now(); let mut checksum=0;\n    for _ in 0..rounds {\n        memo.clear();\n        for i in (0..=depth).map(|i|if reverse {depth-i} else {i}) {\n            let root=if old {old_root(black_box(i as u32),&defs,&mut memo,&mut visiting)}\n                else {new_root(black_box(i as u32),&defs,&mut memo,&mut path)};\n            checksum+=usize::from(root==Some(0));\n        }\n    }\n    assert_eq!(checksum,rounds*(depth+1));\n    println!(\"{} {}\",begin.elapsed().as_nanos(),checksum);\n}\nfn main() {\n    let args:Vec<_>=env::args().collect();\n    match args[1].as_str() {\n        \"graphs\" => graph_check(),\n        \"old-stress\" => stress(true),\n        \"new-stress\" => stress(false),\n        \"bench\" => bench(args[2]==\"old\", args[3].parse().unwrap(),args[4]==\"reverse\",args[5].parse().unwrap()),\n        _ => panic!(\"bad mode\"),\n    }\n}\n",
+  "limitations": [
+    "The isolated timing probe uses a small model instruction enum, not the compiler IR; its ratios are not whole-compiler or generated-program speedups.",
+    "The actual-IR production helper is separately tested over 100000-node paths/cycles and 20736 small functional graphs.",
+    "No outlier or sample was discarded; a warm-up is excluded for both arms."
+  ]
+}

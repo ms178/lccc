@@ -1,91 +1,68 @@
 # Builtin / libcall synthesis policy
 
-Several optimisation passes replace user code with a call to a standard
-library function, and one pass rewrites a call to a *hardened* library entry
-point into a plain one. Both are pure wins when the callee really is the
-library function — and both are unsound when the symbol could resolve to code
-the compiler is currently rewriting.
+An existing call's identity and permission to introduce a **different** library
+symbol are separate contracts. Both are published onto the IR immediately after
+lowering by `src/passes/builtin_policy.rs`; there is no backend-global policy
+lock. `src/common/pass_policy.rs` owns the CLI/policy representation.
 
-Two gates own that decision, and they share one symbol inventory:
-
-| gate | question | code |
+| decision | fact consumed by a pass | consumers |
 |---|---|---|
-| libcall synthesis (A13) | may a pass *introduce* a call to `f`? | `src/passes/libcall.rs`, consumers `loop_idiom`, `loop_memset` |
-| fortify-stdio fold (A14) | may a hardened call be folded to its plain equivalent? | `src/passes/fortify_fold.rs`, backend `backend/libcall_policy.rs` |
+| interpret, remove or inline-expand an existing standard call | `CallInfo::assume_library`, plus the exact prototype/ABI | constant folding, `library_fold`, purity and memory passes |
+| introduce a call to another symbol | `IrFunction::pass_policy.builtins.may_synthesize(Libcall)` | `loop_idiom`, `loop_memset`, `fortify_fold`, `library_fold/rewrite` |
 
-## The rule
+## Symbol inventory and transitive closure
 
-**A pass may introduce a call to `f` only when this translation unit does not
-provide `f`** — as a definition, as an assembler label redirect, or inside a
-top-level `asm("…")` blob. The check is per *symbol*, not per enclosing
-function, because inlining merges helper functions into `memcpy` before the
-pass runs.
+`builtin_policy::SymbolInventory::collect` records function bodies and opaque
+names. An asm-label redirect, alias relation or mention in top-level assembly
+withdraws the affected assumption. GNU `extern inline` wrappers are not ordinary
+out-of-line definitions. Plain calls through a wrapper remain pending until
+the inliner settles them; discarding the wrapper prematurely could drop its
+checks. Explicit `__builtin_*` calls retain the builtin identity established by
+lowering, but **do not authorize a forbidden replacement symbol**.
 
-The rule is closed over *interposable* calls: a synthesised `memmove` may be
-implemented by calling the public `memcpy` (newlib and the historical
-BSD/glibc `memmove` forward the non-overlapping case that way), so a TU that
-defines `memcpy` blocks `memmove` synthesis too. Only evidence-backed edges
-belong in that table: an extra entry costs a rewrite in TUs that define the
-reached symbol, a missing one costs correctness.
+The assembler check uses `common::asm_scan`, shared with dead-static analysis.
+It is deliberately mention-based rather than a partial GAS definition parser.
+Definitions after a call matter too, and synthesis permission is withdrawn from
+the whole TU, not just the function defining the name. Otherwise an inlined
+helper or a call introduced elsewhere could reach user code the source never
+called. The resulting policy travels with IR; conservative merging preserves
+withdrawals when functions are inlined or cloned.
 
-The three reproduced failures that motivated the gate (each was a real
-self-call at `-O2`/`-O3`):
+The `reach` table in `builtin_policy.rs` contains evidence-backed **public,
+interposable** dependencies, not hidden implementation-helper names:
 
-1. `void *memcpy(...) { for (...) d[i] = s[i]; }` — `loop_idiom` rewrote the
-   loop inside `memcpy` into `call memmove@PLT`: unbounded self-recursion on
-   libcs whose `memmove` calls `memcpy`.
-2. `static void helper(...) { for (...) … } void *memcpy(...) {
-   helper(d, s, n); }` — inlining merged `helper` into `memcpy` first.
-3. `void *memset(...) { for (...) p[i] = 0; }` — the same self-call for
-   `loop_memset`.
+- `memmove` → `memcpy` (including musl's nonoverlap path).
+- `puts` → `fputs` → `fwrite`, `strlen` in musl stdio.
+- `strchr` → hidden `__strchrnul` → public `strlen` for the NUL character in
+  musl `7813e9119eb5fe681b6750b8a033a0490bca0941`. This transitive public
+  edge remains in policy even though the new singleton replacements use a
+  nonzero character. The pinned musl/glibc audit is recorded in
+  `engineering/evidence/backlog-next50/libc-sources.json`.
 
-All three reference compilers already behave this way, measured with the
-pinned oracles (GCC 16.2, Clang 23.1, ICX): with a TU-defined `memcpy` and a
-copy loop, every compiler × flag row keeps the loop scalar.
+The synthesizable symbol inventory and `Libcall::ALL` are distinct: the latter
+also represents fortified/stdio names used by existing-call policy. New names
+must be added to the appropriate tables and exhaustive policy tests. A missing
+public dependency can introduce interposition errors or self-recursion; an
+unnecessary one loses an optimization. No universal vendor/libc claim follows
+from this bounded dependency audit.
 
-## One inventory, one lock
+## CLI and stdio boundaries
 
-`common::builtin::symbol_inventory(module)` collects, once per compilation:
+Blanket `-fno-builtin` / `-ffreestanding` withdraw ordinary library assumptions;
+blanket restore flags do not undo sticky per-name withdrawals. Non-synthesized
+names are retained by `BuiltinFlags`, while `BuiltinPolicy` carries the compact
+synthesis bits. `strlen` and `strchr` now belong to that compact policy too.
+Tests must not keep treating them as examples of names outside `Libcall`.
 
-* `defined` — function and object definitions, under their **emitted** names;
-* `redirected` — C names that an `asm("label")` maps onto another symbol;
-* `asm_blobs` — top-level `asm("…")` text, verbatim.
+`fortify_fold` and `library_fold` must validate the **original** call even when
+the result contains no call at all. If they introduce `puts`, `fwrite`, `strlen`
+or `strchr`, that replacement additionally needs synthesis permission.
 
-`SymbolInventory::blocks_library_assumption(name)` answers the whole question,
-and both gates consume it. It is deliberately mention-based for assembler
-text: the question is only ever asked for a handful of candidate names, and a
-word-boundary scan of the blob cannot miss a spelling the way a partial
-assembler parser can. The scanner lives in `common::asm_scan` and is shared
-with the dead-static elimination, so the two callers cannot disagree about
-what counts as a mention (`.` and `$` are identifier characters; `$g` is an
-immediate reference to `g`).
-
-The CLI side of the same gate — `-fno-builtin`, `-fno-builtin-f`,
-`-ffreestanding` — is `BuiltinPolicy`, and the backend consults it with the
-inventory through **one `RwLock` holding both** (`Live { policy, inventory }`
-in `backend/libcall_policy.rs`). Two separate globals would let a pass observe
-a policy that was already withdrawn next to an inventory that was not, which
-is precisely the window the gates exist to close. The lock is taken
-read-mostly; the write happens once, when the function/module context is
-installed.
-
-## stdio: the *original* callee decides
-
-`fortify_fold` rewrites `__printf_chk`-style calls into `puts`/`fputs`/
-`putchar`/`fputc`/`fwrite`. The permission question is asked about **the
-callee that is being replaced**, not about the replacement:
-
-* replacing `__printf_chk` with `puts` is allowed only when the TU neither
-  defines nor redirects `__printf_chk` *and* does not define `puts`
-  (the replacement names are checked through the same inventory);
-* a `_FORTIFY_SOURCE`-hardened entry point the user redefined must keep
-  receiving its calls, even when the *fold* would only call `putchar`.
-
-Checking only the replacement name is the subtle failure — the empty-format
-case (`__printf_chk(1, "")`) deletes the call entirely and therefore has no
-replacement instruction to scan. The fold decision is therefore made from the
-call's original callee plus the instruction list, and every fold arm is
-gated, including the ones that emit nothing.
+The four fortified stdio entry points have a deliberately narrow GCC-compatible
+exception: a TU body alone does not hide their builtin identity, as the GCC
+`*-chk-1.c` execution tests require. Alias/asm opacity and CLI withdrawal still
+block it. This exception does not apply to ordinary `printf`, `strlen` or other
+library names. The controls live in `builtin_policy`'s fortified-stdio tests.
 
 ## `__*_chk` and `_FORTIFY_SOURCE`
 
@@ -157,19 +134,13 @@ under `-fwrapv` and under the umbrella at every optimisation level, and
 `check_divzero_constant_arms.sh` pins which constant arms may be folded against
 GCC 16.2 in both target modes.
 
-The wider fail-closed unknown-option contract (exit 1 for data-model flags
-like `-funsigned-char` and for hardening requests, `LCCC_STRICT_OPTIONS=1` to
-turn every tolerated spelling into an error, a one-time diagnostic for
-`-D_FORTIFY_SOURCE=…`) is designed and measured in closed PR #757 but NOT yet
-landed: today the driver rejects `-fstack-protector*` and accepts the
-data-model and dialect spellings silently. A build system probing with
-`cc-option` can therefore still read a tolerated flag as implemented — that
-port is a tracked follow-up, and this paragraph must be replaced by #757's
-measured table when it lands.
+For current option capabilities and strict-mode diagnostics, consult
+`src/driver/cli.rs` and its executable tests. Historical PR capability tables
+must not be treated as the current driver contract.
 
 ## Extending it
 
-* New synthesised callee → add it to `libcall_reach` **with the measurement**
+* New synthesised callee → add it to `builtin_policy::reach` and `SYNTHESIZED` **with the measurement**
   that justifies the edge, plus a test that a TU defining the reached symbol
   blocks synthesis.
 * New fold arm → gate it on the original callee *and* on every replacement

@@ -1,0 +1,6 @@
+{
+  "source_head": "4e5bbefb6f1cc54aca592e21d5b8e856fe7a63ce",
+  "path": "target/backlog-next50/pre-ci-fixes/lccc",
+  "sha256": "79ec2dd93da03acc92f0468c35d43741c998199535d8fb8b55b04fc1063eef25",
+  "note": "Production binary before the final CI-exposed repairs; retained only for A/B controls, never acceptance."
+}

@@ -1,0 +1,33 @@
+{
+  "head": "40dfbd0c48851662bfeafba4f5ca2b4b4e714adb",
+  "head_tree": "bda3e40d6c233677d3c215432095a69d9847ae12",
+  "check_id": 145639711150,
+  "url": "https://github.com/ms178/lccc/actions/runs/47509007638/job/145639711150",
+  "conclusion": "success",
+  "receipts": {
+    "LIBRARY_ROI": {
+      "filename": "40dfbd0c4885-library_roi.json",
+      "canonical_sha256": "628723107f315cd072a59b54817df6a7ab73b3a2b1f56e8e2c6ce8d74b703514",
+      "bytes": 245160,
+      "chunks": 11,
+      "complete": true
+    },
+    "LIBRARY_MEASURE": {
+      "filename": "40dfbd0c4885-library_measure.json",
+      "canonical_sha256": "c743d4a7e08749f0e827c9496d8b651abef7eb32cdadce47d4d4a672c1820a1f",
+      "bytes": 147975,
+      "chunks": 15,
+      "complete": true
+    }
+  },
+  "hosted_checkout": {
+    "sha": "b76a853ea500eee484fb254fecd6baf02ce3115e",
+    "tree": "bda3e40d6c233677d3c215432095a69d9847ae12",
+    "parents": [
+      "dfb6a4e523fa0aa6e92cb0746b3d8571cbd3f357",
+      "40dfbd0c48851662bfeafba4f5ca2b4b4e714adb"
+    ],
+    "matches_head_tree": true
+  },
+  "same_compiler_identities_across_receipts": true
+}

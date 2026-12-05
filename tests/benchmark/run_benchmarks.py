@@ -176,6 +176,11 @@ BENCHMARKS: tuple[Benchmark, ...] = (
               ci_sharded=False),
     Benchmark("zlib_ng_compare256", "zlib-ng 256-byte match extension / XOR and bit scan",
               ("zlib_ng_compare256.c",), ("workload", "zlib-ng", "compression", "memory", "bit")),
+    # Keep the historical short arm. This separately identified duration
+    # control reduces launch noise without changing its measured kernel.
+    Benchmark("zlib_ng_compare256_scaled", "zlib-ng 256-byte match extension / longer duration",
+              ("zlib_ng_compare256.c",), ("workload", "zlib-ng", "compression", "memory", "bit", "duration-control"),
+              120, ("-DPASSES=65536",), ci_sharded=False),
     Benchmark("zlib_ng_huffman_heap", "zlib-ng Huffman tree heap/merge / indirect loads and tie-breaking",
               ("zlib_ng_huffman_heap.c",), ("workload", "zlib-ng", "compression", "branch", "memory")),
     Benchmark("expat_xml_scan", "Expat UTF-8 XML name-token scan",
@@ -204,6 +209,9 @@ BENCHMARKS: tuple[Benchmark, ...] = (
               ("zstd_count.c",), ("workload", "zstd", "compression", "bit")),
     Benchmark("lz4_compress", "LZ4 fast block compression / 4-byte hash matching",
               ("lz4_compress.c",), ("workload", "lz4", "compression", "memory")),
+    Benchmark("lz4_compress_scaled", "LZ4 fast block compression / longer duration",
+              ("lz4_compress.c",), ("workload", "lz4", "compression", "memory", "duration-control"),
+              120, ("-DPASSES=3072",), ci_sharded=False),
     # The default LZ4 input reaches no four-byte matches: its byte-compare
     # extension loop cannot be evaluated by timing that arm. This separately
     # output-checked input runs long matches for >200 ms on the screening VM.
@@ -247,6 +255,9 @@ BENCHMARKS: tuple[Benchmark, ...] = (
     Benchmark("sqlite_vdbe_serial", "SQLite VDBE sqlite3VdbeSerialGet / switch jump-table and big-endian decode",
               ("sqlite_vdbe_serial.c",), ("workload", "sqlite", "database", "switch", "endian"),
               ci_sharded=False),
+    Benchmark("sqlite_vdbe_serial_scaled", "SQLite VDBE serial decoding / longer duration",
+              ("sqlite_vdbe_serial.c",), ("workload", "sqlite", "database", "switch", "endian", "duration-control"),
+              120, ("-DPASSES=2048",), ci_sharded=False),
     Benchmark("linux_xxhash64", "Linux kernel xxhash64 / 4-lane 64-bit rotate-multiply streaming hash",
               ("linux_xxhash64.c",), ("workload", "linux", "hash", "integer", "loop"),
               ci_sharded=False),

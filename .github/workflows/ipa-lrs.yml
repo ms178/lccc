@@ -78,6 +78,10 @@ jobs:
         run: python3 tests/corpus/test_ipa_lrs_oracles.py
       - name: Test frontend scaling harness refusal and accounting controls
         run: python3 tests/corpus/test_frontend_scaling.py
+      - name: Test library measurement checksum and refusal controls
+        run: python3 tests/corpus/test_library_measure.py
+      - name: Test lossless evidence annotation transport
+        run: python3 tests/corpus/test_ci_publish_evidence.py
       - name: Cache GCC 16.2 oracle
         uses: actions/cache@v6
         with:
@@ -126,6 +130,36 @@ jobs:
             --lccc target/fastbuild/lccc --gcc gcc-16 \
             --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
             --icx "$LCCC_ICX_BIN" --reps 9 --output target/frontend-scaling.json
+      - name: Measure bounded library effects with the exact comparison trio
+        run: |
+          python3 tests/regression/measure_library_fold.py \
+            --lccc target/fastbuild/lccc --gcc gcc-16 \
+            --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+            --icx "$LCCC_ICX_BIN" --reps 9 --json target/library-fold-measure.json
+      - name: Remeasure current runtime ROI shortlist without claiming application wins
+        run: |
+          python3 tests/benchmark/run_benchmarks.py \
+            --only zlib_ng_compare256,zlib_ng_huffman_heap,gzip_longest_match,lz4_compress,expat_xml_scan,sqlite_vdbe_serial,zlib_ng_compare256_scaled,lz4_compress_scaled,sqlite_vdbe_serial_scaled \
+            --compilers lccc,gcc,clang,icx --lccc target/fastbuild/lccc --gcc gcc-16 \
+            --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --icx "$LCCC_ICX_BIN" \
+            --reps 9 --strict --json target/library-roi-controls.json
+      # Other steps use at most eleven notices; reserve twelve and enforce
+      # the complete job budget before GitHub can silently drop a chunk.
+      - name: Verify complete receipt annotation budget
+        if: always()
+        run: python3 scripts/ci_publish_evidence.py target/library-fold-measure.json target/library-roi-controls.json --check-budget --parts 2 --reserved-notices 12
+      - name: Publish library_measure receipt part 1 of 2
+        if: always()
+        run: python3 scripts/ci_publish_evidence.py target/library-fold-measure.json --label LIBRARY_MEASURE --parts 2 --part 0
+      - name: Publish library_measure receipt part 2 of 2
+        if: always()
+        run: python3 scripts/ci_publish_evidence.py target/library-fold-measure.json --label LIBRARY_MEASURE --parts 2 --part 1
+      - name: Publish library_roi receipt part 1 of 2
+        if: always()
+        run: python3 scripts/ci_publish_evidence.py target/library-roi-controls.json --label LIBRARY_ROI --parts 2 --part 0
+      - name: Publish library_roi receipt part 2 of 2
+        if: always()
+        run: python3 scripts/ci_publish_evidence.py target/library-roi-controls.json --label LIBRARY_ROI --parts 2 --part 1
       - name: Publish measurement summary
         if: always()
         run: |
@@ -151,5 +185,7 @@ jobs:
           path: |
             target/ipa-lrs-report.json
             target/frontend-scaling.json
+            target/library-fold-measure.json
+            target/library-roi-controls.json
             target/i686-vector-copy-benchmark.json
           if-no-files-found: warn

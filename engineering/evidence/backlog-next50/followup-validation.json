@@ -1,0 +1,95 @@
+{
+  "source_head": "f9a3b7a7b58a84fa97df661ed2494d34cb1dbf64",
+  "profile": "fastbuild, jobs=1, CARGO_INCREMENTAL=0, warning-denying rustflags, 8 GiB swap",
+  "compiler_sources": {
+    "src/passes/simd_mask_facts.rs": "2c34ba883f0d46acc4eec4f3e5518cdb9fec81687f2f2dddf4fa04a1a6090863",
+    "src/backend/regalloc.rs": "69230aed9a4266aa0e0584610451d9d3d0615a24c592da835a97e7e6f455638f",
+    "src/backend/regalloc/i686_hazards.rs": "04ebfa6a41779093c90193ecb7b67d02c08e713a1ed1ad0593abe25c79089183",
+    "src/passes/library_fold.rs": "a7e99e0a46930a52fbd601f90cb02c5ddc9eae1332e1caba91d7b6e74f0fe27c",
+    "src/passes/library_fold/rewrite.rs": "f5db10e5a356aa3a48d32cf0cebe8339a4cb0e6c6c4a103b968b1e6d7f830089"
+  },
+  "executables": {
+    "lccc": "03403f9145e273c85df877b61f3d0e68e8547f855b4c47125acdc4d6be256068",
+    "lccc-x86": "cd77e417683bfef484c389c8655b800a4a5b34cc8726e6123969887bcdcbaa8f",
+    "lccc-i686": "99a905bc7b9925603a623b3ddd8d35c74c879eba9a2190429f3e44fcbbe796d4",
+    "lccc-arm": "bdf887f51141634849499ea6d19fb80ca7e46a0ee98b0bfbfbe4e497d628b2de",
+    "lccc-riscv": "e969b99e6e81368eca3ed380daae0c4c7de7eaa4e4d8fb568b5bcf99fd4cd6f7",
+    "lccc-ld": "dac7627390d0578a6fb50de2d0ac7bcbb7f7bc02362bddceb385a7db1861213e"
+  },
+  "build_log": "NAME      TYPE SIZE  USED PRIO\n/swapfile file   8G 17.6M   -2\nRust toolchain: stable (rustc 1.99.1 (58cf8f9c3 2026-10-13))\nCargo jobs: 1 (memory-bounded policy; MemTotal 3.8 GiB)\nnote: linking with gcc driver + mold backend\nBuilding LCCC (fastbuild profile: -O1, no LTO, incremental)\n   Compiling lccc v0.1.0 (/home/user/lccc)\n    Finished `fastbuild` profile [optimized + debuginfo] target(s) in 6m 32s\n",
+  "clippy_log": "    Checking lccc v0.1.0 (/home/user/lccc)\n    Finished `fastbuild` profile [optimized + debuginfo] target(s) in 3m 11s\n",
+  "units": {
+    "passes__simd_mask_facts": {
+      "passed": 120,
+      "log_sha256": "25366dfcddd08d81c1834bfa270cf9e6a5fd4056d32a893d80adef2af3adfb93"
+    },
+    "backend__regalloc": {
+      "passed": 205,
+      "log_sha256": "d69341a2ce430730f196b3d1666d8ef8c7dbf3114ce120c3d96eaf25d556275e"
+    },
+    "passes__library_fold": {
+      "passed": 22,
+      "log_sha256": "5fd40dae5c8ec242bb5ead524b51388bb4c347f10d9cf6cc141ff690c4f06863"
+    },
+    "policy": {
+      "passed": 108,
+      "log_sha256": "061f59f6663c97702bbbd8552b557ffdc71cab19e35e0c5dc485bf7bdd7f6632"
+    }
+  },
+  "targeted_validation": {
+    "runtime": "followup-runtime.json",
+    "native": "followup-native.json",
+    "four_isa": "followup-cross.json",
+    "measure": "followup-local-measure.json",
+    "duration_controls": "followup-scaled-measure.json",
+    "compiler_cost": "followup-compiler-cost.json"
+  },
+  "measurement_scope": "Local GCC 16.2 plus candidate/disabled/first-corrected compiler; not the exact-trio hosted gate. All scaled candidate/first-repair binaries are byte-identical; noisy paired ratios are not codegen gains or regressions.",
+  "limitations": [
+    "No full local CI run.",
+    "Targeted unit selections overlap; expected option-diagnostic tests intentionally emit their diagnostic fixtures. Rust build and Clippy have no accepted warnings.",
+    "Host VM is not the user physical CPU; no PMU/native non-x86 timing claim."
+  ],
+  "compiler_cost_reproduction": "from pathlib import Path\nimport hashlib\nimport json\nimport os\nimport random\nimport statistics\nimport subprocess\nimport sys\nimport tempfile\nimport time\nsys.path.insert(0, 'tests/regression')\nimport measure_library_fold as measure\n\nout = Path('.scratch/backlog-next50/equality-regression')\npre = Path('target/backlog-next50/pre-proof-followup/lccc').resolve()\ncandidate = Path('target/fastbuild/lccc').resolve()\nassert measure.sha(pre) == '0c3c3a7df618ababfa9eab485ad6df18b1a38ff3465f592ef0e71566e342cc2c'\nroles = [('candidate', candidate, {}), ('first_repair', pre, {}),\n         ('disabled', candidate, {'CCC_DISABLE_PASSES': 'library_fold'})]\ncpu = min(os.sched_getaffinity(0))\nos.sched_setaffinity(0, {cpu})\nenv = measure.clean_env()\nrng = random.Random(51239)\nrows = []\nwith tempfile.TemporaryDirectory(prefix='lccc-followup-cost-') as tmp:\n    p = Path(tmp)\n    kernels = p / 'kernels.c'\n    kernels.write_text(measure.kernel_source(measure.representatives()))\n    cases = [('kernels-m64-O2', kernels, ['-m64', '-O2']),\n             ('kernels-m32-Os', kernels, ['-m32', '-Os']),\n             ('gzip-m64-O2', Path('tests/benchmark/programs/gzip_longest_match.c'), ['-m64', '-O2']),\n             ('expat-m64-O2', Path('tests/benchmark/programs/expat_xml_scan.c'), ['-m64', '-O2'])]\n    for name, source, opts in cases:\n        samples = {role: [] for role, _, _ in roles}\n        hashes = {}\n        orders = []\n        commands = {}\n        for rep in range(10):\n            order = list(roles)\n            rng.shuffle(order)\n            orders.append([role for role, _, _ in order])\n            for role, compiler, extra in order:\n                obj = p / f'{name}-{role}.o'\n                command = [str(compiler), '-std=gnu17', '-Wall', '-Wextra', '-Werror', *opts,\n                           '-fno-lto', '-c', str(source), '-o', str(obj)]\n                begin = time.perf_counter_ns()\n                result = subprocess.run(command, env=env | extra, capture_output=True, text=True, timeout=90)\n                elapsed = time.perf_counter_ns() - begin\n                assert result.returncode == 0 and not result.stderr and not result.stdout, (command, result)\n                digest = measure.sha(obj)\n                assert hashes.get(role, digest) == digest, 'nondeterministic object'\n                hashes[role] = digest\n                commands[role] = command\n                if rep:\n                    samples[role].append(elapsed / 1_000_000)\n        row = dict(name=name, source_sha256=measure.sha(source), flags=opts, commands=commands,\n                   object_sha256=hashes, orders_including_warmup=orders,\n                   timings_ms={role: measure.summary(s) for role, s in samples.items()},\n                   candidate_over_first_repair=statistics.median(samples['candidate'])/statistics.median(samples['first_repair']),\n                   paired_sign_p=measure.sign_test(samples['candidate'], samples['first_repair']))\n        rows.append(row)\n        print(name, row['candidate_over_first_repair'], row['paired_sign_p'],\n              'objects_equal', hashes['candidate'] == hashes['first_repair'], flush=True)\nreport = dict(scope='compiler work only; first corrected compiler versus subsequent proof/coordinate cleanup; not an isolated attribution to one helper or a generated-code speedup',\n              source_head=subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),\n              cpu=cpu, seed=51239, repetitions=9, compiler_sha256={role: measure.sha(cc) for role, cc, _ in roles}, rows=rows)\n(out / 'compiler-cost.json').write_text(json.dumps(report, indent=2) + '\\n')\n",
+  "runtime_reproduction": "from pathlib import Path\nimport hashlib\nimport json\nimport os\nimport shutil\nimport subprocess\nimport sys\n\nroot = Path.cwd()\nout = root / '.scratch/backlog-next50/equality-regression'\nlabel = sys.argv[1] if len(sys.argv) > 1 else 'red'\ncandidate = root / ('target/backlog-next50/pre-ci-fixes/lccc' if label == 'red' else 'target/fastbuild/lccc')\n\ndef sha(path):\n    with Path(path).open('rb') as f:\n        return hashlib.file_digest(f, 'sha256').hexdigest()\n\nif label == 'red':\n    assert sha(candidate) == '79ec2dd93da03acc92f0468c35d43741c998199535d8fb8b55b04fc1063eef25'\nenv = {k: v for k, v in os.environ.items() if not k.startswith(('CCC_', 'LCCC_')) and k != 'LD_PRELOAD'} | {'LC_ALL': 'C', 'CCC_VERIFY_IR': 'abort'}\nrows = []\nfor name in ['memcmp_spilled_pointer_i686', 'memcmp_long_double_image']:\n    expected = 'OK 0\\n' if name.endswith('i686') else 'OK long double image\\n'\n    for role, cc, extra in [\n        ('baseline', root / 'target/backlog-next50/baseline/lccc', {}),\n        ('gcc', 'gcc-16', {}),\n        ('candidate', candidate, {}),\n        ('disabled', candidate, {'CCC_DISABLE_PASSES': 'library_fold'}),\n    ]:\n        compiler = Path(shutil.which(str(cc))).resolve()\n        for model in ['-m64', '-m32']:\n            flags = [model, '-Os' if name.endswith('i686') else '-O2', '-Wall', '-Wextra', '-Werror', '-fno-pic', '-fno-pie', '-no-pie']\n            src = root / 'tests/regression' / (name + '.c')\n            exe = out / f'{name}-{label}-{role}-{model[1:]}'\n            cmd = [str(compiler), *flags, str(src), '-o', str(exe)]\n            c = subprocess.run(cmd, env=env | extra, capture_output=True, text=True, timeout=90)\n            r = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=30) if c.returncode == 0 else None\n            passed = c.returncode == 0 and not c.stderr and not c.stdout and r is not None and r.returncode == 0 and r.stdout == expected and not r.stderr\n            rows.append(dict(source=str(src.relative_to(root)), source_sha256=sha(src), role=role,\n                             compiler_sha256=sha(compiler), command=cmd, env=extra,\n                             compile=c.returncode, compiler_stdout=c.stdout, stderr=c.stderr,\n                             returncode=None if r is None else r.returncode,\n                             stdout=None if r is None else r.stdout,\n                             runtime_stderr=None if r is None else r.stderr,\n                             expected_stdout=expected, passed=passed,\n                             executable_sha256=sha(exe) if r is not None else None))\n            print(name, role, model, rows[-1]['returncode'], repr(rows[-1]['stdout']), 'PASS' if passed else 'FAIL', flush=True)\n(out / f'runtime-{label}.json').write_text(json.dumps(rows, indent=2) + '\\n')\nif label == 'green':\n    assert all(r['passed'] for r in rows), 'green controls failed'\nelse:\n    failed = {(r['source'], r['role'], r['command'][1]) for r in rows if not r['passed']}\n    assert failed == {('tests/regression/memcmp_spilled_pointer_i686.c', 'candidate', '-m32'),\n                      ('tests/regression/memcmp_long_double_image.c', 'candidate', '-m64')}\n    assert all(r['compile'] == 0 and not r['stderr'] and not r['compiler_stdout'] and not r['runtime_stderr'] for r in rows)\n    print('Expected red failures reproduced; this is not acceptance.', flush=True)\n",
+  "targeted_corpus": {
+    "environment": {
+      "CCC_VERIFY_IR": "abort",
+      "CCC_VERIFY_REGALLOC": "1"
+    },
+    "compiler_sha256": "03403f9145e273c85df877b61f3d0e68e8547f855b4c47125acdc4d6be256068",
+    "results": {
+      "va_arg_wide_struct": {
+        "passed": 1,
+        "failed": 0,
+        "skipped_compare": 0,
+        "skipped_run": 0,
+        "total": 1,
+        "elapsed_s": 0.3,
+        "lccc": "/home/user/lccc/target/fastbuild/lccc",
+        "failures": []
+      },
+      "memcpy_inline_window_i686": {
+        "passed": 3,
+        "failed": 0,
+        "skipped_compare": 0,
+        "skipped_run": 0,
+        "total": 3,
+        "elapsed_s": 4.6,
+        "lccc": "/home/user/lccc/target/fastbuild/lccc",
+        "failures": []
+      },
+      "memcmp_": {
+        "passed": 2,
+        "failed": 0,
+        "skipped_compare": 0,
+        "skipped_run": 0,
+        "total": 2,
+        "elapsed_s": 0.2,
+        "lccc": "/home/user/lccc/target/fastbuild/lccc",
+        "failures": []
+      }
+    }
+  },
+  "debug_receipt": "followup-debug.json"
+}

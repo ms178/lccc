@@ -1,0 +1,17 @@
+[
+  {
+    "run": 0,
+    "seconds": 40.625582957000006,
+    "returncode": 0
+  },
+  {
+    "run": 1,
+    "seconds": 40.357870216001174,
+    "returncode": 0
+  },
+  {
+    "run": 2,
+    "seconds": 40.42555123400234,
+    "returncode": 0
+  }
+]

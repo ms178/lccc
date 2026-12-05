@@ -1,0 +1,73 @@
+{
+  "head": "f9a3b7a7b58a84fa97df661ed2494d34cb1dbf64",
+  "check_id": 145647041019,
+  "url": "https://github.com/ms178/lccc/actions/runs/47511331584/job/145647041019",
+  "check_conclusion": "success",
+  "annotation_count": 50,
+  "annotation_transport_complete": false,
+  "receipts": {
+    "LIBRARY_ROI": {
+      "expected_chunks": 15,
+      "observed_chunks": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        14
+      ],
+      "missing_chunks": [
+        13
+      ],
+      "canonical_sha256": "0c37c11d4f0a17ead07ba0562cd4385fecfcf35509bb20cedb35676c14d56acf"
+    },
+    "LIBRARY_MEASURE": {
+      "expected_chunks": 16,
+      "observed_chunks": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "missing_chunks": [],
+      "canonical_sha256": "f1ea1703b037983972e8981a9af14f0385f73ff4c432cae4cb64aed4add75dca"
+    }
+  },
+  "artifact_download": {
+    "id": 15929237930,
+    "url": "https://api.github.com/repos/ms178/lccc/actions/artifacts/15929237930/zip",
+    "result": "EOF at blob-storage redirect; no artifact bytes accepted"
+  },
+  "fix": "Keep detailed rows as ordinary logs plus lossless receipt; add explicit joint 50-annotation budget with 12 other-notice slots reserved. Keep per-step ten-notice cap and every sample.",
+  "shard_membership_correction": {
+    "hosted_check": 145648192877,
+    "old_contract_local_red": "F\n======================================================================\nFAIL: test_local_only_workloads_are_an_explicit_fixed_set (tests.corpus.test_benchmark_shard_plan.BenchmarkShardPlan.test_local_only_workloads_are_an_explicit_fixed_set)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/home/user/lccc/tests/corpus/test_benchmark_shard_plan.py\", line 66, in test_local_only_workloads_are_an_explicit_fixed_set\n    self.assertEqual(\nAssertionError: Lists differ: ['avx[35 chars]e', 'zlib_ng_compare256_scaled', 'lz4_compress[216 chars]ash'] != ['avx[35 chars]e', 'gzip_longest_match', 'linux_list_sort', '[135 chars]ash']\n\nFirst differing element 2:\n'zlib_ng_compare256_scaled'\n'gzip_longest_match'\n\nFirst list contains 3 additional elements.\nFirst extra element 11:\n'sqlite_vdbe_serial_scaled'\n\n  ['avx_fp_private',\n   'zlib_ng_crc32_combine',\n-  'zlib_ng_compare256_scaled',\n-  'lz4_compress_scaled',\n   'gzip_longest_match',\n   'linux_list_sort',\n   'zstd_double_fast',\n   'gzip_crc32_slice8',\n   'zlib_ng_slide_hash',\n   'expat_utf8_content',\n   'sqlite_vdbe_serial',\n-  'sqlite_vdbe_serial_scaled',\n   'linux_xxhash64',\n   'glibc_dl_hash'] : changing CI shard membership requires an explicit workflow review\n\n----------------------------------------------------------------------\nRan 1 test in 0.182s\n\nFAILED (failures=1)\n",
+    "correction": "Keep the old explicit set and add the three separately-hosted duration IDs. A new test pins all nine ROI rows and exact GCC/Clang/ICX mandatory invocation, while the original generic-shard partition test is unchanged.",
+    "targeted_tests": {
+      "evidence_transport": 9,
+      "benchmark_shard_plan": 8,
+      "typed_gate_parity": 88,
+      "invocation_contracts": 77
+    }
+  }
+}

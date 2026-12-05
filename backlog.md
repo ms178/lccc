@@ -133,10 +133,16 @@ Suggested start: MB-20 (the largest measured compile-time lever) → MB-02 → M
 For two agents in parallel: [MB-02, MB-04, MB-01] on the driver/linker side and
 [MB-20, AU-09] on the backend side.
 
-**2026-11-18 performance worklist:** see the [evidence-ranked ten-item queue](engineering/BACKLOG-ROI-2026-11-18.md).
-The Nov 18 VM screens favor bounded match extension and Huffman heap codegen over
-reusing the historical nbody/LZ4 order. For compiler throughput, re-profile after
-the next MB-20 PR before choosing between decode-once work and a fresh-solver contract
+**Performance worklist, revalidated by the next-50 campaign:** see the
+[updated queue and retained November evidence](engineering/BACKLOG-ROI-2026-11-18.md).
+The exact GCC 16.2 / Clang 23.1.6 / ICX 2026.2.1 run at `f332609` retains all
+six original rows and adds three separate duration controls. Compare256 still
+shows 1.369× Clang time and scaled SQLite 1.083× GCC; gzip/Expat retain
+independent gaps. The old 20.7% Huffman deficit is not reproduced in this
+new envelope and is not a current tuning premise. Hosts/flags differ from the
+November screen, so these are residual-gap measurements, not causal trend or
+application-speedup claims for the library folds. For compiler throughput,
+re-profile before choosing between decode-once work and a fresh-solver contract
 for liveness memoization. Scope-review metric-pair sharing and screen global
 allocators on byte identity and paired wall time. Passing a compile-cost gate is
 not a runtime win.
@@ -766,6 +772,31 @@ Accept: clean-tree gates pass; wrong-family, W, digit and uncovered mutations
 fail. Full operand/feature and architecture audits remain separate obligations.
 
 ### MB-44 · P0 · R — close the runtime gaps the ranker can now report
+
+The bounded library-call slice is tracked by the
+[next-50 plan](engineering/backlog-next50-plan.md) and its
+[distinct-effect ledger](docs/reviews/backlog-next50-ledger.md), not by alias,
+width or assertion counts. **MB-44 remains open**: larger/dynamic scans and
+copies, broader formatting, target-native ARM/RISC-V profitability, and the
+ranked whole-workload gaps still need measured solutions. Selected native
+microkernel improvements do not close these parent programmes or turn any
+historical corpus ratio below into a new application win. Final PR-head CI
+acceptance is tracked in the plan rather than inferred from a local screen.
+The `4e5bbefb6f1c` hosted corpus exposed i686 stale scratch-allocation and x87
+object-image defects; producer-snapshot review found a further image-proof
+bug. Their root-cause repairs and new native/four-ISA regressions are tracked
+in the plan, not counted as extra effects. The complete `40dfbd0` repair audit
+is green (28 success / three intentional skips; no adverse annotations).
+Subsequent iterative-provenance and ambiguous-alias repairs pass their own
+build/native/four-ISA controls and 80 exact-trio host interactions. The
+`f9a3b7a` overall run caught an omitted duration-workload ledger update, and
+receipt recovery caught a job-wide annotation limit dropping one ROI chunk.
+Both are repaired without deleting coverage or timing samples. The complete
+`f332609` audit is green (28 success / three configured skips, zero adverse
+annotations), with all 80 interactions, 50 effect measurements and nine ROI
+rows recovered losslessly. Final delivery-head acceptance remains tied to
+its own PR audit, not inherited from an ancestor.
+
 The corpus ranking tool could not read five of the six checked-in evidence
 reports (they predate the nested `runtime` schema), so it wrote them off as
 "INCORRECT/FAILED" and the worst-workload list has been derived by hand since.

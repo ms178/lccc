@@ -1,0 +1,670 @@
+{
+  "scope": "compiler work only; first corrected compiler versus subsequent proof/coordinate cleanup; not an isolated attribution to one helper or a generated-code speedup",
+  "source_head": "f9a3b7a7b58a84fa97df661ed2494d34cb1dbf64",
+  "cpu": 0,
+  "seed": 51239,
+  "repetitions": 9,
+  "compiler_sha256": {
+    "candidate": "03403f9145e273c85df877b61f3d0e68e8547f855b4c47125acdc4d6be256068",
+    "first_repair": "0c3c3a7df618ababfa9eab485ad6df18b1a38ff3465f592ef0e71566e342cc2c",
+    "disabled": "03403f9145e273c85df877b61f3d0e68e8547f855b4c47125acdc4d6be256068"
+  },
+  "rows": [
+    {
+      "name": "kernels-m64-O2",
+      "source_sha256": "4a737a3784db43ac842b82edc07237ff884d1cd21413a1dba8d77bdf9a5c6a44",
+      "flags": [
+        "-m64",
+        "-O2"
+      ],
+      "commands": {
+        "disabled": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-std=gnu17",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-m64",
+          "-O2",
+          "-fno-lto",
+          "-c",
+          "/tmp/lccc-followup-cost-dsm889zj/kernels.c",
+          "-o",
+          "/tmp/lccc-followup-cost-dsm889zj/kernels-m64-O2-disabled.o"
+        ],
+        "candidate": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-std=gnu17",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-m64",
+          "-O2",
+          "-fno-lto",
+          "-c",
+          "/tmp/lccc-followup-cost-dsm889zj/kernels.c",
+          "-o",
+          "/tmp/lccc-followup-cost-dsm889zj/kernels-m64-O2-candidate.o"
+        ],
+        "first_repair": [
+          "/home/user/lccc/target/backlog-next50/pre-proof-followup/lccc",
+          "-std=gnu17",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-m64",
+          "-O2",
+          "-fno-lto",
+          "-c",
+          "/tmp/lccc-followup-cost-dsm889zj/kernels.c",
+          "-o",
+          "/tmp/lccc-followup-cost-dsm889zj/kernels-m64-O2-first_repair.o"
+        ]
+      },
+      "object_sha256": {
+        "disabled": "cd11359799b1076f9e81854fb626f6dc24186088f8ddc4443ea2a342e11d10cd",
+        "candidate": "dc632ede4c2dfa04de63ea87de83166f39f1a991d6469d1fa15c8692f97aa61d",
+        "first_repair": "dc632ede4c2dfa04de63ea87de83166f39f1a991d6469d1fa15c8692f97aa61d"
+      },
+      "orders_including_warmup": [
+        [
+          "disabled",
+          "candidate",
+          "first_repair"
+        ],
+        [
+          "first_repair",
+          "disabled",
+          "candidate"
+        ],
+        [
+          "first_repair",
+          "candidate",
+          "disabled"
+        ],
+        [
+          "first_repair",
+          "disabled",
+          "candidate"
+        ],
+        [
+          "candidate",
+          "disabled",
+          "first_repair"
+        ],
+        [
+          "disabled",
+          "candidate",
+          "first_repair"
+        ],
+        [
+          "candidate",
+          "disabled",
+          "first_repair"
+        ],
+        [
+          "first_repair",
+          "candidate",
+          "disabled"
+        ],
+        [
+          "disabled",
+          "candidate",
+          "first_repair"
+        ],
+        [
+          "candidate",
+          "first_repair",
+          "disabled"
+        ]
+      ],
+      "timings_ms": {
+        "candidate": {
+          "samples": [
+            70.034802,
+            72.361888,
+            77.664118,
+            77.425108,
+            66.354651,
+            61.412858,
+            58.599577,
+            64.219282,
+            63.682082
+          ],
+          "median": 66.354651,
+          "minimum": 58.599577,
+          "maximum": 77.664118,
+          "mad": 4.941793000000004
+        },
+        "first_repair": {
+          "samples": [
+            68.858363,
+            86.705722,
+            70.893283,
+            74.347395,
+            65.241768,
+            65.274254,
+            58.534851,
+            65.216396,
+            62.111755
+          ],
+          "median": 65.274254,
+          "minimum": 58.534851,
+          "maximum": 86.705722,
+          "mad": 3.584108999999998
+        },
+        "disabled": {
+          "samples": [
+            81.912709,
+            83.25775,
+            80.707015,
+            80.412199,
+            86.038642,
+            69.010821,
+            75.264006,
+            79.984828,
+            68.730382
+          ],
+          "median": 80.412199,
+          "minimum": 68.730382,
+          "maximum": 86.038642,
+          "mad": 2.8455510000000004
+        }
+      },
+      "candidate_over_first_repair": 1.016551656032714,
+      "paired_sign_p": 0.5078125
+    },
+    {
+      "name": "kernels-m32-Os",
+      "source_sha256": "4a737a3784db43ac842b82edc07237ff884d1cd21413a1dba8d77bdf9a5c6a44",
+      "flags": [
+        "-m32",
+        "-Os"
+      ],
+      "commands": {
+        "candidate": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-std=gnu17",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-m32",
+          "-Os",
+          "-fno-lto",
+          "-c",
+          "/tmp/lccc-followup-cost-dsm889zj/kernels.c",
+          "-o",
+          "/tmp/lccc-followup-cost-dsm889zj/kernels-m32-Os-candidate.o"
+        ],
+        "disabled": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-std=gnu17",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-m32",
+          "-Os",
+          "-fno-lto",
+          "-c",
+          "/tmp/lccc-followup-cost-dsm889zj/kernels.c",
+          "-o",
+          "/tmp/lccc-followup-cost-dsm889zj/kernels-m32-Os-disabled.o"
+        ],
+        "first_repair": [
+          "/home/user/lccc/target/backlog-next50/pre-proof-followup/lccc",
+          "-std=gnu17",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-m32",
+          "-Os",
+          "-fno-lto",
+          "-c",
+          "/tmp/lccc-followup-cost-dsm889zj/kernels.c",
+          "-o",
+          "/tmp/lccc-followup-cost-dsm889zj/kernels-m32-Os-first_repair.o"
+        ]
+      },
+      "object_sha256": {
+        "candidate": "bb36c43d7dfc812c2fe1fab16cae45c527e9081af74c21bb937c107fdf3e9dbb",
+        "disabled": "e6d21d208b37fb38d0b2f694be2f0bc07c3237882f448d0d5257ed9b1ae31753",
+        "first_repair": "bb36c43d7dfc812c2fe1fab16cae45c527e9081af74c21bb937c107fdf3e9dbb"
+      },
+      "orders_including_warmup": [
+        [
+          "candidate",
+          "disabled",
+          "first_repair"
+        ],
+        [
+          "first_repair",
+          "candidate",
+          "disabled"
+        ],
+        [
+          "candidate",
+          "first_repair",
+          "disabled"
+        ],
+        [
+          "candidate",
+          "disabled",
+          "first_repair"
+        ],
+        [
+          "disabled",
+          "first_repair",
+          "candidate"
+        ],
+        [
+          "disabled",
+          "candidate",
+          "first_repair"
+        ],
+        [
+          "disabled",
+          "first_repair",
+          "candidate"
+        ],
+        [
+          "candidate",
+          "first_repair",
+          "disabled"
+        ],
+        [
+          "first_repair",
+          "candidate",
+          "disabled"
+        ],
+        [
+          "disabled",
+          "first_repair",
+          "candidate"
+        ]
+      ],
+      "timings_ms": {
+        "candidate": {
+          "samples": [
+            50.754471,
+            60.091313,
+            64.933475,
+            58.971559,
+            54.655083,
+            54.695542,
+            63.507197,
+            57.104006,
+            57.362212
+          ],
+          "median": 57.362212,
+          "minimum": 50.754471,
+          "maximum": 64.933475,
+          "mad": 2.707129000000002
+        },
+        "first_repair": {
+          "samples": [
+            54.492026,
+            59.681698,
+            60.473054,
+            60.59772,
+            61.796171,
+            56.942126,
+            62.043245,
+            59.384473,
+            56.072896
+          ],
+          "median": 59.681698,
+          "minimum": 54.492026,
+          "maximum": 62.043245,
+          "mad": 2.114473000000004
+        },
+        "disabled": {
+          "samples": [
+            65.780985,
+            68.15275,
+            68.407732,
+            65.037168,
+            68.147138,
+            63.644599,
+            66.385663,
+            66.838114,
+            62.937737
+          ],
+          "median": 66.385663,
+          "minimum": 62.937737,
+          "maximum": 68.407732,
+          "mad": 1.7614750000000043
+        }
+      },
+      "candidate_over_first_repair": 0.9611357237188527,
+      "paired_sign_p": 1.0
+    },
+    {
+      "name": "gzip-m64-O2",
+      "source_sha256": "18a7a1d5dc782cbfe623ded7eb4d20bebcf75f3613b301f3306c3ec968a8db2b",
+      "flags": [
+        "-m64",
+        "-O2"
+      ],
+      "commands": {
+        "first_repair": [
+          "/home/user/lccc/target/backlog-next50/pre-proof-followup/lccc",
+          "-std=gnu17",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-m64",
+          "-O2",
+          "-fno-lto",
+          "-c",
+          "tests/benchmark/programs/gzip_longest_match.c",
+          "-o",
+          "/tmp/lccc-followup-cost-dsm889zj/gzip-m64-O2-first_repair.o"
+        ],
+        "candidate": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-std=gnu17",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-m64",
+          "-O2",
+          "-fno-lto",
+          "-c",
+          "tests/benchmark/programs/gzip_longest_match.c",
+          "-o",
+          "/tmp/lccc-followup-cost-dsm889zj/gzip-m64-O2-candidate.o"
+        ],
+        "disabled": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-std=gnu17",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-m64",
+          "-O2",
+          "-fno-lto",
+          "-c",
+          "tests/benchmark/programs/gzip_longest_match.c",
+          "-o",
+          "/tmp/lccc-followup-cost-dsm889zj/gzip-m64-O2-disabled.o"
+        ]
+      },
+      "object_sha256": {
+        "first_repair": "e354611ff03a97b3ae995cdd93aeac0d085b5bc3d72441d0e027b470e9bb893b",
+        "candidate": "e354611ff03a97b3ae995cdd93aeac0d085b5bc3d72441d0e027b470e9bb893b",
+        "disabled": "e354611ff03a97b3ae995cdd93aeac0d085b5bc3d72441d0e027b470e9bb893b"
+      },
+      "orders_including_warmup": [
+        [
+          "first_repair",
+          "candidate",
+          "disabled"
+        ],
+        [
+          "candidate",
+          "disabled",
+          "first_repair"
+        ],
+        [
+          "disabled",
+          "first_repair",
+          "candidate"
+        ],
+        [
+          "disabled",
+          "first_repair",
+          "candidate"
+        ],
+        [
+          "disabled",
+          "candidate",
+          "first_repair"
+        ],
+        [
+          "candidate",
+          "first_repair",
+          "disabled"
+        ],
+        [
+          "first_repair",
+          "disabled",
+          "candidate"
+        ],
+        [
+          "first_repair",
+          "candidate",
+          "disabled"
+        ],
+        [
+          "first_repair",
+          "disabled",
+          "candidate"
+        ],
+        [
+          "disabled",
+          "first_repair",
+          "candidate"
+        ]
+      ],
+      "timings_ms": {
+        "candidate": {
+          "samples": [
+            208.850692,
+            205.246598,
+            208.107029,
+            255.039661,
+            219.654481,
+            216.495952,
+            221.758367,
+            209.762629,
+            208.182277
+          ],
+          "median": 209.762629,
+          "minimum": 205.246598,
+          "maximum": 255.039661,
+          "mad": 4.516030999999998
+        },
+        "first_repair": {
+          "samples": [
+            206.623747,
+            204.582311,
+            206.108836,
+            212.109111,
+            215.274024,
+            234.163266,
+            209.401554,
+            208.419972,
+            212.822445
+          ],
+          "median": 209.401554,
+          "minimum": 204.582311,
+          "maximum": 234.163266,
+          "mad": 3.292718000000008
+        },
+        "disabled": {
+          "samples": [
+            203.446118,
+            202.041755,
+            197.307344,
+            206.608248,
+            235.982809,
+            214.356086,
+            219.225146,
+            211.181574,
+            203.236768
+          ],
+          "median": 206.608248,
+          "minimum": 197.307344,
+          "maximum": 235.982809,
+          "mad": 4.573326000000009
+        }
+      },
+      "candidate_over_first_repair": 1.0017243186265943,
+      "paired_sign_p": 0.1796875
+    },
+    {
+      "name": "expat-m64-O2",
+      "source_sha256": "a076b1823869765011658d56ec090b22102e2ba7a5bbdf4cd0b6bdd0d774cf35",
+      "flags": [
+        "-m64",
+        "-O2"
+      ],
+      "commands": {
+        "first_repair": [
+          "/home/user/lccc/target/backlog-next50/pre-proof-followup/lccc",
+          "-std=gnu17",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-m64",
+          "-O2",
+          "-fno-lto",
+          "-c",
+          "tests/benchmark/programs/expat_xml_scan.c",
+          "-o",
+          "/tmp/lccc-followup-cost-dsm889zj/expat-m64-O2-first_repair.o"
+        ],
+        "candidate": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-std=gnu17",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-m64",
+          "-O2",
+          "-fno-lto",
+          "-c",
+          "tests/benchmark/programs/expat_xml_scan.c",
+          "-o",
+          "/tmp/lccc-followup-cost-dsm889zj/expat-m64-O2-candidate.o"
+        ],
+        "disabled": [
+          "/home/user/lccc/target/fastbuild/lccc",
+          "-std=gnu17",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-m64",
+          "-O2",
+          "-fno-lto",
+          "-c",
+          "tests/benchmark/programs/expat_xml_scan.c",
+          "-o",
+          "/tmp/lccc-followup-cost-dsm889zj/expat-m64-O2-disabled.o"
+        ]
+      },
+      "object_sha256": {
+        "first_repair": "1e0bccba3b5fb735eda19a985df9bf8d925933721f44b0491c2b7f12c118d102",
+        "candidate": "1e0bccba3b5fb735eda19a985df9bf8d925933721f44b0491c2b7f12c118d102",
+        "disabled": "1e0bccba3b5fb735eda19a985df9bf8d925933721f44b0491c2b7f12c118d102"
+      },
+      "orders_including_warmup": [
+        [
+          "first_repair",
+          "candidate",
+          "disabled"
+        ],
+        [
+          "first_repair",
+          "disabled",
+          "candidate"
+        ],
+        [
+          "first_repair",
+          "candidate",
+          "disabled"
+        ],
+        [
+          "first_repair",
+          "candidate",
+          "disabled"
+        ],
+        [
+          "disabled",
+          "candidate",
+          "first_repair"
+        ],
+        [
+          "disabled",
+          "candidate",
+          "first_repair"
+        ],
+        [
+          "candidate",
+          "disabled",
+          "first_repair"
+        ],
+        [
+          "candidate",
+          "disabled",
+          "first_repair"
+        ],
+        [
+          "first_repair",
+          "candidate",
+          "disabled"
+        ],
+        [
+          "first_repair",
+          "candidate",
+          "disabled"
+        ]
+      ],
+      "timings_ms": {
+        "candidate": {
+          "samples": [
+            104.236271,
+            99.940418,
+            98.500054,
+            96.69387,
+            97.09437,
+            96.541097,
+            97.509516,
+            100.603085,
+            96.448609
+          ],
+          "median": 97.509516,
+          "minimum": 96.448609,
+          "maximum": 104.236271,
+          "mad": 0.9905380000000008
+        },
+        "first_repair": {
+          "samples": [
+            106.500592,
+            102.99747,
+            98.026325,
+            97.845734,
+            98.937013,
+            97.448708,
+            101.001734,
+            98.248028,
+            97.159688
+          ],
+          "median": 98.248028,
+          "minimum": 97.159688,
+          "maximum": 106.500592,
+          "mad": 0.7993200000000087
+        },
+        "disabled": {
+          "samples": [
+            98.030703,
+            103.825837,
+            96.398551,
+            95.789995,
+            96.249334,
+            96.276661,
+            96.671953,
+            97.405331,
+            98.68037
+          ],
+          "median": 96.671953,
+          "minimum": 95.789995,
+          "maximum": 103.825837,
+          "mad": 0.7333780000000019
+        }
+      },
+      "candidate_over_first_repair": 0.9924831875505938,
+      "paired_sign_p": 0.1796875
+    }
+  ]
+}

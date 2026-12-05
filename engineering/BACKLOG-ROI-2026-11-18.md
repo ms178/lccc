@@ -5,7 +5,108 @@ Scope: the performance worklist, not a replacement for the conformance roadmap i
 `4d8fd153fd4d1c7f1ea21182f95a520b6e48b063` (PR #1198). The
 [Nov 10 dynamic sweep](BACKLOG-ROI-DYNAMIC-2026-11-10.md) protects existing
 contracts; 16 passing ratchets did not close 16 performance projects. This is a
-new ranking. No production optimizer change or compiler speedup is claimed.
+historical ranking. That screen made no production optimizer change or
+compiler-speedup claim; the current remeasurement below keeps its provenance separate.
+
+## Next-50 remeasurement: do not reuse the November ranking unchanged
+
+The next-50 campaign rebased on merged main `dfb6a4e523fa0aa6e92cb0746b3d8571cbd3f357`
+and remeasured the shortlist at source head `f3326097bdd9b6361c609e9ced9b5d48f2f82a5f`. The
+[raw exact-trio receipt](evidence/backlog-next50/hosted-f3326097bdd9-library_roi.json) and
+[verified manifest](evidence/backlog-next50/hosted-f3326097bdd9-receipt-manifest.json)
+retain every command, output, compiler/source/executable hash, shuffled round,
+outlier and timing-quality warning. GCC **16.2.0**, Clang **23.1.6** and
+authenticated Intel-PPA ICX **2026.2.1** all compile and execute these rows.
+No nearby-version substitution or stencil exception is used.
+
+Host: **INTEL(R) XEON(R) PLATINUM 8573C**, virtualized, CPU 0
+pinned, default target **`-O2`**, nine randomized paired rounds and two
+excluded warmups, seed 20260810. This is **not** the physical 14700KF, and
+it is not a same-host/same-flag trend comparison with the November `-march=x86-64-v3`
+screen. PMU counters are unavailable. The ratios below are paired medians
+**LCCC/reference** (lower is better), not speedups attributable to this PR.
+
+### Six original controls (retained, including short/noisy measurements)
+
+| Workload | LCCC median | vs GCC | vs Clang | vs ICX |
+|---|---:|---:|---:|---:|
+| `zlib_ng_compare256` | 6.73 ms | 0.975 | 1.337 | 1.174 |
+| `zlib_ng_huffman_heap` | 157.14 ms | 0.889 | 0.984 | 0.951 |
+| `gzip_longest_match` | 148.22 ms | 0.950 | 1.025 | 1.332 |
+| `lz4_compress` | 2.46 ms | 0.984 | 0.936 | 0.954 |
+| `expat_xml_scan` | 43.06 ms | 1.067 | 1.132 | 0.961 |
+| `sqlite_vdbe_serial` | 17.36 ms | 1.071 | 1.053 | 0.937 |
+
+### Separate duration controls (not extra delivered effects)
+
+The original compare256/LZ4/SQLite durations were below 20 ms for every
+compiler. The separate variants keep the C kernels and input distributions
+unchanged, increasing only `PASSES` to 65,536 / 3,072 / 2,048 respectively.
+Original rows are neither replaced nor blended with these into a new claim.
+All three duration variants are mandatory in the exact-trio ROI job; the
+generic benchmark shard partition remains unchanged. A changed compile-time
+pass count can itself change optimization/layout decisions; these are separately
+compiled controls, not a claim that the original executable was merely timed longer.
+
+| Workload | LCCC median | vs GCC | vs Clang | vs ICX |
+|---|---:|---:|---:|---:|
+| `zlib_ng_compare256_scaled` | 39.51 ms | 0.991 | 1.369 | 1.186 |
+| `lz4_compress_scaled` | 52.17 ms | 1.004 | 0.793 | 0.990 |
+| `sqlite_vdbe_serial_scaled` | 130.10 ms | 1.083 | 1.066 | 0.938 |
+
+Paired 95% bootstrap intervals for the scaled rows (descriptive, not
+multiplicity-adjusted discoveries):
+
+- `zlib_ng_compare256_scaled`: gcc [0.981, 1.012]; clang [1.354, 1.410]; icx [1.161, 1.207].
+- `lz4_compress_scaled`: gcc [0.962, 1.011]; clang [0.762, 0.806]; icx [0.964, 1.027].
+- `sqlite_vdbe_serial_scaled`: gcc [1.081, 1.093]; clang [1.046, 1.071]; icx [0.934, 0.946].
+
+All original compare256/LZ4/SQLite arms still carry the **below-20-ms** quality
+warning; every scaled-arm median is now at least 28.76 ms. MAD outliers remain
+in the raw samples: Huffman LCCC (one), gzip LCCC/Clang (two/one), original
+LZ4 GCC (two), Expat ICX (one), original SQLite LCCC/GCC (one each), scaled
+compare256 ICX (one), and scaled SQLite GCC (two). None were dropped. These
+are timing-quality notes, not compiler diagnostics; compilation is warning-free.
+
+### Revised work order and attribution boundaries
+
+1. **Match extension remains a measured investigation, not a closed project.**
+   Use the scaled compare256 result against Clang/ICX and the independent
+   long-enough gzip row before choosing another unroll/first-mismatch rule.
+   A useful gap against ICX is not erased by parity or a win against GCC.
+   No large/dynamic scan optimization is claimed by bounded literal folds.
+2. **Parser/serial decoding remains a separate scalar opportunity.** Price
+   SQLite from its scaled row and Expat from its own input shape; neither
+   is full VDBE dispatch or an entire database/parser application. Retain
+   legal/malformed input, bounds and sign/width controls before tuning.
+3. **Do not carry forward the 20.7% Huffman comparator deficit as current.**
+   Inliner/comparator work is already in the rebased compiler; the fresh
+   row sizes the residual gap in this envelope. This is not a causal A/B
+   attribution to that earlier work or to the 50 library rules.
+4. **MB-20 remains a new profiling/ownership task.** The old inclusive shares
+   and two common-prefix samples do not license a decode/liveness cache.
+   Exact artifacts, semantic invalidation and a fresh-solver control stay
+   prerequisites. The stack-bounded image-provenance helper measured in
+   this campaign is not that cache, and its model timings do not close MB-20.
+5. **GP-18 and the broader backend/runtime programmes stay open.** Existing
+   builtins/inliner/register-home features are inventoried before counting
+   another effect. No alias, ISA width, fixture or measurement variant is
+   counted as another delivered rule.
+
+The [next-50 ledger](../docs/reviews/backlog-next50-ledger.md) has 50 distinct
+bounded rules with baseline witnesses and same-source disabled controls.
+Those microkernel gains are real within the stated experiment, but the six
+local base/candidate application-shaped controls show **no attributable
+application improvement**. Four compiler-cost TUs and three scaled workload
+executables also remain byte-identical between the first repaired and
+final-proof compiler revisions; their noisy local paired timings are not
+codegen changes. All earlier red/noisy/adverse receipts remain available.
+
+The ten-item table and profiling sections below are retained as historical
+research and acceptance protocols, not assertions that those old gaps or
+missing-feature hypotheses still reproduce unchanged.
+
+## Historical November decision and protocol
 
 **Decision.** Start with bounded match extension and the heap comparator:
 we have current, output-checked runtime gaps and concrete compiler witnesses for
