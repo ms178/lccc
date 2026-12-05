@@ -84,6 +84,21 @@ struct BinOpDef {
     rhs: Operand,
 }
 
+/// The rings a `Cmp` can be narrowed *out of*: any integer at least as wide as
+/// 32 bits.  C's integer promotion lands `(uint16_t)a < (uint16_t)b` in I32,
+/// so a 32-bit compare is as much a narrowing candidate as a 64-bit one.
+fn is_wide_cmp_ring(ty: IrType) -> bool {
+    ty.is_integer() && ty.size() >= 4
+}
+
+/// Source rings an operation may be narrowed out of.  Same rule as
+/// [`is_wide_cmp_ring`]: `is_widen` records cast sources with this predicate,
+/// so the two have to agree or the compare rule never sees a 32-bit
+/// zero-extension.
+fn is_wide_op_ring(ty: IrType) -> bool {
+    is_wide_cmp_ring(ty)
+}
+
 /// True when narrowing `op` to the signed type `target` would turn a wrap
 /// the source defines into an overflow the optimizer may assume away (see
 /// "The ring a narrowed operation lands in" in the module header).
@@ -167,12 +182,8 @@ pub(crate) fn narrow_function(func: &mut IrFunction) -> usize {
     // multi-pass analysis if none exist.
     let has_narrowable = func.blocks.iter().any(|block| {
         block.instructions.iter().any(|inst| match inst {
-            Instruction::BinOp { ty, .. } => {
-                matches!(ty, IrType::I64 | IrType::U64)
-            }
-            Instruction::Cmp { ty, .. } => {
-                matches!(ty, IrType::I64 | IrType::U64)
-            }
+            Instruction::BinOp { ty, .. } => is_wide_op_ring(*ty),
+            Instruction::Cmp { ty, .. } => is_wide_cmp_ring(*ty),
             _ => false,
         })
     });
@@ -196,7 +207,7 @@ pub(crate) fn narrow_function(func: &mut IrFunction) -> usize {
             } = inst
             {
                 let is_widen = from_ty.is_integer()
-                    && (*to_ty == IrType::I64 || *to_ty == IrType::U64)
+                    && is_wide_op_ring(*to_ty)
                     && from_ty.size() < to_ty.size();
                 if is_widen {
                     let id = dest.0 as usize;
@@ -1018,7 +1029,7 @@ fn narrow_cmps(func: &mut IrFunction, widen_map: &[Option<CastInfo>]) -> usize {
                 ty,
             } = inst
             {
-                if !(*ty == IrType::I64 || *ty == IrType::U64) {
+                if !is_wide_cmp_ring(*ty) {
                     continue;
                 }
 
@@ -1060,9 +1071,35 @@ fn narrow_cmps(func: &mut IrFunction, widen_map: &[Option<CastInfo>]) -> usize {
                     IrCmpOp::Ult | IrCmpOp::Ule | IrCmpOp::Ugt | IrCmpOp::Uge
                 );
 
-                if is_signed_cmp && narrow_ty.is_unsigned() {
+                // `narrow_ty` is the ring both operands were widened FROM.
+                // A signed compare over two zero-extensions of an unsigned
+                // ring is that ring's unsigned compare (see
+                // `signed_cmp_over_zero_extensions_is_unsigned`), so it is
+                // allowed; anything else must keep the extension kind the
+                // comparison's signedness demands.
+                let signed_over_unsigned = is_signed_cmp
+                    && narrow_ty.is_unsigned()
+                    && signed_cmp_over_zero_extensions_is_unsigned(*op);
+                if is_signed_cmp && narrow_ty.is_unsigned() && !signed_over_unsigned {
                     continue;
                 }
+                // The verdict is the ring's UNSIGNED comparison, so the
+                // predicate has to move with it: `Slt` of two zero-extended
+                // values is `Ult` in the ring they came from.  Narrowing the
+                // width while KEEPING the signed predicate would compare the
+                // truncated values as signed, which disagrees wherever the
+                // ring's top bit is set (`(uint16_t)40000 <= x`).
+                let narrowed_op = if signed_over_unsigned {
+                    match op {
+                        IrCmpOp::Slt => IrCmpOp::Ult,
+                        IrCmpOp::Sle => IrCmpOp::Ule,
+                        IrCmpOp::Sgt => IrCmpOp::Ugt,
+                        IrCmpOp::Sge => IrCmpOp::Uge,
+                        _ => *op,
+                    }
+                } else {
+                    *op
+                };
                 if is_unsigned_cmp && narrow_ty.is_signed() {
                     continue;
                 }
@@ -1096,6 +1133,7 @@ fn narrow_cmps(func: &mut IrFunction, widen_map: &[Option<CastInfo>]) -> usize {
                 *lhs = new_lhs;
                 *rhs = new_rhs;
                 *ty = narrow_ty;
+                *op = narrowed_op;
                 let _ = dest;
                 changes += 1;
             }
@@ -1103,6 +1141,35 @@ fn narrow_cmps(func: &mut IrFunction, widen_map: &[Option<CastInfo>]) -> usize {
     }
 
     changes
+}
+
+/// A signed comparison of values that BOTH arrived by zero-extension from the
+/// same unsigned ring is an unsigned comparison in that ring.
+///
+/// Zero-extension is the identity embedding `[0, 2^|T|) -> [0, 2^W)`, and
+/// signed and unsigned order agree on non-negative values, so for `x`, `y` in
+/// the ring `T`
+///
+/// ```text
+/// zext(x):W  Slt  zext(y):W   <=>   x <u y
+/// ```
+///
+/// and likewise for `Sle`/`Sgt`/`Sge`.  The premise that BOTH sides are
+/// zero-extended is load-bearing: with only one side extended (or a constant
+/// outside the ring) the wide operand can exceed `2^|T|` and the orderings
+/// diverge, which is why the callers refuse a mixed pair before asking.
+///
+/// C's integer promotion is what makes this the common case rather than a
+/// curiosity: `(uint16_t)a < (uint16_t)b` is emitted as exactly this signed
+/// compare over two zero-extensions, so refusing it (as the old
+/// `is_signed_cmp && narrow_ty.is_unsigned()` guard did) left every narrow
+/// unsigned comparison in the program widened into a wider register file, two
+/// `movzwl` and a 32-bit compare where one `cmpw` would do.
+fn signed_cmp_over_zero_extensions_is_unsigned(op: IrCmpOp) -> bool {
+    matches!(
+        op,
+        IrCmpOp::Slt | IrCmpOp::Sle | IrCmpOp::Sgt | IrCmpOp::Sge
+    )
 }
 
 /// Check whether an operand was widened from a type matching the target_ty
