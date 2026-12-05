@@ -564,6 +564,13 @@ impl<'a> ExprTypeChecker<'a> {
                         }
                     }
 
+                    if name == "__builtin_complex" && self.symbols.lookup(name).is_none() {
+                        return args
+                            .first()
+                            .and_then(|arg| self.infer_expr_ctype(arg))
+                            .and_then(|ty| super::builtins::complex_constructor_type(&ty));
+                    }
+
                     if let Some(ct) = self.infer_c2y_builtin_ctype(name, args) {
                         return Some(ct);
                     }

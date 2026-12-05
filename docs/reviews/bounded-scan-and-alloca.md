@@ -51,6 +51,12 @@ The pointer-IV gate checks its original single-counter shape with unrolling
 isolated, then separately proves paired indices in the default unrolled code.
 Cross execution checks values, not speed.
 
+Cloned steps now retain instruction-parallel source spans and inline-instance
+IDs from both the latch and header. Synthesized phi copies receive unknown
+provenance rather than a fabricated line, and the final instruction-for-
+instruction latch retains its original records. Factors 2/4/8, partially
+tracked blocks and compact returns are explicit metadata-verifier controls.
+
 `measure_bounded_scan.py` uses one GCC-built driver object for all arms,
 randomized paired rounds on one pinned CPU, exact checksums and guarded loads
 before timing, and early/late/equal/mixed distributions. It records compiler
@@ -97,6 +103,15 @@ byte-identical to main; their timing fluctuations do not establish a speedup.
 ICX objects use the vendor link driver for their required Intel runtime, while
 all scan arms retain the same GCC-built timing and guard helper objects.
 
+A later Intel Xeon address-cost screen compared the current body, main, GCC,
+Clang, displacement addressing and an exit-only index in 11 paired rounds.
+Every arm passed exhaustive values and protected tails. Displacement changes
+were within the measured noise; the exit-only index regressed late/equal
+paired medians by 11.2%/4.6%. Neither alternative was integrated. Narrow
+unsigned indices still require a no-wrap proof before pointer-width address
+rewrites; a shorter assembly sequence is not evidence that the rewrite is
+legal or profitable.
+
 ## Keep alloca checking and lowering in the same context
 
 The aligned stack-allocation spellings already existed, but their argument
@@ -112,6 +127,32 @@ conversion rather than interpreting floating-point bits as an integer. The
 backend's dynamic-allocation machinery is unchanged. Local object/nested
 function shadows and declared bare `alloca` retain ordinary binding; this does
 not introduce a new exception for user definitions with reserved names.
+
+Complex immediates use a conversion-specific real/imaginary projection, not a
+fake scalar `IrConst` for the complex expression. Component casts round in
+their actual format. Finite products and quotients use exact dyadic integers
+and rational division, sharing the decimal parser's one-rounding primitive;
+this preserves cancellation and avoids overflowing an intermediate squared
+denominator. A small component cache stores successes and refusals so nested
+products cannot cause exponential work. The regression's independent Python
+`Fraction` oracle amplifies one-ulp errors into invalid alignments. Non-finite
+arithmetic, zero division and unproved discarded computations stay refused;
+this is not a general complex constant-expression implementation.
+
+The same review found a runtime size bug hidden by simple function-return
+witnesses: direct complex arithmetic produced a pair's address, which the
+alloca path treated as a numeric size. It now evaluates the expression once,
+loads its real component and then converts to `size_t`. GNU complex
+construction also now has an argument-dependent semantic type and uses the
+shared target layout/stores, including 24-byte i686 and 32-byte 64-bit complex
+long double. Invalid component types/arity produce diagnostics rather than
+an unchecked fallback. Wide low bits, signed zero, NaN/infinity separation,
+effects, computed sizes and static type/layout queries have independent
+controls. The freestanding AArch64/RISC-V witnesses use the small, pinned
+[compiler-rt test runtime](../../tests/regression/fixtures/compiler_rt_quad/README.md)
+built by the exact Clang oracle; they do not skip long-double conversions
+because the sandbox lacks a target libc. Those runs establish correctness,
+not native non-x86 profitability or nondefault floating-environment behavior.
 
 The alignment verdict is carried from sema to lowering. This matters at O0:
 `__builtin_constant_p(const_object)` can select a different arm in an immediate

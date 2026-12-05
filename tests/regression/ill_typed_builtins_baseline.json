@@ -93,8 +93,6 @@
     "__builtin_clzl -O2",
     "__builtin_clzll -O0",
     "__builtin_clzll -O2",
-    "__builtin_complex -O0",
-    "__builtin_complex -O2",
     "__builtin_conj -O0",
     "__builtin_conj -O2",
     "__builtin_conjf -O0",

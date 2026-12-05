@@ -100,6 +100,26 @@ __attribute__((noinline)) static int run(size_type n)
     CHECK_ALLOC(__builtin_alloca_with_align_and_max(requested(n), 1U << 12, 1 << 14), 512);
     CHECK_ALLOC(__builtin_alloca_with_align_and_max(requested(n), 512.5, 3.5), 64);
     CHECK_ALLOC(__builtin_alloca_with_align(requested(n), 512.5L), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n), 512.5 + 3.0i), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n), 512.5f + 3.0fi), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n), 512.5L + 3.0Li), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n), (_Complex double)512), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n),
+                (_Complex float)(16777217.0 + 1.0i) - 16776704.0), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n),
+                (9007199254740993.0L + 3.0Li) - 9007199254740481.0L), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n), 4.0i * -128.0i), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n),
+                (1024.0 + 4.0i) / (2.0 + 0.0i)), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n), __imag__(3.0 + 512.0i)), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n),
+                (512.0 + 1024.0i) / (1.0 + 2.0i)), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n),
+                ((134217729.0 + 134217728.0i) * (134217727.0 + 134217728.0i)) + 513.0), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(requested(n),
+                __builtin_complex(512.0, (double)n)), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align_and_max(requested(n), 512,
+                __builtin_complex(3.5, (double)n)), 64);
 #if __OPTIMIZE__
     {
         static const unsigned int optimized_alignment = 512;
@@ -108,6 +128,11 @@ __attribute__((noinline)) static int run(size_type n)
     }
 #endif
 #endif
+    /* Complex runtime sizes discard the imaginary VALUE, not evaluation of
+     * the request. The same once-only and byte/sentinel checks apply. */
+    CHECK_ALLOC(__builtin_alloca_with_align((_Complex double)requested(n) + 99.0i, 512), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(__builtin_complex((double)requested(n), 99.0), 512), 64);
+    CHECK_ALLOC(__builtin_alloca_with_align(__builtin_complex((long double)requested(n), 99.0L), 512), 64);
     /* size_t conversion must happen before DynAlloca, not use FP bit images. */
     {
         unsigned int before = calls;

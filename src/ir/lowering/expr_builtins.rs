@@ -585,6 +585,17 @@ impl Lowerer {
         let from_ty = self.get_expr_type(size_expr);
         let from_ct = self.expr_ctype(size_expr);
         let size = self.lower_expr(size_expr);
+        let (size, from_ty, from_ct) = if from_ct.is_complex() {
+            // The complex IR value is an ADDRESS of two components, not
+            // the numeric size. Evaluate the complete expression once, then
+            // load its real component before the formal size_t conversion.
+            let ptr = self.operand_to_value(size);
+            let real = self.load_complex_real(ptr, &from_ct);
+            let component = from_ct.complex_component_type();
+            (real, IrType::from_ctype(&component), component)
+        } else {
+            (size, from_ty, from_ct)
+        };
         let size = self.convert_scalar_ctype(size, from_ty, &from_ct, &size_ct);
         let dest = self.fresh_value();
         self.emit(Instruction::DynAlloca {
@@ -2372,48 +2383,28 @@ impl Lowerer {
 
     /// Lower __builtin_complex(real, imag): construct a complex value on the stack.
     fn lower_complex_construct(&mut self, args: &[Expr]) -> Option<Operand> {
-        if args.len() < 2 {
+        let [real, imag] = args else {
+            self.emit_error(
+                "__builtin_complex requires two arguments",
+                args.first().map_or(Span::dummy(), Expr::span),
+            );
             return Some(Operand::Const(IrConst::I64(0)));
-        }
-        let real_val = self.lower_expr(&args[0]);
-        let imag_val = self.lower_expr(&args[1]);
-        let arg_ty = self.get_expr_type(&args[0]);
-        let (comp_ty, complex_size, comp_size) = if arg_ty == IrType::F32 {
-            (IrType::F32, 8usize, 4usize)
-        } else {
-            (IrType::F64, 16usize, 8usize)
         };
-        let alloca = self.fresh_value();
-        self.emit(Instruction::Alloca {
-            dest: alloca,
-            ty: IrType::Ptr,
-            size: complex_size,
-            align: 16,
-            volatile: false,
-            semantic_volatile: false,
-        });
-        self.emit(Instruction::Store {
-            volatile: false,
-            val: real_val,
-            ptr: alloca,
-            ty: comp_ty,
-            seg_override: AddressSpace::Default,
-        });
-        let imag_ptr = self.fresh_value();
-        self.emit(Instruction::GetElementPtr {
-            dest: imag_ptr,
-            base: alloca,
-            offset: Operand::Const(IrConst::I64(comp_size as i64)),
-            ty: IrType::I8,
-        });
-        self.emit(Instruction::Store {
-            volatile: false,
-            val: imag_val,
-            ptr: imag_ptr,
-            ty: comp_ty,
-            seg_override: AddressSpace::Default,
-        });
-        Some(Operand::Value(alloca))
+        let component = self.expr_ctype(real);
+        let Some(ctype) = builtins::complex_constructor_type(&component)
+            .filter(|_| self.expr_ctype(imag) == component)
+        else {
+            self.emit_error("invalid component types for __builtin_complex", real.span());
+            return Some(Operand::Const(IrConst::I64(0)));
+        };
+        let real = self.lower_expr(real);
+        let imag = self.lower_expr(imag);
+        // Use the same target layout and stores as every other complex value.
+        // The old double fallback truncated long double components and used
+        // 16 bytes even when the target's complex object needs 24 or 32.
+        let slot = self.alloca_complex(&ctype);
+        self.store_complex_parts(slot, real, imag, &ctype);
+        Some(Operand::Value(slot))
     }
 
     /// Native vectors, including nested GNU builtin results and equal-width

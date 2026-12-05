@@ -769,12 +769,19 @@ fn apply(func: &mut IrFunction, plan: EarlyExitPlan) {
                 *false_label = next_target;
             }
         }
+        let (source_spans, source_inline_ids) = step_provenance(
+            &func.blocks[plan.header],
+            &func.blocks[plan.latch],
+            plan.first_non_phi,
+            &plan.latch_step_indices,
+            step_const_copies[j].0.len(),
+        );
         new_blocks.push(BasicBlock {
             label: step_labels[j],
             instructions: insts,
             terminator: term,
-            source_spans: Vec::new(),
-            source_inline_ids: Vec::new(),
+            source_spans,
+            source_inline_ids,
         });
     }
 
@@ -816,8 +823,8 @@ fn apply(func: &mut IrFunction, plan: EarlyExitPlan) {
     let mut new_latch_term = latch_term;
     replace_values_in_terminator_map(&mut new_latch_term, &final_latch_map);
     func.blocks[plan.latch].instructions = new_latch_insts;
-    func.blocks[plan.latch].source_spans.clear();
-    func.blocks[plan.latch].source_inline_ids.clear();
+    // The last latch is an instruction-for-instruction clone; its original
+    // line and inline provenance remain parallel and must not be erased.
     func.blocks[plan.latch].terminator = new_latch_term;
 
     // Repair early_exit and normal_exit phis and dominance-scoped uses.
@@ -839,6 +846,47 @@ fn apply(func: &mut IrFunction, plan: EarlyExitPlan) {
     if plan.compact_return {
         specialize_returns(func, plan.early_exit_bi, &step_labels);
     }
+}
+
+/// An intermediate step contains the preceding latch work, synthesized
+/// constant-phi copies, then the header work. Copy the corresponding debug
+/// records in that same order rather than silently losing all cloned lines.
+fn step_provenance(
+    header: &BasicBlock,
+    latch: &BasicBlock,
+    first_non_phi: usize,
+    latch_steps: &[usize],
+    constant_copies: usize,
+) -> (Vec<Span>, Vec<u32>) {
+    if !header.spans_parallel() && !latch.spans_parallel() {
+        return (Vec::new(), Vec::new());
+    }
+    let inline = header.inline_ids_parallel() || latch.inline_ids_parallel();
+    let count = latch_steps.len() + constant_copies + header.instructions.len() - first_non_phi;
+    let mut spans = Vec::with_capacity(count);
+    let mut ids = if inline {
+        Vec::with_capacity(count)
+    } else {
+        Vec::new()
+    };
+    let records = latch_steps
+        .iter()
+        .map(|&i| (latch.span_at(i), latch.inline_id_at(i)))
+        .chain(std::iter::repeat_n(
+            (Span::dummy(), crate::ir::instruction::NO_INLINE_INSTANCE),
+            constant_copies,
+        ))
+        .chain(
+            (first_non_phi..header.instructions.len())
+                .map(|i| (header.span_at(i), header.inline_id_at(i))),
+        );
+    for (span, id) in records {
+        spans.push(span);
+        if inline {
+            ids.push(id);
+        }
+    }
+    (spans, ids)
 }
 
 /// Duplicate at most 24 scalar instructions, only on already-guarded return
@@ -1406,6 +1454,92 @@ mod tests {
                 assert_eq!(super::super::unroll_early_exit_loops(&mut f, config), 0);
             }
         }
+    }
+
+    #[test]
+    fn cloned_steps_and_final_latch_preserve_line_and_inline_provenance() {
+        for factor in [2, 4, 8] {
+            let mut f = compare_loop(256, false, false);
+            f.debug_inline_instances = (0..2)
+                .map(|i| crate::ir::module::DebugInlineInstance {
+                    callee: format!("reader{i}"),
+                    call_span: Span::new(1, 2, 1),
+                    decl_span: Span::new(3, 4, 1),
+                    parent: None,
+                    declared_inline: true,
+                })
+                .collect();
+            for bi in [1, 2, 3] {
+                let b = &mut f.blocks[bi];
+                b.source_spans = (0..b.instructions.len())
+                    .map(|ii| {
+                        let start = (bi * 100 + ii) as u32;
+                        Span::new(start, start + 1, 1)
+                    })
+                    .collect();
+                b.source_inline_ids = (0..b.instructions.len())
+                    .map(|ii| (ii % 2) as u32)
+                    .collect();
+            }
+            let header = f.blocks[1].clone();
+            let latch = f.blocks[2].clone();
+            let expected_spans: Vec<_> = latch.source_spans[..3]
+                .iter()
+                .chain(&header.source_spans[3..])
+                .copied()
+                .collect();
+            let expected_ids: Vec<_> = latch.source_inline_ids[..3]
+                .iter()
+                .chain(&header.source_inline_ids[3..])
+                .copied()
+                .collect();
+            assert_eq!(
+                super::super::unroll_early_exit_loops(
+                    &mut f,
+                    Config {
+                        max_factor: factor,
+                        compact_return: true,
+                        require_compact_return: true,
+                    }
+                ),
+                1
+            );
+            let steps: Vec<_> = f
+                .blocks
+                .iter()
+                .filter(|b| {
+                    b.label.0 >= 5
+                        && b.instructions
+                            .iter()
+                            .any(|i| matches!(i, Instruction::Load { .. }))
+                })
+                .collect();
+            assert_eq!(steps.len(), factor - 1);
+            for b in steps {
+                assert_eq!(b.source_spans, expected_spans);
+                assert_eq!(b.source_inline_ids, expected_ids);
+            }
+            assert_eq!(f.blocks[2].source_spans, latch.source_spans);
+            assert_eq!(f.blocks[2].source_inline_ids, latch.source_inline_ids);
+            let mut violations = Vec::new();
+            crate::passes::verify::verify_function(&f, "early_exit_debug", &mut violations);
+            assert!(violations.is_empty(), "{violations:?}");
+        }
+    }
+
+    #[test]
+    fn step_provenance_handles_synthetic_and_partially_untracked_work() {
+        let mut f = compare_loop(256, false, false);
+        assert_eq!(
+            step_provenance(&f.blocks[1], &f.blocks[2], 3, &[0, 1, 2], 2),
+            (Vec::new(), Vec::new())
+        );
+        f.blocks[2].source_spans = vec![Span::new(11, 12, 2); 4];
+        let (spans, ids) = step_provenance(&f.blocks[1], &f.blocks[2], 3, &[0, 1, 2], 2);
+        assert_eq!(spans.len(), 9);
+        assert_eq!(&spans[..3], &[Span::new(11, 12, 2); 3]);
+        assert!(spans[3..].iter().all(|s| *s == Span::dummy()));
+        assert!(ids.is_empty());
     }
 
     #[test]

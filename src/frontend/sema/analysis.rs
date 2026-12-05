@@ -8799,11 +8799,7 @@ dereference it before applying '->' to it?"
             named_constants_only: !self.optimize_builtin_constants,
             ..self.sema_const_eval()
         };
-        let constant = |arg: &Expr| {
-            let ty = self.expr_type_checker().infer_expr_ctype(arg)?;
-            let value = evaluator.eval_const_expr(arg)?;
-            alloca::size_constant(value, &ty)
-        };
+        let constant = |arg: &Expr| evaluator.eval_alloca_constant(arg);
         let alignment = (arity >= 2)
             .then(|| constant(&args[1]).and_then(alloca::alignment_bytes))
             .flatten();
@@ -8832,7 +8828,38 @@ dereference it before applying '->' to it?"
         }
     }
 
+    fn check_complex_constructor(&self, args: &[Expr], span: Span) {
+        let [real, imag] = args else {
+            self.diagnostics.borrow_mut().error(
+                format!(
+                    "wrong number of arguments to '__builtin_complex' (expected 2, have {})",
+                    args.len()
+                ),
+                span,
+            );
+            return;
+        };
+        let checker = self.expr_type_checker();
+        let real = checker.infer_value_ctype(real);
+        let imag = checker.infer_value_ctype(imag);
+        if real != imag
+            || real
+                .as_ref()
+                .and_then(builtins::complex_constructor_type)
+                .is_none()
+        {
+            self.diagnostics.borrow_mut().error(
+                "arguments to '__builtin_complex' must have the same supported real floating-point type".to_string(),
+                span,
+            );
+        }
+    }
+
     fn check_c2y_builtin_call(&mut self, name: &str, args: &[Expr], span: Span) {
+        if name == "__builtin_complex" {
+            self.check_complex_constructor(args, span);
+            return;
+        }
         // These GCC 17 compatibility intrinsics have no ordinary
         // declaration in the translation unit. Validate their implicit
         // prototypes here, before lowering can index or convert unchecked

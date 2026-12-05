@@ -2301,6 +2301,11 @@ impl Lowerer {
     }
 
     pub(super) fn get_c2y_builtin_ctype(&self, name: &str, args: &[Expr]) -> Option<CType> {
+        if name == "__builtin_complex" {
+            return args.first().and_then(|arg| {
+                crate::frontend::sema::builtins::complex_constructor_type(&self.expr_ctype(arg))
+            });
+        }
         if let Some(ct) = crate::frontend::sema::builtins::gcc_compat_builtin_ctype(name) {
             return Some(ct);
         }

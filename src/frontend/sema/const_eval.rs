@@ -31,6 +31,9 @@ use crate::frontend::parser::ast::{
 use crate::ir::reexports::IrConst;
 use std::cell::RefCell;
 
+#[path = "const_eval_complex.rs"]
+mod complex;
+
 /// Map from AST expression node identity to its pre-computed compile-time constant.
 ///
 /// Keyed by [`ExprId`], the same type-safe identity key used by `ExprTypeMap`.
