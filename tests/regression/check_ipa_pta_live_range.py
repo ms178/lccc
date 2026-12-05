@@ -384,7 +384,7 @@ def require_timing_oracles(args: argparse.Namespace) -> dict[str, dict[str, str]
     identities = {}
     for role, compiler, flag, expected in (
         ("gcc", args.gcc, "-dumpfullversion", "16.2.0"),
-        ("clang", args.clang, "-dumpversion", "23.1.6"),
+        ("clang", args.clang, "-dumpversion", "23.1.7"),
         ("icx", args.icx, "--version", "Intel ICX 2026.2.x"),
     ):
         resolved = shutil.which(compiler) if compiler else None
@@ -409,7 +409,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lccc", default=os.environ.get("CCC", "target/fastbuild/lccc"))
     parser.add_argument("--gcc", default=os.environ.get("GCC", "gcc-16"))
-    parser.add_argument("--clang", default=str(Path.home() / ".cache/lccc/llvm-oracle-23.1.6/bin/clang"))
+    parser.add_argument("--clang", default=str(Path.home() / ".cache/lccc/llvm-oracle-23.1.7/bin/clang"))
     parser.add_argument("--icx", default=os.environ.get("ICX", "icx"))
     parser.add_argument("--skip-oracles", action="store_true")
     parser.add_argument("--skip-performance", action="store_true")

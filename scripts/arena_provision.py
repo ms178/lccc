@@ -86,10 +86,10 @@ DEBS_BLOB = "06185dd859247494e5c489656e0488a7f3edaf70"
 # right byte size would have been unpacked and `dpkg --unpack`ed.
 DEBS_SHA256 = "24a4be08d5c6a28aed78f424ebdc9596f85cc2e8ebd0ba230f99a2bf9cdfb20d"
 # Clang is NOT restored from a git blob. The retired harness-cache-7 payload
-# (a repacked 23.1.4) was deleted; harness-cache-8 is published from this same
+# (a repacked 23.1.4) was deleted; harness-cache-9 is published from this same
 # digest-pinned upstream installer, so the tag and the sandbox resolve one
 # oracle through one code path, one digest and one identity probe.
-CLANG_VERSION = "23.1.5"
+CLANG_VERSION = "23.1.7"
 GDB_VERSION = "18.1"
 GCC_REPO = "ms178/lccc"
 GCC_TAG = "harness-cache-1"

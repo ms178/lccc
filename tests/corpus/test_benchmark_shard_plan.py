@@ -113,7 +113,7 @@ class BenchmarkShardPlan(unittest.TestCase):
         self.assertEqual(len(selected), len(expected), 'no duplicated workload')
         for option, value in {
             '--compilers': 'lccc,gcc,clang,icx', '--lccc': 'target/fastbuild/lccc',
-            '--gcc': 'gcc-16', '--clang': '$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang',
+            '--gcc': 'gcc-16', '--clang': '$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang',
             '--icx': '$LCCC_ICX_BIN', '--reps': '9', '--json': 'target/library-roi-controls.json',
         }.items():
             self.assertEqual(command.count(option), 1, option)

@@ -364,23 +364,23 @@ ipa_pta_live_range() (
     if [ -z "$icx" ]; then
         icx=$(bash scripts/ensure_icx_2026.sh "${LCCC_ICX_PREFIX:-$HOME/.cache/intel-icx-2026.2}")
     fi
-    python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
+    python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.7"
     python3 tests/regression/check_ipa_pta_live_range.py \
         --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
-        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" \
         --icx "$icx" --reps 9 --output target/ipa-lrs-report.json
     python3 tests/regression/check_frontend_scaling.py \
         --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
-        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" \
         --icx "$icx" --reps 9 --output target/frontend-scaling.json
     python3 tests/regression/measure_library_fold.py \
         --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
-        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" \
         --icx "$icx" --reps 9 --json target/library-fold-measure.json
     python3 tests/benchmark/run_benchmarks.py \
         --only zlib_ng_compare256,zlib_ng_huffman_heap,gzip_longest_match,lz4_compress,expat_xml_scan,sqlite_vdbe_serial,zlib_ng_compare256_scaled,lz4_compress_scaled,sqlite_vdbe_serial_scaled \
         --compilers lccc,gcc,clang,icx --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
-        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --icx "$icx" \
+        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" --icx "$icx" \
         --reps 9 --strict --json target/library-roi-controls.json
     python3 scripts/ci_publish_evidence.py target/library-fold-measure.json target/library-roi-controls.json --check-budget --parts 2 --reserved-notices 12
     python3 scripts/ci_publish_evidence.py target/library-fold-measure.json --label LIBRARY_MEASURE --parts 2 --part 0
@@ -874,7 +874,7 @@ gate "oracle-toolchain-self-test" fast \
 gate "gcc-oracle-installer-self-test" fast \
     bash scripts/ci_install_gcc_oracle.sh --self-test
 gate "oracle-toolchain" fast \
-    bash scripts/ci_verify_oracles.sh --gcc-version 16.2 --clang-version 23.1.5
+    bash scripts/ci_verify_oracles.sh --gcc-version 16.2 --clang-version 23.1.7
 
 gate "rust-toolchain-selector" fast \
     bash tests/regression/check_rust_toolchain_selector.sh
@@ -2484,24 +2484,24 @@ pragma_pack_underflow() {
 }
 gate "pragma-pack-underflow" fast pragma_pack_underflow
 # Keep the historical baseline cache intact; the new comparison is exact 23.1.6.
-gate "loop-closed-form-oracle" fast python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
-gate "count-observations" fast python3 tests/regression/check_count_observations.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang"
-gate "loop-closed-form" fast python3 tests/regression/check_loop_closed_form.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --cross
-gate "prefix-scan" fast python3 tests/regression/check_prefix_scan.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --cross
+gate "loop-closed-form-oracle" fast python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.7"
+gate "count-observations" fast python3 tests/regression/check_count_observations.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang"
+gate "loop-closed-form" fast python3 tests/regression/check_loop_closed_form.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" --cross
+gate "prefix-scan" fast python3 tests/regression/check_prefix_scan.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" --cross
 prefix_scan_benchmark() (
     set -euo pipefail
     local icx=${LCCC_ICX_BIN:-}
     if [ -z "$icx" ]; then
         icx=$(bash scripts/ensure_icx_2026.sh "${LCCC_ICX_PREFIX:-$HOME/.cache/intel-icx-2026.2}")
     fi
-    python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
+    python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.7"
     mkdir -p target/prefix-scan-evidence
     python3 scripts/benchmark_prefix_scans.py \
-        --gcc "${GCC16:-gcc-16}" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --gcc "${GCC16:-gcc-16}" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" \
         --icx "$icx" --pairs 9 --sizes 8,12,16,64,1024,16384 \
         --output target/prefix-scan-evidence/timings.json
     python3 scripts/benchmark_prefix_scans.py \
-        --gcc "${GCC16:-gcc-16}" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --gcc "${GCC16:-gcc-16}" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" \
         --icx "$icx" --pairs 9 --sizes 8,12,16,64,1024,16384 \
         --cases sub-u32,exclusive-sub-u32,exclusive-and-u32,store-first-u32,store-first-u16 \
         --output target/prefix-scan-evidence/followup-timings.json
@@ -2513,10 +2513,10 @@ count_observations_benchmark() (
     if [ -z "$icx" ]; then
         icx=$(bash scripts/ensure_icx_2026.sh "${LCCC_ICX_PREFIX:-$HOME/.cache/intel-icx-2026.2}")
     fi
-    python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.6"
+    python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.7"
     mkdir -p target/count-observation-evidence
     python3 scripts/benchmark_count_observations.py --baseline-disable-passes bit_idioms \
-        --gcc "${GCC16:-gcc-16}" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" \
+        --gcc "${GCC16:-gcc-16}" --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" \
         --icx "$icx" --pairs 9 --rounds 268435456 \
         --output target/count-observation-evidence/timings.json
 )

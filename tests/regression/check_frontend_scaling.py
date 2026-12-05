@@ -95,7 +95,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--lccc', default='target/fastbuild/lccc')
     parser.add_argument('--gcc', default='gcc-16')
-    parser.add_argument('--clang', default=str(Path.home() / '.cache/lccc/llvm-oracle-23.1.6/bin/clang'))
+    parser.add_argument('--clang', default=str(Path.home() / '.cache/lccc/llvm-oracle-23.1.7/bin/clang'))
     parser.add_argument('--icx', default=os.environ.get('LCCC_ICX_BIN', 'icx'))
     parser.add_argument('--baseline', help='optional preserved fastbuild binary; never rebuilt here')
     parser.add_argument('--reps', type=int, default=9)

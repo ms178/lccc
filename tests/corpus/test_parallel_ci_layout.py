@@ -278,12 +278,12 @@ class ParallelLayout(unittest.TestCase):
         self.assertEqual(evidence['env']['LCCC_CI_SWAP_SIZE'], '8G')
         steps = evidence['steps']
         pin = next(i for i, step in enumerate(steps)
-                   if step.get('name') == 'Select exact Clang 23.1.6 for all research comparisons')
+                   if step.get('name') == 'Select exact Clang 23.1.7 for all research comparisons')
         first_comparison = next(i for i, step in enumerate(steps)
                                 if step.get('name') == 'Early native floating-point comparison control')
         self.assertLess(pin, first_comparison, 'never compare with the bootstrap Clang pin')
         self.assertIn('scripts/restore_llvm_oracle_slice.py', steps[pin]['run'])
-        self.assertIn('test "$("$clang" -dumpversion)" = 23.1.6', steps[pin]['run'])
+        self.assertIn('test "$("$clang" -dumpversion)" = 23.1.7', steps[pin]['run'])
         self.assertIn('echo "CLANG=$clang" >> "$GITHUB_ENV"', steps[pin]['run'])
         cases = research['jobs']['evidence']['env']['RESEARCH_CASES']
         alternatives = [set(value.split(',')) for value in re.findall(r"'([a-z0-9_,]+)'", cases)

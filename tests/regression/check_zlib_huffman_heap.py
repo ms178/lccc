@@ -13,7 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "tests/benchmark/programs/zlib_ng_huffman_heap.c"
 FIXTURE = ROOT / "tests/regression/fixtures/zlib/huffman_heap_contract.c"
-EXPECTED = b"de85215d22629785\n"  # PASSES=8; GCC 16.2 and Clang 23.1.5 agree.
+EXPECTED = b"de85215d22629785\n"  # PASSES=8; GCC 16.2 and Clang 23.1.7 agree.
 LEVELS = ("-O0", "-O1", "-O2", "-O3", "-Os")
 INVALID_PASSES = ("0", "-1", "4294967296ULL", "2.5")
 
@@ -55,8 +55,8 @@ def main():
     try:
         if checked([args.gcc, "-dumpfullversion"]).strip() != b"16.2.0":
             raise ValueError("GCC 16.2.0 is required")
-        if checked([args.clang, "-dumpversion"]).strip() != b"23.1.5":
-            raise ValueError("Clang 23.1.5 is required")
+        if checked([args.clang, "-dumpversion"]).strip() != b"23.1.7":
+            raise ValueError("Clang 23.1.7 is required")
         if args.icx:
             banner = checked([args.icx, "--version"]).partition(b"\n")[0]
             if not re.search(rb"\b2026\.2\.\d+\b", banner):

@@ -26,7 +26,7 @@ class TimingOracleTests(unittest.TestCase):
         )
         self.versions = {
             "gcc": "16.2.0\n",
-            "clang": "23.1.6\n",
+            "clang": "23.1.7\n",
             "icx": "Intel(R) oneAPI DPC++/C++ Compiler 2026.2.1 (2026.2.1.20261118)\n",
         }
         self.statuses = {}
@@ -52,7 +52,7 @@ class TimingOracleTests(unittest.TestCase):
     def test_exact_triplet_is_required_and_recorded_by_role(self):
         identities = harness.require_timing_oracles(self.args)
         self.assertEqual(set(identities), {"gcc", "clang", "icx"})
-        self.assertEqual(identities["clang"]["version"], "23.1.6")
+        self.assertEqual(identities["clang"]["version"], "23.1.7")
         self.assertEqual(self.calls, [
             ["gcc", "-dumpfullversion"], ["clang", "-dumpversion"], ["icx", "--version"],
         ])
@@ -67,7 +67,7 @@ class TimingOracleTests(unittest.TestCase):
     def test_nearby_versions_are_not_substitutes(self):
         for role, alternatives in {
             "gcc": ["16.1.0", "16.2.1", "16.3.0", ""],
-            "clang": ["23.1.5", "23.1.7", "23.1.6git", ""],
+            "clang": ["23.1.5", "23.1.6", "23.1.8", "23.1.70", "23.1.7git", ""],
             "icx": [
                 "Intel(R) Compiler 2026.1.9", "Intel(R) Compiler 2026.20.1",
                 "clang Compiler 2026.2.1", "Intel(R) Compiler 2026.2beta", "",
@@ -109,7 +109,7 @@ class TimingOracleTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_preflight_failure_happens_before_compilation_or_report_creation(self):
-        self.versions["clang"] = "23.1.5"
+        self.versions["clang"] = "23.1.6"
         with tempfile.TemporaryDirectory() as td, \
                 patch.object(harness, "compile_and_run") as compile_case, \
                 redirect_stderr(io.StringIO()) as errors:
@@ -120,7 +120,7 @@ class TimingOracleTests(unittest.TestCase):
                     "--output", str(report),
                 ])
             self.assertEqual(failure.exception.code, 2)
-            self.assertIn("timing requires clang 23.1.6", errors.getvalue())
+            self.assertIn("timing requires clang 23.1.7", errors.getvalue())
             compile_case.assert_not_called()
             self.assertFalse(report.exists())
 
@@ -130,7 +130,7 @@ class TimingOracleTests(unittest.TestCase):
         steps = workflow["jobs"]["contracts"]["steps"]
         timing = next(step["run"] for step in steps
                       if step["name"] == "Run IPA/LRS correctness and performance harness")
-        self.assertIn('--clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang"', timing)
+        self.assertIn('--clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang"', timing)
         self.assertIn('--icx "$LCCC_ICX_BIN"', timing)
         self.assertNotIn("--skip-oracles", timing)
         self.assertNotIn("--skip-performance", timing)
@@ -140,7 +140,7 @@ class TimingOracleTests(unittest.TestCase):
         block = local.split("ipa_pta_live_range() (", 1)[1].split("\n)", 1)[0]
         self.assertIn("ensure_icx_2026.sh", block)
         self.assertIn("restore_llvm_oracle_slice.py", block)
-        self.assertIn('--clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang"', block)
+        self.assertIn('--clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang"', block)
         self.assertIn('--icx "$icx"', block)
 
 

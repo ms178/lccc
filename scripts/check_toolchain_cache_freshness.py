@@ -35,8 +35,8 @@ Online (default):
     even when the version string does not move.
 
 There are NO intentional version exceptions. The refreshed
-`harness-cache-8` tag is published from the current installers, so every lock
-entry -- including Clang 23.1.5, GDB 18.1, QEMU 11.1.3 and relocs 7.3.1 -- is
+`harness-cache-9` tag is published from the current installers, so every lock
+entry -- including Clang 23.1.7, GDB 18.1, QEMU 11.1.3 and relocs 7.3.1 -- is
 compared against the pin its own enforcing file states. The retired Rust 1.97.0
 MSRV payload, Clang 23.1.4, QEMU 11.1.2 and relocs v7.3 blobs were deleted
 along with the obsolete `harness-cache-7` tag and the superseded release asset;
@@ -147,11 +147,8 @@ def offline_problems(pins):
             expect(tool, version, "restore_toolchain_cache.py VERSIONS")
 
     lock = json.loads(_read("engineering/toolchains/cache-lock.json"))
-    # Clang is NOT in this lock: it is installed from the digest-verified
-    # upstream asset, and the obsolete 23.1.4 release asset was deleted. Only
-    # Rust 1.99.1 remains here, from harness-cache-4's content-addressed asset.
-    if "clang" in lock["tools"]:
-        problems.append("cache-lock.json still describes an obsolete Clang asset")
+    if 'clang' not in lock['tools']:
+        problems.append('cache-lock.json has no current Clang slice')
     for tool, entry in lock["tools"].items():
         expect(tool, entry["version"], "cache-lock.json")
         asset = lock["tools"][tool]["url"].rsplit("/", 1)[-1]
@@ -182,13 +179,13 @@ def offline_problems(pins):
         problems.append('agent-cache-lock.json is missing')
     else:
         agent = json.loads(AGENT_LOCK.read_text())
-        if agent.get('tag') != 'harness-cache-8':
+        if agent.get('tag') != 'harness-cache-9':
             problems.append(f"agent-cache-lock.json names tag {agent.get('tag')!r}, "
-                            "expected 'harness-cache-8'")
+                            "expected 'harness-cache-9'")
         tools = agent.get('tools', {})
         # Every published payload must match the pin its own enforcing file
         # states. There are no superseded exceptions: the refreshed cache was
-        # published from the current installers, including Clang 23.1.5 and
+        # published from the current installers, including Clang 23.1.7 and
         # GDB 18.1.
         for package in ('gcc', 'binutils', 'rust', 'mold', 'arm-a64-xml',
                         'clang', 'qemu', 'kernel-relocs', 'gdb'):
@@ -199,7 +196,7 @@ def offline_problems(pins):
             expect(package, entry.get('version', ''), 'agent-cache-lock.json')
         # A cache is an input contract: refuse retired bytes by name and by
         # version, so a future publisher cannot silently reintroduce them.
-        obsolete = ('1.97.0', '23.1.4', '11.1.2', 'v7.3-x86_64', '2.42.1')
+        obsolete = ('1.97.0', '23.1.4', '23.1.5', '23.1.6', '11.1.2', 'v7.3-x86_64', '2.42.1')
         for name, spec in tools.items():
             if any(token in spec.get('file', '') for token in obsolete):
                 problems.append(f'agent-cache-lock.json: {name} names an obsolete payload '
@@ -232,10 +229,27 @@ def offline_problems(pins):
                        r"^GDB_VERSION=([0-9.]+)$", "GDB_VERSION"),
            "oracle_toolchains_from_tags.sh")
 
-    # The superseded Clang payloads must have no live consumer left.
-    if re.search(r"'clang'\s*:", _read("scripts/restore_toolchain_cache.py")):
-        problems.append("restore_toolchain_cache.py: still restores clang from the "
-                        "superseded harness-cache-4 asset (the pin is the upstream installer)")
+    # A release asset is valid only when it is the SAME archive as the tag.
+    # The former blanket prohibition hid a second independent research pin.
+    slice_file = 'scripts/restore_llvm_oracle_slice.py'
+    expect('clang', _one(slice_file, r"^VERSION = '([0-9.]+)'$", 'VERSION'), slice_file)
+    expect('clang', _one('tests/regression/lib/clang_oracle.sh',
+                        r'^CLANG_ORACLE_VERSION=([0-9.]+)$', 'CLANG_ORACLE_VERSION'),
+           'clang_oracle.sh')
+    shell_sha = _one('scripts/ci_install_clang_oracle.sh', r'^SHA256=([0-9a-f]{64})$', 'SHA256')
+    slice_sha = _one(slice_file, r"^SHA256 = '([0-9a-f]{64})'$", 'SHA256')
+    if shell_sha != slice_sha:
+        problems.append('Clang installer and research slice disagree on upstream digest')
+    if AGENT_LOCK.is_file():
+        tag_clang = json.loads(AGENT_LOCK.read_text()).get('tools', {}).get('clang', {})
+        release_clang = lock['tools'].get('clang', {})
+        if tag_clang.get('sha256') != release_clang.get('sha256'):
+            problems.append('Clang release and tag caches do not contain the same archive')
+    for path in [ROOT / 'scripts/ci_local.sh', *sorted((ROOT / '.github/workflows').glob('*.yml'))]:
+        text = '\n'.join(line for line in path.read_text().splitlines()
+                         if not line.lstrip().startswith('#'))
+        for version in re.findall(r'(?:--clang-version[ =]+|llvm-oracle-|clang-oracle/)([0-9]+\.[0-9]+\.[0-9]+)', text):
+            expect('clang', version, str(path.relative_to(ROOT)))
     if "CLANG_BLOB" in _read("scripts/arena_provision.py"):
         problems.append("arena_provision.py: still restores clang from the superseded "
                         "harness-cache-7 blob (the pin is the upstream installer)")

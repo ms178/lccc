@@ -36,7 +36,7 @@ for opt in -O0 -O1 -O2; do
         }
     done
 done
-echo 'one-lane FP vector ABI: PASS (ext f64x1 in %xmm0, ext f32x1 INTEGER bits per Clang 23.1.5 grid, integer lane bits preserved, vector_size one-lanes MEMORY per GCC 16.2.0, at -O0/-O1/-O2)'
+echo 'one-lane FP vector ABI: PASS (ext f64x1 in %xmm0, ext f32x1 INTEGER bits per Clang 23.1.7 grid, integer lane bits preserved, vector_size one-lanes MEMORY per GCC 16.2.0, at -O0/-O1/-O2)'
 
 # Direct indexing is a distinct consumer from memcpy/argument forwarding.
 for gate in lane1_abi callsite_abi narrow_arith; do

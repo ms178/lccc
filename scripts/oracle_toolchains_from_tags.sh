@@ -27,7 +27,7 @@
 #   * Clang 23.1.5 (2026-11-03) is installed by
 #     scripts/ci_install_clang_oracle.sh from the official LLVM asset, pinned
 #     by the SHA-256 GitHub publishes for it. The obsolete 23.1.3/23.1.4
-#     transport copies were deleted; harness-cache-8 carries a payload staged
+#     transport copies were deleted; harness-cache-9 carries a payload staged
 #     from that installer, so the cache and CI resolve one Clang oracle.
 # gdb 18.1 is built from its pinned GNU source tarball by
 # scripts/ci_install_gdb_oracle.sh with -march=haswell, the ISA level the
@@ -88,7 +88,7 @@ OFFLINE=0
 # The pins. These are the versions the gates name; a tag that carries a
 # different version is a provisioning error, not a new default.
 GCC_VERSION=16.2.0
-CLANG_VERSION=23.1.5
+CLANG_VERSION=23.1.7
 RUST_VERSION=1.99.1
 MOLD_VERSION=3.0.0
 BINUTILS_VERSION=2.47

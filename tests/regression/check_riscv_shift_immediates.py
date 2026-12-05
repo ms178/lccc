@@ -50,8 +50,8 @@ def main() -> None:
              for key, value in tools.items()}
     # Do not resolve compiler symlinks: argv[0] selects the backend.
     version = subprocess.check_output([tools["clang"], "--version"], text=True)
-    if not re.search(r"\bclang version 23\.1\.5(?:\s|$)", version.splitlines()[0]):
-        parser.error("this oracle pins Clang 23.1.5")
+    if not re.search(r"\bclang version 23\.1\.7(?:\s|$)", version.splitlines()[0]):
+        parser.error("this oracle pins Clang 23.1.7")
     report = {"scope": "RV64 assembler acceptance and exact bytes, not runtime",
               "tools": tools, "clang_version": version.splitlines()[0],
               "binary_sha256": {key: hashlib.sha256(Path(value).read_bytes()).hexdigest()

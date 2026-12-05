@@ -188,7 +188,7 @@ def report(data: dict) -> None:
             "\nICX 2026.2 measured divergence: -Ofast==-O3 on this fixture = "
             f"{str(icx['ofast'] == icx['o3'])}, __FAST_MATH__ after "
             f"-Ofast -O4/-O9/-O2 = [{macros_after}] "
-            "(GCC 16.2 / Clang 23.1.5 / LCCC = [0,0,0]; LCCC follows them "
+            "(GCC 16.2 / Clang 23.1.7 / LCCC = [0,0,0]; LCCC follows them "
             "because a stale fast-math macro after withdrawal is unsafe)."
         )
     print("\nMalformed spellings (exit status; 0 = accepted):")

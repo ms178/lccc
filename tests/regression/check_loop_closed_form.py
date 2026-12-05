@@ -143,7 +143,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--compiler", default=os.environ.get("CCC", str(ROOT / "target/fastbuild/lccc")))
     ap.add_argument("--gcc", default=os.environ.get("GCC", "gcc-16"))
-    ap.add_argument("--clang", help="exact Clang 23.1.6 semantic oracle")
+    ap.add_argument("--clang", help="exact Clang 23.1.7 semantic oracle")
     ap.add_argument("--icx", help="authenticated Intel ICX 2026.2 semantic oracle (x86-64 only)")
     ap.add_argument("--cross", action="store_true", help="require AArch64 and RV64 execution")
     ap.add_argument("--assembler", help="cross assembler only; NOT a semantic oracle")
@@ -158,8 +158,8 @@ def main():
     if args.self_test:
         return
     gcc_oracle_identity(run([args.gcc, "-dumpfullversion"]).decode().strip())
-    if args.clang and run([args.clang, "-dumpversion"]).decode().strip() != "23.1.6":
-        raise ValueError("requires exact Clang 23.1.6; --assembler does not make an oracle claim")
+    if args.clang and run([args.clang, "-dumpversion"]).decode().strip() != "23.1.7":
+        raise ValueError("requires exact Clang 23.1.7; --assembler does not make an oracle claim")
     if args.icx and not re.search(r"\b2026\.2(?:\.\d+)?\b", run([args.icx, "--version"]).decode()):
         raise ValueError("requires Intel ICX 2026.2")
     compilers = [args.gcc] + ([args.clang] if args.clang else []) + ([args.icx] if args.icx else [])

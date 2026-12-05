@@ -121,7 +121,7 @@
    "O2": 13
   },
   "movmskpd": {
-   "O2": 23
+   "O2": 19
   },
   "mulpd": {
    "O2": 16
@@ -608,7 +608,7 @@
   "movmskpd": {
    "O2": {
     "best_oracle": 15,
-    "lccc": 23
+    "lccc": 19
    }
   },
   "mulpd": {
@@ -1694,8 +1694,6 @@
     "leal",
     "leaq",
     "movd",
-    "movdqa",
-    "movdqu",
     "movmskpd",
     "movups",
     "pshufd",
@@ -2928,18 +2926,18 @@
   }
  },
  "provenance": {
-  "note": "Measured with Clang 23.1.5. Re-derive against the live Clang pin with --update-baseline on a host carrying that oracle. The enforced lccc instruction-count ratchet is host-independent; the debt and verdict columns are comparisons against the recorded oracles and are only valid for those exact builds.",
+  "note": "Measured with Clang 23.1.7. Re-derive against the live Clang pin with --update-baseline on a host carrying that oracle. The enforced lccc instruction-count ratchet is host-independent; the debt and verdict columns are comparisons against the recorded oracles and are only valid for those exact builds.",
   "recorded_with": {
-   "clang": "clang version 23.1.5 (https://github.com/llvm/llvm-project 392dfff97d29b59d77e5cac6d4b6ef2585fe7117)",
+   "clang": "clang version 23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)",
    "gcc": "gcc-16 (GCC) 16.2.0",
    "lccc": "lccc (a high performance Claude's C Compiler fork, GCC-compatible) 16.2.0"
   },
   "rederived_with": {
-   "clang": "23.1.5"
+   "clang": "23.1.7"
   }
  },
  "toolchains": {
-  "clang": "clang version 23.1.5 (https://github.com/llvm/llvm-project 392dfff97d29b59d77e5cac6d4b6ef2585fe7117)",
+  "clang": "clang version 23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)",
   "gcc": "gcc-16 (GCC) 16.2.0",
   "lccc": "lccc (a high performance Claude's C Compiler fork, GCC-compatible) 16.2.0"
  },

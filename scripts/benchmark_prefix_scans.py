@@ -237,8 +237,8 @@ def main() -> None:
         ap.error("sizes must be positive and at most 8388608")
     if run([args.gcc, "-dumpfullversion"]).strip() != "16.2.0":
         raise ValueError("GCC 16.2.0 required")
-    if args.clang and run([args.clang, "-dumpversion"]).strip() != "23.1.6":
-        raise ValueError("exact Clang 23.1.6 required")
+    if args.clang and run([args.clang, "-dumpversion"]).strip() != "23.1.7":
+        raise ValueError("exact Clang 23.1.7 required")
     if args.icx and not re.search(r"\b2026\.2(?:\.\d+)?\b", run([args.icx, "--version"])):
         raise ValueError("ICX 2026.2 required")
     compilers = {"lccc": args.compiler, "ablated": args.compiler, "gcc": args.gcc}

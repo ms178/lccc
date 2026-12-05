@@ -37,7 +37,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LOCK = ROOT / 'engineering/toolchains/agent-cache-lock.json'
-DEFAULT_TAG = 'harness-cache-8'
+DEFAULT_TAG = 'harness-cache-9'
 STAMP_NAME = '.lccc-agent-cache'
 INSTALLED_NAME = '.lccc-agent-installed.json'
 # Bumped whenever the manifest's shape changes: an unfamiliar manifest is

@@ -17,7 +17,7 @@ import asmdiff
 
 
 def check_version(text):
-    return bool(re.search(r'\bclang version 23\.1\.5(?:\s|$)', text))
+    return bool(re.search(r'\bclang version 23\.1\.7(?:\s|$)', text))
 
 
 def fail(message):
@@ -35,7 +35,7 @@ def main():
     a = p.parse_args()
     version = subprocess.run([a.clang, '--version'], capture_output=True, text=True, check=True).stdout
     if not check_version(version):
-        fail('FAIL: require identified Clang 23.1.5, got '+version.splitlines()[0])
+        fail('FAIL: require identified Clang 23.1.7, got '+version.splitlines()[0])
     print(version.splitlines()[0], flush=True)
     with tempfile.TemporaryDirectory(prefix='sse34-clang-') as d:
         d = Path(d)

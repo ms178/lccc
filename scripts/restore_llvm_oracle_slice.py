@@ -111,7 +111,7 @@ def probe(prefix: Path, work: Path) -> dict:
     return {'clang': version, 'lld': linker, 'asan_ubsan_link_and_run': 'pass'}
 
 
-def install(prefix: Path, archive: Path | None = None) -> dict:
+def install(prefix: Path, archive: Path | None = None, *, use_cache: bool = True) -> dict:
     prefix = validate_restore_prefix(prefix)
     if prefix.exists():
         record = json.loads((prefix / RECEIPT).read_text())
@@ -136,6 +136,25 @@ def install(prefix: Path, archive: Path | None = None) -> dict:
         with tempfile.TemporaryDirectory(prefix='llvm-probe-') as td:
             probe(prefix, Path(td))
         return record
+    if archive is None and use_cache:
+        # Both transports carry this exact upstream-verified slice. Avoid a
+        # second 1.2-GiB download in every ABI/research CI lane. An explicit
+        # archive or the publisher's use_cache=False still verifies upstream.
+        import restore_toolchain_cache as cache
+        lock = json.loads(cache.LOCK.read_text())
+        entry = lock['tools'].get('clang')
+        if entry and entry['version'] == VERSION:
+            prefix.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix='.llvm-cache-', dir=prefix.parent) as td:
+                work = Path(td)
+                downloads = work / 'dl'
+                downloads.mkdir()
+                cache.restore(entry, 'clang', work, downloads)
+                staged = work / f'clang-{VERSION}'
+                # Full file-receipt/header/runtime checks BEFORE publication.
+                record = install(staged)
+                os.replace(staged, prefix)
+            return record
     if shutil.which('zstd') is None:
         raise ValueError('zstd is required (install it before restoring the slice)')
     prefix.parent.mkdir(parents=True, exist_ok=True)

@@ -263,7 +263,7 @@ class OfastOptionOrder(unittest.TestCase):
 
     def test_clang_oracle_state_matches_except_the_documented_divergence(self) -> None:
         if self.clang is None:
-            self.skipTest("Clang 23.1.5 unavailable")
+            self.skipTest("Clang 23.1.7 unavailable")
         for flags, _level, expected, _gcc, clang_value in MATRIX:
             with self.subTest(flags=" ".join(flags)):
                 actual = has_fast_math_macro(self.clang, self.source, *flags)

@@ -92,7 +92,7 @@ class TypeofUnresolvedFallback(unittest.TestCase):
 
     @unittest.skipUnless(
         LCCC.is_file() and GCC and CLANG,
-        "built LCCC, GCC 16.2 and Clang 23.1.5 required",
+        "built LCCC, GCC 16.2 and Clang 23.1.7 required",
     )
     def test_every_unresolvable_shape_is_rejected_by_every_compiler(self) -> None:
         with tempfile.TemporaryDirectory(prefix="typeof-fallback-") as td:
@@ -209,7 +209,7 @@ class TypeofUnresolvedFallback(unittest.TestCase):
 
     @unittest.skipUnless(
         LCCC.is_file() and GCC and CLANG,
-        "built LCCC, GCC 16.2 and Clang 23.1.5 required",
+        "built LCCC, GCC 16.2 and Clang 23.1.7 required",
     )
     def test_positive_typeof_matrix_is_bit_identical(self) -> None:
         with tempfile.TemporaryDirectory(prefix="typeof-positive-") as td:

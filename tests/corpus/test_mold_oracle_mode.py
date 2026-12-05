@@ -153,7 +153,7 @@ printf '%s\\n' "$RUSTFLAGS" >> "$MOLD_TEST_CARGO_LOG.rustflags"
         return (artifacts / "ORACLES.lock").read_text()
 
     def test_tools_wrapper_and_inventory_track_the_selected_mode(self):
-        lld = "Debian LLD 23.1.5 (compatible with GNU linkers)"
+        lld = "Debian LLD 23.1.7 (compatible with GNU linkers)"
         self.assertIn("release-cache", self.setup_tools("cache", lld))
         result = self.setup_tools("source", lld)
         self.assertIn("source-build", result)
@@ -172,7 +172,7 @@ printf '%s\\n' "$RUSTFLAGS" >> "$MOLD_TEST_CARGO_LOG.rustflags"
         self.env["PATH"] = str(self.stub_bin)
         self.home_cargo.unlink()
         cargo = (self.stub_bin / "cargo").rename(self.root / "selected-cargo")
-        lld = "LLD 23.1.5 (compatible with GNU linkers)"
+        lld = "LLD 23.1.7 (compatible with GNU linkers)"
         self.assertIn("release-cache", self.setup_tools("cache", lld))
         self.assertFalse(self.cargo_log.exists())
         cargo.rename(self.home_cargo)
@@ -180,7 +180,7 @@ printf '%s\\n' "$RUSTFLAGS" >> "$MOLD_TEST_CARGO_LOG.rustflags"
         self.assertTrue(self.cargo_log.is_file())
 
     def test_warm_releases_are_verified_before_execution(self):
-        lld = "LLD 23.1.5 (compatible with GNU linkers)"
+        lld = "LLD 23.1.7 (compatible with GNU linkers)"
         self.setup_mold("cache")
         self.setup_tools("cache", lld)
         invoked = self.root / "altered-release-ran"
@@ -199,7 +199,7 @@ printf '%s\\n' "$RUSTFLAGS" >> "$MOLD_TEST_CARGO_LOG.rustflags"
 
     def test_tools_do_not_accept_a_prerelease_or_wrong_lld_branch(self):
         for banner in ("LLD 23.1.0-rc1", "LLD 23.10.0", "LLD 23.1.old",
-                       "Debian LLD 22.0.1 (LLVM tools 23.1.5 installed)"):
+                       "Debian LLD 22.0.1 (LLVM tools 23.1.7 installed)"):
             with self.subTest(banner=banner):
                 self.setup_tools("cache", banner, expect_ok=False)
 
@@ -207,7 +207,7 @@ printf '%s\\n' "$RUSTFLAGS" >> "$MOLD_TEST_CARGO_LOG.rustflags"
         # Upstream LLVM's `lld` rejects `--version` (`lld is a generic driver`),
         # while `ld.lld --version` prints `LLD 23.1.6 ...`.
         self.script(self.stub_bin / "lld", "echo 'lld is a generic driver.' >&2\nexit 1\n")
-        self.script(self.stub_bin / "ld.lld", "echo 'LLD 23.1.6 (compatible with GNU linkers)'\n")
+        self.script(self.stub_bin / "ld.lld", "echo 'LLD 23.1.7 (compatible with GNU linkers)'\n")
         run = subprocess.run(
             ["bash", str(self.root / "tests/linker/setup_oracles.sh"), "--only", "lld",
              "--prefix", str(self.prefix), "-j", "2"],
@@ -215,9 +215,9 @@ printf '%s\\n' "$RUSTFLAGS" >> "$MOLD_TEST_CARGO_LOG.rustflags"
         )
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         banner = subprocess.check_output([self.prefix / "bin/ld.lld", "--version"], text=True)
-        self.assertIn("LLD 23.1.6", banner)
+        self.assertIn("LLD 23.1.7", banner)
         revs = (self.prefix / "bin/ORACLE_REVISIONS.txt").read_text()
-        self.assertIn("LLD 23.1.6", revs)
+        self.assertIn("LLD 23.1.7", revs)
 
     def test_cmake_mold_2x_source_fallback_restricts_targets_and_disables_mimalloc(self):
         cmake_log = self.root / "cmake.log"

@@ -12,10 +12,9 @@ compiler-speedup claim; the current remeasurement below keeps its provenance sep
 
 The next-50 campaign rebased on merged main `dfb6a4e523fa0aa6e92cb0746b3d8571cbd3f357`
 and remeasured the shortlist at source head `f3326097bdd9b6361c609e9ced9b5d48f2f82a5f`. The
-[raw exact-trio receipt](evidence/backlog-next50/hosted-f3326097bdd9-library_roi.json) and
-[verified manifest](evidence/backlog-next50/hosted-f3326097bdd9-receipt-manifest.json)
-retain every command, output, compiler/source/executable hash, shuffled round,
-outlier and timing-quality warning. GCC **16.2.0**, Clang **23.1.6** and
+[hosted measurement job](https://github.com/ms178/lccc/actions/runs/47512890800/job/145651957075)
+is the source for the following historical summary; repeated raw receipts were
+removed from the source tree after merge. GCC **16.2.0**, Clang **23.1.6** and
 authenticated Intel-PPA ICX **2026.2.1** all compile and execute these rows.
 No nearby-version substitution or stencil exception is used.
 
@@ -100,7 +99,9 @@ local base/candidate application-shaped controls show **no attributable
 application improvement**. Four compiler-cost TUs and three scaled workload
 executables also remain byte-identical between the first repaired and
 final-proof compiler revisions; their noisy local paired timings are not
-codegen changes. All earlier red/noisy/adverse receipts remain available.
+codegen changes. The compact final-delivery record is in
+[evidence/backlog-next50/README.md](evidence/backlog-next50/README.md); older
+raw records are available through Git history, not maintained as live evidence.
 
 The ten-item table and profiling sections below are retained as historical
 research and acceptance protocols, not assertions that those old gaps or

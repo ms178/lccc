@@ -520,7 +520,7 @@ stage_isolated_sysroot() {
         # private staging directory.  Arena's allowlist blocks Debian mirrors,
         # so this is expected to fail there -- and the diagnostic names the
         # exact offline remedy instead of inviting an improvised live install.
-        command -v apt-get >/dev/null 2>&1 || die "no local biarch .debs and no apt-get; restore the agent toolchain cache (scripts/restore_agent_toolchain_cache.py --tag harness-cache-8) or pass --offline-debs DIR"
+        command -v apt-get >/dev/null 2>&1 || die "no local biarch .debs and no apt-get; restore the agent toolchain cache (scripts/restore_agent_toolchain_cache.py --tag harness-cache-9) or pass --offline-debs DIR"
         dl_dir=$(mktemp -d "${TMPDIR:-/var/tmp}/lccc-i686-debs.XXXXXX")
         local gcc_major
         gcc_major=$(gcc -dumpversion 2>/dev/null | cut -d. -f1 || true)
@@ -530,7 +530,7 @@ stage_isolated_sysroot() {
         fi
         if ! (cd "$dl_dir" && apt-get download "${pkgs[@]}" >/dev/null 2>&1); then
             rm -rf "$dl_dir"
-            die "could not download biarch packages (offline host?). Restore the verified cache with scripts/restore_agent_toolchain_cache.py --tag harness-cache-8, or pass --offline-debs DIR. NEVER extract a .deb onto / -- use this script."
+            die "could not download biarch packages (offline host?). Restore the verified cache with scripts/restore_agent_toolchain_cache.py --tag harness-cache-9, or pass --offline-debs DIR. NEVER extract a .deb onto / -- use this script."
         fi
         for deb in "$dl_dir"/*.deb; do
             [[ -f $deb ]] || continue

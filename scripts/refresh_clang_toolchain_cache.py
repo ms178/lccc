@@ -86,7 +86,7 @@ def main() -> None:
     cache['tag'] = args.tag
     stage = args.work / f'clang-{llvm.VERSION}'
     # This publisher must verify upstream, not repackage a previous cache.
-    llvm.install(stage)
+    llvm.install(stage, use_cache=False)
     archive = args.work / f'clang-{llvm.VERSION}-linux-x64.tar.xz'
     subprocess.run(['tar', '--sort=name', '--mtime=@0', '--owner=0', '--group=0',
                     '--numeric-owner', '-I', 'xz -T2 -6', '-cf', str(archive),
@@ -111,6 +111,11 @@ def main() -> None:
     else:
         subprocess.run(['gh', 'release', 'upload', RELEASE, '--repo', REPO, str(asset)], check=True)
     release_lock = json.loads((ROOT / 'engineering/toolchains/cache-lock.json').read_text())
+    provenance = release_lock.setdefault('provenance', {})
+    provenance['clang'] = {'commit': git('rev-parse', 'HEAD').decode().strip(),
+                           'workflow_run': f'https://github.com/{REPO}/actions/runs/{os.environ["GITHUB_RUN_ID"]}',
+                           'upstream_sha256': llvm.SHA256,
+                           'note': f'Same verified Clang/LLD/sanitizer archive as {args.tag}.'}
     release_lock['tools']['clang'] = {
         'version': llvm.VERSION, 'sha256': digest,
         'url': f'https://github.com/{REPO}/releases/download/{RELEASE}/{asset_name}',

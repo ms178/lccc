@@ -33,7 +33,7 @@ def main():
     rust = rustc.parent.parent
     clang = Path(os.environ["LCCC_CLANG_ORACLE_PREFIX"]).resolve()
     assert run(str(rustc), "--version").split()[1] == "1.99.1"
-    assert run(str(clang / "bin/clang"), "-dumpversion") == "23.1.5"
+    assert run(str(clang / "bin/clang"), "-dumpversion") == "23.1.7"
     if subprocess.run(["gh", "release", "view", TAG, "--repo", REPO],
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         subprocess.run(["gh", "release", "create", TAG, "--verify-tag", "--repo", REPO,
@@ -42,12 +42,30 @@ def main():
     lock = {"schema": 1, "repository": REPO, "tag": TAG, "tools": {}}
     for name, version, root, binary, arguments in (
         ("rust", "1.99.1", rust, "bin/rustc", ["--version"]),
-        ("clang", "23.1.5", clang, "bin/clang", ["-dumpversion"]),
+        ("clang", "23.1.7", clang, "bin/clang", ["-dumpversion"]),
     ):
         archive = output / f"{name}-{version}.tar.xz"
-        subprocess.run(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0",
-                        "--numeric-owner", "-I", "xz -T2 -6", "-cf", str(archive),
-                        "-C", str(root.parent), root.name], check=True)
+        if name == 'clang':
+            # Reuse the reviewed tag archive verbatim. Repacking an installed
+            # prefix would include cache markers or a different root name and
+            # silently split the two transports again. A new Clang revision
+            # is published by refresh_clang_toolchain_cache.py first.
+            from refresh_clang_toolchain_cache import locked_tree
+            from restore_agent_toolchain_cache import materialise
+            repository = Path(__file__).resolve().parents[1]
+            reviewed = json.loads((repository / 'engineering/toolchains/agent-cache-lock.json').read_text())
+            cache, entries = locked_tree(reviewed)
+            spec = cache['tools']['clang']
+            if spec['version'] != version:
+                raise ValueError('refresh the reviewed Clang tag before publishing its release asset')
+            parts = sum(member.startswith(spec['file'] + '.part') for member in entries)
+            materialise(repository, reviewed['tag'], spec['file'], archive, parts)
+            if digest(archive) != spec['sha256'] or archive.stat().st_size != spec['size']:
+                raise ValueError('reviewed Clang tag archive is corrupt')
+        else:
+            subprocess.run(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0",
+                            "--numeric-owner", "-I", "xz -T2 -6", "-cf", str(archive),
+                            "-C", str(root.parent), root.name], check=True)
         sha = digest(archive)
         archive = archive.rename(output / f"{name}-{version}-{sha}.tar.xz")
         assets = json.loads(run("gh", "api", f"repos/{REPO}/releases/tags/{TAG}"))["assets"]

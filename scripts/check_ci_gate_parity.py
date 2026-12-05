@@ -759,7 +759,7 @@ INVOCATION_CONTRACTS: tuple[InvocationContract, ...] = (
         name="library-measure-local",
         sides=frozenset({"local"}),
         option_spec={"--lccc": ("$LCCC",), "--gcc": ("${GCC16:-gcc-16}",),
-                     "--clang": ("$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang",),
+                     "--clang": ("$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang",),
                      "--icx": ("$icx",), "--reps": ("9",),
                      "--json": ("target/library-fold-measure.json",)},
         local_gate=("ipa-pta-live-range", "fast"),
@@ -769,7 +769,7 @@ INVOCATION_CONTRACTS: tuple[InvocationContract, ...] = (
         name="library-measure-hosted",
         sides=frozenset({"hosted"}),
         option_spec={"--lccc": ("target/fastbuild/lccc",), "--gcc": ("gcc-16",),
-                     "--clang": ("$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang",),
+                     "--clang": ("$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang",),
                      "--icx": ("$LCCC_ICX_BIN",), "--reps": ("9",),
                      "--json": ("target/library-fold-measure.json",)},
     ),
@@ -1708,6 +1708,20 @@ def _workflow_run_steps(path: Path, *, called, inherited_soft, stack, inputs, ca
     # reference those inputs. With no caller, the declared defaults are the
     # values -- which is exactly what a standalone `push` run would see.
     inputs = _resolve_inputs(doc, inputs)
+    if called is None and triggers == {"workflow_dispatch"}:
+        # An opt-in publisher may condition steps on its declared dispatch
+        # defaults. Resolve them for parsing, NEVER as PR coverage: the
+        # on_pr_path guard below remains false for this entire workflow.
+        events = doc.get('on', doc.get(True))
+        dispatch = events.get('workflow_dispatch') if isinstance(events, dict) else None
+        if isinstance(dispatch, dict):
+            declared = dispatch.get('inputs') or {}
+            if not isinstance(declared, dict):
+                raise _WorkflowError('malformed workflow_dispatch inputs')
+            for name, spec in declared.items():
+                if not isinstance(spec, dict):
+                    raise _WorkflowError(f'malformed workflow_dispatch input: {name}')
+                inputs[name] = spec.get('default')
     jobs = doc.get("jobs") or {}
     if not isinstance(jobs, dict):
         raise _WorkflowError(f"malformed jobs mapping: {path.name}")

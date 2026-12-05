@@ -1,95 +1,58 @@
-# Reviewed toolchain cache
+# Reviewed toolchain caches
 
-Two locks describe two transports, and both now carry **only current tools**:
+`cache-lock.json` pins content-addressed Rust and Clang release assets on the
+existing `harness-cache-4` release. `agent-cache-lock.json` pins the immutable
+`harness-cache-9` tag, its commit/tree/CACHE.json hashes and each tool archive.
+These are restoration inputs, not disposable measurement dumps.
 
-* `cache-lock.json` pins Rust **1.99.1** (rustc, cargo, rustfmt, clippy and the
-  standard library) on the `harness-cache-4` release. Rust is installed through
-  the exact-version official rustup action before packaging.
-* `agent-cache-lock.json` pins the immutable `harness-cache-8` tag, its
-  tag/commit/tree object IDs, the `CACHE.json` SHA-256, and the SHA-256 of
-  every payload in that tag.
+## One Clang revision and one slice
 
-Clang is pinned to **23.1.5** by `scripts/ci_install_clang_oracle.sh`, which
-verifies the official LLVM release asset against the SHA-256 GitHub publishes
-for it and refuses to exit 0 unless `clang -dumpversion` prints 23.1.5. That
-installer is the single live Clang pin *and* the single source of the cache
-payload: `scripts/publish_agent_toolchain_cache.sh` derives the version from
-it, stages its verified prefix, and hard-fails on any retired version. The
-obsolete 23.1.4 release asset and the old `harness-cache-7` tag were deleted.
+ABI tests, research comparisons, release assets and the GitHub-only tag now use
+**Clang 23.1.7**. The previous split between 23.1.5 general CI and 23.1.6 research
+is removed. The slice includes Clang, LLD, resource headers and x86-64 ASan/UBSan.
 
-Restore with:
+- Official `LLVM-23.1.7-Linux-X64.tar.zst`: 1,201,033,408 bytes;
+  SHA-256 `bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0`.
+- Both cache transports carry the same 108,562,228-byte archive;
+  SHA-256 `44a1719ac03153ceb3d8155cfcbbf85d9942c5dafffdb1862660a6ddf84df123`.
+- [Publication run](https://github.com/ms178/lccc/actions/runs/47518018350)
+  used source `8292370f2ea6bea38df503d35c874eabe9d29854` and reused the
+  reviewed non-Clang tag blobs without rebuilding or relabelling them.
 
 ```sh
-python3 scripts/restore_toolchain_cache.py --prefix /path/to/oracles   # Rust
-python3 scripts/restore_agent_toolchain_cache.py --prefix /path        # everything
-bash scripts/ci_install_clang_oracle.sh --prefix /path/to/oracles/clang-23.1.5
+# Ordinary network: reviewed release assets.
+python3 scripts/restore_toolchain_cache.py --prefix /path/to/oracles
+# GitHub-only network: verified tag blobs, including the same Clang slice.
+python3 scripts/restore_agent_toolchain_cache.py --prefix /path/to/tools
+. /path/to/tools/env.sh
+# CI/export wrapper; also checks headers, LLD and sanitizer execution.
+bash scripts/ci_install_clang_oracle.sh --prefix /path/to/clang-23.1.7
 ```
 
-Restoration verifies each pinned hash **before** extraction, uses Python's
-secure tar data filter, probes the binaries before atomically installing, and
-refuses unrelated pre-existing directories. Unpatched Python releases without
-that filter need `backports.tarfile`; unrestricted extraction is never a
-fallback. `env.sh` exports `CC`, `CXX`, `CLANG`, `GDB`, `RUSTC`, `CARGO`,
-`MOLD`, `PATH`, `LD_LIBRARY_PATH` and `LCCC_QEMU_PREFIX`, so the DWARF gates
-resolve the exact pinned debugger instead of opportunistically using PATH.
+Archive hashes are checked before secure extraction. The slice is staged and
+probed before publication; warm reuse checks every installed payload file and
+driver alias against its receipt, then repeats the runtime probes. Receipts
+protect against damage, not an attacker controlling both receipt and prefix.
+Unpatched Python needs `backports.tarfile`; unrestricted extraction is never a
+fallback. Prefixes are private installations, not system-directory overlays.
 
-The repository tracks Rust `stable` with **no declared floor**: the 1.97.0
-`rust-version` key and its hosted `msrv` job were retired on 2026-11-05 so new
-language features are usable as they land. Historical red-team versioned
-invocations use 1.99.1.
+## Refresh and consistency
 
-## Freshness (audits: 2026-10-27, 2026-11-05)
+The opt-in `Publish GitHub-only agent toolchain cache` workflow can refresh
+Clang alone with `scripts/refresh_clang_toolchain_cache.py`, or rebuild the full
+cache. Every refresh needs a **new** tag; an existing tag is never moved. The
+incremental publisher verifies the old tag/commit/tree/manifest against the
+reviewed lock before reusing non-Clang blobs. New Clang bytes come from the
+upstream archive, never from a previously labelled cache.
 
-Every package carried by the tag and the digest-pinned installers was audited
-against its latest public release on 2026-10-27
-(`engineering/FOLLOWUP-2026-10-27-tag-hash-cache-refresh.md`) and again on
-2026-11-05 (`engineering/FOLLOWUP-2026-11-05-clang-2315-gdb-181.md`).
-Current pins: Rust 1.99.1, Clang 23.1.5, GCC 16.2.0, **GDB 18.1**
-(`-march=haswell`), binutils 2.47, mold 3.0.0, QEMU user 11.1.3, kernel
-`relocs` v7.3.1, Arm A64 ISA XML 2026-09, ICX 2026.2, Valgrind 3.28.0 and
-the bookworm .deb snapshot.
+Review and commit the returned locks. `scripts/check_toolchain_cache_freshness.py
+--offline` checks the installer, slice, release/tag versions and archive
+identity, plus live CI/local selections. Its online mode separately checks
+upstream releases. The release-only publisher reuses the reviewed Clang tag
+archive verbatim instead of repacking an installation with extra cache markers.
 
-`harness-cache-8` is published from those pins. It no longer contains the
-retired Rust 1.97.0 MSRV payload, Clang 23.1.4, QEMU 11.1.2 or relocs v7.3,
-and it adds the prebuilt GDB 18.1 payload that the DWARF gates require. The
-publisher enforces this: a content guard rejects any payload whose name
-carries a retired version, and the new regression suite executes that guard
-against clean and obsolete fixtures. `scripts/check_toolchain_cache_freshness.py`
-compares every lock entry against its live enforcing pin — there are **no
-superseded-payload exceptions left to bless**.
-
-Re-run the audit any time with
-`python3 scripts/check_toolchain_cache_freshness.py` (online) or `--offline`
-for the cross-file consistency half that the unit tests enforce.
-
-## GitHub-only agent cache
-
-Arena-style agents often cannot reach the release-asset CDN, Debian mirrors,
-kernel.org or Arm's CDN. `scripts/publish_agent_toolchain_cache.sh` therefore
-publishes an immutable orphan tag (default `harness-cache-8`) whose tree holds
-every current toolchain as `<name>.partNN` blobs; each part stays below the
-90 MiB Git blob limit, and `MANIFEST.sha256` covers the reassembled archives.
-The consumer,
-
-    python3 scripts/restore_agent_toolchain_cache.py --prefix /path
-
-fetches that one ref from `origin`, reassembles the parts, verifies the
-manifest and the reviewed lock, extracts the toolchains, and writes `env.sh`
-plus priority-deduplicated shims. The tag carries GCC 16.2.0, Clang 23.1.5,
-GDB 18.1, Rust 1.99.1, mold 3.0.0, bookworm-compatible binutils 2.47 binaries
-built once from pinned sources in a Debian bookworm container, QEMU user
-11.1.3, kernel relocs v7.3.1, Arm A64 ISA XML 2026-09, the bookworm runtime
-debs, and the binutils 2.47 source tarball. GDB is built inside that same
-bookworm container by `scripts/ci_install_gdb_oracle.sh`, so the cached binary
-satisfies the same digest, `-march=haswell`, ISA-census and line-table contract
-as a locally built oracle.
-
-Publishing is opt-in via the `Publish GitHub-only agent toolchain cache`
-workflow; no ordinary PR check downloads these bytes. The workflow's ERR trap
-emits a GitHub annotation naming the failing line and command, because raw job
-logs live on a host a reviewer cannot reach. Publishing never overwrites an
-existing tag: each refresh gets a fresh name, and the obsolete tag plus any
-superseded release asset are deleted after the reviewed lock switches over.
-
-`scripts/ensure_binutils_247_binary.sh` restores just the binutils 2.47 program
-set from that lock, so fresh CI runners do not rebuild binutils from source.
+Other current tools remain GCC 16.2.0, Rust 1.99.1, GDB 18.1 (`-march=haswell`),
+binutils 2.47, mold 3.0.0, QEMU user 11.1.3, kernel relocs v7.3.1 and Arm A64
+ISA XML 2026-09, plus the bookworm runtime snapshot. ICX 2026.2 and Valgrind
+3.28.0 have their own enforcing provisioners. The repository tracks Rust stable
+without a declared MSRV floor.

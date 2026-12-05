@@ -421,8 +421,8 @@ def gp05_gnuc(o: dict) -> list[str]:
         out.append(f"GP-05/1: LCCC={x['lccc_gnuc']}, GCC={x['gcc_gnuc']}; expected 16/16")
     if "16.2.0" not in x["gcc_banner"]:
         out.append("GP-05/1: GCC oracle is not the pinned 16.2.0")
-    if "23.1.5" not in x["clang_banner"]:
-        out.append("GP-05/1: Clang oracle is not the pinned 23.1.5")
+    if "23.1.7" not in x["clang_banner"]:
+        out.append("GP-05/1: Clang oracle is not the pinned 23.1.7")
     return out
 
 
@@ -540,7 +540,7 @@ def synthetic() -> dict[str, dict]:
         "GP-01/1": {"rc": 0, "names_attribute": True, "names_warning": True},
         "GP-23/1": {"rc": 0, "pass": True, "tail": "macro parity: PASS"},
         "GP-05/1": {"lccc_rc": 0, "gcc_rc": 0, "lccc_gnuc": "16", "gcc_gnuc": "16",
-                    "gcc_banner": "gcc-16 (GCC) 16.2.0", "clang_banner": "clang version 23.1.5",
+                    "gcc_banner": "gcc-16 (GCC) 16.2.0", "clang_banner": "clang version 23.1.7",
                     "icx_note": "hosted authenticated ICX 2026.2 lane"},
         "MB-12/1": {"warn_rc": 0, "werror_rc": 1, "warn_has_format": True, "werror_has_error": True},
         "GP-07/1": {"rc": 0, "stderr": ""},
@@ -595,7 +595,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--lccc", help="built LCCC driver (default target/fastbuild/lccc)")
     ap.add_argument("--gcc", help="GCC 16.2 oracle (default gcc-16)")
-    ap.add_argument("--clang", help="Clang 23.1.5 oracle (default clang-23)")
+    ap.add_argument("--clang", help="Clang 23.1.7 oracle (default clang-23)")
     ap.add_argument("--readelf", help="readelf binary (default readelf)")
     ap.add_argument("--objcopy", help="objcopy binary (default objcopy)")
     ap.add_argument("--offline", action="store_true",

@@ -499,7 +499,7 @@ int const_arm(int c, int x) { return c ? g1(x) : 0; }
 extern long sink7(long, long, long, long, long, long, long), gl(long);
 long arm7(int c, long v) { if (c) return sink7(v, v, v, v, v, v, 7); return gl(v); }
 /* The callee's int result must be sign-extended after it returns: never a
- * tail call (gcc-16.2 / clang-23.1.5: call g1; cltq). */
+ * tail call (gcc-16.2 / clang-23.1.7: call g1; cltq). */
 long widen(int x) { return g1(x); }
 int mixed(int c, int x) { int r = g1(x); if (c) return g2(r); return r + 1; }
 C
