@@ -405,3 +405,195 @@ fn zero_one_membership_refuses_non_member_shapes() {
     };
     assert!(fold_unit_interval_test(&not_a_cmp, &defs).is_none());
 }
+
+// ---------------------------------------------------------------------------
+// `(x >>u k) << k` -> `x & ~((1 << k) - 1)`  (the mirrored order)
+// ---------------------------------------------------------------------------
+
+fn lshr_shl_fixture(ty: IrType, amount: u64) -> (Vec<Option<Instruction>>, Instruction) {
+    let mut defs = vec![None; 4];
+    defs[1] = Some(Instruction::BinOp {
+        dest: Value(1),
+        op: IrBinOp::LShr,
+        lhs: v(0),
+        rhs: Operand::Const(IrConst::from_i64(amount as i64, ty)),
+        ty,
+    });
+    let inst = Instruction::BinOp {
+        dest: Value(2),
+        op: IrBinOp::Shl,
+        lhs: v(1),
+        rhs: Operand::Const(IrConst::from_i64(amount as i64, ty)),
+        ty,
+    };
+    (defs, inst)
+}
+
+/// Evaluate the pair exactly the way the two IR instructions would: the right
+/// shift first (in the ring), then the left shift (in the ring).  Values are
+/// carried in a u64 and masked after each step so the 64-bit ring is exact.
+fn lshr_shl_value(x: u64, k: u32, bits: u32) -> u64 {
+    let mask = ring_mask(bits);
+    (x >> k) << k & mask
+}
+
+#[test]
+fn lshr_shl_mask_matches_the_pair_exhaustively() {
+    for (ty, bits) in [(IrType::U8, 8u32), (IrType::U16, 16)] {
+        for amount in 1..bits {
+            let (defs, inst) = lshr_shl_fixture(ty, amount as u64);
+            let replacement =
+                fold_lshr_shl_pair_into_mask(&inst, &defs).expect("mirrored pair folds");
+            let Some(Operand::Const(mask)) = (match &replacement {
+                Instruction::BinOp { rhs, .. } => Some(*rhs),
+                _ => None,
+            }) else {
+                panic!("replacement must be an AND against a constant");
+            };
+            let mask = mask.to_i128().expect("integer constant") as u64;
+            // Clearing the low `amount` bits is the mirror mask; assert the
+            // constant itself, then the semantics against the two-step pair.
+            assert_eq!(
+                mask,
+                ring_mask(bits) & !((1u64 << amount) - 1),
+                "{ty:?} k={amount}: mask must clear exactly the low k bits"
+            );
+            for x in 0..(1u64 << bits) {
+                assert_eq!(
+                    lshr_shl_value(x, amount, bits),
+                    x & mask,
+                    "{ty:?} k={amount} x={x}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn lshr_shl_mask_matches_boundaries_at_32_and_64() {
+    for (ty, bits) in [
+        (IrType::U32, 32u32),
+        (IrType::I32, 32),
+        (IrType::U64, 64),
+        (IrType::I64, 64),
+    ] {
+        for amount in 1..bits {
+            let (defs, inst) = lshr_shl_fixture(ty, amount as u64);
+            let folded = fold_lshr_shl_pair_into_mask(&inst, &defs);
+            // This is the clear-low direction: the mask is `-(1 << k)`, an
+            // imm32 exactly when the run of leading ones is at most 31. Only
+            // then is the replacement one instruction, so only then may it fold.
+            let cheap = amount <= 31;
+            assert_eq!(
+                folded.is_some(),
+                cheap,
+                "{ty:?} k={amount}: fold iff the mask fits a leading run of <=32 ones"
+            );
+            let Some(Instruction::BinOp {
+                rhs: Operand::Const(mask),
+                ..
+            }) = folded
+            else {
+                continue;
+            };
+            let mask = mask.to_i128().expect("integer constant") as u64;
+            let reach = ring_mask(bits);
+            let mut samples = vec![0u64, 1, reach, u64::MAX, 0x8000_0000_0000_0000];
+            samples.extend([
+                0x0123_4567_89ab_cdef,
+                0xfedc_ba98_7654_3210,
+                (1u64 << (bits - amount)) - 1,
+                1u64 << (bits - amount),
+            ]);
+            let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+            for _ in 0..64 {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                samples.push(x);
+            }
+            for x in samples {
+                let x = x & reach;
+                assert_eq!(lshr_shl_value(x, amount, bits), x & mask, "{ty:?} k={amount} x={x:#x}");
+            }
+        }
+    }
+}
+
+#[test]
+fn lshr_shl_mask_refuses_non_identities() {
+    // `AShr` as the inner shift is an arithmetic shift: refused.
+    let mut defs = vec![None; 4];
+    defs[1] = Some(Instruction::BinOp {
+        dest: Value(1),
+        op: IrBinOp::AShr,
+        lhs: v(0),
+        rhs: Operand::Const(IrConst::from_i64(4, IrType::I32)),
+        ty: IrType::I32,
+    });
+    let ashr_shl = Instruction::BinOp {
+        dest: Value(2),
+        op: IrBinOp::Shl,
+        lhs: v(1),
+        rhs: Operand::Const(IrConst::from_i64(4, IrType::I32)),
+        ty: IrType::I32,
+    };
+    assert!(fold_lshr_shl_pair_into_mask(&ashr_shl, &defs).is_none());
+
+    // Mismatched counts rotate (or produce a different mask): refused.
+    let (defs, _) = lshr_shl_fixture(IrType::U32, 4);
+    let mismatched = Instruction::BinOp {
+        dest: Value(2),
+        op: IrBinOp::Shl,
+        lhs: v(1),
+        rhs: Operand::Const(IrConst::from_i64(5, IrType::U32)),
+        ty: IrType::U32,
+    };
+    assert!(fold_lshr_shl_pair_into_mask(&mismatched, &defs).is_none());
+
+    // k == 0 is the identity; k >= W is undefined.
+    let (defs, inst) = lshr_shl_fixture(IrType::U32, 0);
+    assert!(fold_lshr_shl_pair_into_mask(&inst, &defs).is_none());
+    let (defs, inst) = lshr_shl_fixture(IrType::U32, 32);
+    assert!(fold_lshr_shl_pair_into_mask(&inst, &defs).is_none());
+
+    // A cast between the two shifts changes the value: only `Copy` chains
+    // are peeled, so a truncating cast is refused.
+    let mut defs = vec![None; 4];
+    defs[1] = Some(Instruction::Cast {
+        dest: Value(1),
+        src: v(0),
+        from_ty: IrType::U64,
+        to_ty: IrType::U32,
+    });
+    let casted = Instruction::BinOp {
+        dest: Value(2),
+        op: IrBinOp::Shl,
+        lhs: v(1),
+        rhs: Operand::Const(IrConst::from_i64(8, IrType::U32)),
+        ty: IrType::U32,
+    };
+    assert!(fold_lshr_shl_pair_into_mask(&casted, &defs).is_none());
+}
+
+#[test]
+fn lshr_shl_mask_is_a_skip_of_the_unfoldable_shapes_only() {
+    // `>> 1 << 1` on u64 clears bit 0: mask `-2` is an imm32, so it folds —
+    // this is the shape where a naive "pair is cheaper" rule would be wrong in
+    // the opposite direction from the keep-low `0x7fff…` case.
+    let (defs, inst) = lshr_shl_fixture(IrType::U64, 1);
+    let folded = fold_lshr_shl_pair_into_mask(&inst, &defs).expect("imm32 mask folds");
+    let Some(Instruction::BinOp { rhs: Operand::Const(mask), .. }) = Some(folded) else {
+        panic!("fold returns an AND");
+    };
+    assert_eq!(mask.to_i128(), Some(-2), "mask must be -(1 << 1)");
+    // The keep-low mirror of that pair, `(x << 1) >>u 1`, is `0x7fff…`, which
+    // is NOT an imm32: that one keeps its pair (see the existing refusal test).
+    let (defs, inst) = shl_lshr_fixture(IrType::U64, 1, None);
+    assert!(fold_shift_pair_into_mask(&inst, &defs).is_none());
+    // `>> 32 << 32` on u64 needs the 64-bit constant `0xffffffff00000000`,
+    // which is not a sign-extended imm32: that shape keeps its pair too.
+    let (defs, inst) = lshr_shl_fixture(IrType::U64, 32);
+    assert!(fold_lshr_shl_pair_into_mask(&inst, &defs).is_none());
+    // `>> 31 << 31` clears the low 31 bits: `andq $-2147483648` is an imm32.
+    let (defs, inst) = lshr_shl_fixture(IrType::U64, 31);
+    assert!(fold_lshr_shl_pair_into_mask(&inst, &defs).is_some());
+}
