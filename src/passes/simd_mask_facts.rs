@@ -1678,13 +1678,12 @@ impl<'a> Facts<'a> {
     }
 
     /// Known byte image of an *SSA vector value* (not an address).
-    #[allow(clippy::too_many_arguments)]
+    /// Only the producer owns a memory observation coordinate; callers must
+    /// not re-anchor a loaded value at a later consumer.
     fn known_vector(
         &self,
         operand: Operand,
         width: usize,
-        read_block: usize,
-        read_index: usize,
         budget: &mut usize,
         visiting: &mut Vec<Value>,
     ) -> Option<ByteImage> {
@@ -1703,19 +1702,16 @@ impl<'a> Facts<'a> {
                     let inst = *self.defs.get(&v)?;
                     match inst {
                         Instruction::Copy { src, .. } => {
-                            self.known_vector(*src, width, read_block, read_index, budget, visiting)
+                            self.known_vector(*src, width, budget, visiting)
                         }
                         Instruction::Phi { incoming, .. } => {
-                            // Only PURE values can reach here: any memory
-                            // image is audited by `object_image`, which
-                            // rejects mentions outside the read's block.
-                            // A phi of equal pure images is therefore a
-                            // value, independent of dominance.
+                            // Each incoming SSA image is proved at its own
+                            // producer. Equal images agree regardless of the
+                            // selected predecessor; no phi-consumer memory
+                            // coordinate is substituted for their snapshots.
                             let mut agreed: Option<ByteImage> = None;
                             for (op, _) in incoming {
-                                let image = self.known_vector(
-                                    *op, width, read_block, read_index, budget, visiting,
-                                )?;
+                                let image = self.known_vector(*op, width, budget, visiting)?;
                                 match &agreed {
                                     None => agreed = Some(image),
                                     Some(first) if *first == image => {}
@@ -2194,9 +2190,7 @@ impl<'a> Facts<'a> {
             if p != w.base || dest_ptr.is_some_and(|d| d != pp) {
                 return Reject;
             }
-            let Some(image) =
-                self.known_vector(args[0], store_width, at_block, at_index, budget, visiting)
-            else {
+            let Some(image) = self.known_vector(args[0], store_width, budget, visiting) else {
                 return Reject;
             };
             return Write(zero.saturating_add(byte_offset), image);
@@ -2420,7 +2414,7 @@ impl<'a> Facts<'a> {
                     .object_image(base, zero, width, read_block, read_index, budget, visiting);
             }
         }
-        self.known_vector(operand, width, read_block, read_index, budget, visiting)
+        self.known_vector(operand, width, budget, visiting)
     }
 }
 

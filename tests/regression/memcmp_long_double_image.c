@@ -13,6 +13,10 @@ extern int memcmp(const void *, const void *, __SIZE_TYPE__);
 #include <string.h>
 #endif
 
+/* Exactly 2^63 + 1, without an incidental soft-float arithmetic helper
+ * at -O0 in the freestanding gate. The object/value-byte contract is unchanged. */
+#define PRECISE_LDBL 0x1.0000000000000002p63L
+
 #define VALUE_BYTES (LDBL_MANT_DIG == 64 ? 10 : sizeof(long double))
 #define CASE(name, value)                                                     \
     __attribute__((noinline)) static int name(int tag, ...) {                 \
@@ -28,8 +32,8 @@ extern int memcmp(const void *, const void *, __SIZE_TYPE__);
         return memcmp(a, b, VALUE_BYTES) != 0;                                \
     }
 
-CASE(precise, 0x1p63L + 1.0L)
-CASE(negative, -(0x1p63L + 1.0L))
+CASE(precise, PRECISE_LDBL)
+CASE(negative, -(PRECISE_LDBL))
 CASE(fraction, 0x1.0123456789abcdep-4L)
 CASE(tiny, 0x1p-16382L)
 CASE(large, 0x1p16383L)
@@ -38,8 +42,8 @@ CASE(negative_zero, -0.0L)
 CASE(one, 1.0L)
 
 int main(void) {
-    int bad = precise(0, 0x1p63L + 1.0L)
-        | negative(0, -(0x1p63L + 1.0L))
+    int bad = precise(0, PRECISE_LDBL)
+        | negative(0, -(PRECISE_LDBL))
         | fraction(0, 0x1.0123456789abcdep-4L)
         | tiny(0, 0x1p-16382L) | large(0, 0x1p16383L)
         | positive_zero(0, 0.0L) | negative_zero(0, -0.0L) | one(0, 1.0L);
