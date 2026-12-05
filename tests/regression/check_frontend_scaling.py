@@ -5,7 +5,7 @@ All compilers receive the SAME -O1 -Wall -Wextra -Werror -fsyntax-only inputs.
 This measures parse/sema/diagnostic throughput, NOT generated-program speed or
 identical warning coverage. GCC-only -Wlogical-op contracts live in the separate
 backlog50 expression gate. No performance run is allowed without GCC 16.2.0,
-Clang 23.1.6 and authenticated/provisioned ICX 2026.2.x (provisioning is the
+Clang 23.1.7 and authenticated/provisioned ICX 2026.2.x (provisioning is the
 caller's responsibility; the shared preflight checks executable identities).
 
 The ratio ceiling is intentionally broad: a fourfold input increase must not

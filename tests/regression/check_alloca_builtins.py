@@ -39,6 +39,9 @@ DIAGNOSTICS = [
     ('__builtin_alloca_with_align(n, 1U << 31)', True, True),
     ('__builtin_alloca_with_align(n, sizeof(long long) * 64)', True, True),
     ('__builtin_alloca_with_align(n, c)', False, True),
+    ('__builtin_alloca_with_align(n, __builtin_constant_p(c) ? 3 : 512)', True, False),
+    ('__builtin_alloca_with_align(n, __builtin_constant_p(c) ? 512 : 3)', False, True),
+    ('__builtin_alloca_with_align(n, (__builtin_constant_p(c) ? 128 : 512) * sizeof(char))', True, True),
     ('__builtin_alloca_with_align(n, vc)', False, False),
     ('__builtin_alloca_with_align(n, (1, 512))', False, False),
     ('__builtin_alloca_with_align(n, 0)', False, False),
@@ -91,6 +94,8 @@ def diagnose(cc, tmp, env):
                 raise RuntimeError(f'{cc} {opt} {phase} diagnostic row {index} {expr}: '
                                    f'expected accept={want}, rc={result.returncode}: '
                                    f'{result.stderr.decode(errors="replace")}')
+            if want and phase == '-S' and '__builtin_alloca' in (tmp / 'diagnostic.s').read_text():
+                raise RuntimeError(f'{cc}: accepted stack intrinsic escaped as a library call: {expr}')
             if not want and (result.returncode < 0 or b'panic' in result.stderr.lower()):
                 raise RuntimeError(f'{cc}: invalid call crashed the compiler')
             count += 1

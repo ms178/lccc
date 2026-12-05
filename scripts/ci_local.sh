@@ -355,9 +355,9 @@ gate "trapv-boundary-matrix-m64" fast \
 gate "trapv-boundary-matrix-m32" fast \
     env CCC="$LCCC" bash tests/regression/check_trapv_boundary_matrix.sh --bits -m32
 
-# Timing is fail-closed on the exact three-oracle set. Keep the historical
-# Clang 23.1.5 ABI references separate; provisioning verifies the 23.1.6 slice
-# and the authenticated Intel package before the harness executes either.
+# Timing is fail-closed on the exact three-oracle set. Provisioning verifies
+# the shared Clang 23.1.7 slice and the authenticated Intel package before
+# the harness executes either; historical measurements keep their identities.
 ipa_pta_live_range() (
     set -euo pipefail
     local icx=${LCCC_ICX_BIN:-}
@@ -2483,7 +2483,7 @@ pragma_pack_underflow() {
         --lccc target/fastbuild/lccc --reference "${GCC16:-gcc-16}"
 }
 gate "pragma-pack-underflow" fast pragma_pack_underflow
-# Keep the historical baseline cache intact; the new comparison is exact 23.1.6.
+# Every current comparison uses the reviewed Clang 23.1.7 slice.
 gate "loop-closed-form-oracle" fast python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.7"
 gate "count-observations" fast python3 tests/regression/check_count_observations.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang"
 gate "loop-closed-form" fast python3 tests/regression/check_loop_closed_form.py --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" --cross

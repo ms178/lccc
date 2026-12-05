@@ -4,7 +4,7 @@
 The correctness lane is deliberately differential and fail-closed: every
 feature-enabled executable is compared with the same compiler without the two
 options and with its GCC/Clang/ICX oracles. Timing requires all three: GCC
-16.2.0, Clang 23.1.6 and Intel ICX 2026.2.x. Only explicit --skip-performance
+16.2.0, Clang 23.1.7 and Intel ICX 2026.2.x. Only explicit --skip-performance
 correctness runs may use a partial oracle set. A small
 positive witness also checks the IPA-PTA statistics stream, so a silent no-op
 implementation cannot turn a green runtime comparison into a false claim.
@@ -17,7 +17,7 @@ policy rather than hiding noise behind a single timing.
 Examples:
   python3 tests/regression/check_ipa_pta_live_range.py \
       --lccc target/fastbuild/lccc --gcc gcc-16 \
-      --clang "$HOME/.cache/lccc/llvm-oracle-23.1.6/bin/clang" --icx "$LCCC_ICX_BIN" \
+      --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" --icx "$LCCC_ICX_BIN" \
       --output target/ipa-lrs-report.json
   python3 tests/regression/check_ipa_pta_live_range.py --skip-performance
 """

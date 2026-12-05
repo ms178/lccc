@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measured integer scans: identical GCC driver, separate kernel TUs, no LTO.
 
-Default delivery mode requires GCC 16.2, Clang 23.1.6, and ICX 2026.2.
+Default delivery mode requires GCC 16.2, Clang 23.1.7, and ICX 2026.2.
 --local-gcc-only explicitly labels preliminary local tuning, never substitutes
 another Clang/ICX version. Same-binary pass ablation is NOT a pre-PR comparison.
 """

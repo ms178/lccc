@@ -17,6 +17,12 @@ typedef __UINTPTR_TYPE__ pointer_bits;
 #error invented builtin spelling
 #endif
 
+#ifdef __OPTIMIZE__
+enum { optimized = 1 };
+#else
+enum { optimized = 0 };
+#endif
+
 static volatile unsigned int calls;
 static volatile unsigned int seed = 17;
 
@@ -55,6 +61,27 @@ __attribute__((noinline)) static int run(size_type n)
     CHECK_ALLOC(__builtin_alloca_with_align(requested(n), 8), 1);
     CHECK_ALLOC(__builtin_alloca(requested(n)), 16);
 #ifndef SHARED_CLANG
+    {
+        static const unsigned int context_alignment = 512;
+        /* These choices differ at O0: lowering must consume sema's verdict,
+         * not its more permissive ordinary constant-object cache. */
+        CHECK_ALLOC(__builtin_alloca_with_align(requested(n),
+                    __builtin_constant_p(context_alignment) ? 512 : 4096),
+                    optimized ? 64 : 512);
+#if !__OPTIMIZE__
+        CHECK_ALLOC(__builtin_alloca_with_align(requested(n),
+                    __builtin_constant_p(context_alignment) ? 3 : 512), 64);
+#endif
+        /* Aggregate initializer canonicalization may clone these expressions. */
+        unsigned char *buffers[2] = {
+            __builtin_alloca_with_align(n, (__builtin_constant_p(context_alignment) ? 512 : 4096)
+                                           * sizeof(char)),
+            __builtin_alloca_with_align(n, 512)
+        };
+        if (((pointer_bits)buffers[0] & (optimized ? 63 : 511))
+            || ((pointer_bits)buffers[1] & 63)) return 9;
+        if (touch(buffers[0], n, 71) || touch(buffers[1], n, 99)) return 10;
+    }
     CHECK_ALLOC(__builtin_alloca_with_align_and_max(requested(n), 512, 1), 64);
     CHECK_ALLOC(__builtin_alloca_with_align_and_max(requested(n), 512, 0), 64);
     CHECK_ALLOC(__builtin_alloca_with_align_and_max(requested(n), 512, (size_type)-1), 64);

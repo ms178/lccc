@@ -417,22 +417,37 @@ impl Lowerer {
         // a cap on the requested allocation or a runtime expression.
         if let Some(arity) = crate::frontend::sema::alloca::arity(name) {
             let size_expr = args.first()?;
+            let align = if arity >= 2 {
+                let arg = args.get(1)?;
+                let alignment = self
+                    .sema_alloca_alignments
+                    .get(&arg.span())
+                    .copied()
+                    .or_else(|| {
+                        // Lowering-only callers have no sema verdict. Never use
+                        // this path to replace a verdict made in a different
+                        // constant context (notably __builtin_constant_p at O0).
+                        let bits = crate::frontend::sema::alloca::size_constant(
+                            self.eval_required_constant(arg)?,
+                            &self.expr_ctype(arg),
+                        )?;
+                        crate::frontend::sema::alloca::alignment_bytes(bits)
+                    });
+                let Some(alignment) = alignment else {
+                    // An invalid immediate must not silently turn the
+                    // intrinsic into an unresolved call with side effects.
+                    self.emit_error("invalid alignment for stack allocation builtin", arg.span());
+                    return Some(Operand::Const(IrConst::I64(0)));
+                };
+                alignment
+            } else {
+                16
+            };
             let size_ct = crate::frontend::sema::alloca::size_type();
             let from_ty = self.get_expr_type(size_expr);
             let from_ct = self.expr_ctype(size_expr);
             let size = self.lower_expr(size_expr);
             let size = self.convert_scalar_ctype(size, from_ty, &from_ct, &size_ct);
-            let align = if arity >= 2 {
-                let arg = args.get(1)?;
-                let bits = crate::frontend::sema::alloca::size_constant(
-                    self.eval_required_constant(arg)?,
-                    &self.expr_ctype(arg),
-                )?;
-                // No silent fallback: sema and lowering share the same rule.
-                crate::frontend::sema::alloca::alignment_bytes(bits)?
-            } else {
-                16
-            };
             let dest = self.fresh_value();
             self.emit(Instruction::DynAlloca {
                 dest,

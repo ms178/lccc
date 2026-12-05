@@ -205,6 +205,8 @@ pub struct Lowerer {
     /// falls back to its own evaluation (which handles lowering-specific cases
     /// like global addresses, func_state const locals, etc.).
     pub(super) sema_const_values: ConstMap,
+    /// Sema's mode-sensitive GNU alloca alignment verdicts, in bytes.
+    pub(super) sema_alloca_alignments: FxHashMap<Span, usize>,
     /// Sema's `SemaResult::enumerator_refs`: identifier uses that denote an
     /// enumeration constant. Authoritative over the lowerer's own lookup.
     pub(super) sema_enumerator_refs: FxHashMap<ExprId, i64>,
@@ -349,6 +351,12 @@ impl Lowerer {
         policy: crate::common::pass_policy::BuiltinFlags,
     ) -> Self {
         self.builtin_policy = policy;
+        self
+    }
+
+    /// Preserve the exact constant context used to check alloca immediates.
+    pub fn with_alloca_alignments(mut self, alignments: FxHashMap<Span, usize>) -> Self {
+        self.sema_alloca_alignments = alignments;
         self
     }
 
@@ -522,6 +530,7 @@ impl Lowerer {
             sema_functions,
             sema_expr_types,
             sema_const_values,
+            sema_alloca_alignments: FxHashMap::default(),
             sema_enumerator_refs: FxHashMap::default(),
             sema_local_address_returns: FxHashSet::default(),
             refused_pragma_targets: FxHashSet::default(),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in, pinned LLVM 23.1.7 research slice: Clang, LLD and x86-64 ASan/UBSan.
+"""Pinned LLVM 23.1.7 CI/research slice: Clang, LLD and x86-64 ASan/UBSan.
 
 The ABI, research, release and tag caches use this same official LLVM revision.
 Only selected tools are unpacked from its multi-GiB distribution. Requires zstd

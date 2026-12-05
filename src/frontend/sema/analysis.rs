@@ -251,6 +251,10 @@ pub struct SemaResult {
     /// binary ops with proper signedness semantics). The lowerer consults
     /// this as an O(1) fast path before its own eval_const_expr.
     pub const_values: ConstMap,
+    /// Validated GNU alloca alignments in bytes. Their optimization-sensitive
+    /// constant context is not the general initializer context. Source spans
+    /// survive initializer canonicalization, which can clone AST expressions.
+    pub alloca_alignments: FxHashMap<Span, usize>,
     /// Identifier uses that denote an enumeration constant, with its value.
     /// Sema resolves C's ordinary-identifier namespace with the scopes live
     /// (`SymbolTable::lookup_ordinary`), so this verdict is exact where the
@@ -298,6 +302,7 @@ impl Default for SemaResult {
             expr_types: ExprTypeMap::default(),
             call_entities: FxHashMap::default(),
             const_values: ConstMap::default(),
+            alloca_alignments: FxHashMap::default(),
             enumerator_refs: FxHashMap::default(),
             local_address_returns: FxHashSet::default(),
             file_scope_objects: Vec::new(),
@@ -7649,6 +7654,17 @@ dereference it before applying '->' to it?"
             return;
         }
 
+        // Integer promotion changes an unsigned byte/short (or narrow
+        // unsigned bit-field) to int, but never gives it a negative value.
+        // GCC does not warn when that promoted value meets an unsigned peer.
+        // Inspect the original operand type, not just the promoted signedness;
+        // arithmetic such as `byte - 1` has type int and is NOT exempt.
+        if (lhs_promoted.is_signed() && lhs_type.is_unsigned())
+            || (rhs_promoted.is_signed() && rhs_type.is_unsigned())
+        {
+            return;
+        }
+
         if Self::is_boolean_result_expr(lhs, &lhs_type)
             || Self::is_boolean_result_expr(rhs, &rhs_type)
         {
@@ -8711,7 +8727,7 @@ dereference it before applying '->' to it?"
 
     /// Formal conversions precede GCC's alignment/max constant checks.
     /// Keep these constraints at O0 too, before lowering can index operands.
-    fn check_alloca_builtin_call(&self, name: &str, args: &[Expr], span: Span) {
+    fn check_alloca_builtin_call(&mut self, name: &str, args: &[Expr], span: Span) {
         use crate::frontend::sema::alloca;
         let Some(arity) = alloca::arity(name) else {
             return;
@@ -8733,6 +8749,7 @@ dereference it before applying '->' to it?"
         // cache to decide this mode-dependent distinction.
         let evaluator = SemaConstEval {
             const_values: None,
+            not_const: None,
             named_constants_only: !self.optimize_builtin_constants,
             ..self.sema_const_eval()
         };
@@ -8741,17 +8758,24 @@ dereference it before applying '->' to it?"
             let value = evaluator.eval_required_constant(arg)?;
             alloca::size_constant(value, &ty)
         };
-        if arity >= 2
-            && constant(&args[1])
-                .and_then(alloca::alignment_bytes)
-                .is_none()
-        {
-            self.diagnostics.borrow_mut().error(
-                format!("second argument to function '{}' must be a constant integer power of 2 between '8' and '2147483648' bits", name),
-                args[1].span(),
-            );
+        let alignment = (arity >= 2)
+            .then(|| constant(&args[1]).and_then(alloca::alignment_bytes))
+            .flatten();
+        let valid_maximum = arity != 3 || constant(&args[2]).is_some();
+        if arity >= 2 {
+            if let Some(bytes) = alignment {
+                // Re-evaluation by lowering could take a different branch of
+                // __builtin_constant_p(const_object) at O0. Carry this exact
+                // verdict, not a value from the ordinary const-expression cache.
+                self.result.alloca_alignments.insert(args[1].span(), bytes);
+            } else {
+                self.diagnostics.borrow_mut().error(
+                    format!("second argument to function '{}' must be a constant integer power of 2 between '8' and '2147483648' bits", name),
+                    args[1].span(),
+                );
+            }
         }
-        if arity == 3 && constant(&args[2]).is_none() {
+        if !valid_maximum {
             self.diagnostics.borrow_mut().error(
                 format!(
                     "third argument to function '{}' must be a constant integer",

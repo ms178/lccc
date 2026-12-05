@@ -2,7 +2,7 @@
 """Prefix-scan correctness, firing/refusal, policy and exact vendor contracts.
 
 QEMU is a correctness test, never a performance result. A local assembler may
-be supplied independently of the exact Clang 23.1.6 semantic comparator.
+be supplied independently of the exact Clang 23.1.7 semantic comparator.
 """
 from __future__ import annotations
 

@@ -53,6 +53,16 @@ int warning_suppression_probe(unsigned int u, int s) {
 }
 '''
 
+SIGN_PROMOTED_UNSIGNED_SOURCE = r'''
+struct narrow_fields { unsigned int value : 7; };
+int warning_narrow_unsigned_probe(unsigned char c, unsigned short s,
+                                  const unsigned char *p, unsigned int u,
+                                  struct narrow_fields bits) {
+    return (c < u) + (u < c) + (s <= u) + (u >= s)
+        + (p[0] != u) + (u == p[0]) + (bits.value > u) + (u < bits.value);
+}
+'''
+
 SIGN_NEGATIVE_SOURCE = r'''
 int warning_negative_constant_probe(unsigned int u) {
     return u < -1;
@@ -733,6 +743,10 @@ def main() -> int:
         for label, fixture, expected in (
             ("sign-suppression", SIGN_CONTROL_SOURCE, set()),
             ("sign-negative-constant", SIGN_NEGATIVE_SOURCE, {"sign"}),
+            ("sign-promoted-unsigned", SIGN_PROMOTED_UNSIGNED_SOURCE, set()),
+            ("sign-signed-byte", "int f(signed char c, unsigned u) { return c < u; }", {"sign"}),
+            ("sign-signed-short", "int f(short s, unsigned u) { return s == u; }", {"sign"}),
+            ("sign-narrow-subtraction", "int f(unsigned char c, unsigned u) { return c - 1 < u; }", {"sign"}),
         ):
             source.write_text(fixture, encoding="utf-8")
             gcc_found = run_case("GCC 16.2", gcc, ("-Wextra",), source)
