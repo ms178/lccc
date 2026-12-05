@@ -61,4 +61,4 @@ recorded here so the next agent does not repeat the survey.
 
 The two genuine, *measured* wins available in this session came from the LLVM
 missed-optimization campaign instead — see
-`docs/FOLLOWUP-2026-12-05-llvm-gap-and-shift-mask.md`.
+`docs/FOLLOWUP-2026-12-05-fex-audit-and-shift-mask.md`.
