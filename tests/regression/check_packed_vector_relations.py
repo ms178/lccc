@@ -12,6 +12,15 @@ from check_llvm_predicate_relations import gcc_oracle_identity
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "tests/regression/packed_vector_relations.c"
+VECTOR_MATRIX = ROOT / "tests/regression/vector_ext/matrix.c"
+
+
+def stack_xmm_moves(assembly: str, function: str) -> int:
+    """Count XMM instructions that touch an ESP-relative stack slot."""
+    return sum(
+        "%xmm" in line and re.search(r"-?\d*\(%esp\)", line) is not None
+        for line in body(assembly, function)
+    )
 
 
 def main():
@@ -56,6 +65,48 @@ def main():
             run([args.compiler, "-O2", *base_flags, str(SOURCE), "-o", str(executable)], env=off)
             if run([str(executable)]) != expected:
                 raise ValueError(f"disabled-control mismatch at {width}")
+        # Keep the i686 data-%ebp address regression isolated from the broad
+        # 120-form matrix: the peephole must analyze a fake data_ebp_view but
+        # emit the original effective address, or this executable crashes.
+        focused = ROOT / "tests/regression/i686_peephole_data_ebp_address.c"
+        oracle = directory / "ebp-address-gcc"
+        run([args.gcc, "-O2", "-m32", "-msse2", str(focused), "-o", str(oracle)])
+        focused_expected = run([str(oracle)])
+        executable = directory / "ebp-address-lccc"
+        run([args.compiler, "-O2", "-m32", "-msse2", str(focused), "-o", str(executable)], env=env)
+        if run([str(executable)]) != focused_expected:
+            raise ValueError("i686 data-%ebp peephole regression mismatch")
+
+        # Data-driven code-quality guard for the new i686 XMM forwarding:
+        # compare optimized map loops to the same compiler with i686
+        # peepholes disabled, counting only XMM instructions that access
+        # ESP-relative slots. This is stable against unrelated scalar prologue
+        # changes and fails if the vector loop regresses to stack round-trips.
+        matrix_asm = {}
+        for label, settings in [
+            ("enabled", env),
+            ("disabled", env | {"CCC_NO_I686_PEEPHOLE": "1"}),
+        ]:
+            path = directory / f"i686-vector-{label}.s"
+            run([
+                args.compiler, "-O2", "-m32", "-msse2", "-S",
+                str(VECTOR_MATRIX), "-o", str(path),
+            ], env=settings)
+            matrix_asm[label] = path.read_text()
+        i686_xmm_stack_moves = {}
+        for name in ("loop_v16f", "loop_v16i"):
+            enabled_moves = stack_xmm_moves(matrix_asm["enabled"], name)
+            disabled_moves = stack_xmm_moves(matrix_asm["disabled"], name)
+            if enabled_moves >= disabled_moves:
+                raise ValueError(
+                    f"i686 {name} no longer reduces XMM stack traffic: "
+                    f"optimized={enabled_moves}, peepholes-disabled={disabled_moves}"
+                )
+            i686_xmm_stack_moves[name] = {
+                "optimized": enabled_moves,
+                "peepholes_disabled": disabled_moves,
+            }
+
         assembly = {}
         for label, settings in [("enabled", env), ("disabled", off)]:
             path = directory / f"{label}.s"
@@ -84,6 +135,7 @@ def main():
         report = {"correct": True, "native_forms": 120, "gcc_version": version,
                   "gcc_16_2_normative": normative, "clang_version": "23.1.5" if args.clang else None,
                   "improved_vs_isolated_disable": len(improved), "comparisons": rows,
+                  "i686_xmm_stack_moves": i686_xmm_stack_moves,
                   "timing_claim": False, "control": "only vecrelations disabled; existing vector SSA remains enabled"}
         if args.json:
             Path(args.json).write_text(json.dumps(report, indent=2) + "\n")

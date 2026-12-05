@@ -653,6 +653,19 @@ impl I686Codegen {
     /// A rounded copy stays on the stack (`fstpl; fldl`) exactly when the
     /// precomputed `x87_defer_values` analysis guarantees the next F64 binop
     /// is its single consumer; otherwise it is stored with `fstpl` as before.
+    ///
+    /// # Memory-operand forms
+    ///
+    /// When the non-lhs operand is a homed F64 value, the x87 unit reads it
+    /// straight from its frame slot (`faddl`/`fsubl`/`fmull`/`fdivl`) instead
+    /// of pushing a second stack entry and popping with `f{}p`.  GCC -m32
+    /// emits exactly that shape (`fldl a; fmull b; faddl c`), and it is the
+    /// difference between matmul's 7-instruction inner loop and the ~24
+    /// instruction load-load-op-store form this path used to emit.  Only the
+    /// *source* is a memory operand: `f{}l` always operates on `st(0)`, so
+    /// the lhs must be loaded (or already pending) first.  Sub/Div therefore
+    /// use the plain mnemonic (`fsubl` = st0 − mem, `fdivl` = st0 ÷ mem),
+    /// not the reversed popping-form spelling the two-register path needs.
     fn emit_f64_binop_tracked(
         &mut self,
         dest: &Value,
@@ -664,7 +677,8 @@ impl I686Codegen {
         // Forward-direction (non-reversed) mnemonics, for the case where the
         // pending value plays the rhs role: with L on top (st0) and the
         // pending P below (st1), `f{op} %st(1), %st` computes st0 op st1,
-        // which is exactly L op P.
+        // which is exactly L op P.  The same plain spelling is what the
+        // memory-operand form needs (`fsubl mem` = st0 − mem).
         let plain_mnemonic = match op {
             crate::backend::cast::FloatOp::Add => "add",
             crate::backend::cast::FloatOp::Sub => "sub",
@@ -677,6 +691,18 @@ impl I686Codegen {
         let rhs_matches = matches!(rhs, Operand::Value(v)
             if self.state.x87_pending == Some(v.0));
 
+        // Frame operand of a homed F64 source, for `f{plain}l`.  A pending
+        // value is eligible too: the deferral path wrote its slot with
+        // `fstpl` before the `fldl`, so memory and the register copy agree.
+        // Resolved as a method call after each mutable emit so the borrow
+        // checker never sees overlapping `&mut self` / `&self` borrows.
+        let mem_src = |cg: &Self, source: &Operand| -> Option<String> {
+            let Operand::Value(v) = source else {
+                return None;
+            };
+            cg.state.get_slot(v.0).map(|s| cg.slot_ref(s))
+        };
+
         // Every controlled emission in this arm is suppressed: the central
         // hook must not fire on our own x87 lines while we manage the cache.
         self.state.x87_suppress = true;
@@ -686,8 +712,12 @@ impl I686Codegen {
             // fresh operand pair so the depth invariant holds on every path.
             self.flush_x87_pending_copy();
             self.emit_f64_load_to_x87(lhs);
-            self.emit_f64_load_to_x87(rhs);
-            emit!(self.state, "    f{}p %st, %st(1)", mnemonic);
+            if let Some(sr) = mem_src(self, rhs) {
+                emit!(self.state, "    f{}l {}", plain_mnemonic, sr);
+            } else {
+                self.emit_f64_load_to_x87(rhs);
+                emit!(self.state, "    f{}p %st, %st(1)", mnemonic);
+            }
         } else if lhs_matches && rhs_matches {
             // Square of the pending value: duplicate and fold with the
             // popping form. Consumes both the duplicate and the original.
@@ -698,21 +728,49 @@ impl I686Codegen {
             self.state.x87_pending = None;
             emit!(self.state, "    f{}p %st, %st(1)", mnemonic);
         } else if lhs_matches {
-            // Pending value is the lhs: push the rhs on top, compute
-            // st0 = st1 op st0 with the same reversed-direction mnemonic the
-            // classic path uses when the lhs sits in the higher slot, then
-            // free the consumed original.
-            self.emit_f64_load_to_x87(rhs);
-            self.state.x87_pending = None;
-            emit!(self.state, "    f{} %st(1), %st", mnemonic);
-            self.state.out.emit("    fstp %st(1)");
+            // Pending value is the lhs and already sits in st(0).  A homed
+            // rhs folds in as a memory operand and leaves the result in
+            // place — one instruction instead of load/op/free.
+            if let Some(sr) = mem_src(self, rhs) {
+                self.state.x87_pending = None;
+                emit!(self.state, "    f{}l {}", plain_mnemonic, sr);
+            } else {
+                // Push the rhs on top, compute st0 = st1 op st0 with the
+                // same reversed-direction mnemonic the classic path uses
+                // when the lhs sits in the higher slot, then free the
+                // consumed original.
+                self.emit_f64_load_to_x87(rhs);
+                self.state.x87_pending = None;
+                emit!(self.state, "    f{} %st(1), %st", mnemonic);
+                self.state.out.emit("    fstp %st(1)");
+            }
         } else {
-            // Pending value is the rhs: push the lhs on top, compute
-            // st0 = st0 op st1 with the forward-direction mnemonic.
-            self.emit_f64_load_to_x87(lhs);
-            self.state.x87_pending = None;
-            emit!(self.state, "    f{} %st(1), %st", plain_mnemonic);
-            self.state.out.emit("    fstp %st(1)");
+            // Pending value is the rhs and already sits in st(0) (already
+            // rounded to F64 by the defer path). When lhs has a frame slot,
+            // fold lhs directly as a memory operand in one instruction
+            // (`fsubrl`/`fdivrl` compute `mem - st(0)` / `mem / st(0)`),
+            // saving the `fstp` + `fldl` round-trip.
+            if let Some(sr) = mem_src(self, lhs) {
+                let rev_mnemonic = match op {
+                    crate::backend::cast::FloatOp::Add => "add",
+                    crate::backend::cast::FloatOp::Sub => "subr",
+                    crate::backend::cast::FloatOp::Mul => "mul",
+                    crate::backend::cast::FloatOp::Div => "divr",
+                };
+                self.state.x87_pending = None;
+                emit!(self.state, "    f{}l {}", rev_mnemonic, sr);
+            } else {
+                // Non-homed lhs (constant): flush pending copy and take the
+                // classic load-lhs + mem/push-rhs path.
+                self.flush_x87_pending_copy();
+                self.emit_f64_load_to_x87(lhs);
+                if let Some(sr) = mem_src(self, rhs) {
+                    emit!(self.state, "    f{}l {}", plain_mnemonic, sr);
+                } else {
+                    self.emit_f64_load_to_x87(rhs);
+                    emit!(self.state, "    f{}p %st, %st(1)", mnemonic);
+                }
+            }
         }
 
         // Result is now in st(0). Defer the pop exactly when the analysis
@@ -4524,8 +4582,66 @@ impl ArchCodegen for I686Codegen {
         self.state.reg_cache.invalidate_acc();
     }
 
-    /// emit_copy_value: handles F128, wide (F64/I64/U64), and 32-bit copies.
+    /// emit_copy_value: handles F128, wide (F64/I64/U64), vector, and 32-bit copies.
     fn emit_copy_value(&mut self, dest: &Value, src: &Operand) {
+        // Vector-image copies (`vector128_values` = 16 bytes; wider
+        // `vector_values` = 32 bytes). The wide (8-byte) path below would
+        // truncate upper lanes. Note that `vector128_values` entries are also
+        // inserted into `vector_values`, so check `vector128_values` first to
+        // pick the exact slot width (16 vs 32 bytes).
+        let is_vec128 = self.state.vector128_values.contains(&dest.0);
+        let is_vec256 = !is_vec128 && self.state.vector_values.contains(&dest.0);
+        if is_vec128 || is_vec256 {
+            let chunks16: i64 = if is_vec256 { 2 } else { 1 };
+            if let Some(dslot) = self.state.get_slot(dest.0) {
+                match src {
+                    Operand::Value(sv) => {
+                        if let Some(sslot) = self.state.get_slot(sv.0) {
+                            if dslot.0 == sslot.0 {
+                                return;
+                            }
+                            if self.sse2_scalar_enabled {
+                                // 16-byte XMM copy avoids 4B->16B store-
+                                // forwarding stalls when the consumer loads
+                                // with `movups`, leaves `%eax` intact, and
+                                // feeds `forward_xmm_slot_loads`.
+                                for c in 0..chunks16 {
+                                    let ssr = self.slot_ref_offset(sslot, 16 * c);
+                                    let dsr = self.slot_ref_offset(dslot, 16 * c);
+                                    emit!(self.state, "    movups {}, %xmm0", ssr);
+                                    emit!(self.state, "    movups %xmm0, {}", dsr);
+                                }
+                            } else {
+                                for k in 0..(4 * chunks16) {
+                                    let ssr = self.slot_ref_offset(sslot, 4 * k);
+                                    let dsr = self.slot_ref_offset(dslot, 4 * k);
+                                    emit!(self.state, "    movl {}, %eax", ssr);
+                                    emit!(self.state, "    movl %eax, {}", dsr);
+                                }
+                                self.state.reg_cache.invalidate_acc();
+                            }
+                            return;
+                        }
+                    }
+                    Operand::Const(IrConst::Zero) => {
+                        if self.sse2_scalar_enabled {
+                            self.state.emit("    xorps %xmm0, %xmm0");
+                            for c in 0..chunks16 {
+                                let dsr = self.slot_ref_offset(dslot, 16 * c);
+                                emit!(self.state, "    movups %xmm0, {}", dsr);
+                            }
+                        } else {
+                            for k in 0..(4 * chunks16) {
+                                let dsr = self.slot_ref_offset(dslot, 4 * k);
+                                emit!(self.state, "    movl $0, {}", dsr);
+                            }
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
         // 128-bit integer container copies (IrType::I128/U128: the _Float128
         // gp-view, _Decimal128): full 16-byte semantics.  The wide (8-byte)
         // path below truncated the upper half (f128_softfloat: every
@@ -6466,6 +6582,129 @@ mod tests {
     #[should_panic(expected = "has no stack slot")]
     fn x87_f64_load_of_an_unhomed_value_fails_closed() {
         I686Codegen::new().emit_f64_load_to_x87(&Operand::Value(Value(7)));
+    }
+
+    /// Homed F64 binop: the non-lhs operand folds into the x87 memory-operand
+    /// form (`fmull`/`faddl`) instead of a second `fldl` + popping `f{}p`.
+    /// This is the shape GCC -m32 emits and the one matmul's inner loop needs.
+    #[test]
+    fn x87_f64_binop_folds_a_homed_rhs_into_a_memory_operand() {
+        let mut cg = I686Codegen::new();
+        cg.state.value_locations.insert(1, StackSlot(-16)); // lhs
+        cg.state.value_locations.insert(2, StackSlot(-32)); // rhs
+        cg.state.value_locations.insert(3, StackSlot(-48)); // dest
+        cg.emit_float_binop(
+            &Value(3),
+            crate::backend::cast::FloatOp::Mul,
+            &Operand::Value(Value(1)),
+            &Operand::Value(Value(2)),
+            IrType::F64,
+        );
+        assert_eq!(
+            emitted(&cg),
+            ["fldl -16(%ebp)", "fmull -32(%ebp)", "fstpl -48(%ebp)",],
+            "homed rhs must be a memory operand, not a second push"
+        );
+    }
+
+    /// Sub/Div keep the plain mnemonic against memory: `fsubl` is st0 − mem
+    /// (lhs already in st0), not the reversed `fsubrl` the popping form uses.
+    #[test]
+    fn x87_f64_sub_and_div_memory_operands_use_the_plain_mnemonic() {
+        for (op, expect) in [
+            (crate::backend::cast::FloatOp::Sub, "fsubl -32(%ebp)"),
+            (crate::backend::cast::FloatOp::Div, "fdivl -32(%ebp)"),
+        ] {
+            let mut cg = I686Codegen::new();
+            cg.state.value_locations.insert(1, StackSlot(-16));
+            cg.state.value_locations.insert(2, StackSlot(-32));
+            cg.state.value_locations.insert(3, StackSlot(-48));
+            cg.emit_float_binop(
+                &Value(3),
+                op,
+                &Operand::Value(Value(1)),
+                &Operand::Value(Value(2)),
+                IrType::F64,
+            );
+            let lines = emitted(&cg);
+            assert_eq!(lines[0], "fldl -16(%ebp)");
+            assert_eq!(lines[1], expect, "{op:?}");
+            assert_eq!(lines[2], "fstpl -48(%ebp)");
+        }
+    }
+
+    /// Pending-as-lhs: the rounded copy already sits in st(0), so a homed rhs
+    /// is one `f{}l` and the result stays on the stack for the defer store.
+    #[test]
+    fn x87_f64_pending_lhs_consumes_a_homed_rhs_in_place() {
+        let mut cg = I686Codegen::new();
+        cg.state.value_locations.insert(1, StackSlot(-16));
+        cg.state.value_locations.insert(2, StackSlot(-32));
+        cg.state.value_locations.insert(3, StackSlot(-48));
+        cg.state.x87_pending = Some(1);
+        cg.state.x87_defer_values.insert(3);
+        cg.emit_float_binop(
+            &Value(3),
+            crate::backend::cast::FloatOp::Add,
+            &Operand::Value(Value(1)),
+            &Operand::Value(Value(2)),
+            IrType::F64,
+        );
+        assert_eq!(
+            emitted(&cg),
+            ["faddl -32(%ebp)", "fstpl -48(%ebp)", "fldl -48(%ebp)",],
+            "pending lhs + homed rhs: no load, no fstp, defer round-trip only"
+        );
+        assert_eq!(cg.state.x87_pending, Some(3), "defer re-arms on the result");
+    }
+
+    /// Pending-as-rhs with homed lhs: consume st(0) in place with the reversed
+    /// memory operand (`fsubrl` = mem - st(0)), avoiding `fstp` + `fldl`.
+    #[test]
+    fn x87_f64_pending_rhs_flushes_then_folds_memory() {
+        let mut cg = I686Codegen::new();
+        cg.state.value_locations.insert(1, StackSlot(-16));
+        cg.state.value_locations.insert(2, StackSlot(-32));
+        cg.state.value_locations.insert(3, StackSlot(-48));
+        cg.state.x87_pending = Some(2);
+        cg.emit_float_binop(
+            &Value(3),
+            crate::backend::cast::FloatOp::Sub,
+            &Operand::Value(Value(1)),
+            &Operand::Value(Value(2)),
+            IrType::F64,
+        );
+        assert_eq!(
+            emitted(&cg),
+            ["fsubrl -16(%ebp)", "fstpl -48(%ebp)",],
+            "lhs − pending_rhs folded in place via fsubrl"
+        );
+        assert_eq!(cg.state.x87_pending, None);
+    }
+
+    /// A constant rhs has no frame home: the classic two-push path remains.
+    #[test]
+    fn x87_f64_constant_rhs_keeps_the_classic_push_path() {
+        let mut cg = I686Codegen::new();
+        cg.state.value_locations.insert(1, StackSlot(-16));
+        cg.state.value_locations.insert(3, StackSlot(-48));
+        cg.emit_float_binop(
+            &Value(3),
+            crate::backend::cast::FloatOp::Mul,
+            &Operand::Value(Value(1)),
+            &Operand::Const(IrConst::F64(2.0)),
+            IrType::F64,
+        );
+        let lines = emitted(&cg);
+        assert_eq!(lines[0], "fldl -16(%ebp)");
+        assert!(
+            lines.iter().any(|l| l.starts_with("fmulp")),
+            "constant rhs still uses the popping form: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.starts_with("fmull")),
+            "a constant is not a frame memory operand: {lines:?}"
+        );
     }
 
     #[test]

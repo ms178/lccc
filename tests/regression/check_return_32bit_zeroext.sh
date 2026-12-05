@@ -16,8 +16,16 @@ if sed -n '/^f:/,/^\.size[[:space:]]*f/p' "$td/r32.s" | grep -Eq 'movq[[:space:]
   sed -n '/^f:/,/^\.size/p' "$td/r32.s" >&2
   exit 1
 fi
-# Constant-return lowering should already use 32-bit moves.
-grep -q 'movl $1, %eax' "$td/r32.s"
+# Constant-return / boolean-return lowering must stay in 32-bit GPR form.
+# Accepted shapes (both are 32-bit zero-extended materialisations of 0/1):
+#   * xorl %eax,%eax ; cmpl … ; setge %al     (branchless setCC, preferred)
+#   * movl $1,%eax / xorl %eax,%eax           (explicit constant moves)
+# A 64-bit GPR copy into %rax is rejected by the guard above.
+if ! grep -q 'setge %al' "$td/r32.s" && ! grep -q 'movl $1, %eax' "$td/r32.s"; then
+  echo "neither setCC nor movl \$1 materialised the constant return:" >&2
+  cat "$td/r32.s" >&2
+  exit 1
+fi
 grep -q 'xorl %eax, %eax' "$td/r32.s"
 cat >"$td/run.c" <<'EOF'
 #include <stdio.h>

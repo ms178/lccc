@@ -3502,8 +3502,14 @@ impl Driver {
             crate::passes::vectorize::set_x86_prefer_vector_bits(
                 self.resolved_prefer_vector_bits(),
             );
+            // i686 joins the 128-bit SSE2 vectorizer ceiling when
+            // resolved_i686_sse2() holds (same predicate as the frontend's
+            // 16-byte whole-vector lowering above).  AVX/YMM/SSE4.1/AVX512
+            // stay x86-64-only: x86_isa() pins them off for I686.
+            let i686_sse2_vec =
+                self.target == Target::I686 && self.resolved_i686_sse2() && !self.general_regs_only;
             crate::passes::vectorize::set_x86_simd_isa(
-                isa.simd,
+                isa.simd || i686_sse2_vec,
                 self.target == Target::X86_64 && isa.avx,
                 isa.ymm,
                 isa.sse41,
@@ -3512,9 +3518,29 @@ impl Driver {
                     && self.enable_avx512vl
                     && !self.no_sse,
             );
+            // i686 subset: the vectorizer must stay inside the 128-bit ops
+            // the i686 emitter implements (blendv/widen/I64-hadd are gated
+            // off; basic F64/F32/I32 maps and reductions are open).  The
+            // restriction is about *op coverage*, not ISA level: it must be
+            // armed for every i686 SIMD permission (SSE1-only included) so a
+            // future admission path cannot offer an unlowerable op just
+            // because SSE2 happens to be off.
+            crate::passes::vectorize::set_x86_vec_i686_subset(
+                self.target == Target::I686 && self.resolved_i686_sse() && !self.general_regs_only,
+            );
         }
+        // SSE1 is a *separate* permission from the SSE2 SIMD gate above:
+        // `set_x86_simd_isa` mirrors its `simd` bit into the SSE1 cell, so
+        // this call must run after it and restore the narrower grant.  An
+        // SSE1-only TU (`-mno-sse2 -msse`) has no SSE2 integer/F64 packed
+        // lowering, but its typed F32 maps (movups/mulps/addps) are legal
+        // and are exactly what `f32_sse1_map` measures — gating this on
+        // `resolved_i686_sse2` silently disabled the whole family.
         crate::passes::vectorize::set_x86_sse1_available(
-            self.target == Target::X86_64 && !self.no_sse && !self.general_regs_only,
+            (self.target == Target::X86_64
+                || (self.target == Target::I686 && self.resolved_i686_sse()))
+                && !self.no_sse
+                && !self.general_regs_only,
         );
         // The lowerer consumes the function records; `-g` still needs them to
         // name parameters after lowering has returned the (possibly enriched)
@@ -3991,12 +4017,9 @@ impl Driver {
             self.resolved_fp_contract(),
             self.math_errno,
             // Code-generation ISA permission — one struct shared with the
-            // backend (see backend::x86::isa for the policy). i686 has no
-            // baseline SSE2 and its vector lowerings are x86-64 shapes, so it
-            // never vectorizes (verified: 0 xmm refs at -O2/-O3, with and
-            // without -ffast-math).
-            self.x86_isa(),
-            self.target == Target::X86_64 && !self.no_sse && !self.general_regs_only,
+            // backend (see backend::x86::isa for the policy).
+            self.resolved_pass_x86_isa(),
+            self.resolved_pass_sse1(),
             self.target == Target::X86_64
                 && self.enable_avx
                 && !self.no_sse
@@ -6277,6 +6300,25 @@ impl Driver {
     }
 
     /// Whether the active dialect is C23 or later (c23/gnu23/c2x/gnu2x/c2y/gnu2y).
+    /// Middle-end vectorizer x86 ISA permission passed to `run_passes`.
+    /// Extends `self.x86_isa()` with 128-bit SSE2 vectorization on i686 when
+    /// `resolved_i686_sse2()` holds and `-mgeneral-regs-only` is not set.
+    fn resolved_pass_x86_isa(&self) -> crate::backend::x86::isa::X86Isa {
+        let mut isa = self.x86_isa();
+        if self.target == Target::I686 && self.resolved_i686_sse2() && !self.general_regs_only {
+            isa.simd = true;
+        }
+        isa
+    }
+
+    /// Middle-end SSE1 permission for `run_passes`, independent of the SSE2
+    /// bit so an SSE1-only i686 TU (`-msse -mno-sse2`) keeps its F32 maps.
+    fn resolved_pass_sse1(&self) -> bool {
+        (self.target == Target::X86_64 || (self.target == Target::I686 && self.resolved_i686_sse()))
+            && !self.no_sse
+            && !self.general_regs_only
+    }
+
     /// GCC 16.2's default is GNU C23 (`__STDC_VERSION__` 202311L); an explicit
     /// older `-std=` selects its own mode. Lexer keywords, `#if true`, `auto`
     /// type inference and the other C23-only meanings key off this one fact.

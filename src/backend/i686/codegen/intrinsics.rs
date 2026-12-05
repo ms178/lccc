@@ -603,13 +603,85 @@ impl I686Codegen {
             IntrinsicOp::LDFabs => {
                 self.emit_ld_fabs(dest, &args[0]);
             }
-            // FmaF64x2, FmaF64x4, and reduction intrinsics are x86-64 SSE2/AVX2 intrinsics; not implemented on i686.
+            IntrinsicOp::BroadcastLoadF64 => {
+                // Load a scalar F64 and broadcast to both lanes of %xmm1.
+                // Placed in the matmul preheader; MulAddF64x2Hoisted reads
+                // the carrier and must not clobber it.
+                self.flush_pending_vec_store();
+                self.state.invalidate_vec_peephole();
+                self.operand_to_eax(&args[0]);
+                self.state.emit("    movsd (%eax), %xmm1");
+                self.state.emit("    unpcklpd %xmm1, %xmm1");
+                self.state.reg_cache.invalidate_acc();
+            }
+            IntrinsicOp::MulAddF64x2Hoisted => {
+                // Two-rounding hoisted group: C[0..4] += broadcast * B[0..4]
+                // (four doubles = two SSE2 pairs).  The {A,A} carrier lives
+                // in %xmm1 from the preheader BroadcastLoadF64 and must
+                // survive every half and every iteration.
+                self.flush_pending_vec_store();
+                self.state.invalidate_vec_peephole();
+                let Some(c_ptr) = dest_ptr else {
+                    return;
+                };
+                let b_reg = match &args[0] {
+                    Operand::Value(bv) if !self.state.is_alloca(bv.0) => self
+                        .reg_assignments
+                        .get(&bv.0)
+                        .copied()
+                        .map(super::emit::phys_reg_name),
+                    _ => None,
+                };
+                let c_reg = if !self.state.is_alloca(c_ptr.0) {
+                    self.reg_assignments
+                        .get(&c_ptr.0)
+                        .copied()
+                        .map(super::emit::phys_reg_name)
+                } else {
+                    None
+                };
+                for half in [0u32, 16] {
+                    // B half → xmm0; mulpd by the carrier.
+                    let b_base = if let Some(r) = b_reg {
+                        r
+                    } else {
+                        self.operand_to_eax(&args[0]);
+                        "eax"
+                    };
+                    if half == 0 {
+                        emit!(self.state, "    movupd (%{}), %xmm0", b_base);
+                    } else {
+                        emit!(self.state, "    movupd {}(%{}), %xmm0", half, b_base);
+                    }
+                    self.state.emit("    mulpd %xmm1, %xmm0");
+                    // C half addend → xmm2, then addpd (unaligned-safe).
+                    let c_base = if let Some(r) = c_reg {
+                        r
+                    } else {
+                        self.operand_to_eax(&Operand::Value(*c_ptr));
+                        "eax"
+                    };
+                    if half == 0 {
+                        emit!(self.state, "    movupd (%{}), %xmm2", c_base);
+                        self.state.emit("    addpd %xmm2, %xmm0");
+                        emit!(self.state, "    movupd %xmm0, (%{})", c_base);
+                    } else {
+                        emit!(self.state, "    movupd {}(%{}), %xmm2", half, c_base);
+                        self.state.emit("    addpd %xmm2, %xmm0");
+                        emit!(self.state, "    movupd %xmm0, {}(%{})", half, c_base);
+                    }
+                }
+                if b_reg.is_none() || c_reg.is_none() {
+                    self.state.reg_cache.invalidate_acc();
+                }
+            }
+            // Fused-FMA forms need an FMA3 unit; i686 has none.  The
+            // separately-rounded `MulAddF64x2Hoisted` and its broadcast
+            // carrier ARE lowered below (matmul's SSE2 path).
             IntrinsicOp::FmaF64x2
             | IntrinsicOp::FmaF64x2Hoisted
-            | IntrinsicOp::MulAddF64x2Hoisted
             | IntrinsicOp::FmaF64x4
             | IntrinsicOp::FmaF64x4Hoisted
-            | IntrinsicOp::BroadcastLoadF64
             | IntrinsicOp::FmaF64x4SIB
             | IntrinsicOp::FmaF64x4HoistedSIB
             | IntrinsicOp::MulAddF64x4HoistedSIB
@@ -1703,21 +1775,57 @@ impl I686Codegen {
             IntrinsicOp::VecXorI32x4 => {
                 self.emit_vec_binop_i686(dest.clone(), args, "pxor", 4);
             }
+            // ---- SSE2 packed FP & integer min/max + saturating sub ----
+            IntrinsicOp::VecMaxF64x2 => {
+                self.emit_vec_binop_i686(dest.clone(), args, "maxpd", 8);
+            }
+            IntrinsicOp::VecMinF64x2 => {
+                self.emit_vec_binop_i686(dest.clone(), args, "minpd", 8);
+            }
+            IntrinsicOp::VecMaxF32x4 => {
+                self.emit_vec_binop_i686(dest.clone(), args, "maxps", 4);
+            }
+            IntrinsicOp::VecMinF32x4 => {
+                self.emit_vec_binop_i686(dest.clone(), args, "minps", 4);
+            }
+            IntrinsicOp::VecMinU8x16 => {
+                self.emit_vec_binop_i686(dest.clone(), args, "pminub", 1);
+            }
+            IntrinsicOp::VecMaxU8x16 => {
+                self.emit_vec_binop_i686(dest.clone(), args, "pmaxub", 1);
+            }
+            IntrinsicOp::VecMinI16x8 => {
+                self.emit_vec_binop_i686(dest.clone(), args, "pminsw", 2);
+            }
+            IntrinsicOp::VecMaxI16x8 => {
+                self.emit_vec_binop_i686(dest.clone(), args, "pmaxsw", 2);
+            }
+            IntrinsicOp::VecSubSatU16x8 => {
+                self.emit_vec_binop_i686(dest.clone(), args, "psubusw", 2);
+            }
+            // ---- SSE2 bitwise lane select (`blendv` equivalent on baseline SSE2) ----
+            IntrinsicOp::VecBlendvF32x4
+            | IntrinsicOp::VecBlendvF64x2
+            | IntrinsicOp::VecBlendvI32x4
+            | IntrinsicOp::VecBlendvI16x8
+            | IntrinsicOp::VecBlendvI8x16 => {
+                self.emit_vec_blendv_i686(op, dest.clone(), args);
+            }
+            // ---- SSE2 elementwise sqrt (sqrtpd/sqrtps) ----
+            IntrinsicOp::VecSqrtF64x2 => {
+                self.emit_vec_sqrt_i686(op, dest.clone(), args, "sqrtpd");
+            }
+            IntrinsicOp::VecSqrtF32x4 => {
+                self.emit_vec_sqrt_i686(op, dest.clone(), args, "sqrtps");
+            }
+            // ---- Horizontal reduction (SSE2 sequences; result is SCALAR) ----
+            IntrinsicOp::VecHorizontalAddF64x2
+            | IntrinsicOp::VecHorizontalAddI32x4
+            | IntrinsicOp::VecHorizontalAddF32x4 => {
+                self.emit_vec_hadd_i686(op, dest.clone(), args);
+            }
             IntrinsicOp::VecMulI32x4 => {
-                // SSE2 baseline: the bit-identical pmuludq pair (pmulld is
-                // SSE4.1).  Same lane math as X86Codegen::emit_int_mul_i32x4.
-                let d = dest.clone().expect("i686 VecMulI32x4: value form expected");
-                assert!(args.len() >= 2, "i686 VecMulI32x4: malformed args");
-                self.vec_load_image(&args[1], "xmm1");
-                self.vec_load_image(&args[0], "xmm0");
-                self.state.emit("    pshufd $0xf5, %xmm0, %xmm2");
-                self.state.emit("    pmuludq %xmm1, %xmm0");
-                self.state.emit("    pshufd $0xf5, %xmm1, %xmm1");
-                self.state.emit("    pmuludq %xmm1, %xmm2");
-                self.state.emit("    pshufd $0x08, %xmm0, %xmm0");
-                self.state.emit("    pshufd $0x08, %xmm2, %xmm2");
-                self.state.emit("    punpckldq %xmm2, %xmm0");
-                self.vec_store_result(&d, "xmm0");
+                self.emit_vec_mul_i32x4_i686(op, dest.clone(), args);
             }
             // Single-source dword permutation. The frontend's typed
             // `__builtin_shufflevector` path emits this value form once the
@@ -1880,10 +1988,17 @@ impl I686Codegen {
             | IntrinsicOp::VecZeroI64x2
             | IntrinsicOp::VecZeroF32x4
             | IntrinsicOp::VecZeroF64x2 => {
-                // All-zero bits are +0.0 in both FP domains (the zero
-                // families take no operand; -0.0 goes through xorps).
-                let d = dest.clone().expect("i686 VecZero: value form expected");
-                self.state.emit("    pxor %xmm0, %xmm0");
+                // All-zero bits are +0.0 in both FP domains. Use SSE1 `xorps`
+                // (3 bytes, valid even under `-msse -mno-sse2` where `pxor`
+                // would SIGILL) for FP and zero-idiom on every x86 CPU.
+                let Some(d) = dest.clone() else {
+                    self.reject_value_form(op);
+                };
+                if matches!(op, IntrinsicOp::VecZeroF32x4 | IntrinsicOp::VecZeroF64x2) {
+                    self.state.emit("    xorps %xmm0, %xmm0");
+                } else {
+                    self.state.emit("    pxor %xmm0, %xmm0");
+                }
                 self.vec_store_result(&d, "xmm0");
             }
             // Whole-object endpoints.
@@ -1917,10 +2032,8 @@ impl I686Codegen {
             | IntrinsicOp::VecMulF64x4
             | IntrinsicOp::VecAddI32x8
             | IntrinsicOp::VecHorizontalAddF64x4
-            | IntrinsicOp::VecHorizontalAddF64x2
             | IntrinsicOp::VecHorizontalAddI32x8
             | IntrinsicOp::VecHorizontalXorI32x8
-            | IntrinsicOp::VecHorizontalAddI32x4
             | IntrinsicOp::VecZeroF64x4
             | IntrinsicOp::VecZeroI32x8
             | IntrinsicOp::VecLoadWidenI32ToI64x2
@@ -3548,29 +3661,296 @@ impl I686Codegen {
         self.vec_store_result(&d, "xmm0");
     }
 
-    /// Whole-vector load: `args = [ptr, 0]` (the frontend's displacement is
-    /// folded to 0; any future displacement form must not reach here).
-    fn emit_vec_load_i686(&mut self, dest: Option<Value>, args: &[Operand]) {
-        let d = dest.expect("i686 VecLoad: value form expected");
-        assert!(!args.is_empty(), "i686 VecLoad: malformed args");
-        if let Some(Operand::Const(c)) = args.get(1) {
-            assert!(c.to_i64() == Some(0), "i686 VecLoad: nonzero displacement");
-        }
-        self.operand_to_eax(&args[0]);
-        self.state.emit("    movups (%eax), %xmm0");
+    /// Emit elementwise SSE2 sqrt (`sqrtpd` / `sqrtps`).
+    fn emit_vec_sqrt_i686(
+        &mut self,
+        op: &IntrinsicOp,
+        dest: Option<Value>,
+        args: &[Operand],
+        mnemonic: &'static str,
+    ) {
+        let Some(d) = dest else {
+            self.reject_value_form(op);
+        };
+        let Some(src) = args.first() else {
+            self.reject_value_form(op);
+        };
+        self.vec_load_image(src, "xmm0");
+        self.state
+            .emit_fmt(format_args!("    {} %xmm0, %xmm0", mnemonic));
         self.vec_store_result(&d, "xmm0");
     }
 
-    /// Whole-vector store: `args = [val, ptr, 0]`, `dest_ptr` mirrors
-    /// `args[1]` so every memory-effect contract sees the write.
-    fn emit_vec_store_i686(&mut self, dest_ptr: Option<Value>, args: &[Operand]) {
-        assert!(args.len() >= 2, "i686 VecStore: malformed args");
-        // dest_ptr mirrors args[1]; the contracts read dest_ptr, the address
-        // itself is the same alloca.
-        let ptr = dest_ptr.expect("i686 VecStore: dest_ptr form expected");
-        self.operand_to_eax(&Operand::Value(ptr));
+    /// Emit SSE2 horizontal sum reduction (`F64x2`, `I32x4`, `F32x4`) into a
+    /// scalar destination.
+    fn emit_vec_hadd_i686(&mut self, op: &IntrinsicOp, dest: Option<Value>, args: &[Operand]) {
+        let Some(d) = dest else {
+            self.reject_value_form(op);
+        };
+        let Some(src) = args.first() else {
+            self.reject_value_form(op);
+        };
+        self.vec_load_image(src, "xmm0");
+        match op {
+            IntrinsicOp::VecHorizontalAddF64x2 => {
+                self.state.emit("    movapd %xmm0, %xmm1");
+                self.state.emit("    unpckhpd %xmm0, %xmm1");
+                self.state.emit("    addsd %xmm1, %xmm0");
+                if let Some(slot) = self.state.get_slot(d.0) {
+                    let sr = self.slot_ref(slot);
+                    self.state.emit_fmt(format_args!("    movsd %xmm0, {}", sr));
+                }
+                self.state.reg_cache.invalidate_acc();
+            }
+            IntrinsicOp::VecHorizontalAddI32x4 => {
+                self.state.emit("    movdqa %xmm0, %xmm1");
+                self.state.emit("    psrldq $8, %xmm1");
+                self.state.emit("    paddd %xmm1, %xmm0");
+                self.state.emit("    movdqa %xmm0, %xmm1");
+                self.state.emit("    psrldq $4, %xmm1");
+                self.state.emit("    paddd %xmm1, %xmm0");
+                self.state.emit("    movd %xmm0, %eax");
+                self.store_eax_to(&d);
+            }
+            IntrinsicOp::VecHorizontalAddF32x4 => {
+                self.state.emit("    movaps %xmm0, %xmm1");
+                self.state.emit("    movhlps %xmm0, %xmm1");
+                self.state.emit("    addps %xmm1, %xmm0");
+                self.state.emit("    movaps %xmm0, %xmm1");
+                self.state.emit("    shufps $0x55, %xmm0, %xmm1");
+                self.state.emit("    addss %xmm1, %xmm0");
+                if let Some(slot) = self.state.get_slot(d.0) {
+                    let sr = self.slot_ref(slot);
+                    self.state.emit_fmt(format_args!("    movss %xmm0, {}", sr));
+                }
+                self.state.reg_cache.invalidate_acc();
+            }
+            _ => self.reject_value_form(op),
+        }
+    }
+
+    /// Emit SSE2 baseline 4×i32 multiply via `pmuludq` (bit-identical to
+    /// SSE4.1 `pmulld`).
+    fn emit_vec_mul_i32x4_i686(&mut self, op: &IntrinsicOp, dest: Option<Value>, args: &[Operand]) {
+        let Some(d) = dest else {
+            self.reject_value_form(op);
+        };
+        if args.len() < 2 {
+            self.reject_value_form(op);
+        }
+        self.vec_load_image(&args[1], "xmm1");
         self.vec_load_image(&args[0], "xmm0");
-        self.state.emit("    movups %xmm0, (%eax)");
+        self.state.emit("    pshufd $0xf5, %xmm0, %xmm2");
+        self.state.emit("    pmuludq %xmm1, %xmm0");
+        self.state.emit("    pshufd $0xf5, %xmm1, %xmm1");
+        self.state.emit("    pmuludq %xmm1, %xmm2");
+        self.state.emit("    pshufd $0x08, %xmm0, %xmm0");
+        self.state.emit("    pshufd $0x08, %xmm2, %xmm2");
+        self.state.emit("    punpckldq %xmm2, %xmm0");
+        self.vec_store_result(&d, "xmm0");
+    }
+
+    /// Emit SSE2 bitwise lane select `[false_val, true_val, mask]` using sign-
+    /// bit broadcast + `(mask & true_val) | (~mask & false_val)`.
+    fn emit_vec_blendv_i686(&mut self, op: &IntrinsicOp, dest: Option<Value>, args: &[Operand]) {
+        let Some(d) = dest else {
+            self.reject_value_form(op);
+        };
+        if args.len() < 3 {
+            self.reject_value_form(op);
+        }
+        if matches!((&args[0], &args[1]), (Operand::Value(a), Operand::Value(b)) if a == b) {
+            self.vec_load_image(&args[0], "xmm0");
+            self.vec_store_result(&d, "xmm0");
+            return;
+        }
+        self.vec_load_image(&args[2], "xmm2");
+        // Canonicalize each lane's sign bit across the full lane width so both
+        // compare masks (all-0/all-1) and arbitrary sign-bit masks behave
+        // identically to VEX `vblendv*` / `vpblendvb`.
+        match op {
+            IntrinsicOp::VecBlendvF32x4 | IntrinsicOp::VecBlendvI32x4 => {
+                self.state.emit("    psrad $31, %xmm2");
+            }
+            IntrinsicOp::VecBlendvF64x2 => {
+                self.state.emit("    psrad $31, %xmm2");
+                self.state.emit("    pshufd $0xf5, %xmm2, %xmm2");
+            }
+            IntrinsicOp::VecBlendvI16x8 => {
+                self.state.emit("    psraw $15, %xmm2");
+            }
+            IntrinsicOp::VecBlendvI8x16 => {
+                self.state.emit("    pxor %xmm0, %xmm0");
+                self.state.emit("    pcmpgtb %xmm2, %xmm0");
+                self.state.emit("    movdqa %xmm0, %xmm2");
+            }
+            _ => self.reject_value_form(op),
+        }
+        let (and, andn, or) = match op {
+            IntrinsicOp::VecBlendvF32x4 => ("andps", "andnps", "orps"),
+            IntrinsicOp::VecBlendvF64x2 => ("andpd", "andnpd", "orpd"),
+            _ => ("pand", "pandn", "por"),
+        };
+        self.vec_load_image(&args[1], "xmm0"); // true arm
+        self.vec_load_image(&args[0], "xmm1"); // false arm
+        self.state
+            .emit_fmt(format_args!("    {} %xmm2, %xmm0", and));
+        // AT&T `andn src, dst`: dst = (~dst) & src => xmm2 = (~mask) & false
+        self.state
+            .emit_fmt(format_args!("    {} %xmm1, %xmm2", andn));
+        self.state.emit_fmt(format_args!("    {} %xmm2, %xmm0", or));
+        self.vec_store_result(&d, "xmm0");
+    }
+
+    /// Format a signed 32-bit displacement prefix (`""` for 0).
+    fn vec_disp_str(disp: i64) -> String {
+        let d = disp as i32;
+        if d == 0 {
+            String::new()
+        } else {
+            format!("{}", d)
+        }
+    }
+
+    /// Form the AT&T memory operand for `base + offset + disp` on i686 using
+    /// direct GPR/SIB addressing whenever possible, and NEVER clobbering
+    /// `%ecx` or `%edx` (so live pointers/counters stay in caller-saved GPRs
+    /// across vectorized loops).
+    fn vec_mem_operand_i686(&mut self, base: &Operand, offset: &Operand, disp: i64) -> String {
+        let base_reg = match base {
+            Operand::Value(bv) if !self.state.is_alloca(bv.0) => self
+                .reg_assignments
+                .get(&bv.0)
+                .copied()
+                .map(super::emit::phys_reg_name),
+            _ => None,
+        };
+        let base_direct_alloca = match base {
+            Operand::Value(bv)
+                if self.state.is_alloca(bv.0) && self.state.alloca_over_align(bv.0).is_none() =>
+            {
+                self.state.get_slot(bv.0)
+            }
+            _ => None,
+        };
+
+        // Constant offset: fold into displacement, zero extra instructions
+        // when base is a GPR or a direct stack alloca.
+        if let Operand::Const(c) = offset {
+            let total = disp.wrapping_add(c.to_i64().unwrap_or(0));
+            if let Some(breg) = base_reg {
+                return format!("{}(%{})", Self::vec_disp_str(total), breg);
+            }
+            if let Some(aslot) = base_direct_alloca {
+                return self.slot_ref_offset(aslot, total);
+            }
+            self.operand_to_eax(base);
+            return format!("{}(%eax)", Self::vec_disp_str(total));
+        }
+
+        // Runtime offset in a GPR: direct SIB `disp(base, off, 1)`.
+        if let Operand::Value(ov) = offset {
+            if !self.state.is_alloca(ov.0) {
+                if let Some(oreg) = self
+                    .reg_assignments
+                    .get(&ov.0)
+                    .copied()
+                    .map(super::emit::phys_reg_name)
+                {
+                    if let Some(breg) = base_reg {
+                        return format!("{}(%{}, %{}, 1)", Self::vec_disp_str(disp), breg, oreg);
+                    }
+                    if let Some(aslot) = base_direct_alloca {
+                        let (fb, fd) = self.slot_base_disp(aslot, disp);
+                        return format!("{}(%{}, %{}, 1)", fd, fb, oreg);
+                    }
+                    self.operand_to_eax(base);
+                    return format!("{}(%eax, %{}, 1)", Self::vec_disp_str(disp), oreg);
+                }
+                // Spilled offset: load base into %eax and `addl slot, %eax`
+                // directly — zero `%ecx` or `%edx` clobber!
+                if let Some(oslot) = self.state.get_slot(ov.0) {
+                    self.operand_to_eax(base);
+                    let sr = self.slot_ref(oslot);
+                    self.state.emit_fmt(format_args!("    addl {}, %eax", sr));
+                    self.state.reg_cache.invalidate_acc();
+                    return format!("{}(%eax)", Self::vec_disp_str(disp));
+                }
+            }
+        }
+
+        // Unhomed offset fallback: load offset into %eax, then add base from
+        // its GPR/slot without touching %ecx/%edx.
+        self.operand_to_eax(offset);
+        if let Some(breg) = base_reg {
+            self.state
+                .emit_fmt(format_args!("    addl %{}, %eax", breg));
+        } else if let Operand::Value(bv) = base {
+            if !self.state.is_alloca(bv.0) {
+                if let Some(bslot) = self.state.get_slot(bv.0) {
+                    let sr = self.slot_ref(bslot);
+                    self.state.emit_fmt(format_args!("    addl {}, %eax", sr));
+                }
+            } else if let Some(aslot) = base_direct_alloca {
+                let (fb, fd) = self.slot_base_disp(aslot, disp);
+                return format!("{}(%{}, %eax, 1)", fd, fb);
+            }
+        }
+        self.state.reg_cache.invalidate_acc();
+        format!("{}(%eax)", Self::vec_disp_str(disp))
+    }
+
+    /// Vector load: `args = [base, offset]` or `[base, offset, disp]`.
+    fn emit_vec_load_i686(&mut self, dest: Option<Value>, args: &[Operand]) {
+        let Some(d) = dest else {
+            return;
+        };
+        if args.len() < 2 {
+            return;
+        }
+        let disp = args
+            .get(2)
+            .and_then(|o| match o {
+                Operand::Const(c) => c.to_i64(),
+                _ => None,
+            })
+            .unwrap_or(0);
+        let mem = self.vec_mem_operand_i686(&args[0], &args[1], disp);
+        self.state
+            .emit_fmt(format_args!("    movups {}, %xmm0", mem));
+        self.vec_store_result(&d, "xmm0");
+    }
+
+    /// Whole-vector store: `args = [val, base, offset]` or
+    /// `[val, base, offset, disp]`; `dest_ptr` mirrors `args[1]` so every
+    /// memory-effect contract sees the write.
+    fn emit_vec_store_i686(&mut self, dest_ptr: Option<Value>, args: &[Operand]) {
+        if args.len() < 3 {
+            return;
+        }
+        if let Some(ptr) = dest_ptr {
+            debug_assert_eq!(
+                match &args[1] {
+                    Operand::Value(v) => Some(v.0),
+                    _ => None,
+                },
+                Some(ptr.0),
+                "i686 VecStore: dest_ptr must mirror args[1]"
+            );
+        }
+        let disp = args
+            .get(3)
+            .and_then(|o| match o {
+                Operand::Const(c) => c.to_i64(),
+                _ => None,
+            })
+            .unwrap_or(0);
+        // Load vector payload into %xmm0 BEFORE staging the address so any
+        // `%eax` usage in address computation stays live into `movups`.
+        self.vec_load_image(&args[0], "xmm0");
+        let mem = self.vec_mem_operand_i686(&args[1], &args[2], disp);
+        self.state
+            .emit_fmt(format_args!("    movups %xmm0, {}", mem));
     }
 
     /// Emit a binary SSE 128-bit operation: load two 128-bit operands from
