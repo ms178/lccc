@@ -100,6 +100,16 @@ __attribute__((noinline)) uint64_t query(const unsigned char *a, const unsigned 
     __builtin_memcpy(&l2, a+12, 2); __builtin_memcpy(&r2, b+12, 2);
     return ((l0^r0) | (l1^r1) | (l2^r2) | (a[14]^b[14])) == 0;
 #endif
+#elif CASE == 10
+#if VARIANT == 0
+    const char *text = "abac\200";
+    return memchr(text, c, 5) == text;
+#else
+    return (unsigned char)c == 'a';
+#endif
+#elif CASE == 9
+    /* Retained-call control beyond both measured expansion budgets. */
+    return memcmp(a, b, 128) == 0;
 #elif CASE == 4
 #if VARIANT == 0
     return strnlen("abcdefghijklmnopq", n);

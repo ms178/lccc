@@ -4896,6 +4896,43 @@ impl Driver {
         asm: &str,
         input_file: &str,
     ) -> Result<(), String> {
+        // Resolve local grants once for every active TU fence. A target()
+        // grant is function-scoped, including under -mno-sse and
+        // -mgeneral-regs-only (GCC 16.2 / Clang 23.1.7). Neither a neighbor
+        // nor top-level text inherits it. The common feature resolver also
+        // preserves explicit denials and attribute ordering.
+        let grants: std::collections::HashMap<&str, u64> = if self.target == Target::I686
+            || (self.target == Target::X86_64
+                && (self.no_sse || self.no_sse2 || self.general_regs_only))
+        {
+            let tu = self.effective_x86_features().raw();
+            let explicit = self.x86_explicit_feature_bits();
+            module
+                .functions
+                .iter()
+                .filter(|f| !f.is_declaration && !f.target_features.is_empty())
+                .map(|f| {
+                    (
+                        f.name.as_str(),
+                        crate::backend::x86::isa::function_feature_bits(
+                            tu,
+                            explicit,
+                            &f.target_features,
+                            self.target == Target::X86_64,
+                        ),
+                    )
+                })
+                .collect()
+        } else {
+            Default::default()
+        };
+        let granted = |func: &str, level: usize| {
+            use crate::common::x86_features::X86Feature as F;
+            let feature = [F::Sse, F::Sse2, F::Sse3][level];
+            grants
+                .get(func)
+                .is_some_and(|bits| bits & (1 << feature as u8) != 0)
+        };
         // `-mno-sse` / `-mgeneral-regs-only` (x86-64): the xmm register file
         // is architecturally off-limits — the kernel runs with CR4.OSFXSR
         // clear and every SSE instruction is #UD.  lccc's FP lowering has no
@@ -4906,7 +4943,7 @@ impl Driver {
         // The final text is the one choke point that sees every emitter
         // (codegen, MachInst, peephole), so the check is made here.
         if self.target == Target::X86_64 && (self.no_sse || self.general_regs_only) {
-            if let Some((func, line)) = first_sse_reference(asm) {
+            if let Some((func, line)) = first_xmm_reference_if(asm, |func, _| !granted(func, 0)) {
                 return Err(format!(
                     "{}: in function '{}': floating-point operation requires SSE, \
                      but SSE is disabled (-mno-sse / -mgeneral-regs-only); \
@@ -4920,28 +4957,10 @@ impl Driver {
         // SSE1 and SSE2 permissions are independent. Keep legal scalar SSE1
         // available after an SSE2 denial, but fail closed on emitters that
         // still require SSE2 (notably F64: there is no x87 fallback here).
-        if self.target == Target::X86_64 && self.no_sse2 && !self.no_sse {
-            // A local legacy-vector grant keeps the same XMM ABI as the
-            // SSE1 TU baseline. Check the actual function scope, not a TU-wide
-            // exemption that could hide an illegal neighboring function.
-            let sse2_functions: std::collections::HashSet<&str> = module
-                .functions
-                .iter()
-                .filter(|f| {
-                    !f.target_features.is_empty()
-                        && crate::backend::x86::isa::function_feature_bits(
-                            self.effective_x86_features().raw(),
-                            self.x86_explicit_feature_bits(),
-                            &f.target_features,
-                            true,
-                        ) & (1 << crate::common::x86_features::X86Feature::Sse2 as u8)
-                            != 0
-                })
-                .map(|f| f.name.as_str())
-                .collect();
-            if let Some((func, line)) =
-                first_sse2_reference_unless(asm, |name| sse2_functions.contains(name))
-            {
+        if self.target == Target::X86_64 && (self.no_sse2 || self.no_sse || self.general_regs_only)
+        {
+            // An SSE1-only local grant must not exempt SSE2 instructions.
+            if let Some((func, line)) = first_sse2_reference_unless(asm, |func| granted(func, 1)) {
                 return Err(format!(
                     "{input_file}: in function '{func}': operation requires SSE2, \
                      but SSE2 is disabled (-mno-sse2); x86-64 lccc has no \
@@ -4987,27 +5006,6 @@ impl Driver {
             // function only (GCC accepts `target("sse2")` under `-mno-sse2`);
             // its neighbours stay checked, and denials remain the job of
             // first_target_attribute_leak above.
-            let grants: std::collections::HashMap<&str, u64> = module
-                .functions
-                .iter()
-                .filter(|f| !f.target_features.is_empty())
-                .map(|f| {
-                    let bits = crate::backend::x86::isa::function_feature_bits(
-                        self.effective_x86_features().raw(),
-                        self.x86_explicit_feature_bits(),
-                        &f.target_features,
-                        false,
-                    );
-                    (f.name.as_str(), bits)
-                })
-                .collect();
-            let granted = |func: &str, level: usize| {
-                use crate::common::x86_features::X86Feature as F;
-                let feature = [F::Sse, F::Sse2, F::Sse3][level];
-                grants
-                    .get(func)
-                    .is_some_and(|bits| bits & (1 << feature as u8) != 0)
-            };
             let leak = (!self.resolved_i686_sse())
                 .then(|| first_xmm_reference_if(asm, |func, _| !granted(func, 0)))
                 .flatten()
@@ -7184,6 +7182,67 @@ mod loop_idiom_capability_tests {
 #[cfg(test)]
 mod scoped_sse2_fence_tests {
     use super::first_sse2_reference_unless;
+
+    #[test]
+    fn local_sse_grants_lift_only_their_own_resolved_tu_fence() {
+        use super::Driver;
+        use crate::common::types::IrType;
+        use crate::ir::module::{IrFunction, IrModule};
+        let body = ".type allowed, @function\nallowed:\n movdqu (%rdi), %xmm0\n ret\n.size allowed, .-allowed\n";
+        for (no_sse, no_sse2, general) in [
+            (true, true, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let mut driver = Driver::new();
+            driver.target = crate::backend::Target::X86_64;
+            driver.no_sse = no_sse;
+            driver.no_sse2 = no_sse2;
+            driver.general_regs_only = general;
+            let mut f = IrFunction::new("allowed".into(), IrType::I32, vec![], false);
+            f.target_features = vec!["sse2".into()];
+            let mut module = IrModule::new();
+            module.functions.push(f);
+            assert!(
+                driver
+                    .validate_target_assembly(&module, body, "scoped.c")
+                    .is_ok()
+            );
+            let neighbor = format!(
+                "{body}.type denied, @function\ndenied:\n movdqu (%rdi), %xmm0\n ret\n.size denied, .-denied\n"
+            );
+            let error = driver
+                .validate_target_assembly(&module, &neighbor, "scoped.c")
+                .unwrap_err();
+            assert!(error.contains("in function 'denied'"), "{error}");
+            let outside = format!("{body} movdqu %xmm0, %xmm1\n");
+            assert!(
+                driver
+                    .validate_target_assembly(&module, &outside, "scoped.c")
+                    .unwrap_err()
+                    .contains("<toplevel>")
+            );
+            module.functions[0].target_features = vec!["sse".into(), "no-sse2".into()];
+            let sse1 = body.replace("movdqu (%rdi), %xmm0", "addss %xmm1, %xmm0");
+            assert!(
+                driver
+                    .validate_target_assembly(&module, &sse1, "scoped.c")
+                    .is_ok()
+            );
+            assert!(
+                driver
+                    .validate_target_assembly(&module, body, "scoped.c")
+                    .unwrap_err()
+                    .contains("requires SSE2")
+            );
+            module.functions[0].target_features.clear();
+            assert!(
+                driver
+                    .validate_target_assembly(&module, body, "scoped.c")
+                    .is_err()
+            );
+        }
+    }
 
     #[test]
     fn local_grant_does_not_exempt_a_neighbor_or_toplevel() {

@@ -20,6 +20,7 @@ on:
       - 'src/passes/library_fold/memory.rs'
       - 'src/passes/library_fold_tests.rs'
       - 'src/passes/cfg_simplify.rs'
+      - 'src/driver/pipeline.rs'
       - 'tests/regression/check_bounded_memory.py'
       - 'tests/regression/fixtures/library_fold/bounded_memory*.c'
       - 'tests/benchmark/measure_bounded_memory.py'
@@ -255,7 +256,7 @@ jobs:
           from pathlib import Path
           for profile in ('portable', 'native'):
               data = json.loads(Path(f'results/research/memory-{profile}.json').read_text())
-              assert data['complete'] and 'icx' in data['compilers'] and len(data['cases']) == 9
+              assert data['complete'] and 'icx' in data['compilers'] and len(data['cases']) == 11
               if profile == 'portable':
                   identities = {'head': Path('results/research/candidate.sha').read_text().strip(),
                                 'baseline': Path('results/research/baseline.sha').read_text().strip(),

@@ -2,6 +2,7 @@
 //! searches either observe only the first byte or use proven literal bytes.
 
 use super::*;
+use crate::ir::reexports::IntrinsicOp;
 
 pub(super) fn head_observation(
     b: &mut Builder,
@@ -23,22 +24,139 @@ pub(super) fn head_observation(
     // All observations are ==/!= the input pointer. A later match and null
     // are indistinguishable there. Nonzero length licenses exactly one byte;
     // dynamic/zero lengths must not speculate a load from a null input.
-    let byte = b.load(base, 0, IrType::U8);
+    let literal_byte = facts
+        .bytes(info.args[0])
+        .and_then(|bytes| bytes.first())
+        .copied();
+    let byte = if let Some(byte) = literal_byte {
+        Operand::Const(IrConst::I8(byte as i8))
+    } else {
+        Operand::Value(b.load(base, 0, IrType::U8))
+    };
     let needle = b.cast(info.args[1], IrType::I32, IrType::U8);
-    let same = b.fresh();
-    b.insts.push(Instruction::Cmp {
-        dest: same,
-        op: IrCmpOp::Eq,
-        lhs: Operand::Value(byte),
-        rhs: needle,
-        ty: IrType::U8,
+    if literal_byte.is_some() {
+        // A known literal supplies both its byte and an independent nonnull
+        // storage proof. No read or pointer select is necessary. Do NOT use
+        // a dereference-implies-nonnull assumption for an arbitrary source:
+        // LCCC preserves null checks, including -fno-delete-null-pointer-checks.
+        b.insts.push(Instruction::Cmp {
+            dest: info.dest?,
+            op: IrCmpOp::Eq,
+            lhs: byte,
+            rhs: needle,
+            ty: IrType::U8,
+        });
+        b.source_predicate = true;
+    } else {
+        let same = b.fresh();
+        b.insts.push(Instruction::Cmp {
+            dest: same,
+            op: IrCmpOp::Eq,
+            lhs: byte,
+            rhs: needle,
+            ty: IrType::U8,
+        });
+        b.insts.push(Instruction::Select {
+            dest: info.dest?,
+            cond: Operand::Value(same),
+            true_val: info.args[0],
+            false_val: Operand::Const(IrConst::ptr_int(0)),
+            ty: IrType::Ptr,
+        });
+    }
+    Some(())
+}
+
+fn vector_op(b: &mut Builder, op: IntrinsicOp, args: Vec<Operand>) -> Value {
+    let dest = b.fresh();
+    b.insts.push(Instruction::Intrinsic {
+        dest: Some(dest),
+        op,
+        dest_ptr: None,
+        args,
     });
-    b.insts.push(Instruction::Select {
+    dest
+}
+
+/// SSE2 wins over four scalar XORs for 31/32 bytes, and over a library call
+/// for 64 bytes in the paired prototype screen. The independent scalar budget
+/// stays 32. No ISA assumption is inferred from the target name: the caller
+/// supplies the resolved per-function permission, including negative options.
+pub(super) fn vector_equality(
+    b: &mut Builder,
+    name: &str,
+    info: &CallInfo,
+    facts: &Facts<'_>,
+    zero_only: bool,
+    config: &Config,
+) -> Option<()> {
+    if config.optimize_for_size
+        || !config.x86_simd
+        || b.target != Target::X86_64
+        || !(name == "bcmp" || (name == "memcmp" && zero_only))
+        || !shape(info, &[IrType::Ptr, IrType::Ptr, b.size_ty], IrType::I32)
+    {
+        return None;
+    }
+    let n = facts.size(info.args[2])?;
+    if !(17..=64).contains(&n) {
+        return None;
+    }
+    let (Operand::Value(left), Operand::Value(right)) = (info.args[0], info.args[1]) else {
+        return None;
+    };
+    let mut terms = [Value(0); 4];
+    let (mut count, mut offset) = (0, 0);
+    while offset < n {
+        // Every unaligned load lies in [0,n). A partial terminal packet
+        // overlaps bytes already tested, which cannot change equality.
+        offset = offset.min(n - 16);
+        let mut loaded = [Value(0); 2];
+        for (slot, base) in loaded.iter_mut().zip([left, right]) {
+            *slot = vector_op(
+                b,
+                IntrinsicOp::VecLoadI8x16,
+                vec![
+                    Operand::Value(base),
+                    Operand::Const(IrConst::I64(offset as i64)),
+                ],
+            );
+        }
+        terms[count] = vector_op(
+            b,
+            IntrinsicOp::VecCmpI8x16,
+            vec![
+                Operand::Value(loaded[0]),
+                Operand::Value(loaded[1]),
+                Operand::Const(IrConst::I32(0)),
+            ],
+        );
+        count += 1;
+        offset += 16;
+    }
+    while count > 1 {
+        for pair in 0..count / 2 {
+            terms[pair] = vector_op(
+                b,
+                IntrinsicOp::VecAndI8x16,
+                vec![
+                    Operand::Value(terms[2 * pair]),
+                    Operand::Value(terms[2 * pair + 1]),
+                ],
+            );
+        }
+        if count % 2 != 0 {
+            terms[count / 2] = terms[count - 1];
+        }
+        count = count.div_ceil(2);
+    }
+    let mask = vector_op(b, IntrinsicOp::Pmovmskb128, vec![Operand::Value(terms[0])]);
+    b.insts.push(Instruction::Cmp {
         dest: info.dest?,
-        cond: Operand::Value(same),
-        true_val: info.args[0],
-        false_val: Operand::Const(IrConst::ptr_int(0)),
-        ty: IrType::Ptr,
+        op: IrCmpOp::Ne,
+        lhs: Operand::Value(mask),
+        rhs: Operand::Const(IrConst::I32(65535)),
+        ty: IrType::I32,
     });
     Some(())
 }

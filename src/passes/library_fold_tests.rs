@@ -2,6 +2,12 @@ use super::*;
 use crate::common::types::AddressSpace;
 use crate::ir::reexports::{BasicBlock, BlockId, Terminator};
 
+// Existing width/shape tests explicitly cover the scalar fallback. Vector
+// rules below pass the resolved permission instead of relying on host state.
+fn run(module: &mut IrModule, target: Target, size: bool) -> usize {
+    super::run(module, target, size, X86Isa::NONE)
+}
+
 fn value(n: u32) -> Operand {
     Operand::Value(Value(n))
 }
@@ -1076,6 +1082,27 @@ fn source_observation_requires_every_use_and_one_definition() {
             .count(),
         1
     );
+    // Unknown pointers retain their pointer comparison: no new
+    // dereference-implies-nonnull fact may be manufactured by this pass.
+    assert!(
+        positive.functions[0].blocks[0]
+            .instructions
+            .iter()
+            .any(|i| matches!(
+                i,
+                Instruction::Select {
+                    ty: IrType::Ptr,
+                    ..
+                }
+            ))
+    );
+    assert!(matches!(
+        last(&positive),
+        Instruction::Cmp {
+            ty: IrType::Ptr,
+            ..
+        }
+    ));
     for extra in [
         Instruction::Copy {
             dest: Value(22),
@@ -1316,4 +1343,108 @@ fn dynamic_needle_requires_bounded_immutable_storage_and_first_positions() {
             );
         }
     }
+}
+
+#[test]
+fn packed_equality_is_exact_range_and_requires_the_resolved_function_isa() {
+    use crate::ir::reexports::IntrinsicOp;
+    for n in 17..=65 {
+        let mut m = zero_test_module("memcmp", Some(n));
+        assert_eq!(
+            super::run(&mut m, Target::X86_64, false, X86Isa::SSE2),
+            usize::from(n <= 64)
+        );
+        let mut coverage = [0u8; 65];
+        let mut loads = 0;
+        for inst in &m.functions[0].blocks[0].instructions {
+            if let Instruction::Intrinsic {
+                op: IntrinsicOp::VecLoadI8x16,
+                args,
+                ..
+            } = inst
+            {
+                let Operand::Const(offset) = args[1] else {
+                    panic!("variable packet")
+                };
+                let offset = offset.to_i64().unwrap() as usize;
+                assert!(offset + 16 <= n as usize);
+                for byte in &mut coverage[offset..offset + 16] {
+                    *byte += 1;
+                }
+                loads += 1;
+            }
+        }
+        if n <= 64 {
+            assert!((4..=8).contains(&loads));
+            assert!(coverage[..n as usize].iter().all(|&c| c >= 2));
+        } else {
+            assert_eq!(loads, 0);
+        }
+    }
+    for (target, isa, attrs, size, expected) in [
+        (Target::X86_64, X86Isa::SSE2, vec![], false, true),
+        (Target::X86_64, X86Isa::SSE2, vec!["no-sse2"], false, false),
+        (Target::X86_64, X86Isa::V3, vec!["no-sse"], false, false),
+        (Target::X86_64, X86Isa::NONE, vec![], false, false),
+        (Target::X86_64, X86Isa::NONE, vec!["sse2"], false, true),
+        (Target::X86_64, X86Isa::V3, vec!["arch=x86-64"], false, true),
+        (Target::X86_64, X86Isa::SSE2, vec![], true, false),
+        (Target::I686, X86Isa::SSE2, vec![], false, false),
+        (Target::Aarch64, X86Isa::SSE2, vec![], false, false),
+        (Target::Riscv64, X86Isa::SSE2, vec![], false, false),
+    ] {
+        let mut m = zero_test_module("memcmp", Some(64));
+        m.functions[0].target_features = attrs.into_iter().map(String::from).collect();
+        assert_eq!(super::run(&mut m, target, size, isa), usize::from(expected));
+    }
+    for full_value_use in [false, true] {
+        let mut m = zero_test_module("memcmp", Some(64));
+        if full_value_use {
+            m.functions[0].blocks[0].terminator = Terminator::Return(Some(value(20)));
+        }
+        assert_eq!(
+            super::run(&mut m, Target::X86_64, false, X86Isa::SSE2),
+            usize::from(!full_value_use)
+        );
+    }
+}
+
+#[test]
+fn source_observation_of_proven_literal_needs_no_load_or_null_elision_fact() {
+    let mut m = module(
+        &["abac"],
+        vec![
+            call(
+                "memchr",
+                vec![value(0), value(11), number(4)],
+                vec![IrType::Ptr, IrType::I32, IrType::U64],
+                IrType::Ptr,
+            ),
+            Instruction::Cmp {
+                dest: Value(21),
+                op: crate::ir::reexports::IrCmpOp::Eq,
+                lhs: value(20),
+                rhs: value(0),
+                ty: IrType::Ptr,
+            },
+        ],
+    );
+    m.functions[0].blocks[0].terminator = Terminator::Return(Some(value(21)));
+    assert_eq!(run(&mut m, Target::X86_64, false), 1);
+    assert!(
+        !m.functions[0].blocks[0]
+            .instructions
+            .iter()
+            .any(|i| matches!(
+                i,
+                Instruction::Load { .. } | Instruction::Select { .. } | Instruction::Call { .. }
+            ))
+    );
+    assert!(matches!(
+        last(&m),
+        Instruction::Copy {
+            dest: Value(21),
+            src: Operand::Value(Value(20))
+        }
+    ));
 }

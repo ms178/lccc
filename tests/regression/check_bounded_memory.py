@@ -20,6 +20,7 @@ from check_library_fold import body
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "tests/regression/fixtures/library_fold/bounded_memory.c"
 GUARD = ROOT / "tests/regression/fixtures/library_fold/bounded_memory_guard.c"
+ISA = ROOT / "tests/regression/fixtures/library_fold/bounded_memory_isa.c"
 HELPERS = ROOT / "tests/regression/fixtures/library_fold/freestanding_libc.c"
 FLAGS = ["-std=gnu17", "-Wall", "-Wextra", "-Werror"]
 ENV = {
@@ -31,6 +32,8 @@ ENV.update(CCC_VERIFY_IR="abort", CCC_VERIFY_REGALLOC="1")
 CALLS = {
     "bm_head": "memchr",
     "bm_head_reverse": "memchr",
+    "bm_head_literal": "memchr",
+    "bm_head_literal_reverse": "memchr",
     "bm_length": "strnlen",
     "bm_empty": "strnlen",
     "bm_bound": "memchr",
@@ -39,10 +42,18 @@ CALLS = {
     "bm_equal15": "memcmp",
     "bm_equal31": "memcmp",
     "bm_equal32": "memcmp",
+    "bm_equal33": "memcmp",
+    "bm_equal47": "memcmp",
+    "bm_equal48": "memcmp",
+    "bm_equal49": "memcmp",
+    "bm_equal63": "memcmp",
+    "bm_equal64": "memcmp",
     "bm_bcmp31": "bcmp",
+    "bm_bcmp64": "bcmp",
 }
 RETAIN = {
-    "bm_equal64": "memcmp",
+    "bm_equal65": "memcmp",
+    "bm_equal128": "memcmp",
     "bm_order64": "memcmp",
     "bm_multi": "memchr",
     "bm_full": "memchr",
@@ -89,6 +100,13 @@ def mechanisms(cc, arch, work):
                 "bm_equal31",
                 "bm_equal32",
                 "bm_bcmp31",
+                "bm_bcmp64",
+                "bm_equal33",
+                "bm_equal47",
+                "bm_equal48",
+                "bm_equal49",
+                "bm_equal63",
+                "bm_equal64",
                 "bm_needle",
             }
             target_keep = arch != "x86_64" and name in {
@@ -96,6 +114,13 @@ def mechanisms(cc, arch, work):
                 "bm_equal31",
                 "bm_equal32",
                 "bm_bcmp31",
+                "bm_bcmp64",
+                "bm_equal33",
+                "bm_equal47",
+                "bm_equal48",
+                "bm_equal49",
+                "bm_equal63",
+                "bm_equal64",
             }
             keep = bool(extra_flags or extra_env or size_keep or target_keep)
             if has_call(text, name, callee) != keep:
@@ -114,6 +139,132 @@ def mechanisms(cc, arch, work):
     return count
 
 
+def isa_controls(cc, work):
+    executions = structural = 0
+    for flags, enabled in [
+        (["-mno-sse2"], False),
+        (["-mno-sse"], False),
+        (["-mgeneral-regs-only"], False),
+        (["-mno-sse2", "-msse"], False),
+        (["-msse2", "-mno-sse2"], False),
+        (["-mno-sse2", "-msse2", "-mno-avx"], True),
+        (["-march=x86-64", "-mno-avx"], True),
+    ]:
+        asm, exe = work / "isa.s", work / "isa"
+        checked([cc, *FLAGS, "-O2", *flags, "-DBM_NO_MAIN", "-S", FIXTURE, "-o", asm])
+        text = asm.read_text()
+        for name, packed in [
+            ("bm_equal31", enabled),
+            ("bm_equal64", enabled),
+            ("bm_equal64_sse2", True),
+            ("bm_equal64_no_sse", False),
+        ]:
+            code = body(text, name)
+            keep = not packed and name != "bm_equal31"
+            if has_call(text, name, "memcmp") != keep or ("xmm" in code) != packed:
+                raise RuntimeError(
+                    f"ISA policy {flags}/{name}, expected packed={packed}:\n{code}"
+                )
+            if re.search(r"%[yz]mm|\bv(?:mov|pcmpeq|pand)", code):
+                raise RuntimeError(
+                    f"SSE2 baseline gained a wider/VEX instruction: {name}"
+                )
+            structural += 1
+        checked([cc, *FLAGS, "-O2", *flags, FIXTURE, "-o", exe])
+        checked([exe])
+        executions += 1
+    return executions, structural
+
+
+def null_observation_contract(cc, work):
+    """A mapped address zero is not available here: pin IR/assembly policy,
+    not a claimed native execution at null. A direct-byte mutation must fail.
+    """
+    checks = 0
+
+    def has_pointer_comparison(code):
+        return re.search(r"\b(?:cmp|test)q\b[^\n]*%rdi", code) is not None
+
+    for opt in ("-O2", "-O3"):
+        outputs = []
+        for flags in ([], ["-fno-delete-null-pointer-checks"]):
+            asm = work / "null-policy.s"
+            checked([cc, *FLAGS, opt, *flags, "-DBM_NO_MAIN", "-S", FIXTURE, "-o", asm])
+            text = asm.read_text()
+            outputs.append(text)
+            for name in ("bm_head", "bm_head_reverse"):
+                if not has_pointer_comparison(body(text, name)):
+                    raise RuntimeError(
+                        f"{name}/{opt}: dereference used as a nonnull proof"
+                    )
+                checks += 1
+            for name in ("bm_head_literal", "bm_head_literal_reverse"):
+                code = body(text, name)
+                if re.search(r"\b(?:cmp|test)q\b|\(%", code):
+                    raise RuntimeError(
+                        f"{name}/{opt}: proven-literal predicate regressed: {code}"
+                    )
+                checks += 1
+        if outputs[0] != outputs[1]:
+            raise RuntimeError(f"{opt}: null-check off-request must remain inert")
+        checks += 1
+    mutation = work / "head-no-null.c"
+    mutation.write_text(
+        "int bm_head(const void *a,int c) { "
+        "return *(const unsigned char *)a==(unsigned char)c; }\n"
+    )
+    asm = work / "head-no-null.s"
+    checked([cc, *FLAGS, "-O2", "-S", mutation, "-o", asm])
+    if has_pointer_comparison(body(asm.read_text(), "bm_head")):
+        raise RuntimeError(
+            "null-check mechanism ratchet cannot distinguish a direct byte test"
+        )
+    return checks
+
+
+def scoped_isa_contract(candidate, gcc, clang, work):
+    executions = diagnostics = 0
+    for flag in ("-mno-sse", "-mno-sse2", "-mgeneral-regs-only"):
+        for cc in (candidate, gcc, clang):
+            for opt in ("-O0", "-O2", "-O3", "-Os"):
+                exe = work / "explicit-isa"
+                checked([cc, *FLAGS, flag, opt, ISA, "-o", exe])
+                checked([exe])
+                executions += 1
+        # A granted function cannot exempt its ungranted neighbor. Appending
+        # live FP must still fail and name the neighbor, not the valid grant.
+        source = work / "neighbor.c"
+        source.write_text(
+            ISA.read_text() + "\ndouble neighbor(double x) { return x+x; }\n"
+        )
+        result = subprocess.run(
+            [
+                str(candidate),
+                *FLAGS,
+                flag,
+                "-O2",
+                "-S",
+                str(source),
+                "-o",
+                str(work / "neighbor.s"),
+            ],
+            env=ENV,
+            capture_output=True,
+            timeout=90,
+        )
+        if (
+            result.returncode != 1
+            or b"neighbor" not in result.stderr
+            or b"SSE" not in result.stderr
+            or b"warning" in result.stderr
+        ):
+            raise RuntimeError(
+                f"ungranted neighbor did not fail closed ({flag}): {result.stderr!r}"
+            )
+        diagnostics += 1
+    return executions, diagnostics
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--lccc", default="target/fastbuild/lccc")
@@ -127,7 +278,7 @@ def main():
         raise RuntimeError("requires exact GCC 16.2.0")
     if not re.search(rb"clang version 23\.1\.7\b", checked([args.clang, "--version"])):
         raise RuntimeError("requires exact Clang 23.1.7")
-    executions = structural = 0
+    executions = structural = diagnostics = 0
     with tempfile.TemporaryDirectory(prefix="lccc-bounded-memory-") as tmp:
         work = Path(tmp)
         for label, cc in [
@@ -193,6 +344,14 @@ def main():
                 checked([args.gcc, *arch, driver, obj, "-o", exe])
                 checked([exe])
                 executions += 1
+        structural += null_observation_contract(candidate, work)
+        scoped_executions, diagnostics = scoped_isa_contract(
+            candidate, args.gcc, args.clang, work
+        )
+        executions += scoped_executions
+        isa_executions, isa_structural = isa_controls(candidate, work)
+        executions += isa_executions
+        structural += isa_structural
         targets = TARGETS if args.cross else {"x86_64": TARGETS["x86_64"]}
         for arch, (driver, machine, emulator, stub) in targets.items():
             cc = candidate.parent / driver
@@ -255,40 +414,49 @@ def main():
                 [args.gcc, *FLAGS, "-O2", "-fno-builtin", source, "-o", work / "mutant"]
             )
             checked([work / "mutant"], status=status)
-        source = work / "overread.c"
-        source.write_text(
-            original.replace(
-                "EQ(15)",
-                "NI int bm_equal15(const void*a,const void*b)"
-                "{return memcmp(a,b,16)==0;}",
+        # Both scalar and SIMD terminal accesses have a live guard-page
+        # mutation. A tail load that strays one byte must really fault.
+        for length in (15, 33):
+            source = work / "overread.c"
+            witness = f"EQ({length})"
+            if original.count(witness) != 1:
+                raise RuntimeError(f"guard mutation witness drifted: {witness}")
+            source.write_text(
+                original.replace(
+                    witness,
+                    f"NI int bm_equal{length}(const void*a,const void*b)"
+                    f"{{return memcmp(a,b,{length + 1})==0;}}",
+                )
             )
-        )
-        checked([args.gcc, *FLAGS, "-O2", "-c", GUARD, "-o", work / "guard-driver.o"])
-        checked(
-            [
-                candidate,
-                *FLAGS,
-                "-O2",
-                "-DBM_NO_MAIN",
-                "-c",
-                source,
-                "-o",
-                work / "overread.o",
-            ]
-        )
-        checked(
-            [
-                args.gcc,
-                work / "guard-driver.o",
-                work / "overread.o",
-                "-o",
-                work / "overread",
-            ]
-        )
-        checked([work / "overread"], status=-11)
+            checked(
+                [args.gcc, *FLAGS, "-O2", "-c", GUARD, "-o", work / "guard-driver.o"]
+            )
+            checked(
+                [
+                    candidate,
+                    *FLAGS,
+                    "-O2",
+                    "-DBM_NO_MAIN",
+                    "-c",
+                    source,
+                    "-o",
+                    work / "overread.o",
+                ]
+            )
+            checked(
+                [
+                    args.gcc,
+                    work / "guard-driver.o",
+                    work / "overread.o",
+                    "-o",
+                    work / "overread",
+                ]
+            )
+            checked([work / "overread"], status=-11)
     print(
         f"PASS bounded memory: {executions} executions; {structural} mechanism/policy checks; "
-        f"{len(mutations) + 1} mutations detected"
+        f"{diagnostics} scoped-ISA diagnostics; "
+        f"{len(mutations) + 3} mutations detected"
     )
 
 

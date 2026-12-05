@@ -17,7 +17,7 @@ class BoundedMemoryMeasureTests(unittest.TestCase):
                     (4, 0): 2016, (4, 1): 3104, (4, 2): 3104,
                     (5, 0): 2016, (5, 1): 2400, (5, 2): 2400,
                     (6, 0): 2080, (6, 1): 2336, (6, 2): 2016,
-                    (7, 2): 2080, (8, 2): 2080}
+                    (7, 2): 2080, (8, 2): 2080, (9, 2): 2080, (10, 0): 2080, (10, 1): 2016, (10, 2): 2016, (10, 3): 2032}
         for (case, mode), total in expected.items():
             for passes in (1, 3, 1 << 63):
                 with self.subTest(case=case, mode=mode, passes=passes):
@@ -25,7 +25,7 @@ class BoundedMemoryMeasureTests(unittest.TestCase):
                                      (total * passes) & ((1 << 64) - 1))
 
     def test_sample_rejects_every_wrong_checksum_count_or_time(self):
-        for case in range(9):
+        for case in range(11):
             for mode in range(4):
                 total = memory.checksum_for(case, mode, 2)
                 with self.subTest(case=case, mode=mode):
@@ -34,18 +34,19 @@ class BoundedMemoryMeasureTests(unittest.TestCase):
                                  f'0 128 {total}', f'-1 128 {total}', '640 128'):
                         with self.assertRaises(ValueError):
                             memory.parse_sample(text, case, mode, 2)
-        for case, mode, passes in ((-1, 0, 1), (9, 0, 1), (0, 4, 1), (0, 0, 0)):
+        for case, mode, passes in ((-1, 0, 1), (11, 0, 1), (0, 4, 1), (0, 0, 0)):
             with self.assertRaises(ValueError):
                 memory.checksum_for(case, mode, passes)
 
     def test_timing_arms_must_prove_the_expected_call_or_expansion(self):
         for m32 in (False, True):
-            for case in range(9):
-                callee = 'strnlen' if case == 4 else 'memchr' if case in (0, 5, 6) else 'memcmp'
-                for arm in ('candidate', 'o3', 'disabled', 'size'):
-                    keep = arm == 'disabled' or case == 7
-                    keep |= arm == 'size' and case in (1, 2, 3, 6, 8)
-                    keep |= m32 and case in (1, 2, 8)
+            for case in range(11):
+                callee = 'strnlen' if case == 4 else 'memchr' if case in (0, 5, 6, 10) else 'memcmp'
+                for arm in ('candidate', 'o3', 'disabled', 'size', 'scalar'):
+                    keep = arm == 'disabled' or case == 9
+                    keep |= arm == 'size' and case in (1, 2, 3, 6, 7, 8)
+                    keep |= m32 and case in (1, 2, 7, 8)
+                    keep |= arm == 'scalar' and case == 7
                     called = f'query:\n    jmp {callee}@PLT\n'
                     inline = 'query:\n    ret\n'
                     with self.subTest(m32=m32, case=case, arm=arm):

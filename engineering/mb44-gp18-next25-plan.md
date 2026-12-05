@@ -129,42 +129,49 @@ will establish correctness only, not native non-x86 profitability.
 
 ## Current bounded-memory evidence and follow-up
 
-The seven BM rules pass **50 native/m32/four-ISA executions, 304
-mechanism/policy checks and four mutation controls**. Guard pages cover all
-15 equality lengths and misalignments. The 27 library-fold units and 49
-focused CFG units pass. The shared CFG repair removes PHI inputs for dropped
-live edges, retaining coincident asm-goto edges; its new fixture initializes
-both allocator counters so the verifier also checks that invariant.
+The seven BM rules and their refinements pass **93 native/m32/four-ISA
+executions, 510 mechanism/policy checks, three scoped-ISA diagnostics and six
+mutation controls**. Guard pages cover 21 equality lengths, both ends of the
+accessible page and 16 alignments. The 29 library-fold, 16 driver-pipeline and
+49 focused CFG units pass. Fastbuild and warnings-denied Clippy pass. The
+neighboring null policy and vectorization gates pass, as do all 1,298 legacy
+SSE permission/legality compiler legs across both x86 ABIs, with zero skips.
 
-The following **delivered-code** candidate/baseline paired median ratios
-are from eleven native rounds on the same Xeon host and GCC-built driver.
-The harness independently checks every distribution's integer checksum,
-records raw samples/MAD/bootstrap median intervals and proves the intended
-call/expansion path. These do not include ICX yet; the new hosted portable
-and native step requires the exact GCC/Clang/Intel-PPA trio.
+The shared CFG repair removes PHI inputs for dropped live edges, retaining
+coincident asm-goto edges. Function-local SSE grants now lift only the
+corresponding final-assembly fence: neighbors and top-level text remain
+checked, and an SSE1-only grant never lifts SSE2. Exact GCC/Clang compilation
+and execution cover local SSE2 under each of `-mno-sse`, `-mno-sse2` and
+`-mgeneral-regs-only`, including O0/O2/O3/Os.
 
-| Rule | Ratio range across four distributions | Baseline → candidate symbol bytes |
+The follow-up prototype screen used eleven paired rounds on the same Xeon:
+
+| Shape | Previous candidate / packed prototype time | Decision |
 | --- | --- | --- |
-| Source-only observation | 0.244–0.452 | 30 → 24 |
-| Eight-byte ordering | 0.347–0.410 | 45 → 27 |
-| 32-byte equality | 0.504–0.649 | 29 → 48 |
-| 15-byte terminal overlap | 0.898–0.940 | 60 → 26 |
-| Literal length clamp | 0.357–0.477 | 15 → 14 |
-| Literal bounded search | 0.359–0.456 | 45 → 47 |
-| Literal dynamic needle | 0.442–0.468 | 48 → 76 |
+| 31-byte equality | 1.284–1.311 | Exact-range SSE2 packets |
+| 32-byte equality | 1.296–1.339 | Exact-range SSE2 packets |
+| 64-byte equality | 1.655–2.376 | Packed path, **not** the rejected scalar expansion |
+| Literal dynamic needle | 0.824–0.833 | Reject packed search; retain selects |
 
-The rejected 64-byte scalar expansion stays rejected: its candidate and
-baseline `.text` are byte-identical (29 bytes). Its noisy timing ratios are
-not evidence of a changed implementation. The expanded regression gate costs
-14.33/11.65/11.61 seconds locally; its measured worst case is registered in
-the lighter CI shard, and both CI registration and research triggers are
-checked programmatically.
+These are **alternative-screen results**, not timings of the refined compiler.
+The packed equality rule requires resolved per-function SSE2 permission,
+x86-64, speed optimization and a constant 17–64 byte bound. Its terminal
+packet ends exactly at the range boundary; balanced ANDs feed one movemask.
+The independent scalar budget stays 32 bytes. Equality at 128 bytes is the
+retained-call/unchanged-text timing control; 64 bytes no longer is.
 
-Two remaining measured quality gaps drive the next refinement rather than
-an optimality claim: head observations still construct a redundant pointer
-select, and Clang's 32-byte equality is about 24% faster than the current
-scalar expansion. A direct predicate and an SSE2 exact-range alternative
-are being compared. Wide scalar expansion, speculative unknown-buffer loads,
-unchecked ISA permissions and early-exit shapes that lose on mixed inputs
-are not acceptable shortcuts. Whole-application and native non-x86
-profitability remain separate open questions.
+A critical-path audit also rejected deriving nonnullness merely from a
+load. Unknown-source head queries retain pointer semantics, including the
+null comparison. Proven literal storage can directly replace all Eq/Ne
+readers with a byte predicate, with no load or pointer select. IR and final
+assembly controls enforce the distinction, explicit `-fno-delete-null-pointer-checks`
+is inert, and a direct-byte mutation is detected by the policy ratchet.
+
+The expanded gate took **18.10/18.37/18.02 seconds** locally; 18.37 seconds is
+registered in the lighter CI shard. The eleven-case delivered-code harness
+now includes scalar/SSE2 and literal-head comparisons, and preserves paired
+raw samples, checksums, code hashes, dispersion and bootstrap intervals.
+New delivered-code timings and final-head hosted acceptance are still pending.
+Hosted portable/native research requires exact GCC 16.2, Clang 23.1.7 and
+Intel-PPA ICX 2026.2. Neither QEMU execution nor kernel timings establish
+whole-application or native non-x86 profitability.

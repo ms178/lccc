@@ -7,12 +7,23 @@ extern int bcmp(const void *, const void *, size_t);
 extern size_t strnlen(const char *, size_t);
 #define NI __attribute__((noinline))
 #define EQ(N) NI int bm_equal##N(const void *a,const void *b) { return memcmp(a,b,N)==0; }
-EQ(2) EQ(3) EQ(4) EQ(5) EQ(7) EQ(8) EQ(9) EQ(15) EQ(16) EQ(17) EQ(23) EQ(31) EQ(32) EQ(33) EQ(64)
+EQ(2) EQ(3) EQ(4) EQ(5) EQ(7) EQ(8) EQ(9) EQ(15) EQ(16) EQ(17) EQ(23) EQ(31) EQ(32) EQ(33) EQ(47) EQ(48) EQ(49) EQ(63) EQ(64) EQ(65) EQ(128)
 NI int bm_bcmp31(const void *a,const void *b) { return bcmp(a,b,31)!=0; }
+NI int bm_bcmp64(const void *a,const void *b) { return bcmp(a,b,64)!=0; }
+#if defined(__x86_64__)
+NI __attribute__((target("sse2"))) int bm_equal64_sse2(const void *a,const void *b) {
+    return memcmp(a,b,64)==0;
+}
+NI __attribute__((target("no-sse2"))) int bm_equal64_no_sse(const void *a,const void *b) {
+    return memcmp(a,b,64)==0;
+}
+#endif
 NI int bm_order8(const void *a,const void *b) { int r=memcmp(a,b,8); return (r>0)-(r<0); }
 NI int bm_order64(const void *a,const void *b) { int r=memcmp(a,b,64); return (r>0)-(r<0); }
 NI int bm_head(const void *a,int c) { return memchr(a,c,1024)==a; }
 NI int bm_head_reverse(const void *a,int c) { return a!=memchr(a,c,1024); }
+NI int bm_head_literal(int c) { const char *p="abac\200"; return memchr(p,c,5)==p; }
+NI int bm_head_literal_reverse(int c) { const char *p="abac\200"; return p!=memchr(p,c,5); }
 NI int bm_head_dynamic(const void *a,int c,size_t n) { return memchr(a,c,n)==a; }
 NI void *bm_full(const void *a,int c) { return memchr(a,c,1024); }
 NI int bm_multi(const void *a,int c) { void *p=memchr(a,c,1024); return (p==a)+2*(p!=0); }
@@ -49,17 +60,22 @@ int main(void) {
     for(unsigned alignment=0;alignment<16;++alignment) {
         unsigned char *a=storage_a+alignment,*b=storage_b+((alignment*7)%16);
         for(unsigned i=0;i<1024;++i) b[i]=a[i];
-        for(unsigned position=0;position<=65;++position) {
-            if(position<65) b[position]^=(unsigned char)(1u<<(position%8));
+        for(unsigned position=0;position<=129;++position) {
+            if(position<129) b[position]^=(unsigned char)(1u<<(position%8));
 #define CHECK(N) if(bm_equal##N(a,b)!=equal_at(a,b,N)) return 1
             CHECK(2); CHECK(3); CHECK(4); CHECK(5); CHECK(7); CHECK(8); CHECK(9);
-            CHECK(15); CHECK(16); CHECK(17); CHECK(23); CHECK(31); CHECK(32); CHECK(33); CHECK(64);
-            if(bm_bcmp31(a,b)==equal_at(a,b,31)) return 2;
+            CHECK(15); CHECK(16); CHECK(17); CHECK(23); CHECK(31); CHECK(32); CHECK(33); CHECK(47); CHECK(48); CHECK(49);
+            CHECK(63); CHECK(64); CHECK(65); CHECK(128);
+            if(bm_bcmp31(a,b)==equal_at(a,b,31)||bm_bcmp64(a,b)==equal_at(a,b,64)) return 2;
+#if defined(__x86_64__)
+            if(bm_equal64_sse2(a,b)!=equal_at(a,b,64)||bm_equal64_no_sse(a,b)!=equal_at(a,b,64)) return 20;
+#endif
             if(bm_order8(a,b)!=order_at(a,b,8)||bm_order64(a,b)!=order_at(a,b,64)) return 3;
-            if(position<65) b[position]^=(unsigned char)(1u<<(position%8));
+            if(position<129) b[position]^=(unsigned char)(1u<<(position%8));
         }
         for(int c=-256;c<512;++c) {
             int first=a[0]==(unsigned char)c;
+            if(bm_head_literal(c)!=((unsigned char)c=='a')||bm_head_literal_reverse(c)==((unsigned char)c=='a')) return 21;
             void *found=find_at(a,c,1024);
             if(bm_head(a,c)!=first||bm_head_reverse(a,c)==first) return 4;
             if(bm_full(a,c)!=found||bm_multi(a,c)!=(found==a)+2*(found!=0)) return 5;

@@ -31,6 +31,8 @@ CASES = [
     "literal-needle",
     "equality64",
     "equality31",
+    "equality128",
+    "literal-head",
 ]
 
 
@@ -78,8 +80,8 @@ def checksum_for(case, mode, passes):
                 mode
             ]
             value = int(byte == c & 255)
-        elif case in (1, 2, 3, 7, 8):
-            limit = {1: 8, 2: 32, 3: 15, 7: 64, 8: 31}[case]
+        elif case in (1, 2, 3, 7, 8, 9):
+            limit = {1: 8, 2: 32, 3: 15, 7: 64, 8: 31, 9: 128}[case]
             at = [0, limit - 1, limit, (row * 7) % (limit + 1)][mode]
             if case == 1:
                 byte = (at * 37 + row * 19) & 255
@@ -94,7 +96,7 @@ def checksum_for(case, mode, passes):
         else:
             needles = [97, 98, 99, 128, 122, 0, -128, 0x161]
             c = [97, 128, 122, needles[row % 8]][mode] & 255
-            value = b"abac\x80".find(bytes([c])) + 1
+            value = int(c == 97) if case == 10 else b"abac\x80".find(bytes([c])) + 1
         total += value + row
     return (total * passes) & ((1 << 64) - 1)
 
@@ -116,14 +118,15 @@ def sample(command, case, mode, passes, env):
 
 def require_mechanism(asm, case, arm, m32):
     """Make a timing arm prove it took the intended path, not just its name."""
-    if arm not in ("candidate", "disabled", "size", "o3"):
+    if arm not in ("candidate", "disabled", "size", "o3", "scalar"):
         return
-    callee = "strnlen" if case == 4 else "memchr" if case in (0, 5, 6) else "memcmp"
+    callee = "strnlen" if case == 4 else "memchr" if case in (0, 5, 6, 10) else "memcmp"
     # Calls may be tail jumps, so match the symbol rather than an opcode.
     present = re.search(r"(?<![\w.])" + callee + r"(?![\w.])", asm) is not None
-    keep = arm == "disabled" or case == 7
-    keep |= arm == "size" and case in (1, 2, 3, 6, 8)
-    keep |= m32 and case in (1, 2, 8)
+    keep = arm == "disabled" or case == 9
+    keep |= arm == "size" and case in (1, 2, 3, 6, 7, 8)
+    keep |= m32 and case in (1, 2, 7, 8)
+    keep |= arm == "scalar" and case == 7
     if present != keep:
         raise ValueError(
             f"{CASES[case]}/{arm}/m32={m32}: expected {callee} call={keep}"
@@ -138,7 +141,7 @@ def main():
     ap.add_argument("--clang", required=True)
     ap.add_argument("--icx")
     ap.add_argument(
-        "--cases", help="comma-separated targeted subset; default: all nine cases"
+        "--cases", help="comma-separated targeted subset; default: all eleven cases"
     )
     ap.add_argument("--m32", action="store_true")
     ap.add_argument("--native", action="store_true")
@@ -230,7 +233,6 @@ def main():
             )
             arms = [(k, v, 0, "-O2", {}) for k, v in cc.items()]
             arms += [
-                ("proposed", cc["baseline"], 1, "-O2", {}),
                 (
                     "disabled",
                     cc["candidate"],
@@ -241,6 +243,10 @@ def main():
                 ("size", cc["candidate"], 0, "-Os", {}),
                 ("o3", cc["candidate"], 0, "-O3", {}),
             ]
+            if case != 9:
+                arms.append(("proposed", cc["baseline"], 1, "-O2", {}))
+            if not a.m32:
+                arms.append(("scalar", cc["candidate"], 0, "-O2", {}))
             if case in [1, 2, 3, 6, 7, 8]:
                 arms.append(("alternative", cc["baseline"], 2, "-O2", {}))
             if not a.m32 and case in [2, 6, 7, 8]:
@@ -266,6 +272,8 @@ def main():
                     f"-DCASE={case}",
                     f"-DVARIANT={variant}",
                 ]
+                if label == "scalar":
+                    common.append("-mno-sse2")
                 checked(
                     [*common, "-c", HERE / "bounded_memory_kernels.c", "-o", obj],
                     env | extra,
@@ -306,7 +314,7 @@ def main():
                     "link_driver": link,
                 }
                 executables[label] = exe
-            if case == 7:
+            if case == 9:
                 # Same bytes separate a deliberately unchanged path from noisy
                 # per-process timings; this is NOT a license to hide wrong code.
                 data["unchanged_text"] = (

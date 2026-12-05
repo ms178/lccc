@@ -352,6 +352,7 @@ class ParallelLayout(unittest.TestCase):
                 'src/passes/library_fold/memory.rs',
                 'src/passes/library_fold_tests.rs',
                 'src/passes/cfg_simplify.rs',
+                'src/driver/pipeline.rs',
                 'tests/regression/check_bounded_memory.py',
                 'tests/regression/fixtures/library_fold/bounded_memory*.c',
                 'tests/benchmark/measure_bounded_memory.py',

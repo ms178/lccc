@@ -13,6 +13,7 @@
 //! and byte GEPs, never integer casts, loads, mutable globals or phi guesses.
 
 use crate::backend::Target;
+use crate::backend::x86::isa::X86Isa;
 use crate::common::fx_hash::{FxHashMap, FxHashSet};
 
 mod rewrite;
@@ -604,7 +605,12 @@ fn observations(
     (candidates, unused, heads.into_keys().collect())
 }
 
-pub(crate) fn run(module: &mut IrModule, target: Target, optimize_for_size: bool) -> usize {
+pub(crate) fn run(
+    module: &mut IrModule,
+    target: Target,
+    optimize_for_size: bool,
+    x86_isa: X86Isa,
+) -> usize {
     let size_ty = if target.is_32bit() {
         IrType::U32
     } else {
@@ -651,6 +657,8 @@ pub(crate) fn run(module: &mut IrModule, target: Target, optimize_for_size: bool
             size_ty,
             policy: func.pass_policy.builtins,
             optimize_for_size,
+            x86_simd: target == Target::X86_64
+                && x86_isa.with_target_features(&func.target_features).simd,
         };
         // Cross-check the cached allocator, all ordinary/asm definitions and
         // every use, including terminators. max_value_id trusts the cache.
@@ -659,6 +667,7 @@ pub(crate) fn run(module: &mut IrModule, target: Target, optimize_for_size: bool
             continue;
         }
         let mut decisions = Vec::new();
+        let mut source_predicates = FxHashSet::default();
         for (bi, block) in func.blocks.iter().enumerate() {
             for (ii, inst) in block.instructions.iter().enumerate() {
                 let Instruction::Call { func: name, info } = inst else {
@@ -680,6 +689,7 @@ pub(crate) fn run(module: &mut IrModule, target: Target, optimize_for_size: bool
                     Some(rewrite::Rewrite {
                         insts: vec![inst],
                         next_value: next,
+                        source_predicate: false,
                     })
                 } else {
                     rewrite::fold(
@@ -695,6 +705,11 @@ pub(crate) fn run(module: &mut IrModule, target: Target, optimize_for_size: bool
                 };
                 if let Some(decision) = decision {
                     next = decision.next_value;
+                    if decision.source_predicate {
+                        if let Some(dest) = info.dest {
+                            source_predicates.insert(dest);
+                        }
+                    }
                     decisions.push((bi, ii, decision.insts));
                     total += 1;
                 }
@@ -707,8 +722,51 @@ pub(crate) fn run(module: &mut IrModule, target: Target, optimize_for_size: bool
         for (bi, ii, insts) in decisions.into_iter().rev() {
             func.blocks[bi].splice_inst(ii, insts);
         }
+        rewrite_source_observations(func, &source_predicates);
     }
     total
+}
+
+/// A proven-literal source-only memchr result now carries the byte-equality
+/// predicate, not a synthetic pointer. The all-uses proof permits ONLY these readers;
+/// rewriting them together removes the select/compare dependency chain without
+/// needing general nonnull or pointer-flow analysis. This one sweep is linear
+/// in the function, never one rescan per rewritten call.
+fn rewrite_source_observations(func: &mut IrFunction, predicates: &FxHashSet<Value>) {
+    if predicates.is_empty() {
+        return;
+    }
+    for inst in func
+        .blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.instructions)
+    {
+        let Instruction::Cmp {
+            dest, op, lhs, rhs, ..
+        } = inst
+        else {
+            continue;
+        };
+        let predicate = [*lhs, *rhs].into_iter().find_map(|operand| match operand {
+            Operand::Value(v) if predicates.contains(&v) => Some(v),
+            _ => None,
+        });
+        let Some(predicate) = predicate else { continue };
+        *inst = match op {
+            crate::ir::reexports::IrCmpOp::Eq => Instruction::Copy {
+                dest: *dest,
+                src: Operand::Value(predicate),
+            },
+            crate::ir::reexports::IrCmpOp::Ne => Instruction::Cmp {
+                dest: *dest,
+                op: crate::ir::reexports::IrCmpOp::Eq,
+                lhs: Operand::Value(predicate),
+                rhs: Operand::Const(IrConst::I32(0)),
+                ty: IrType::I32,
+            },
+            _ => continue,
+        };
+    }
 }
 
 #[cfg(test)]

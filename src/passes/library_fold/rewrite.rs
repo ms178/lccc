@@ -14,11 +14,13 @@ pub(super) struct Config {
     pub size_ty: IrType,
     pub policy: BuiltinPolicy,
     pub optimize_for_size: bool,
+    pub x86_simd: bool,
 }
 
 pub(super) struct Rewrite {
     pub insts: Vec<Instruction>,
     pub next_value: u32,
+    pub source_predicate: bool,
 }
 
 struct Builder {
@@ -29,6 +31,7 @@ struct Builder {
     byte_limit: usize,
     equality_limit: usize,
     terminal_overlap: bool,
+    source_predicate: bool,
 }
 
 impl Builder {
@@ -696,6 +699,7 @@ pub(super) fn fold(
             16
         },
         terminal_overlap: config.target == Target::X86_64 && !config.optimize_for_size,
+        source_predicate: false,
     };
     // A rejected alternative must not leak its staged instructions into the
     // next one. Each classifier validates all shape/data facts before it emits
@@ -723,10 +727,12 @@ pub(super) fn fold(
         ($expr:expr) => {
             b.insts.clear();
             b.next = next;
+            b.source_predicate = false;
             if $expr.is_some() {
                 return Some(Rewrite {
                     insts: b.insts,
                     next_value: b.next,
+                    source_predicate: b.source_predicate,
                 });
             }
         };
@@ -734,6 +740,9 @@ pub(super) fn fold(
     attempt!(reflexive(&mut b, name, info, facts));
     attempt!(small_copy(&mut b, name, info, facts));
     attempt!(byte_queries(&mut b, name, info, facts, zero_only));
+    attempt!(memory::vector_equality(
+        &mut b, name, info, facts, zero_only, config
+    ));
     attempt!(equality(&mut b, name, info, facts, zero_only));
     attempt!(memory::head_observation(
         &mut b, name, info, facts, head_only
