@@ -226,6 +226,19 @@ class ParallelLayout(unittest.TestCase):
                     with self.assertRaises(AssertionError):
                         validate_exact_oracles(changed)
 
+    def test_codegen_sanitizers_use_pinned_clang_not_a_gcc_alias(self):
+        for lane in ('codegen-a', 'codegen-b'):
+            job = self.workflow['jobs'][lane]
+            self.assertEqual(job['env']['LCCC_SANITIZER_CC'], 'clang-23')
+            runs = [step.get('run', '') for step in job['steps']]
+            install = next(i for i, run in enumerate(runs)
+                           if 'scripts/ci_install_clang_oracle.sh' in run)
+            verify = next(i for i, run in enumerate(runs)
+                          if 'scripts/ci_verify_oracles.sh' in run)
+            self.assertLess(install, verify)
+            self.assertIn('--clang-version 23.1.7', runs[verify])
+            self.assertIn('--gcc-version 16.2', runs[verify])
+
     def test_missing_lane_dependency_rejected(self):
         for lane in ('debug', 'benchmark', 'frontend-b', 'frontend-c',
                      'backend-contracts-a'):

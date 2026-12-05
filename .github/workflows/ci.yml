@@ -1606,6 +1606,7 @@ jobs:
       CARGO_BUILD_JOBS: '2'
       CARGO_PROFILE_FASTBUILD_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
+      LCCC_SANITIZER_CC: clang-23
     steps:
     - name: Checkout
       uses: actions/checkout@v7
@@ -1650,8 +1651,15 @@ jobs:
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
     - name: Install the pinned GCC 16.2 oracle
       run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
+    - name: Cache Clang 23 oracle
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/clang-oracle
+        key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
+    - name: Install Clang 23.1.7 for sanitizer fixture validation
+      run: bash scripts/ci_install_clang_oracle.sh
     - name: Verify the lane's oracle toolchain
-      run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2
+      run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2 --clang-version 23.1.7
     - name: Select GCC 16 for legacy oracle invocations
       run: |
         mkdir -p "$RUNNER_TEMP/lccc-oracles"
@@ -1872,6 +1880,7 @@ jobs:
       CARGO_BUILD_JOBS: '2'
       CARGO_PROFILE_FASTBUILD_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
+      LCCC_SANITIZER_CC: clang-23
     steps:
     - name: Checkout
       uses: actions/checkout@v7
@@ -1916,8 +1925,15 @@ jobs:
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
     - name: Install the pinned GCC 16.2 oracle
       run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
+    - name: Cache Clang 23 oracle
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/clang-oracle
+        key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
+    - name: Install Clang 23.1.7 for sanitizer fixture validation
+      run: bash scripts/ci_install_clang_oracle.sh
     - name: Verify the lane's oracle toolchain
-      run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2
+      run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2 --clang-version 23.1.7
     - name: Select GCC 16 for legacy oracle invocations
       run: |
         mkdir -p "$RUNNER_TEMP/lccc-oracles"
@@ -5428,12 +5444,15 @@ jobs:
       run: |
         set -euo pipefail
         trap 'status=$?; if [ "$status" -ne 0 ]; then python3 scripts/ci_annotate_log.py --title "AVX-512VL mask-compare four-compiler ratchet" intel-evidence/maskcmp-vendor.log; fi; exit "$status"' EXIT
-        python3 scripts/check_maskfacts_vendor_matrix.py --self-test
-        python3 scripts/check_maskfacts_vendor_matrix.py \
-          --lccc "$CCC" --gcc "$GCC16" --clang "${CLANG:-clang-23}" \
-          --icx "$LCCC_ICX_BIN" --require-icx \
-          --json intel-evidence/maskcmp-vendor.json \
-          2>&1 | tee intel-evidence/maskcmp-vendor.log
+        # Capture self-tests too: a stale generated fixture used to fail
+        # before the log existed, hiding the actual cause from annotations.
+        {
+          python3 scripts/check_maskfacts_vendor_matrix.py --self-test
+          python3 scripts/check_maskfacts_vendor_matrix.py \
+            --lccc "$CCC" --gcc "$GCC16" --clang "${CLANG:-clang-23}" \
+            --icx "$LCCC_ICX_BIN" --require-icx \
+            --json intel-evidence/maskcmp-vendor.json
+        } 2>&1 | tee intel-evidence/maskcmp-vendor.log
     - name: Numeric -O and -Ofast parity against ICX 2026.2, GCC 16.2 and Clang 23.1.7
       env:
         CCC: target/fastbuild/lccc

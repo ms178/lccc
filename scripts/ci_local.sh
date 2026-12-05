@@ -903,7 +903,7 @@ gate "ext-vector-rvalue-subscript" fast \
 
 # The by-value ext-vector ABI grid: every shape (lane type x lane count) on
 # -m64 and -m32 at -O0/-O2, built as provider and caller by lccc and by the
-# pinned Clang 23.1.5 oracle and linked in all four combinations; shapes
+# pinned Clang 23.1.7 oracle and linked in all four combinations; shapes
 # Clang returns in register sequences lccc has no carrier for must be
 # rejected with the by-value diagnostic. Needs the exact oracle:
 # scripts/ci_install_clang_oracle.sh installs it (CLANG=... selects it).
@@ -919,7 +919,7 @@ gate "ext-vector-varargs-abi" fast \
 # The layout matrix is the other half of the ext-vector contract: the ABI grid
 # above pins how shapes cross a call boundary, this pins what sizeof/_Alignof
 # say and how lanes address inside an object, over 120 shapes x 2 targets at
-# -O0 and -O2, against the pinned Clang 23.1.5 oracle.  It needs no i686
+# -O0 and -O2, against the pinned Clang 23.1.7 oracle.  It needs no i686
 # headers (freestanding fixture) but does need the host driver to link -m32.
 gate "ext-vector-layout-matrix" fast \
     env CCC="$LCCC" bash tests/regression/check_ext_vector_layout_matrix.sh
@@ -1310,7 +1310,7 @@ gate "option-effect-ledger" fast \
         --lccc "$LCCC" --gcc "${GCC16:-gcc-16}"
 # Four-compiler measurement of the numeric -O / -Ofast decisions. ICX 2026.2
 # is optional locally (the authenticated hosted lane always has it); GCC 16.2
-# and Clang 23.1.5 are pinned here so the local gate is never vacuous.
+# and Clang 23.1.7 are pinned here so the local gate is never vacuous.
 icx_o_level_parity() {
     local -a icx_args=()
     if [ -n "${LCCC_ICX_BIN:-}" ] && [ -x "$LCCC_ICX_BIN" ]; then
@@ -1568,7 +1568,7 @@ gate "arithmetic-conversion-matrix-self-test" fast \
 gate "arithmetic-conversion-matrix" slow \
     python3 scripts/arithmetic_conversion_matrix.py --check --lccc "$LCCC" --gcc "${GCC16:-gcc-16}"
 
-# Clang ext_vector_type component access against the Clang 23.1.5 oracle:
+# Clang ext_vector_type component access against the Clang 23.1.7 oracle:
 # LCCC's diagnostics for ext_vector_select/errors.c equal Clang's (line,
 # column, message), LCCC accepts exactly the forms Clang accepts and puts the
 # first error at Clang's position, and select.c prints what Clang -O0 prints
@@ -2437,7 +2437,7 @@ gate "llvm-word-counts" fast python3 tests/regression/check_llvm_word_counts.py
 # Round 11: the AVX-512VL mask-compare differential is a hosted gate too
 # (.github/workflows/ci.yml, maskfacts-oracles job).  These registrations are
 # the local mirror's record so check_ci_gate_parity.py can prove neither side
-# silently drops a gate.  The harnesses need GCC 16.2 / Clang 23.1.5 exactly;
+# silently drops a gate.  The harnesses need GCC 16.2 / Clang 23.1.7 exactly;
 # the hosted job pins both names to the installed oracles.
 gate "maskfacts-vl-matrix" fast \
     python3 scripts/check_maskfacts_vl_matrix.py --asm-dir target/maskfacts-receipts/asm --require-code-size-parity --json target/maskfacts-receipts/matrix.json
@@ -2448,7 +2448,7 @@ gate "maskfacts-memory-safety" fast \
 
 # Round 12: the fourth-compiler (ICX 2026.2) leg.  The hosted ICX lane has the
 # authenticated Intel binary; the local mirror runs the identical contract
-# with GCC 16.2 / Clang 23.1.5 and adds ICX only when one is installed, so the
+# with GCC 16.2 / Clang 23.1.7 and adds ICX only when one is installed, so the
 # gate is never vacuous locally and never depends on an unavailable vendor
 # download.  ELF-level full-decode, leaf, no-roundtrip, global-layout and
 # narrowest-kmov ratchets run on EVERY host, even when execution is gated off.
@@ -3375,7 +3375,7 @@ gate "asm-diff-oracle-gas-2.47" fast \
 # and no-SSE boundaries, with typed shuffles across every compiler pairing.
 # Mirrors the hosted ipa-lrs.yml step: GNU as 2.47 from the pin the gate
 # above provisioned (the script refuses any other `as`), and the exact
-# GCC 16.2 / Clang 23.1.5 oracles.
+# GCC 16.2 / Clang 23.1.7 oracles.
 gate "i686-gnu-vector-abi" fast \
     env PATH="$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin:$PATH" CCC="$LCCC" \
         bash tests/regression/check_i686_gnu_vector_abi.sh

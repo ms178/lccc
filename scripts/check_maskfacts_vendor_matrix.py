@@ -4,7 +4,7 @@
 Why this exists
 ---------------
 The 485-case matrix in ``check_maskfacts_vl_matrix.py`` compares LCCC with
-GCC 16.2 and Clang 23.1.5.  The standing requirement is to compare against
+GCC 16.2 and Clang 23.1.7.  The standing requirement is to compare against
 **all three** vendor references (including authenticated ICX 2026.2 from the
 Intel PPA) and use the measured result to choose the codegen strategy.  This
 script is the fourth-compiler leg: it lives in the ICX lane, where the

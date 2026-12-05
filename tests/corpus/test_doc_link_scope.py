@@ -32,14 +32,17 @@ class DocLinkScope(unittest.TestCase):
     def test_only_root_scratch_is_excluded(self):
         self.write(".cache/vendor/README.md", "[lost](missing.md)\n")
         self.write("work/report.md", "[lost](missing.md)\n")
+        self.write(".scratch/report.md", "[lost](missing.md)\n")
         nested = self.write("docs/work/design.md", "[lost](missing.md)\n")
+        nested_scratch = self.write("docs/.scratch/design.md", "[lost](missing.md)\n")
         new = self.write("docs/new.md", "[lost](missing.md)\n")
-        self.assertEqual(set(map(Path, doc_links.markdown_files())), {nested, new})
+        self.assertEqual(set(map(Path, doc_links.markdown_files())), {nested, nested_scratch, new})
         self.assertEqual(doc_links.check_file(str(nested)), [(1, "missing.md")])
         self.assertEqual(doc_links.check_file(str(new)), [(1, "missing.md")])
 
     def test_vendor_basename_cannot_bless_a_broken_project_link(self):
         self.write(".cache/vendor/only.md", "vendor\n")
+        self.write(".scratch/only.md", "scratch\n")
         project = self.write("docs/guide.md", "[lost](only.md)\n")
         self.assertEqual(doc_links.check_file(str(project)), [(1, "only.md")])
 
@@ -47,6 +50,14 @@ class DocLinkScope(unittest.TestCase):
         project = self.write("docs/guide.md", "Historical output: `work/regression.json`.\n"
                              "[must exist](../work/missing.json)\n")
         self.assertEqual(doc_links.check_file(str(project)), [(2, "../work/missing.json")])
+
+    def test_upstream_source_label_is_not_a_local_repo_path(self):
+        project = self.write("docs/guide.md",
+                             "[`src/upstream.c`](https://example.org/src/upstream.c); "
+                             "but `src/missing.c` still fails.\n"
+                             "[`src/local.c`](../src/local.c)\n")
+        self.assertEqual(doc_links.check_file(str(project)),
+                         [(1, "src/missing.c"), (2, "../src/local.c"), (2, "src/local.c")])
 
     def test_project_backtick_paths_and_valid_links_still_resolve(self):
         self.write("src/real.c", "int value;\n")

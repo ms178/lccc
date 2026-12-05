@@ -21,7 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIR_SKIP = {".git", "target", "node_modules", ".venv", "__pycache__"}
 # Root-only generated/vendor scratch, not project documentation. Backtick
 # citations of ephemeral outputs are provenance, not permanent live links.
-ROOT_SKIP = {".cache", "work"}
+ROOT_SKIP = {".cache", ".scratch", "work"}
 ROOT_SEGMENTS = {d for d in os.listdir(ROOT) if os.path.isdir(os.path.join(ROOT, d)) and d not in DIR_SKIP | ROOT_SKIP}
 
 FENCE = re.compile(r"^\s*```")
@@ -86,14 +86,21 @@ def check_file(path):
                 prev = line
                 continue
             exempt = bool(DISPOSITION.search(line)) or (prev.strip().endswith(")+") and DISPOSITION.search(prev)) or bool(DISPOSITION.search(prev) and line.strip() and not line.lstrip().startswith("#"))
+            remote_labels = []
             for m in LINK.finditer(line):
                 target = m.group(1).split("#", 1)[0].split("?", 1)[0]
+                if target.startswith(("https://", "http://", "ftp://")):
+                    # A linked upstream source path is the label of that
+                    # remote link, not a second reference into THIS checkout.
+                    remote_labels.append((m.start(), m.start(1) - 2))
                 if not exempt and target and not resolvable(target, base):
                     bad.append((i, m.group(1)))
             if is_table or journal_mode:  # table cells are path shorthands; journals cite deleted sources
                 prev = line
                 continue
             for m in TICK.finditer(line):
+                if any(start <= m.start() < end for start, end in remote_labels):
+                    continue
                 s = m.group(1).split("#", 1)[0].split("?", 1)[0]
                 if not s or exempt:
                     continue

@@ -333,19 +333,15 @@ class SlpObjectIdentity(unittest.TestCase):
         for word in markers:
             self.assertNotIn(word, src)
 
-    # ── Sanitizers (system compiler; LCCC has no sanitizer runtime) ──────
+    # ── Sanitizers (pinned fixture compiler, independent of LCCC) ──────
     def test_21_ubsan_asan_clean_on_the_reference_compiler(self):
         out = self.d / "oid_san"
         san = ["-O1", "-g", "-fno-omit-frame-pointer",
                "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
-        p = run([GCC, *STD, *san, CORPUS, "-o", out], ROOT)
-        if p.returncode != 0 and GCC != "gcc":
-            # A staged GCC-16/Clang-23 toolchain often ships no sanitizer
-            # runtime; the SYSTEM compiler normally does.  Retry explicitly
-            # rather than silently claiming a clean sanitizer run.
-            p = run(["gcc", *STD, *san, CORPUS, "-o", out], ROOT)
-        if p.returncode != 0:
-            self.skipTest(f"reference sanitizer runtime unavailable (explicit): {p.stderr[-200:]}")
+        from sanitizer_tools import sanitizer_compiler
+        cc = sanitizer_compiler(GCC, tuple([*STD, *san]))
+        p = run([cc, *STD, *san, CORPUS, "-o", out], ROOT)
+        self.assertEqual(p.returncode, 0, p.stderr)
         q = run([out, "all"], self.d, env={"ASAN_OPTIONS": "detect_leaks=1"})
         self.assertEqual(q.returncode == 0, True, q.stdout + q.stderr)
         self.assertNotIn("runtime error:", q.stderr)
