@@ -2,9 +2,11 @@
 
 This is an engineering review with executable evidence, not an external-team
 approval or a claim that the optimizer is defect-free. The 50-rule ledger is
-in [backlog-next50-ledger.md](backlog-next50-ledger.md). Hosted final-head
-acceptance is still pending; local partial comparisons are not substituted
-for the required exact GCC/Clang/ICX gate.
+in [backlog-next50-ledger.md](backlog-next50-ledger.md). The complete
+implementation/transport audit at `f332609` is green (28 success / three
+configured skips; zero warning/failure annotations). Both lossless exact-trio
+receipts are verified, including all 80 interactions and nine ROI workloads.
+The final delivery-head audit is tracked separately in PR #1232.
 
 ## Corpus repair and deeper proof review
 
@@ -63,8 +65,8 @@ Receipt recovery catches another failure that a green job alone misses:
 GitHub's 50-annotation/job cap drops one ROI chunk even though each step fits
 its ten-notice limit. The collector rejects it. Ordinary detailed progress
 plus lossless payloads and a checked joint budget (12 reserved notices) avoid
-truncation; nine transport and 88 typed-parity tests pass. New-head hosted
-acceptance is still required. No exhaustive defect-absence or universally
+truncation; nine transport and 88 typed-parity tests pass. `f332609` then
+passes the complete hosted audit and lossless receipt recovery. No exhaustive defect-absence or universally
 fastest-implementation claim is made, and no outside approval is fabricated.
 
 ## Design decisions and alternatives
@@ -156,8 +158,13 @@ model remain follow-ups; no universal speedup is asserted for those targets.
 The portable local all-effect TU compiles at 0.864× disabled-pass median;
 gzip/Expat compile controls are 1.005/0.995 with identical emitted objects.
 The canonical six-workload control screen preserves outputs and shows no
-attributable application improvement. Historical Huffman/comparator/SQLite
-rankings were remeasured rather than relabelled as wins of this pass.
+attributable application improvement. The complete nine-row hosted recheck
+keeps all six originals and three separately compiled duration variants. The
+[updated ROI queue](../../engineering/BACKLOG-ROI-2026-11-18.md) records
+39.51/52.17/130.10 ms LCCC scaled medians, all per-compiler warnings and
+residual match-extension/parser gaps. The original 20.7% Huffman premise is
+not reproduced in this envelope; different hosts/flags preclude a causal
+trend claim. Historical rankings are not relabelled as wins of this pass.
 
 ## Red-team evidence and limits
 

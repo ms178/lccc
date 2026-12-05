@@ -1,0 +1,235 @@
+{
+  "head": "f3326097bdd9b6361c609e9ced9b5d48f2f82a5f",
+  "complete": true,
+  "green": true,
+  "check_counts": {
+    "success": 28,
+    "skipped": 3
+  },
+  "adverse_annotations": [],
+  "checks": [
+    {
+      "id": 145657647760,
+      "name": "Test Suite",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145657647760"
+    },
+    {
+      "id": 145654498486,
+      "name": "Complete benchmark corpus",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145654498486"
+    },
+    {
+      "id": 145653314071,
+      "name": "Benchmark corpus (shard b) / LCCC vs GCC (shard b)",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653314071"
+    },
+    {
+      "id": 145653314061,
+      "name": "Benchmark corpus (shard a) / LCCC vs GCC (shard a)",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653314061"
+    },
+    {
+      "id": 145653314015,
+      "name": "Assembler and linker contracts (shard d of 5)",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653314015"
+    },
+    {
+      "id": 145653314014,
+      "name": "Fast local contracts (shard b)",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653314014"
+    },
+    {
+      "id": 145653313954,
+      "name": "Unit tests (release-profile flags)",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653313954"
+    },
+    {
+      "id": 145653313948,
+      "name": "Fast local contracts (shard a)",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653313948"
+    },
+    {
+      "id": 145653313935,
+      "name": "Codegen and runtime contracts (shard b of 2)",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653313935"
+    },
+    {
+      "id": 145653313902,
+      "name": "Assembler and linker contracts (shard b of 5)",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653313902"
+    },
+    {
+      "id": 145653313893,
+      "name": "Assembler and linker contracts (shard e of 5)",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653313893"
+    },
+    {
+      "id": 145653313892,
+      "name": "Fast local contracts (peephole whitespace)",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653313892"
+    },
+    {
+      "id": 145653313886,
+      "name": "Authenticated Intel ICX 2026.2 integration",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653313886"
+    },
+    {
+      "id": 145653313880,
+      "name": "AVX-512VL mask-compare oracle differential",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653313880"
+    },
+    {
+      "id": 145653313874,
+      "name": "Assembler and linker contracts (shard c of 5)",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653313874"
+    },
+    {
+      "id": 145653313857,
+      "name": "Frontend and ABI contracts (shard c of 3)",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653313857"
+    },
+    {
+      "id": 145653313801,
+      "name": "Assembler and linker contracts (shard a of 5)",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653313801"
+    },
+    {
+      "id": 145653313784,
+      "name": "SSA regression corpus",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653313784"
+    },
+    {
+      "id": 145653313782,
+      "name": "Codegen and runtime contracts (shard a of 2)",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653313782"
+    },
+    {
+      "id": 145653313778,
+      "name": "Frontend and ABI contracts (shard a of 3)",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653313778"
+    },
+    {
+      "id": 145653313751,
+      "name": "Frontend and ABI contracts (shard b of 3)",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145653313751"
+    },
+    {
+      "id": 145652060621,
+      "name": "Build and package compiler",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145652060621"
+    },
+    {
+      "id": 145652060524,
+      "name": "Clippy",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145652060524"
+    },
+    {
+      "id": 145652060242,
+      "name": "Assertion-enabled units and corpus",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890768/job/145652060242"
+    },
+    {
+      "id": 145652000973,
+      "name": "kernel",
+      "conclusion": "skipped",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890746/job/145652000973"
+    },
+    {
+      "id": 145652000505,
+      "name": "host-prerequisites",
+      "conclusion": "skipped",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890746/job/145652000505"
+    },
+    {
+      "id": 145651958663,
+      "name": "diagnostic-transport",
+      "conclusion": "skipped",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890746/job/145651958663"
+    },
+    {
+      "id": 145651957528,
+      "name": "Debian GCC 16.2 and Rust 1.99 contracts",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890829/job/145651957528"
+    },
+    {
+      "id": 145651957252,
+      "name": "Rust 1.99 relocation value contracts",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890829/job/145651957252"
+    },
+    {
+      "id": 145651957075,
+      "name": "Differential correctness and measured IPA/LRS witnesses",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890800/job/145651957075"
+    },
+    {
+      "id": 145651957041,
+      "name": "Debian GCC 16.2 / Rust 1.99 corpus",
+      "conclusion": "success",
+      "status": "completed",
+      "details_url": "https://github.com/ms178/lccc/actions/runs/47512890811/job/145651957041"
+    }
+  ],
+  "annotation_counts": {
+    "notice": 126,
+    "warning": 0,
+    "failure": 0
+  },
+  "audit_sha256": "cee310437d13c2b4746c2b170f11b645819ae17971191e3c4e819c6b100b1b89"
+}

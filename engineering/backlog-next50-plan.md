@@ -7,7 +7,34 @@ This is a **new campaign**, not the prior 25-effect delivery in
 ledger. The number of test cases, function aliases, target widths and
 assertions is **not** a completion count or a count of parent programmes.
 
-## Current repair and follow-up acceptance
+## Accepted implementation and delivery record
+
+Implementation/transport head **`f3326097bdd9b6361c609e9ced9b5d48f2f82a5f`**
+has a complete **green hosted audit: 28 successful checks, three configured
+skips, 126 notices and zero warning/failure annotations**. Both corpus lanes
+pass. The exact GCC 16.2.0 / Clang 23.1.6 / Intel-PPA ICX 2026.2.1 receipts
+are completely recovered and hash-verified: **80 host interactions, 50 bounded
+effects, nine ROI workloads**. The receipt source tree matches the audited
+head, and compiler identities agree across both reports.
+
+The 50 distinct rules are implemented and measured, not 50 completed parent
+programmes. Hosted candidate/disabled microkernel medians are **0.050–0.911**;
+compile controls are 0.868 for the all-effect TU and 0.992/0.994 for gzip/Expat
+(the latter objects are identical and no significant change is claimed).
+The [updated ROI queue](BACKLOG-ROI-2026-11-18.md) retains all six original
+rows and the three separate duration controls, with every quality warning and
+sample. Scaled compare256 remains 1.369× Clang and scaled SQLite 1.083× GCC;
+no application improvement is attributed to these library rules.
+
+The final proof compiler also passes the six selected corpus cases under
+`CCC_VERIFY_IR=abort` and `CCC_VERIFY_REGALLOC=1`. A fresh GDB 18.1 optimized
+end-copy breakpoint, caller unwind, zero exit and frame decode pass. No
+objtool/pahole/PMU success or physical-host/non-x86 native timing is claimed.
+The subsequent documentation/evidence delivery commit keeps these identities;
+its own exact-head CI/annotation audit is recorded in PR #1232, not inferred
+from an ancestor. Strict base-to-head patch snapshots are refreshed after push.
+
+## Repair and follow-up history
 
 The complete hosted audit of `40dfbd0c48851662bfeafba4f5ca2b4b4e714adb`
 is **green**: 28 successful checks, three intentional skips, 130 notices and
@@ -56,7 +83,8 @@ The subsequent bounded-proof follow-up has **120 image / 205 allocator /
 - Keeps all six original ROI workloads and adds separately identified longer
   compare256/LZ4/SQLite controls after their original hosted medians fell below
   20 ms. No old sample, MAD outlier or failure is deleted, and no threshold is
-  relaxed. The three local correctness-only duration controls pass.
+  relaxed. The initial three local correctness-only duration controls passed; the later
+  local and complete hosted timings are separately identified below.
 
 The `f9a3b7a` follow-up fastbuild (6m32s), 16 strict runtime controls,
 2,159 native checks and 28 four-ISA runs now pass with compiler SHA-256
@@ -78,8 +106,8 @@ job cap silently dropped ROI chunk 13 of 15 despite successful publication
 steps. The collector refused that receipt. Detailed progress rows now remain
 ordinary logs plus lossless receipts; a joint budget check reserves 12 other
 notices and refuses truncating jobs. Nine transport, eight shard-plan and 88
-typed-parity tests pass (673 commands / 77 invocation contracts). The next
-head must pass its own complete audit and receipt recovery.
+typed-parity tests pass (673 commands / 77 invocation contracts). The `f332609` correction passes both complete audit and receipt recovery;
+every later delivery head must still pass its own audit.
 
 The expanded cross gate was retimed three times (35.74–38.25 s); the existing
 splitter now assigns 131/131 commands at 537.5/537.7 predicted seconds. All
@@ -212,9 +240,10 @@ acceptance receipts are preserved in ignored campaign evidence; neither is
 counted as an extra delivered effect. The free-null fix proves the lowering's
 dummy Void destination is unused rather than assuming no destination exists.
 
-Remaining: per-effect distinctness/ROI review, compiled mutation experiment,
-exact-trio library measurements, application/compiler-work controls, final
-hosted CI and annotation audit. No full local CI run is authorized or claimed.
+At that initial stage the distinctness review, compiled mutation, exact-trio
+measurements, compiler/application controls and hosted audit were outstanding.
+Their later results appear above and in the linked receipts; no full local CI
+run was authorized or performed.
 
 ## First native performance screen (not the exact-trio final gate)
 
@@ -258,7 +287,7 @@ size-window measurements and their adverse alignment controls. Parent MB-44,
 GP-18, the general backend programmes and unmeasured native ARM/RISC-V tuning
 remain open; no old next25 effect, alias or width variant is recounted.
 
-Current local acceptance is 2,031 checks, 22 library units, 108 policy-related
+The initial local acceptance was 2,031 checks, 22 library units, 108 policy-related
 units, 28 four-ISA runs, protected-page bounds, and an actual GDB optimized
 breakpoint/unwind/normal-exit check. One compiled compound mutant is detected
 by all 60 witnesses (54 value and six mechanism failures); source and all six
@@ -275,8 +304,8 @@ backend-contract partition at 538.9/538.7 predicted seconds. No gate was
 removed or tolerance changed. The partition self-test/audit and typed parity
 check now pass (673 commands / 72 invocation contracts).
 
-Final acceptance still requires the final pushed head's complete hosted
-check/annotation audit and latest-main confirmation. This work does not run a
+Final acceptance is always tied to the final pushed head's complete hosted
+check/annotation audit and latest-main confirmation, not these initial screens. This work does not run a
 full local CI suite. A nonempty base-to-head `ms178-1.patch` is regenerated,
 archived outside campaign scratch wipes and strictly replayed after every
 validated push.

@@ -8,27 +8,32 @@ interpreting counts or timing ratios.
 
 ## Acceptance status
 
-`40dfbd0` has a complete green hosted audit: 28 successful checks, three
-intentional skips, 130 notices and zero warning/failure annotations. Both
-corpus lanes pass. The red `4e5bbef` audit remains available. The subsequent
-iterative-provenance/alias-proof follow-up `f9a3b7a` passes fastbuild, targeted
-units, Clippy, 16 runtime controls, 2,159 native checks and 28 four-ISA runs.
-Its exact-trio job passes 80 interactions and 50 effect measurements, but the
-full hosted run exposes an omitted explicit duration-workload ledger update.
-The corrected ledger preserves the generic partition and adds a mandatory
-nine-row exact-trio contract. A separate 50-annotation/job limit dropped one
-ROI chunk; incomplete data is not accepted. The transport now checks the
-joint budget and keeps detailed progress in ordinary logs plus hashed receipts.
-New-head complete CI/receipt acceptance remains required.
+Implementation/transport head **`f3326097bdd9b6361c609e9ced9b5d48f2f82a5f`**
+is completely green: **28 successful checks, three configured skips, 126
+notices and zero warning/failure annotations**. Both corpus lanes pass.
+Both full exact-trio receipts were recovered and verified against that head's
+source tree and matching compiler identities: **80 interactions, 50 effects,
+nine ROI workloads**. The missing-chunk collector refusal and the explicit
+shard-ledger failure are preserved, not silently relabelled as passes.
+
+The rebuilt local proof compiler passes fastbuild, warning-denying Clippy,
+120/205/22/108 filtered units, 16 runtime controls, 2,159 native checks, 28
+four-ISA runs and the six selected corpus cases with both validators enabled.
+A fresh GDB source breakpoint/unwind/normal-exit and frame decode also pass.
+All measurements keep their own compiler/source identities. The subsequent
+documentation/evidence delivery commit's exact-head audit is tracked in
+PR #1232; an ancestor's green result is never its substitute.
 
 ## Receipts
 
 | File | What it proves / limitation |
 |---|---|
+| `hosted-f3326097bdd9-*` | Complete green check/annotation audit, both fully recovered exact-trio receipts and source-tree/compiler/hash manifest; 80 interactions, 50 effects and nine ROI rows. |
 | `hosted-4e5bbefb6f1c-*`, `hosted-40dfbd0c4885-*` | Complete compact red/green check audits, losslessly recovered exact-trio/library-ROI receipts and verified source-tree/compiler/hash manifests. Per-compiler timing-quality warnings remain in the raw reports. |
 | `hosted-f9a3b7a7b58a-library_measure.json`, `evidence-transport-audit.json` | Verified 16/16 chunks, 80 exact-trio host interactions and 50 effects. The separate ROI receipt lost chunk 13/15 to the 50/job annotation cap and is NOT accepted; includes the ledger-test red witness and both repairs. |
-| `followup-validation.json`, `followup-{runtime,native,cross}.json` | Rebuilt `f9a3b7a` compiler identities, warning-denying Clippy/build, 120/205/22/108 filtered units, 16 strict controls, 2,159 native checks and 28 four-ISA runs. |
+| `followup-validation.json`, `followup-{runtime,native,cross}.json` | Rebuilt `f9a3b7a` compiler identities, warning-denying Clippy/build, 120/205/22/108 filtered units, 16 strict controls, 2,159 native checks and 28 four-ISA runs; six selected corpus cases also pass with SSA/allocation validation. |
 | `followup-{local-measure,scaled-measure,compiler-cost}.json` | All new local samples with the preserved first-corrected compiler, not a relabelled original-main baseline. Four compiler-cost TUs and three duration-workload executables are byte-identical between these compiler revisions; noisy runtime ratios are not codegen changes. |
+| `followup-debug.json` | Fresh optimized source breakpoint, caller unwind, normal zero exit and decoded frame records using the rebuilt proof compiler; object/executable hashes included. |
 | `followup-cross-cost.json` | Three expanded default-gate timings, compiler/source identities and report hashes; worst 38.25 s, budget rounded up to 38.26 s for a regenerated 131/131 partition. |
 | `repair-runtime-{red,green}.json`, `repair-{pre-fix,pre-followup}-identity.json` | Warning-free red/green model controls with executable/source/compiler hashes. Each receipt retains its actual fixture revision; the exact-literal follow-up is not retroactively attributed to an older run. |
 | `repair-native-green.json`, `repair-cross-green.json` | First corrected compiler: 2,159 native checks and 28 four-ISA runs, including new PIC/model and long-double value-byte coverage. |
@@ -55,9 +60,10 @@ The exact-trio hosted job passed at source head
 GCC 16.2.0, Clang 23.1.6 and authenticated ICX 2026.2.1. That is not a
 substitute for the final PR-head check/annotation audit. The initial per-effect
 notices exceeded GitHub's ten-notice-per-step cap; the lossless, hashed
-`ci_publish_evidence.py` transport now splits the full raw receipt across two
-explicit steps, in addition to the normal artifact upload. Missing chunks or
-a wrong digest must not be treated as complete evidence.
+`ci_publish_evidence.py` transport splits each full raw receipt across two explicit steps and checks the joint
+50-annotation job budget (12 other-notice slots reserved), in addition to the
+normal artifact upload. Detailed progress stays in ordinary logs. Missing
+chunks or a wrong digest must not be treated as complete evidence.
 
 ## Reproduction (targeted, not a full local CI run)
 
