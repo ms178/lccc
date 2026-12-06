@@ -3912,6 +3912,18 @@ pub(super) fn fuse_zero_ext_cmp(store: &mut LineStore, infos: &mut [LineInfo]) -
         // real miscompile: folding `movzbl (%r9); cmpl (%rsi), %edx` into
         // `cmpb (%r9), ...` narrows a compare whose width was set by an
         // unrelated operand.
+        //
+        // It is redundant TODAY, and deliberately kept.  A memory-reading
+        // compare fails the operand-slot match below anyway (its memory
+        // operand does not parse as a bare register), so removing this check
+        // changes no output -- verified by deleting it and running the whole
+        // suite.  It stays because it states the rule in the one place a
+        // reader asks the question, and because it is the check that makes
+        // adding a new compare arm safe: `a_compare_that_reads_memory_is_
+        // classified_as_such` pins the classifier it consumes, and the
+        // `(%rbp)`/`(%rsp)` half of that test records that a direct frame slot
+        // is intentionally NOT indirect -- marking frame slots opaque would
+        // disable every fold over a stack-resident operand.
         let plain = |infos: &[LineInfo], n: usize, cmp_ok: bool| {
             n < infos.len()
                 && !infos[n].is_nop()
@@ -4338,6 +4350,63 @@ mod zec_tests {
         assert!(has(&out, "movzbl (%rbx), %r9d"), "{out:?}");
     }
 
+    /// The `has_indirect_mem` guard on the compare slot, pinned directly.
+    ///
+    /// Every shape that would reach the fold with a memory operand in the
+    /// compare is ALSO rejected later -- by the liveness check or by the
+    /// operand-slot match -- so no assembly fixture can distinguish "the guard
+    /// blocked it" from "something else did".  That makes the guard look
+    /// removable, and the fixture above cannot prove otherwise: deleting
+    /// `!infos[n].has_indirect_mem` leaves every assembly test green.
+    ///
+    /// A direct assertion on the classification does pin it, and the property
+    /// is worth pinning because the guard documents *why* a compare that
+    /// already reads memory is not a candidate: its memory operand belongs to
+    /// somebody else, so folding a load into it would narrow a compare whose
+    /// width was set elsewhere.  If the classifier ever stops marking `Cmp`
+    /// lines, this fails and the reason is on the record.
+    #[test]
+    fn a_compare_that_reads_memory_is_classified_as_such() {
+        for line in [
+            "    cmp (%rsi), %r8d",
+            "    cmpb (%rsi), %r8b",
+            "    cmpb %r8b, (%r9)",
+        ] {
+            let info = classify_line(line);
+            assert_eq!(info.kind, LineKind::Cmp, "{line:?} is not a compare");
+            assert!(
+                info.has_indirect_mem,
+                "{line:?} reads memory but has_indirect_mem is false, so \
+                 `plain()` would admit it as a fold candidate"
+            );
+        }
+        // A direct FRAME SLOT is deliberately not "indirect".  `(%rbp)` and
+        // `(%rsp)` are tracked by offset elsewhere, and marking them opaque
+        // would disable every fold over a stack-resident operand.  This is the
+        // distinction the guard rests on, so it is pinned here rather than
+        // left implicit: only a BASE-REGISTER-relative access to memory of
+        // unknown provenance is opaque.
+        for line in ["    cmpw (%rsp), %r9w", "    cmpl -8(%rbp), %eax"] {
+            let info = classify_line(line);
+            assert_eq!(info.kind, LineKind::Cmp, "{line:?}");
+            assert!(
+                !info.has_indirect_mem,
+                "{line:?} is a direct frame slot, not an indirect access"
+            );
+        }
+        // The complementary direction, so the guard cannot be made vacuous by
+        // marking every compare as memory-reading.  That would break the fold
+        // everywhere rather than miscompile, but silently losing the win is
+        // still a regression worth a test.
+        for line in ["    cmpl %r9d, %r8d", "    cmpb %r9b, %r8b"] {
+            let info = classify_line(line);
+            assert_eq!(info.kind, LineKind::Cmp, "{line:?}");
+            assert!(
+                !info.has_indirect_mem,
+                "{line:?} is a register compare but is marked memory-reading"
+            );
+        }
+    }
     /// The lz4_compress.c `-DMATCH_RICH=1` match-extension loop, verbatim
     /// from the peephole input, with the branch the flags feed.
     const EXTEND: &str = "f:\n    movzbl (%rcx), %r8d\n    movzbl (%rbx), %r9d\n    cmpl %r9d, %r8d\n    jne .L16\n    addq $1, %rcx\n    addq $1, %rbx\n    cmpq %r13, %rcx\n    jb .Ltop\n";
