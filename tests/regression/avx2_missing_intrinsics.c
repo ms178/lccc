@@ -479,10 +479,276 @@ int main(void)
     test_undefined_si256();
     test_mm_extract_insert_epi16();
 
+    /* --- New intrinsics added in this batch --- */
+    test_abs_epi64();
+    test_or_xor_epi32_epi64();
+    test_mulhi_epu16();
+    test_popcnt_epi();
+    test_packus_epi32();
+    test_sra_epi64();
+    test_srav_epi16_64();
+    test_cvtepi_narrowing();
+    test_cvtsepi_saturating();
+    test_cvtusepi_saturating();
+
     if (failures) {
         printf("%d test(s) FAILED\n", failures);
         return 1;
     }
     printf("All AVX2 missing intrinsics tests passed\n");
     return 0;
+}
+
+/* --- _mm256_abs_epi64 --- */
+
+static void test_abs_epi64(void)
+{
+    __m256i v = _mm256_setr_epi64x(-1, 2, -3, 4);
+    __m256i r = _mm256_abs_epi64(v);
+    long long *p = (long long *)&r;
+    CHECK(p[0] == 1 && p[1] == 2 && p[2] == 3 && p[3] == 4, "abs_epi64");
+    /* INT64_MIN abs is INT64_MIN (undefined in C, but our branch-free
+     * construction returns the input for the most negative value) */
+    __m256i v2 = _mm256_setr_epi64x(-9223372036854775807LL - 1, 0, 0, 0);
+    __m256i r2 = _mm256_abs_epi64(v2);
+    p = (long long *)&r2;
+    CHECK(p[0] == -9223372036854775807LL - 1, "abs_epi64: INT64_MIN edge");
+}
+
+/* --- _mm256_or_epi32/xor_epi32/or_epi64/xor_epi64 (aliases) --- */
+
+static void test_or_xor_epi32_epi64(void)
+{
+    __m256i a = _mm256_setr_epi32(0xFF, 0xAA, 0x0F, 0x55, 0xF0, 0x00, 0xFF, 0x00);
+    __m256i b = _mm256_setr_epi32(0x0F, 0x55, 0xFF, 0xAA, 0x0F, 0xFF, 0x00, 0xFF);
+    __m256i r_or = _mm256_or_epi32(a, b);
+    __m256i r_xor = _mm256_xor_epi32(a, b);
+    int *po = (int *)&r_or;
+    int *px = (int *)&r_xor;
+    CHECK(po[0] == 0xFF && po[1] == 0xFF && po[2] == 0xFF && po[3] == 0xFF,
+          "or_epi32");
+    CHECK(px[0] == 0xF0 && px[1] == 0xFF && px[2] == 0xF0 && px[3] == 0xFF,
+          "xor_epi32");
+
+    __m256i c = _mm256_setr_epi64x(0xFF00FF00FF00FF00LL, 0x0F0F0F0F0F0F0F0FLL);
+    __m256i d = _mm256_setr_epi64x(0x00FF00FF00FF00FFLL, 0xF0F0F0F0F0F0F0F0LL);
+    __m256i r2 = _mm256_or_epi64(c, d);
+    long long *p2 = (long long *)&r2;
+    CHECK(p2[0] == 0xFFFFFFFFFFFFFFFFLL && p2[1] == 0xFFFFFFFFFFFFFFFFLL,
+          "or_epi64");
+}
+
+/* --- _mm256_mulhi_epu16 --- */
+
+static void test_mulhi_epu16(void)
+{
+    __m256i a = _mm256_set1_epi16(0xFFFF);
+    __m256i b = _mm256_set1_epi16(0xFFFF);
+    __m256i r = _mm256_mulhi_epu16(a, b);
+    short *p = (short *)&r;
+    /* 0xFFFF * 0xFFFF = 0xFFFE0001, high 16 bits = 0xFFFE */
+    for (int i = 0; i < 16; i++)
+        CHECK(p[i] == (short)0xFFFE, "mulhi_epu16: 0xFFFF*0xFFFF >> 16");
+
+    a = _mm256_set1_epi16(2);
+    b = _mm256_set1_epi16(3);
+    r = _mm256_mulhi_epu16(a, b);
+    p = (short *)&r;
+    /* 2*3 = 6, high 16 bits = 0 */
+    for (int i = 0; i < 16; i++)
+        CHECK(p[i] == 0, "mulhi_epu16: 2*3 >> 16 = 0");
+}
+
+/* --- _mm256_popcnt_epi8/16/32/64 --- */
+
+static void test_popcnt_epi(void)
+{
+    __m256i v8 = _mm256_set1_epi8(0xFF);
+    __m256i r8 = _mm256_popcnt_epi8(v8);
+    signed char *p8 = (signed char *)&r8;
+    for (int i = 0; i < 32; i++)
+        CHECK(p8[i] == 8, "popcnt_epi8: 0xFF -> 8");
+
+    __m256i v16 = _mm256_set1_epi16(0xFFFF);
+    __m256i r16 = _mm256_popcnt_epi16(v16);
+    short *p16 = (short *)&r16;
+    for (int i = 0; i < 16; i++)
+        CHECK(p16[i] == 16, "popcnt_epi16: 0xFFFF -> 16");
+
+    __m256i v32 = _mm256_set1_epi32(0xFFFFFFFF);
+    __m256i r32 = _mm256_popcnt_epi32(v32);
+    int *p32 = (int *)&r32;
+    for (int i = 0; i < 8; i++)
+        CHECK(p32[i] == 32, "popcnt_epi32: 0xFFFFFFFF -> 32");
+
+    __m256i v64 = _mm256_set1_epi64x(-1LL);
+    __m256i r64 = _mm256_popcnt_epi64(v64);
+    long long *p64 = (long long *)&r64;
+    for (int i = 0; i < 4; i++)
+        CHECK(p64[i] == 64, "popcnt_epi64: -1 -> 64");
+}
+
+/* --- _mm256_packus_epi32 --- */
+
+static void test_packus_epi32(void)
+{
+    __m256i a = _mm256_setr_epi32(0, 100, 70000, -1, 65535, 65536, -100, 32767);
+    __m256i b = _mm256_setzero_si256();
+    __m256i r = _mm256_packus_epi32(a, b);
+    short *p = (short *)&r;
+    CHECK(p[0] == 0 && p[1] == 100, "packus_epi32: normal values");
+    CHECK(p[2] == 65535, "packus_epi32: 70000 saturates to 65535");
+    CHECK(p[3] == 0, "packus_epi32: -1 saturates to 0");
+    CHECK(p[4] == 65535, "packus_epi32: 65535 stays");
+    CHECK(p[5] == 65535, "packus_epi32: 65536 saturates to 65535");
+    CHECK(p[6] == 0, "packus_epi32: -100 saturates to 0");
+    CHECK(p[7] == 32767, "packus_epi32: 32767 stays");
+    /* Second input (all zeros) */
+    for (int i = 8; i < 16; i++)
+        CHECK(p[i] == 0, "packus_epi32: second input zeros");
+}
+
+/* --- _mm256_sra_epi64 / _mm256_srai_epi64 --- */
+
+static void test_sra_epi64(void)
+{
+    __m256i v = _mm256_setr_epi64x(0x8000000000000000LL, 1, -1, 0);
+    __m128i cnt = _mm_set_epi64x(0, 1, 0, 64);
+    __m256i r = _mm256_sra_epi64(v, cnt);
+    long long *p = (long long *)&r;
+    /* 0x8000... >> 0 = 0x8000... (negative, sign fill) */
+    /* 1 >> 1 = 0 */
+    /* -1 >> 0 = -1 */
+    /* 0 >> 64 = 0 (count >= 64 -> 0 for non-negative) */
+    CHECK(p[0] == 0x8000000000000000LL, "sra_epi64: sign bit >> 0");
+    CHECK(p[1] == 0, "sra_epi64: 1 >> 1 = 0");
+    CHECK(p[2] == -1, "sra_epi64: -1 >> 0 = -1");
+    CHECK(p[3] == 0, "sra_epi64: 0 >> 64 = 0");
+
+    __m256i r2 = _mm256_srai_epi64(v, 1);
+    p = (long long *)&r2;
+    CHECK(p[0] == 0xC000000000000000LL, "srai_epi64: 0x8000... >> 1");
+    CHECK(p[1] == 0, "srai_epi64: 1 >> 1 = 0");
+    CHECK(p[2] == -1, "srai_epi64: -1 >> 1 = -1");
+
+    __m256i r3 = _mm256_srai_epi64(v, 64);
+    p = (long long *)&r3;
+    CHECK(p[0] == -1, "srai_epi64: sign >> 64 = -1");
+    CHECK(p[3] == 0, "srai_epi64: 0 >> 64 = 0");
+}
+
+/* --- _mm256_srav_epi16 / srav_epi64 --- */
+
+static void test_srav_epi16_64(void)
+{
+    __m256i v16 = _mm256_set1_epi16(-1);
+    __m256i cnt16 = _mm256_set1_epi16(1);
+    __m256i r16 = _mm256_srav_epi16(v16, cnt16);
+    short *p16 = (short *)&r16;
+    for (int i = 0; i < 16; i++)
+        CHECK(p16[i] == -1, "srav_epi16: -1 >> 1 = -1");
+
+    __m256i v64 = _mm256_setr_epi64x(-4, 8, -1, 0);
+    __m256i cnt64 = _mm256_setr_epi64x(1, 2, 0, 64);
+    __m256i r64 = _mm256_srav_epi64(v64, cnt64);
+    long long *p64 = (long long *)&r64;
+    CHECK(p64[0] == -2, "srav_epi64: -4 >> 1 = -2");
+    CHECK(p64[1] == 2, "srav_epi64: 8 >> 2 = 2");
+    CHECK(p64[2] == -1, "srav_epi64: -1 >> 0 = -1");
+    CHECK(p64[3] == 0, "srav_epi64: 0 >> 64 = 0");
+}
+
+/* --- Narrowing conversions --- */
+
+static void test_cvtepi_narrowing(void)
+{
+    __m256i v16 = _mm256_setr_epi16(0x00FF, 0x0102, 0xFFFF, 0x8000,
+                                     0x0041, 0x007F, 0x0080, 0x00FF,
+                                     0x0100, 0x0200, 0x0300, 0x0400,
+                                     0x0500, 0x0600, 0x0700, 0x0800);
+    __m256i r = _mm256_cvtepi16_epi8(v16);
+    signed char *p = (signed char *)&r;
+    /* Truncate each 16-bit value to 8 bits (low byte) */
+    CHECK(p[0] == -1 && p[1] == 2 && p[2] == -1 && p[3] == -128,
+          "cvtepi16_epi8: truncation");
+    CHECK(p[4] == 65 && p[5] == 127 && p[6] == -128 && p[7] == -1,
+          "cvtepi16_epi8: truncation continued");
+
+    __m256i v32 = _mm256_setr_epi32(0x000000FF, 0x0000FFFF, 0x00008000,
+                                     0x00000041, 0x0000007F, 0x00000080,
+                                     0x00000100, 0x00000200);
+    r = _mm256_cvtepi32_epi16(v32);
+    short *p16 = (short *)&r;
+    CHECK(p16[0] == 255 && p16[1] == -1 && p16[2] == -32768,
+          "cvtepi32_epi16: truncation");
+    CHECK(p16[3] == 65 && p16[4] == 127 && p16[5] == -128,
+          "cvtepi32_epi16: truncation continued");
+    CHECK(p16[6] == 0 && p16[7] == 0, "cvtepi32_epi16: 0x100 -> 0, 0x200 -> 0");
+
+    r = _mm256_cvtepi32_epi8(v32);
+    p = (signed char *)&r;
+    CHECK(p[0] == -1 && p[1] == -1 && p[2] == 0 && p[3] == 65,
+          "cvtepi32_epi8: truncation");
+
+    __m256i v64 = _mm256_setr_epi64x(0x000000000000FFFFLL, 0x0000000000008000LL);
+    r = _mm256_cvtepi64_epi16(v64);
+    p16 = (short *)&r;
+    CHECK(p16[0] == -1 && p16[1] == -32768, "cvtepi64_epi16: truncation");
+
+    r = _mm256_cvtepi64_epi32(v64);
+    int *p32 = (int *)&r;
+    CHECK(p32[0] == 0xFFFF && p32[1] == 0x8000, "cvtepi64_epi32: truncation");
+
+    r = _mm256_cvtepi64_epi8(v64);
+    p = (signed char *)&r;
+    CHECK(p[0] == -1, "cvtepi64_epi8: truncation");
+}
+
+/* --- Saturating signed conversions --- */
+
+static void test_cvtsepi_saturating(void)
+{
+    __m256i v16 = _mm256_setr_epi16(200, -200, 32767, -32768, 127, -128, 0, 1,
+                                     1000, -1000, 200, -200, 127, -128, 0, 1);
+    __m256i r = _mm256_cvtsepi16_epi8(v16);
+    signed char *p = (signed char *)&r;
+    CHECK(p[0] == 127 && p[1] == -128 && p[2] == 127 && p[3] == -128,
+          "cvtsepi16_epi8: saturation");
+    CHECK(p[4] == 127 && p[5] == -128 && p[6] == 0 && p[7] == 1,
+          "cvtsepi16_epi8: normal values");
+
+    __m256i v32 = _mm256_setr_epi32(50000, -50000, 32767, -32768,
+                                     100, -100, 0, 1);
+    r = _mm256_cvtsepi32_epi16(v32);
+    short *p16 = (short *)&r;
+    CHECK(p16[0] == 32767 && p16[1] == -32768 && p16[2] == 32767,
+          "cvtsepi32_epi16: saturation");
+    CHECK(p16[3] == -32768 && p16[4] == 100 && p16[5] == -100,
+          "cvtsepi32_epi16: normal values");
+
+    __m256i v64 = _mm256_setr_epi64x(50000LL, -50000LL);
+    r = _mm256_cvtsepi64_epi32(v64);
+    int *p32 = (int *)&r;
+    CHECK(p32[0] == 50000 && p32[1] == -50000, "cvtsepi64_epi32: in range");
+}
+
+/* --- Saturating unsigned conversions --- */
+
+static void test_cvtusepi_saturating(void)
+{
+    __m256i v16 = _mm256_setr_epi16(300, -1, 255, 0, 65535, 65536);
+    __m256i r = _mm256_cvtusepi16_epi8(v16);
+    signed char *p = (signed char *)&r;
+    /* Interpret as unsigned char values */
+    unsigned char *pu = (unsigned char *)p;
+    CHECK(pu[0] == 255 && pu[1] == 0 && pu[2] == 255 && pu[3] == 0,
+          "cvtusepi16_epi8: saturation");
+    CHECK(pu[4] == 255 && pu[5] == 255, "cvtusepi16_epi8: 65535/65536 saturate");
+
+    __m256i v32 = _mm256_setr_epi32(70000, -1, 65535, 0);
+    r = _mm256_cvtusepi32_epi16(v32);
+    short *p16 = (short *)&r;
+    unsigned short *pu16 = (unsigned short *)p16;
+    CHECK(pu16[0] == 65535 && pu16[1] == 0 && pu16[2] == 65535 && pu16[3] == 0,
+          "cvtusepi32_epi16: saturation");
 }

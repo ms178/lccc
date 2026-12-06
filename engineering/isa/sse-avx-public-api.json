@@ -7860,6 +7860,21 @@
       "arities": [
         1
       ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_abs_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
       "canonical_override": true,
       "definitions": 1,
       "forms": [
@@ -8463,7 +8478,97 @@
       ],
       "generic_helpers": [],
       "header": "avx2intrin.h",
+      "name": "_mm256_cvtepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_cvtepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
       "name": "_mm256_cvtepi32_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_cvtepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_cvtepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_cvtepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_cvtepi64_epi8",
       "raw_builtins": [],
       "wrapper_dependencies": []
     },
@@ -8599,6 +8704,186 @@
       "generic_helpers": [],
       "header": "avx2intrin.h",
       "name": "_mm256_cvtepu8_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_cvtsepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_cvtsepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_cvtsepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_cvtsepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_cvtsepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_cvtsepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_cvtusepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_cvtusepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_cvtusepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_cvtusepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_cvtusepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_cvtusepi64_epi8",
       "raw_builtins": [],
       "wrapper_dependencies": []
     },
@@ -9468,6 +9753,21 @@
       ],
       "generic_helpers": [],
       "header": "avx2intrin.h",
+      "name": "_mm256_mulhi_epu16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
       "name": "_mm256_mulhrs_epi16",
       "raw_builtins": [],
       "wrapper_dependencies": []
@@ -9520,6 +9820,40 @@
       "name": "_mm256_mullo_epi64",
       "raw_builtins": [],
       "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_or_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_or_si256"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_or_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_or_si256"
+      ]
     },
     {
       "arities": [
@@ -9591,6 +9925,21 @@
     },
     {
       "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_packus_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
         3
       ],
       "canonical_override": true,
@@ -9634,6 +9983,66 @@
       "raw_builtins": [
         "__builtin_ia32_permvarsi256"
       ],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_popcnt_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_popcnt_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_popcnt_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_popcnt_epi8",
+      "raw_builtins": [],
       "wrapper_dependencies": []
     },
     {
@@ -10142,6 +10551,21 @@
       "arities": [
         2
       ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_sra_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        2
+      ],
       "canonical_override": true,
       "definitions": 1,
       "forms": [
@@ -10183,7 +10607,52 @@
       ],
       "generic_helpers": [],
       "header": "avx2intrin.h",
+      "name": "_mm256_srai_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_srav_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
       "name": "_mm256_srav_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_srav_epi64",
       "raw_builtins": [],
       "wrapper_dependencies": []
     },
@@ -10797,6 +11266,40 @@
         "__builtin_ia32_punpcklbw256"
       ],
       "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_xor_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_xor_si256"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_xor_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_xor_si256"
+      ]
     },
     {
       "arities": [
@@ -24142,14 +24645,13 @@
     "_mm_move_epi32",
     "_mm_mwait"
   ],
-  "declarations": 1452,
+  "declarations": 1485,
   "missing_reference_names": [
     "_mm128_bitrev_epi8",
     "_mm128_mask_bitrev_epi8",
     "_mm128_maskz_bitrev_epi8",
     "_mm256_2intersect_epi32",
     "_mm256_2intersect_epi64",
-    "_mm256_abs_epi64",
     "_mm256_abs_ph",
     "_mm256_add_ph",
     "_mm256_avx512_and_si256",
@@ -24203,14 +24705,8 @@
     "_mm256_conflict_epi32",
     "_mm256_conflict_epi64",
     "_mm256_conj_pch",
-    "_mm256_cvtepi16_epi8",
     "_mm256_cvtepi16_ph",
-    "_mm256_cvtepi32_epi16",
-    "_mm256_cvtepi32_epi8",
     "_mm256_cvtepi32_ph",
-    "_mm256_cvtepi64_epi16",
-    "_mm256_cvtepi64_epi32",
-    "_mm256_cvtepi64_epi8",
     "_mm256_cvtepi64_pd",
     "_mm256_cvtepi64_ph",
     "_mm256_cvtepi64_ps",
@@ -24238,12 +24734,6 @@
     "_mm256_cvtps_epi64",
     "_mm256_cvtps_epu32",
     "_mm256_cvtps_epu64",
-    "_mm256_cvtsepi16_epi8",
-    "_mm256_cvtsepi32_epi16",
-    "_mm256_cvtsepi32_epi8",
-    "_mm256_cvtsepi64_epi16",
-    "_mm256_cvtsepi64_epi32",
-    "_mm256_cvtsepi64_epi8",
     "_mm256_cvtsh_h",
     "_mm256_cvttpd_epi64",
     "_mm256_cvttpd_epu32",
@@ -24257,12 +24747,6 @@
     "_mm256_cvttps_epi64",
     "_mm256_cvttps_epu32",
     "_mm256_cvttps_epu64",
-    "_mm256_cvtusepi16_epi8",
-    "_mm256_cvtusepi32_epi16",
-    "_mm256_cvtusepi32_epi8",
-    "_mm256_cvtusepi64_epi16",
-    "_mm256_cvtusepi64_epi32",
-    "_mm256_cvtusepi64_epi8",
     "_mm256_cvtxph_ps",
     "_mm256_cvtxps_ph",
     "_mm256_dbsad_epu8",
@@ -25273,15 +25757,11 @@
     "_mm256_msubadd_ps",
     "_mm256_mul_pch",
     "_mm256_mul_ph",
-    "_mm256_mulhi_epu16",
     "_mm256_multishift_epi64_epi8",
     "_mm256_nmacc_pd",
     "_mm256_nmacc_ps",
     "_mm256_nmsub_pd",
     "_mm256_nmsub_ps",
-    "_mm256_or_epi32",
-    "_mm256_or_epi64",
-    "_mm256_packus_epi32",
     "_mm256_permute4x64_pd",
     "_mm256_permutevar8x32_ps",
     "_mm256_permutex2var_epi16",
@@ -25300,10 +25780,6 @@
     "_mm256_permutexvar_pd",
     "_mm256_permutexvar_ph",
     "_mm256_permutexvar_ps",
-    "_mm256_popcnt_epi16",
-    "_mm256_popcnt_epi32",
-    "_mm256_popcnt_epi64",
-    "_mm256_popcnt_epi8",
     "_mm256_range_pd",
     "_mm256_range_ps",
     "_mm256_rcp14_pd",
@@ -25371,10 +25847,6 @@
     "_mm256_shuffle_i32x4",
     "_mm256_shuffle_i64x2",
     "_mm256_sqrt_ph",
-    "_mm256_sra_epi64",
-    "_mm256_srai_epi64",
-    "_mm256_srav_epi16",
-    "_mm256_srav_epi64",
     "_mm256_store_ph",
     "_mm256_storeu_ph",
     "_mm256_sub_ph",
@@ -25387,8 +25859,6 @@
     "_mm256_testn_epi64_mask",
     "_mm256_testn_epi8_mask",
     "_mm256_undefined_ph",
-    "_mm256_xor_epi32",
-    "_mm256_xor_epi64",
     "_mm256_zextph128_ph256",
     "_mm512_2intersect_epi32",
     "_mm512_2intersect_epi64",
@@ -28930,5 +29400,5 @@
     "lcccsimd.h"
   ],
   "status": "inventory-only; no instruction/manual/runtime sign-off implied",
-  "unique_names": 1440
+  "unique_names": 1473
 }
