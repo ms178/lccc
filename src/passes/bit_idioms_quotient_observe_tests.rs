@@ -61,7 +61,6 @@ fn evaluate(program: &[Instruction], x: u64, y: u64) -> u64 {
     let mut values = [0u64; 16];
     values[0] = x;
     values[1] = y;
-    values[2] = y | 1;
     let mut result = 0;
     for inst in program {
         let operand = |op: Operand, ty: IrType| {
@@ -111,6 +110,14 @@ fn evaluate(program: &[Instruction], x: u64, y: u64) -> u64 {
     result
 }
 
+// Keep the divisor construction, remove only the private quotient and replace
+// its observation. The evaluator must not assume an odd divisor by seeding v2.
+fn transformed(source: &[Instruction], replacement: Vec<Instruction>) -> Vec<Instruction> {
+    let mut program = source[..source.len() - 2].to_vec();
+    program.extend(replacement);
+    program
+}
+
 #[test]
 fn exhaustive_byte_quotients_all_power_thresholds_and_operand_orders() {
     for k in 1..8 {
@@ -122,11 +129,22 @@ fn exhaustive_byte_quotients_all_power_thresholds_and_operand_orders() {
             (IrCmpOp::Ule, threshold - 1),
         ] {
             for reverse in [false, true] {
-                let src = source(IrType::U8, predicate, bound, reverse);
-                let dst = rewrite(&src, false).unwrap();
-                for x in 0..256 {
-                    for y in 0..256 {
-                        assert_eq!(evaluate(&src, x, y), evaluate(&dst, x, y));
+                // Every nonzero byte is exercised, including even divisors.
+                // Each individual bit can provide the nonzero certificate.
+                for bit in 0..8 {
+                    let mut src = source(IrType::U8, predicate, bound, reverse);
+                    src[0] = bin(
+                        Value(2),
+                        IrBinOp::Or,
+                        v(1),
+                        constant(1 << bit, IrType::U8),
+                        IrType::U8,
+                    );
+                    let dst = transformed(&src, rewrite(&src, false).unwrap());
+                    for x in 0..256 {
+                        for y in 0..256 {
+                            assert_eq!(evaluate(&src, x, y), evaluate(&dst, x, y));
+                        }
                     }
                 }
             }
@@ -141,11 +159,23 @@ fn full_width_divisors_include_threshold_products_that_overflow() {
         let full = u64::MAX >> (64 - width);
         let sign = 1u64 << (width - 1);
         for k in 1..width {
-            let src = source(ty, IrCmpOp::Uge, 1 << k, false);
-            let dst = rewrite(&src, false).unwrap();
-            for x in [0, 1, 2, 3, sign - 1, sign, full - 1, full] {
-                for y in [0, 1, 2, 3, sign - 1, sign, full - 1, full] {
-                    assert_eq!(evaluate(&src, x, y), evaluate(&dst, x, y));
+            for (predicate, bound) in [
+                (IrCmpOp::Uge, 1 << k),
+                (IrCmpOp::Ult, 1 << k),
+                (IrCmpOp::Ugt, (1 << k) - 1),
+                (IrCmpOp::Ule, (1 << k) - 1),
+            ] {
+                for reverse in [false, true] {
+                    for mask in [1, 2, sign] {
+                        let mut src = source(ty, predicate, bound, reverse);
+                        src[0] = bin(Value(2), IrBinOp::Or, v(1), constant(mask, ty), ty);
+                        let dst = transformed(&src, rewrite(&src, false).unwrap());
+                        for x in [0, 1, 2, 3, sign - 1, sign, full - 1, full] {
+                            for y in [0, 1, 2, 3, sign - 1, sign, full - 1, full] {
+                                assert_eq!(evaluate(&src, x, y), evaluate(&dst, x, y));
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -692,6 +692,116 @@ fn fold_known_bitop(
     None
 }
 
+/// Keep failed optional recognizers from changing later recognizers' fuel.
+/// The query is monomorphized; no function pointer, allocation or new budget.
+fn query_without_spending_on_failure(
+    cx: &Context<'_>,
+    query: impl FnOnce() -> Option<Vec<Instruction>>,
+) -> Option<Vec<Instruction>> {
+    let budget = cx.visits.get();
+    let replacement = query();
+    if replacement.is_none() {
+        cx.visits.set(budget);
+    }
+    replacement
+}
+
+/// Consumer-local comparison facts, separate from recognizer dispatch.
+fn fold_comparison(
+    inst: &Instruction,
+    cx: &Context<'_>,
+    facts: &Facts,
+    fresh: Value,
+) -> Option<Vec<Instruction>> {
+    let Instruction::Cmp {
+        dest,
+        op,
+        lhs,
+        rhs,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !scalar(*ty) {
+        return None;
+    }
+    let dest = *dest;
+    // Decided by the facts of the edge or by the operands' own bits:
+    // `(x | 1) == 0`, `(x & 7) < 8`.
+    let budget = cx.visits.get();
+    if let Some(b) = cx.truth(Operand::Value(dest), facts, 8) {
+        return Some(copy(dest, constant(u64::from(b), IrType::I32)));
+    }
+    if facts.0.is_empty() {
+        cx.visits.set(budget);
+    }
+    if matches!(op, IrCmpOp::Eq | IrCmpOp::Ne) {
+        let w = ty.size() * 8;
+        for (value, k) in [(*lhs, *rhs), (*rhs, *lhs)] {
+            let Some(k) = const_in_ring(k, w) else {
+                continue;
+            };
+            if k <= 1
+                && let Some((a, b)) = cx.binary(value, IrBinOp::And, *ty)
+            {
+                for (x, neg) in [(a, b), (b, a)] {
+                    let is_neg = matches!(cx.def(neg),Some(Instruction::UnaryOp{op:IrUnaryOp::Neg,src,ty:t,..}) if *src==x&&*t==*ty)
+                        || matches!(cx.def(neg),Some(Instruction::BinOp{op:IrBinOp::Sub,lhs:a,rhs:b,ty:t,..}) if *b==x&&*t==*ty&&const_in_ring(*a,w)==Some(0));
+                    if is_neg {
+                        if k == 0 {
+                            return Some(vec![Instruction::Cmp {
+                                dest,
+                                op: *op,
+                                lhs: x,
+                                rhs: constant(0, *ty),
+                                ty: *ty,
+                            }]);
+                        }
+                        return Some(vec![
+                            bin(fresh, IrBinOp::And, x, constant(1, *ty), *ty),
+                            Instruction::Cmp {
+                                dest,
+                                op: *op,
+                                lhs: Operand::Value(fresh),
+                                rhs: constant(1, *ty),
+                                ty: *ty,
+                            },
+                        ]);
+                    }
+                }
+            }
+            if k == 0
+                && let Some((a, b)) = cx.binary(value, IrBinOp::Or, *ty)
+            {
+                for (x, boolean) in [(a, b), (b, a)] {
+                    if let Some(Instruction::Cmp {
+                        op: p,
+                        lhs: u,
+                        rhs: v,
+                        ty: t,
+                        ..
+                    }) = cx.boolean(boolean).and_then(|b| cx.def(b))
+                        && t.size() == ty.size()
+                        && matches!(p, IrCmpOp::Ne | IrCmpOp::Ugt)
+                        && ((*u == x && const_in_ring(*v, w) == Some(0))
+                            || (*p == IrCmpOp::Ne && *v == x && const_in_ring(*u, w) == Some(0)))
+                    {
+                        return Some(vec![Instruction::Cmp {
+                            dest,
+                            op: *op,
+                            lhs: x,
+                            rhs: constant(0, *ty),
+                            ty: *ty,
+                        }]);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn fold(
     inst: &Instruction,
     cx: &Context<'_>,
@@ -718,11 +828,11 @@ fn fold(
     if let Some(replacement) = count_observe::fold_with_facts(inst, cx, facts) {
         return Some(replacement);
     }
-    let budget = cx.visits.get();
-    if let Some(replacement) = count_observe::exact(inst, cx, facts) {
+    if let Some(replacement) =
+        query_without_spending_on_failure(cx, || count_observe::exact(inst, cx, facts))
+    {
         return Some(replacement);
     }
-    cx.visits.set(budget);
     if let Some(replacement) = extrema::fold(inst, cx) {
         return Some(replacement);
     }
@@ -747,14 +857,16 @@ fn fold(
     if let Some(replacement) = shift_observe::fold(inst, cx) {
         return Some(replacement);
     }
-    if let Some(replacement) = shift_algebra::fold(inst, cx) {
+    if let Some(replacement) =
+        query_without_spending_on_failure(cx, || shift_algebra::fold(inst, cx))
+    {
         return Some(replacement);
     }
-    let budget = cx.visits.get();
-    if let Some(replacement) = quotient_observe::fold(inst, cx, facts, fresh) {
+    if let Some(replacement) =
+        query_without_spending_on_failure(cx, || quotient_observe::fold(inst, cx, facts, fresh))
+    {
         return Some(replacement);
     }
-    cx.visits.set(budget);
     if let Some(replacement) = relational_guards::fold(inst, cx) {
         return Some(replacement);
     }
@@ -918,87 +1030,11 @@ fn fold(
             }
         }
     }
-    if let Instruction::Cmp {
-        op, lhs, rhs, ty, ..
-    } = inst
-        && scalar(*ty)
-    {
-        // Decided by the facts of the edge or by the operands' own bits:
-        // `(x | 1) == 0`, `(x & 7) < 8`.
-        let budget = cx.visits.get();
-        if let Some(b) = cx.truth(Operand::Value(dest), facts, 8) {
-            return Some(copy(dest, constant(u64::from(b), IrType::I32)));
-        }
-        if facts.0.is_empty() {
-            cx.visits.set(budget);
-        }
-        if matches!(op, IrCmpOp::Eq | IrCmpOp::Ne) {
-            let w = ty.size() * 8;
-            for (value, k) in [(*lhs, *rhs), (*rhs, *lhs)] {
-                let Some(k) = const_in_ring(k, w) else {
-                    continue;
-                };
-                if k <= 1
-                    && let Some((a, b)) = cx.binary(value, IrBinOp::And, *ty)
-                {
-                    for (x, neg) in [(a, b), (b, a)] {
-                        let is_neg = matches!(cx.def(neg),Some(Instruction::UnaryOp{op:IrUnaryOp::Neg,src,ty:t,..}) if *src==x&&*t==*ty)
-                            || matches!(cx.def(neg),Some(Instruction::BinOp{op:IrBinOp::Sub,lhs:a,rhs:b,ty:t,..}) if *b==x&&*t==*ty&&const_in_ring(*a,w)==Some(0));
-                        if is_neg {
-                            if k == 0 {
-                                return Some(vec![Instruction::Cmp {
-                                    dest,
-                                    op: *op,
-                                    lhs: x,
-                                    rhs: constant(0, *ty),
-                                    ty: *ty,
-                                }]);
-                            }
-                            return Some(vec![
-                                bin(fresh, IrBinOp::And, x, constant(1, *ty), *ty),
-                                Instruction::Cmp {
-                                    dest,
-                                    op: *op,
-                                    lhs: Operand::Value(fresh),
-                                    rhs: constant(1, *ty),
-                                    ty: *ty,
-                                },
-                            ]);
-                        }
-                    }
-                }
-                if k == 0
-                    && let Some((a, b)) = cx.binary(value, IrBinOp::Or, *ty)
-                {
-                    for (x, boolean) in [(a, b), (b, a)] {
-                        if let Some(Instruction::Cmp {
-                            op: p,
-                            lhs: u,
-                            rhs: v,
-                            ty: t,
-                            ..
-                        }) = cx.boolean(boolean).and_then(|b| cx.def(b))
-                            && t.size() == ty.size()
-                            && matches!(p, IrCmpOp::Ne | IrCmpOp::Ugt)
-                            && ((*u == x && const_in_ring(*v, w) == Some(0))
-                                || (*p == IrCmpOp::Ne
-                                    && *v == x
-                                    && const_in_ring(*u, w) == Some(0)))
-                        {
-                            return Some(vec![Instruction::Cmp {
-                                dest,
-                                op: *op,
-                                lhs: x,
-                                rhs: constant(0, *ty),
-                                ty: *ty,
-                            }]);
-                        }
-                    }
-                }
-            }
-        }
+    if matches!(inst, Instruction::Cmp { .. }) {
+        fold_comparison(inst, cx, facts, fresh)
+    } else {
+        arithmetic(inst, cx, fresh)
     }
-    arithmetic(inst, cx, fresh)
 }
 fn boolean_tree(op: Operand, cx: &Context<'_>, depth: u8) -> bool {
     if depth == 0 {
