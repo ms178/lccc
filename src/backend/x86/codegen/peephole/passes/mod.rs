@@ -68,6 +68,7 @@ mod sext_test;
 mod sign_test;
 mod spill_deref;
 mod store_forwarding;
+mod subsumed_zero_store;
 mod tail_call;
 mod vector_broadcast;
 mod vector_copy;
@@ -1750,6 +1751,15 @@ fn peephole_optimize_inner(
                     dead_writes::eliminate_dead_flag_writes(&store, &mut infos)
                 );
             }
+        }
+        // A zero-store already covered by an earlier wider zero-store to the
+        // same slot writes bytes the memory already holds.  Runs right after
+        // dead-write elimination so the sweeps it inspects are final.
+        if !sk("subsumed_zero_store") {
+            fix1!(
+                "eliminate_subsumed_zero_stores",
+                subsumed_zero_store::run(&mut store, &mut infos)
+            );
         }
         // Give the stronger branch fusion first ownership of materialized
         // booleans, before load/test folding erases the reload it proves.
