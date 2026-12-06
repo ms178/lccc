@@ -227,7 +227,12 @@ impl SemanticAnalyzer {
                 return;
             }
         }
-        for (index, role) in [(0, "destination"), (1, "source")] {
+        let roles = if name == "memcmp" {
+            [(0, "first source"), (1, "second source")]
+        } else {
+            [(0, "destination"), (1, "source")]
+        };
+        for (index, role) in roles {
             if index == 1 && name == "memset" {
                 break;
             }
