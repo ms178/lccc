@@ -59,26 +59,6 @@ void *__lccc_simd512_pd_vandnpd512(long, __m512d __a, __m512d __b);
 void *__lccc_simd512_ps_vandnps512(long, __m512 __a, __m512 __b);
 
 /* FP compare (mask-returning) */
-__mmask8  __lccc_simd512_pd_vcmpeqpd512(long, __m512d __a, __m512d __b);
-__mmask16 __lccc_simd512_ps_vcmpeqps512(long, __m512 __a, __m512 __b);
-__mmask8  __lccc_simd512_pd_vcmpgepd512(long, __m512d __a, __m512d __b);
-__mmask16 __lccc_simd512_ps_vcmpgeps512(long, __m512 __a, __m512 __b);
-__mmask8  __lccc_simd512_pd_vcmpgtpd512(long, __m512d __a, __m512d __b);
-__mmask16 __lccc_simd512_ps_vcmpgtps512(long, __m512 __a, __m512 __b);
-__mmask8  __lccc_simd512_pd_vcmplepd512(long, __m512d __a, __m512d __b);
-__mmask16 __lccc_simd512_ps_vcmpleps512(long, __m512 __a, __m512 __b);
-__mmask8  __lccc_simd512_pd_vcmpltpd512(long, __m512d __a, __m512d __b);
-__mmask16 __lccc_simd512_ps_vcmpltps512(long, __m512 __a, __m512 __b);
-__mmask8  __lccc_simd512_pd_vcmpneqpd512(long, __m512d __a, __m512d __b);
-__mmask16 __lccc_simd512_ps_vcmpneqps512(long, __m512 __a, __m512 __b);
-__mmask8  __lccc_simd512_pd_vcmpngepd512(long, __m512d __a, __m512d __b);
-__mmask16 __lccc_simd512_ps_vcmpngeps512(long, __m512 __a, __m512 __b);
-__mmask8  __lccc_simd512_pd_vcmpngtpd512(long, __m512d __a, __m512d __b);
-__mmask16 __lccc_simd512_ps_vcmpngtps512(long, __m512 __a, __m512 __b);
-__mmask8  __lccc_simd512_pd_vcmpnlepd512(long, __m512d __a, __m512d __b);
-__mmask16 __lccc_simd512_ps_vcmpnleps512(long, __m512 __a, __m512 __b);
-__mmask8  __lccc_simd512_pd_vcmpnltpd512(long, __m512d __a, __m512d __b);
-__mmask16 __lccc_simd512_ps_vcmpnltps512(long, __m512 __a, __m512 __b);
 
 /* =========================================================================
  * Load / Store
@@ -504,9 +484,9 @@ _mm512_set4_epi64(long long __d, long long __c, long long __b, long long __a)
  * Undefined
  * ========================================================================= */
 
-#define _mm512_undefined_ps()   ((__m512)  __builtin_ia32_undefined_ps())
-#define _mm512_undefined_pd()   ((__m512d) __builtin_ia32_undefined_pd())
-#define _mm512_undefined_si512() ((__m512i) __builtin_ia32_undefined_si512())
+#define _mm512_undefined_ps()   ((__m512)(__v16si){0})
+#define _mm512_undefined_pd()   ((__m512d)(__v8di){0})
+#define _mm512_undefined_si512() ((__m512i)(__v8di){0})
 #define _mm512_undefined_epi32() _mm512_undefined_si512()
 
 /* =========================================================================
@@ -772,114 +752,130 @@ _mm512_castps_pd(__m512 __a)
  * ========================================================================= */
 
 #define _mm512_cmpeq_pd_mask(__a, __b) \
-    (__mmask8)__lccc_simd512_pd_vcmpeqpd512(0, __a, __b)
+    (__mmask8)__lccc_simd512_pd_vcmppd512(_CMP_EQ_OQ, __a, __b)
 
 #define _mm512_cmpeq_ps_mask(__a, __b) \
-    (__mmask16)__lccc_simd512_ps_vcmpeqps512(0, __a, __b)
+    (__mmask16)__lccc_simd512_ps_vcmpps512(_CMP_EQ_OQ, __a, __b)
 
 #define _mm512_cmpge_pd_mask(__a, __b) \
-    (__mmask8)__lccc_simd512_pd_vcmpgepd512(0, __a, __b)
+    (__mmask8)__lccc_simd512_pd_vcmppd512(_CMP_GE_OS, __a, __b)
 
 #define _mm512_cmpge_ps_mask(__a, __b) \
-    (__mmask16)__lccc_simd512_ps_vcmpgeps512(0, __a, __b)
+    (__mmask16)__lccc_simd512_ps_vcmpps512(_CMP_GE_OS, __a, __b)
 
 #define _mm512_cmpgt_pd_mask(__a, __b) \
-    (__mmask8)__lccc_simd512_pd_vcmpgtpd512(0, __a, __b)
+    (__mmask8)__lccc_simd512_pd_vcmppd512(_CMP_GT_OS, __a, __b)
 
 #define _mm512_cmpgt_ps_mask(__a, __b) \
-    (__mmask16)__lccc_simd512_ps_vcmpgtps512(0, __a, __b)
+    (__mmask16)__lccc_simd512_ps_vcmpps512(_CMP_GT_OS, __a, __b)
 
 #define _mm512_cmple_pd_mask(__a, __b) \
-    (__mmask8)__lccc_simd512_pd_vcmplepd512(0, __a, __b)
+    (__mmask8)__lccc_simd512_pd_vcmppd512(_CMP_LE_OS, __a, __b)
 
 #define _mm512_cmple_ps_mask(__a, __b) \
-    (__mmask16)__lccc_simd512_ps_vcmpleps512(0, __a, __b)
+    (__mmask16)__lccc_simd512_ps_vcmpps512(_CMP_LE_OS, __a, __b)
 
 #define _mm512_cmplt_pd_mask(__a, __b) \
-    (__mmask8)__lccc_simd512_pd_vcmpltpd512(0, __a, __b)
+    (__mmask8)__lccc_simd512_pd_vcmppd512(_CMP_LT_OS, __a, __b)
 
 #define _mm512_cmplt_ps_mask(__a, __b) \
-    (__mmask16)__lccc_simd512_ps_vcmpltps512(0, __a, __b)
+    (__mmask16)__lccc_simd512_ps_vcmpps512(_CMP_LT_OS, __a, __b)
 
 #define _mm512_cmpneq_pd_mask(__a, __b) \
-    (__mmask8)__lccc_simd512_pd_vcmpneqpd512(0, __a, __b)
+    (__mmask8)__lccc_simd512_pd_vcmppd512(_CMP_NEQ_UQ, __a, __b)
 
 #define _mm512_cmpneq_ps_mask(__a, __b) \
-    (__mmask16)__lccc_simd512_ps_vcmpneqps512(0, __a, __b)
+    (__mmask16)__lccc_simd512_ps_vcmpps512(_CMP_NEQ_UQ, __a, __b)
 
 #define _mm512_cmpnge_pd_mask(__a, __b) \
-    (__mmask8)__lccc_simd512_pd_vcmpngepd512(0, __a, __b)
+    (__mmask8)__lccc_simd512_pd_vcmppd512(_CMP_NGE_US, __a, __b)
 
 #define _mm512_cmpnge_ps_mask(__a, __b) \
-    (__mmask16)__lccc_simd512_ps_vcmpngeps512(0, __a, __b)
+    (__mmask16)__lccc_simd512_ps_vcmpps512(_CMP_NGE_US, __a, __b)
 
 #define _mm512_cmpngt_pd_mask(__a, __b) \
-    (__mmask8)__lccc_simd512_pd_vcmpngtpd512(0, __a, __b)
+    (__mmask8)__lccc_simd512_pd_vcmppd512(_CMP_NGT_US, __a, __b)
 
 #define _mm512_cmpngt_ps_mask(__a, __b) \
-    (__mmask16)__lccc_simd512_ps_vcmpngtps512(0, __a, __b)
+    (__mmask16)__lccc_simd512_ps_vcmpps512(_CMP_NGT_US, __a, __b)
 
 #define _mm512_cmpnle_pd_mask(__a, __b) \
-    (__mmask8)__lccc_simd512_pd_vcmpnlepd512(0, __a, __b)
+    (__mmask8)__lccc_simd512_pd_vcmppd512(_CMP_NLE_US, __a, __b)
 
 #define _mm512_cmpnle_ps_mask(__a, __b) \
-    (__mmask16)__lccc_simd512_ps_vcmpnleps512(0, __a, __b)
+    (__mmask16)__lccc_simd512_ps_vcmpps512(_CMP_NLE_US, __a, __b)
 
 #define _mm512_cmpnlt_pd_mask(__a, __b) \
-    (__mmask8)__lccc_simd512_pd_vcmpnltpd512(0, __a, __b)
+    (__mmask8)__lccc_simd512_pd_vcmppd512(_CMP_NLT_US, __a, __b)
 
 #define _mm512_cmpnlt_ps_mask(__a, __b) \
-    (__mmask16)__lccc_simd512_ps_vcmpnltps512(0, __a, __b)
+    (__mmask16)__lccc_simd512_ps_vcmpps512(_CMP_NLT_US, __a, __b)
+
+/* Generic predicate forms (GCC: _mm512_cmp_{ps,pd}_mask and masked variants).
+ * The predicate is one of the 32 _CMP_* immediates and must be a constant. */
+#define _mm512_cmp_pd_mask(__a, __b, __p) \
+    (__mmask8)__lccc_simd512_pd_vcmppd512((__p), (__a), (__b))
+
+#define _mm512_cmp_ps_mask(__a, __b, __p) \
+    (__mmask16)__lccc_simd512_ps_vcmpps512((__p), (__a), (__b))
+
+#define _mm512_mask_cmp_pd_mask(__k, __a, __b, __p) \
+    (__mmask8)(__CCC_MASK_ARG(__mmask8, __k) & \
+               __lccc_simd512_pd_vcmppd512((__p), (__a), (__b)))
+
+#define _mm512_mask_cmp_ps_mask(__k, __a, __b, __p) \
+    (__mmask16)(__CCC_MASK_ARG(__mmask16, __k) & \
+                __lccc_simd512_ps_vcmpps512((__p), (__a), (__b)))
 
 /* ---- Masked FP compare variants (merge with __k) ---- */
 
 #define _mm512_mask_cmpeq_pd_mask(__k, __a, __b) \
     (__mmask8)(__CCC_MASK_ARG(__mmask8, __k) & \
-               __lccc_simd512_pd_vcmpeqpd512(0, __a, __b))
+               __lccc_simd512_pd_vcmppd512(_CMP_EQ_OQ, __a, __b))
 
 #define _mm512_mask_cmpeq_ps_mask(__k, __a, __b) \
     (__mmask16)(__CCC_MASK_ARG(__mmask16, __k) & \
-                __lccc_simd512_ps_vcmpeqps512(0, __a, __b))
+                __lccc_simd512_ps_vcmpps512(_CMP_EQ_OQ, __a, __b))
 
 #define _mm512_mask_cmpge_pd_mask(__k, __a, __b) \
     (__mmask8)(__CCC_MASK_ARG(__mmask8, __k) & \
-               __lccc_simd512_pd_vcmpgepd512(0, __a, __b))
+               __lccc_simd512_pd_vcmppd512(_CMP_GE_OS, __a, __b))
 
 #define _mm512_mask_cmpge_ps_mask(__k, __a, __b) \
     (__mmask16)(__CCC_MASK_ARG(__mmask16, __k) & \
-                __lccc_simd512_ps_vcmpgeps512(0, __a, __b))
+                __lccc_simd512_ps_vcmpps512(_CMP_GE_OS, __a, __b))
 
 #define _mm512_mask_cmpgt_pd_mask(__k, __a, __b) \
     (__mmask8)(__CCC_MASK_ARG(__mmask8, __k) & \
-               __lccc_simd512_pd_vcmpgtpd512(0, __a, __b))
+               __lccc_simd512_pd_vcmppd512(_CMP_GT_OS, __a, __b))
 
 #define _mm512_mask_cmpgt_ps_mask(__k, __a, __b) \
     (__mmask16)(__CCC_MASK_ARG(__mmask16, __k) & \
-                __lccc_simd512_ps_vcmpgtps512(0, __a, __b))
+                __lccc_simd512_ps_vcmpps512(_CMP_GT_OS, __a, __b))
 
 #define _mm512_mask_cmple_pd_mask(__k, __a, __b) \
     (__mmask8)(__CCC_MASK_ARG(__mmask8, __k) & \
-               __lccc_simd512_pd_vcmplepd512(0, __a, __b))
+               __lccc_simd512_pd_vcmppd512(_CMP_LE_OS, __a, __b))
 
 #define _mm512_mask_cmple_ps_mask(__k, __a, __b) \
     (__mmask16)(__CCC_MASK_ARG(__mmask16, __k) & \
-                __lccc_simd512_ps_vcmpleps512(0, __a, __b))
+                __lccc_simd512_ps_vcmpps512(_CMP_LE_OS, __a, __b))
 
 #define _mm512_mask_cmplt_pd_mask(__k, __a, __b) \
     (__mmask8)(__CCC_MASK_ARG(__mmask8, __k) & \
-               __lccc_simd512_pd_vcmpltpd512(0, __a, __b))
+               __lccc_simd512_pd_vcmppd512(_CMP_LT_OS, __a, __b))
 
 #define _mm512_mask_cmplt_ps_mask(__k, __a, __b) \
     (__mmask16)(__CCC_MASK_ARG(__mmask16, __k) & \
-                __lccc_simd512_ps_vcmpltps512(0, __a, __b))
+                __lccc_simd512_ps_vcmpps512(_CMP_LT_OS, __a, __b))
 
 #define _mm512_mask_cmpneq_pd_mask(__k, __a, __b) \
     (__mmask8)(__CCC_MASK_ARG(__mmask8, __k) & \
-               __lccc_simd512_pd_vcmpneqpd512(0, __a, __b))
+               __lccc_simd512_pd_vcmppd512(_CMP_NEQ_UQ, __a, __b))
 
 #define _mm512_mask_cmpneq_ps_mask(__k, __a, __b) \
     (__mmask16)(__CCC_MASK_ARG(__mmask16, __k) & \
-                __lccc_simd512_ps_vcmpneqps512(0, __a, __b))
+                __lccc_simd512_ps_vcmpps512(_CMP_NEQ_UQ, __a, __b))
 
 /* =========================================================================
  * FP Bitwise AND - implemented via integer AND (no `&` on FP vectors)
@@ -1301,64 +1297,122 @@ _mm512_moveldup_ps(__m256 __a)
  * Permute / Shuffle FP
  * ========================================================================= */
 
-/* _mm512_permute_pd: permute 64-bit floats within each 128-bit lane.
- * imm[0] selects within lane 0, imm[1] within lane 1, etc. */
+/* VPERMILPD / VPERMILPS (AVX-512F).  The immediate forms use one selector
+ * per element, applied within each 128-bit lane:
+ *   permute_pd: qword i selects qword (i & ~1) + imm[i]          (imm bit i)
+ *   permute_ps: dword i selects dword (i & ~3) + imm[2*(i&3)+1:2*(i&3)]
+ *               (the same 8-bit imm is used by every lane)
+ * The variable forms take the selector from the index vector:
+ *   permutevar_pd: qword i selects (i & ~1) + bit 1 of idx.qword[i]
+ *   permutevar_ps: dword i selects (i & ~3) + (idx.dword[i] & 3)
+ * Masks are per element (qword for _pd, dword for _ps). */
 static __inline__ __m512d __attribute__((__always_inline__))
 _mm512_permute_pd(__m512d __a, int __imm)
 {
     __m512d __r;
-    int __s0 = __imm & 1;
-    int __s1 = (__imm >> 1) & 1;
-    __r[0] = __a[__s0 * 2];     __r[1] = __a[__s0 * 2 + 1];
-    __r[2] = __a[2 + __s1 * 2]; __r[3] = __a[2 + __s1 * 2 + 1];
-    __r[4] = __a[4 + __s0 * 2]; __r[5] = __a[4 + __s0 * 2 + 1];
-    __r[6] = __a[6 + __s1 * 2]; __r[7] = __a[6 + __s1 * 2 + 1];
+    for (int __i = 0; __i < 8; __i++)
+        __r[__i] = __a[(__i & ~1) + ((__imm >> __i) & 1)];
     return __r;
 }
 
-/* _mm512_permute_ps: permute 32-bit floats within each 128-bit lane.
- * imm[1:0] selects within lane 0, imm[3:2] within lane 1, etc. */
+static __inline__ __m512d __attribute__((__always_inline__))
+_mm512_mask_permute_pd(__m512d __W, __mmask8 __U, __m512d __A, int __imm)
+{
+    __m512d __r = _mm512_permute_pd(__A, __imm);
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__U >> __i) & 1)) __r[__i] = __W[__i];
+    return __r;
+}
+
+static __inline__ __m512d __attribute__((__always_inline__))
+_mm512_maskz_permute_pd(__mmask8 __U, __m512d __A, int __imm)
+{
+    __m512d __r = _mm512_permute_pd(__A, __imm);
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__U >> __i) & 1)) __r[__i] = 0.0;
+    return __r;
+}
+
 static __inline__ __m512 __attribute__((__always_inline__))
 _mm512_permute_ps(__m512 __a, int __imm)
 {
     __m512 __r;
-    int __s[4];
-    __s[0] = __imm & 3;
-    __s[1] = (__imm >> 2) & 3;
-    __s[2] = (__imm >> 4) & 3;
-    __s[3] = (__imm >> 6) & 3;
-    for (int __lane = 0; __lane < 4; __lane++) {
-        int __base = __lane * 4;
-        __r[__base + 0] = __a[__base + __s[__lane]];
-        __r[__base + 1] = __a[__base + __s[__lane]];
-        __r[__base + 2] = __a[__base + __s[__lane]];
-        __r[__base + 3] = __a[__base + __s[__lane]];
-    }
-    return __r;
-}
-
-/* _mm512_permutevar_pd/ps: variable permute using __m512d/__m512 indices */
-static __inline__ __m512d __attribute__((__always_inline__))
-_mm512_permutevar_pd(__m512d __a, __m512d __idx)
-{
-    __m512d __r;
-    const double *__pidx = (const double *)&__idx;
-    for (int __i = 0; __i < 8; __i++) {
-        int __s = (int)__pidx[__i] & 7;
-        __r[__i] = __a[__s];
-    }
+    for (int __i = 0; __i < 16; __i++)
+        __r[__i] = __a[(__i & ~3) + ((__imm >> (2 * (__i & 3))) & 3)];
     return __r;
 }
 
 static __inline__ __m512 __attribute__((__always_inline__))
-_mm512_permutevar_ps(__m512 __a, __m512 __idx)
+_mm512_mask_permute_ps(__m512 __W, __mmask16 __U, __m512 __A, int __imm)
+{
+    __m512 __r = _mm512_permute_ps(__A, __imm);
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__U >> __i) & 1)) __r[__i] = __W[__i];
+    return __r;
+}
+
+static __inline__ __m512 __attribute__((__always_inline__))
+_mm512_maskz_permute_ps(__mmask16 __U, __m512 __A, int __imm)
+{
+    __m512 __r = _mm512_permute_ps(__A, __imm);
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__U >> __i) & 1)) __r[__i] = 0.0f;
+    return __r;
+}
+
+static __inline__ __m512d __attribute__((__always_inline__))
+_mm512_permutevar_pd(__m512d __a, __m512i __idx)
+{
+    __m512d __r;
+    const long long *__pi = (const long long *)&__idx;
+    for (int __i = 0; __i < 8; __i++)
+        __r[__i] = __a[(__i & ~1) + ((__pi[__i] >> 1) & 1)];
+    return __r;
+}
+
+static __inline__ __m512d __attribute__((__always_inline__))
+_mm512_mask_permutevar_pd(__m512d __W, __mmask8 __U, __m512d __A, __m512i __idx)
+{
+    __m512d __r = _mm512_permutevar_pd(__A, __idx);
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__U >> __i) & 1)) __r[__i] = __W[__i];
+    return __r;
+}
+
+static __inline__ __m512d __attribute__((__always_inline__))
+_mm512_maskz_permutevar_pd(__mmask8 __U, __m512d __A, __m512i __idx)
+{
+    __m512d __r = _mm512_permutevar_pd(__A, __idx);
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__U >> __i) & 1)) __r[__i] = 0.0;
+    return __r;
+}
+
+static __inline__ __m512 __attribute__((__always_inline__))
+_mm512_permutevar_ps(__m512 __a, __m512i __idx)
 {
     __m512 __r;
-    const float *__pidx = (const float *)&__idx;
-    for (int __i = 0; __i < 16; __i++) {
-        int __s = (int)__pidx[__i] & 15;
-        __r[__i] = __a[__s];
-    }
+    const int *__pi = (const int *)&__idx;
+    for (int __i = 0; __i < 16; __i++)
+        __r[__i] = __a[(__i & ~3) + (__pi[__i] & 3)];
+    return __r;
+}
+
+static __inline__ __m512 __attribute__((__always_inline__))
+_mm512_mask_permutevar_ps(__m512 __W, __mmask16 __U, __m512 __A, __m512i __idx)
+{
+    __m512 __r = _mm512_permutevar_ps(__A, __idx);
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__U >> __i) & 1)) __r[__i] = __W[__i];
+    return __r;
+}
+
+static __inline__ __m512 __attribute__((__always_inline__))
+_mm512_maskz_permutevar_ps(__mmask16 __U, __m512 __A, __m512i __idx)
+{
+    __m512 __r = _mm512_permutevar_ps(__A, __idx);
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__U >> __i) & 1)) __r[__i] = 0.0f;
     return __r;
 }
 
@@ -1558,94 +1612,6 @@ _mm512_stream_si512(void *__p, __m512i __a)
 
 /* _mm512_test_epi*_mask: compute (a & b) != 0 per element, return bitmask.
  * _mm512_testn_epi*_mask: compute ((~a) & b) != 0 per element. */
-
-static __inline__ int __attribute__((__always_inline__))
-_mm512_test_epi8_mask(__m512i __a, __m512i __b)
-{
-    __m512i __r = _mm512_and_si512(__a, __b);
-    int __mask = 0;
-    const unsigned char *__p = (const unsigned char *)&__r;
-    for (int __i = 0; __i < 64; __i++)
-        if (__p[__i]) __mask |= (1 << __i);
-    return __mask;
-}
-
-static __inline__ int __attribute__((__always_inline__))
-_mm512_testn_epi8_mask(__m512i __a, __m512i __b)
-{
-    __m512i __r = _mm512_andnot_si512(__a, __b);
-    int __mask = 0;
-    const unsigned char *__p = (const unsigned char *)&__r;
-    for (int __i = 0; __i < 64; __i++)
-        if (__p[__i]) __mask |= (1 << __i);
-    return __mask;
-}
-
-static __inline__ int __attribute__((__always_inline__))
-_mm512_test_epi16_mask(__m512i __a, __m512i __b)
-{
-    __m512i __r = _mm512_and_si512(__a, __b);
-    int __mask = 0;
-    const unsigned short *__p = (const unsigned short *)&__r;
-    for (int __i = 0; __i < 32; __i++)
-        if (__p[__i]) __mask |= (1 << __i);
-    return __mask;
-}
-
-static __inline__ int __attribute__((__always_inline__))
-_mm512_testn_epi16_mask(__m512i __a, __m512i __b)
-{
-    __m512i __r = _mm512_andnot_si512(__a, __b);
-    int __mask = 0;
-    const unsigned short *__p = (const unsigned short *)&__r;
-    for (int __i = 0; __i < 32; __i++)
-        if (__p[__i]) __mask |= (1 << __i);
-    return __mask;
-}
-
-static __inline__ int __attribute__((__always_inline__))
-_mm512_test_epi32_mask(__m512i __a, __m512i __b)
-{
-    __m512i __r = _mm512_and_si512(__a, __b);
-    int __mask = 0;
-    const unsigned int *__p = (const unsigned int *)&__r;
-    for (int __i = 0; __i < 16; __i++)
-        if (__p[__i]) __mask |= (1 << __i);
-    return __mask;
-}
-
-static __inline__ int __attribute__((__always_inline__))
-_mm512_testn_epi32_mask(__m512i __a, __m512i __b)
-{
-    __m512i __r = _mm512_andnot_si512(__a, __b);
-    int __mask = 0;
-    const unsigned int *__p = (const unsigned int *)&__r;
-    for (int __i = 0; __i < 16; __i++)
-        if (__p[__i]) __mask |= (1 << __i);
-    return __mask;
-}
-
-static __inline__ int __attribute__((__always_inline__))
-_mm512_test_epi64_mask(__m512i __a, __m512i __b)
-{
-    __m512i __r = _mm512_and_si512(__a, __b);
-    int __mask = 0;
-    const unsigned long long *__p = (const unsigned long long *)&__r;
-    for (int __i = 0; __i < 8; __i++)
-        if (__p[__i]) __mask |= (1 << __i);
-    return __mask;
-}
-
-static __inline__ int __attribute__((__always_inline__))
-_mm512_testn_epi64_mask(__m512i __a, __m512i __b)
-{
-    __m512i __r = _mm512_andnot_si512(__a, __b);
-    int __mask = 0;
-    const unsigned long long *__p = (const unsigned long long *)&__r;
-    for (int __i = 0; __i < 8; __i++)
-        if (__p[__i]) __mask |= (1 << __i);
-    return __mask;
-}
 
 /* =========================================================================
  * Unpack FP
@@ -1911,17 +1877,74 @@ _mm512_cvttps_epu64(__m512 __a)
  * DBSAD_EPU8
  * ========================================================================= */
 
-static __inline__ unsigned __attribute__((__always_inline__))
-_mm512_dbsad_epu8(__m512i __a, __m512i __b, unsigned __c)
+/* VDBPSADBW (AVX512BW): double-block packed SAD on unsigned bytes.
+ * Per 128-bit lane L (8 word results each):
+ *   Tmp1 dword j = b.dword[imm[2j+1:2j]] (PSHUFD selection within the lane).
+ *   Per qword superblock q (bytes 8q..8q+7) with T = Tmp1 superblock and
+ *   A = a superblock, the four words are
+ *     w0 = sum_i |T[i]   - A[i]|     w1 = sum_i |T[i+1] - A[i]|
+ *     w2 = sum_i |T[i+2] - A[i+4]|   w3 = sum_i |T[i+3] - A[i+4]|   (i = 0..3)
+ * Word k of superblock q lands at word index 8L + 4q + k.  The writemask is
+ * per 16-bit word.  Not a byte-wise SAD: the sliding byte offsets are the point. */
+static __inline__ __m512i __attribute__((__always_inline__))
+__ccc_dbsad_compute(__m512i __a, __m512i __b, int __imm)
 {
-    unsigned __r = __c;
     const unsigned char *__pa = (const unsigned char *)&__a;
     const unsigned char *__pb = (const unsigned char *)&__b;
-    for (int __i = 0; __i < 64; __i++) {
-        unsigned __va = __pa[__i];
-        unsigned __vb = __pb[__i];
-        __r += (__va > __vb) ? (__va - __vb) : (__vb - __va);
+    __m512i __r;
+    unsigned short *__pr = (unsigned short *)&__r;
+    for (int __lane = 0; __lane < 4; __lane++) {
+        unsigned char __t[16];
+        for (int __j = 0; __j < 4; __j++) {
+            int __sel = (__imm >> (2 * __j)) & 3;
+            for (int __k = 0; __k < 4; __k++)
+                __t[4 * __j + __k] = __pb[16 * __lane + 4 * __sel + __k];
+        }
+        for (int __q = 0; __q < 2; __q++) {
+            const unsigned char *__T = &__t[8 * __q];
+            const unsigned char *__A = &__pa[16 * __lane + 8 * __q];
+            unsigned __w[4] = {0, 0, 0, 0};
+            for (int __i = 0; __i < 4; __i++) {
+                int __d0 = (int)__T[__i]     - (int)__A[__i];
+                int __d1 = (int)__T[__i + 1] - (int)__A[__i];
+                int __d2 = (int)__T[__i + 2] - (int)__A[__i + 4];
+                int __d3 = (int)__T[__i + 3] - (int)__A[__i + 4];
+                __w[0] += (unsigned)(__d0 < 0 ? -__d0 : __d0);
+                __w[1] += (unsigned)(__d1 < 0 ? -__d1 : __d1);
+                __w[2] += (unsigned)(__d2 < 0 ? -__d2 : __d2);
+                __w[3] += (unsigned)(__d3 < 0 ? -__d3 : __d3);
+            }
+            for (int __k = 0; __k < 4; __k++)
+                __pr[8 * __lane + 4 * __q + __k] = (unsigned short)__w[__k];
+        }
     }
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_dbsad_epu8(__m512i __a, __m512i __b, int __imm)
+{
+    return __ccc_dbsad_compute(__a, __b, __imm);
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_mask_dbsad_epu8(__m512i __src, __mmask32 __k, __m512i __a, __m512i __b, int __imm)
+{
+    __m512i __r = __ccc_dbsad_compute(__a, __b, __imm);
+    const unsigned short *__ps = (const unsigned short *)&__src;
+    unsigned short *__pr = (unsigned short *)&__r;
+    for (int __i = 0; __i < 32; __i++)
+        if (!((__k >> __i) & 1)) __pr[__i] = __ps[__i];
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_maskz_dbsad_epu8(__mmask32 __k, __m512i __a, __m512i __b, int __imm)
+{
+    __m512i __r = __ccc_dbsad_compute(__a, __b, __imm);
+    unsigned short *__pr = (unsigned short *)&__r;
+    for (int __i = 0; __i < 32; __i++)
+        if (!((__k >> __i) & 1)) __pr[__i] = 0;
     return __r;
 }
 
@@ -2198,246 +2221,22 @@ _mm512_cvtusepi64_epi8(__m512i __a)
  * Variable Shifts - count applied per 128-bit lane
  * ========================================================================= */
 
-/* _mm512_sll_epi16(__a, __count): __count is __m128i (8 x 16-bit).
- * Each 128-bit lane of __a uses the corresponding __count element. */
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_sll_epi16(__m512i __a, __m128i __count)
-{
-    __m512i __r;
-    const short *__pa = (const short *)&__a;
-    const short *__pc = (const short *)&__count;
-    short *__pr = (short *)&__r;
-    short __c[8];
-    for (int __i = 0; __i < 8; __i++) __c[__i] = __pc[__i];
-    for (int __lane = 0; __lane < 4; __lane++) {
-        short __cnt = __c[__lane];
-        int __base = __lane * 8;
-        for (int __i = 0; __i < 8; __i++)
-            __pr[__base + __i] = (short)((unsigned short)__pa[__base + __i] << __cnt);
-    }
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_sll_epi32(__m512i __a, __m128i __count)
-{
-    /* VPSLLD zmm: one shift count taken from the low 64 bits of __count;
-       counts above 31 zero the result. */
-    unsigned long long __c = (unsigned long long)((__v2di)__count)[0];
-    if (__c > 31) return (__m512i)((__v16si){0});
-    return (__m512i)((__v16si)__a << (int)__c);
-}
 
 
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_sll_epi64(__m512i __a, __m128i __count)
-{
-    __m512i __r;
-    const long long *__pa = (const long long *)&__a;
-    const int *__pc = (const int *)&__count;
-    long long *__pr = (long long *)&__r;
-    int __c[4];
-    for (int __i = 0; __i < 4; __i++) __c[__i] = __pc[__i];
-    for (int __lane = 0; __lane < 4; __lane++) {
-        int __cnt = __c[__lane];
-        int __base = __lane * 2;
-        for (int __i = 0; __i < 2; __i++)
-            __pr[__base + __i] = __pa[__base + __i] << __cnt;
-    }
-    return __r;
-}
 
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_sllv_epi16(__m512i __a, __m512i __count)
-{
-    __m512i __r;
-    const short *__pa = (const short *)&__a;
-    const short *__pc = (const short *)&__count;
-    short *__pr = (short *)&__r;
-    for (int __i = 0; __i < 32; __i++)
-        __pr[__i] = (short)((unsigned short)__pa[__i] << __pc[__i]);
-    return __r;
-}
 
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_sllv_epi32(__m512i __a, __m512i __count)
-{
-    __m512i __r;
-    const int *__pa = (const int *)&__a;
-    const int *__pc = (const int *)&__count;
-    int *__pr = (int *)&__r;
-    for (int __i = 0; __i < 16; __i++)
-        __pr[__i] = __pa[__i] << __pc[__i];
-    return __r;
-}
 
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_sllv_epi64(__m512i __a, __m512i __count)
-{
-    __m512i __r;
-    const long long *__pa = (const long long *)&__a;
-    const long long *__pc = (const long long *)&__count;
-    long long *__pr = (long long *)&__r;
-    for (int __i = 0; __i < 8; __i++)
-        __pr[__i] = __pa[__i] << __pc[__i];
-    return __r;
-}
 
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_sra_epi16(__m512i __a, __m128i __count)
-{
-    __m512i __r;
-    const short *__pa = (const short *)&__a;
-    const short *__pc = (const short *)&__count;
-    short __c[8];
-    for (int __i = 0; __i < 8; __i++) __c[__i] = __pc[__i];
-    short *__pr = (short *)&__r;
-    for (int __lane = 0; __lane < 4; __lane++) {
-        short __cnt = __c[__lane];
-        int __base = __lane * 8;
-        for (int __i = 0; __i < 8; __i++)
-            __pr[__base + __i] = (short)(__pa[__base + __i] >> __cnt);
-    }
-    return __r;
-}
 
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_sra_epi32(__m512i __a, __m128i __count)
-{
-    __m512i __r;
-    const int *__pa = (const int *)&__a;
-    const int *__pc = (const int *)&__count;
-    int __c[4];
-    for (int __i = 0; __i < 4; __i++) __c[__i] = __pc[__i];
-    int *__pr = (int *)&__r;
-    for (int __lane = 0; __lane < 4; __lane++) {
-        int __cnt = __c[__lane];
-        int __base = __lane * 4;
-        for (int __i = 0; __i < 4; __i++)
-            __pr[__base + __i] = __pa[__base + __i] >> __cnt;
-    }
-    return __r;
-}
 
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_sra_epi64(__m512i __a, __m128i __count)
-{
-    __m512i __r;
-    const long long *__pa = (const long long *)&__a;
-    const int *__pc = (const int *)&__count;
-    int __c[4];
-    for (int __i = 0; __i < 4; __i++) __c[__i] = __pc[__i];
-    long long *__pr = (long long *)&__r;
-    for (int __lane = 0; __lane < 4; __lane++) {
-        int __cnt = __c[__lane];
-        int __base = __lane * 2;
-        for (int __i = 0; __i < 2; __i++)
-            __pr[__base + __i] = __pa[__base + __i] >> __cnt;
-    }
-    return __r;
-}
 
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_srav_epi32(__m512i __a, __m512i __count)
-{
-    __m512i __r;
-    const int *__pa = (const int *)&__a;
-    const int *__pc = (const int *)&__count;
-    int *__pr = (int *)&__r;
-    for (int __i = 0; __i < 16; __i++)
-        __pr[__i] = __pa[__i] >> __pc[__i];
-    return __r;
-}
 
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_srav_epi64(__m512i __a, __m512i __count)
-{
-    __m512i __r;
-    const long long *__pa = (const long long *)&__a;
-    const long long *__pc = (const long long *)&__count;
-    long long *__pr = (long long *)&__r;
-    for (int __i = 0; __i < 8; __i++)
-        __pr[__i] = __pa[__i] >> __pc[__i];
-    return __r;
-}
 
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_srl_epi16(__m512i __a, __m128i __count)
-{
-    __m512i __r;
-    const short *__pa = (const short *)&__a;
-    const short *__pc = (const short *)&__count;
-    short __c[8];
-    for (int __i = 0; __i < 8; __i++) __c[__i] = __pc[__i];
-    short *__pr = (short *)&__r;
-    for (int __lane = 0; __lane < 4; __lane++) {
-        short __cnt = __c[__lane];
-        int __base = __lane * 8;
-        for (int __i = 0; __i < 8; __i++)
-            __pr[__base + __i] = (short)((unsigned short)__pa[__base + __i] >> __cnt);
-    }
-    return __r;
-}
 
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_srl_epi32(__m512i __a, __m128i __count)
-{
-    __m512i __r;
-    const int *__pa = (const int *)&__a;
-    const int *__pc = (const int *)&__count;
-    int __c[4];
-    for (int __i = 0; __i < 4; __i++) __c[__i] = __pc[__i];
-    int *__pr = (int *)&__r;
-    for (int __lane = 0; __lane < 4; __lane++) {
-        int __cnt = __c[__lane];
-        int __base = __lane * 4;
-        for (int __i = 0; __i < 4; __i++)
-            __pr[__base + __i] = (unsigned)__pa[__base + __i] >> __cnt;
-    }
-    return __r;
-}
 
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_srl_epi64(__m512i __a, __m128i __count)
-{
-    __m512i __r;
-    const long long *__pa = (const long long *)&__a;
-    const int *__pc = (const int *)&__count;
-    int __c[4];
-    for (int __i = 0; __i < 4; __i++) __c[__i] = __pc[__i];
-    unsigned long long *__pr = (unsigned long long *)&__r;
-    for (int __lane = 0; __lane < 4; __lane++) {
-        int __cnt = __c[__lane];
-        int __base = __lane * 2;
-        for (int __i = 0; __i < 2; __i++)
-            __pr[__base + __i] = (unsigned long long)__pa[__base + __i] >> __cnt;
-    }
-    return __r;
-}
 
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_srlv_epi32(__m512i __a, __m512i __count)
-{
-    __m512i __r;
-    const int *__pa = (const int *)&__a;
-    const int *__pc = (const int *)&__count;
-    int *__pr = (int *)&__r;
-    for (int __i = 0; __i < 16; __i++)
-        __pr[__i] = (unsigned)__pa[__i] >> __pc[__i];
-    return __r;
-}
 
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_srlv_epi64(__m512i __a, __m512i __count)
-{
-    __m512i __r;
-    const long long *__pa = (const long long *)&__a;
-    const long long *__pc = (const long long *)&__count;
-    unsigned long long *__pr = (unsigned long long *)&__r;
-    for (int __i = 0; __i < 8; __i++)
-        __pr[__i] = (unsigned long long)__pa[__i] >> __pc[__i];
-    return __r;
-}
+
 
 /* =========================================================================
  * Mask variants for arithmetic (merge/zero with mask)
@@ -2821,5 +2620,223 @@ _mm512_broadcastsi128_si512(__m128i __a)
 #define _MM_CMPINT_UNUSED _MM_CMPINT_FALSE
 #define _MM_CMPINT_GE     _MM_CMPINT_NLT
 #define _MM_CMPINT_GT     _MM_CMPINT_NLE
+
+/* Count helpers for the uniform-count shifts (GCC: low 64 bits of __m128i). */
+typedef short __ccc_v32hi __attribute__((__vector_size__(64)));
+typedef unsigned short __ccc_v32hu __attribute__((__vector_size__(64)));
+typedef int __ccc_v16si __attribute__((__vector_size__(64)));
+typedef unsigned int __ccc_v16su __attribute__((__vector_size__(64)));
+typedef long long __ccc_v8di __attribute__((__vector_size__(64)));
+typedef unsigned long long __ccc_v8du __attribute__((__vector_size__(64)));
+
+static __inline__ unsigned long long __attribute__((__always_inline__))
+__ccc_shift_count64(__m128i __count)
+{
+    return ((const unsigned long long *)&__count)[0];
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_sll_epi16(__m512i __a, __m128i __count)
+{
+    unsigned long long __c = __ccc_shift_count64(__count);
+    if (__c > 15) return (__m512i)((__ccc_v32hu){0});
+    return (__m512i)((__ccc_v32hu)__a << (unsigned int)__c);
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_srl_epi16(__m512i __a, __m128i __count)
+{
+    unsigned long long __c = __ccc_shift_count64(__count);
+    if (__c > 15) return (__m512i)((__ccc_v32hu){0});
+    return (__m512i)((__ccc_v32hu)__a >> (unsigned int)__c);
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_sra_epi16(__m512i __a, __m128i __count)
+{
+    unsigned long long __c = __ccc_shift_count64(__count);
+    if (__c > 15) __c = 15;
+    return (__m512i)((__ccc_v32hi)__a >> (unsigned int)__c);
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_sll_epi32(__m512i __a, __m128i __count)
+{
+    unsigned long long __c = __ccc_shift_count64(__count);
+    if (__c > 31) return (__m512i)((__ccc_v16su){0});
+    return (__m512i)((__ccc_v16su)__a << (unsigned int)__c);
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_srl_epi32(__m512i __a, __m128i __count)
+{
+    unsigned long long __c = __ccc_shift_count64(__count);
+    if (__c > 31) return (__m512i)((__ccc_v16su){0});
+    return (__m512i)((__ccc_v16su)__a >> (unsigned int)__c);
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_sra_epi32(__m512i __a, __m128i __count)
+{
+    unsigned long long __c = __ccc_shift_count64(__count);
+    if (__c > 31) __c = 31;
+    return (__m512i)((__ccc_v16si)__a >> (unsigned int)__c);
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_sll_epi64(__m512i __a, __m128i __count)
+{
+    unsigned long long __c = __ccc_shift_count64(__count);
+    if (__c > 63) return (__m512i)((__ccc_v8du){0});
+    return (__m512i)((__ccc_v8du)__a << (unsigned int)__c);
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_srl_epi64(__m512i __a, __m128i __count)
+{
+    unsigned long long __c = __ccc_shift_count64(__count);
+    if (__c > 63) return (__m512i)((__ccc_v8du){0});
+    return (__m512i)((__ccc_v8du)__a >> (unsigned int)__c);
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_sra_epi64(__m512i __a, __m128i __count)
+{
+    unsigned long long __c = __ccc_shift_count64(__count);
+    if (__c > 63) __c = 63;
+    return (__m512i)((__ccc_v8di)__a >> (unsigned int)__c);
+}
+
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_sllv_epi16(__m512i __a, __m512i __count)
+{
+    __ccc_v32hu __c = (__ccc_v32hu)__count;
+    __ccc_v32hu __in = (__ccc_v32hu)((__c < (unsigned short)16));
+    __ccc_v32hu __s = __c & (unsigned short)15;
+    return (__m512i)(((__ccc_v32hu)__a << __s) & __in);
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_srlv_epi16(__m512i __a, __m512i __count)
+{
+    __ccc_v32hu __c = (__ccc_v32hu)__count;
+    __ccc_v32hu __in = (__ccc_v32hu)(__c < ((unsigned short)16));
+    __ccc_v32hu __s = __c & (unsigned short)15;
+    return (__m512i)(((__ccc_v32hu)__a >> __s) & __in);
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_srav_epi16(__m512i __a, __m512i __count)
+{
+    __ccc_v32hu __c = (__ccc_v32hu)__count;
+    __ccc_v32hu __lt = (__ccc_v32hu)(__c < ((unsigned short)16));
+    __ccc_v32hu __s = (__c & __lt) | ((unsigned short)15 & ~__lt);
+    return (__m512i)((__ccc_v32hi)__a >> (__ccc_v32hi)__s);
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_sllv_epi32(__m512i __a, __m512i __count)
+{
+    __ccc_v16su __c = (__ccc_v16su)__count;
+    __ccc_v16su __in = (__ccc_v16su)((__c < (unsigned int)32));
+    __ccc_v16su __s = __c & (unsigned int)31;
+    return (__m512i)(((__ccc_v16su)__a << __s) & __in);
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_srlv_epi32(__m512i __a, __m512i __count)
+{
+    __ccc_v16su __c = (__ccc_v16su)__count;
+    __ccc_v16su __in = (__ccc_v16su)(__c < ((unsigned int)32));
+    __ccc_v16su __s = __c & (unsigned int)31;
+    return (__m512i)(((__ccc_v16su)__a >> __s) & __in);
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_srav_epi32(__m512i __a, __m512i __count)
+{
+    __ccc_v16su __c = (__ccc_v16su)__count;
+    __ccc_v16su __lt = (__ccc_v16su)(__c < ((unsigned int)32));
+    __ccc_v16su __s = (__c & __lt) | ((unsigned int)31 & ~__lt);
+    return (__m512i)((__ccc_v16si)__a >> (__ccc_v16si)__s);
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_sllv_epi64(__m512i __a, __m512i __count)
+{
+    __ccc_v8du __c = (__ccc_v8du)__count;
+    __ccc_v8du __in = (__ccc_v8du)((__c < (unsigned long long)64));
+    __ccc_v8du __s = __c & (unsigned long long)63;
+    return (__m512i)(((__ccc_v8du)__a << __s) & __in);
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_srlv_epi64(__m512i __a, __m512i __count)
+{
+    __ccc_v8du __c = (__ccc_v8du)__count;
+    __ccc_v8du __in = (__ccc_v8du)(__c < ((unsigned long long)64));
+    __ccc_v8du __s = __c & (unsigned long long)63;
+    return (__m512i)(((__ccc_v8du)__a >> __s) & __in);
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_srav_epi64(__m512i __a, __m512i __count)
+{
+    __ccc_v8du __c = (__ccc_v8du)__count;
+    __ccc_v8du __lt = (__ccc_v8du)(__c < ((unsigned long long)64));
+    __ccc_v8du __s = (__c & __lt) | ((unsigned long long)63 & ~__lt);
+    return (__m512i)((__ccc_v8di)__a >> (__ccc_v8di)__s);
+}
+
+
+#define _mm512_test_epi8_mask(__a, __b) \
+    (__mmask64)(__lccc_simd512_i_vpcmpb512(4, _mm512_and_si512((__a), (__b)), _mm512_setzero_si512()))
+
+#define _mm512_mask_test_epi8_mask(__k, __a, __b) \
+    (__mmask64)((__k) & _mm512_test_epi8_mask((__a), (__b)))
+
+#define _mm512_testn_epi8_mask(__a, __b) \
+    (__mmask64)(__lccc_simd512_i_vpcmpb512(0, _mm512_and_si512((__a), (__b)), _mm512_setzero_si512()))
+
+#define _mm512_mask_testn_epi8_mask(__k, __a, __b) \
+    (__mmask64)((__k) & _mm512_testn_epi8_mask((__a), (__b)))
+
+#define _mm512_test_epi16_mask(__a, __b) \
+    (__mmask32)(__lccc_simd512_i_vpcmpw512(4, _mm512_and_si512((__a), (__b)), _mm512_setzero_si512()))
+
+#define _mm512_mask_test_epi16_mask(__k, __a, __b) \
+    (__mmask32)((__k) & _mm512_test_epi16_mask((__a), (__b)))
+
+#define _mm512_testn_epi16_mask(__a, __b) \
+    (__mmask32)(__lccc_simd512_i_vpcmpw512(0, _mm512_and_si512((__a), (__b)), _mm512_setzero_si512()))
+
+#define _mm512_mask_testn_epi16_mask(__k, __a, __b) \
+    (__mmask32)((__k) & _mm512_testn_epi16_mask((__a), (__b)))
+
+#define _mm512_test_epi32_mask(__a, __b) \
+    (__mmask16)(__lccc_simd512_i_vpcmpd512(4, _mm512_and_si512((__a), (__b)), _mm512_setzero_si512()))
+
+#define _mm512_mask_test_epi32_mask(__k, __a, __b) \
+    (__mmask16)((__k) & _mm512_test_epi32_mask((__a), (__b)))
+
+#define _mm512_testn_epi32_mask(__a, __b) \
+    (__mmask16)(__lccc_simd512_i_vpcmpd512(0, _mm512_and_si512((__a), (__b)), _mm512_setzero_si512()))
+
+#define _mm512_mask_testn_epi32_mask(__k, __a, __b) \
+    (__mmask16)((__k) & _mm512_testn_epi32_mask((__a), (__b)))
+
+#define _mm512_test_epi64_mask(__a, __b) \
+    (__mmask8)(__lccc_simd512_i_vpcmpq512(4, _mm512_and_si512((__a), (__b)), _mm512_setzero_si512()))
+
+#define _mm512_mask_test_epi64_mask(__k, __a, __b) \
+    (__mmask8)((__k) & _mm512_test_epi64_mask((__a), (__b)))
+
+#define _mm512_testn_epi64_mask(__a, __b) \
+    (__mmask8)(__lccc_simd512_i_vpcmpq512(0, _mm512_and_si512((__a), (__b)), _mm512_setzero_si512()))
+
+#define _mm512_mask_testn_epi64_mask(__k, __a, __b) \
+    (__mmask8)((__k) & _mm512_testn_epi64_mask((__a), (__b)))
+
 
 #endif /* _AVX512FINTRIN_H_INCLUDED */

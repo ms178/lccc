@@ -1674,14 +1674,6 @@ impl X86Codegen {
                 self.emit_evex_unary_512(dptr, args, "vsqrtpd");
                 true
             }
-            CmpPs512 => {
-                self.emit_evex_cmp_512(dptr, args, "vcmpps");
-                true
-            }
-            CmpPd512 => {
-                self.emit_evex_cmp_512(dptr, args, "vcmppd");
-                true
-            }
             CvtPs2Pd512 => {
                 self.emit_evex_convert_512(dptr, args, "vcvtps2pd", "ymm0", "zmm0");
                 true
@@ -2277,18 +2269,6 @@ impl X86Codegen {
         }
     }
 
-    /// 512-bit FP compare to vector: vcmpps $imm, %zmm_b, %zmm_a, %zmm0.
-    fn emit_evex_cmp_512(&mut self, dest_ptr: &Value, args: &[Operand], inst: &str) {
-        self.flush_pending_vec_store_impl();
-        self.state.invalidate_vec_peephole();
-        let imm = self.simd_imm(&args[2]);
-        self.evex_load_arg(&args[0]);
-        self.evex_load_arg_to(&args[1], "zmm1");
-        self.state
-            .emit_fmt(format_args!("    {} ${}, %zmm1, %zmm0, %zmm0", inst, imm));
-        self.evex_store_dest(dest_ptr);
-    }
-
     /// 512-bit VNNI dot-product: args (a, b, c) -> `vpdpbusd %C, %B, %A`
     /// (dst = a + b*c; AT&T: r/m = c, vvvv = b, dest = a — verified against
     /// GCC's _mm512_dpbusd_epi32(a, b, c) codegen).
@@ -2429,12 +2409,31 @@ impl X86Codegen {
             CvttSd2Si128 => ("cvttsd2si", 0, true),
             TestzPs128 => ("vtestps", 0, true),
             TestzPs256 => ("vtestps", 0, true),
+            CmpPs512 => ("vcmpps", 0, true),
+            CmpPd512 => ("vcmppd", 0, true),
             ReduceAddEpu32_512 => ("__reduce_add_epu32", 0, false),
             ReduceAddEpu64_512 => ("__reduce_add_epu64", 0, false),
             _ => return false,
         };
         let _ = (w, opcode_ok);
         match op {
+            CmpPs512 | CmpPd512 => {
+                // args: (a, b, imm). `vcmp{ps,pd}` writes one k-bit per lane
+                // into %k1 (EVEX zeroes the bits above the lane count), so the
+                // 16-bit `kmovw` yields the exact __mmask8 (pd) / __mmask16 (ps).
+                let imm = self.simd_imm(&args[2]);
+                self.flush_pending_vec_store_impl();
+                self.state.invalidate_vec_peephole();
+                self.evex_load_arg(&args[0]);
+                self.evex_load_arg_to(&args[1], "zmm1");
+                self.state
+                    .emit_fmt(format_args!("    {} ${}, %zmm1, %zmm0, %k1", inst, imm));
+                self.state.emit("    kmovw %k1, %eax");
+                if let Some(d) = dest {
+                    self.store_rax_to(d);
+                }
+                true
+            }
             CmpeqEpu8Mask128 | CmpeqEpu8Mask256 | CmpeqEpu8Mask512 | CmpEpi8Mask128
             | CmpEpi8Mask256 | CmpEpi8Mask512 | CmpeqEpu16Mask512 | CmpEpu16Mask128
             | CmpEpu16Mask256 | CmpEpi16Mask512 | CmpEpi16Mask128 | CmpEpi16Mask256
