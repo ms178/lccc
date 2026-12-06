@@ -231,8 +231,11 @@ reserved registers and lands via `store_rax_to`; the fix admits that exact
 family to the existing x86-64 GPR contract, not arbitrary intrinsics or i686
 emitters. All 15 family members now join the 48 existing emitter contracts,
 each checked in both register pools. Fifteen compile-only widened-result
-witnesses forbid the old frame; a new runtime corpus keeps six independent
-GPR values live across every flag result.
+public-wrapper witnesses forbid the old frame; a new runtime corpus keeps six
+independent GPR values live across every flag result. A direct raw-builtin
+return had also passed on the pre-fix compiler, so the assembly gate now uses
+the actual inline API path. All 15 public witnesses fail before the repair
+and pass after it; direct-return success is not presented as a negative control.
 
 The repaired XOR/test prototypes take **0.479–0.498 / 0.562–0.597** of their
 own previous time for 32/64-byte equality, with **41→23 / 55→37 bytes**.
@@ -253,8 +256,18 @@ CI adds exact Intel-PPA ICX. The object gate remains 152 executions, 1,020
 diagnostics and seven mutations after adding effectful constant-condition
 queries. Fresh GDB read watchpoints stayed silent for both query metadata
 and the head fast path; deliberate read mutations triggered exits 91/93.
-`objdump` confirms the removed spill/frame. `objtool` and `pahole` are not
-installed here; no results from them are claimed.
+`objdump` confirms the removed spill/frame. A subsequent rootless objtool build
+from Linux v7.3 (commit `c03c1a14507dfaf8b856c2608f9ac216021fc222`), checked
+against deliberately sound/broken stack objects, reports no diagnostics on
+60 targeted LCCC/GCC/Clang objects across O0/O2/O3/Os. `pahole` is not
+installed; no result from it is claimed.
+
+A separately GCC-built driver also checks 65,280 candidate extent results
+across ten signed/unsigned index types, six pointer forms/strides, four modes,
+34 boundary values, both x86 ABIs and four optimization levels. The required
+wide-index refusal remains intact on i686. Vendor comparisons cover their
+in-range contract and mark unknown precision separately; overflowing or
+out-of-object pointer expressions are not used as portable vendor oracles.
 
 Hosted notices now preserve all eleven cases and both profiles inside the
 annotation budget, with named columns, interval extrema, unchanged-text

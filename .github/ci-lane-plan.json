@@ -2652,8 +2652,8 @@
     },
     "backend-contracts": {
       "costs": ".github/ci-backend-contract-costs.tsv",
-      "measured_seconds_total": 1108.54,
-      "source": "Retained measured costs, including three Clang command keys migrated without remeasuring; aligned alloca is local worst of three with GCC 16.2 / Clang 23.1.7 and four-target execution. Expanded object-size gate: local worst of three (13.68/13.33/13.71 s), exact same toolchains and four-target execution. Bounded-memory gate: local worst of three (14.33/11.65/11.61 s), exact GCC 16.2 / Clang 23.1.7, native/m32 and four-target execution."
+      "measured_seconds_total": 1131.51,
+      "source": "Retained measured costs, including three Clang command keys migrated without remeasuring; aligned alloca is local worst of three with GCC 16.2 / Clang 23.1.7 and four-target execution. Expanded object-size gate: local worst of three (13.68/13.33/13.71 s), exact same toolchains and four-target execution. Bounded-memory gate: local worst of three (32.11/32.86/33.64 s), exact GCC 16.2 / Clang 23.1.7, native/m32 and four-target execution."
     },
     "backend-contracts-peephole": {
       "costs": "measured_seconds: plan record for check_peephole_whitespace.sh",
