@@ -55,7 +55,7 @@ CONSUMERS = {
 PRODUCERS = {'build', 'debug', 'clippy', 'icx-oracle'}
 # Both reusable benchmark shards keep the same shape as `benchmark`.
 BENCH_SHARDS = {'benchmark-a', 'benchmark-b'}
-LANES = CONSUMERS | PRODUCERS | BENCH_SHARDS | {'benchmark'}
+LANES = CONSUMERS | PRODUCERS | BENCH_SHARDS | {'benchmark', 'quotient-pricing'}
 
 
 def validate_exact_oracles(workflow):
