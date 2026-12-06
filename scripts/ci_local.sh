@@ -3605,6 +3605,7 @@ gate "encdiff-corpus" fast \
 # the gate exists because BOTH failure directions are silent.
 gate "zero-ext-cmp-fold" fast \
     bash tests/regression/check_zero_ext_cmp_fold.sh
+    bash tests/regression/check_subsumed_zero_store.sh
 
 # `narrow_lea_truncations` (`lea_narrow`): `leaq ADDR,%T` + `movl %Td,%Dd`
 # becomes one `leal ADDR,%Dd`. Fires on 2 of the 49 benchmark programs and

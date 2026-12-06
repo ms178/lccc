@@ -4402,6 +4402,7 @@ jobs:
         # this gate sat in the orphan allowlist.
         bash tests/regression/check_fixed_slp_distances_codegen.sh
         bash tests/regression/check_zero_ext_cmp_fold.sh
+        bash tests/regression/check_subsumed_zero_store.sh
         python3 scripts/test_llvm_missed_inventory.py
         # The kernel harness now refuses to build a kernel the package does not
         # ship: it compares the package's enabled features with what olddefconfig

@@ -453,6 +453,15 @@ done
 # purpose (`.cache` is harness-wiped, the toolchain must survive), so they can
 # never move into an excluded name.  They are not deliverables of a snapshot
 # either, so they are excluded from the budget census by path.
+# Host scratch that can never be a deliverable and may be arbitrarily large:
+#   * the active swap file -- an 8 GiB swapfile sitting next to the patch used
+#     to consume the entire 64 MiB budget and fail EVERY snapshot at the census
+#     (the tool writes ~100 KiB; the swap file is not its output);
+#   * the toolchain fetch cache -- multi-hundred-MB tarball parts, reconstructed
+#     from the harness-cache tag and not published by this tool.
+# Excluding them by name keeps the budget meaningful: it now bounds what the
+# session actually delivers instead of what the host happens to spill.
+delivery_excludes+=(--exclude-name swapfile --exclude-name tc)
 delivery_excludes+=(--exclude-path "$REPO" --exclude-path "$ART")
 for toolchain_dir in "${HOME}/.cargo" "${HOME}/.rustup"; do
   [[ -e "$toolchain_dir" ]] && delivery_excludes+=(--exclude-path "$toolchain_dir")

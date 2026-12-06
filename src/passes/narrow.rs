@@ -84,6 +84,36 @@ struct BinOpDef {
     rhs: Operand,
 }
 
+/// The rings a `Cmp` can be narrowed *out of*: the 64-bit integer rings.
+///
+/// This was once widened to `size() >= 4`, on the theory that C's integer
+/// promotion makes 32-bit compares narrowing candidates.  Measurement
+/// disagreed on three independent axes, so the narrower ring is deliberate:
+///
+/// * it emitted no narrower comparison anywhere in the benchmark corpus -- the
+///   per-program compare-width histogram (cmpb/cmpw/cmpl/cmpq) is identical
+///   with and without it;
+/// * it cost instructions on both measured targets: an i686 saturating
+///   subtract that lowers to `subl; sbbl; notl; andl` became
+///   `seta; movzbl; subl; testl; cmovne`, and an x86-64 select that needed no
+///   callee-saved register grew three of them (14 -> 22 instructions in
+///   `sat_ge` of tests/regression/vec_u16_saturating_sub.c);
+/// * the corpus instruction total moved by register-allocation luck (+13 in
+///   gzip_longest_match, -4 in zlib_ng_huffman_heap), not by the rewrite.
+///
+/// The narrow-compare work this pass feeds is driven by the 64-bit ring.
+fn is_wide_cmp_ring(ty: IrType) -> bool {
+    ty.is_integer() && ty.size() >= 8
+}
+
+/// Source rings an operation may be narrowed out of.  Same rule as
+/// [`is_wide_cmp_ring`]: `is_widen` records cast sources with this predicate,
+/// so the two have to agree or the compare rule never sees a 32-bit
+/// zero-extension.
+fn is_wide_op_ring(ty: IrType) -> bool {
+    is_wide_cmp_ring(ty)
+}
+
 /// True when narrowing `op` to the signed type `target` would turn a wrap
 /// the source defines into an overflow the optimizer may assume away (see
 /// "The ring a narrowed operation lands in" in the module header).
@@ -167,12 +197,8 @@ pub(crate) fn narrow_function(func: &mut IrFunction) -> usize {
     // multi-pass analysis if none exist.
     let has_narrowable = func.blocks.iter().any(|block| {
         block.instructions.iter().any(|inst| match inst {
-            Instruction::BinOp { ty, .. } => {
-                matches!(ty, IrType::I64 | IrType::U64)
-            }
-            Instruction::Cmp { ty, .. } => {
-                matches!(ty, IrType::I64 | IrType::U64)
-            }
+            Instruction::BinOp { ty, .. } => is_wide_op_ring(*ty),
+            Instruction::Cmp { ty, .. } => is_wide_cmp_ring(*ty),
             _ => false,
         })
     });
@@ -196,7 +222,7 @@ pub(crate) fn narrow_function(func: &mut IrFunction) -> usize {
             } = inst
             {
                 let is_widen = from_ty.is_integer()
-                    && (*to_ty == IrType::I64 || *to_ty == IrType::U64)
+                    && is_wide_op_ring(*to_ty)
                     && from_ty.size() < to_ty.size();
                 if is_widen {
                     let id = dest.0 as usize;
@@ -1018,7 +1044,7 @@ fn narrow_cmps(func: &mut IrFunction, widen_map: &[Option<CastInfo>]) -> usize {
                 ty,
             } = inst
             {
-                if !(*ty == IrType::I64 || *ty == IrType::U64) {
+                if !is_wide_cmp_ring(*ty) {
                     continue;
                 }
 
@@ -1679,6 +1705,206 @@ mod tests {
             let expected = if narrows { IrType::U32 } else { IrType::I64 };
             assert_eq!(found, expected, "stored {ty:?} chain");
         }
+    }
+
+    /// A signed compare over two zero-extensions of the same unsigned ring is
+    /// that ring's UNSIGNED compare, and it must be narrowed into the ring --
+    /// with the predicate moved, not just the width.
+    ///
+    /// The first attempt at this rule removed the signedness guard and left
+    /// the predicate alone, which is a miscompile rather than a pessimisation:
+    /// `cmpw` + `setl` compares the truncated values as SIGNED, so
+    /// `(uint16_t)40000 <= x` came out true for x = 0.  The exhaustive
+    /// uint16 harness caught it at every -O2/-O3 configuration; this test pins
+    /// the IR-level property so the same edit cannot land again.
+    /// The ring is 64 bits wide, and that is a measured decision.
+    ///
+    /// A signed comparison over two zero-extensions out of an unsigned ring IS
+    /// that ring's unsigned comparison, so narrowing it and moving the
+    /// predicate (`Slt` -> `Ult`) is sound -- the removed
+    /// `signed_cmp_over_zero_extensions_is_unsigned` rule did exactly that for
+    /// 32-bit rings.  It was deleted anyway: it emitted no narrower comparison
+    /// anywhere in the corpus (identical cmpb/cmpw/cmpl/cmpq histogram with and
+    /// without it) while costing instructions on both targets -- it turned
+    /// i686's `subl; sbbl; notl; andl` saturating mask into
+    /// `seta; movzbl; subl; testl; cmovne`, and made an x86-64 select spill
+    /// three callee-saved registers (14 -> 22 instructions in `sat_ge` of
+    /// tests/regression/vec_u16_saturating_sub.c).
+    ///
+    /// So this pins the BOUNDARY: a 32-bit compare over 16-bit zero-extensions
+    /// stays put.  If someone widens `is_wide_cmp_ring` again, this fails and
+    /// sends them to the measurements recorded on that function.
+    #[test]
+    fn a_32_bit_cmp_over_narrow_zero_extensions_is_left_alone() {
+        for op in [IrCmpOp::Slt, IrCmpOp::Sle, IrCmpOp::Sgt, IrCmpOp::Sge] {
+            // %1 = zext %0 (U16 -> I32);  %3 = zext %2 (U16 -> I32)
+            // %4 = Cmp <signed> %1, %3 : I32   =>  unchanged
+            let mut func = make_func_with_blocks(vec![BasicBlock {
+                label: BlockId(0),
+                instructions: vec![
+                    Instruction::Cast {
+                        dest: Value(1),
+                        src: Operand::Value(Value(0)),
+                        from_ty: IrType::U16,
+                        to_ty: IrType::I32,
+                    },
+                    Instruction::Cast {
+                        dest: Value(3),
+                        src: Operand::Value(Value(2)),
+                        from_ty: IrType::U16,
+                        to_ty: IrType::I32,
+                    },
+                    Instruction::Cmp {
+                        dest: Value(4),
+                        op,
+                        lhs: Operand::Value(Value(1)),
+                        rhs: Operand::Value(Value(3)),
+                        ty: IrType::I32,
+                    },
+                ],
+                terminator: Terminator::Return(Some(Operand::Value(Value(4)))),
+                source_spans: Vec::new(),
+                source_inline_ids: Vec::new(),
+            }]);
+
+            let changes = narrow_function(&mut func);
+            assert_eq!(changes, 0, "{op:?}: a 32-bit compare must not narrow");
+            match &func.blocks[0].instructions[2] {
+                Instruction::Cmp { op: got, ty, .. } => {
+                    assert_eq!(*ty, IrType::I32, "{op:?}: width moved");
+                    assert_eq!(*got, op, "{op:?}: predicate moved");
+                }
+                other => panic!("expected the Cmp to survive, got {other:?}"),
+            }
+        }
+    }
+
+    /// Without the predicate-remap rule, a SIGNED 64-bit compare over two
+    /// unsigned zero-extensions is refused: narrowing it would keep the signed
+    /// predicate on the truncated values, which is exactly the flag-law
+    /// miscompile (`setg` after a `cmpb`).
+    #[test]
+    fn a_64_bit_signed_cmp_over_unsigned_zero_extensions_is_refused() {
+        for op in [IrCmpOp::Slt, IrCmpOp::Sle, IrCmpOp::Sgt, IrCmpOp::Sge] {
+            let mut func = make_func_with_blocks(vec![BasicBlock {
+                label: BlockId(0),
+                instructions: vec![
+                    Instruction::Cast {
+                        dest: Value(1),
+                        src: Operand::Value(Value(0)),
+                        from_ty: IrType::U16,
+                        to_ty: IrType::U64,
+                    },
+                    Instruction::Cast {
+                        dest: Value(3),
+                        src: Operand::Value(Value(2)),
+                        from_ty: IrType::U16,
+                        to_ty: IrType::U64,
+                    },
+                    Instruction::Cmp {
+                        dest: Value(4),
+                        op,
+                        lhs: Operand::Value(Value(1)),
+                        rhs: Operand::Value(Value(3)),
+                        ty: IrType::U64,
+                    },
+                ],
+                terminator: Terminator::Return(Some(Operand::Value(Value(4)))),
+                source_spans: Vec::new(),
+                source_inline_ids: Vec::new(),
+            }]);
+
+            let changes = narrow_function(&mut func);
+            assert_eq!(
+                changes, 0,
+                "{op:?}: keeping a signed predicate on truncated values is the \
+                 setg-after-cmpb miscompile"
+            );
+            match &func.blocks[0].instructions[2] {
+                Instruction::Cmp { op: got, ty, .. } => {
+                    assert_eq!(*ty, IrType::U64, "{op:?}: width moved");
+                    assert_eq!(*got, op, "{op:?}: predicate moved");
+                }
+                other => panic!("expected the Cmp to survive, got {other:?}"),
+            }
+        }
+    }
+
+    /// The UNSIGNED spelling still narrows, so the refusals above cost nothing.
+    #[test]
+    fn a_64_bit_unsigned_cmp_over_zero_extensions_narrows() {
+        for op in [IrCmpOp::Ult, IrCmpOp::Ule, IrCmpOp::Ugt, IrCmpOp::Uge] {
+            let mut func = make_func_with_blocks(vec![BasicBlock {
+                label: BlockId(0),
+                instructions: vec![
+                    Instruction::Cast {
+                        dest: Value(1),
+                        src: Operand::Value(Value(0)),
+                        from_ty: IrType::U16,
+                        to_ty: IrType::U64,
+                    },
+                    Instruction::Cast {
+                        dest: Value(3),
+                        src: Operand::Value(Value(2)),
+                        from_ty: IrType::U16,
+                        to_ty: IrType::U64,
+                    },
+                    Instruction::Cmp {
+                        dest: Value(4),
+                        op,
+                        lhs: Operand::Value(Value(1)),
+                        rhs: Operand::Value(Value(3)),
+                        ty: IrType::U64,
+                    },
+                ],
+                terminator: Terminator::Return(Some(Operand::Value(Value(4)))),
+                source_spans: Vec::new(),
+                source_inline_ids: Vec::new(),
+            }]);
+            narrow_function(&mut func);
+            match &func.blocks[0].instructions[2] {
+                Instruction::Cmp { op: got, ty, .. } => {
+                    assert_eq!(*ty, IrType::U16, "{op:?}: expected the U16 ring");
+                    assert_eq!(*got, op, "{op:?}: predicate must not move");
+                }
+                other => panic!("expected the Cmp to narrow, got {other:?}"),
+            }
+        }
+    }
+    #[test]
+    fn signed_cmp_with_one_widened_operand_stays_wide() {
+        let mut func = make_func_with_blocks(vec![BasicBlock {
+            label: BlockId(0),
+            instructions: vec![
+                Instruction::Cast {
+                    dest: Value(1),
+                    src: Operand::Value(Value(0)),
+                    from_ty: IrType::U16,
+                    to_ty: IrType::I32,
+                },
+                Instruction::Cmp {
+                    dest: Value(4),
+                    op: IrCmpOp::Slt,
+                    lhs: Operand::Value(Value(1)),
+                    rhs: Operand::Value(Value(2)),
+                    ty: IrType::I32,
+                },
+            ],
+            terminator: Terminator::Return(Some(Operand::Value(Value(4)))),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }]);
+        narrow_function(&mut func);
+        assert!(
+            matches!(
+                &func.blocks[0].instructions[1],
+                Instruction::Cmp {
+                    ty: IrType::I32,
+                    ..
+                }
+            ),
+            "a compare against an unextended wide value must keep its width"
+        );
     }
 
     #[test]

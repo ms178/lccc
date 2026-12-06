@@ -69,6 +69,48 @@ class DeliveryContracts(unittest.TestCase):
         self.assertEqual(result['patch_sha256'],
                          hashlib.sha256(self.patch.read_bytes()).hexdigest())
 
+    def test_host_scratch_is_excluded_by_name_and_is_never_a_deliverable(self):
+        """The active swap file used to consume the whole budget.
+
+        The session workspace holds the patch next to host scratch the tool
+        never publishes: an 8 GiB swap file and a toolchain fetch cache. Both
+        were counted by the census, so EVERY snapshot failed with
+        "workspace budget exceeded: bytes=9436508833" while the tool's own
+        output is ~100 KiB. They are excluded by basename (`--exclude-name`),
+        which prunes them at any depth. The property that keeps the budget
+        meaningful is preserved: without the exclusion the same workspace is
+        still refused.
+        """
+        (self.root/'swapfile').write_bytes(b's' * 80 * 1024)
+        (self.root/'tc'/'cache').mkdir(parents=True)
+        (self.root/'tc'/'cache'/'part00').write_bytes(b't' * 80 * 1024)
+        # The delivery outputs (patch ~3.4 KiB + ZIP + two sidecars) must fit
+        # once the 160 KiB of host scratch is pruned, and must not fit before.
+        small = 48 * 1024
+
+        with self.assertRaises(d.DeliveryError) as caught:
+            self.publish(max_bytes=small)
+        self.assertIn('workspace budget exceeded', str(caught.exception))
+
+        result = self.publish(max_bytes=small,
+                              exclude_names=frozenset({'swapfile', 'tc'}))
+        self.assertLess(result['workspace']['bytes'], small)
+        with zipfile.ZipFile(self.old) as z:
+            self.assertEqual(z.read('ms178-1.patch'), self.patch.read_bytes())
+        # The exclusion is a census rule only: the host files still exist.
+        self.assertTrue((self.root/'swapfile').is_file())
+        self.assertTrue((self.root/'tc'/'cache'/'part00').is_file())
+
+    def test_exclude_names_is_basename_anywhere_not_a_path_prefix(self):
+        # A file whose NAME merely starts with an excluded basename is counted;
+        # only the exact basename is pruned. This keeps the exclusion from
+        # silently swallowing a real deliverable such as `swapfile.notes`.
+        (self.root/'swapfile').write_bytes(b's' * 80 * 1024)
+        (self.root/'swapfile.notes').write_bytes(b'n' * 80 * 1024)
+        with self.assertRaises(d.DeliveryError):
+            self.publish(max_bytes=16 * 1024,
+                         exclude_names=frozenset({'swapfile'}))
+
     def test_readme_never_upgrades_an_ungated_or_partial_status(self):
         for status in ('UNGATED', 'ci_local-fast-PARTIAL-NOT-DELIVERABLE',
                        'ci_local-fast-PASS@debian-13'):
