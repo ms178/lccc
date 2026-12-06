@@ -85,8 +85,15 @@ _mm256_and_si256(__m256i __a, __m256i __b)
     return (__m256i)((__v4di)__a & (__v4di)__b);
 }
 
-#define _mm256_andnot_si256(__a, __b) \
-    (__m256i)((~( (__v4di)(__a) )) & (__v4di)(__b))
+/* VPANDN: (~a) & b, the first operand is the one negated. GCC 16.2 spells it
+ * as this builtin, so lccc lowers it to one vpandn at every lane width. The
+ * generic `~a & b` form does not fuse for 64-bit lanes and costs an all-ones
+ * materialisation, a xor and an and (see tests/regression/check_x86_int_map_registers.sh). */
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_andnot_si256(__m256i __a, __m256i __b)
+{
+    return (__m256i)__builtin_ia32_andnotsi256((__v4di)__a, (__v4di)__b);
+}
 
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_or_si256(__m256i __a, __m256i __b)

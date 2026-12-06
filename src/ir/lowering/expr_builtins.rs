@@ -4170,7 +4170,6 @@ pub(super) fn private_x86_argument_scalar_types(name: &str) -> Option<&'static [
         | "__builtin_ia32_cvtsi128si64"
         | "__builtin_ia32_loadldi128"
         | "__builtin_ia32_mfence"
-        | "__builtin_ia32_pand256"
         | "__builtin_ia32_pextrb128"
         | "__builtin_ia32_pextrd128"
         | "__builtin_ia32_pextrq128"
@@ -5724,7 +5723,6 @@ mod private_x86_argument_tests {
             "__builtin_ia32_cvtsi128si64",
             "__builtin_ia32_loadldi128",
             "__builtin_ia32_mfence",
-            "__builtin_ia32_pand256",
             "__builtin_ia32_pextrb128",
             "__builtin_ia32_pextrd128",
             "__builtin_ia32_pextrq128",

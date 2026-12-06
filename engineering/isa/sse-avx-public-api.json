@@ -1726,7 +1726,9 @@
       "generic_helpers": [],
       "header": "emmintrin.h",
       "name": "_mm_andnot_si128",
-      "raw_builtins": [],
+      "raw_builtins": [
+        "__builtin_ia32_pandn128"
+      ],
       "wrapper_dependencies": []
     },
     {
@@ -8168,12 +8170,14 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "macro"
+        "function"
       ],
       "generic_helpers": [],
       "header": "avx2intrin.h",
       "name": "_mm256_andnot_si256",
-      "raw_builtins": [],
+      "raw_builtins": [
+        "__builtin_ia32_andnotsi256"
+      ],
       "wrapper_dependencies": []
     },
     {

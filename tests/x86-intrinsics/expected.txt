@@ -4,7 +4,7 @@
 # of the missing names (--list HEADER prints them).
 gcc 16.2.0
 callable 7502
-missing 5588
+missing 5256
 header adxintrin.h 6 0 e3b0c442
 header ammintrin.h 6 6 920b74f4
 header amxtileintrin.h 3 3 2f72485e
@@ -21,10 +21,10 @@ header avx512bitalgintrin.h 8 6 a33ef0fd
 header avx512bitalgvlintrin.h 16 14 fc6f3758
 header avx512bmmintrin.h 5 5 cafd0857
 header avx512bmmvlintrin.h 8 8 3dd19717
-header avx512bwintrin.h 323 198 7ca23afc
+header avx512bwintrin.h 323 180 36595a23
 header avx512cdintrin.h 14 10 392287e0
-header avx512dqintrin.h 224 201 f3ca881a
-header avx512fintrin.h 1395 1117 dd1a11bb
+header avx512dqintrin.h 224 174 17fe098f
+header avx512fintrin.h 1395 1022 012ef5e3
 header avx512fp16intrin.h 563 563 32014ae6
 header avx512fp16vlintrin.h 341 341 10ad3daa
 header avx512ifmaintrin.h 6 6 da7b478c
@@ -33,9 +33,9 @@ header avx512vbmi2intrin.h 50 50 eeb6b66d
 header avx512vbmi2vlintrin.h 100 100 6d269f1d
 header avx512vbmiintrin.h 10 10 7efd977f
 header avx512vbmivlintrin.h 20 20 3ef14597
-header avx512vlbwintrin.h 501 378 ffbd6ac0
-header avx512vldqintrin.h 177 160 7c2795e2
-header avx512vlintrin.h 1253 1109 60540da0
+header avx512vlbwintrin.h 501 360 77f4ab3e
+header avx512vldqintrin.h 177 98 8c364291
+header avx512vlintrin.h 1253 997 a6511a0a
 header avx512vnniintrin.h 12 10 c608cf9b
 header avx512vnnivlintrin.h 16 16 12b5c155
 header avx512vp2intersectintrin.h 2 2 252caaf0
