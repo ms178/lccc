@@ -3569,6 +3569,13 @@ gate "encdiff-corpus" fast \
 # the gate exists because BOTH failure directions are silent.
 gate "zero-ext-cmp-fold" fast \
     bash tests/regression/check_zero_ext_cmp_fold.sh
+
+# The subsumed-zero-store proof rests on the base register's value being
+# stable between the two stores.  Nothing in the unit tests can see the text
+# the backend really produces, so this gate compiles real programs at every
+# optimisation level and asserts both that the fold still fires where it is
+# provably safe and that it does NOT fire across a base reload.
+gate "subsumed-zero-store" fast \
     bash tests/regression/check_subsumed_zero_store.sh
 
 # `narrow_lea_truncations` (`lea_narrow`): `leaq ADDR,%T` + `movl %Td,%Dd`
