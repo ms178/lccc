@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Bounded shift rewrites: values, refusal cases and discriminating codegen."""
+"""Rejected bounded shift rewrites: values and discriminating refusal codegen."""
 import argparse
 import os
-from pathlib import Path
 import re
 import tempfile
+from pathlib import Path
 
 from check_llvm_missed_zero_choice import body, run
 
@@ -44,26 +44,21 @@ def main():
             path = directory / f"{label}.s"
             run([args.compiler, "-O2", "-S", str(SOURCE), "-o", str(path)], env=settings)
             assembly[label] = path.read_text()
-        for name in ("one_or32", "high_or64"):
-            enabled = body(assembly["enabled"], name)
-            if len(shifts(assembly["enabled"], name)) != 1:
-                raise ValueError(f"expected one bounded shift in {name}: {enabled}")
-            if any(re.match(r"neg[bwlq]?\b", line) for line in enabled):
-                raise ValueError(f"negation survives in {name}: {enabled}")
-        # Correct identities are not automatically profitable. These two
-        # families were rejected after scalar pricing; keep their refusal
-        # observable in both the matcher units and end-to-end codegen.
+        # Algebraic validity is not a profitability certificate. Scalar-call
+        # pricing rejected extraction, XOR and finally OR too. Keep all three
+        # as source-value and codegen refusal controls, not dead matcher units.
         for name in ("extract32", "extract64"):
             if len(shifts(assembly["enabled"], name)) <= 1:
                 raise ValueError(f"unprofitable extraction unexpectedly folded: {name}")
-        if not any(re.match(r"neg[bwlq]?\b", line) for line in body(assembly["enabled"], "one_xor64")):
-            raise ValueError("unprofitable XOR negation unexpectedly folded")
+        for name in ("one_or32", "one_xor64"):
+            if not any(re.match(r"neg[bwlq]?\b", line) for line in body(assembly["enabled"], name)):
+                raise ValueError(f"unprofitable one-hot negation unexpectedly folded: {name}")
         for name in ("one_or32",):
             if not any(re.match(r"neg[bwlq]?\b", line) for line in body(assembly["disabled"], name)):
                 raise ValueError(f"disabled control lacks expected negation: {name}")
         if not any(re.match(r"sar[bwlq]?\b", line) for line in body(assembly["enabled"], "arithmetic_extract")):
             raise ValueError("arithmetic-shift negative control lost its signed fill")
-    print("PASS one-hot OR algebra and extraction/XOR refusals: exact references, exhaustive narrow values, sharing/count refusals, IR/SSA/RA and discriminating codegen")
+    print("PASS extraction/one-hot OR/XOR refusals: exact references, exhaustive narrow values, sharing/count refusals, IR/SSA/RA and discriminating codegen")
 
 
 if __name__ == "__main__":

@@ -858,11 +858,6 @@ fn fold(
         return Some(replacement);
     }
     if let Some(replacement) =
-        query_without_spending_on_failure(cx, || shift_algebra::fold(inst, cx))
-    {
-        return Some(replacement);
-    }
-    if let Some(replacement) =
         query_without_spending_on_failure(cx, || quotient_observe::fold(inst, cx, facts, fresh))
     {
         return Some(replacement);
@@ -1659,9 +1654,6 @@ mod identities;
 
 #[path = "bit_idioms_shift_observe.rs"]
 mod shift_observe;
-
-#[path = "bit_idioms_shift_algebra.rs"]
-mod shift_algebra;
 
 #[path = "bit_idioms_quotient_observe.rs"]
 mod quotient_observe;

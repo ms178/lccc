@@ -13,6 +13,10 @@ static uint64_t expression(uint64_t x, uint64_t y) {
     (void)x;
     uint32_t p = 2u << ((unsigned)y & 31);
     return p | (0u - p);
+#elif BENCH_CASE == 4
+    return x / (((uint64_t)(uint32_t)y & ~UINT64_C(1)) | 2) > 1;
+#elif BENCH_CASE == 5
+    return x / ((y & ~UINT64_C(1)) | 2) >= 2;
 #else
     return (x + y) ^ UINT64_C(0xa071cd381b293e46);
 #endif

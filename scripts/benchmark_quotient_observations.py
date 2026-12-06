@@ -9,6 +9,7 @@ import argparse
 import csv
 import hashlib
 import os
+import re
 import shutil
 import statistics
 import subprocess
@@ -18,7 +19,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests/benchmark/fixtures"
 LABELS = ("baseline", "candidate", "control", "gcc", "clang")
-CASES = ("quotient-zext32", "quotient-full64", "one-hot-or32", "unchanged-control")
+CASES = ("quotient-zext32", "quotient-full64", "one-hot-or32", "unchanged-control",
+         "quotient-even32", "quotient-even64")
+MODES = {"scalar": (0, 0), "batch": (1, 0), "generated": (0, 1)}
 
 
 def run(command, env):
@@ -32,8 +35,8 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def parse_samples(text, pairs):
-    samples = {label: {} for label in LABELS}
+def parse_samples(text, pairs, labels=LABELS):
+    samples = {label: {} for label in labels}
     for line in text.splitlines():
         round_text, label, ns_text = line.split("\t")
         round_id, ns = int(round_text), int(ns_text)
@@ -48,12 +51,15 @@ def parse_samples(text, pairs):
 def price(args, env, compilers, raw, summary):
     writer = csv.writer(raw, delimiter="\t", lineterminator="\n")
     writer.writerow(("case", "mode", "layout", "pattern", "round", "compiler", "ns"))
+    labels = tuple(compilers)
     with tempfile.TemporaryDirectory(prefix="lccc-quotient-pricing-") as tmp:
         work = Path(tmp)
-        for case, name in enumerate(CASES):
-            for batch in (0, 1):
-                mode = "batch" if batch else "scalar"
-                defines = [f"-DBENCH_CASE={case}", f"-DBATCH_MODE={batch}"]
+        for name in args.cases:
+            case = CASES.index(name)
+            for mode in args.modes:
+                batch, generated = MODES[mode]
+                defines = [f"-DBENCH_CASE={case}", f"-DBATCH_MODE={batch}",
+                           f"-DGENERATED_INPUTS={generated}", f"-DWITH_ICX={int(bool(args.icx))}"]
                 objects = {}
                 for label, compiler in compilers.items():
                     obj = work / f"{label}.o"
@@ -64,7 +70,8 @@ def price(args, env, compilers, raw, summary):
                 driver = work / "driver.o"
                 run([args.gcc, "-O2", "-fno-pic", "-fno-pie", "-Wall", "-Wextra", "-Werror",
                      *defines, "-c", str(FIXTURES / "quotient_observation_driver.c"), "-o", str(driver)], env)
-                layouts = (LABELS, tuple(reversed(LABELS)), ("gcc", "baseline", "clang", "candidate", "control"))
+                mixed = ("gcc", "baseline", "clang", "candidate", "control") + (("icx",) if args.icx else ())
+                layouts = (labels, tuple(reversed(labels)), mixed)
                 for layout, order in enumerate(layouts):
                     binary = work / f"benchmark-{layout}"
                     run([args.gcc, "-no-pie", str(driver), *(objects[label] for label in order), "-o", str(binary)], env)
@@ -73,18 +80,20 @@ def price(args, env, compilers, raw, summary):
                         line.strip() for line in symbols.splitlines() if " kernel_" in line))
                     for pattern in range(4):
                         text = run([str(binary), str(args.pairs), str(args.repetitions), str(pattern)], env)
-                        samples = parse_samples(text, args.pairs)
-                        for label in LABELS:
+                        samples = parse_samples(text, args.pairs, labels)
+                        for label in labels:
                             for round_id, ns in samples[label].items():
                                 writer.writerow((name, mode, layout, pattern, round_id, label, ns))
                         raw.flush()
                         base = samples["baseline"]
                         ratios = {label: statistics.median(samples[label][i] / base[i] for i in base)
-                                  for label in LABELS if label != "baseline"}
+                                  for label in labels if label != "baseline"}
                         minimum = min(min(values.values()) for values in samples.values()) / 1e6
                         result = (f"{name}/{mode}/{layout}/{pattern}: candidate/base={ratios['candidate']:.5f}; "
                                   f"control/base={ratios['control']:.5f}; gcc/base={ratios['gcc']:.5f}; "
                                   f"clang/base={ratios['clang']:.5f}; shortest_ms={minimum:.3f}")
+                        if "icx" in ratios:
+                            result += f"; icx/base={ratios['icx']:.5f}"
                         print(result, flush=True)
                         summary.append(result)
 
@@ -95,13 +104,18 @@ def main():
     parser.add_argument("--baseline", required=True, help="immutable pre-change compiler, not whole-pass disable")
     parser.add_argument("--gcc", default="gcc-16")
     parser.add_argument("--clang", required=True)
+    parser.add_argument("--icx", help="authenticated Intel PPA 2026.2.x snapshot; never a substitute version")
+    parser.add_argument("--cases", nargs="+", choices=CASES, default=list(CASES))
+    parser.add_argument("--modes", nargs="+", choices=tuple(MODES), default=["scalar", "batch"])
     parser.add_argument("--pairs", type=int, default=21)
     parser.add_argument("--repetitions", type=int, default=1024, help="4096 scalar calls/elements per repetition")
     parser.add_argument("--cpu", type=int)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    if args.pairs < 3 or args.repetitions < 1:
-        parser.error("at least three pairs and positive repetitions required")
+    if not 3 <= args.pairs <= 0xffffffff or not 1 <= args.repetitions <= 0xffffffff:
+        parser.error("32-bit counts required: at least three pairs and positive repetitions")
+    if len(set(args.cases)) != len(args.cases) or len(set(args.modes)) != len(args.modes):
+        parser.error("duplicate cases/modes would duplicate measurements")
     cpus = os.sched_getaffinity(0)
     cpu = min(cpus) if args.cpu is None else args.cpu
     if cpu not in cpus:
@@ -115,9 +129,16 @@ def main():
     if run([args.clang, "-dumpversion"], env).strip() != "23.1.7":
         raise ValueError("exact Clang 23.1.7 is required")
     compilers = dict(zip(LABELS, (args.baseline, args.candidate, args.baseline, args.gcc, args.clang)))
+    if args.icx:
+        if not re.search(r"\b2026\.2(?:\.\d+)?\b", run([args.icx, "--version"], env)):
+            raise ValueError("ICX 2026.2.x is required")
+        compilers["icx"] = args.icx
     summary = [f"Native synthetic kernel pricing; affinity={cpu}; pairs={args.pairs}; repetitions={args.repetitions}.",
                "Clock: CLOCK_MONOTONIC_RAW; one full warmup; all elements checked before timing.",
-               "ICX is not measured by this local script; hosted ICX correctness is a separate result.",
+               ("ICX measured from the caller's authenticated Intel PPA snapshot; retain its install manifest."
+                if args.icx else "ICX not measured; no ICX correctness or timing conclusion."),
+               f"Cases: {', '.join(args.cases)}; modes: {', '.join(args.modes)}.",
+               "Generated-input mode includes branchy pattern selection/PRNG in every scalar call loop.",
                "Lower candidate/base is better; ratios are median paired ratios, not ratios of medians."]
     for label, compiler in compilers.items():
         resolved = shutil.which(compiler) or compiler

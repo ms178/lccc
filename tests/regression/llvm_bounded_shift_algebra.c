@@ -1,5 +1,5 @@
-/* LLVM 244101: bounded one-hot OR algebra. Reports 238695 and 245520
- * remain value/refusal controls: scalar pricing rejected their rewrites.
+/* LLVM 238695, 245520 and 244101 remain value/refusal controls:
+ * broader scalar pricing rejected all three bounded shift rewrites.
  * No undefined shifts, signed overflow, target intrinsics or widened accesses.
  * The deliberately simple bit-by-bit oracle is independent of the rewrite.
  */
