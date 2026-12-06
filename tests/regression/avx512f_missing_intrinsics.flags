@@ -1,0 +1,4 @@
+# AVX-512F regression test flags
+# Test requires AVX-512F support
+-mavx512f
+-flax-vector-conversions
