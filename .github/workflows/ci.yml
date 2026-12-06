@@ -751,6 +751,7 @@ jobs:
     - name: Verify benchmark harness oracle and timing contracts
       run: |
         python3 tests/benchmark/test_benchmark_harness.py
+        python3 tests/benchmark/test_quotient_observations_benchmark.py
         python3 scripts/test_benchmark_hybrid_perf.py
     - name: C digraph token, macro and directive parity
       run: python3 tests/regression/check_c_digraphs.py --lccc target/fastbuild/lccc --gcc gcc-16 --m32
@@ -1417,7 +1418,11 @@ jobs:
     # shard; tests/regression/check_ci_lane_plan.py fails if a gate disappears,
     # is duplicated, or a shard drifts from this record.
     - name: Scalar logic against GCC 16 and Clang 23.1.7
-      run: python3 tests/regression/check_llvm_scalar_logic.py
+      run: |
+        set -euo pipefail
+        python3 tests/regression/check_llvm_scalar_logic.py
+        python3 tests/regression/check_llvm_bounded_shift_algebra.py
+        python3 tests/regression/check_llvm_quotient_observation.py
     - name: Verify binary-equivalence attribution contracts
       run: python3 tests/corpus/test_binary_equivalence.py
     - name: Ill-typed builtin acceptance
@@ -3767,6 +3772,7 @@ jobs:
         trap 'rc=$?; printf "::error title=Fast contract failed::%s (exit %s)\n" "$BASH_COMMAND" "$rc"; exit "$rc"' ERR
         python3 tests/regression/check_library_fold_cross.py --lccc target/fastbuild/lccc --json target/library-fold-cross.json
         python3 tests/regression/check_alloca_builtins.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang "${CLANG:-clang-23}" --m32 --cross
+        python3 tests/regression/check_object_size.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang "${CLANG:-clang-23}" --cross
         # EDG/corpus compiler-free tooling contracts: the
         # miner self-tests, the mocked corpus-runner verdict contracts,
         # and the corpus-exclusion path tests gate the TEST
@@ -4345,6 +4351,7 @@ jobs:
         # through tee so a failure attaches the gate's own diagnostics.
         fast_contracts() {
         trap 'rc=$?; printf "::error title=Fast contract failed::%s (exit %s)\n" "$BASH_COMMAND" "$rc"; exit "$rc"' ERR
+        python3 tests/regression/check_bounded_memory.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang "${CLANG:-clang-23}" --cross
         bash tests/regression/check_loop_store_motion.sh
         bash tests/regression/check_tls_runtime_oracle.sh
         # Dedicated-preheader transform, asserted on emitted assembly.
@@ -5496,7 +5503,7 @@ jobs:
         exec > >(tee intel-evidence/dispatch.log) 2>&1
         trap 'status=$?; if [ "$status" -ne 0 ]; then while IFS= read -r line; do printf "::error::%s\n" "$line"; done < <(tail -n 30 intel-evidence/dispatch.log); fi' EXIT
         python3 scripts/test_local_oracles.py
-        for fixture in popcount_loop_idiom crc32_index_narrowing_variants affine_scaled_index_matrix sign_test_cmov shufflevector_value_convention count_observations; do
+        for fixture in popcount_loop_idiom crc32_index_narrowing_variants affine_scaled_index_matrix sign_test_cmov shufflevector_value_convention count_observations llvm_bounded_shift_algebra llvm_quotient_observation; do
           "$LCCC_ICX_BIN" -O2 -fwrapv -Wall -Wextra -Werror "tests/regression/$fixture.c" -o "intel-evidence/$fixture-icx"
           target/fastbuild/lccc -O2 -fwrapv -Wall -Wextra -Werror "tests/regression/$fixture.c" -o "intel-evidence/$fixture-lccc"
           "intel-evidence/$fixture-icx" > "intel-evidence/$fixture-icx.txt"
@@ -5634,6 +5641,131 @@ jobs:
         name: intel-icx-provenance-${{ github.sha }}
         path: intel-evidence/
         if-no-files-found: error
+  quotient-pricing:
+    name: Quotient and bounded-shift native pricing
+    needs: [build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      LCCC_CI_SWAP_SIZE: 8G
+      LCCC_SWAP_SIZE: 8G
+      CARGO_PROFILE_FASTBUILD_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install Rust for immutable baseline build
+      uses: dtolnay/rust-toolchain@stable
+    - name: Enable bounded swap for vendor runtime evidence
+      run: bash scripts/ci_enable_swap.sh
+    - uses: actions/download-artifact@v8
+      with:
+        name: lccc-fast-${{ github.sha }}
+    - name: Verify immutable compiler artifact
+      run: |
+        set -euo pipefail
+        tar -xzf lccc-fast.tar.gz
+        test "$(cat target/ci-build.commit)" = "$(git rev-parse HEAD)"
+        sha256sum -c target/ci-build.sha256
+    - name: Identify the toolchain bundle for this runner image
+      id: toolchain-key
+      run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
+    - name: Cache the provisioned oracle toolchain
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc-toolchain
+        key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
+        restore-keys: |
+          lccc-toolchain-v2-
+    - name: Provision oracle toolchain (cached bundle, else apt)
+      run: bash scripts/ci_provision_toolchain.sh --multilib
+    - name: Cache the GCC 16.2 oracle
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/gcc-oracle
+        key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
+    - name: Install the GCC 16.2 oracle
+      run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
+    - name: Cache the Clang 23.1.7 oracle
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/clang-oracle
+        key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
+    - name: Install the Clang 23.1.7 oracle
+      run: bash scripts/ci_install_clang_oracle.sh
+    # ABI and research use the same verified Clang 23.1.7 slice.
+    - name: Cache the Clang 23.1.7 comparison slice
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/llvm-oracle-23.1.7
+        key: lccc-llvm-slice-${{ runner.os }}-${{ hashFiles('scripts/restore_llvm_oracle_slice.py') }}
+    - name: Install and verify Clang 23.1.7, LLD and sanitizer runtimes
+      run: python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.7"
+    - name: Verify the lane's oracle toolchain
+      run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2 --clang-version 23.1.7 --require gcc,multilib,valgrind,pyyaml,gdb,qemu,mold
+    - name: Select exact modern oracles for vendor comparisons
+      run: |
+        set -euo pipefail
+        test "$(gcc-16 -dumpfullversion)" = 16.2.0
+        test "$("$CLANG" -dumpversion)" = 23.1.7
+        mkdir -p "$RUNNER_TEMP/lccc-modern-oracles"
+        ln -s "$(command -v gcc-16)" "$RUNNER_TEMP/lccc-modern-oracles/gcc"
+        ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-modern-oracles/g++"
+        echo "$RUNNER_TEMP/lccc-modern-oracles" >> "$GITHUB_PATH"
+        echo "GCC16=$(command -v gcc-16)" >> "$GITHUB_ENV"
+        ln -s "$CLANG" "$RUNNER_TEMP/lccc-modern-oracles/clang"
+    - name: Provision authenticated vendor compiler snapshot
+      run: |
+        set -euo pipefail
+        mkdir -p quotient-evidence
+        binary=$(bash scripts/ensure_icx_2026.sh "$RUNNER_TEMP/intel-icx-2026.2")
+        test -x "$binary"
+        echo "LCCC_ICX_BIN=$binary" >> "$GITHUB_ENV"
+        cp "$RUNNER_TEMP/intel-icx-2026.2/.lccc-icx.json" quotient-evidence/install.json
+        # Reusing a frozen snapshot must not resolve/download a moving latest.
+        test "$(bash scripts/ensure_icx_2026.sh "$RUNNER_TEMP/intel-icx-2026.2")" = "$binary"
+        "$binary" --version | tee quotient-evidence/version.txt
+        "$binary" -E -dM -x c /dev/null > quotient-evidence/macros.txt
+        sha256sum "$binary" > quotient-evidence/binary.sha256
+    - name: Build immutable pre-change baseline without changing the checkout
+      env:
+        PR_BASE: ${{ github.event.pull_request.base.sha }}
+      run: |
+        set -euo pipefail
+        trap 'status=$?; if [ "$status" -ne 0 ]; then python3 scripts/ci_annotate_log.py --title "Quotient baseline build" quotient-evidence/baseline-build.log; fi; exit "$status"' EXIT
+        # PRs compare against their actual immutable base. A main-branch run
+        # is a same-revision control, not a claimed optimization speedup.
+        base="${PR_BASE:-$GITHUB_SHA}"
+        git fetch --no-tags --depth=1 origin "$base"
+        test "$(git rev-parse FETCH_HEAD)" = "$base"
+        printf '%s\n' "$base" > quotient-evidence/baseline.commit
+        mkdir -p "$RUNNER_TEMP/quotient-baseline"
+        git archive "$base" | tar -x -C "$RUNNER_TEMP/quotient-baseline"
+        CARGO_TARGET_DIR="$RUNNER_TEMP/quotient-baseline-target" LCCC_BUILD_JOBS=2 \
+          bash "$RUNNER_TEMP/quotient-baseline/scripts/build_lccc_fast.sh" \
+          2>&1 | tee quotient-evidence/baseline-build.log
+        sha256sum "$RUNNER_TEMP/quotient-baseline-target/fastbuild/lccc" > quotient-evidence/baseline.sha256
+    - name: Price odd and even quotients plus scalar and streaming consumers
+      run: |
+        set -euo pipefail
+        trap 'status=$?; if [ "$status" -ne 0 ]; then python3 scripts/ci_annotate_log.py --title "Quotient paired timings" quotient-evidence/pricing.log; fi; exit "$status"' EXIT
+        python3 scripts/benchmark_quotient_observations.py \
+          --baseline "$RUNNER_TEMP/quotient-baseline-target/fastbuild/lccc" \
+          --candidate target/fastbuild/lccc --gcc "$GCC16" --clang "$CLANG" \
+          --icx "$LCCC_ICX_BIN" --pairs 9 --repetitions 1024 \
+          --output quotient-evidence/paired.tsv 2>&1 | tee quotient-evidence/pricing.log
+        python3 scripts/benchmark_quotient_observations.py \
+          --baseline "$RUNNER_TEMP/quotient-baseline-target/fastbuild/lccc" \
+          --candidate target/fastbuild/lccc --gcc "$GCC16" --clang "$CLANG" \
+          --icx "$LCCC_ICX_BIN" --pairs 9 --repetitions 2048 \
+          --cases one-hot-or32 unchanged-control --modes generated \
+          --output quotient-evidence/generated.tsv 2>&1 | tee -a quotient-evidence/pricing.log
+    - name: Retain paired samples and exact compiler provenance
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: quotient-pricing-${{ github.sha }}
+        path: quotient-evidence/
+        if-no-files-found: error
   test:
     name: Test Suite
     # A one-step result aggregator: bound it like every other job.
@@ -5660,6 +5792,7 @@ jobs:
     - clippy
     - benchmark
     - icx-oracle
+    - quotient-pricing
     - maskfacts-oracles
     if: always()
     steps:

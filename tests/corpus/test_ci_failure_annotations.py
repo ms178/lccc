@@ -10,10 +10,10 @@ contract without touching the network, apt, or root.
 
 import importlib.util
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 try:
     import yaml
@@ -84,9 +84,8 @@ class SeverityStartupAnnotations(unittest.TestCase):
         trap = next(line.strip() for line in body.splitlines()
                     if line.strip().startswith('trap ')
                     and 'Frontend diagnostic contracts' in line)
-        command = '\n'.join(('set -euo pipefail', trap,
-                             "python3 -c 'raise SystemExit(7)'", 'echo WRONG-SUCCESS'))
-        result = subprocess.run(['bash', '-c', command], cwd=ROOT,
+        command = f"set -euo pipefail\n{trap}\npython3 -c 'raise SystemExit(7)'\necho WRONG-SUCCESS"
+        result = subprocess.run(['bash', '-c', command], cwd=ROOT, check=False,
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 7)
         self.assertIn('Frontend diagnostic contracts::exit 7: python3', result.stdout)
@@ -95,7 +94,7 @@ class SeverityStartupAnnotations(unittest.TestCase):
     def test_missing_compiler_is_annotated_before_temp_setup(self):
         result = subprocess.run(
             ["bash", str(ROOT / "tests/regression/check_gcc162_diagnostic_severity.sh")],
-            env={**os.environ, "CCC": "/nonexistent/lccc-severity-compiler"},
+            check=False, env={**os.environ, "CCC": "/nonexistent/lccc-severity-compiler"},
             capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 1)
         self.assertIn("::error::severity gate exited 1;", result.stdout)
@@ -107,7 +106,7 @@ class SeverityStartupAnnotations(unittest.TestCase):
             mktemp.chmod(0o755)
             result = subprocess.run(
                 ["bash", str(ROOT / "tests/regression/check_gcc162_diagnostic_severity.sh")],
-                env={**os.environ, "CCC": "/bin/true", "PATH": directory + os.pathsep + os.environ["PATH"]},
+                check=False, env={**os.environ, "CCC": "/bin/true", "PATH": directory + os.pathsep + os.environ["PATH"]},
                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 7)
         self.assertIn("::error::severity gate exited 7;", result.stdout)
@@ -205,7 +204,7 @@ class FailureAnnotationContracts(unittest.TestCase):
             "frontend-a", "frontend-b", "frontend-c", "codegen-a", "codegen-b",
             "backend-a", "backend-b", "backend-c", "backend-d", "backend-e",
             "backend-contracts-a", "backend-contracts-b",
-            "backend-contracts-peephole", "icx-oracle",
+            "backend-contracts-peephole", "icx-oracle", "quotient-pricing",
             # PR #1145: the AVX-512VL mask-compare differential restores the
             # same pinned GCC 16.2 / Clang 23.1.5 bundle and therefore pays its
             # own provisioner call.  It is listed exactly so a lane that

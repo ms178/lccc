@@ -13,8 +13,10 @@
 //! and byte GEPs, never integer casts, loads, mutable globals or phi guesses.
 
 use crate::backend::Target;
+use crate::backend::x86::isa::X86Isa;
 use crate::common::fx_hash::{FxHashMap, FxHashSet};
 
+mod guard;
 mod rewrite;
 use crate::common::types::IrType;
 use crate::ir::reexports::{
@@ -477,9 +479,14 @@ fn fold_no_write(
     })
 }
 
-/// Values whose EVERY observation is an integer equality/inequality with
-/// zero. No cast, return, phi, store or second full-value reader may survive.
-fn observations(func: &IrFunction, facts: &Facts<'_>) -> (FxHashSet<u32>, FxHashSet<u32>) {
+/// Results observed only as zero/nonzero, unused results, and memchr results
+/// compared only with their original source. Every surviving use must qualify;
+/// a cast, return, phi, store or second full-value reader defeats the proof.
+fn observations(
+    func: &IrFunction,
+    facts: &Facts<'_>,
+    size_ty: IrType,
+) -> (FxHashSet<u32>, FxHashSet<u32>, FxHashSet<u32>) {
     let mut candidates: FxHashSet<u32> = func
         .blocks
         .iter()
@@ -505,8 +512,52 @@ fn observations(func: &IrFunction, facts: &Facts<'_>) -> (FxHashSet<u32>, FxHash
             _ => None,
         })
         .collect();
-    if candidates.is_empty() && unused.is_empty() {
-        return (candidates, unused);
+    let mut heads: FxHashMap<u32, Operand> = func
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|inst| match inst {
+            Instruction::Call { func, info } if info.assume_library && func == "memchr" => {
+                Some((info.dest?.0, facts.copy(*info.args.first()?)))
+            }
+            _ => None,
+        })
+        .collect();
+    // Multiple definitions (including asm outputs) invalidate the observation
+    // proof even in non-SSA input. Neither the result nor its source may be
+    // redefined: the same value ID could otherwise name a different pointer
+    // at the later comparison. Copy normalization already requires uniqueness.
+    if !heads.is_empty() {
+        let mut definitions: FxHashMap<u32, usize> = heads.keys().map(|&id| (id, 0)).collect();
+        for &base in heads.values() {
+            if let Operand::Value(v) = base {
+                definitions.entry(v.0).or_default();
+            }
+        }
+        for inst in func.blocks.iter().flat_map(|block| &block.instructions) {
+            if let Some(dest) = inst.dest()
+                && let Some(count) = definitions.get_mut(&dest.0)
+            {
+                *count += 1;
+            }
+            if let Instruction::InlineAsm { outputs, .. } = inst {
+                for (_, value, _) in outputs {
+                    if let Some(count) = definitions.get_mut(&value.0) {
+                        *count += 1;
+                    }
+                }
+            }
+        }
+        heads.retain(|id, base| {
+            definitions.get(id) == Some(&1)
+                && match base {
+                    Operand::Value(v) => definitions.get(&v.0).is_some_and(|&n| n <= 1),
+                    Operand::Const(_) => true,
+                }
+        });
+    }
+    if candidates.is_empty() && unused.is_empty() && heads.is_empty() {
+        return (candidates, unused, FxHashSet::default());
     }
     for block in &func.blocks {
         for inst in &block.instructions {
@@ -533,17 +584,34 @@ fn observations(func: &IrFunction, facts: &Facts<'_>) -> (FxHashSet<u32>, FxHash
                 if accepted != Some(Operand::Value(Value(id))) {
                     candidates.remove(&id);
                 }
+                if let Some(&base) = heads.get(&id) {
+                    let observed = matches!(inst, Instruction::Cmp {
+                        op: crate::ir::reexports::IrCmpOp::Eq | crate::ir::reexports::IrCmpOp::Ne,
+                        lhs, rhs, ty, ..
+                    } if (*ty == IrType::Ptr || (ty.is_integer() && ty.size() == size_ty.size()))
+                        && ((*lhs == Operand::Value(Value(id)) && facts.copy(*rhs) == base)
+                        || (*rhs == Operand::Value(Value(id)) && facts.copy(*lhs) == base)));
+                    if !observed {
+                        heads.remove(&id);
+                    }
+                }
             });
         }
         block.terminator.for_each_used_value(|id| {
             candidates.remove(&id);
             unused.remove(&id);
+            heads.remove(&id);
         });
     }
-    (candidates, unused)
+    (candidates, unused, heads.into_keys().collect())
 }
 
-pub(crate) fn run(module: &mut IrModule, target: Target, optimize_for_size: bool) -> usize {
+pub(crate) fn run(
+    module: &mut IrModule,
+    target: Target,
+    optimize_for_size: bool,
+    x86_isa: X86Isa,
+) -> usize {
     let size_ty = if target.is_32bit() {
         IrType::U32
     } else {
@@ -584,12 +652,22 @@ pub(crate) fn run(module: &mut IrModule, target: Target, optimize_for_size: bool
             &literals,
             if target.is_32bit() { 4 } else { 8 },
         );
-        let (zero_only, unused) = observations(func, &facts);
+        let (zero_only, unused, head_only) = observations(func, &facts, size_ty);
+        let function_isa = if target == Target::X86_64 {
+            x86_isa.with_target_features(&func.target_features)
+        } else {
+            X86Isa::NONE
+        };
         let config = rewrite::Config {
             target,
             size_ty,
             policy: func.pass_policy.builtins,
             optimize_for_size,
+            x86_simd: function_isa.simd,
+            x86_avx2: function_isa.ymm,
+            allow_null_guard: !optimize_for_size
+                && matches!(target, Target::X86_64 | Target::I686)
+                && guard::splittable(func),
         };
         // Cross-check the cached allocator, all ordinary/asm definitions and
         // every use, including terminators. max_value_id trusts the cache.
@@ -597,7 +675,28 @@ pub(crate) fn run(module: &mut IrModule, target: Target, optimize_for_size: bool
         if next == u32::MAX {
             continue;
         }
+        let mut next_label = func.next_label.max(
+            func.blocks
+                .iter()
+                .map(|b| b.label.0)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1),
+        );
+        let initial_label = next_label;
+        // Bound CFG growth and whole-function PHI updates. Existing cold
+        // fallback calls count too, so a second invocation cannot reset it.
+        let mut guarded = func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .filter(|i| {
+                matches!(i, Instruction::Call { func, info }
+                if func == "memchr" && info.cold && !info.assume_library)
+            })
+            .count();
         let mut decisions = Vec::new();
+        let mut source_predicates = FxHashSet::default();
         for (bi, block) in func.blocks.iter().enumerate() {
             for (ii, inst) in block.instructions.iter().enumerate() {
                 let Instruction::Call { func: name, info } = inst else {
@@ -619,6 +718,9 @@ pub(crate) fn run(module: &mut IrModule, target: Target, optimize_for_size: bool
                     Some(rewrite::Rewrite {
                         insts: vec![inst],
                         next_value: next,
+                        source_predicate: false,
+                        null_guard: None,
+                        x86_required: 0,
                     })
                 } else {
                     rewrite::fold(
@@ -627,13 +729,33 @@ pub(crate) fn run(module: &mut IrModule, target: Target, optimize_for_size: bool
                         &facts,
                         &config,
                         info.dest.is_some_and(|v| zero_only.contains(&v.0)),
+                        info.dest.is_some_and(|v| head_only.contains(&v.0)),
                         next,
                         info.dest.is_none_or(|v| unused.contains(&v.0)),
                     )
                 };
                 if let Some(decision) = decision {
+                    let labels = if decision.null_guard.is_some() {
+                        if guarded >= 4 {
+                            continue;
+                        }
+                        let Some(after) = next_label.checked_add(3) else {
+                            continue;
+                        };
+                        let labels = Some(next_label);
+                        next_label = after;
+                        guarded += 1;
+                        labels
+                    } else {
+                        None
+                    };
                     next = decision.next_value;
-                    decisions.push((bi, ii, decision.insts));
+                    if decision.source_predicate {
+                        if let Some(dest) = info.dest {
+                            source_predicates.insert(dest);
+                        }
+                    }
+                    decisions.push((bi, ii, decision, labels));
                     total += 1;
                 }
             }
@@ -642,11 +764,62 @@ pub(crate) fn run(module: &mut IrModule, target: Target, optimize_for_size: bool
         // Snapshot proofs cannot see a partially rewritten function; reverse
         // edits preserve instruction indices and BasicBlock owns span/inline
         // provenance updates, including removal and one-to-many expansion.
-        for (bi, ii, insts) in decisions.into_iter().rev() {
-            func.blocks[bi].splice_inst(ii, insts);
+        for (bi, ii, decision, labels) in decisions.into_iter().rev() {
+            func.x86_isa_needs.relied |= decision.x86_required;
+            if let (Some(guard), Some(labels)) = (decision.null_guard, labels) {
+                guard::apply(func, bi, ii, decision.insts, guard, labels);
+            } else {
+                func.blocks[bi].splice_inst(ii, decision.insts);
+            }
         }
+        if next_label != initial_label {
+            func.next_label = next_label;
+        }
+        rewrite_source_observations(func, &source_predicates);
     }
     total
+}
+
+/// A proven-literal or explicitly guarded source-only memchr result carries
+/// a boolean, not a synthetic pointer. The all-uses proof permits ONLY these readers;
+/// rewriting them together removes the select/compare dependency chain without
+/// needing general nonnull or pointer-flow analysis. This one sweep is linear
+/// in the function, never one rescan per rewritten call.
+fn rewrite_source_observations(func: &mut IrFunction, predicates: &FxHashSet<Value>) {
+    if predicates.is_empty() {
+        return;
+    }
+    for inst in func
+        .blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.instructions)
+    {
+        let Instruction::Cmp {
+            dest, op, lhs, rhs, ..
+        } = inst
+        else {
+            continue;
+        };
+        let predicate = [*lhs, *rhs].into_iter().find_map(|operand| match operand {
+            Operand::Value(v) if predicates.contains(&v) => Some(v),
+            _ => None,
+        });
+        let Some(predicate) = predicate else { continue };
+        *inst = match op {
+            crate::ir::reexports::IrCmpOp::Eq => Instruction::Copy {
+                dest: *dest,
+                src: Operand::Value(predicate),
+            },
+            crate::ir::reexports::IrCmpOp::Ne => Instruction::Cmp {
+                dest: *dest,
+                op: crate::ir::reexports::IrCmpOp::Eq,
+                lhs: Operand::Value(predicate),
+                rhs: Operand::Const(IrConst::I32(0)),
+                ty: IrType::I32,
+            },
+            _ => continue,
+        };
+    }
 }
 
 #[cfg(test)]

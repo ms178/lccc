@@ -843,6 +843,16 @@ _mm256_broadcastsi128_si256(__m128i __a)
     return _mm256_inserti128_si256(_mm256_castsi128_si256(__a), __a, 1);
 }
 
+/* Replicate the low qword, not the whole 128-bit input. Reuse the existing
+ * scalar splat lowering; vector indexing is a bit-preserving extraction,
+ * including when the lane happens to encode a signaling NaN. The public
+ * intrinsic requires AVX2 even though set1 also has an AVX1 fallback. */
+static __inline__ __m256i __attribute__((__always_inline__, __target__("avx2")))
+_mm256_broadcastq_epi64(__m128i __a)
+{
+    return _mm256_set1_epi64x(((__v2di)__a)[0]);
+}
+
 /* Set 8 x 32-bit lanes in low-to-high order. */
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_setr_epi32(int __e0, int __e1, int __e2, int __e3,

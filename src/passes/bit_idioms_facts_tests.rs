@@ -1798,3 +1798,33 @@ fn count_bounds_follow_the_width_the_operation_reads() {
     let count_0_to_32 = (0xffff_ffff & !0x3f, 0);
     assert_eq!(b.known(pop, IrType::U32, &Facts(vec![])), count_0_to_32);
 }
+
+#[test]
+fn optional_query_failure_restores_the_remaining_budget_not_a_fresh_budget() {
+    let cx = Context {
+        defs: &[],
+        uses: &[],
+        visits: std::cell::Cell::new(0),
+        disable_logic: false,
+        wrap_signed_overflow: false,
+    };
+    for budget in [0, 1, 7, 511] {
+        cx.visits.set(budget);
+        let failed = query_without_spending_on_failure(&cx, || {
+            // Exhaust the query without changing the budget of later rules.
+            for _ in 0..512 {
+                assert!(cx.def(v(0)).is_none());
+            }
+            None
+        });
+        assert!(failed.is_none());
+        assert_eq!(cx.visits.get(), budget);
+    }
+    cx.visits.set(7);
+    let succeeded = query_without_spending_on_failure(&cx, || {
+        let _ = cx.def(v(0));
+        Some(copy(Value(1), constant(3, IrType::U32)))
+    });
+    assert!(succeeded.is_some());
+    assert_eq!(cx.visits.get(), 6);
+}

@@ -5673,7 +5673,7 @@ mod integer_result_contract_tests {
         let immediate = Operand::Const(IrConst::I32(1));
         if op.mask_compare_vector_width().is_some() {
             vec![a, b, immediate]
-        } else if matches!(op, TestzPs128 | TestzPs256 | Testz128) {
+        } else if matches!(op, TestzPs128 | TestzPs256 | Testz128 | AvxTest(_)) {
             vec![a, b]
         } else if matches!(
             op,
@@ -5720,7 +5720,11 @@ mod integer_result_contract_tests {
         assert_eq!(X86_64_INTEGER_RESULTS.len(), 48);
         // %rsi and %r12: one of each pool.
         for (home, name) in [(PhysReg(15), "rsi"), (PhysReg(2), "r12")] {
-            for &op in X86_64_INTEGER_RESULTS {
+            let typed_tests = crate::common::avx_test::AVX_TESTS
+                .iter()
+                .map(|&(_, _, _, test)| IntrinsicOp::AvxTest(test));
+            for op in X86_64_INTEGER_RESULTS.iter().copied().chain(typed_tests) {
+                assert!(crate::backend::x86_common::x86_64_integer_result_in_accumulator(op));
                 let text = emitted(op, home);
                 let lines: Vec<&str> = text
                     .lines()

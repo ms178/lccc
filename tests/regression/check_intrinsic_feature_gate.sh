@@ -807,6 +807,39 @@ EOF
     done
 done
 
+# A scalar test result must remain eligible for a GPR when widened through
+# the public inline API. A direct raw-builtin return is NOT a discriminating
+# witness: its final peepholes also remove the spill on the pre-fix compiler.
+# Every public form below acquired a frame before the allocator repair, and
+# none may do so now. Pointer inputs avoid a by-value vector ABI home.
+scalar_result_forms=0
+for form in '128 ps float' '128 pd double' '256 ps float' '256 pd double' '256 si256 long long'; do
+    read -r bits kind element <<< "$form"
+    prefix=_mm
+    [ "$bits" = 256 ] && prefix=_mm256
+    mnemonic=vtest$kind
+    [ "$kind" = si256 ] && mnemonic=vptest
+    for flag in z c nzc; do
+        stem=scalar-result-$bits-$kind-$flag
+        cat >"$tmp/$stem.c" <<EOF
+#include <immintrin.h>
+typedef $element vec __attribute__((vector_size($((bits / 8)))));
+long test(const vec *pa, const vec *pb) { return ${prefix}_test${flag}_${kind}(*pa, *pb); }
+EOF
+        asm="$tmp/$stem.s"
+        "$ccc" -O2 -m64 -mavx -mno-avx2 -Wall -Wextra -Werror -S \
+            "$tmp/$stem.c" -o "$asm"
+        grep -q "$mnemonic" "$asm" || fail "$stem: missing scalar test instruction"
+        if grep -Eq '%[re]sp|%[re]bp' "$asm"; then
+            cat "$asm" >&2
+            fail "$stem: widened scalar test acquired a frame or a stack round-trip"
+        fi
+        scalar_result_forms=$((scalar_result_forms + 1))
+    done
+done
+[ "$scalar_result_forms" = 15 ] || fail "incomplete public scalar-result family"
+echo "PASS: all 15 public scalar AVX flag results remain frame-free when widened"
+
 # A function that wrote YMM state must clean it before every `ret` (IS-20;
 # GCC 16.2 does the same on both ABIs); a 128-bit-only function must not pay
 # for a vzeroupper it does not need.
