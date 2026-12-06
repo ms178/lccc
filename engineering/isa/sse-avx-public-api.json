@@ -8600,127 +8600,7 @@
       ],
       "generic_helpers": [],
       "header": "avx2intrin.h",
-      "name": "_mm256_cvtepi16_epi8",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtepi32_epi16",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
       "name": "_mm256_cvtepi32_epi64",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtepi32_epi8",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtepi64_epi16",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtepi64_epi32",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtepi64_epi8",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtepi64_pd",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtepi64_ps",
       "raw_builtins": [],
       "wrapper_dependencies": []
     },
@@ -8848,36 +8728,6 @@
       "arities": [
         1
       ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtepu64_pd",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtepu64_ps",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
       "canonical_override": true,
       "definitions": 1,
       "forms": [
@@ -8916,366 +8766,6 @@
       "generic_helpers": [],
       "header": "avx2intrin.h",
       "name": "_mm256_cvtepu8_epi64",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtpd_epi64",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtpd_epu32",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtpd_epu64",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtps_epi64",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtps_epu32",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtps_epu64",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtsepi16_epi8",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtsepi32_epi16",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtsepi32_epi8",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtsepi64_epi16",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtsepi64_epi32",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtsepi64_epi8",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvttpd_epi64",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvttpd_epu32",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvttpd_epu64",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvttps_epi64",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvttps_epu32",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvttps_epu64",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtusepi16_epi8",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtusepi32_epi16",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtusepi32_epi8",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtusepi64_epi16",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtusepi64_epi32",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        1
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "function"
-      ],
-      "generic_helpers": [],
-      "header": "avx2intrin.h",
-      "name": "_mm256_cvtusepi64_epi8",
       "raw_builtins": [],
       "wrapper_dependencies": []
     },
@@ -12054,7 +11544,9 @@
       "generic_helpers": [],
       "header": "sha512intrin.h",
       "name": "_mm256_sha512msg1_epi64",
-      "raw_builtins": [],
+      "raw_builtins": [
+        "__builtin_ia32_vsha512msg1"
+      ],
       "wrapper_dependencies": []
     },
     {
@@ -12069,7 +11561,9 @@
       "generic_helpers": [],
       "header": "sha512intrin.h",
       "name": "_mm256_sha512msg2_epi64",
-      "raw_builtins": [],
+      "raw_builtins": [
+        "__builtin_ia32_vsha512msg2"
+      ],
       "wrapper_dependencies": []
     },
     {
@@ -12084,6 +11578,23 @@
       "generic_helpers": [],
       "header": "sha512intrin.h",
       "name": "_mm256_sha512rnds2_epi64",
+      "raw_builtins": [
+        "__builtin_ia32_vsha512rnds2"
+      ],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtepi16_epi8",
       "raw_builtins": [],
       "wrapper_dependencies": []
     },
@@ -12098,11 +11609,1660 @@
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
-      "name": "_mm512_abs_pd",
+      "name": "_mm256_cvtepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtepi64_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtepi64_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtepu64_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtepu64_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtpd_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtpd_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtpd_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtps_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtps_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtps_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtsepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtsepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtsepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtsepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtsepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtsepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvttpd_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvttpd_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvttpd_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvttps_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvttps_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvttps_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtusepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtusepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtusepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtusepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtusepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_cvtusepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtepi16_epi8",
       "raw_builtins": [],
       "wrapper_dependencies": [
-        "_mm512_and_pd"
+        "_mm256_cvtepi16_epi8"
       ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepi64_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtepi64_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepi64_pd"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtepi64_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepi64_ps"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtepu64_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepu64_pd"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtepu64_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepu64_ps"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtpd_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtpd_epi64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtpd_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtpd_epu32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtpd_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtpd_epu64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtps_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtps_epi64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtps_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtps_epu32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtps_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtps_epu64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtsepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtsepi16_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtsepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtsepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtsepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtsepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtsepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtsepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtsepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtsepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtsepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtsepi64_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvttpd_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvttpd_epi64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvttpd_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvttpd_epu32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvttpd_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvttpd_epu64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvttps_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvttps_epi64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvttps_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvttps_epu32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvttps_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvttps_epu64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtusepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtusepi16_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtusepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtusepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtusepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtusepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtusepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtusepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtusepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtusepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_mask_cvtusepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtusepi64_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepi16_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepi64_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtepi64_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepi64_pd"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtepi64_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepi64_ps"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtepu64_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepu64_pd"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtepu64_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtepu64_ps"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtpd_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtpd_epi64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtpd_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtpd_epu32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtpd_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtpd_epu64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtps_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtps_epi64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtps_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtps_epu32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtps_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtps_epu64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtsepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtsepi16_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtsepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtsepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtsepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtsepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtsepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtsepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtsepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtsepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtsepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtsepi64_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvttpd_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvttpd_epi64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvttpd_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvttpd_epu32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvttpd_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvttpd_epu64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvttps_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvttps_epi64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvttps_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvttps_epu32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvttps_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvttps_epu64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtusepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtusepi16_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtusepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtusepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtusepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtusepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtusepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtusepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtusepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtusepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm256_maskz_cvtusepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_cvtusepi64_epi8"
+      ]
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_abs_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
     },
     {
       "arities": [
@@ -12117,9 +13277,7 @@
       "header": "avx512fintrin.h",
       "name": "_mm512_abs_ps",
       "raw_builtins": [],
-      "wrapper_dependencies": [
-        "_mm512_and_ps"
-      ]
+      "wrapper_dependencies": []
     },
     {
       "arities": [
@@ -12765,6 +13923,40 @@
     },
     {
       "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [
+        "__lccc_simd512_pd_vcmppd512"
+      ],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_cmp_pd_mask",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [
+        "__lccc_simd512_ps_vcmpps512"
+      ],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_cmp_ps_mask",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
         2
       ],
       "canonical_override": false,
@@ -12773,7 +13965,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_pd_vcmpeqpd512"
+        "__lccc_simd512_pd_vcmppd512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmpeq_pd_mask",
@@ -12790,7 +13982,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_ps_vcmpeqps512"
+        "__lccc_simd512_ps_vcmpps512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmpeq_ps_mask",
@@ -12807,7 +13999,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_pd_vcmpgepd512"
+        "__lccc_simd512_pd_vcmppd512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmpge_pd_mask",
@@ -12824,7 +14016,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_ps_vcmpgeps512"
+        "__lccc_simd512_ps_vcmpps512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmpge_ps_mask",
@@ -12841,7 +14033,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_pd_vcmpgtpd512"
+        "__lccc_simd512_pd_vcmppd512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmpgt_pd_mask",
@@ -12858,7 +14050,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_ps_vcmpgtps512"
+        "__lccc_simd512_ps_vcmpps512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmpgt_ps_mask",
@@ -12875,7 +14067,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_pd_vcmplepd512"
+        "__lccc_simd512_pd_vcmppd512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmple_pd_mask",
@@ -12892,7 +14084,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_ps_vcmpleps512"
+        "__lccc_simd512_ps_vcmpps512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmple_ps_mask",
@@ -12909,7 +14101,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_pd_vcmpltpd512"
+        "__lccc_simd512_pd_vcmppd512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmplt_pd_mask",
@@ -12926,7 +14118,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_ps_vcmpltps512"
+        "__lccc_simd512_ps_vcmpps512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmplt_ps_mask",
@@ -12943,7 +14135,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_pd_vcmpneqpd512"
+        "__lccc_simd512_pd_vcmppd512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmpneq_pd_mask",
@@ -12960,7 +14152,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_ps_vcmpneqps512"
+        "__lccc_simd512_ps_vcmpps512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmpneq_ps_mask",
@@ -12977,7 +14169,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_pd_vcmpngepd512"
+        "__lccc_simd512_pd_vcmppd512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmpnge_pd_mask",
@@ -12994,7 +14186,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_ps_vcmpngeps512"
+        "__lccc_simd512_ps_vcmpps512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmpnge_ps_mask",
@@ -13011,7 +14203,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_pd_vcmpngtpd512"
+        "__lccc_simd512_pd_vcmppd512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmpngt_pd_mask",
@@ -13028,7 +14220,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_ps_vcmpngtps512"
+        "__lccc_simd512_ps_vcmpps512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmpngt_ps_mask",
@@ -13045,7 +14237,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_pd_vcmpnlepd512"
+        "__lccc_simd512_pd_vcmppd512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmpnle_pd_mask",
@@ -13062,7 +14254,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_ps_vcmpnleps512"
+        "__lccc_simd512_ps_vcmpps512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmpnle_ps_mask",
@@ -13079,7 +14271,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_pd_vcmpnltpd512"
+        "__lccc_simd512_pd_vcmppd512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmpnlt_pd_mask",
@@ -13096,7 +14288,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_ps_vcmpnltps512"
+        "__lccc_simd512_ps_vcmpps512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_cmpnlt_ps_mask",
@@ -14503,6 +15695,40 @@
     },
     {
       "arities": [
+        4
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [
+        "__lccc_simd512_pd_vcmppd512"
+      ],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cmp_pd_mask",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        4
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [
+        "__lccc_simd512_ps_vcmpps512"
+      ],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cmp_ps_mask",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
         3
       ],
       "canonical_override": false,
@@ -14511,7 +15737,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_pd_vcmpeqpd512"
+        "__lccc_simd512_pd_vcmppd512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_cmpeq_pd_mask",
@@ -14528,7 +15754,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_ps_vcmpeqps512"
+        "__lccc_simd512_ps_vcmpps512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_cmpeq_ps_mask",
@@ -14545,7 +15771,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_pd_vcmpgepd512"
+        "__lccc_simd512_pd_vcmppd512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_cmpge_pd_mask",
@@ -14562,7 +15788,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_ps_vcmpgeps512"
+        "__lccc_simd512_ps_vcmpps512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_cmpge_ps_mask",
@@ -14579,7 +15805,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_pd_vcmpgtpd512"
+        "__lccc_simd512_pd_vcmppd512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_cmpgt_pd_mask",
@@ -14596,7 +15822,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_ps_vcmpgtps512"
+        "__lccc_simd512_ps_vcmpps512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_cmpgt_ps_mask",
@@ -14613,7 +15839,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_pd_vcmplepd512"
+        "__lccc_simd512_pd_vcmppd512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_cmple_pd_mask",
@@ -14630,7 +15856,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_ps_vcmpleps512"
+        "__lccc_simd512_ps_vcmpps512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_cmple_ps_mask",
@@ -14647,7 +15873,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_pd_vcmpltpd512"
+        "__lccc_simd512_pd_vcmppd512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_cmplt_pd_mask",
@@ -14664,7 +15890,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_ps_vcmpltps512"
+        "__lccc_simd512_ps_vcmpps512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_cmplt_ps_mask",
@@ -14681,7 +15907,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_pd_vcmpneqpd512"
+        "__lccc_simd512_pd_vcmppd512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_cmpneq_pd_mask",
@@ -14698,7 +15924,7 @@
         "macro"
       ],
       "generic_helpers": [
-        "__lccc_simd512_ps_vcmpneqps512"
+        "__lccc_simd512_ps_vcmpps512"
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_cmpneq_ps_mask",
@@ -14714,9 +15940,600 @@
       "forms": [
         "function"
       ],
-      "generic_helpers": [
-        "__lccc_simd512_i_vmovdqu64_load"
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepi16_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
       ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepi64_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtepi64_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepi64_pd"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtepi64_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepi64_ps"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtepu64_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepu64_pd"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtepu64_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepu64_ps"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtpd_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtpd_epi64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtpd_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtpd_epu32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtpd_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtpd_epu64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtps_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtps_epi64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtps_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtps_epu32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtps_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtps_epu64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtsepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtsepi16_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtsepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtsepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtsepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtsepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtsepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtsepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtsepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtsepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtsepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtsepi64_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvttpd_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvttpd_epi64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvttpd_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvttpd_epu32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvttpd_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvttpd_epu64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvttps_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvttps_epi64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvttps_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvttps_epu32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvttps_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvttps_epu64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtusepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtusepi16_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtusepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtusepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtusepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtusepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtusepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtusepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtusepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtusepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_cvtusepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtusepi64_epi8"
+      ]
+    },
+    {
+      "arities": [
+        5
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_dbsad_epu8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_loadu_pd",
       "raw_builtins": [],
@@ -14731,13 +16548,79 @@
       "forms": [
         "function"
       ],
-      "generic_helpers": [
-        "__lccc_simd512_i_vmovdqu64_load"
-      ],
+      "generic_helpers": [],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_loadu_ps",
       "raw_builtins": [],
       "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        4
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_permute_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_permute_pd"
+      ]
+    },
+    {
+      "arities": [
+        4
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_permute_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_permute_ps"
+      ]
+    },
+    {
+      "arities": [
+        4
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_permutevar_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_permutevar_pd"
+      ]
+    },
+    {
+      "arities": [
+        4
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_permutevar_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_permutevar_ps"
+      ]
     },
     {
       "arities": [
@@ -14763,15 +16646,11 @@
       "forms": [
         "function"
       ],
-      "generic_helpers": [
-        "__lccc_simd512_i_vmovdqu64_store"
-      ],
+      "generic_helpers": [],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_storeu_pd",
       "raw_builtins": [],
-      "wrapper_dependencies": [
-        "_mm512_loadu_pd"
-      ]
+      "wrapper_dependencies": []
     },
     {
       "arities": [
@@ -14782,14 +16661,146 @@
       "forms": [
         "function"
       ],
-      "generic_helpers": [
-        "__lccc_simd512_i_vmovdqu64_store"
-      ],
+      "generic_helpers": [],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_storeu_ps",
       "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_test_epi16_mask",
+      "raw_builtins": [],
       "wrapper_dependencies": [
-        "_mm512_loadu_ps"
+        "_mm512_test_epi16_mask"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_test_epi32_mask",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_test_epi32_mask"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_test_epi64_mask",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_test_epi64_mask"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_test_epi8_mask",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_test_epi8_mask"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_testn_epi16_mask",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_testn_epi16_mask"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_testn_epi32_mask",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_testn_epi32_mask"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_testn_epi64_mask",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_testn_epi64_mask"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_mask_testn_epi8_mask",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_testn_epi8_mask"
       ]
     },
     {
@@ -14806,6 +16817,599 @@
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_maskz_add_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepi16_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepi64_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtepi64_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepi64_pd"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtepi64_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepi64_ps"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtepu64_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepu64_pd"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtepu64_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtepu64_ps"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtpd_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtpd_epi64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtpd_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtpd_epu32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtpd_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtpd_epu64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtps_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtps_epi64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtps_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtps_epu32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtps_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtps_epu64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtsepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtsepi16_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtsepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtsepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtsepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtsepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtsepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtsepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtsepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtsepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtsepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtsepi64_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvttpd_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvttpd_epi64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvttpd_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvttpd_epu32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvttpd_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvttpd_epu64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvttps_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvttps_epi64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvttps_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvttps_epu32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvttps_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvttps_epu64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtusepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtusepi16_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtusepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtusepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtusepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtusepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtusepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtusepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtusepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtusepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_cvtusepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_cvtusepi64_epi8"
+      ]
+    },
+    {
+      "arities": [
+        4
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_dbsad_epu8",
       "raw_builtins": [],
       "wrapper_dependencies": []
     },
@@ -14839,9 +17443,7 @@
       "header": "avx512fintrin.h",
       "name": "_mm512_maskz_loadu_pd",
       "raw_builtins": [],
-      "wrapper_dependencies": [
-        "_mm512_loadu_pd"
-      ]
+      "wrapper_dependencies": []
     },
     {
       "arities": [
@@ -14856,8 +17458,74 @@
       "header": "avx512fintrin.h",
       "name": "_mm512_maskz_loadu_ps",
       "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_permute_pd",
+      "raw_builtins": [],
       "wrapper_dependencies": [
-        "_mm512_loadu_ps"
+        "_mm512_permute_pd"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_permute_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_permute_ps"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_permutevar_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_permutevar_pd"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_maskz_permutevar_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm512_permutevar_ps"
       ]
     },
     {
@@ -16008,6 +18676,21 @@
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
+      "name": "_mm512_srav_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
       "name": "_mm512_srav_epi32",
       "raw_builtins": [],
       "wrapper_dependencies": []
@@ -16120,6 +18803,21 @@
       ],
       "header": "avx512fintrin.h",
       "name": "_mm512_srli_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm512_srlv_epi16",
       "raw_builtins": [],
       "wrapper_dependencies": []
     },
@@ -16415,14 +19113,17 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
-      "generic_helpers": [],
+      "generic_helpers": [
+        "__lccc_simd512_i_vpcmpw512"
+      ],
       "header": "avx512fintrin.h",
       "name": "_mm512_test_epi16_mask",
       "raw_builtins": [],
       "wrapper_dependencies": [
-        "_mm512_and_si512"
+        "_mm512_and_si512",
+        "_mm512_setzero_si512"
       ]
     },
     {
@@ -16432,14 +19133,17 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
-      "generic_helpers": [],
+      "generic_helpers": [
+        "__lccc_simd512_i_vpcmpd512"
+      ],
       "header": "avx512fintrin.h",
       "name": "_mm512_test_epi32_mask",
       "raw_builtins": [],
       "wrapper_dependencies": [
-        "_mm512_and_si512"
+        "_mm512_and_si512",
+        "_mm512_setzero_si512"
       ]
     },
     {
@@ -16449,14 +19153,17 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
-      "generic_helpers": [],
+      "generic_helpers": [
+        "__lccc_simd512_i_vpcmpq512"
+      ],
       "header": "avx512fintrin.h",
       "name": "_mm512_test_epi64_mask",
       "raw_builtins": [],
       "wrapper_dependencies": [
-        "_mm512_and_si512"
+        "_mm512_and_si512",
+        "_mm512_setzero_si512"
       ]
     },
     {
@@ -16466,14 +19173,17 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
-      "generic_helpers": [],
+      "generic_helpers": [
+        "__lccc_simd512_i_vpcmpb512"
+      ],
       "header": "avx512fintrin.h",
       "name": "_mm512_test_epi8_mask",
       "raw_builtins": [],
       "wrapper_dependencies": [
-        "_mm512_and_si512"
+        "_mm512_and_si512",
+        "_mm512_setzero_si512"
       ]
     },
     {
@@ -16483,14 +19193,17 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
-      "generic_helpers": [],
+      "generic_helpers": [
+        "__lccc_simd512_i_vpcmpw512"
+      ],
       "header": "avx512fintrin.h",
       "name": "_mm512_testn_epi16_mask",
       "raw_builtins": [],
       "wrapper_dependencies": [
-        "_mm512_andnot_si512"
+        "_mm512_and_si512",
+        "_mm512_setzero_si512"
       ]
     },
     {
@@ -16500,14 +19213,17 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
-      "generic_helpers": [],
+      "generic_helpers": [
+        "__lccc_simd512_i_vpcmpd512"
+      ],
       "header": "avx512fintrin.h",
       "name": "_mm512_testn_epi32_mask",
       "raw_builtins": [],
       "wrapper_dependencies": [
-        "_mm512_andnot_si512"
+        "_mm512_and_si512",
+        "_mm512_setzero_si512"
       ]
     },
     {
@@ -16517,14 +19233,17 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
-      "generic_helpers": [],
+      "generic_helpers": [
+        "__lccc_simd512_i_vpcmpq512"
+      ],
       "header": "avx512fintrin.h",
       "name": "_mm512_testn_epi64_mask",
       "raw_builtins": [],
       "wrapper_dependencies": [
-        "_mm512_andnot_si512"
+        "_mm512_and_si512",
+        "_mm512_setzero_si512"
       ]
     },
     {
@@ -16534,14 +19253,17 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
-      "generic_helpers": [],
+      "generic_helpers": [
+        "__lccc_simd512_i_vpcmpb512"
+      ],
       "header": "avx512fintrin.h",
       "name": "_mm512_testn_epi8_mask",
       "raw_builtins": [],
       "wrapper_dependencies": [
-        "_mm512_andnot_si512"
+        "_mm512_and_si512",
+        "_mm512_setzero_si512"
       ]
     },
     {
@@ -16573,9 +19295,7 @@
       "generic_helpers": [],
       "header": "avx512fintrin.h",
       "name": "_mm512_undefined_pd",
-      "raw_builtins": [
-        "__builtin_ia32_undefined_pd"
-      ],
+      "raw_builtins": [],
       "wrapper_dependencies": []
     },
     {
@@ -16590,9 +19310,7 @@
       "generic_helpers": [],
       "header": "avx512fintrin.h",
       "name": "_mm512_undefined_ps",
-      "raw_builtins": [
-        "__builtin_ia32_undefined_ps"
-      ],
+      "raw_builtins": [],
       "wrapper_dependencies": []
     },
     {
@@ -16607,9 +19325,7 @@
       "generic_helpers": [],
       "header": "avx512fintrin.h",
       "name": "_mm512_undefined_si512",
-      "raw_builtins": [
-        "__builtin_ia32_undefined_si512"
-      ],
+      "raw_builtins": [],
       "wrapper_dependencies": []
     },
     {
@@ -16708,6 +19424,1094 @@
     },
     {
       "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtepi64_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtepi64_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtepu64_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtepu64_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtpd_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtpd_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtpd_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtps_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtps_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtps_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtsepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtsepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtsepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtsepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtsepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtsepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvttpd_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvttpd_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvttpd_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvttps_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvttps_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvttps_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtusepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtusepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtusepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtusepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtusepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_cvtusepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepi16_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepi64_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtepi64_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepi64_pd"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtepi64_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepi64_ps"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtepu64_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepu64_pd"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtepu64_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepu64_ps"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtpd_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtpd_epi64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtpd_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtpd_epu32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtpd_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtpd_epu64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtps_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtps_epi64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtps_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtps_epu32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtps_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtps_epu64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtsepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtsepi16_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtsepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtsepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtsepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtsepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtsepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtsepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtsepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtsepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtsepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtsepi64_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvttpd_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvttpd_epi64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvttpd_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvttpd_epu32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvttpd_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvttpd_epu64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvttps_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvttps_epi64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvttps_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvttps_epu32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvttps_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvttps_epu64"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtusepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtusepi16_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtusepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtusepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtusepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtusepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtusepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtusepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtusepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtusepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_mask_cvtusepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtusepi64_epi8"
+      ]
+    },
+    {
+      "arities": [
         4
       ],
       "canonical_override": false,
@@ -16722,6 +20526,584 @@
       "name": "_mm_mask_shuffle_epi8",
       "raw_builtins": [],
       "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepi16_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepi64_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtepi64_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepi64_pd"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtepi64_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepi64_ps"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtepu64_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepu64_pd"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtepu64_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtepu64_ps"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtpd_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtpd_epi64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtpd_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtpd_epu32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtpd_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtpd_epu64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtps_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtps_epi64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtps_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtps_epu32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtps_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtps_epu64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtsepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtsepi16_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtsepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtsepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtsepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtsepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtsepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtsepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtsepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtsepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtsepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtsepi64_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvttpd_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvttpd_epi64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvttpd_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvttpd_epu32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvttpd_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvttpd_epu64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvttps_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvttps_epi64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvttps_epu32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvttps_epu32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvttps_epu64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvttps_epu64"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtusepi16_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtusepi16_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtusepi32_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtusepi32_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtusepi32_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtusepi32_epi8"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtusepi64_epi16",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtusepi64_epi16"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtusepi64_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtusepi64_epi32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx512fintrin.h",
+      "name": "_mm_maskz_cvtusepi64_epi8",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtusepi64_epi8"
+      ]
     },
     {
       "arities": [
@@ -28901,7 +33283,7 @@
     "_mm_move_epi32",
     "_mm_mwait"
   ],
-  "declarations": 1749,
+  "declarations": 2011,
   "missing_reference_names": [
     "_mm128_bitrev_epi8",
     "_mm128_mask_bitrev_epi8",
@@ -29161,23 +33543,15 @@
     "_mm256_mask_cvt_roundps_ph",
     "_mm256_mask_cvtepi16_epi32",
     "_mm256_mask_cvtepi16_epi64",
-    "_mm256_mask_cvtepi16_epi8",
     "_mm256_mask_cvtepi16_ph",
     "_mm256_mask_cvtepi16_storeu_epi8",
-    "_mm256_mask_cvtepi32_epi16",
     "_mm256_mask_cvtepi32_epi64",
-    "_mm256_mask_cvtepi32_epi8",
     "_mm256_mask_cvtepi32_pd",
     "_mm256_mask_cvtepi32_ph",
     "_mm256_mask_cvtepi32_ps",
     "_mm256_mask_cvtepi32_storeu_epi16",
     "_mm256_mask_cvtepi32_storeu_epi8",
-    "_mm256_mask_cvtepi64_epi16",
-    "_mm256_mask_cvtepi64_epi32",
-    "_mm256_mask_cvtepi64_epi8",
-    "_mm256_mask_cvtepi64_pd",
     "_mm256_mask_cvtepi64_ph",
-    "_mm256_mask_cvtepi64_ps",
     "_mm256_mask_cvtepi64_storeu_epi16",
     "_mm256_mask_cvtepi64_storeu_epi32",
     "_mm256_mask_cvtepi64_storeu_epi8",
@@ -29191,9 +33565,7 @@
     "_mm256_mask_cvtepu32_pd",
     "_mm256_mask_cvtepu32_ph",
     "_mm256_mask_cvtepu32_ps",
-    "_mm256_mask_cvtepu64_pd",
     "_mm256_mask_cvtepu64_ph",
-    "_mm256_mask_cvtepu64_ps",
     "_mm256_mask_cvtepu8_epi16",
     "_mm256_mask_cvtepu8_epi32",
     "_mm256_mask_cvtepu8_epi64",
@@ -29201,9 +33573,6 @@
     "_mm256_mask_cvtneps_pbh",
     "_mm256_mask_cvtpbh_ps",
     "_mm256_mask_cvtpd_epi32",
-    "_mm256_mask_cvtpd_epi64",
-    "_mm256_mask_cvtpd_epu32",
-    "_mm256_mask_cvtpd_epu64",
     "_mm256_mask_cvtpd_ph",
     "_mm256_mask_cvtpd_ps",
     "_mm256_mask_cvtph_epi16",
@@ -29215,27 +33584,15 @@
     "_mm256_mask_cvtph_pd",
     "_mm256_mask_cvtph_ps",
     "_mm256_mask_cvtps_epi32",
-    "_mm256_mask_cvtps_epi64",
-    "_mm256_mask_cvtps_epu32",
-    "_mm256_mask_cvtps_epu64",
     "_mm256_mask_cvtps_pd",
     "_mm256_mask_cvtps_ph",
-    "_mm256_mask_cvtsepi16_epi8",
     "_mm256_mask_cvtsepi16_storeu_epi8",
-    "_mm256_mask_cvtsepi32_epi16",
-    "_mm256_mask_cvtsepi32_epi8",
     "_mm256_mask_cvtsepi32_storeu_epi16",
     "_mm256_mask_cvtsepi32_storeu_epi8",
-    "_mm256_mask_cvtsepi64_epi16",
-    "_mm256_mask_cvtsepi64_epi32",
-    "_mm256_mask_cvtsepi64_epi8",
     "_mm256_mask_cvtsepi64_storeu_epi16",
     "_mm256_mask_cvtsepi64_storeu_epi32",
     "_mm256_mask_cvtsepi64_storeu_epi8",
     "_mm256_mask_cvttpd_epi32",
-    "_mm256_mask_cvttpd_epi64",
-    "_mm256_mask_cvttpd_epu32",
-    "_mm256_mask_cvttpd_epu64",
     "_mm256_mask_cvttph_epi16",
     "_mm256_mask_cvttph_epi32",
     "_mm256_mask_cvttph_epi64",
@@ -29243,18 +33600,9 @@
     "_mm256_mask_cvttph_epu32",
     "_mm256_mask_cvttph_epu64",
     "_mm256_mask_cvttps_epi32",
-    "_mm256_mask_cvttps_epi64",
-    "_mm256_mask_cvttps_epu32",
-    "_mm256_mask_cvttps_epu64",
-    "_mm256_mask_cvtusepi16_epi8",
     "_mm256_mask_cvtusepi16_storeu_epi8",
-    "_mm256_mask_cvtusepi32_epi16",
-    "_mm256_mask_cvtusepi32_epi8",
     "_mm256_mask_cvtusepi32_storeu_epi16",
     "_mm256_mask_cvtusepi32_storeu_epi8",
-    "_mm256_mask_cvtusepi64_epi16",
-    "_mm256_mask_cvtusepi64_epi32",
-    "_mm256_mask_cvtusepi64_epi8",
     "_mm256_mask_cvtusepi64_storeu_epi16",
     "_mm256_mask_cvtusepi64_storeu_epi32",
     "_mm256_mask_cvtusepi64_storeu_epi8",
@@ -29627,20 +33975,12 @@
     "_mm256_maskz_cvt_roundps_ph",
     "_mm256_maskz_cvtepi16_epi32",
     "_mm256_maskz_cvtepi16_epi64",
-    "_mm256_maskz_cvtepi16_epi8",
     "_mm256_maskz_cvtepi16_ph",
-    "_mm256_maskz_cvtepi32_epi16",
     "_mm256_maskz_cvtepi32_epi64",
-    "_mm256_maskz_cvtepi32_epi8",
     "_mm256_maskz_cvtepi32_pd",
     "_mm256_maskz_cvtepi32_ph",
     "_mm256_maskz_cvtepi32_ps",
-    "_mm256_maskz_cvtepi64_epi16",
-    "_mm256_maskz_cvtepi64_epi32",
-    "_mm256_maskz_cvtepi64_epi8",
-    "_mm256_maskz_cvtepi64_pd",
     "_mm256_maskz_cvtepi64_ph",
-    "_mm256_maskz_cvtepi64_ps",
     "_mm256_maskz_cvtepi8_epi16",
     "_mm256_maskz_cvtepi8_epi32",
     "_mm256_maskz_cvtepi8_epi64",
@@ -29651,9 +33991,7 @@
     "_mm256_maskz_cvtepu32_pd",
     "_mm256_maskz_cvtepu32_ph",
     "_mm256_maskz_cvtepu32_ps",
-    "_mm256_maskz_cvtepu64_pd",
     "_mm256_maskz_cvtepu64_ph",
-    "_mm256_maskz_cvtepu64_ps",
     "_mm256_maskz_cvtepu8_epi16",
     "_mm256_maskz_cvtepu8_epi32",
     "_mm256_maskz_cvtepu8_epi64",
@@ -29661,9 +33999,6 @@
     "_mm256_maskz_cvtneps_pbh",
     "_mm256_maskz_cvtpbh_ps",
     "_mm256_maskz_cvtpd_epi32",
-    "_mm256_maskz_cvtpd_epi64",
-    "_mm256_maskz_cvtpd_epu32",
-    "_mm256_maskz_cvtpd_epu64",
     "_mm256_maskz_cvtpd_ph",
     "_mm256_maskz_cvtpd_ps",
     "_mm256_maskz_cvtph_epi16",
@@ -29675,21 +34010,9 @@
     "_mm256_maskz_cvtph_pd",
     "_mm256_maskz_cvtph_ps",
     "_mm256_maskz_cvtps_epi32",
-    "_mm256_maskz_cvtps_epi64",
-    "_mm256_maskz_cvtps_epu32",
-    "_mm256_maskz_cvtps_epu64",
     "_mm256_maskz_cvtps_pd",
     "_mm256_maskz_cvtps_ph",
-    "_mm256_maskz_cvtsepi16_epi8",
-    "_mm256_maskz_cvtsepi32_epi16",
-    "_mm256_maskz_cvtsepi32_epi8",
-    "_mm256_maskz_cvtsepi64_epi16",
-    "_mm256_maskz_cvtsepi64_epi32",
-    "_mm256_maskz_cvtsepi64_epi8",
     "_mm256_maskz_cvttpd_epi32",
-    "_mm256_maskz_cvttpd_epi64",
-    "_mm256_maskz_cvttpd_epu32",
-    "_mm256_maskz_cvttpd_epu64",
     "_mm256_maskz_cvttph_epi16",
     "_mm256_maskz_cvttph_epi32",
     "_mm256_maskz_cvttph_epi64",
@@ -29697,15 +34020,6 @@
     "_mm256_maskz_cvttph_epu32",
     "_mm256_maskz_cvttph_epu64",
     "_mm256_maskz_cvttps_epi32",
-    "_mm256_maskz_cvttps_epi64",
-    "_mm256_maskz_cvttps_epu32",
-    "_mm256_maskz_cvttps_epu64",
-    "_mm256_maskz_cvtusepi16_epi8",
-    "_mm256_maskz_cvtusepi32_epi16",
-    "_mm256_maskz_cvtusepi32_epi8",
-    "_mm256_maskz_cvtusepi64_epi16",
-    "_mm256_maskz_cvtusepi64_epi32",
-    "_mm256_maskz_cvtusepi64_epi8",
     "_mm256_maskz_cvtxph_ps",
     "_mm256_maskz_cvtxps_ph",
     "_mm256_maskz_dbsad_epu8",
@@ -30132,9 +34446,7 @@
     "_mm512_castph_si512",
     "_mm512_castps_ph",
     "_mm512_castsi512_ph",
-    "_mm512_cmp_pd_mask",
     "_mm512_cmp_ph_mask",
-    "_mm512_cmp_ps_mask",
     "_mm512_cmp_round_pd_mask",
     "_mm512_cmp_round_ph_mask",
     "_mm512_cmp_round_ps_mask",
@@ -30425,9 +34737,7 @@
     "_mm512_mask_broadcastw_epi16",
     "_mm512_mask_ceil_pd",
     "_mm512_mask_ceil_ps",
-    "_mm512_mask_cmp_pd_mask",
     "_mm512_mask_cmp_ph_mask",
-    "_mm512_mask_cmp_ps_mask",
     "_mm512_mask_cmp_round_pd_mask",
     "_mm512_mask_cmp_round_ph_mask",
     "_mm512_mask_cmp_round_ps_mask",
@@ -30490,23 +34800,15 @@
     "_mm512_mask_cvt_roundps_ph",
     "_mm512_mask_cvtepi16_epi32",
     "_mm512_mask_cvtepi16_epi64",
-    "_mm512_mask_cvtepi16_epi8",
     "_mm512_mask_cvtepi16_ph",
     "_mm512_mask_cvtepi16_storeu_epi8",
-    "_mm512_mask_cvtepi32_epi16",
     "_mm512_mask_cvtepi32_epi64",
-    "_mm512_mask_cvtepi32_epi8",
     "_mm512_mask_cvtepi32_pd",
     "_mm512_mask_cvtepi32_ph",
     "_mm512_mask_cvtepi32_ps",
     "_mm512_mask_cvtepi32_storeu_epi16",
     "_mm512_mask_cvtepi32_storeu_epi8",
-    "_mm512_mask_cvtepi64_epi16",
-    "_mm512_mask_cvtepi64_epi32",
-    "_mm512_mask_cvtepi64_epi8",
-    "_mm512_mask_cvtepi64_pd",
     "_mm512_mask_cvtepi64_ph",
-    "_mm512_mask_cvtepi64_ps",
     "_mm512_mask_cvtepi64_storeu_epi16",
     "_mm512_mask_cvtepi64_storeu_epi32",
     "_mm512_mask_cvtepi64_storeu_epi8",
@@ -30520,9 +34822,7 @@
     "_mm512_mask_cvtepu32_pd",
     "_mm512_mask_cvtepu32_ph",
     "_mm512_mask_cvtepu32_ps",
-    "_mm512_mask_cvtepu64_pd",
     "_mm512_mask_cvtepu64_ph",
-    "_mm512_mask_cvtepu64_ps",
     "_mm512_mask_cvtepu8_epi16",
     "_mm512_mask_cvtepu8_epi32",
     "_mm512_mask_cvtepu8_epi64",
@@ -30530,9 +34830,6 @@
     "_mm512_mask_cvtneps_pbh",
     "_mm512_mask_cvtpbh_ps",
     "_mm512_mask_cvtpd_epi32",
-    "_mm512_mask_cvtpd_epi64",
-    "_mm512_mask_cvtpd_epu32",
-    "_mm512_mask_cvtpd_epu64",
     "_mm512_mask_cvtpd_ph",
     "_mm512_mask_cvtpd_ps",
     "_mm512_mask_cvtph_epi16",
@@ -30544,20 +34841,11 @@
     "_mm512_mask_cvtph_pd",
     "_mm512_mask_cvtph_ps",
     "_mm512_mask_cvtps_epi32",
-    "_mm512_mask_cvtps_epi64",
-    "_mm512_mask_cvtps_epu32",
-    "_mm512_mask_cvtps_epu64",
     "_mm512_mask_cvtps_pd",
     "_mm512_mask_cvtps_ph",
-    "_mm512_mask_cvtsepi16_epi8",
     "_mm512_mask_cvtsepi16_storeu_epi8",
-    "_mm512_mask_cvtsepi32_epi16",
-    "_mm512_mask_cvtsepi32_epi8",
     "_mm512_mask_cvtsepi32_storeu_epi16",
     "_mm512_mask_cvtsepi32_storeu_epi8",
-    "_mm512_mask_cvtsepi64_epi16",
-    "_mm512_mask_cvtsepi64_epi32",
-    "_mm512_mask_cvtsepi64_epi8",
     "_mm512_mask_cvtsepi64_storeu_epi16",
     "_mm512_mask_cvtsepi64_storeu_epi32",
     "_mm512_mask_cvtsepi64_storeu_epi8",
@@ -30576,9 +34864,6 @@
     "_mm512_mask_cvtt_roundps_epu32",
     "_mm512_mask_cvtt_roundps_epu64",
     "_mm512_mask_cvttpd_epi32",
-    "_mm512_mask_cvttpd_epi64",
-    "_mm512_mask_cvttpd_epu32",
-    "_mm512_mask_cvttpd_epu64",
     "_mm512_mask_cvttph_epi16",
     "_mm512_mask_cvttph_epi32",
     "_mm512_mask_cvttph_epi64",
@@ -30586,18 +34871,9 @@
     "_mm512_mask_cvttph_epu32",
     "_mm512_mask_cvttph_epu64",
     "_mm512_mask_cvttps_epi32",
-    "_mm512_mask_cvttps_epi64",
-    "_mm512_mask_cvttps_epu32",
-    "_mm512_mask_cvttps_epu64",
-    "_mm512_mask_cvtusepi16_epi8",
     "_mm512_mask_cvtusepi16_storeu_epi8",
-    "_mm512_mask_cvtusepi32_epi16",
-    "_mm512_mask_cvtusepi32_epi8",
     "_mm512_mask_cvtusepi32_storeu_epi16",
     "_mm512_mask_cvtusepi32_storeu_epi8",
-    "_mm512_mask_cvtusepi64_epi16",
-    "_mm512_mask_cvtusepi64_epi32",
-    "_mm512_mask_cvtusepi64_epi8",
     "_mm512_mask_cvtusepi64_storeu_epi16",
     "_mm512_mask_cvtusepi64_storeu_epi32",
     "_mm512_mask_cvtusepi64_storeu_epi8",
@@ -30605,7 +34881,6 @@
     "_mm512_mask_cvtx_roundps_ph",
     "_mm512_mask_cvtxph_ps",
     "_mm512_mask_cvtxps_ph",
-    "_mm512_mask_dbsad_epu8",
     "_mm512_mask_div_pd",
     "_mm512_mask_div_ph",
     "_mm512_mask_div_ps",
@@ -30805,10 +35080,6 @@
     "_mm512_mask_packs_epi32",
     "_mm512_mask_packus_epi16",
     "_mm512_mask_packus_epi32",
-    "_mm512_mask_permute_pd",
-    "_mm512_mask_permute_ps",
-    "_mm512_mask_permutevar_pd",
-    "_mm512_mask_permutevar_ps",
     "_mm512_mask_permutex2var_epi16",
     "_mm512_mask_permutex2var_epi32",
     "_mm512_mask_permutex2var_epi64",
@@ -30968,14 +35239,6 @@
     "_mm512_mask_subs_epu8",
     "_mm512_mask_ternarylogic_epi32",
     "_mm512_mask_ternarylogic_epi64",
-    "_mm512_mask_test_epi16_mask",
-    "_mm512_mask_test_epi32_mask",
-    "_mm512_mask_test_epi64_mask",
-    "_mm512_mask_test_epi8_mask",
-    "_mm512_mask_testn_epi16_mask",
-    "_mm512_mask_testn_epi32_mask",
-    "_mm512_mask_testn_epi64_mask",
-    "_mm512_mask_testn_epi8_mask",
     "_mm512_mask_unpackhi_epi16",
     "_mm512_mask_unpackhi_epi32",
     "_mm512_mask_unpackhi_epi64",
@@ -31084,20 +35347,12 @@
     "_mm512_maskz_cvt_roundps_ph",
     "_mm512_maskz_cvtepi16_epi32",
     "_mm512_maskz_cvtepi16_epi64",
-    "_mm512_maskz_cvtepi16_epi8",
     "_mm512_maskz_cvtepi16_ph",
-    "_mm512_maskz_cvtepi32_epi16",
     "_mm512_maskz_cvtepi32_epi64",
-    "_mm512_maskz_cvtepi32_epi8",
     "_mm512_maskz_cvtepi32_pd",
     "_mm512_maskz_cvtepi32_ph",
     "_mm512_maskz_cvtepi32_ps",
-    "_mm512_maskz_cvtepi64_epi16",
-    "_mm512_maskz_cvtepi64_epi32",
-    "_mm512_maskz_cvtepi64_epi8",
-    "_mm512_maskz_cvtepi64_pd",
     "_mm512_maskz_cvtepi64_ph",
-    "_mm512_maskz_cvtepi64_ps",
     "_mm512_maskz_cvtepi8_epi16",
     "_mm512_maskz_cvtepi8_epi32",
     "_mm512_maskz_cvtepi8_epi64",
@@ -31108,9 +35363,7 @@
     "_mm512_maskz_cvtepu32_pd",
     "_mm512_maskz_cvtepu32_ph",
     "_mm512_maskz_cvtepu32_ps",
-    "_mm512_maskz_cvtepu64_pd",
     "_mm512_maskz_cvtepu64_ph",
-    "_mm512_maskz_cvtepu64_ps",
     "_mm512_maskz_cvtepu8_epi16",
     "_mm512_maskz_cvtepu8_epi32",
     "_mm512_maskz_cvtepu8_epi64",
@@ -31118,9 +35371,6 @@
     "_mm512_maskz_cvtneps_pbh",
     "_mm512_maskz_cvtpbh_ps",
     "_mm512_maskz_cvtpd_epi32",
-    "_mm512_maskz_cvtpd_epi64",
-    "_mm512_maskz_cvtpd_epu32",
-    "_mm512_maskz_cvtpd_epu64",
     "_mm512_maskz_cvtpd_ph",
     "_mm512_maskz_cvtpd_ps",
     "_mm512_maskz_cvtph_epi16",
@@ -31132,17 +35382,8 @@
     "_mm512_maskz_cvtph_pd",
     "_mm512_maskz_cvtph_ps",
     "_mm512_maskz_cvtps_epi32",
-    "_mm512_maskz_cvtps_epi64",
-    "_mm512_maskz_cvtps_epu32",
-    "_mm512_maskz_cvtps_epu64",
     "_mm512_maskz_cvtps_pd",
     "_mm512_maskz_cvtps_ph",
-    "_mm512_maskz_cvtsepi16_epi8",
-    "_mm512_maskz_cvtsepi32_epi16",
-    "_mm512_maskz_cvtsepi32_epi8",
-    "_mm512_maskz_cvtsepi64_epi16",
-    "_mm512_maskz_cvtsepi64_epi32",
-    "_mm512_maskz_cvtsepi64_epi8",
     "_mm512_maskz_cvtt_roundpd_epi32",
     "_mm512_maskz_cvtt_roundpd_epi64",
     "_mm512_maskz_cvtt_roundpd_epu32",
@@ -31158,9 +35399,6 @@
     "_mm512_maskz_cvtt_roundps_epu32",
     "_mm512_maskz_cvtt_roundps_epu64",
     "_mm512_maskz_cvttpd_epi32",
-    "_mm512_maskz_cvttpd_epi64",
-    "_mm512_maskz_cvttpd_epu32",
-    "_mm512_maskz_cvttpd_epu64",
     "_mm512_maskz_cvttph_epi16",
     "_mm512_maskz_cvttph_epi32",
     "_mm512_maskz_cvttph_epi64",
@@ -31168,20 +35406,10 @@
     "_mm512_maskz_cvttph_epu32",
     "_mm512_maskz_cvttph_epu64",
     "_mm512_maskz_cvttps_epi32",
-    "_mm512_maskz_cvttps_epi64",
-    "_mm512_maskz_cvttps_epu32",
-    "_mm512_maskz_cvttps_epu64",
-    "_mm512_maskz_cvtusepi16_epi8",
-    "_mm512_maskz_cvtusepi32_epi16",
-    "_mm512_maskz_cvtusepi32_epi8",
-    "_mm512_maskz_cvtusepi64_epi16",
-    "_mm512_maskz_cvtusepi64_epi32",
-    "_mm512_maskz_cvtusepi64_epi8",
     "_mm512_maskz_cvtx_roundph_ps",
     "_mm512_maskz_cvtx_roundps_ph",
     "_mm512_maskz_cvtxph_ps",
     "_mm512_maskz_cvtxps_ph",
-    "_mm512_maskz_dbsad_epu8",
     "_mm512_maskz_div_pd",
     "_mm512_maskz_div_ph",
     "_mm512_maskz_div_ps",
@@ -31352,10 +35580,6 @@
     "_mm512_maskz_packs_epi32",
     "_mm512_maskz_packus_epi16",
     "_mm512_maskz_packus_epi32",
-    "_mm512_maskz_permute_pd",
-    "_mm512_maskz_permute_ps",
-    "_mm512_maskz_permutevar_pd",
-    "_mm512_maskz_permutevar_ps",
     "_mm512_maskz_permutex2var_epi16",
     "_mm512_maskz_permutex2var_epi32",
     "_mm512_maskz_permutex2var_epi64",
@@ -31631,8 +35855,6 @@
     "_mm512_sqrt_round_pd",
     "_mm512_sqrt_round_ph",
     "_mm512_sqrt_round_ps",
-    "_mm512_srav_epi16",
-    "_mm512_srlv_epi16",
     "_mm512_store_epi32",
     "_mm512_store_epi64",
     "_mm512_store_ph",
@@ -31777,24 +35999,14 @@
     "_mm_cvt_roundu64_sd",
     "_mm_cvt_roundu64_sh",
     "_mm_cvt_roundu64_ss",
-    "_mm_cvtepi16_epi8",
     "_mm_cvtepi16_ph",
-    "_mm_cvtepi32_epi16",
-    "_mm_cvtepi32_epi8",
     "_mm_cvtepi32_ph",
-    "_mm_cvtepi64_epi16",
-    "_mm_cvtepi64_epi32",
-    "_mm_cvtepi64_epi8",
-    "_mm_cvtepi64_pd",
     "_mm_cvtepi64_ph",
-    "_mm_cvtepi64_ps",
     "_mm_cvtepu16_ph",
     "_mm_cvtepu32_pd",
     "_mm_cvtepu32_ph",
     "_mm_cvtepu32_ps",
-    "_mm_cvtepu64_pd",
     "_mm_cvtepu64_ph",
-    "_mm_cvtepu64_ps",
     "_mm_cvti32_sd",
     "_mm_cvti32_sh",
     "_mm_cvti32_ss",
@@ -31805,9 +36017,6 @@
     "_mm_cvtneps_pbh",
     "_mm_cvtness_sbh",
     "_mm_cvtpbh_ps",
-    "_mm_cvtpd_epi64",
-    "_mm_cvtpd_epu32",
-    "_mm_cvtpd_epu64",
     "_mm_cvtpd_ph",
     "_mm_cvtph_epi16",
     "_mm_cvtph_epi32",
@@ -31816,21 +36025,12 @@
     "_mm_cvtph_epu32",
     "_mm_cvtph_epu64",
     "_mm_cvtph_pd",
-    "_mm_cvtps_epi64",
-    "_mm_cvtps_epu32",
-    "_mm_cvtps_epu64",
     "_mm_cvtsbh_ss",
     "_mm_cvtsd_i32",
     "_mm_cvtsd_i64",
     "_mm_cvtsd_sh",
     "_mm_cvtsd_u32",
     "_mm_cvtsd_u64",
-    "_mm_cvtsepi16_epi8",
-    "_mm_cvtsepi32_epi16",
-    "_mm_cvtsepi32_epi8",
-    "_mm_cvtsepi64_epi16",
-    "_mm_cvtsepi64_epi32",
-    "_mm_cvtsepi64_epi8",
     "_mm_cvtsh_h",
     "_mm_cvtsh_i32",
     "_mm_cvtsh_i64",
@@ -31861,18 +36061,12 @@
     "_mm_cvtt_roundss_si64",
     "_mm_cvtt_roundss_u32",
     "_mm_cvtt_roundss_u64",
-    "_mm_cvttpd_epi64",
-    "_mm_cvttpd_epu32",
-    "_mm_cvttpd_epu64",
     "_mm_cvttph_epi16",
     "_mm_cvttph_epi32",
     "_mm_cvttph_epi64",
     "_mm_cvttph_epu16",
     "_mm_cvttph_epu32",
     "_mm_cvttph_epu64",
-    "_mm_cvttps_epi64",
-    "_mm_cvttps_epu32",
-    "_mm_cvttps_epu64",
     "_mm_cvttsd_i32",
     "_mm_cvttsd_i64",
     "_mm_cvttsd_u32",
@@ -31891,12 +36085,6 @@
     "_mm_cvtu64_sd",
     "_mm_cvtu64_sh",
     "_mm_cvtu64_ss",
-    "_mm_cvtusepi16_epi8",
-    "_mm_cvtusepi32_epi16",
-    "_mm_cvtusepi32_epi8",
-    "_mm_cvtusepi64_epi16",
-    "_mm_cvtusepi64_epi32",
-    "_mm_cvtusepi64_epi8",
     "_mm_cvtxph_ps",
     "_mm_cvtxps_ph",
     "_mm_dbsad_epu8",
@@ -32166,23 +36354,15 @@
     "_mm_mask_cvt_roundss_sh",
     "_mm_mask_cvtepi16_epi32",
     "_mm_mask_cvtepi16_epi64",
-    "_mm_mask_cvtepi16_epi8",
     "_mm_mask_cvtepi16_ph",
     "_mm_mask_cvtepi16_storeu_epi8",
-    "_mm_mask_cvtepi32_epi16",
     "_mm_mask_cvtepi32_epi64",
-    "_mm_mask_cvtepi32_epi8",
     "_mm_mask_cvtepi32_pd",
     "_mm_mask_cvtepi32_ph",
     "_mm_mask_cvtepi32_ps",
     "_mm_mask_cvtepi32_storeu_epi16",
     "_mm_mask_cvtepi32_storeu_epi8",
-    "_mm_mask_cvtepi64_epi16",
-    "_mm_mask_cvtepi64_epi32",
-    "_mm_mask_cvtepi64_epi8",
-    "_mm_mask_cvtepi64_pd",
     "_mm_mask_cvtepi64_ph",
-    "_mm_mask_cvtepi64_ps",
     "_mm_mask_cvtepi64_storeu_epi16",
     "_mm_mask_cvtepi64_storeu_epi32",
     "_mm_mask_cvtepi64_storeu_epi8",
@@ -32196,9 +36376,7 @@
     "_mm_mask_cvtepu32_pd",
     "_mm_mask_cvtepu32_ph",
     "_mm_mask_cvtepu32_ps",
-    "_mm_mask_cvtepu64_pd",
     "_mm_mask_cvtepu64_ph",
-    "_mm_mask_cvtepu64_ps",
     "_mm_mask_cvtepu8_epi16",
     "_mm_mask_cvtepu8_epi32",
     "_mm_mask_cvtepu8_epi64",
@@ -32206,9 +36384,6 @@
     "_mm_mask_cvtneps_pbh",
     "_mm_mask_cvtpbh_ps",
     "_mm_mask_cvtpd_epi32",
-    "_mm_mask_cvtpd_epi64",
-    "_mm_mask_cvtpd_epu32",
-    "_mm_mask_cvtpd_epu64",
     "_mm_mask_cvtpd_ph",
     "_mm_mask_cvtpd_ps",
     "_mm_mask_cvtph_epi16",
@@ -32220,22 +36395,13 @@
     "_mm_mask_cvtph_pd",
     "_mm_mask_cvtph_ps",
     "_mm_mask_cvtps_epi32",
-    "_mm_mask_cvtps_epi64",
-    "_mm_mask_cvtps_epu32",
-    "_mm_mask_cvtps_epu64",
     "_mm_mask_cvtps_pd",
     "_mm_mask_cvtps_ph",
     "_mm_mask_cvtsd_sh",
     "_mm_mask_cvtsd_ss",
-    "_mm_mask_cvtsepi16_epi8",
     "_mm_mask_cvtsepi16_storeu_epi8",
-    "_mm_mask_cvtsepi32_epi16",
-    "_mm_mask_cvtsepi32_epi8",
     "_mm_mask_cvtsepi32_storeu_epi16",
     "_mm_mask_cvtsepi32_storeu_epi8",
-    "_mm_mask_cvtsepi64_epi16",
-    "_mm_mask_cvtsepi64_epi32",
-    "_mm_mask_cvtsepi64_epi8",
     "_mm_mask_cvtsepi64_storeu_epi16",
     "_mm_mask_cvtsepi64_storeu_epi32",
     "_mm_mask_cvtsepi64_storeu_epi8",
@@ -32244,9 +36410,6 @@
     "_mm_mask_cvtss_sd",
     "_mm_mask_cvtss_sh",
     "_mm_mask_cvttpd_epi32",
-    "_mm_mask_cvttpd_epi64",
-    "_mm_mask_cvttpd_epu32",
-    "_mm_mask_cvttpd_epu64",
     "_mm_mask_cvttph_epi16",
     "_mm_mask_cvttph_epi32",
     "_mm_mask_cvttph_epi64",
@@ -32254,18 +36417,9 @@
     "_mm_mask_cvttph_epu32",
     "_mm_mask_cvttph_epu64",
     "_mm_mask_cvttps_epi32",
-    "_mm_mask_cvttps_epi64",
-    "_mm_mask_cvttps_epu32",
-    "_mm_mask_cvttps_epu64",
-    "_mm_mask_cvtusepi16_epi8",
     "_mm_mask_cvtusepi16_storeu_epi8",
-    "_mm_mask_cvtusepi32_epi16",
-    "_mm_mask_cvtusepi32_epi8",
     "_mm_mask_cvtusepi32_storeu_epi16",
     "_mm_mask_cvtusepi32_storeu_epi8",
-    "_mm_mask_cvtusepi64_epi16",
-    "_mm_mask_cvtusepi64_epi32",
-    "_mm_mask_cvtusepi64_epi8",
     "_mm_mask_cvtusepi64_storeu_epi16",
     "_mm_mask_cvtusepi64_storeu_epi32",
     "_mm_mask_cvtusepi64_storeu_epi8",
@@ -32752,20 +36906,12 @@
     "_mm_maskz_cvt_roundss_sh",
     "_mm_maskz_cvtepi16_epi32",
     "_mm_maskz_cvtepi16_epi64",
-    "_mm_maskz_cvtepi16_epi8",
     "_mm_maskz_cvtepi16_ph",
-    "_mm_maskz_cvtepi32_epi16",
     "_mm_maskz_cvtepi32_epi64",
-    "_mm_maskz_cvtepi32_epi8",
     "_mm_maskz_cvtepi32_pd",
     "_mm_maskz_cvtepi32_ph",
     "_mm_maskz_cvtepi32_ps",
-    "_mm_maskz_cvtepi64_epi16",
-    "_mm_maskz_cvtepi64_epi32",
-    "_mm_maskz_cvtepi64_epi8",
-    "_mm_maskz_cvtepi64_pd",
     "_mm_maskz_cvtepi64_ph",
-    "_mm_maskz_cvtepi64_ps",
     "_mm_maskz_cvtepi8_epi16",
     "_mm_maskz_cvtepi8_epi32",
     "_mm_maskz_cvtepi8_epi64",
@@ -32776,9 +36922,7 @@
     "_mm_maskz_cvtepu32_pd",
     "_mm_maskz_cvtepu32_ph",
     "_mm_maskz_cvtepu32_ps",
-    "_mm_maskz_cvtepu64_pd",
     "_mm_maskz_cvtepu64_ph",
-    "_mm_maskz_cvtepu64_ps",
     "_mm_maskz_cvtepu8_epi16",
     "_mm_maskz_cvtepu8_epi32",
     "_mm_maskz_cvtepu8_epi64",
@@ -32786,9 +36930,6 @@
     "_mm_maskz_cvtneps_pbh",
     "_mm_maskz_cvtpbh_ps",
     "_mm_maskz_cvtpd_epi32",
-    "_mm_maskz_cvtpd_epi64",
-    "_mm_maskz_cvtpd_epu32",
-    "_mm_maskz_cvtpd_epu64",
     "_mm_maskz_cvtpd_ph",
     "_mm_maskz_cvtpd_ps",
     "_mm_maskz_cvtph_epi16",
@@ -32800,27 +36941,15 @@
     "_mm_maskz_cvtph_pd",
     "_mm_maskz_cvtph_ps",
     "_mm_maskz_cvtps_epi32",
-    "_mm_maskz_cvtps_epi64",
-    "_mm_maskz_cvtps_epu32",
-    "_mm_maskz_cvtps_epu64",
     "_mm_maskz_cvtps_pd",
     "_mm_maskz_cvtps_ph",
     "_mm_maskz_cvtsd_sh",
     "_mm_maskz_cvtsd_ss",
-    "_mm_maskz_cvtsepi16_epi8",
-    "_mm_maskz_cvtsepi32_epi16",
-    "_mm_maskz_cvtsepi32_epi8",
-    "_mm_maskz_cvtsepi64_epi16",
-    "_mm_maskz_cvtsepi64_epi32",
-    "_mm_maskz_cvtsepi64_epi8",
     "_mm_maskz_cvtsh_sd",
     "_mm_maskz_cvtsh_ss",
     "_mm_maskz_cvtss_sd",
     "_mm_maskz_cvtss_sh",
     "_mm_maskz_cvttpd_epi32",
-    "_mm_maskz_cvttpd_epi64",
-    "_mm_maskz_cvttpd_epu32",
-    "_mm_maskz_cvttpd_epu64",
     "_mm_maskz_cvttph_epi16",
     "_mm_maskz_cvttph_epi32",
     "_mm_maskz_cvttph_epi64",
@@ -32828,15 +36957,6 @@
     "_mm_maskz_cvttph_epu32",
     "_mm_maskz_cvttph_epu64",
     "_mm_maskz_cvttps_epi32",
-    "_mm_maskz_cvttps_epi64",
-    "_mm_maskz_cvttps_epu32",
-    "_mm_maskz_cvttps_epu64",
-    "_mm_maskz_cvtusepi16_epi8",
-    "_mm_maskz_cvtusepi32_epi16",
-    "_mm_maskz_cvtusepi32_epi8",
-    "_mm_maskz_cvtusepi64_epi16",
-    "_mm_maskz_cvtusepi64_epi32",
-    "_mm_maskz_cvtusepi64_epi8",
     "_mm_maskz_cvtxph_ps",
     "_mm_maskz_cvtxps_ph",
     "_mm_maskz_dbsad_epu8",
@@ -33434,5 +37554,5 @@
     "lcccsimd.h"
   ],
   "status": "inventory-only; no instruction/manual/runtime sign-off implied",
-  "unique_names": 1740
+  "unique_names": 2002
 }

@@ -1356,16 +1356,25 @@ _mm_maskstore_epi64(long long *__p, __m128i __m, __m128i __a)
 /* --- VPALIGNR: align and shuffle within/between 128-bit lanes --- */
 
 static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_alignr_epi8(__m256i __a, __m256i __b, int __imm)
+_mm256_alignr_epi8(__m256i __a, __m256i __b, const int __imm)
 {
-    __v32qi __x = (__v32qi)__a, __y = (__v32qi)__b;
-    int __n = __imm & 15;
-    __v32qi __r;
-    for (int __i = 0; __i < 32; __i++)
-        __r[__i] = (__i < __n) ? __y[__i + 16] : __x[__i - __n];
-    for (int __i = 0; __i < 16; __i++)
-        __r[16 + __i] = (__i < __n) ? __y[16 + __i] : __x[16 + __i - __n];
-    return (__m256i)__r;
+    /* VPALIGNR: per 128-bit lane, the 32-byte value (a:b) is shifted right by
+     * imm bytes, where b supplies the low 16 bytes.  A count of 32 or more
+     * yields zero. */
+    __m256i __r = {0};
+    const unsigned char *__pa = (const unsigned char *)&__a;
+    const unsigned char *__pb = (const unsigned char *)&__b;
+    unsigned char *__pr = (unsigned char *)&__r;
+    unsigned int __n = (unsigned char)__imm;
+    for (int __lane = 0; __lane < 32; __lane += 16)
+        for (int __j = 0; __j < 16; __j++) {
+            unsigned int __t = (unsigned int)__j + __n;
+            if (__t < 16)
+                __pr[__lane + __j] = __pb[__lane + __t];
+            else if (__t < 32)
+                __pr[__lane + __j] = __pa[__lane + __t - 16];
+        }
+    return __r;
 }
 
 /* VALIGND ymm (AVX512VL): the 8 dwords of __a:__b shifted right by
@@ -1778,15 +1787,20 @@ _mm256_popcnt_epi64(__m256i __a)
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_packus_epi32(__m256i __a, __m256i __b)
 {
-    __v8si __x = (__v8si)__a, __y = (__v8si)__b;
-    __v16hi __r;
-    for (int __i = 0; __i < 8; __i++) {
-        int __v = __x[__i];
-        __r[__i] = (__v > 65535) ? 65535 : ((__v < 0) ? 0 : (short)__v);
-        __v = __y[__i];
-        __r[__i + 8] = (__v > 65535) ? 65535 : ((__v < 0) ? 0 : (short)__v);
-    }
-    return (__m256i)__r;
+    /* VPACKUSDW: per 128-bit lane, four saturated dwords from a then four from
+     * b.  A negative signed input saturates to zero; above 65535, to 65535. */
+    __m256i __r = {0};
+    const int *__sa = (const int *)&__a;
+    const int *__sb = (const int *)&__b;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __lane = 0; __lane < 2; __lane++)
+        for (int __j = 0; __j < 4; __j++) {
+            int __va = __sa[4 * __lane + __j];
+            int __vb = __sb[4 * __lane + __j];
+            __d[8 * __lane + __j]     = (unsigned short)(__va < 0 ? 0 : (__va > 65535 ? 65535 : __va));
+            __d[8 * __lane + 4 + __j] = (unsigned short)(__vb < 0 ? 0 : (__vb > 65535 ? 65535 : __vb));
+        }
+    return __r;
 }
 
 /* --- Variable and immediate arithmetic shift right for 64-bit lanes.
@@ -1809,16 +1823,17 @@ _mm256_sra_epi64(__m256i __a, __m128i __count)
 }
 
 static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_srai_epi64(__m256i __a, int __imm)
+_mm256_srai_epi64(__m256i __a, unsigned int __imm)
 {
-    int __k = __imm & 63;
+    /* VPSRAQ by an immediate.  The count is unsigned; 64 or more fills each
+     * qword with its sign bit. */
     __v4di __x = (__v4di)__a;
     __v4di __r;
     for (int __i = 0; __i < 4; __i++) {
         if (__imm >= 64)
             __r[__i] = (__x[__i] < 0) ? -1 : 0;
         else
-            __r[__i] = __x[__i] >> __k;
+            __r[__i] = __x[__i] >> __imm;
     }
     return (__m256i)__r;
 }
@@ -1876,65 +1891,6 @@ _mm256_srav_epi64(__m256i __a, __m256i __count)
    These take __m256i input and produce __m256i output.  Only the low
    bytes of the result contain meaningful data; the rest is zeroed. --- */
 
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtepi16_epi8(__m256i __a)
-{
-    __v16hi __x = (__v16hi)__a;
-    __v32qi __r = {0};
-    for (int __i = 0; __i < 16; __i++)
-        __r[__i] = (char)(signed char)(short)__x[__i];
-    return (__m256i)__r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtepi32_epi16(__m256i __a)
-{
-    __v8si __x = (__v8si)__a;
-    __v16hi __r = {0};
-    for (int __i = 0; __i < 8; __i++)
-        __r[__i] = (short)__x[__i];
-    return (__m256i)__r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtepi32_epi8(__m256i __a)
-{
-    __v8si __x = (__v8si)__a;
-    __v32qi __r = {0};
-    for (int __i = 0; __i < 4; __i++)
-        __r[__i] = (char)(signed char)__x[__i];
-    return (__m256i)__r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtepi64_epi16(__m256i __a)
-{
-    __v4di __x = (__v4di)__a;
-    __v16hi __r = {0};
-    for (int __i = 0; __i < 2; __i++)
-        __r[__i] = (short)__x[__i];
-    return (__m256i)__r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtepi64_epi32(__m256i __a)
-{
-    __v4di __x = (__v4di)__a;
-    __v8si __r = {0};
-    for (int __i = 0; __i < 2; __i++)
-        __r[__i] = (int)__x[__i];
-    return (__m256i)__r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtepi64_epi8(__m256i __a)
-{
-    __v4di __x = (__v4di)__a;
-    __v32qi __r = {0};
-    __r[0] = (char)(signed char)__x[0];
-    return (__m256i)__r;
-}
-
 /* --- Saturating signed conversions ---
 
    _mm256_cvtsepi16_epi8: 16 x i16 -> 16 x i8 (saturate to [-128, 127])
@@ -1944,77 +1900,6 @@ _mm256_cvtepi64_epi8(__m256i __a)
    _mm256_cvtsepi64_epi32: 4 x i64 -> 2 x i32 (saturate to [-2^31, 2^31-1])
    _mm256_cvtsepi64_epi8:  4 x i64 -> 1 x i8  (saturate to [-128, 127]) --- */
 
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtsepi16_epi8(__m256i __a)
-{
-    __v16hi __x = (__v16hi)__a;
-    __v32qi __r = {0};
-    for (int __i = 0; __i < 16; __i++) {
-        int __v = __x[__i];
-        __r[__i] = (__v > 127) ? 127 : ((__v < -128) ? -128 : (char)__v);
-    }
-    return (__m256i)__r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtsepi32_epi16(__m256i __a)
-{
-    __v8si __x = (__v8si)__a;
-    __v16hi __r = {0};
-    for (int __i = 0; __i < 8; __i++) {
-        int __v = __x[__i];
-        __r[__i] = (__v > 32767) ? 32767 : ((__v < -32768) ? -32768 : (short)__v);
-    }
-    return (__m256i)__r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtsepi32_epi8(__m256i __a)
-{
-    __v8si __x = (__v8si)__a;
-    __v32qi __r = {0};
-    for (int __i = 0; __i < 4; __i++) {
-        int __v = __x[__i];
-        __r[__i] = (__v > 127) ? 127 : ((__v < -128) ? -128 : (char)__v);
-    }
-    return (__m256i)__r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtsepi64_epi16(__m256i __a)
-{
-    __v4di __x = (__v4di)__a;
-    __v16hi __r = {0};
-    for (int __i = 0; __i < 2; __i++) {
-        long long __v = __x[__i];
-        __r[__i] = (__v > 32767) ? 32767 : ((__v < -32768) ? -32768 : (short)__v);
-    }
-    return (__m256i)__r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtsepi64_epi32(__m256i __a)
-{
-    __v4di __x = (__v4di)__a;
-    __v8si __r = {0};
-    for (int __i = 0; __i < 2; __i++) {
-        long long __v = __x[__i];
-        __r[__i] = (__v > 2147483647LL) ? 2147483647 :
-                   (__v < -2147483648LL) ? -2147483648 : (int)__v;
-    }
-    return (__m256i)__r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtsepi64_epi8(__m256i __a)
-{
-    __v4di __x = (__v4di)__a;
-    __v32qi __r = {0};
-    long long __v = __x[0];
-    __r[0] = (__v > 127) ? 127 : ((__v < -128) ? -128 : (char)__v);
-    return (__m256i)__r;
-}
-
 /* --- Saturating unsigned conversions ---
 
    _mm256_cvtusepi16_epi8: 16 x i16 -> 16 x u8 (saturate to [0, 255])
@@ -2023,76 +1908,6 @@ _mm256_cvtsepi64_epi8(__m256i __a)
    _mm256_cvtusepi64_epi16: 4 x i64 -> 2 x u16 (saturate to [0, 65535])
    _mm256_cvtusepi64_epi32: 4 x i64 -> 2 x u32 (saturate to [0, 2^32-1])
    _mm256_cvtusepi64_epi8:  4 x i64 -> 1 x u8  (saturate to [0, 255]) --- */
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtusepi16_epi8(__m256i __a)
-{
-    __v16hi __x = (__v16hi)__a;
-    __v32qi __r = {0};
-    for (int __i = 0; __i < 16; __i++) {
-        int __v = __x[__i];
-        __r[__i] = (__v > 255) ? 255 : ((__v < 0) ? 0 : (char)(unsigned char)__v);
-    }
-    return (__m256i)__r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtusepi32_epi16(__m256i __a)
-{
-    __v8si __x = (__v8si)__a;
-    __v16hi __r = {0};
-    for (int __i = 0; __i < 8; __i++) {
-        int __v = __x[__i];
-        __r[__i] = (__v > 65535) ? 65535 : ((__v < 0) ? 0 : (short)(unsigned short)__v);
-    }
-    return (__m256i)__r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtusepi32_epi8(__m256i __a)
-{
-    __v8si __x = (__v8si)__a;
-    __v32qi __r = {0};
-    for (int __i = 0; __i < 4; __i++) {
-        int __v = __x[__i];
-        __r[__i] = (__v > 255) ? 255 : ((__v < 0) ? 0 : (char)(unsigned char)__v);
-    }
-    return (__m256i)__r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtusepi64_epi16(__m256i __a)
-{
-    __v4di __x = (__v4di)__a;
-    __v16hi __r = {0};
-    for (int __i = 0; __i < 2; __i++) {
-        long long __v = __x[__i];
-        __r[__i] = (__v > 65535) ? 65535 : ((__v < 0) ? 0 : (short)(unsigned short)__v);
-    }
-    return (__m256i)__r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtusepi64_epi32(__m256i __a)
-{
-    __v4di __x = (__v4di)__a;
-    __v8si __r = {0};
-    for (int __i = 0; __i < 2; __i++) {
-        unsigned long long __v = (unsigned long long)__x[__i];
-        __r[__i] = (__v > 0xFFFFFFFFULL) ? -1 : (int)__v;
-    }
-    return (__m256i)__r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtusepi64_epi8(__m256i __a)
-{
-    __v4di __x = (__v4di)__a;
-    __v32qi __r = {0};
-    long long __v = __x[0];
-    __r[0] = (__v > 255) ? 255 : ((__v < 0) ? 0 : (char)(unsigned char)__v);
-    return (__m256i)__r;
-}
 
 
 
@@ -2126,25 +1941,6 @@ _mm256_broadcast_f64x2(__m128d __a)
 
 
 /* Convert */
-static __inline__ __m256d __attribute__((__always_inline__))
-_mm256_cvtepi64_pd(__m256i __a)
-{
-    __m256d __r;
-    long long *__p = (long long *)&__a;
-    for (int __i = 0; __i < 4; __i++)
-        __r[__i] = (double)__p[__i];
-    return __r;
-}
-
-static __inline__ __m256 __attribute__((__always_inline__))
-_mm256_cvtepi64_ps(__m256i __a)
-{
-    __m256 __r;
-    long long *__p = (long long *)&__a;
-    for (int __i = 0; __i < 4; __i++)
-        __r[__i] = (float)__p[__i];
-    return __r;
-}
 
 static __inline__ __m256d __attribute__((__always_inline__))
 _mm256_cvtepu32_pd(__m256i __a)
@@ -2163,142 +1959,6 @@ _mm256_cvtepu32_ps(__m256i __a)
     unsigned int *__p = (unsigned int *)&__a;
     for (int __i = 0; __i < 8; __i++)
         __r[__i] = (float)__p[__i];
-    return __r;
-}
-
-static __inline__ __m256d __attribute__((__always_inline__))
-_mm256_cvtepu64_pd(__m256i __a)
-{
-    __m256d __r;
-    unsigned long long *__p = (unsigned long long *)&__a;
-    for (int __i = 0; __i < 4; __i++)
-        __r[__i] = (double)__p[__i];
-    return __r;
-}
-
-static __inline__ __m256 __attribute__((__always_inline__))
-_mm256_cvtepu64_ps(__m256i __a)
-{
-    __m256 __r;
-    unsigned long long *__p = (unsigned long long *)&__a;
-    for (int __i = 0; __i < 4; __i++)
-        __r[__i] = (float)__p[__i];
-    return __r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtpd_epi64(__m256d __a)
-{
-    __m256i __r;
-    for (int __i = 0; __i < 4; __i++)
-        ((long long *)&__r)[__i] = (long long)__a[__i];
-    return __r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtpd_epu32(__m256d __a)
-{
-    __m256i __r;
-    unsigned int *__p = (unsigned int *)&__r;
-    for (int __i = 0; __i < 4; __i++) {
-        __p[__i * 2] = (unsigned int)__a[__i];
-        __p[__i * 2 + 1] = 0;
-    }
-    return __r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtpd_epu64(__m256d __a)
-{
-    __m256i __r;
-    for (int __i = 0; __i < 4; __i++)
-        ((unsigned long long *)&__r)[__i] = (unsigned long long)__a[__i];
-    return __r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtps_epi64(__m256 __a)
-{
-    __m256i __r;
-    for (int __i = 0; __i < 4; __i++)
-        ((long long *)&__r)[__i] = (long long)__a[__i];
-    return __r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtps_epu32(__m256 __a)
-{
-    __m256i __r;
-    unsigned int *__p = (unsigned int *)&__r;
-    for (int __i = 0; __i < 8; __i++)
-        __p[__i] = (unsigned int)__a[__i];
-    return __r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvtps_epu64(__m256 __a)
-{
-    __m256i __r;
-    for (int __i = 0; __i < 4; __i++)
-        ((unsigned long long *)&__r)[__i] = (unsigned long long)__a[__i];
-    return __r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvttpd_epi64(__m256d __a)
-{
-    __m256i __r;
-    for (int __i = 0; __i < 4; __i++)
-        ((long long *)&__r)[__i] = (long long)__a[__i];
-    return __r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvttpd_epu32(__m256d __a)
-{
-    __m256i __r;
-    unsigned int *__p = (unsigned int *)&__r;
-    for (int __i = 0; __i < 4; __i++) {
-        __p[__i * 2] = (unsigned int)__a[__i];
-        __p[__i * 2 + 1] = 0;
-    }
-    return __r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvttpd_epu64(__m256d __a)
-{
-    __m256i __r;
-    for (int __i = 0; __i < 4; __i++)
-        ((unsigned long long *)&__r)[__i] = (unsigned long long)__a[__i];
-    return __r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvttps_epi64(__m256 __a)
-{
-    __m256i __r;
-    for (int __i = 0; __i < 4; __i++)
-        ((long long *)&__r)[__i] = (long long)__a[__i];
-    return __r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvttps_epu32(__m256 __a)
-{
-    __m256i __r;
-    unsigned int *__p = (unsigned int *)&__r;
-    for (int __i = 0; __i < 8; __i++)
-        __p[__i] = (unsigned int)__a[__i];
-    return __r;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_cvttps_epu64(__m256 __a)
-{
-    __m256i __r;
-    for (int __i = 0; __i < 4; __i++)
-        ((unsigned long long *)&__r)[__i] = (unsigned long long)__a[__i];
     return __r;
 }
 
@@ -2351,62 +2011,81 @@ _mm256_permutevar8x32_ps(__m256 __a, __m256i __v)
 }
 
 static __inline__ __m256 __attribute__((__always_inline__))
-_mm256_shuffle_f32x4(__m256 __a, __m256 __b, int __imm)
+_mm256_shuffle_f32x4(__m256 __a, __m256 __b, const int __imm)
 {
-    __m256 __r;
-    /* Each 128-bit lane: pick 4 from a (bit 0) or b (bit 1) */
-    for (int __lane = 0; __lane < 2; __lane++) {
-        int __base = __lane * 4;
-        int __use_a = (__imm >> __lane) & 1;
-        const float *__src = __use_a ? (const float *)&__a : (const float *)&__b;
-        __r[__base + 0] = __src[0];
-        __r[__base + 1] = __src[1];
-        __r[__base + 2] = __src[2];
-        __r[__base + 3] = __src[3];
+    /* 128-bit lane shuffle.  Lanes 0..1 select from a, lanes 2..3 from b (or
+     * lanes 0..1 from a and 1 from b for the 256-bit forms); each selector
+     * picks a lane of its source.  Lane width is 16 bytes for every element
+     * type of this family. */
+    __m256 __r = {0};
+    int __s0 = __imm & 1;
+    int __s1 = (__imm >> 1) & 1;
+    const unsigned char *__pa = (const unsigned char *)&__a;
+    const unsigned char *__pb = (const unsigned char *)&__b;
+    unsigned char *__pr = (unsigned char *)&__r;
+    for (int __b = 0; __b < 16; __b++) {
+        __pr[__b]      = __pa[16 * __s0 + __b];
+        __pr[16 + __b] = __pb[16 * __s1 + __b];
     }
     return __r;
 }
 
 static __inline__ __m256d __attribute__((__always_inline__))
-_mm256_shuffle_f64x2(__m256d __a, __m256d __b, int __imm)
+_mm256_shuffle_f64x2(__m256d __a, __m256d __b, const int __imm)
 {
-    __m256d __r;
-    for (int __lane = 0; __lane < 2; __lane++) {
-        int __base = __lane * 2;
-        int __use_a = (__imm >> __lane) & 1;
-        const double *__src = __use_a ? (const double *)&__a : (const double *)&__b;
-        __r[__base + 0] = __src[0];
-        __r[__base + 1] = __src[1];
+    /* 128-bit lane shuffle.  Lanes 0..1 select from a, lanes 2..3 from b (or
+     * lanes 0..1 from a and 1 from b for the 256-bit forms); each selector
+     * picks a lane of its source.  Lane width is 16 bytes for every element
+     * type of this family. */
+    __m256d __r = {0};
+    int __s0 = __imm & 1;
+    int __s1 = (__imm >> 1) & 1;
+    const unsigned char *__pa = (const unsigned char *)&__a;
+    const unsigned char *__pb = (const unsigned char *)&__b;
+    unsigned char *__pr = (unsigned char *)&__r;
+    for (int __b = 0; __b < 16; __b++) {
+        __pr[__b]      = __pa[16 * __s0 + __b];
+        __pr[16 + __b] = __pb[16 * __s1 + __b];
     }
     return __r;
 }
 
 static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_shuffle_i32x4(__m256i __a, __m256i __b, int __imm)
+_mm256_shuffle_i32x4(__m256i __a, __m256i __b, const int __imm)
 {
-    __m256i __r;
-    for (int __lane = 0; __lane < 2; __lane++) {
-        int __base = __lane * 4;
-        int __use_a = (__imm >> __lane) & 1;
-        const int *__src = __use_a ? (const int *)&__a : (const int *)&__b;
-        __r[__base + 0] = __src[0];
-        __r[__base + 1] = __src[1];
-        __r[__base + 2] = __src[2];
-        __r[__base + 3] = __src[3];
+    /* 128-bit lane shuffle.  Lanes 0..1 select from a, lanes 2..3 from b (or
+     * lanes 0..1 from a and 1 from b for the 256-bit forms); each selector
+     * picks a lane of its source.  Lane width is 16 bytes for every element
+     * type of this family. */
+    __m256i __r = {0};
+    int __s0 = __imm & 1;
+    int __s1 = (__imm >> 1) & 1;
+    const unsigned char *__pa = (const unsigned char *)&__a;
+    const unsigned char *__pb = (const unsigned char *)&__b;
+    unsigned char *__pr = (unsigned char *)&__r;
+    for (int __b = 0; __b < 16; __b++) {
+        __pr[__b]      = __pa[16 * __s0 + __b];
+        __pr[16 + __b] = __pb[16 * __s1 + __b];
     }
     return __r;
 }
 
 static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_shuffle_i64x2(__m256i __a, __m256i __b, int __imm)
+_mm256_shuffle_i64x2(__m256i __a, __m256i __b, const int __imm)
 {
-    __m256i __r;
-    for (int __lane = 0; __lane < 2; __lane++) {
-        int __base = __lane * 2;
-        int __use_a = (__imm >> __lane) & 1;
-        const long long *__src = __use_a ? (const long long *)&__a : (const long long *)&__b;
-        __r[__base + 0] = __src[0];
-        __r[__base + 1] = __src[1];
+    /* 128-bit lane shuffle.  Lanes 0..1 select from a, lanes 2..3 from b (or
+     * lanes 0..1 from a and 1 from b for the 256-bit forms); each selector
+     * picks a lane of its source.  Lane width is 16 bytes for every element
+     * type of this family. */
+    __m256i __r = {0};
+    int __s0 = __imm & 1;
+    int __s1 = (__imm >> 1) & 1;
+    const unsigned char *__pa = (const unsigned char *)&__a;
+    const unsigned char *__pb = (const unsigned char *)&__b;
+    unsigned char *__pr = (unsigned char *)&__r;
+    for (int __b = 0; __b < 16; __b++) {
+        __pr[__b]      = __pa[16 * __s0 + __b];
+        __pr[16 + __b] = __pb[16 * __s1 + __b];
     }
     return __r;
 }

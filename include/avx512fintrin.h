@@ -120,87 +120,44 @@ _mm512_store_pd(void *__p, __m512d __a)
 static __inline__ __m512 __attribute__((__always_inline__, __artificial__))
 _mm512_mask_loadu_ps(__m512 __src, __mmask16 __k, void const *__p)
 {
-    __m512 __r = *(__m512 *)(__lccc_simd512_i_vmovdqu64_load(0, __p));
-    __m512i __ri = (__m512i)__r;
-    __m512i __si = (__m512i)__src;
-    __m512i __m;
-    unsigned long long *__pm = (unsigned long long *)&__m;
-    __pm[0] = (__k & 0x0001u) ? ~0ULL : 0ULL;
-    __pm[1] = (__k & 0x0002u) ? ~0ULL : 0ULL;
-    __pm[2] = (__k & 0x0004u) ? ~0ULL : 0ULL;
-    __pm[3] = (__k & 0x0008u) ? ~0ULL : 0ULL;
-    __pm[4] = (__k & 0x0010u) ? ~0ULL : 0ULL;
-    __pm[5] = (__k & 0x0020u) ? ~0ULL : 0ULL;
-    __pm[6] = (__k & 0x0040u) ? ~0ULL : 0ULL;
-    __pm[7] = (__k & 0x0080u) ? ~0ULL : 0ULL;
-    return (__m512)((__m512i)(__ri & __m) | (__m512i)(__si & ~__m));
+    /* Only the selected elements are read: a whole-vector load could fault on
+     * memory the mask excludes. */
+    __m512 __r = __src;
+    const float *__f = (const float *)__p;
+    for (int __i = 0; __i < 16; __i++)
+        if ((__k >> __i) & 1)
+            __r[__i] = __f[__i];
+    return __r;
 }
 
 static __inline__ __m512d __attribute__((__always_inline__, __artificial__))
 _mm512_mask_loadu_pd(__m512d __src, __mmask8 __k, void const *__p)
 {
-    __m512d __r = *(__m512d *)(__lccc_simd512_i_vmovdqu64_load(0, __p));
-    __m512i __ri = (__m512i)__r;
-    __m512i __si = (__m512i)__src;
-    __m512i __m;
-    unsigned long long *__pm = (unsigned long long *)&__m;
-    __pm[0] = (__k & 0x01ull) ? ~0ULL : 0ULL;
-    __pm[1] = (__k & 0x02ull) ? ~0ULL : 0ULL;
-    __pm[2] = (__k & 0x04ull) ? ~0ULL : 0ULL;
-    __pm[3] = (__k & 0x08ull) ? ~0ULL : 0ULL;
-    __pm[4] = (__k & 0x10ull) ? ~0ULL : 0ULL;
-    __pm[5] = (__k & 0x20ull) ? ~0ULL : 0ULL;
-    __pm[6] = (__k & 0x40ull) ? ~0ULL : 0ULL;
-    __pm[7] = (__k & 0x80ull) ? ~0ULL : 0ULL;
-    return (__m512d)((__m512i)(__ri & __m) | (__m512i)(__si & ~__m));
+    __m512d __r = __src;
+    const double *__f = (const double *)__p;
+    for (int __i = 0; __i < 8; __i++)
+        if ((__k >> __i) & 1)
+            __r[__i] = __f[__i];
+    return __r;
 }
 
 static __inline__ void __attribute__((__always_inline__, __artificial__))
 _mm512_mask_storeu_ps(void *__p, __mmask16 __k, __m512 __a)
 {
-    __m512 __old = _mm512_loadu_ps(__p);
-    __m512i __ai = (__m512i)__a;
-    __m512i __oi = (__m512i)__old;
-    __m512i __m;
-    unsigned long long *__pm = (unsigned long long *)&__m;
-    __pm[0] = (__k & 0x0001u) ? ~0ULL : 0ULL;
-    __pm[1] = (__k & 0x0002u) ? ~0ULL : 0ULL;
-    __pm[2] = (__k & 0x0004u) ? ~0ULL : 0ULL;
-    __pm[3] = (__k & 0x0008u) ? ~0ULL : 0ULL;
-    __pm[4] = (__k & 0x0010u) ? ~0ULL : 0ULL;
-    __pm[5] = (__k & 0x0020u) ? ~0ULL : 0ULL;
-    __pm[6] = (__k & 0x0040u) ? ~0ULL : 0ULL;
-    __pm[7] = (__k & 0x0080u) ? ~0ULL : 0ULL;
-    __pm[8] = (__k & 0x0100u) ? ~0ULL : 0ULL;
-    __pm[9] = (__k & 0x0200u) ? ~0ULL : 0ULL;
-    __pm[10] = (__k & 0x0400u) ? ~0ULL : 0ULL;
-    __pm[11] = (__k & 0x0800u) ? ~0ULL : 0ULL;
-    __pm[12] = (__k & 0x1000u) ? ~0ULL : 0ULL;
-    __pm[13] = (__k & 0x2000u) ? ~0ULL : 0ULL;
-    __pm[14] = (__k & 0x4000u) ? ~0ULL : 0ULL;
-    __pm[15] = (__k & 0x8000u) ? ~0ULL : 0ULL;
-    __lccc_simd512_i_vmovdqu64_store(0, __p,
-                                     (__m512i)((__m512i)(__ai & __m) | (__m512i)(__oi & ~__m)));
+    /* Only the selected elements are written, and only those are read. */
+    float *__f = (float *)__p;
+    for (int __i = 0; __i < 16; __i++)
+        if ((__k >> __i) & 1)
+            __f[__i] = __a[__i];
 }
 
 static __inline__ void __attribute__((__always_inline__, __artificial__))
 _mm512_mask_storeu_pd(void *__p, __mmask8 __k, __m512d __a)
 {
-    __m512d __old = _mm512_loadu_pd(__p);
-    __m512i __ai = (__m512i)__a;
-    __m512i __oi = (__m512i)__old;
-    __m512i __m;
-    unsigned long long *__pm = (unsigned long long *)&__m;
-    __pm[0] = (__k & 0x01ull) ? ~0ULL : 0ULL;
-    __pm[1] = (__k & 0x02ull) ? ~0ULL : 0ULL;
-    __pm[2] = (__k & 0x04ull) ? ~0ULL : 0ULL;
-    __pm[3] = (__k & 0x08ull) ? ~0ULL : 0ULL;
-    __pm[4] = (__k & 0x10ull) ? ~0ULL : 0ULL;
-    __pm[5] = (__k & 0x20ull) ? ~0ULL : 0ULL;
-    __pm[6] = (__k & 0x40ull) ? ~0ULL : 0ULL;
-    __pm[7] = (__k & 0x80ull) ? ~0ULL : 0ULL;
-    __lccc_simd512_i_vmovdqu64_store(0, __p,
-                                     (__m512i)((__m512i)(__ai & __m) | (__m512i)(__oi & ~__m)));
+    double *__f = (double *)__p;
+    for (int __i = 0; __i < 8; __i++)
+        if ((__k >> __i) & 1)
+            __f[__i] = __a[__i];
 }
 
 /* ---- Masked zeroing load/store ----
@@ -209,45 +166,23 @@ _mm512_mask_storeu_pd(void *__p, __mmask8 __k, __m512d __a)
 static __inline__ __m512 __attribute__((__always_inline__, __artificial__))
 _mm512_maskz_loadu_ps(__mmask16 __k, void const *__p)
 {
-    __m512 __r = _mm512_loadu_ps(__p);
-    __m512i __ri = (__m512i)__r;
-    __m512i __m;
-    unsigned long long *__pm = (unsigned long long *)&__m;
-    __pm[0] = (__k & 0x0001u) ? ~0ULL : 0ULL;
-    __pm[1] = (__k & 0x0002u) ? ~0ULL : 0ULL;
-    __pm[2] = (__k & 0x0004u) ? ~0ULL : 0ULL;
-    __pm[3] = (__k & 0x0008u) ? ~0ULL : 0ULL;
-    __pm[4] = (__k & 0x0010u) ? ~0ULL : 0ULL;
-    __pm[5] = (__k & 0x0020u) ? ~0ULL : 0ULL;
-    __pm[6] = (__k & 0x0040u) ? ~0ULL : 0ULL;
-    __pm[7] = (__k & 0x0080u) ? ~0ULL : 0ULL;
-    __pm[8] = (__k & 0x0100u) ? ~0ULL : 0ULL;
-    __pm[9] = (__k & 0x0200u) ? ~0ULL : 0ULL;
-    __pm[10] = (__k & 0x0400u) ? ~0ULL : 0ULL;
-    __pm[11] = (__k & 0x0800u) ? ~0ULL : 0ULL;
-    __pm[12] = (__k & 0x1000u) ? ~0ULL : 0ULL;
-    __pm[13] = (__k & 0x2000u) ? ~0ULL : 0ULL;
-    __pm[14] = (__k & 0x4000u) ? ~0ULL : 0ULL;
-    __pm[15] = (__k & 0x8000u) ? ~0ULL : 0ULL;
-    return (__m512)(__ri & (__m512i)(__m512d)__m);
+    __m512 __r = {0};
+    const float *__f = (const float *)__p;
+    for (int __i = 0; __i < 16; __i++)
+        if ((__k >> __i) & 1)
+            __r[__i] = __f[__i];
+    return __r;
 }
 
 static __inline__ __m512d __attribute__((__always_inline__, __artificial__))
 _mm512_maskz_loadu_pd(__mmask8 __k, void const *__p)
 {
-    __m512d __r = _mm512_loadu_pd(__p);
-    __m512i __ri = (__m512i)__r;
-    __m512i __m;
-    unsigned long long *__pm = (unsigned long long *)&__m;
-    __pm[0] = (__k & 0x01ull) ? ~0ULL : 0ULL;
-    __pm[1] = (__k & 0x02ull) ? ~0ULL : 0ULL;
-    __pm[2] = (__k & 0x04ull) ? ~0ULL : 0ULL;
-    __pm[3] = (__k & 0x08ull) ? ~0ULL : 0ULL;
-    __pm[4] = (__k & 0x10ull) ? ~0ULL : 0ULL;
-    __pm[5] = (__k & 0x20ull) ? ~0ULL : 0ULL;
-    __pm[6] = (__k & 0x40ull) ? ~0ULL : 0ULL;
-    __pm[7] = (__k & 0x80ull) ? ~0ULL : 0ULL;
-    return (__m512d)(__ri & (__m512i)(__m512d)__m);
+    __m512d __r = {0};
+    const double *__f = (const double *)__p;
+    for (int __i = 0; __i < 8; __i++)
+        if ((__k >> __i) & 1)
+            __r[__i] = __f[__i];
+    return __r;
 }
 
 static __inline__ void __attribute__((__always_inline__, __artificial__))
@@ -398,15 +333,16 @@ _mm512_set1_pd(double __a)
 }
 
 static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_set_epi16(short __e15, short __e14, short __e13, short __e12,
-                 short __e11, short __e10, short __e9, short __e8,
-                 short __e7, short __e6, short __e5, short __e4,
-                 short __e3, short __e2, short __e1, short __e0,
-                 short __e31, short __e30, short __e29, short __e28,
+_mm512_set_epi16(short __e31, short __e30, short __e29, short __e28,
                  short __e27, short __e26, short __e25, short __e24,
                  short __e23, short __e22, short __e21, short __e20,
-                 short __e19, short __e18, short __e17, short __e16)
+                 short __e19, short __e18, short __e17, short __e16,
+                 short __e15, short __e14, short __e13, short __e12,
+                 short __e11, short __e10, short __e9, short __e8,
+                 short __e7, short __e6, short __e5, short __e4,
+                 short __e3, short __e2, short __e1, short __e0)
 {
+    /* Argument order is highest element first, as in GCC: __e31 is element 31. */
     return (__m512i)(__v32hi){ __e0,  __e1,  __e2,  __e3,  __e4,  __e5,  __e6,  __e7,
                                __e8,  __e9,  __e10, __e11, __e12, __e13, __e14, __e15,
                                __e16, __e17, __e18, __e19, __e20, __e21, __e22, __e23,
@@ -631,15 +567,25 @@ _mm512_castsi512_ps(__m512i __a)
 static __inline__ __m512d __attribute__((__always_inline__))
 _mm512_castpd128_pd512(__m128d __a)
 {
-    return (__m512d){ __a[0], __a[1], __a[0], __a[1],
-                      __a[0], __a[1], __a[0], __a[1] };
+    /* The low elements are the source; the upper elements are zero. */
+    __m512d __r = {0};
+    const double *__s = (const double *)&__a;
+    double *__d = (double *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        __d[__i] = __s[__i];
+    return __r;
 }
 
 static __inline__ __m512d __attribute__((__always_inline__))
 _mm512_castpd256_pd512(__m256d __a)
 {
-    return (__m512d){ __a[0], __a[1], __a[2], __a[3],
-                      __a[0], __a[1], __a[2], __a[3] };
+    /* The low elements are the source; the upper elements are zero. */
+    __m512d __r = {0};
+    const double *__s = (const double *)&__a;
+    double *__d = (double *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        __d[__i] = __s[__i];
+    return __r;
 }
 
 static __inline__ __m128d __attribute__((__always_inline__))
@@ -657,17 +603,25 @@ _mm512_castpd512_pd256(__m512d __a)
 static __inline__ __m512 __attribute__((__always_inline__))
 _mm512_castps128_ps512(__m128 __a)
 {
-    return (__m512){ __a[0], __a[1], __a[2], __a[3],
-                     __a[0], __a[1], __a[2], __a[3],
-                     __a[0], __a[1], __a[2], __a[3],
-                     __a[0], __a[1], __a[2], __a[3] };
+    /* The low elements are the source; the upper elements are zero. */
+    __m512 __r = {0};
+    const float *__s = (const float *)&__a;
+    float *__d = (float *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        __d[__i] = __s[__i];
+    return __r;
 }
 
 static __inline__ __m512 __attribute__((__always_inline__))
 _mm512_castps256_ps512(__m256 __a)
 {
-    return (__m512){ __a[0], __a[1], __a[2], __a[3], __a[4], __a[5], __a[6], __a[7],
-                     __a[0], __a[1], __a[2], __a[3], __a[4], __a[5], __a[6], __a[7] };
+    /* The low elements are the source; the upper elements are zero. */
+    __m512 __r = {0};
+    const float *__s = (const float *)&__a;
+    float *__d = (float *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        __d[__i] = __s[__i];
+    return __r;
 }
 
 static __inline__ __m128 __attribute__((__always_inline__))
@@ -900,25 +854,21 @@ _mm512_and_ps(__m512 __a, __m512 __b)
 static __inline__ __m512d __attribute__((__always_inline__))
 _mm512_abs_pd(__m512d __a)
 {
-    /* Sign-mask: clear bit 63 of each double (0x7fffffffffffffff) */
-    return _mm512_and_pd(__a, (__m512d){
-        0x7fffffffffffffffULL, 0x7fffffffffffffffULL,
-        0x7fffffffffffffffULL, 0x7fffffffffffffffULL,
-        0x7fffffffffffffffULL, 0x7fffffffffffffffULL,
-        0x7fffffffffffffffULL, 0x7fffffffffffffffULL
-    });
+    /* Clear the sign bit of each double.  The mask is an integer bit pattern,
+     * so it is built as integers and reinterpreted, never converted. */
+    return (__m512d)((__v8di)__a & (__v8di){
+        0x7fffffffffffffffLL, 0x7fffffffffffffffLL, 0x7fffffffffffffffLL, 0x7fffffffffffffffLL,
+        0x7fffffffffffffffLL, 0x7fffffffffffffffLL, 0x7fffffffffffffffLL, 0x7fffffffffffffffLL});
 }
 
 static __inline__ __m512 __attribute__((__always_inline__))
 _mm512_abs_ps(__m512 __a)
 {
-    /* Sign-mask: clear bit 31 of each float (0x7fffffff) */
-    return _mm512_and_ps(__a, (__m512){
+    return (__m512)((__v16si)__a & (__v16si){
         0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff,
         0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff,
         0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff,
-        0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff
-    });
+        0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff});
 }
 
 /* =========================================================================
@@ -1029,10 +979,15 @@ _mm512_broadcast_i32x4(__m128i __a)
 }
 
 static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_broadcast_i64x4(__m128i __a)
+_mm512_broadcast_i64x4(__m256i __a)
 {
-    return (__m512i){ __a[0], __a[1], __a[0], __a[1],
-                      __a[0], __a[1], __a[0], __a[1] };
+    /* Four qwords repeated twice: the 256-bit source is the whole pattern. */
+    __m512i __r = {0};
+    const long long *__s = (const long long *)&__a;
+    long long *__d = (long long *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        __d[__i] = __s[__i & 3];
+    return __r;
 }
 
 static __inline__ __m512i __attribute__((__always_inline__))
@@ -1061,39 +1016,23 @@ _mm512_broadcast_f64x2(__m128d __a)
 static __inline__ __m512i __attribute__((__always_inline__))
 _mm512_broadcastmb_epi64(__mmask8 __k)
 {
-    return (__m512i)(__v8di){
-        (__k & 0x01ull) ? ~0LL : 0LL,
-        (__k & 0x02ull) ? ~0LL : 0LL,
-        (__k & 0x04ull) ? ~0LL : 0LL,
-        (__k & 0x08ull) ? ~0LL : 0LL,
-        (__k & 0x10ull) ? ~0LL : 0LL,
-        (__k & 0x20ull) ? ~0LL : 0LL,
-        (__k & 0x40ull) ? ~0LL : 0LL,
-        (__k & 0x80ull) ? ~0LL : 0LL,
-    };
+    /* VPBROADCASTMB2Q: each qword is the mask value, zero-extended. */
+    __m512i __r = {0};
+    long long *__d = (long long *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        __d[__i] = (long long)(unsigned long long)__k;
+    return __r;
 }
 
 static __inline__ __m512i __attribute__((__always_inline__))
 _mm512_broadcastmw_epi32(__mmask16 __k)
 {
-    return (__m512i)(__v16si){
-        (__k & 0x0001u) ? ~0 : 0,
-        (__k & 0x0002u) ? ~0 : 0,
-        (__k & 0x0004u) ? ~0 : 0,
-        (__k & 0x0008u) ? ~0 : 0,
-        (__k & 0x0010u) ? ~0 : 0,
-        (__k & 0x0020u) ? ~0 : 0,
-        (__k & 0x0040u) ? ~0 : 0,
-        (__k & 0x0080u) ? ~0 : 0,
-        (__k & 0x0100u) ? ~0 : 0,
-        (__k & 0x0200u) ? ~0 : 0,
-        (__k & 0x0400u) ? ~0 : 0,
-        (__k & 0x0800u) ? ~0 : 0,
-        (__k & 0x1000u) ? ~0 : 0,
-        (__k & 0x2000u) ? ~0 : 0,
-        (__k & 0x4000u) ? ~0 : 0,
-        (__k & 0x8000u) ? ~0 : 0,
-    };
+    /* VPBROADCASTMW2D: each dword is the 16-bit mask value, zero-extended. */
+    __m512i __r = {0};
+    int *__d = (int *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        __d[__i] = (int)(unsigned int)__k;
+    return __r;
 }
 
 static __inline__ __m512i __attribute__((__always_inline__))
@@ -1124,32 +1063,42 @@ _mm512_broadcastsd_pd(const double *__p)
  * ========================================================================= */
 
 static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_bslli_epi128(__m512i __a, int __imm)
+_mm512_bslli_epi128(__m512i __a, const int __imm)
 {
-    int __n = (__imm & 3) * 16; /* bytes: 0, 16, 32, 48 */
-    __m512i __r = __a;
-    if (__n >= 64) return __r;
-    unsigned char *__pa = (unsigned char *)&__a;
-    unsigned char *__pr = (unsigned char *)&__r;
-    for (int __i = 0; __i < 64 - __n; __i++)
-        __pr[__i + __n] = __pa[__i];
-    for (int __i = 0; __i < __n; __i++)
-        __pr[__i] = 0;
+    /* VPSLLDQ / VPSRLDQ: a byte shift applied independently to each 128-bit
+     * lane.  The count is the imm8 byte; a count above 15 clears the lane. */
+    __m512i __r = {0};
+    const unsigned char *__s = (const unsigned char *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    unsigned int __n = (unsigned char)__imm;
+    if (__n > 15)
+        __n = 16;
+    for (int __lane = 0; __lane < 64; __lane += 16)
+        for (int __j = 0; __j < 16; __j++) {
+            int __src = __j - (int)__n;
+            if (__src >= 0 && __src < 16)
+                __d[__lane + __j] = __s[__lane + __src];
+        }
     return __r;
 }
 
 static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_bsrli_epi128(__m512i __a, int __imm)
+_mm512_bsrli_epi128(__m512i __a, const int __imm)
 {
-    int __n = (__imm & 3) * 16;
-    __m512i __r = __a;
-    if (__n >= 64) return __r;
-    unsigned char *__pa = (unsigned char *)&__a;
-    unsigned char *__pr = (unsigned char *)&__r;
-    for (int __i = __n; __i < 64; __i++)
-        __pr[__i - __n] = __pa[__i];
-    for (int __i = 64 - __n; __i < 64; __i++)
-        __pr[__i] = 0;
+    /* VPSLLDQ / VPSRLDQ: a byte shift applied independently to each 128-bit
+     * lane.  The count is the imm8 byte; a count above 15 clears the lane. */
+    __m512i __r = {0};
+    const unsigned char *__s = (const unsigned char *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    unsigned int __n = (unsigned char)__imm;
+    if (__n > 15)
+        __n = 16;
+    for (int __lane = 0; __lane < 64; __lane += 16)
+        for (int __j = 0; __j < 16; __j++) {
+            int __src = __j + (int)__n;
+            if (__src >= 0 && __src < 16)
+                __d[__lane + __j] = __s[__lane + __src];
+        }
     return __r;
 }
 
@@ -1234,15 +1183,14 @@ _mm512_mullo_epi64(__m512i __a, __m512i __b)
 static __inline__ __m512i __attribute__((__always_inline__))
 _mm512_mullox_epi64(__m512i __a, __m512i __b)
 {
-    __m512i __r;
-    const long long *__pa = (const long long *)&__a;
-    const long long *__pb = (const long long *)&__b;
-    long long *__pr = (long long *)&__r;
-    for (int __i = 0; __i < 8; __i++) {
-        unsigned __a_hi = (unsigned long long)__pa[__i] >> 32;
-        unsigned __b_hi = (unsigned long long)__pb[__i] >> 32;
-        __pr[__i] = (long long)((__a_hi * __b_hi) & 0xFFFFFFFFFFFFFFFFULL);
-    }
+    /* The low 64 bits of each 64x64 product.  Unsigned arithmetic makes the
+     * wrap-around well defined; the low half is sign-independent. */
+    __m512i __r = {0};
+    const unsigned long long *__pa = (const unsigned long long *)&__a;
+    const unsigned long long *__pb = (const unsigned long long *)&__b;
+    unsigned long long *__pr = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        __pr[__i] = __pa[__i] * __pb[__i];
     return __r;
 }
 
@@ -1267,30 +1215,26 @@ _mm512_mulhrs_epi16(__m512i __a, __m512i __b)
  * ========================================================================= */
 
 static __inline__ __m512d __attribute__((__always_inline__))
-_mm512_movedup_pd(__m128d __a)
+_mm512_movedup_pd(__m512d __a)
 {
-    return (__m512d){ __a[0], __a[0], __a[1], __a[1],
-                      __a[0], __a[0], __a[1], __a[1] };
+    /* VMOVDDUP: the even qword of each 128-bit lane is duplicated. */
+    return (__m512d){ __a[0], __a[0], __a[2], __a[2], __a[4], __a[4], __a[6], __a[6] };
 }
 
 static __inline__ __m512 __attribute__((__always_inline__))
-_mm512_movehdup_ps(__m256 __a)
+_mm512_movehdup_ps(__m512 __a)
 {
-    /* Copy odd-indexed elements (1,3,5,7), duplicated across all 16 lanes */
-    return (__m512){ __a[1], __a[1], __a[3], __a[3],
-                     __a[5], __a[5], __a[7], __a[7],
-                     __a[1], __a[1], __a[3], __a[3],
-                     __a[5], __a[5], __a[7], __a[7] };
+    /* VMOVSHDUP: the odd dword of each pair is copied to both halves. */
+    return (__m512){ __a[1], __a[1], __a[3], __a[3], __a[5], __a[5], __a[7], __a[7],
+                     __a[9], __a[9], __a[11], __a[11], __a[13], __a[13], __a[15], __a[15] };
 }
 
 static __inline__ __m512 __attribute__((__always_inline__))
-_mm512_moveldup_ps(__m256 __a)
+_mm512_moveldup_ps(__m512 __a)
 {
-    /* Copy even-indexed elements (0,2,4,6), duplicated across all 16 lanes */
-    return (__m512){ __a[0], __a[0], __a[2], __a[2],
-                     __a[4], __a[4], __a[6], __a[6],
-                     __a[0], __a[0], __a[2], __a[2],
-                     __a[4], __a[4], __a[6], __a[6] };
+    /* VMOVSLDUP: the even dword of each pair is copied to both halves. */
+    return (__m512){ __a[0], __a[0], __a[2], __a[2], __a[4], __a[4], __a[6], __a[6],
+                     __a[8], __a[8], __a[10], __a[10], __a[12], __a[12], __a[14], __a[14] };
 }
 
 /* =========================================================================
@@ -1418,64 +1362,99 @@ _mm512_maskz_permutevar_ps(__mmask16 __U, __m512 __A, __m512i __idx)
 
 /* _mm512_shuffle_f64x2: shuffle 2 doubles from a and 2 from b per 128-bit lane */
 static __inline__ __m512d __attribute__((__always_inline__))
-_mm512_shuffle_f64x2(__m512d __a, __m512d __b, int __imm)
+_mm512_shuffle_f64x2(__m512d __a, __m512d __b, const int __imm)
 {
-    __m512d __r;
-    int __sa0 = __imm & 1;
-    int __sa1 = (__imm >> 1) & 1;
-    int __sb0 = (__imm >> 2) & 1;
-    int __sb1 = (__imm >> 3) & 1;
-    __r[0] = __a[__sa0 * 2];     __r[1] = __a[__sa0 * 2 + 1];
-    __r[2] = __b[__sb0 * 2 + 2]; __r[3] = __b[__sb0 * 2 + 3];
-    __r[4] = __a[4 + __sa1 * 2]; __r[5] = __a[4 + __sa1 * 2 + 1];
-    __r[6] = __b[6 + __sb1 * 2]; __r[7] = __b[6 + __sb1 * 2 + 1];
+    /* 128-bit lane shuffle.  Lanes 0..1 select from a, lanes 2..3 from b (or
+     * lanes 0..1 from a and 1 from b for the 256-bit forms); each selector
+     * picks a lane of its source.  Lane width is 16 bytes for every element
+     * type of this family. */
+    __m512d __r = {0};
+    int __s0 = __imm & 3;
+    int __s1 = (__imm >> 2) & 3;
+    int __s2 = (__imm >> 4) & 3;
+    int __s3 = (__imm >> 6) & 3;
+    const unsigned char *__pa = (const unsigned char *)&__a;
+    const unsigned char *__pb = (const unsigned char *)&__b;
+    unsigned char *__pr = (unsigned char *)&__r;
+    for (int __b = 0; __b < 16; __b++) {
+        __pr[__b]      = __pa[16 * __s0 + __b];
+        __pr[16 + __b] = __pa[16 * __s1 + __b];
+        __pr[32 + __b] = __pb[16 * __s2 + __b];
+        __pr[48 + __b] = __pb[16 * __s3 + __b];
+    }
     return __r;
 }
 
 /* _mm512_shuffle_f32x4: shuffle 4 floats from a or b per 128-bit lane */
 static __inline__ __m512 __attribute__((__always_inline__))
-_mm512_shuffle_f32x4(__m512 __a, __m512 __b, int __imm)
+_mm512_shuffle_f32x4(__m512 __a, __m512 __b, const int __imm)
 {
-    __m512 __r;
-    for (int __lane = 0; __lane < 4; __lane++) {
-        int __base = __lane * 4;
-        int __use_a = (__imm >> (__lane * 2)) & 1;
-        const float *__src = __use_a ? (const float *)&__a : (const float *)&__b;
-        __r[__base + 0] = __src[0];
-        __r[__base + 1] = __src[1];
-        __r[__base + 2] = __src[2];
-        __r[__base + 3] = __src[3];
+    /* 128-bit lane shuffle.  Lanes 0..1 select from a, lanes 2..3 from b (or
+     * lanes 0..1 from a and 1 from b for the 256-bit forms); each selector
+     * picks a lane of its source.  Lane width is 16 bytes for every element
+     * type of this family. */
+    __m512 __r = {0};
+    int __s0 = __imm & 3;
+    int __s1 = (__imm >> 2) & 3;
+    int __s2 = (__imm >> 4) & 3;
+    int __s3 = (__imm >> 6) & 3;
+    const unsigned char *__pa = (const unsigned char *)&__a;
+    const unsigned char *__pb = (const unsigned char *)&__b;
+    unsigned char *__pr = (unsigned char *)&__r;
+    for (int __b = 0; __b < 16; __b++) {
+        __pr[__b]      = __pa[16 * __s0 + __b];
+        __pr[16 + __b] = __pa[16 * __s1 + __b];
+        __pr[32 + __b] = __pb[16 * __s2 + __b];
+        __pr[48 + __b] = __pb[16 * __s3 + __b];
     }
     return __r;
 }
 
 /* _mm512_shuffle_i64x2 / i32x4: integer shuffle from two sources */
 static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_shuffle_i64x2(__m512i __a, __m512i __b, int __imm)
+_mm512_shuffle_i64x2(__m512i __a, __m512i __b, const int __imm)
 {
-    __m512i __r;
-    for (int __lane = 0; __lane < 4; __lane++) {
-        int __base = __lane * 2;
-        int __use_a = (__imm >> __lane) & 1;
-        const long long *__src = __use_a ? (const long long *)&__a : (const long long *)&__b;
-        __r[__base + 0] = __src[0];
-        __r[__base + 1] = __src[1];
+    /* 128-bit lane shuffle.  Lanes 0..1 select from a, lanes 2..3 from b (or
+     * lanes 0..1 from a and 1 from b for the 256-bit forms); each selector
+     * picks a lane of its source.  Lane width is 16 bytes for every element
+     * type of this family. */
+    __m512i __r = {0};
+    int __s0 = __imm & 3;
+    int __s1 = (__imm >> 2) & 3;
+    int __s2 = (__imm >> 4) & 3;
+    int __s3 = (__imm >> 6) & 3;
+    const unsigned char *__pa = (const unsigned char *)&__a;
+    const unsigned char *__pb = (const unsigned char *)&__b;
+    unsigned char *__pr = (unsigned char *)&__r;
+    for (int __b = 0; __b < 16; __b++) {
+        __pr[__b]      = __pa[16 * __s0 + __b];
+        __pr[16 + __b] = __pa[16 * __s1 + __b];
+        __pr[32 + __b] = __pb[16 * __s2 + __b];
+        __pr[48 + __b] = __pb[16 * __s3 + __b];
     }
     return __r;
 }
 
 static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_shuffle_i32x4(__m512i __a, __m512i __b, int __imm)
+_mm512_shuffle_i32x4(__m512i __a, __m512i __b, const int __imm)
 {
-    __m512i __r;
-    for (int __lane = 0; __lane < 2; __lane++) {
-        int __base = __lane * 4;
-        int __use_a = (__imm >> __lane) & 1;
-        const int *__src = __use_a ? (const int *)&__a : (const int *)&__b;
-        __r[__base + 0] = __src[0];
-        __r[__base + 1] = __src[1];
-        __r[__base + 2] = __src[2];
-        __r[__base + 3] = __src[3];
+    /* 128-bit lane shuffle.  Lanes 0..1 select from a, lanes 2..3 from b (or
+     * lanes 0..1 from a and 1 from b for the 256-bit forms); each selector
+     * picks a lane of its source.  Lane width is 16 bytes for every element
+     * type of this family. */
+    __m512i __r = {0};
+    int __s0 = __imm & 3;
+    int __s1 = (__imm >> 2) & 3;
+    int __s2 = (__imm >> 4) & 3;
+    int __s3 = (__imm >> 6) & 3;
+    const unsigned char *__pa = (const unsigned char *)&__a;
+    const unsigned char *__pb = (const unsigned char *)&__b;
+    unsigned char *__pr = (unsigned char *)&__r;
+    for (int __b = 0; __b < 16; __b++) {
+        __pr[__b]      = __pa[16 * __s0 + __b];
+        __pr[16 + __b] = __pa[16 * __s1 + __b];
+        __pr[32 + __b] = __pb[16 * __s2 + __b];
+        __pr[48 + __b] = __pb[16 * __s3 + __b];
     }
     return __r;
 }
@@ -1484,16 +1463,27 @@ _mm512_shuffle_i32x4(__m512i __a, __m512i __b, int __imm)
  * Extract / Insert FP (256-bit granularity)
  * ========================================================================= */
 
-static __inline__ __m256 __attribute__((__always_inline__))
-_mm512_extractf32x4_ps(__m512 __a, int __imm)
+static __inline__ __m128 __attribute__((__always_inline__))
+_mm512_extractf32x4_ps(__m512 __a, const int __imm)
 {
-    return ((const __m256 *)&__a)[__imm & 1];
+    /* Four 128-bit lanes; the imm selects lane (imm & 3). */
+    __m128 __r;
+    const float *__s = (const float *)&__a + ((__imm & 3) * 4);
+    float *__d = (float *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        __d[__i] = __s[__i];
+    return __r;
 }
 
-static __inline__ __m256d __attribute__((__always_inline__))
-_mm512_extractf64x2_pd(__m512d __a, int __imm)
+static __inline__ __m128d __attribute__((__always_inline__))
+_mm512_extractf64x2_pd(__m512d __a, const int __imm)
 {
-    return ((const __m256d *)&__a)[__imm & 1];
+    __m128d __r;
+    const double *__s = (const double *)&__a + ((__imm & 3) * 2);
+    double *__d = (double *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        __d[__i] = __s[__i];
+    return __r;
 }
 
 static __inline__ __m512 __attribute__((__always_inline__))
@@ -1620,15 +1610,15 @@ _mm512_stream_si512(void *__p, __m512i __a)
 static __inline__ __m512d __attribute__((__always_inline__))
 _mm512_unpackhi_pd(__m512d __a, __m512d __b)
 {
-    return (__m512d){ __a[4], __b[4], __a[5], __b[5],
-                      __a[6], __b[6], __a[7], __b[7] };
+    /* Per 128-bit lane: the high qword of a, then the high qword of b. */
+    return (__m512d){ __a[1], __b[1], __a[3], __b[3], __a[5], __b[5], __a[7], __b[7] };
 }
 
 static __inline__ __m512d __attribute__((__always_inline__))
 _mm512_unpacklo_pd(__m512d __a, __m512d __b)
 {
-    return (__m512d){ __a[0], __b[0], __a[1], __b[1],
-                      __a[2], __b[2], __a[3], __b[3] };
+    /* Per 128-bit lane: the low qword of a, then the low qword of b. */
+    return (__m512d){ __a[0], __b[0], __a[2], __b[2], __a[4], __b[4], __a[6], __b[6] };
 }
 
 static __inline__ __m512 __attribute__((__always_inline__))
@@ -1655,30 +1645,6 @@ _mm512_unpacklo_ps(__m512 __a, __m512 __b)
 
 /* ---- int64 -> float64/float32 (lower 4 lanes) ---- */
 
-static __inline__ __m512d __attribute__((__always_inline__))
-_mm512_cvtepi64_pd(__m512i __a)
-{
-    __m512d __r;
-    const long long *__p = (const long long *)&__a;
-    for (int __i = 0; __i < 4; __i++)
-        __r[__i] = (double)__p[__i];
-    for (int __i = 4; __i < 8; __i++)
-        __r[__i] = 0.0;
-    return __r;
-}
-
-static __inline__ __m512 __attribute__((__always_inline__))
-_mm512_cvtepi64_ps(__m512i __a)
-{
-    __m512 __r;
-    const long long *__p = (const long long *)&__a;
-    for (int __i = 0; __i < 4; __i++)
-        __r[__i] = (float)__p[__i];
-    for (int __i = 4; __i < 16; __i++)
-        __r[__i] = 0.0f;
-    return __r;
-}
-
 /* ---- uint32 -> float64/float32 ---- */
 
 static __inline__ __m512d __attribute__((__always_inline__))
@@ -1703,175 +1669,11 @@ _mm512_cvtepu32_ps(__m512i __a)
 
 /* ---- uint64 -> float64/float32 (lower 4 lanes) ---- */
 
-static __inline__ __m512d __attribute__((__always_inline__))
-_mm512_cvtepu64_pd(__m512i __a)
-{
-    __m512d __r;
-    const unsigned long long *__p = (const unsigned long long *)&__a;
-    for (int __i = 0; __i < 4; __i++)
-        __r[__i] = (double)__p[__i];
-    for (int __i = 4; __i < 8; __i++)
-        __r[__i] = 0.0;
-    return __r;
-}
-
-static __inline__ __m512 __attribute__((__always_inline__))
-_mm512_cvtepu64_ps(__m512i __a)
-{
-    __m512 __r;
-    const unsigned long long *__p = (const unsigned long long *)&__a;
-    for (int __i = 0; __i < 4; __i++)
-        __r[__i] = (float)__p[__i];
-    for (int __i = 4; __i < 16; __i++)
-        __r[__i] = 0.0f;
-    return __r;
-}
-
 /* ---- float64 -> int64/uint32/uint64 ---- */
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtpd_epi64(__m512d __a)
-{
-    __m512i __r;
-    long long *__pr = (long long *)&__r;
-    for (int __i = 0; __i < 4; __i++)
-        __pr[__i] = (long long)__a[__i];
-    for (int __i = 4; __i < 8; __i++)
-        __pr[__i] = 0;
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtpd_epu32(__m512d __a)
-{
-    __m512i __r;
-    unsigned int *__pr = (unsigned int *)&__r;
-    for (int __i = 0; __i < 4; __i++) {
-        __pr[__i * 2]     = (unsigned int)__a[__i];
-        __pr[__i * 2 + 1] = 0;
-    }
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtpd_epu64(__m512d __a)
-{
-    __m512i __r;
-    unsigned long long *__pr = (unsigned long long *)&__r;
-    for (int __i = 0; __i < 4; __i++)
-        __pr[__i] = (unsigned long long)__a[__i];
-    for (int __i = 4; __i < 8; __i++)
-        __pr[__i] = 0;
-    return __r;
-}
 
 /* ---- float32 -> int64/uint32/uint64 ---- */
 
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtps_epi64(__m512 __a)
-{
-    __m512i __r;
-    long long *__pr = (long long *)&__r;
-    for (int __i = 0; __i < 4; __i++)
-        __pr[__i] = (long long)__a[__i];
-    for (int __i = 4; __i < 8; __i++)
-        __pr[__i] = 0;
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtps_epu32(__m512 __a)
-{
-    __m512i __r;
-    unsigned int *__pr = (unsigned int *)&__r;
-    for (int __i = 0; __i < 8; __i++)
-        __pr[__i] = (unsigned int)__a[__i];
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtps_epu64(__m512 __a)
-{
-    __m512i __r;
-    unsigned long long *__pr = (unsigned long long *)&__r;
-    for (int __i = 0; __i < 4; __i++)
-        __pr[__i] = (unsigned long long)__a[__i];
-    for (int __i = 4; __i < 8; __i++)
-        __pr[__i] = 0;
-    return __r;
-}
-
 /* ---- truncating conversions (toward zero) ---- */
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvttpd_epi64(__m512d __a)
-{
-    __m512i __r;
-    long long *__pr = (long long *)&__r;
-    for (int __i = 0; __i < 4; __i++)
-        __pr[__i] = (long long)__a[__i];   /* C cast truncates toward zero */
-    for (int __i = 4; __i < 8; __i++)
-        __pr[__i] = 0;
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvttpd_epu32(__m512d __a)
-{
-    __m512i __r;
-    unsigned int *__pr = (unsigned int *)&__r;
-    for (int __i = 0; __i < 4; __i++) {
-        __pr[__i * 2]     = (unsigned int)__a[__i];
-        __pr[__i * 2 + 1] = 0;
-    }
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvttpd_epu64(__m512d __a)
-{
-    __m512i __r;
-    unsigned long long *__pr = (unsigned long long *)&__r;
-    for (int __i = 0; __i < 4; __i++)
-        __pr[__i] = (unsigned long long)__a[__i];
-    for (int __i = 4; __i < 8; __i++)
-        __pr[__i] = 0;
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvttps_epi64(__m512 __a)
-{
-    __m512i __r;
-    long long *__pr = (long long *)&__r;
-    for (int __i = 0; __i < 4; __i++)
-        __pr[__i] = (long long)__a[__i];
-    for (int __i = 4; __i < 8; __i++)
-        __pr[__i] = 0;
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvttps_epu32(__m512 __a)
-{
-    __m512i __r;
-    unsigned int *__pr = (unsigned int *)&__r;
-    for (int __i = 0; __i < 8; __i++)
-        __pr[__i] = (unsigned int)__a[__i];
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvttps_epu64(__m512 __a)
-{
-    __m512i __r;
-    unsigned long long *__pr = (unsigned long long *)&__r;
-    for (int __i = 0; __i < 4; __i++)
-        __pr[__i] = (unsigned long long)__a[__i];
-    for (int __i = 4; __i < 8; __i++)
-        __pr[__i] = 0;
-    return __r;
-}
 
 /* =========================================================================
  * DBSAD_EPU8
@@ -1970,252 +1772,9 @@ _mm512_cvtss_f32(__m512 __a)
 
 /* ---- truncating (reinterpret low bits) ---- */
 
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtepi16_epi8(__m512i __a)
-{
-    __m512i __r;
-    const short *__pa = (const short *)&__a;
-    char *__pr = (char *)&__r;
-    for (int __i = 0; __i < 32; __i++)
-        __pr[__i] = (char)__pa[__i];
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtepi32_epi16(__m512i __a)
-{
-    __m512i __r;
-    const int *__pa = (const int *)&__a;
-    short *__pr = (short *)&__r;
-    for (int __i = 0; __i < 16; __i++)
-        __pr[__i] = (short)__pa[__i];
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtepi32_epi8(__m512i __a)
-{
-    __m512i __r;
-    const int *__pa = (const int *)&__a;
-    char *__pr = (char *)&__r;
-    for (int __i = 0; __i < 8; __i++)
-        __pr[__i] = (char)__pa[__i];
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtepi64_epi16(__m512i __a)
-{
-    __m512i __r;
-    const long long *__pa = (const long long *)&__a;
-    short *__pr = (short *)&__r;
-    for (int __i = 0; __i < 4; __i++)
-        __pr[__i] = (short)__pa[__i];
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtepi64_epi32(__m512i __a)
-{
-    __m512i __r;
-    const long long *__pa = (const long long *)&__a;
-    int *__pr = (int *)&__r;
-    for (int __i = 0; __i < 4; __i++)
-        __pr[__i] = (int)__pa[__i];
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtepi64_epi8(__m512i __a)
-{
-    __m512i __r;
-    const long long *__pa = (const long long *)&__a;
-    char *__pr = (char *)&__r;
-    for (int __i = 0; __i < 2; __i++)
-        __pr[__i] = (char)__pa[__i];
-    return __r;
-}
-
 /* ---- signed saturating ---- */
 
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtsepi16_epi8(__m512i __a)
-{
-    __m512i __r;
-    const short *__pa = (const short *)&__a;
-    char *__pr = (char *)&__r;
-    for (int __i = 0; __i < 32; __i++) {
-        int __v = __pa[__i];
-        if (__v < -128) __v = -128;
-        else if (__v > 127) __v = 127;
-        __pr[__i] = (char)__v;
-    }
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtsepi32_epi16(__m512i __a)
-{
-    __m512i __r;
-    const int *__pa = (const int *)&__a;
-    short *__pr = (short *)&__r;
-    for (int __i = 0; __i < 16; __i++) {
-        int __v = __pa[__i];
-        if (__v < -32768) __v = -32768;
-        else if (__v > 32767) __v = 32767;
-        __pr[__i] = (short)__v;
-    }
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtsepi32_epi8(__m512i __a)
-{
-    __m512i __r;
-    const int *__pa = (const int *)&__a;
-    char *__pr = (char *)&__r;
-    for (int __i = 0; __i < 8; __i++) {
-        int __v = __pa[__i];
-        if (__v < -128) __v = -128;
-        else if (__v > 127) __v = 127;
-        __pr[__i] = (char)__v;
-    }
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtsepi64_epi16(__m512i __a)
-{
-    __m512i __r;
-    const long long *__pa = (const long long *)&__a;
-    short *__pr = (short *)&__r;
-    for (int __i = 0; __i < 4; __i++) {
-        long long __v = __pa[__i];
-        if (__v < -32768) __v = -32768;
-        else if (__v > 32767) __v = 32767;
-        __pr[__i] = (short)__v;
-    }
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtsepi64_epi32(__m512i __a)
-{
-    __m512i __r;
-    const long long *__pa = (const long long *)&__a;
-    int *__pr = (int *)&__r;
-    for (int __i = 0; __i < 4; __i++) {
-        long long __v = __pa[__i];
-        if (__v < -2147483648LL) __v = -2147483648LL;
-        else if (__v > 2147483647LL) __v = 2147483647LL;
-        __pr[__i] = (int)__v;
-    }
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtsepi64_epi8(__m512i __a)
-{
-    __m512i __r;
-    const long long *__pa = (const long long *)&__a;
-    char *__pr = (char *)&__r;
-    for (int __i = 0; __i < 2; __i++) {
-        long long __v = __pa[__i];
-        if (__v < -128) __v = -128;
-        else if (__v > 127) __v = 127;
-        __pr[__i] = (char)__v;
-    }
-    return __r;
-}
-
 /* ---- unsigned saturating ---- */
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtusepi16_epi8(__m512i __a)
-{
-    __m512i __r;
-    const short *__pa = (const short *)&__a;
-    char *__pr = (char *)&__r;
-    for (int __i = 0; __i < 32; __i++) {
-        int __v = __pa[__i];
-        if (__v < 0) __v = 0;
-        else if (__v > 255) __v = 255;
-        __pr[__i] = (char)(unsigned char)__v;
-    }
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtusepi32_epi16(__m512i __a)
-{
-    __m512i __r;
-    const int *__pa = (const int *)&__a;
-    short *__pr = (short *)&__r;
-    for (int __i = 0; __i < 16; __i++) {
-        int __v = __pa[__i];
-        if (__v < 0) __v = 0;
-        else if (__v > 65535) __v = 65535;
-        __pr[__i] = (short)(unsigned short)__v;
-    }
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtusepi32_epi8(__m512i __a)
-{
-    __m512i __r;
-    const int *__pa = (const int *)&__a;
-    char *__pr = (char *)&__r;
-    for (int __i = 0; __i < 8; __i++) {
-        int __v = __pa[__i];
-        if (__v < 0) __v = 0;
-        else if (__v > 255) __v = 255;
-        __pr[__i] = (char)(unsigned char)__v;
-    }
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtusepi64_epi16(__m512i __a)
-{
-    __m512i __r;
-    const long long *__pa = (const long long *)&__a;
-    short *__pr = (short *)&__r;
-    for (int __i = 0; __i < 4; __i++) {
-        unsigned long long __v = (unsigned long long)__pa[__i];
-        if (__v > 65535) __v = 65535;
-        __pr[__i] = (short)(unsigned short)__v;
-    }
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtusepi64_epi32(__m512i __a)
-{
-    __m512i __r;
-    const long long *__pa = (const long long *)&__a;
-    int *__pr = (int *)&__r;
-    for (int __i = 0; __i < 4; __i++) {
-        unsigned long long __v = (unsigned long long)__pa[__i];
-        if (__v > 4294967295ULL) __v = 4294967295ULL;
-        __pr[__i] = (int)(unsigned int)__v;
-    }
-    return __r;
-}
-
-static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_cvtusepi64_epi8(__m512i __a)
-{
-    __m512i __r;
-    const long long *__pa = (const long long *)&__a;
-    char *__pr = (char *)&__r;
-    for (int __i = 0; __i < 2; __i++) {
-        unsigned long long __v = (unsigned long long)__pa[__i];
-        if (__v > 255) __v = 255;
-        __pr[__i] = (char)(unsigned char)__v;
-    }
-    return __r;
-}
 
 /* =========================================================================
  * Variable Shifts - count applied per 128-bit lane
@@ -2838,5 +2397,3947 @@ _mm512_srav_epi64(__m512i __a, __m512i __count)
 #define _mm512_mask_testn_epi64_mask(__k, __a, __b) \
     (__mmask8)((__k) & _mm512_testn_epi64_mask((__a), (__b)))
 
+
+/* BEGIN GENERATED: scripts/gen_avx512_convert.py (do not edit) */
+/* Scalar helpers for the float -> int conversions.  Non-truncating forms round to
+ * nearest-even (the default MXCSR mode).  An input that is NaN or outside the
+ * destination range yields the integer indefinite value. */
+static __inline__ double __attribute__((__always_inline__))
+__ccc_cvt_round(double __x, int __t)
+{
+    double __ax = __x < 0.0 ? -__x : __x;
+    double __r;
+    if (!(__ax < 4503599627370496.0))
+        return __x; /* >= 2^52, infinite or NaN: already integral or invalid */
+    __r = (__ax + 4503599627370496.0) - 4503599627370496.0;
+    if (__t && __r > __ax)
+        __r -= 1.0;
+    return __x < 0.0 ? -__r : __r;
+}
+
+static __inline__ int __attribute__((__always_inline__))
+__ccc_cvt_to_i32(double __x, int __t)
+{
+    double __r = __ccc_cvt_round(__x, __t);
+    if (__r >= -2147483648.0 && __r <= 2147483647.0)
+        return (int)__r;
+    return -2147483647 - 1;
+}
+
+static __inline__ unsigned int __attribute__((__always_inline__))
+__ccc_cvt_to_u32(double __x, int __t)
+{
+    double __r = __ccc_cvt_round(__x, __t);
+    if (__r >= 0.0 && __r <= 4294967295.0)
+        return (unsigned int)__r;
+    return 0xffffffffu;
+}
+
+static __inline__ long long __attribute__((__always_inline__))
+__ccc_cvt_to_i64(double __x, int __t)
+{
+    double __r = __ccc_cvt_round(__x, __t);
+    if (__r >= -9223372036854775808.0 && __r < 9223372036854775808.0)
+        return (long long)__r;
+    return -9223372036854775807LL - 1;
+}
+
+static __inline__ unsigned long long __attribute__((__always_inline__))
+__ccc_cvt_to_u64(double __x, int __t)
+{
+    double __r = __ccc_cvt_round(__x, __t);
+    if (__r >= 0.0 && __r < 18446744073709551616.0)
+        return (unsigned long long)__r;
+    return ~0ULL;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtepi32_epi8(__m128i __a)
+{
+    __m128i __r = {0};
+    const unsigned int *__s = (const unsigned int *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        __d[__i] = (unsigned char)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtepi32_epi8(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtepi32_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtepi32_epi8(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtepi32_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtsepi32_epi8(__m128i __a)
+{
+    __m128i __r = {0};
+    const int *__s = (const int *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 127LL) __v = 127LL;
+        if (__v < -128LL) __v = -128LL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtsepi32_epi8(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtsepi32_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtsepi32_epi8(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtsepi32_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtusepi32_epi8(__m128i __a)
+{
+    __m128i __r = {0};
+    const unsigned int *__s = (const unsigned int *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 255ULL) __v = 255ULL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtusepi32_epi8(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtusepi32_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtusepi32_epi8(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtusepi32_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtepi32_epi16(__m128i __a)
+{
+    __m128i __r = {0};
+    const unsigned int *__s = (const unsigned int *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        __d[__i] = (unsigned short)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtepi32_epi16(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtepi32_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtepi32_epi16(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtepi32_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtsepi32_epi16(__m128i __a)
+{
+    __m128i __r = {0};
+    const int *__s = (const int *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 32767LL) __v = 32767LL;
+        if (__v < -32768LL) __v = -32768LL;
+        __d[__i] = (unsigned short)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtsepi32_epi16(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtsepi32_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtsepi32_epi16(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtsepi32_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtusepi32_epi16(__m128i __a)
+{
+    __m128i __r = {0};
+    const unsigned int *__s = (const unsigned int *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 65535ULL) __v = 65535ULL;
+        __d[__i] = (unsigned short)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtusepi32_epi16(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtusepi32_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtusepi32_epi16(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtusepi32_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtepi64_epi8(__m128i __a)
+{
+    __m128i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        __d[__i] = (unsigned char)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtepi64_epi8(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtepi64_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtepi64_epi8(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtepi64_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtsepi64_epi8(__m128i __a)
+{
+    __m128i __r = {0};
+    const long long *__s = (const long long *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 127LL) __v = 127LL;
+        if (__v < -128LL) __v = -128LL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtsepi64_epi8(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtsepi64_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtsepi64_epi8(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtsepi64_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtusepi64_epi8(__m128i __a)
+{
+    __m128i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 255ULL) __v = 255ULL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtusepi64_epi8(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtusepi64_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtusepi64_epi8(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtusepi64_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtepi64_epi16(__m128i __a)
+{
+    __m128i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        __d[__i] = (unsigned short)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtepi64_epi16(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtepi64_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtepi64_epi16(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtepi64_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtsepi64_epi16(__m128i __a)
+{
+    __m128i __r = {0};
+    const long long *__s = (const long long *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 32767LL) __v = 32767LL;
+        if (__v < -32768LL) __v = -32768LL;
+        __d[__i] = (unsigned short)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtsepi64_epi16(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtsepi64_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtsepi64_epi16(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtsepi64_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtusepi64_epi16(__m128i __a)
+{
+    __m128i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 65535ULL) __v = 65535ULL;
+        __d[__i] = (unsigned short)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtusepi64_epi16(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtusepi64_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtusepi64_epi16(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtusepi64_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtepi64_epi32(__m128i __a)
+{
+    __m128i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        __d[__i] = (unsigned int)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtepi64_epi32(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtepi64_epi32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtepi64_epi32(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtepi64_epi32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtsepi64_epi32(__m128i __a)
+{
+    __m128i __r = {0};
+    const long long *__s = (const long long *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 2147483647LL) __v = 2147483647LL;
+        if (__v < -2147483648LL) __v = -2147483648LL;
+        __d[__i] = (unsigned int)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtsepi64_epi32(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtsepi64_epi32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtsepi64_epi32(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtsepi64_epi32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtusepi64_epi32(__m128i __a)
+{
+    __m128i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 4294967295ULL) __v = 4294967295ULL;
+        __d[__i] = (unsigned int)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtusepi64_epi32(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtusepi64_epi32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtusepi64_epi32(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtusepi64_epi32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtepi16_epi8(__m128i __a)
+{
+    __m128i __r = {0};
+    const unsigned short *__s = (const unsigned short *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        __d[__i] = (unsigned char)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtepi16_epi8(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtepi16_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtepi16_epi8(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtepi16_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtsepi16_epi8(__m128i __a)
+{
+    __m128i __r = {0};
+    const short *__s = (const short *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 127LL) __v = 127LL;
+        if (__v < -128LL) __v = -128LL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtsepi16_epi8(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtsepi16_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtsepi16_epi8(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtsepi16_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtusepi16_epi8(__m128i __a)
+{
+    __m128i __r = {0};
+    const unsigned short *__s = (const unsigned short *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 255ULL) __v = 255ULL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtusepi16_epi8(__m128i __src, __mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtusepi16_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtusepi16_epi8(__mmask8 __k, __m128i __a)
+{
+    __m128i __r = _mm_cvtusepi16_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtepi32_epi8(__m256i __a)
+{
+    __m128i __r = {0};
+    const unsigned int *__s = (const unsigned int *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        __d[__i] = (unsigned char)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtepi32_epi8(__m128i __src, __mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtepi32_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtepi32_epi8(__mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtepi32_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtsepi32_epi8(__m256i __a)
+{
+    __m128i __r = {0};
+    const int *__s = (const int *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 127LL) __v = 127LL;
+        if (__v < -128LL) __v = -128LL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtsepi32_epi8(__m128i __src, __mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtsepi32_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtsepi32_epi8(__mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtsepi32_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtusepi32_epi8(__m256i __a)
+{
+    __m128i __r = {0};
+    const unsigned int *__s = (const unsigned int *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 255ULL) __v = 255ULL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtusepi32_epi8(__m128i __src, __mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtusepi32_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtusepi32_epi8(__mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtusepi32_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtepi32_epi16(__m256i __a)
+{
+    __m128i __r = {0};
+    const unsigned int *__s = (const unsigned int *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        __d[__i] = (unsigned short)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtepi32_epi16(__m128i __src, __mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtepi32_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtepi32_epi16(__mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtepi32_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtsepi32_epi16(__m256i __a)
+{
+    __m128i __r = {0};
+    const int *__s = (const int *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 32767LL) __v = 32767LL;
+        if (__v < -32768LL) __v = -32768LL;
+        __d[__i] = (unsigned short)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtsepi32_epi16(__m128i __src, __mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtsepi32_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtsepi32_epi16(__mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtsepi32_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtusepi32_epi16(__m256i __a)
+{
+    __m128i __r = {0};
+    const unsigned int *__s = (const unsigned int *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 65535ULL) __v = 65535ULL;
+        __d[__i] = (unsigned short)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtusepi32_epi16(__m128i __src, __mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtusepi32_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtusepi32_epi16(__mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtusepi32_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtepi64_epi8(__m256i __a)
+{
+    __m128i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        __d[__i] = (unsigned char)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtepi64_epi8(__m128i __src, __mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtepi64_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtepi64_epi8(__mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtepi64_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtsepi64_epi8(__m256i __a)
+{
+    __m128i __r = {0};
+    const long long *__s = (const long long *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 127LL) __v = 127LL;
+        if (__v < -128LL) __v = -128LL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtsepi64_epi8(__m128i __src, __mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtsepi64_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtsepi64_epi8(__mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtsepi64_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtusepi64_epi8(__m256i __a)
+{
+    __m128i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 255ULL) __v = 255ULL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtusepi64_epi8(__m128i __src, __mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtusepi64_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtusepi64_epi8(__mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtusepi64_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtepi64_epi16(__m256i __a)
+{
+    __m128i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        __d[__i] = (unsigned short)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtepi64_epi16(__m128i __src, __mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtepi64_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtepi64_epi16(__mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtepi64_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtsepi64_epi16(__m256i __a)
+{
+    __m128i __r = {0};
+    const long long *__s = (const long long *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 32767LL) __v = 32767LL;
+        if (__v < -32768LL) __v = -32768LL;
+        __d[__i] = (unsigned short)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtsepi64_epi16(__m128i __src, __mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtsepi64_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtsepi64_epi16(__mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtsepi64_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtusepi64_epi16(__m256i __a)
+{
+    __m128i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 65535ULL) __v = 65535ULL;
+        __d[__i] = (unsigned short)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtusepi64_epi16(__m128i __src, __mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtusepi64_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtusepi64_epi16(__mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtusepi64_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtepi64_epi32(__m256i __a)
+{
+    __m128i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        __d[__i] = (unsigned int)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtepi64_epi32(__m128i __src, __mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtepi64_epi32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtepi64_epi32(__mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtepi64_epi32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtsepi64_epi32(__m256i __a)
+{
+    __m128i __r = {0};
+    const long long *__s = (const long long *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 2147483647LL) __v = 2147483647LL;
+        if (__v < -2147483648LL) __v = -2147483648LL;
+        __d[__i] = (unsigned int)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtsepi64_epi32(__m128i __src, __mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtsepi64_epi32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtsepi64_epi32(__mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtsepi64_epi32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtusepi64_epi32(__m256i __a)
+{
+    __m128i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 4294967295ULL) __v = 4294967295ULL;
+        __d[__i] = (unsigned int)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtusepi64_epi32(__m128i __src, __mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtusepi64_epi32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtusepi64_epi32(__mmask8 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtusepi64_epi32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtepi16_epi8(__m256i __a)
+{
+    __m128i __r = {0};
+    const unsigned short *__s = (const unsigned short *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++) {
+        __d[__i] = (unsigned char)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtepi16_epi8(__m128i __src, __mmask16 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtepi16_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtepi16_epi8(__mmask16 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtepi16_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtsepi16_epi8(__m256i __a)
+{
+    __m128i __r = {0};
+    const short *__s = (const short *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 127LL) __v = 127LL;
+        if (__v < -128LL) __v = -128LL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtsepi16_epi8(__m128i __src, __mmask16 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtsepi16_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtsepi16_epi8(__mmask16 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtsepi16_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtusepi16_epi8(__m256i __a)
+{
+    __m128i __r = {0};
+    const unsigned short *__s = (const unsigned short *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 255ULL) __v = 255ULL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtusepi16_epi8(__m128i __src, __mmask16 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtusepi16_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtusepi16_epi8(__mmask16 __k, __m256i __a)
+{
+    __m128i __r = _mm256_cvtusepi16_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_cvtepi32_epi8(__m512i __a)
+{
+    __m128i __r = {0};
+    const unsigned int *__s = (const unsigned int *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++) {
+        __d[__i] = (unsigned char)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_mask_cvtepi32_epi8(__m128i __src, __mmask16 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtepi32_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_maskz_cvtepi32_epi8(__mmask16 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtepi32_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_cvtsepi32_epi8(__m512i __a)
+{
+    __m128i __r = {0};
+    const int *__s = (const int *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 127LL) __v = 127LL;
+        if (__v < -128LL) __v = -128LL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_mask_cvtsepi32_epi8(__m128i __src, __mmask16 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtsepi32_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_maskz_cvtsepi32_epi8(__mmask16 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtsepi32_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_cvtusepi32_epi8(__m512i __a)
+{
+    __m128i __r = {0};
+    const unsigned int *__s = (const unsigned int *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 255ULL) __v = 255ULL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_mask_cvtusepi32_epi8(__m128i __src, __mmask16 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtusepi32_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_maskz_cvtusepi32_epi8(__mmask16 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtusepi32_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_cvtepi32_epi16(__m512i __a)
+{
+    __m256i __r = {0};
+    const unsigned int *__s = (const unsigned int *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 16; __i++) {
+        __d[__i] = (unsigned short)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_mask_cvtepi32_epi16(__m256i __src, __mmask16 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtepi32_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_maskz_cvtepi32_epi16(__mmask16 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtepi32_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_cvtsepi32_epi16(__m512i __a)
+{
+    __m256i __r = {0};
+    const int *__s = (const int *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 16; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 32767LL) __v = 32767LL;
+        if (__v < -32768LL) __v = -32768LL;
+        __d[__i] = (unsigned short)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_mask_cvtsepi32_epi16(__m256i __src, __mmask16 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtsepi32_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_maskz_cvtsepi32_epi16(__mmask16 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtsepi32_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_cvtusepi32_epi16(__m512i __a)
+{
+    __m256i __r = {0};
+    const unsigned int *__s = (const unsigned int *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 16; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 65535ULL) __v = 65535ULL;
+        __d[__i] = (unsigned short)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_mask_cvtusepi32_epi16(__m256i __src, __mmask16 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtusepi32_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_maskz_cvtusepi32_epi16(__mmask16 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtusepi32_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_cvtepi64_epi8(__m512i __a)
+{
+    __m128i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        __d[__i] = (unsigned char)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_mask_cvtepi64_epi8(__m128i __src, __mmask8 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtepi64_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_maskz_cvtepi64_epi8(__mmask8 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtepi64_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_cvtsepi64_epi8(__m512i __a)
+{
+    __m128i __r = {0};
+    const long long *__s = (const long long *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 127LL) __v = 127LL;
+        if (__v < -128LL) __v = -128LL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_mask_cvtsepi64_epi8(__m128i __src, __mmask8 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtsepi64_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_maskz_cvtsepi64_epi8(__mmask8 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtsepi64_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_cvtusepi64_epi8(__m512i __a)
+{
+    __m128i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 255ULL) __v = 255ULL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_mask_cvtusepi64_epi8(__m128i __src, __mmask8 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtusepi64_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_maskz_cvtusepi64_epi8(__mmask8 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtusepi64_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_cvtepi64_epi16(__m512i __a)
+{
+    __m128i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        __d[__i] = (unsigned short)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_mask_cvtepi64_epi16(__m128i __src, __mmask8 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtepi64_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_maskz_cvtepi64_epi16(__mmask8 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtepi64_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_cvtsepi64_epi16(__m512i __a)
+{
+    __m128i __r = {0};
+    const long long *__s = (const long long *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 32767LL) __v = 32767LL;
+        if (__v < -32768LL) __v = -32768LL;
+        __d[__i] = (unsigned short)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_mask_cvtsepi64_epi16(__m128i __src, __mmask8 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtsepi64_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_maskz_cvtsepi64_epi16(__mmask8 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtsepi64_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_cvtusepi64_epi16(__m512i __a)
+{
+    __m128i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned short *__d = (unsigned short *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 65535ULL) __v = 65535ULL;
+        __d[__i] = (unsigned short)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_mask_cvtusepi64_epi16(__m128i __src, __mmask8 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtusepi64_epi16(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = __q[__i * 2 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm512_maskz_cvtusepi64_epi16(__mmask8 __k, __m512i __a)
+{
+    __m128i __r = _mm512_cvtusepi64_epi16(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 2; __b++)
+                __p[__i * 2 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_cvtepi64_epi32(__m512i __a)
+{
+    __m256i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        __d[__i] = (unsigned int)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_mask_cvtepi64_epi32(__m256i __src, __mmask8 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtepi64_epi32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_maskz_cvtepi64_epi32(__mmask8 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtepi64_epi32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_cvtsepi64_epi32(__m512i __a)
+{
+    __m256i __r = {0};
+    const long long *__s = (const long long *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 2147483647LL) __v = 2147483647LL;
+        if (__v < -2147483648LL) __v = -2147483648LL;
+        __d[__i] = (unsigned int)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_mask_cvtsepi64_epi32(__m256i __src, __mmask8 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtsepi64_epi32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_maskz_cvtsepi64_epi32(__mmask8 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtsepi64_epi32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_cvtusepi64_epi32(__m512i __a)
+{
+    __m256i __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 4294967295ULL) __v = 4294967295ULL;
+        __d[__i] = (unsigned int)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_mask_cvtusepi64_epi32(__m256i __src, __mmask8 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtusepi64_epi32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_maskz_cvtusepi64_epi32(__mmask8 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtusepi64_epi32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_cvtepi16_epi8(__m512i __a)
+{
+    __m256i __r = {0};
+    const unsigned short *__s = (const unsigned short *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 32; __i++) {
+        __d[__i] = (unsigned char)__s[__i];
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_mask_cvtepi16_epi8(__m256i __src, __mmask32 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtepi16_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 32; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_maskz_cvtepi16_epi8(__mmask32 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtepi16_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 32; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_cvtsepi16_epi8(__m512i __a)
+{
+    __m256i __r = {0};
+    const short *__s = (const short *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 32; __i++) {
+        long long __v = (long long)__s[__i];
+        if (__v > 127LL) __v = 127LL;
+        if (__v < -128LL) __v = -128LL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_mask_cvtsepi16_epi8(__m256i __src, __mmask32 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtsepi16_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 32; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_maskz_cvtsepi16_epi8(__mmask32 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtsepi16_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 32; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_cvtusepi16_epi8(__m512i __a)
+{
+    __m256i __r = {0};
+    const unsigned short *__s = (const unsigned short *)&__a;
+    unsigned char *__d = (unsigned char *)&__r;
+    for (int __i = 0; __i < 32; __i++) {
+        unsigned long long __v = (unsigned long long)__s[__i];
+        if (__v > 255ULL) __v = 255ULL;
+        __d[__i] = (unsigned char)__v;
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_mask_cvtusepi16_epi8(__m256i __src, __mmask32 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtusepi16_epi8(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 32; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = __q[__i * 1 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_maskz_cvtusepi16_epi8(__mmask32 __k, __m512i __a)
+{
+    __m256i __r = _mm512_cvtusepi16_epi8(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 32; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 1; __b++)
+                __p[__i * 1 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtpd_epu32(__m128d __a)
+{
+    __m128i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned int)(__ccc_cvt_to_u32(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtpd_epu32(__m128i __src, __mmask8 __k, __m128d __a)
+{
+    __m128i __r = _mm_cvtpd_epu32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtpd_epu32(__mmask8 __k, __m128d __a)
+{
+    __m128i __r = _mm_cvtpd_epu32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtpd_epi64(__m128d __a)
+{
+    __m128i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_i64(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtpd_epi64(__m128i __src, __mmask8 __k, __m128d __a)
+{
+    __m128i __r = _mm_cvtpd_epi64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtpd_epi64(__mmask8 __k, __m128d __a)
+{
+    __m128i __r = _mm_cvtpd_epi64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtpd_epu64(__m128d __a)
+{
+    __m128i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_u64(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtpd_epu64(__m128i __src, __mmask8 __k, __m128d __a)
+{
+    __m128i __r = _mm_cvtpd_epu64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtpd_epu64(__mmask8 __k, __m128d __a)
+{
+    __m128i __r = _mm_cvtpd_epu64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtps_epu32(__m128 __a)
+{
+    __m128i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned int)(__ccc_cvt_to_u32(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtps_epu32(__m128i __src, __mmask8 __k, __m128 __a)
+{
+    __m128i __r = _mm_cvtps_epu32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtps_epu32(__mmask8 __k, __m128 __a)
+{
+    __m128i __r = _mm_cvtps_epu32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtps_epi64(__m128 __a)
+{
+    __m128i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_i64(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtps_epi64(__m128i __src, __mmask8 __k, __m128 __a)
+{
+    __m128i __r = _mm_cvtps_epi64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtps_epi64(__mmask8 __k, __m128 __a)
+{
+    __m128i __r = _mm_cvtps_epi64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvtps_epu64(__m128 __a)
+{
+    __m128i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_u64(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvtps_epu64(__m128i __src, __mmask8 __k, __m128 __a)
+{
+    __m128i __r = _mm_cvtps_epu64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvtps_epu64(__mmask8 __k, __m128 __a)
+{
+    __m128i __r = _mm_cvtps_epu64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvttpd_epu32(__m128d __a)
+{
+    __m128i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned int)(__ccc_cvt_to_u32(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvttpd_epu32(__m128i __src, __mmask8 __k, __m128d __a)
+{
+    __m128i __r = _mm_cvttpd_epu32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvttpd_epu32(__mmask8 __k, __m128d __a)
+{
+    __m128i __r = _mm_cvttpd_epu32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvttpd_epi64(__m128d __a)
+{
+    __m128i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_i64(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvttpd_epi64(__m128i __src, __mmask8 __k, __m128d __a)
+{
+    __m128i __r = _mm_cvttpd_epi64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvttpd_epi64(__mmask8 __k, __m128d __a)
+{
+    __m128i __r = _mm_cvttpd_epi64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvttpd_epu64(__m128d __a)
+{
+    __m128i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_u64(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvttpd_epu64(__m128i __src, __mmask8 __k, __m128d __a)
+{
+    __m128i __r = _mm_cvttpd_epu64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvttpd_epu64(__mmask8 __k, __m128d __a)
+{
+    __m128i __r = _mm_cvttpd_epu64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvttps_epu32(__m128 __a)
+{
+    __m128i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned int)(__ccc_cvt_to_u32(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvttps_epu32(__m128i __src, __mmask8 __k, __m128 __a)
+{
+    __m128i __r = _mm_cvttps_epu32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvttps_epu32(__mmask8 __k, __m128 __a)
+{
+    __m128i __r = _mm_cvttps_epu32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvttps_epi64(__m128 __a)
+{
+    __m128i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_i64(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvttps_epi64(__m128i __src, __mmask8 __k, __m128 __a)
+{
+    __m128i __r = _mm_cvttps_epi64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvttps_epi64(__mmask8 __k, __m128 __a)
+{
+    __m128i __r = _mm_cvttps_epi64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_cvttps_epu64(__m128 __a)
+{
+    __m128i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 2; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_u64(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_mask_cvttps_epu64(__m128i __src, __mmask8 __k, __m128 __a)
+{
+    __m128i __r = _mm_cvttps_epu64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_maskz_cvttps_epu64(__mmask8 __k, __m128 __a)
+{
+    __m128i __r = _mm_cvttps_epu64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvtpd_epu32(__m256d __a)
+{
+    __m128i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned int)(__ccc_cvt_to_u32(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvtpd_epu32(__m128i __src, __mmask8 __k, __m256d __a)
+{
+    __m128i __r = _mm256_cvtpd_epu32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvtpd_epu32(__mmask8 __k, __m256d __a)
+{
+    __m128i __r = _mm256_cvtpd_epu32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_cvtpd_epi64(__m256d __a)
+{
+    __m256i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_i64(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_mask_cvtpd_epi64(__m256i __src, __mmask8 __k, __m256d __a)
+{
+    __m256i __r = _mm256_cvtpd_epi64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_maskz_cvtpd_epi64(__mmask8 __k, __m256d __a)
+{
+    __m256i __r = _mm256_cvtpd_epi64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_cvtpd_epu64(__m256d __a)
+{
+    __m256i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_u64(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_mask_cvtpd_epu64(__m256i __src, __mmask8 __k, __m256d __a)
+{
+    __m256i __r = _mm256_cvtpd_epu64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_maskz_cvtpd_epu64(__mmask8 __k, __m256d __a)
+{
+    __m256i __r = _mm256_cvtpd_epu64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_cvtps_epu32(__m256 __a)
+{
+    __m256i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned int)(__ccc_cvt_to_u32(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_mask_cvtps_epu32(__m256i __src, __mmask8 __k, __m256 __a)
+{
+    __m256i __r = _mm256_cvtps_epu32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_maskz_cvtps_epu32(__mmask8 __k, __m256 __a)
+{
+    __m256i __r = _mm256_cvtps_epu32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_cvtps_epi64(__m128 __a)
+{
+    __m256i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_i64(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_mask_cvtps_epi64(__m256i __src, __mmask8 __k, __m128 __a)
+{
+    __m256i __r = _mm256_cvtps_epi64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_maskz_cvtps_epi64(__mmask8 __k, __m128 __a)
+{
+    __m256i __r = _mm256_cvtps_epi64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_cvtps_epu64(__m128 __a)
+{
+    __m256i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_u64(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_mask_cvtps_epu64(__m256i __src, __mmask8 __k, __m128 __a)
+{
+    __m256i __r = _mm256_cvtps_epu64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_maskz_cvtps_epu64(__mmask8 __k, __m128 __a)
+{
+    __m256i __r = _mm256_cvtps_epu64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_cvttpd_epu32(__m256d __a)
+{
+    __m128i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned int)(__ccc_cvt_to_u32(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_mask_cvttpd_epu32(__m128i __src, __mmask8 __k, __m256d __a)
+{
+    __m128i __r = _mm256_cvttpd_epu32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm256_maskz_cvttpd_epu32(__mmask8 __k, __m256d __a)
+{
+    __m128i __r = _mm256_cvttpd_epu32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_cvttpd_epi64(__m256d __a)
+{
+    __m256i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_i64(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_mask_cvttpd_epi64(__m256i __src, __mmask8 __k, __m256d __a)
+{
+    __m256i __r = _mm256_cvttpd_epi64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_maskz_cvttpd_epi64(__mmask8 __k, __m256d __a)
+{
+    __m256i __r = _mm256_cvttpd_epi64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_cvttpd_epu64(__m256d __a)
+{
+    __m256i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_u64(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_mask_cvttpd_epu64(__m256i __src, __mmask8 __k, __m256d __a)
+{
+    __m256i __r = _mm256_cvttpd_epu64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_maskz_cvttpd_epu64(__mmask8 __k, __m256d __a)
+{
+    __m256i __r = _mm256_cvttpd_epu64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_cvttps_epu32(__m256 __a)
+{
+    __m256i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned int)(__ccc_cvt_to_u32(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_mask_cvttps_epu32(__m256i __src, __mmask8 __k, __m256 __a)
+{
+    __m256i __r = _mm256_cvttps_epu32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_maskz_cvttps_epu32(__mmask8 __k, __m256 __a)
+{
+    __m256i __r = _mm256_cvttps_epu32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_cvttps_epi64(__m128 __a)
+{
+    __m256i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_i64(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_mask_cvttps_epi64(__m256i __src, __mmask8 __k, __m128 __a)
+{
+    __m256i __r = _mm256_cvttps_epi64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_maskz_cvttps_epi64(__mmask8 __k, __m128 __a)
+{
+    __m256i __r = _mm256_cvttps_epi64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_cvttps_epu64(__m128 __a)
+{
+    __m256i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 4; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_u64(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_mask_cvttps_epu64(__m256i __src, __mmask8 __k, __m128 __a)
+{
+    __m256i __r = _mm256_cvttps_epu64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm256_maskz_cvttps_epu64(__mmask8 __k, __m128 __a)
+{
+    __m256i __r = _mm256_cvttps_epu64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_cvtpd_epu32(__m512d __a)
+{
+    __m256i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned int)(__ccc_cvt_to_u32(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_mask_cvtpd_epu32(__m256i __src, __mmask8 __k, __m512d __a)
+{
+    __m256i __r = _mm512_cvtpd_epu32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_maskz_cvtpd_epu32(__mmask8 __k, __m512d __a)
+{
+    __m256i __r = _mm512_cvtpd_epu32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_cvtpd_epi64(__m512d __a)
+{
+    __m512i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_i64(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_mask_cvtpd_epi64(__m512i __src, __mmask8 __k, __m512d __a)
+{
+    __m512i __r = _mm512_cvtpd_epi64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_maskz_cvtpd_epi64(__mmask8 __k, __m512d __a)
+{
+    __m512i __r = _mm512_cvtpd_epi64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_cvtpd_epu64(__m512d __a)
+{
+    __m512i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_u64(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_mask_cvtpd_epu64(__m512i __src, __mmask8 __k, __m512d __a)
+{
+    __m512i __r = _mm512_cvtpd_epu64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_maskz_cvtpd_epu64(__mmask8 __k, __m512d __a)
+{
+    __m512i __r = _mm512_cvtpd_epu64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_cvtps_epu32(__m512 __a)
+{
+    __m512i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 16; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned int)(__ccc_cvt_to_u32(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_mask_cvtps_epu32(__m512i __src, __mmask16 __k, __m512 __a)
+{
+    __m512i __r = _mm512_cvtps_epu32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_maskz_cvtps_epu32(__mmask16 __k, __m512 __a)
+{
+    __m512i __r = _mm512_cvtps_epu32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_cvtps_epi64(__m256 __a)
+{
+    __m512i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_i64(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_mask_cvtps_epi64(__m512i __src, __mmask8 __k, __m256 __a)
+{
+    __m512i __r = _mm512_cvtps_epi64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_maskz_cvtps_epi64(__mmask8 __k, __m256 __a)
+{
+    __m512i __r = _mm512_cvtps_epi64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_cvtps_epu64(__m256 __a)
+{
+    __m512i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_u64(__x, 0));
+    }
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_mask_cvtps_epu64(__m512i __src, __mmask8 __k, __m256 __a)
+{
+    __m512i __r = _mm512_cvtps_epu64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_maskz_cvtps_epu64(__mmask8 __k, __m256 __a)
+{
+    __m512i __r = _mm512_cvtps_epu64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_cvttpd_epu32(__m512d __a)
+{
+    __m256i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned int)(__ccc_cvt_to_u32(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_mask_cvttpd_epu32(__m256i __src, __mmask8 __k, __m512d __a)
+{
+    __m256i __r = _mm512_cvttpd_epu32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m256i __attribute__((__always_inline__))
+_mm512_maskz_cvttpd_epu32(__mmask8 __k, __m512d __a)
+{
+    __m256i __r = _mm512_cvttpd_epu32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_cvttpd_epi64(__m512d __a)
+{
+    __m512i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_i64(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_mask_cvttpd_epi64(__m512i __src, __mmask8 __k, __m512d __a)
+{
+    __m512i __r = _mm512_cvttpd_epi64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_maskz_cvttpd_epi64(__mmask8 __k, __m512d __a)
+{
+    __m512i __r = _mm512_cvttpd_epi64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_cvttpd_epu64(__m512d __a)
+{
+    __m512i __r = {0};
+    const double *__s = (const double *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_u64(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_mask_cvttpd_epu64(__m512i __src, __mmask8 __k, __m512d __a)
+{
+    __m512i __r = _mm512_cvttpd_epu64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_maskz_cvttpd_epu64(__mmask8 __k, __m512d __a)
+{
+    __m512i __r = _mm512_cvttpd_epu64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_cvttps_epu32(__m512 __a)
+{
+    __m512i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned int *__d = (unsigned int *)&__r;
+    for (int __i = 0; __i < 16; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned int)(__ccc_cvt_to_u32(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_mask_cvttps_epu32(__m512i __src, __mmask16 __k, __m512 __a)
+{
+    __m512i __r = _mm512_cvttps_epu32(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_maskz_cvttps_epu32(__mmask16 __k, __m512 __a)
+{
+    __m512i __r = _mm512_cvttps_epu32(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 16; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_cvttps_epi64(__m256 __a)
+{
+    __m512i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_i64(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_mask_cvttps_epi64(__m512i __src, __mmask8 __k, __m256 __a)
+{
+    __m512i __r = _mm512_cvttps_epi64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_maskz_cvttps_epi64(__mmask8 __k, __m256 __a)
+{
+    __m512i __r = _mm512_cvttps_epi64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_cvttps_epu64(__m256 __a)
+{
+    __m512i __r = {0};
+    const float *__s = (const float *)&__a;
+    unsigned long long *__d = (unsigned long long *)&__r;
+    for (int __i = 0; __i < 8; __i++) {
+        double __x = (double)__s[__i];
+        __d[__i] = (unsigned long long)(__ccc_cvt_to_u64(__x, 1));
+    }
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_mask_cvttps_epu64(__m512i __src, __mmask8 __k, __m256 __a)
+{
+    __m512i __r = _mm512_cvttps_epu64(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m512i __attribute__((__always_inline__))
+_mm512_maskz_cvttps_epu64(__mmask8 __k, __m256 __a)
+{
+    __m512i __r = _mm512_cvttps_epu64(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128d __attribute__((__always_inline__))
+_mm_cvtepi64_pd(__m128i __a)
+{
+    __m128d __r = {0};
+    const long long *__s = (const long long *)&__a;
+    double *__d = (double *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        __d[__i] = (double)__s[__i];
+    return __r;
+}
+
+static __inline__ __m128d __attribute__((__always_inline__))
+_mm_mask_cvtepi64_pd(__m128d __src, __mmask8 __k, __m128i __a)
+{
+    __m128d __r = _mm_cvtepi64_pd(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m128d __attribute__((__always_inline__))
+_mm_maskz_cvtepi64_pd(__mmask8 __k, __m128i __a)
+{
+    __m128d __r = _mm_cvtepi64_pd(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128 __attribute__((__always_inline__))
+_mm_cvtepi64_ps(__m128i __a)
+{
+    __m128 __r = {0};
+    const long long *__s = (const long long *)&__a;
+    float *__d = (float *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        __d[__i] = (float)__s[__i];
+    return __r;
+}
+
+static __inline__ __m128 __attribute__((__always_inline__))
+_mm_mask_cvtepi64_ps(__m128 __src, __mmask8 __k, __m128i __a)
+{
+    __m128 __r = _mm_cvtepi64_ps(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m128 __attribute__((__always_inline__))
+_mm_maskz_cvtepi64_ps(__mmask8 __k, __m128i __a)
+{
+    __m128 __r = _mm_cvtepi64_ps(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128d __attribute__((__always_inline__))
+_mm_cvtepu64_pd(__m128i __a)
+{
+    __m128d __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    double *__d = (double *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        __d[__i] = (double)__s[__i];
+    return __r;
+}
+
+static __inline__ __m128d __attribute__((__always_inline__))
+_mm_mask_cvtepu64_pd(__m128d __src, __mmask8 __k, __m128i __a)
+{
+    __m128d __r = _mm_cvtepu64_pd(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m128d __attribute__((__always_inline__))
+_mm_maskz_cvtepu64_pd(__mmask8 __k, __m128i __a)
+{
+    __m128d __r = _mm_cvtepu64_pd(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128 __attribute__((__always_inline__))
+_mm_cvtepu64_ps(__m128i __a)
+{
+    __m128 __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    float *__d = (float *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        __d[__i] = (float)__s[__i];
+    return __r;
+}
+
+static __inline__ __m128 __attribute__((__always_inline__))
+_mm_mask_cvtepu64_ps(__m128 __src, __mmask8 __k, __m128i __a)
+{
+    __m128 __r = _mm_cvtepu64_ps(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m128 __attribute__((__always_inline__))
+_mm_maskz_cvtepu64_ps(__mmask8 __k, __m128i __a)
+{
+    __m128 __r = _mm_cvtepu64_ps(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 2; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256d __attribute__((__always_inline__))
+_mm256_cvtepi64_pd(__m256i __a)
+{
+    __m256d __r = {0};
+    const long long *__s = (const long long *)&__a;
+    double *__d = (double *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        __d[__i] = (double)__s[__i];
+    return __r;
+}
+
+static __inline__ __m256d __attribute__((__always_inline__))
+_mm256_mask_cvtepi64_pd(__m256d __src, __mmask8 __k, __m256i __a)
+{
+    __m256d __r = _mm256_cvtepi64_pd(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m256d __attribute__((__always_inline__))
+_mm256_maskz_cvtepi64_pd(__mmask8 __k, __m256i __a)
+{
+    __m256d __r = _mm256_cvtepi64_pd(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128 __attribute__((__always_inline__))
+_mm256_cvtepi64_ps(__m256i __a)
+{
+    __m128 __r = {0};
+    const long long *__s = (const long long *)&__a;
+    float *__d = (float *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        __d[__i] = (float)__s[__i];
+    return __r;
+}
+
+static __inline__ __m128 __attribute__((__always_inline__))
+_mm256_mask_cvtepi64_ps(__m128 __src, __mmask8 __k, __m256i __a)
+{
+    __m128 __r = _mm256_cvtepi64_ps(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m128 __attribute__((__always_inline__))
+_mm256_maskz_cvtepi64_ps(__mmask8 __k, __m256i __a)
+{
+    __m128 __r = _mm256_cvtepi64_ps(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256d __attribute__((__always_inline__))
+_mm256_cvtepu64_pd(__m256i __a)
+{
+    __m256d __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    double *__d = (double *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        __d[__i] = (double)__s[__i];
+    return __r;
+}
+
+static __inline__ __m256d __attribute__((__always_inline__))
+_mm256_mask_cvtepu64_pd(__m256d __src, __mmask8 __k, __m256i __a)
+{
+    __m256d __r = _mm256_cvtepu64_pd(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m256d __attribute__((__always_inline__))
+_mm256_maskz_cvtepu64_pd(__mmask8 __k, __m256i __a)
+{
+    __m256d __r = _mm256_cvtepu64_pd(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m128 __attribute__((__always_inline__))
+_mm256_cvtepu64_ps(__m256i __a)
+{
+    __m128 __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    float *__d = (float *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        __d[__i] = (float)__s[__i];
+    return __r;
+}
+
+static __inline__ __m128 __attribute__((__always_inline__))
+_mm256_mask_cvtepu64_ps(__m128 __src, __mmask8 __k, __m256i __a)
+{
+    __m128 __r = _mm256_cvtepu64_ps(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m128 __attribute__((__always_inline__))
+_mm256_maskz_cvtepu64_ps(__mmask8 __k, __m256i __a)
+{
+    __m128 __r = _mm256_cvtepu64_ps(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 4; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m512d __attribute__((__always_inline__))
+_mm512_cvtepi64_pd(__m512i __a)
+{
+    __m512d __r = {0};
+    const long long *__s = (const long long *)&__a;
+    double *__d = (double *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        __d[__i] = (double)__s[__i];
+    return __r;
+}
+
+static __inline__ __m512d __attribute__((__always_inline__))
+_mm512_mask_cvtepi64_pd(__m512d __src, __mmask8 __k, __m512i __a)
+{
+    __m512d __r = _mm512_cvtepi64_pd(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m512d __attribute__((__always_inline__))
+_mm512_maskz_cvtepi64_pd(__mmask8 __k, __m512i __a)
+{
+    __m512d __r = _mm512_cvtepi64_pd(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256 __attribute__((__always_inline__))
+_mm512_cvtepi64_ps(__m512i __a)
+{
+    __m256 __r = {0};
+    const long long *__s = (const long long *)&__a;
+    float *__d = (float *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        __d[__i] = (float)__s[__i];
+    return __r;
+}
+
+static __inline__ __m256 __attribute__((__always_inline__))
+_mm512_mask_cvtepi64_ps(__m256 __src, __mmask8 __k, __m512i __a)
+{
+    __m256 __r = _mm512_cvtepi64_ps(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m256 __attribute__((__always_inline__))
+_mm512_maskz_cvtepi64_ps(__mmask8 __k, __m512i __a)
+{
+    __m256 __r = _mm512_cvtepi64_ps(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m512d __attribute__((__always_inline__))
+_mm512_cvtepu64_pd(__m512i __a)
+{
+    __m512d __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    double *__d = (double *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        __d[__i] = (double)__s[__i];
+    return __r;
+}
+
+static __inline__ __m512d __attribute__((__always_inline__))
+_mm512_mask_cvtepu64_pd(__m512d __src, __mmask8 __k, __m512i __a)
+{
+    __m512d __r = _mm512_cvtepu64_pd(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = __q[__i * 8 + __b];
+    return __r;
+}
+
+static __inline__ __m512d __attribute__((__always_inline__))
+_mm512_maskz_cvtepu64_pd(__mmask8 __k, __m512i __a)
+{
+    __m512d __r = _mm512_cvtepu64_pd(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 8; __b++)
+                __p[__i * 8 + __b] = 0;
+    return __r;
+}
+
+static __inline__ __m256 __attribute__((__always_inline__))
+_mm512_cvtepu64_ps(__m512i __a)
+{
+    __m256 __r = {0};
+    const unsigned long long *__s = (const unsigned long long *)&__a;
+    float *__d = (float *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        __d[__i] = (float)__s[__i];
+    return __r;
+}
+
+static __inline__ __m256 __attribute__((__always_inline__))
+_mm512_mask_cvtepu64_ps(__m256 __src, __mmask8 __k, __m512i __a)
+{
+    __m256 __r = _mm512_cvtepu64_ps(__a);
+    const unsigned char *__q = (const unsigned char *)&__src;
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = __q[__i * 4 + __b];
+    return __r;
+}
+
+static __inline__ __m256 __attribute__((__always_inline__))
+_mm512_maskz_cvtepu64_ps(__mmask8 __k, __m512i __a)
+{
+    __m256 __r = _mm512_cvtepu64_ps(__a);
+    unsigned char *__p = (unsigned char *)&__r;
+    for (int __i = 0; __i < 8; __i++)
+        if (!((__k >> __i) & 1))
+            for (int __b = 0; __b < 4; __b++)
+                __p[__i * 4 + __b] = 0;
+    return __r;
+}
+/* END GENERATED: scripts/gen_avx512_convert.py */
 
 #endif /* _AVX512FINTRIN_H_INCLUDED */
