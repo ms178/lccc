@@ -1500,17 +1500,6 @@ fn fold_shift_pair_into_mask(
     if amount == 0 || amount as usize >= bits {
         return None;
     }
-    // Only masks that fit an unsigned 32-bit immediate.  A wider mask has to be
-    // materialized: `(x << 1) >>u 1` on u64 became `movabsq $0x7fff…, %rax;
-    // andq %rax, %rdi`, four instructions and ten bytes of constant, where the
-    // shift pair was four instructions and eight bytes, and GCC emits
-    // `movq; btrq $63` — three.  Counting instructions alone called that a tie;
-    // the corpus sweep found it in clang-c/C2y/n3369_3.c.  The guard keeps the
-    // fold where every supported target has a one-instruction AND, and leaves
-    // wider masks to the backend, which can still choose the pair.
-    if bits - amount as usize > 32 {
-        return None;
-    }
     let Operand::Value(v) = peel_copies(*lhs, defs) else {
         return None;
     };
@@ -1527,15 +1516,319 @@ fn fold_shift_pair_into_mask(
     if *shl_ty != *ty || const_in_ring(*shl_amount, bits)? != amount {
         return None;
     }
-    // `1 <= amount < bits`, so `bits - amount` is in `1..=63`.
-    let mask = (1u64 << (bits - amount as usize)) - 1;
-    Some(Instruction::BinOp {
-        dest: *dest,
+    shift_pair_to_mask(*dest, *source, *ty, bits as u32, amount as usize, true)
+}
+
+/// `(x & M) == C` where `M` is a leading run of ones in its own field and `C`
+/// is that field's sign bit — the UTF-8 continuation-byte test and its
+/// relatives — narrowed to a single signed comparison of a NATIVE-WIDTH
+/// temporary.
+///
+/// **The field is defined by the mask, not by the IR type.**  A mask with no
+/// bit at or above position `f` describes an `f`-bit field; if its top `n` bits
+/// are the run `1…1` (`M = ((1 << n) - 1) << (f - n)`) and `C` is `1 << (f-1)`,
+/// then "the top `n` bits are `0…01`" is exactly "the field read as signed is
+/// below `2^(f-n) - 2^(f-1)`":
+///
+/// ```text
+/// f = 64 - M.leading_zeros()          /* the field's width               */
+/// n = f - M.trailing_zeros()          /* leading ones, contiguous with f */
+/// (x & M) == 2^(f-1)  <=>  (int_f)x < 2^(f-n) - 2^(f-1)
+/// ```
+///
+/// This is why the fold needs no proof about the bits above the field: the
+/// rewrite *casts* `x` to `int_f`, and the cast truncates them away, exactly as
+/// the masked equality does.  Checked exhaustively over every value of the 8-
+/// and 16-bit rings for every leading-run mask in each, plus a 32-bit sweep, in
+/// `passes::bit_idioms::mask_interval_tests`.
+///
+/// The win is a narrower test, not a shorter one: `(w & 192) == 128` on a
+/// `uint32_t` — the IR after C integer promotion — becomes a comparison
+/// against an **i8** boundary, so the backend emits `cmpb $-64`, and the AND
+/// disappears outright when the source is a byte already in a register.  GCC
+/// 16.2 does this (`andl $-64, %eax; cmpb $-128, %al`), Clang 23 does the AND
+/// half, and lccc did neither — what LLVM issue #249178 reports for LLVM.
+///
+/// The rewrite is spelled the way the FRONTEND spells a narrow signed compare:
+/// a cast of the source to the signed type of the field, then a compare
+/// against a constant of that type — `Cast(U8 -> I8); Cmp Slt, ty = I8;
+/// Const(I8 -64)` — because that pair is what the existing narrow-comparison
+/// lowering already recognises.  The cast's destination is fresh, so nothing is
+/// retyped in place: the AND and its other readers are untouched, and when this
+/// was its last reader the ordinary dead-code pass removes it.  For `n >= f`
+/// the boundary is the field's signed minimum, which lowers to a test of the
+/// field's sign bit.
+///
+/// Only `Eq` is folded.  `Ne` and the sign-swapped `Gt` spellings each want
+/// their own predicate mapping, and a rule that is certainly right about one
+/// predicate is worth more than one that guesses at three.
+fn fold_masked_eq_sign_bit(
+    inst: &Instruction,
+    defs: &[Option<Instruction>],
+    next_value_id: &mut u32,
+) -> Option<MaskedEqNarrowing> {
+    let Instruction::Cmp {
+        dest,
+        op: IrCmpOp::Eq,
+        lhs,
+        rhs,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !ty.is_integer() {
+        return None;
+    }
+    let ty = *ty;
+    let bits = ty.size() * 8;
+    let (masked, constant) = match (const_in_ring(*lhs, bits), const_in_ring(*rhs, bits)) {
+        (Some(c), None) => (*rhs, c),
+        (None, Some(c)) => (*lhs, c),
+        _ => return None,
+    };
+    if constant == 0 {
+        return None;
+    }
+    let Operand::Value(v) = peel_copies(masked, defs) else {
+        return None;
+    };
+    let Some(Instruction::BinOp {
         op: IrBinOp::And,
-        lhs: *source,
-        rhs: Operand::Const(IrConst::from_i64(mask as i64, *ty)),
-        ty: *ty,
+        lhs: and_lhs,
+        rhs: and_rhs,
+        ty: and_ty,
+        ..
+    }) = defs.get(v.0 as usize).and_then(Option::as_ref)
+    else {
+        return None;
+    };
+    if *and_ty != ty {
+        return None;
+    }
+    let mask = const_in_ring(*and_rhs, bits).or_else(|| const_in_ring(*and_lhs, bits))?;
+    let source = if const_in_ring(*and_rhs, bits).is_some() {
+        *and_lhs
+    } else {
+        *and_rhs
+    };
+    if mask == 0 {
+        return None;
+    }
+    // The field's width, and the run of ones that must be its top bits.
+    let field = 64 - mask.leading_zeros();
+    if !matches!(field, 8 | 16 | 32 | 64) || field > bits as u32 {
+        return None;
+    }
+    let trailing = mask.trailing_zeros();
+    let run = (1u64 << (field - trailing)) - 1;
+    if mask != run << trailing {
+        return None;
+    }
+    // The constant must be exactly the field's sign bit, and the run must be
+    // strictly shorter than the field (see the boundary note below), i.e.
+    // at least one field bit below the run survives.
+    if constant != 1u64 << (field - 1) || trailing == 0 {
+        return None;
+    }
+    let signed_ty = match field {
+        8 => IrType::I8,
+        16 => IrType::I16,
+        32 => IrType::I32,
+        _ => IrType::I64,
+    };
+    // `2^(f-n) - 2^(f-1)` in the signed ring of the field, where `n` is the
+    // number of ones in the run.  `n == f` is excluded above rather than
+    // special-cased: there the boundary is the field's own minimum, the
+    // comparison is `<=` (not `<`), and every lowerer already folds such a
+    // compare to a sign-bit test, so there is nothing to win.
+    let ones = field - trailing;
+    let boundary: i64 = (1i64 << (field - ones)) - (1i64 << (field - 1));
+    // The id is drawn here, but nothing is mutated: `next_value_id` is only
+    // advanced by the caller once the expansion is actually spliced, so a
+    // later-abandoned fold cannot leak a value id.
+    let cast_dest = Value(*next_value_id);
+    Some(MaskedEqNarrowing {
+        cast_dest,
+        expr: MaskedEqNarrowingExpr {
+            source,
+            from_ty: ty,
+            boundary,
+        },
+        signed_ty,
+        dest: *dest,
     })
+}
+
+/// Result of [`fold_masked_eq_sign_bit`]: the cast value to synthesize, the
+/// recipe for that cast, and the comparison that replaces the original (which
+/// names the cast).  The caller allocates nothing: the value id is drawn by the
+/// matcher so the returned comparison is already complete.
+#[derive(Clone)]
+struct MaskedEqNarrowing {
+    cast_dest: Value,
+    expr: MaskedEqNarrowingExpr,
+    signed_ty: IrType,
+    dest: Value,
+}
+
+#[derive(Clone)]
+struct MaskedEqNarrowingExpr {
+    source: Operand,
+    from_ty: IrType,
+    boundary: i64,
+}
+
+impl MaskedEqNarrowing {
+    /// `(cast, cmp)`: the two instructions that replace the original compare.
+    fn into_instructions(self) -> (Instruction, Instruction) {
+        let cast = Instruction::Cast {
+            dest: self.cast_dest,
+            src: self.expr.source,
+            from_ty: self.expr.from_ty,
+            to_ty: self.signed_ty,
+        };
+        let cmp = Instruction::Cmp {
+            dest: self.dest,
+            op: IrCmpOp::Slt,
+            lhs: Operand::Value(self.cast_dest),
+            rhs: Operand::Const(IrConst::from_i64(self.expr.boundary, self.signed_ty)),
+            ty: self.signed_ty,
+        };
+        (cast, cmp)
+    }
+}
+
+/// `x & mask` for the shift pair `(x << k) >>u k` (`keep_low`) or its mirror
+/// `(x >>u k) << k`, or `None` when the replacement is not strictly cheaper.
+///
+/// Both pairs have **identical constant counts**, so each composition keeps one
+/// contiguous field of the word and clears the rest:
+///
+/// ```text
+/// (x <<  k) >>u k == x &  ((1 << (W - k)) - 1)   /* keep the low  W-k bits */
+/// (x >>u k) <<  k == x & ~((1 <<  k     ) - 1)   /* keep the high W-k bits */
+/// ```
+///
+/// Each mask is a single run of ones, so every target this project emits
+/// encodes it in one immediate operand: x86's sign-extended imm32 `and`,
+/// AArch64's `AND #imm` (whose logical-immediate encoding exists precisely to
+/// express a rotated run of ones), RISC-V's `andi`/`lui+and`.  The pair it
+/// replaces costs two instructions, and the AND leaves the dependency chain
+/// the pair created — a shifted index or a byte/nibble extractor no longer
+/// serialises through two shift latencies.  That is the real prize; the
+/// instruction saved is the visible one.
+///
+/// **The admission guard is asymmetric and is not a cost model.**  It rejects
+/// exactly the shapes whose mask cannot be an immediate on x86-64, where it
+/// would have to be materialised and the pair is cheaper:
+///
+/// * keep-low: the mask has `W - k` significant bits and must encode as an
+///   unsigned imm32 (or as one narrow `movl`), so `W - k <= 32`.
+/// * clear-low: the mask is `-(1 << k)`, a sign-extended imm32 exactly when
+///   the run of leading ones is at most 31.
+///
+/// The keep-low guard is the historical one: `(x << 1) >>u 1` on u64 became
+/// `movabsq $0x7fff…, %rax; andq %rax, %rdi` — four instructions and ten bytes
+/// of constant, against four instructions and eight bytes for the pair and
+/// three for GCC's `movq; btrq $63`.  Counting instructions called that a tie;
+/// the corpus sweep found it in clang-c/C2y/n3369_3.c.  The clear-low guard is
+/// its mirror image and was established the same way: `>> 32 << 32` on u64
+/// needs `0xffffffff00000000`, which is not an imm32, so that shape keeps its
+/// pair — the same shape LLVM's instcombine refuses.
+fn shift_pair_to_mask(
+    dest: Value,
+    source: Operand,
+    ty: IrType,
+    bits: u32,
+    amount: usize,
+    keep_low: bool,
+) -> Option<Instruction> {
+    // Callers establish `1 <= amount < bits`; restating it keeps the shifts
+    // below in range even if that ever stops being true.
+    if amount == 0 || amount as u32 >= bits || bits > 64 {
+        return None;
+    }
+    let ring = if bits == 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
+    let mask = if keep_low {
+        let width = bits - amount as u32;
+        if width > 32 {
+            return None;
+        }
+        (1u64 << width) - 1
+    } else {
+        if amount > 31 {
+            return None;
+        }
+        let run = (1u64 << amount) - 1;
+        ring & !run
+    };
+    Some(Instruction::BinOp {
+        dest,
+        op: IrBinOp::And,
+        lhs: source,
+        rhs: Operand::Const(IrConst::from_i64(mask as i64, ty)),
+        ty,
+    })
+}
+
+/// `(x >>u k) << k` written the other way round: a left shift whose operand is
+/// a right shift by the SAME constant count, i.e. the mirror of
+/// [`fold_shift_pair_into_mask`].  C sources spell it as an align-down or a
+/// field clear — `idx = (size_t)(w >> 6) << 6`, `(uint32_t)(x >> 16) << 16` —
+/// and the IR order is `Shl(LShr(x, k), k)`.
+///
+/// The identity is `x & ~((1 << k) - 1)`; see [`shift_pair_to_mask`] for the
+/// mask guard and the immediate-encoding reasoning.  `AShr` as the inner shift
+/// is refused (`(x >>s k) << k` sign-extends the surviving low field, which the
+/// mask does not reproduce for negative `x`), as are mismatched counts (a
+/// rotation, or a different mask), `k == 0` (the identity) and `k >= W`
+/// (undefined in C).  Casts are NOT peeled: `(uint32_t)(u64 >> k) << k`
+/// truncates and is not `x & mask` in the wider ring, so only `Copy` chains —
+/// which preserve both value and width — are followed.
+fn fold_lshr_shl_pair_into_mask(
+    inst: &Instruction,
+    defs: &[Option<Instruction>],
+) -> Option<Instruction> {
+    let Instruction::BinOp {
+        dest,
+        op: IrBinOp::Shl,
+        lhs,
+        rhs,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !ty.is_integer() {
+        return None;
+    }
+    let bits = ty.size() * 8;
+    let amount = const_in_ring(*rhs, bits)?;
+    if amount == 0 || amount as usize >= bits {
+        return None;
+    }
+    let Operand::Value(v) = peel_copies(*lhs, defs) else {
+        return None;
+    };
+    let Some(Instruction::BinOp {
+        op: IrBinOp::LShr,
+        lhs: source,
+        rhs: lshr_amount,
+        ty: lshr_ty,
+        ..
+    }) = defs.get(v.0 as usize).and_then(Option::as_ref)
+    else {
+        return None;
+    };
+    if *lshr_ty != *ty || const_in_ring(*lshr_amount, bits)? != amount {
+        return None;
+    }
+    shift_pair_to_mask(*dest, *source, *ty, bits as u32, amount as usize, false)
 }
 
 /// A comparison of one SSA value against a constant, viewed through `Copy`
@@ -3371,6 +3664,34 @@ pub(crate) fn recognize_function_with_bmi2(
                 continue;
             }
 
+            // The masked-equality narrowing is a 1 -> 2 rewrite (a cast, then
+            // the comparison), so it is spliced as an expansion rather than
+            // in place; it runs before the single-instruction folds because a
+            // compare that this rule owns should not be claimed by a general
+            // one first.
+            if let Some(narrowing) =
+                fold_masked_eq_sign_bit(&block.instructions[index], &defs, &mut next_value_id)
+            {
+                let (cast, cmp) = narrowing.clone().into_instructions();
+                next_value_id += 1;
+                // Splice at the very end, together with the other expansions:
+                // growing the block mid-scan would invalidate every index
+                // after this one, and the deferred `defs` rebuild already
+                // gives later iterations a coherent view.
+                expansions.push(Expansion {
+                    block: block_bi,
+                    index,
+                    dest: narrowing.dest,
+                    replacement: vec![cast, cmp],
+                });
+                // The comparison keeps producing the same value, so its
+                // readers still see a correct definition.  Do not advance:
+                // the remaining folds must not match this compare again.
+                changes += 1;
+                index += 1;
+                continue;
+            }
+
             if let Some(new) = (!predicate_disabled)
                 .then(|| {
                     predicate::fold_predicate_select(&block.instructions[index], &defs, &use_counts)
@@ -3379,6 +3700,7 @@ pub(crate) fn recognize_function_with_bmi2(
                 .or_else(|| fold_same_condition_select(&block.instructions[index], &defs))
                 .or_else(|| fold_sign_choice_zero(&block.instructions[index], &defs))
                 .or_else(|| fold_shift_pair_into_mask(&block.instructions[index], &defs))
+                .or_else(|| fold_lshr_shl_pair_into_mask(&block.instructions[index], &defs))
                 .or_else(|| {
                     (!compare_dominance_disabled)
                         .then(|| {
@@ -3903,8 +4225,25 @@ pub(crate) fn recognize_function_with_bmi2(
     // relying on push order — a stale index is silently dropped by the
     // destination check below.
     expansions.sort_by(|a, b| (b.block, b.index).cmp(&(a.block, a.index)));
-    // Preserve each replaced instruction's source span on ALL nodes, including
-    // the original dest.
+    splice_expansions(func, expansions);
+    // The demand-driven consumer sweep runs after all coordinate-based
+    // producer edits/expansions, so its `defs` must describe the FINAL layout.
+    let defs = rebuild_unique_defs(func, defs, def_counts);
+    changes + observe::run(func, &defs) + demand::run(func) + facts::run_with_bmi2(func, has_bmi2)
+}
+
+/// Apply queued multi-instruction rewrites, back to front.
+///
+/// `expansions` must already be sorted by descending `(block, index)`:
+/// splicing a replacement in changes the coordinates of every later
+/// instruction in that block, and working backwards is what makes the
+/// recorded indices stay valid. The destination guard is the second line of
+/// defence -- if an earlier rewrite already claimed the slot, the queued
+/// expansion is dropped rather than corrupting an unrelated instruction.
+/// `splice_inst` carries the original instruction's source span onto every
+/// replacement node, so debug info points at the C expression, not at the
+/// pass that synthesised the code.
+fn splice_expansions(func: &mut IrFunction, expansions: Vec<Expansion>) {
     for Expansion {
         block: bi,
         index: ii,
@@ -3918,10 +4257,23 @@ pub(crate) fn recognize_function_with_bmi2(
         }
         block.splice_inst(ii, replacement);
     }
-    // The demand-driven consumer sweep runs after all coordinate-based
-    // producer edits/expansions. Reuse the existing allocations, but rebuild
-    // a coherent immutable snapshot from the final layout. Ambiguous defs
-    // must not supply algebraic facts.
+}
+
+/// Rebuild the `value -> definition` map after the rewrite loop, keeping only
+/// values with exactly ONE definition.
+///
+/// A value defined twice is not a usable algebraic fact: the rewrite loop
+/// clones instructions across blocks, and a duplicate definition means some
+/// copy's provenance is ambiguous. Dropping it (rather than picking one) is
+/// what keeps `observe`/`demand`/`facts` from reasoning about the wrong
+/// instruction. The caller's allocations are reused so this costs no new
+/// allocation in the steady state; `def_counts` is scratch for this call only
+/// and is dropped here rather than handed back to a caller that cannot use it.
+fn rebuild_unique_defs(
+    func: &IrFunction,
+    mut defs: Vec<Option<Instruction>>,
+    mut def_counts: Vec<u32>,
+) -> Vec<Option<Instruction>> {
     defs.resize(func.max_value_id() as usize + 1, None);
     defs.fill(None);
     def_counts.resize(defs.len(), 0);
@@ -3939,7 +4291,7 @@ pub(crate) fn recognize_function_with_bmi2(
             *definition = None;
         }
     }
-    changes + observe::run(func, &defs) + demand::run(func) + facts::run_with_bmi2(func, has_bmi2)
+    defs
 }
 
 /// Lower surviving single-use `Popcount(x)` predicates after all `facts::run`

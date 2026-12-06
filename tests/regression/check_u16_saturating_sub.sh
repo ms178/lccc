@@ -61,8 +61,28 @@ for opt in -O2 -O3; do
                 fail "$label emitted SIMD on a scalar-only target"
             fi
             if [[ "$mode" == scalar ]]; then
-                grep -Eq '\bcmovcl\b' "$tmp/$label-sat.s" || fail "$label lacks x86-64 scalar U16 saturation"
-                grep -Eq '\bcmovcl\b' "$tmp/$label-sat32.s" || fail "$label lacks x86-64 scalar U32 saturation"
+                # A BRANCHLESS select on the unsigned comparison, which is
+                # what "scalar U16 saturation" means at the machine level.
+                #
+                # This used to require `cmovcl` specifically, which pinned two
+                # things that are not the contract:
+                #   * the operand ORDER.  `sat_ge` is `x >= k ? x - k : 0`;
+                #     writing `cmpw %cx, %r12w ; cmovae` (CF==0 selects) and
+                #     `cmpw %r12w, %cx ; cmovb/c` compute the same function
+                #     with the operands swapped.  GCC 16.2 picks the second,
+                #     the narrowing pass leaves the first.
+                #   * the register ALLOCATOR.  GNU as prints `cmovb` or
+                #     `cmovc` for the same opcode depending on the operand
+                #     register, so `cmovcl` only matched a legacy destination.
+                # The DIRECTION is not this check's business and is not
+                # weakened by relaxing it: the runtime differential against
+                # GCC above already runs every n in 0..CAP for every k,
+                # including the k == x boundary, and fails on any difference.
+                # What must be pinned here is that the tail is branchless at
+                # all -- a reversion to the branchy select is the regression
+                # this line exists for, and `.Lsel_*` below catches it too.
+                grep -Eq '\bcmov(c|b|ae|nb)[lq]\b' "$tmp/$label-sat.s" || fail "$label lacks x86-64 scalar U16 saturation"
+                grep -Eq '\bcmov(c|b|ae|nb)[lq]\b' "$tmp/$label-sat32.s" || fail "$label lacks x86-64 scalar U32 saturation"
             else
                 grep -Eq '\bsbbl\b' "$tmp/$label-sat.s" || fail "$label lacks i686 scalar U16 saturation"
                 grep -Eq '\bsbbl\b' "$tmp/$label-sat32.s" || fail "$label lacks i686 scalar U32 saturation"

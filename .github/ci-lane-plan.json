@@ -776,7 +776,7 @@
     "backend-contracts-b": {
       "group": "backend-contracts",
       "mode": "shell",
-      "predicted_gate_seconds": 574.58,
+      "predicted_gate_seconds": 576.48,
       "shards": 2,
       "step": "Verify remaining fast local contracts (shard b of 2)",
       "steps": [
@@ -859,6 +859,10 @@
         {
           "measured_s": 0.52,
           "name": "bash tests/regression/check_zero_ext_cmp_fold.sh"
+        },
+        {
+          "measured_s": 1.9,
+          "name": "bash tests/regression/check_subsumed_zero_store.sh"
         },
         {
           "measured_s": 0.25,

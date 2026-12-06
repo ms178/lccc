@@ -3847,6 +3847,45 @@ fn parse_reg_reg_cmp(t: &str) -> Option<(bool, RegId, RegId)> {
     Some((is_q, src, dst))
 }
 
+/// `cmp{n} %a, %b` where both operands are the NARROW half of the register
+/// family that a preceding `movz{n}` zero-extended into.
+///
+/// This is the shape I32 compare narrowing produces.  The IR rule rewrites
+/// `Slt(zext a, zext b)` to `Ult a, b` in the source ring, because a signed
+/// compare of two zero-extensions IS the ring's unsigned compare and the
+/// narrow form is what GCC, Clang and ICX all emit for it.  The backend then
+/// prints the compare at the ring's width (`cmpb %sil, %dil`), which the
+/// full-width arm of [`fuse_zero_ext_cmp`] does not model -- it requires
+/// `is_q == wide_a` -- so the load that fed the compare stopped fusing and
+/// every narrow compare of a MEMORY value cost one extra instruction.
+///
+/// Returns `(suffix, src_fam, dst_fam)`; the suffix is `b` or `w` and the
+/// families are the ones the *narrow* spellings name, which is exactly what
+/// the two `movz{n}` destinations used.
+///
+/// The width is read from the compare's OWN mnemonic (`cmpb` / `cmpw`), never
+/// from the loads that feed it: `cmpw %r9w, %r8w` after two `movzbl` is a
+/// 16-bit compare of 8-bit values, which is a different subtraction and would
+/// change CF.  Requiring the compare's width to equal the loads' `suf` is what
+/// keeps the folded read exactly the access the deleted load performed.
+fn parse_narrow_reg_reg_cmp(t: &str) -> Option<(RegId, RegId, &'static str)> {
+    let mnemonic = t.split_whitespace().next()?;
+    let suf: &'static str = match mnemonic {
+        "cmpb" => "b",
+        "cmpw" => "w",
+        _ => return None,
+    };
+    let rest = t[mnemonic.len()..].trim_ascii();
+    let (a, b) = split_two_operands(rest)?;
+    let src = plain_gp_operand(a)?;
+    let dst = plain_gp_operand(b)?;
+    let bank = if suf == "b" { 3 } else { 2 };
+    if a != REG_NAMES[bank][src as usize] || b != REG_NAMES[bank][dst as usize] {
+        return None;
+    }
+    Some((src, dst, suf))
+}
+
 /// Fuse `movz{n} memA, X; movz{n} memB, Y; cmp{W} %Y, %X` into
 /// `movz{n} memA, X; cmp{n} memB, X` — and the mirrored operand order — when
 /// the folded register dies at the compare and only ZF/CF select on it.
@@ -3862,13 +3901,36 @@ pub(super) fn fuse_zero_ext_cmp(store: &mut LineStore, infos: &mut [LineInfo]) -
         // between the first load and the compare is the second load, and the
         // compare contributes none.  Loads are `Other`; the compare is
         // classified `Cmp`.
+        // The compare slot must itself be memory-free.  `LineKind::Cmp`
+        // covers every `cmp`/`test`/`ucomis` line, including one with an
+        // indirect operand (`cmpl (%rsi), %edx`), and a compare that already
+        // reads memory is not a candidate for having a load folded into it --
+        // its memory operand belongs to somebody else.  The original fold only
+        // ever matched a movzx/movzx pair followed by a REG-REG compare, so
+        // this never mattered; the narrow-compare arm below reads a byte
+        // compare against the same `Cmp` slot, and there the difference is a
+        // real miscompile: folding `movzbl (%r9); cmpl (%rsi), %edx` into
+        // `cmpb (%r9), ...` narrows a compare whose width was set by an
+        // unrelated operand.
+        //
+        // It is redundant TODAY, and deliberately kept.  A memory-reading
+        // compare fails the operand-slot match below anyway (its memory
+        // operand does not parse as a bare register), so removing this check
+        // changes no output -- verified by deleting it and running the whole
+        // suite.  It stays because it states the rule in the one place a
+        // reader asks the question, and because it is the check that makes
+        // adding a new compare arm safe: `a_compare_that_reads_memory_is_
+        // classified_as_such` pins the classifier it consumes, and the
+        // `(%rbp)`/`(%rsp)` half of that test records that a direct frame slot
+        // is intentionally NOT indirect -- marking frame slots opaque would
+        // disable every fold over a stack-resident operand.
         let plain = |infos: &[LineInfo], n: usize, cmp_ok: bool| {
             n < infos.len()
                 && !infos[n].is_nop()
                 && !infos[n].pinned
                 && match infos[n].kind {
                     LineKind::Other { .. } => true,
-                    LineKind::Cmp => cmp_ok,
+                    LineKind::Cmp => cmp_ok && !infos[n].has_indirect_mem,
                     _ => false,
                 }
         };
@@ -3917,20 +3979,49 @@ pub(super) fn fuse_zero_ext_cmp(store: &mut LineStore, infos: &mut [LineInfo]) -
             i += 1;
             continue;
         }
-        // MB-20: `parse_reg_reg_cmp` yields no borrow of its input; parse the line in place.
-        let Some((is_q, src_fam, dst_fam)) = parse_reg_reg_cmp(infos[k].trimmed(store.get(k)))
-        else {
-            i += 1;
-            continue;
+        // MB-20: the parsers below yield no borrow of the line; parse it in
+        // place.  The full-width form is tried first (it is the older, more
+        // common shape); the narrow form is the one compare narrowing
+        // produces and is accepted under the same memory-safety law.
+        let cmp_text = infos[k].trimmed(store.get(k));
+        let (src_fam, dst_fam) = match parse_reg_reg_cmp(cmp_text) {
+            // WIDE arm: `cmpl`/`cmpq` over the whole zero-extended registers.
+            Some((is_q, a, b)) if is_q == wide_a => (a, b),
+            // NARROW arm: `cmpb`/`cmpw` over the low halves of those same
+            // registers.  Compare narrowing rewrites `Slt(zext a, zext b)` to
+            // the ring's unsigned compare, so this is the shape the IR asks
+            // for now, and it must fuse exactly as the wide one did.  The
+            // compare's own width must equal the loads' width: a `cmpw` over
+            // two `movzbl` is a 16-bit subtraction of 8-bit values, which is
+            // a different CF for a consumer that reads it.
+            _ => match parse_narrow_reg_reg_cmp(cmp_text) {
+                Some((a, b, cs)) if cs == suf_a => (a, b),
+                Some(_) | None => {
+                    i += 1;
+                    continue;
+                }
+            },
         };
-        // The compare must be the full width of the registers it reads: a
-        // `cmpl` over 32-bit `movzbl` destinations, `cmpq` over 64-bit
-        // `movzbq` ones.  Any other pairing means the compare is already
-        // narrower or wider than the values, which this pass does not model.
-        if is_q != wide_a {
-            i += 1;
-            continue;
-        }
+        // The compare must be the width of the values the loads produced.
+        // Three pairings are modelable:
+        //
+        //   * FULL width -- `cmpl` over `movzbl` destinations, `cmpq` over
+        //     `movzbq` ones.  This is what a compare that never got narrowed
+        //     looks like.
+        //   * NARROW width -- `cmpb %Xl, %Yl` over `movzbl` destinations (same
+        //     for `cmpw` over `movzwl`).  This is what compare narrowing
+        //     produces, and it is the shape GCC/Clang/ICX emit; the folded
+        //     memory operand is the same `n` bits the deleted load read.
+        //   * anything else -- refused.  A `cmpl` over `movzbq` destinations,
+        //     or a `cmpw` over `movzwl` ones read from a different address,
+        //     would narrow or widen the observed subtraction and with it CF.
+        //
+        // The memory-safety argument is unchanged in the narrow case and is
+        // worth restating because it is the reason the equality is required:
+        // the folded compare reads exactly `suf_a` bits at `mem_b`, which is
+        // byte-for-byte the access `movz{suf_a} mem_b` performed, so no page
+        // that the original touched stops being touched and none that it did
+        // not touch starts being touched.
         // ── The operand-slot problem, and why it is not patched ──────────
         //
         // `cmpl %S, %D` computes `D - S` in AT&T order, and a `cmp` may take
@@ -4017,6 +4108,11 @@ pub(super) fn fuse_zero_ext_cmp(store: &mut LineStore, infos: &mut [LineInfo]) -
             i += 1;
             continue;
         }
+        // The emitted compare is at the LOAD's width, not the compare's:
+        // both registers hold zero-extended `suf_a`-width values, so the
+        // `suf_a`-width subtraction reproduces ZF and CF exactly (both
+        // operands fit the narrow ring) and takes the shortest encoding.
+        // That is the shape GCC, Clang and ICX emit for `*p == *q`.
         let narrow_bank = if suf_a == "b" { 3 } else { 2 };
         let keep = REG_NAMES[narrow_bank][keep_fam as usize];
         let new_line = if keep_is_dst {
@@ -4212,6 +4308,105 @@ mod zeic_tests {
 mod zec_tests {
     use super::*;
 
+    /// The compare-narrowing arm: when IR narrowing has already rewritten
+    /// `Slt(zext a, zext b)` to the ring's unsigned compare, the compare
+    /// reaches this pass spelled `cmpb %r9b, %r8b`.  It must fuse exactly like
+    /// the wide form, and the folded compare must be emitted at the LOAD's
+    /// width (`cmpb`), which is what the oracles emit and the shortest
+    /// encoding.
+    #[test]
+    fn fuses_a_narrowed_byte_compare_like_the_wide_one() {
+        for cmp in ["cmpb %r9b, %r8b", "cmpl %r9d, %r8d"] {
+            let out = fold(&format!(
+                "f:\n    movzbl (%rcx), %r8d\n    movzbl (%rbx), %r9d\n    {cmp}\n    jne .L16\n"
+            ));
+            assert!(has(&out, "cmpb (%rbx), %r8b"), "{cmp} -> {out:?}");
+            assert!(!has(&out, "movzbl (%rbx), %r9d"), "{cmp} -> {out:?}");
+        }
+    }
+
+    /// A compare whose width disagrees with the loads must NOT fuse: a
+    /// `cmpw` over two `movzbl` is a 16-bit subtraction of 8-bit values, so
+    /// CF differs for a `jb` consumer.
+    #[test]
+    fn refuses_a_compare_wider_than_the_loads() {
+        let out = fold(
+            "f:\n    movzbl (%rcx), %r8d\n    movzbl (%rbx), %r9d\n    cmpw %r9w, %r8w\n    jne .L16\n",
+        );
+        assert!(!has(&out, "cmpb (%rbx)"), "must not fuse: {out:?}");
+        assert!(has(&out, "movzbl (%rbx), %r9d"), "{out:?}");
+    }
+
+    /// A compare that already has its own memory operand is not a candidate:
+    /// its memory access belongs to somebody else, and folding a load into a
+    /// narrower spelling of it would change the width of an unrelated
+    /// operand's read (the `cmpl (%rsi), %edx` miscompile this guard was
+    /// added for).
+    #[test]
+    fn a_compare_with_its_own_memory_operand_is_not_a_candidate() {
+        let out = fold(
+            "f:\n    movzbl (%rcx), %r8d\n    movzbl (%rbx), %r9d\n    cmpl (%rsi), %r8d\n    jne .L16\n",
+        );
+        assert!(has(&out, "movzbl (%rbx), %r9d"), "{out:?}");
+    }
+
+    /// The `has_indirect_mem` guard on the compare slot, pinned directly.
+    ///
+    /// Every shape that would reach the fold with a memory operand in the
+    /// compare is ALSO rejected later -- by the liveness check or by the
+    /// operand-slot match -- so no assembly fixture can distinguish "the guard
+    /// blocked it" from "something else did".  That makes the guard look
+    /// removable, and the fixture above cannot prove otherwise: deleting
+    /// `!infos[n].has_indirect_mem` leaves every assembly test green.
+    ///
+    /// A direct assertion on the classification does pin it, and the property
+    /// is worth pinning because the guard documents *why* a compare that
+    /// already reads memory is not a candidate: its memory operand belongs to
+    /// somebody else, so folding a load into it would narrow a compare whose
+    /// width was set elsewhere.  If the classifier ever stops marking `Cmp`
+    /// lines, this fails and the reason is on the record.
+    #[test]
+    fn a_compare_that_reads_memory_is_classified_as_such() {
+        for line in [
+            "    cmp (%rsi), %r8d",
+            "    cmpb (%rsi), %r8b",
+            "    cmpb %r8b, (%r9)",
+        ] {
+            let info = classify_line(line);
+            assert_eq!(info.kind, LineKind::Cmp, "{line:?} is not a compare");
+            assert!(
+                info.has_indirect_mem,
+                "{line:?} reads memory but has_indirect_mem is false, so \
+                 `plain()` would admit it as a fold candidate"
+            );
+        }
+        // A direct FRAME SLOT is deliberately not "indirect".  `(%rbp)` and
+        // `(%rsp)` are tracked by offset elsewhere, and marking them opaque
+        // would disable every fold over a stack-resident operand.  This is the
+        // distinction the guard rests on, so it is pinned here rather than
+        // left implicit: only a BASE-REGISTER-relative access to memory of
+        // unknown provenance is opaque.
+        for line in ["    cmpw (%rsp), %r9w", "    cmpl -8(%rbp), %eax"] {
+            let info = classify_line(line);
+            assert_eq!(info.kind, LineKind::Cmp, "{line:?}");
+            assert!(
+                !info.has_indirect_mem,
+                "{line:?} is a direct frame slot, not an indirect access"
+            );
+        }
+        // The complementary direction, so the guard cannot be made vacuous by
+        // marking every compare as memory-reading.  That would break the fold
+        // everywhere rather than miscompile, but silently losing the win is
+        // still a regression worth a test.
+        for line in ["    cmpl %r9d, %r8d", "    cmpb %r9b, %r8b"] {
+            let info = classify_line(line);
+            assert_eq!(info.kind, LineKind::Cmp, "{line:?}");
+            assert!(
+                !info.has_indirect_mem,
+                "{line:?} is a register compare but is marked memory-reading"
+            );
+        }
+    }
     /// The lz4_compress.c `-DMATCH_RICH=1` match-extension loop, verbatim
     /// from the peephole input, with the branch the flags feed.
     const EXTEND: &str = "f:\n    movzbl (%rcx), %r8d\n    movzbl (%rbx), %r9d\n    cmpl %r9d, %r8d\n    jne .L16\n    addq $1, %rcx\n    addq $1, %rbx\n    cmpq %r13, %rcx\n    jb .Ltop\n";

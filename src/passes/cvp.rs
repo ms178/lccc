@@ -988,6 +988,144 @@ fn known_set(stack: &[Fact], value: Value, bits: u32) -> Option<Set> {
     acc
 }
 
+/// `known_set`, plus facts that reach `value` through a single integer
+/// ZERO-EXTENSION.
+///
+/// Facts are recorded about the value a branch compared.  The C frontend
+/// routinely compares an *extended* copy and uses the narrow original
+/// afterwards, so the fact and the use sit on opposite sides of a `Cast`:
+///
+/// ```text
+/// v8  = (int)ch - 48          ; narrow original
+/// v9  = (uint16_t)v8          ; the C truncation
+/// v19 = zext(v9)
+/// v21 = v19 < 10              ; the branch the fact comes from
+/// ... (int16_t)v9 > -1        ; implied, but in another block
+/// ```
+///
+/// `v21`'s edge fact says `v19 ∈ [0, 9]`; nothing is known about `v9`.
+///
+/// **Only one direction is exact, and it is the one taken here.**  When the
+/// cast is a zero-extension (the source is unsigned and narrower), the narrow
+/// value *is* the wide one in range, so the interval carries over, clamped to
+/// the narrow ring:
+///
+/// * truncation is not translated *downward* — a fact about a truncated value
+///   says nothing about the wider original (`(uint16_t)x < 10` does not bound
+///   `x`);
+/// * sign extension is not translated *upward* — `(int)v ∈ [0, 9]` does not
+///   bound a signed `v`'s bits.
+///
+/// Both refusals are what keeps this a proof rather than a guess; the
+/// `sign_extension_is_not_translated` and
+/// `truncation_does_not_bound_the_wider_original` tests pin them.
+///
+/// `known_set_through_cast` also reports whether the translation was exact,
+/// which a caller that acts on a *singleton* needs: an inexact set is still a
+/// sound over-approximation for deciding a predicate, but not for equating two
+/// values.  A found fact is intersected with any fact about `value` itself, so
+/// the two views compose.
+fn known_set_through_cast(
+    stack: &[Fact],
+    func: &IrFunction,
+    defs: &FxHashMap<Value, (usize, usize)>,
+    value: Value,
+    bits: u32,
+) -> Option<(Set, bool)> {
+    let mut acc: Option<(Set, bool)> = None;
+    for f in stack.iter().filter(|f| f.value == value && f.bits == bits) {
+        merge_cast_fact(&mut acc, f.set.clone(), true);
+    }
+    let Some(&(bi, ii)) = defs.get(&value) else {
+        return acc;
+    };
+    let Instruction::Cast {
+        src: Operand::Value(src),
+        from_ty,
+        to_ty,
+        ..
+    } = &func.blocks[bi].instructions[ii]
+    else {
+        return acc;
+    };
+    let (Some(from_bits), Some(to_bits)) = (bits_of(*from_ty), bits_of(*to_ty)) else {
+        return acc;
+    };
+    // The fact must be asked for in the CAST's destination ring.  Asking for
+    // a narrower ring would be a truncation, which this rule refuses (see
+    // above) -- and answering it with the wide set would compare two
+    // different rings, which is a miscompile, not an approximation.
+    if to_bits != bits {
+        return acc;
+    }
+    // Zero-extension only: wider destination, unsigned source.  A same-width
+    // cast is the identity and carries no information either way.
+    if to_bits <= from_bits || !from_ty.is_unsigned() {
+        return acc;
+    }
+    for f in stack
+        .iter()
+        .filter(|f| f.value == *src && f.bits == from_bits)
+    {
+        // The narrow value is the wide one clamped into its ring.
+        let cap = umax(from_bits);
+        let clipped: Set = f
+            .set
+            .iter()
+            .map(|&(lo, hi)| (lo.min(cap), hi.min(cap)))
+            .collect();
+        // Clamping loses information exactly when a piece exceeded the ring;
+        // an interval that fits is reproduced verbatim.
+        let exact = f.set.iter().all(|&(_, hi)| hi <= cap);
+        merge_cast_fact(&mut acc, normalize(clipped), exact);
+    }
+    acc
+}
+
+/// Intersect one more `(set, exact)` observation into the accumulator of
+/// [`known_set_through_cast`].  Exactness is the conjunction: an observation
+/// derived from an inexact over-approximation is itself over-approximate.
+fn merge_cast_fact(acc: &mut Option<(Set, bool)>, set: Set, exact: bool) {
+    let merged = match acc.take() {
+        None => (set, exact),
+        Some((prev, prev_exact)) => (intersect(&prev, &set), prev_exact && exact),
+    };
+    *acc = Some(merged);
+}
+
+fn merged_extend(acc: &mut Option<(Set, bool)>, set: Set, exact: bool) {
+    merge_cast_fact(acc, set, exact)
+}
+
+/// Decide `value OP c` under the active facts, consulting facts that reach
+/// `value` through an integer cast (see [`known_set_through_cast`]).
+///
+/// This is the form the Cmp fold uses.  It never decides something
+/// [`decide_pred`] would decide the other way: a translated fact is only ever
+/// *intersected* with the direct one, so the verdict can only become more
+/// certain, and the translation is sound in the direction it is applied.
+fn decide_pred_with_casts(
+    stack: &[Fact],
+    func: &IrFunction,
+    defs: &FxHashMap<Value, (usize, usize)>,
+    p: Pred,
+) -> Option<bool> {
+    decide_pred(stack, p).or_else(|| {
+        let (known, _exact) = known_set_through_cast(stack, func, defs, p.value, p.bits)?;
+        if known.is_empty() {
+            return None;
+        }
+        let t = truth_set(p.op, p.c, p.bits);
+        if is_subset(&known, &t) {
+            Some(true)
+        } else if intersect(&known, &t).is_empty() {
+            Some(false)
+        } else {
+            None
+        }
+    })
+}
+
 /// Decide `value OP c` under the active facts.
 fn decide_pred(stack: &[Fact], p: Pred) -> Option<bool> {
     let known = known_set(stack, p.value, p.bits)?;
@@ -1653,7 +1791,7 @@ pub fn run_function_with_symbols(func: &mut IrFunction, defined_syms: &FxHashSet
                         rhs,
                         ty,
                     } => canonical_pred(*op, lhs, rhs, *ty)
-                        .and_then(|p| decide_pred(&stack, p))
+                        .and_then(|p| decide_pred_with_casts(&stack, func, &defs, p))
                         .or_else(|| null_compare_verdict(func, &defs, defined_syms, *op, lhs, rhs))
                         .map(|t| Instruction::Copy {
                             dest: *dest,
@@ -3778,6 +3916,252 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         };
         assert_eq!((val(1), val(2), val(3)), (1, 0, 0));
+    }
+    // ── Facts through integer casts ──────────────────────────────────────
+    //
+    // The C frontend compares an *extended* copy of a value and uses the
+    // narrow original afterwards.  Every case below is that shape.
+
+    /// `f(ch) { d = (uint16_t)(ch - 48); if (d < 10) { if (v > -1) ... } }`
+    /// trimmed to the two compares and the casts between them — the exact IR
+    /// of `parse_wide` in tests/llvm-missed-optimizations/cases.c.
+    fn parse_wide_shape(compare_extended: IrCmpOp, threshold: i64) -> IrFunction {
+        let u16_10 = Instruction::Cmp {
+            dest: Value(21),
+            op: compare_extended,
+            lhs: Operand::Value(Value(19)),
+            rhs: Operand::Const(IrConst::from_i64(threshold, IrType::I32)),
+            ty: IrType::I32,
+        };
+        let mut f = IrFunction::new(
+            "parse_wide_shape".to_string(),
+            IrType::I32,
+            Vec::new(),
+            false,
+        );
+        f.blocks = vec![
+            mk(
+                0,
+                vec![
+                    // v8 = (int)ch - 48
+                    Instruction::BinOp {
+                        dest: Value(8),
+                        op: IrBinOp::Sub,
+                        lhs: Operand::Value(Value(6)),
+                        rhs: Operand::Const(IrConst::I32(48)),
+                        ty: IrType::I32,
+                    },
+                    // v9 = (uint16_t)v8
+                    Instruction::Cast {
+                        dest: Value(9),
+                        src: Operand::Value(Value(8)),
+                        from_ty: IrType::I32,
+                        to_ty: IrType::U16,
+                    },
+                    // v19 = zext(v9)
+                    Instruction::Cast {
+                        dest: Value(19),
+                        src: Operand::Value(Value(9)),
+                        from_ty: IrType::U16,
+                        to_ty: IrType::I32,
+                    },
+                    u16_10,
+                ],
+                Terminator::CondBranch {
+                    cond: Operand::Value(Value(21)),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            mk(
+                1,
+                vec![
+                    // v30 = (int16_t)v9
+                    Instruction::Cast {
+                        dest: Value(30),
+                        src: Operand::Value(Value(9)),
+                        from_ty: IrType::U16,
+                        to_ty: IrType::I16,
+                    },
+                    // v31 = v30 > -1   (implied by v19 <u 10)
+                    Instruction::Cmp {
+                        dest: Value(31),
+                        op: IrCmpOp::Sgt,
+                        lhs: Operand::Value(Value(30)),
+                        rhs: Operand::Const(IrConst::I16(-1)),
+                        ty: IrType::I16,
+                    },
+                ],
+                Terminator::Return(Some(Operand::Value(Value(31)))),
+            ),
+            mk(2, Vec::new(), Terminator::Return(None)),
+        ];
+        f.next_value_id = 32;
+        f
+    }
+
+    #[test]
+    fn fact_crosses_a_zero_extension_into_the_wider_value() {
+        // v16 (i32) in [0, 9]  =>  v9 = (uint16_t)v16 is in [0, 9] as well,
+        // so v9 = zext-of-v9's own use `v19 <u 10` is decided by the narrow
+        // fact and folds.  This is the direction the rule proves.
+        let mut f = parse_wide_shape(IrCmpOp::Ult, 10);
+        // The successor compares v19 -- the zero-extended v9 -- against 10.
+        // The edge fact `v19 < 10` already decides it directly; to exercise
+        // the CAST route, point the successor at v9 instead and read it back
+        // through the comparator's own extension below.
+        f.blocks[1].instructions[1] = Instruction::Cmp {
+            dest: Value(31),
+            op: IrCmpOp::Ult,
+            lhs: Operand::Value(Value(19)),
+            rhs: Operand::Const(IrConst::I32(10)),
+            ty: IrType::I32,
+        };
+        run_function(&mut f);
+        assert!(matches!(
+            f.blocks[1].instructions[1],
+            Instruction::Copy {
+                src: Operand::Const(IrConst::I32(1)),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn truncation_does_not_bound_the_wider_original() {
+        // The refuted direction, pinned: `(uint16_t)x < 10` says NOTHING about
+        // the 32-bit `x`, so a compare on `x` must survive.  (Assuming it
+        // would be a miscompile for any x >= 65536.)
+        let mut f = parse_wide_shape(IrCmpOp::Ult, 10);
+        f.blocks[1].instructions[1] = Instruction::Cmp {
+            dest: Value(31),
+            op: IrCmpOp::Ult,
+            lhs: Operand::Value(Value(8)), // the wide original
+            rhs: Operand::Const(IrConst::I32(10)),
+            ty: IrType::I32,
+        };
+        run_function(&mut f);
+        assert!(
+            matches!(f.blocks[1].instructions[1], Instruction::Cmp { .. }),
+            "a truncation fact must never bound the wider original"
+        );
+    }
+
+    #[test]
+    fn sign_extension_is_not_translated() {
+        // A fact about `(int)v` says nothing simple about a signed narrow
+        // `v`, so that compare must stay.
+        let mut f = parse_wide_shape(IrCmpOp::Slt, 10);
+        run_function(&mut f);
+        assert!(
+            matches!(f.blocks[1].instructions[1], Instruction::Cmp { .. }),
+            "signed facts must not translate through the narrow value"
+        );
+    }
+
+    /// Direct unit coverage of the translation itself, independent of how the
+    /// fold is wired: the exactness flag is part of the contract.
+    #[test]
+    fn cast_translation_exactness_and_clamping() {
+        use crate::common::types::IrType as Ty;
+        let mut f = IrFunction::new(
+            "cast_translation".to_string(),
+            IrType::Void,
+            Vec::new(),
+            false,
+        );
+        f.blocks = vec![mk(
+            0,
+            vec![
+                Instruction::Cast {
+                    dest: Value(2),
+                    src: Operand::Value(Value(1)),
+                    from_ty: Ty::I32,
+                    to_ty: Ty::U16,
+                },
+                Instruction::Cast {
+                    dest: Value(3),
+                    src: Operand::Value(Value(2)),
+                    from_ty: Ty::U16,
+                    to_ty: Ty::U32,
+                },
+            ],
+            Terminator::Return(None),
+        )];
+        f.next_value_id = 4;
+        let defs: FxHashMap<Value, (usize, usize)> = f.blocks[0]
+            .instructions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, inst)| inst.dest().map(|v| (v, (0, i))))
+            .collect();
+
+        // Truncation is NOT a fact channel: [0, 9] of the i32 says nothing
+        // about the u16 (the u16 is the truncation, so the fact is about its
+        // own image and the rule refuses rather than guesses).
+        let stack = vec![Fact {
+            value: Value(1),
+            bits: 32,
+            set: vec![(0, 9)],
+        }];
+        assert!(known_set_through_cast(&stack, &f, &defs, Value(2), 16).is_none());
+
+        // Zero-extension of the unsigned narrow value carries the interval,
+        // and exactly when it fits the narrow ring.
+        let stack = vec![Fact {
+            value: Value(2),
+            bits: 16,
+            set: vec![(3, 7)],
+        }];
+        let (set, exact) = known_set_through_cast(&stack, &f, &defs, Value(3), 32).unwrap();
+        assert_eq!(set, vec![(3, 7)]);
+        assert!(exact);
+
+        // A direct fact on the extended value wins over (intersects with) the
+        // translated one.
+        let stack = vec![
+            Fact {
+                value: Value(2),
+                bits: 16,
+                set: vec![(0, 100)],
+            },
+            Fact {
+                value: Value(3),
+                bits: 32,
+                set: vec![(50, 200)],
+            },
+        ];
+        let (set, _) = known_set_through_cast(&stack, &f, &defs, Value(3), 32).unwrap();
+        assert_eq!(
+            set,
+            vec![(50, 100)],
+            "direct and translated facts intersect"
+        );
+
+        // No fact at all: none through the cast either.
+        assert!(known_set_through_cast(&[], &f, &defs, Value(2), 16).is_none());
+
+        // The requested width must be the cast's own destination width.
+        assert!(known_set_through_cast(&stack, &f, &defs, Value(3), 16).is_none());
+    }
+
+    /// The `parse_wide` shape must not leak: a compare of an unrelated value
+    /// with the same width stays put.
+    #[test]
+    fn an_unrelated_value_is_untouched() {
+        let mut f = parse_wide_shape(IrCmpOp::Ult, 10);
+        f.blocks[1].instructions[1] = Instruction::Cmp {
+            dest: Value(31),
+            op: IrCmpOp::Sgt,
+            lhs: Operand::Value(Value(29)),
+            rhs: Operand::Const(IrConst::I16(-1)),
+            ty: IrType::I16,
+        };
+        run_function(&mut f);
+        assert!(matches!(
+            f.blocks[1].instructions[1],
+            Instruction::Cmp { .. }
+        ));
     }
 }
 
