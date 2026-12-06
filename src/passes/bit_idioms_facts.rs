@@ -747,6 +747,9 @@ fn fold(
     if let Some(replacement) = shift_observe::fold(inst, cx) {
         return Some(replacement);
     }
+    if let Some(replacement) = shift_algebra::fold(inst, cx, fresh) {
+        return Some(replacement);
+    }
     if let Some(replacement) = relational_guards::fold(inst, cx) {
         return Some(replacement);
     }
@@ -1615,6 +1618,9 @@ mod identities;
 
 #[path = "bit_idioms_shift_observe.rs"]
 mod shift_observe;
+
+#[path = "bit_idioms_shift_algebra.rs"]
+mod shift_algebra;
 
 #[path = "bit_idioms_select_facts.rs"]
 mod select_facts;

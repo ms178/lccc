@@ -1417,7 +1417,10 @@ jobs:
     # shard; tests/regression/check_ci_lane_plan.py fails if a gate disappears,
     # is duplicated, or a shard drifts from this record.
     - name: Scalar logic against GCC 16 and Clang 23.1.7
-      run: python3 tests/regression/check_llvm_scalar_logic.py
+      run: |
+        set -euo pipefail
+        python3 tests/regression/check_llvm_scalar_logic.py
+        python3 tests/regression/check_llvm_bounded_shift_algebra.py
     - name: Verify binary-equivalence attribution contracts
       run: python3 tests/corpus/test_binary_equivalence.py
     - name: Ill-typed builtin acceptance

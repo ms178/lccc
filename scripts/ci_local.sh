@@ -2522,6 +2522,7 @@ count_observations_benchmark() (
 )
 gate "count-observations-benchmark" slow count_observations_benchmark
 gate "llvm-scalar-logic" fast python3 tests/regression/check_llvm_scalar_logic.py
+gate "llvm-bounded-shift-algebra" fast python3 tests/regression/check_llvm_bounded_shift_algebra.py
 gate "llvm-ring-identities" fast python3 tests/regression/check_llvm_ring_identities.py
 gate "llvm-predicate-relations" fast python3 tests/regression/check_llvm_predicate_relations.py
 # Mask and interval folds: `(x << k) >>u k` is a mask, and {0,1} membership is one unsigned
