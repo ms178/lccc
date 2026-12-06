@@ -5,7 +5,9 @@
 #include <emmintrin.h>
 
 /* AVX 256-bit vector types */
-#define __CCC_M256I_FROM_BUILTIN(expr) (*(__m256i *)(expr))
+#ifndef __CCC_M256I_FROM_BUILTIN
+#define __CCC_M256I_FROM_BUILTIN(expr) *(const __m256i *)(expr)
+#endif
 
 /* Unaligned variants */
 /* === Load / Store === */
@@ -18,7 +20,7 @@
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_loadu_si256(__m256i_u const *__p)
 {
-    return __builtin_ia32_loaddqu256(__p);
+    return __builtin_ia32_loaddqu256((const char *)__p);
 }
 
 /* Aligned forms.  These use the same move as the unaligned ones, which is not
@@ -63,7 +65,7 @@ _mm256_load_si256(__m256i const *__p)
 static __inline__ void __attribute__((__always_inline__))
 _mm256_storeu_si256(__m256i_u *__p, __m256i __a)
 {
-    __builtin_ia32_storedqu256(__p, __a);
+    __builtin_ia32_storedqu256((char *)__p, __a);
 }
 
 static __inline__ void __attribute__((__always_inline__))
@@ -75,7 +77,7 @@ _mm256_store_si256(__m256i *__p, __m256i __a)
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_lddqu_si256(__m256i_u const *__p)
 {
-    return __builtin_ia32_loaddqu256(__p);
+    return __builtin_ia32_loaddqu256((const char *)__p);
 }
 
 /* Float load/store */
@@ -294,16 +296,14 @@ static __inline__ __m256 __attribute__((__always_inline__))
 _mm256_broadcast_ps(__m128 const *__p)
 {
     __m128 __x = _mm_loadu_ps((float const *)__p);
-    __m256i __r = __builtin_ia32_vbroadcasti128((__m128i)__x);
-    return (__m256)__r;
+    return (__m256)__builtin_shufflevector(__x, __x, 0, 1, 2, 3, 0, 1, 2, 3);
 }
 
 static __inline__ __m256d __attribute__((__always_inline__))
 _mm256_broadcast_pd(__m128d const *__p)
 {
     __m128d __x = _mm_loadu_pd((double const *)__p);
-    __m256i __r = __builtin_ia32_vbroadcasti128((__m128i)__x);
-    return (__m256d)__r;
+    return (__m256d)__builtin_shufflevector(__x, __x, 0, 1, 0, 1);
 }
 #else
 static __inline__ __m256 __attribute__((__always_inline__))
@@ -347,12 +347,7 @@ _mm256_castpd256_pd128(__m256d __a)
 static __inline__ __m256 __attribute__((__always_inline__))
 _mm256_castps128_ps256(__m128 __a)
 {
-#ifdef __AVX2__
-    __m256i __r = __builtin_ia32_vbroadcasti128((__m128i)__a);
-    return (__m256)__r;
-#else
     return (__m256)__builtin_shufflevector(__a, __a, 0, 1, 2, 3, 0, 1, 2, 3);
-#endif
 }
 
 /* Zero-extend __m128d to __m256d (upper 128 bits undefined/zero) */

@@ -324,10 +324,13 @@ def run_case(compiler: str, language: str, literal: str, flags) -> tuple[list[st
         binary = os.path.join(work, "case")
         with open(source, "w", encoding="utf-8") as handle:
             handle.write(PROGRAM.format(literal=literal))
+        # The diagnostics are compared word for word, so both compilers run
+        # under LC_ALL=C: GCC quotes ‘int’ under a UTF-8 locale, lccc never does.
         built = subprocess.run(
             [compiler, f"-std={language}", *flags, source, "-o", binary],
             capture_output=True,
             text=True,
+            env={**os.environ, "LC_ALL": "C"},
         )
         if built.returncode != 0:
             return diagnostics_of(built.stderr, source), "<rejected>"
@@ -448,10 +451,15 @@ def run_sweep(ccc: str, gcc: str, count: int, seed: int, verbose: bool) -> tuple
                 source = os.path.join(tmp, f"diag-{label}.c")
                 with open(source, "w", encoding="utf-8") as handle:
                     handle.write(text)
+                # GCC quotes its words as ‘int’ under a UTF-8 locale and as
+                # 'int' under C; lccc always prints ASCII. The words are what
+                # is compared, so both compilers run under LC_ALL=C (the same
+                # policy as check_x86_asm_register_operands.py).
                 proc = subprocess.run(
                     command + [f"-std={dialect}", "-fsyntax-only", source],
                     capture_output=True,
                     text=True,
+                    env={**os.environ, "LC_ALL": "C"},
                 )
                 diagnostic[label] = _diagnostics_by_line(proc.stderr)
             accepted = []
