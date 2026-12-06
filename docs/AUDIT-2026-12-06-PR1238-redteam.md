@@ -1,6 +1,6 @@
 # Red-team audit: PR #1238 (AVX-512 / AVX2 intrinsics completion)
 
-Date: 2026-12-06. Branch: `ms178-1/avx-intrinsics-audit` (origin/main
+Date: 2026-12-06. Branch: `arena/b5ab47f2-lccc` (origin/main
 `c3c156266` + the PR's four commits + this session's fixes).
 Target CPU in the brief: Intel Core i7-14700KF (Raptor Lake). Measurement
 host for this audit: Intel Xeon @ 2.60 GHz, 2 vCPU, AVX-512 F/CD/BW/DQ/VL,
@@ -14,7 +14,7 @@ their results appear here.
 
 ## 0. Status
 
-Branch `ms178-1/avx-intrinsics-audit` at commit `88d0091bc` (PR's four commits
+Branch `arena/b5ab47f2-lccc` at commit `88d0091bc` (PR's four commits
 + the red-team commit). Local `ci_local.sh --fast` result: see section 8.
 
 ## 1. Verdict
@@ -161,7 +161,7 @@ lccc -mavx2 -mavx512f -O2 tests/regression/pr1238_semantics_avx2_avx512.c && ./a
 ## 8. Gate results
 
 Filled in from `/home/user/ci_fast.log` at the time of the commit. See the
-follow-up document `docs/FOLLOWUP-2026-12-06-ms178-1.md` for the status of
+follow-up document `docs/FOLLOWUP-2026-12-06-PR1238.md` for the status of
 each gate.
 
 ## 9. Second pass: alignr, blends, gates, and backend defects

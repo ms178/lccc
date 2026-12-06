@@ -711,12 +711,6 @@ _mm512_castps_pd(__m512 __a)
 #define _mm512_cmpeq_ps_mask(__a, __b) \
     (__mmask16)__lccc_simd512_ps_vcmpps512(_CMP_EQ_OQ, __a, __b)
 
-#define _mm512_cmpge_pd_mask(__a, __b) \
-    (__mmask8)__lccc_simd512_pd_vcmppd512(_CMP_GE_OS, __a, __b)
-
-#define _mm512_cmpge_ps_mask(__a, __b) \
-    (__mmask16)__lccc_simd512_ps_vcmpps512(_CMP_GE_OS, __a, __b)
-
 #define _mm512_cmpgt_pd_mask(__a, __b) \
     (__mmask8)__lccc_simd512_pd_vcmppd512(_CMP_GT_OS, __a, __b)
 
@@ -790,14 +784,6 @@ _mm512_castps_pd(__m512 __a)
 #define _mm512_mask_cmpeq_ps_mask(__k, __a, __b) \
     (__mmask16)(__CCC_MASK_ARG(__mmask16, __k) & \
                 __lccc_simd512_ps_vcmpps512(_CMP_EQ_OQ, __a, __b))
-
-#define _mm512_mask_cmpge_pd_mask(__k, __a, __b) \
-    (__mmask8)(__CCC_MASK_ARG(__mmask8, __k) & \
-               __lccc_simd512_pd_vcmppd512(_CMP_GE_OS, __a, __b))
-
-#define _mm512_mask_cmpge_ps_mask(__k, __a, __b) \
-    (__mmask16)(__CCC_MASK_ARG(__mmask16, __k) & \
-                __lccc_simd512_ps_vcmpps512(_CMP_GE_OS, __a, __b))
 
 #define _mm512_mask_cmpgt_pd_mask(__k, __a, __b) \
     (__mmask8)(__CCC_MASK_ARG(__mmask8, __k) & \
