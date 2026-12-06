@@ -97,15 +97,15 @@ typedef unsigned char __v64qu __attribute__ ((__vector_size__ (64)));
 #define __CCC_M256_FROM_NATIVE(e) ((__m256)(e))
 #define __CCC_M256D_FROM_NATIVE(e) ((__m256d)(e))
 
-#define __CCC_M128I_FROM_BUILTIN(e) (*(__m128i *)(e))
-#define __CCC_M128_FROM_BUILTIN(e)  (*(__m128 *)(e))
-#define __CCC_M128D_FROM_BUILTIN(e) (*(__m128d *)(e))
-#define __CCC_M256I_FROM_BUILTIN(e) (*(__m256i *)(e))
-#define __CCC_M256_FROM_BUILTIN(e)  (*(__m256 *)(e))
-#define __CCC_M256D_FROM_BUILTIN(e) (*(__m256d *)(e))
-#define __CCC_M512I_FROM_BUILTIN(e) (*(__m512i *)(e))
-#define __CCC_M512_FROM_BUILTIN(e)  (*(__m512 *)(e))
-#define __CCC_M512D_FROM_BUILTIN(e) (*(__m512d *)(e))
+#define __CCC_M128I_FROM_BUILTIN(e) *(const __m128i *)(e)
+#define __CCC_M128_FROM_BUILTIN(e)  *(const __m128 *)(e)
+#define __CCC_M128D_FROM_BUILTIN(e) *(const __m128d *)(e)
+#define __CCC_M256I_FROM_BUILTIN(e) *(const __m256i *)(e)
+#define __CCC_M256_FROM_BUILTIN(e)  *(const __m256 *)(e)
+#define __CCC_M256D_FROM_BUILTIN(e) *(const __m256d *)(e)
+#define __CCC_M512I_FROM_BUILTIN(e) *(const __m512i *)(e)
+#define __CCC_M512_FROM_BUILTIN(e)  *(const __m512 *)(e)
+#define __CCC_M512D_FROM_BUILTIN(e) *(const __m512d *)(e)
 
 /* A mask argument of a macro, as the mask parameter of GCC's function takes
  * it. A floating value is converted to the mask type: a macro has no
@@ -1359,20 +1359,18 @@ static __inline__ __attribute__((__always_inline__, __artificial__)) __m512i _mm
 { return __CCC_M512I_FROM_BUILTIN(__lccc_simd512_i_vcastsi256_512(0, __a)); }
 
 void * __lccc_simd512_i_vreduce_add_epu32_512(long, __m512i __a);
-void * __lccc_simd512_i_vreduce_add_epu32_512(long, __m512i __a);
-void * __lccc_simd512_i_vreduce_add_epu64_512(long, __m512i __a);
 void * __lccc_simd512_i_vreduce_add_epu64_512(long, __m512i __a);
 static __inline__ __attribute__((__always_inline__, __artificial__)) unsigned int _mm512_reduce_add_epu32(__m512i __a)
-{ return (unsigned int)__lccc_simd512_i_vreduce_add_epu32_512(0, __a); }
+{ return *(const unsigned int *)__lccc_simd512_i_vreduce_add_epu32_512(0, __a); }
 
 static __inline__ __attribute__((__always_inline__, __artificial__)) int _mm512_reduce_add_epi32(__m512i __a)
-{ return (int)__lccc_simd512_i_vreduce_add_epu32_512(0, __a); }
+{ return *(const int *)__lccc_simd512_i_vreduce_add_epu32_512(0, __a); }
 
 static __inline__ __attribute__((__always_inline__, __artificial__)) unsigned long long _mm512_reduce_add_epu64(__m512i __a)
-{ return (unsigned long long)__lccc_simd512_i_vreduce_add_epu64_512(0, __a); }
+{ return *(const unsigned long long *)__lccc_simd512_i_vreduce_add_epu64_512(0, __a); }
 
 static __inline__ __attribute__((__always_inline__, __artificial__)) long long _mm512_reduce_add_epi64(__m512i __a)
-{ return (long long)__lccc_simd512_i_vreduce_add_epu64_512(0, __a); }
+{ return *(const long long *)__lccc_simd512_i_vreduce_add_epu64_512(0, __a); }
 
 __m128 __lccc_simd128_ps_andps128(long, __m128 __a, __m128 __b);
 static __inline__ __attribute__((__always_inline__, __artificial__)) __m128 _mm_and_ps(__m128 __a, __m128 __b)

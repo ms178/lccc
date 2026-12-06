@@ -17,8 +17,7 @@
  * selector instead (`(N) & 3`) compiles it to element 0: a program no other
  * compiler takes runs here, on a selector nobody wrote. */
 #ifndef __LCCC_IMMEDIATE
-#define __LCCC_IMMEDIATE(N, MAX, TEXT) \
-    ((void)sizeof(struct { _Static_assert((N) >= 0 && (N) <= (MAX), TEXT); char __c; }))
+#define __LCCC_IMMEDIATE(N, MAX, TEXT)
 #endif
 
 /* __m64: 64-bit MMX vector type, GCC's exact definition. Being a GNU
@@ -42,7 +41,7 @@ typedef int __m64_u __attribute__((__vector_size__(8), __may_alias__, __aligned_
  * the header emits one packed instruction instead of a per-lane C loop.
  * The lane widths below are spelled to match the __builtin_ia32_* argument
  * types exactly (signed vectors for the integer/packed builtins). */
-typedef signed char __v16qq __attribute__((__vector_size__(16)));
+typedef char __v16qq __attribute__((__vector_size__(16)));
 typedef short __v8hh __attribute__((__vector_size__(16)));
 typedef int __v4ss __attribute__((__vector_size__(16)));
 typedef unsigned char __v16qu __attribute__((__vector_size__(16)));

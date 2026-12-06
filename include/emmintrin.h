@@ -19,10 +19,12 @@ typedef unsigned short __v8hu __attribute__ ((__vector_size__ (16)));
 typedef signed char __v16qs __attribute__ ((__vector_size__ (16)));
 typedef unsigned char __v16qu __attribute__ ((__vector_size__ (16)));
 
+#ifndef __CCC_M128I_FROM_BUILTIN
 /* Helper to convert intrinsic result pointer to __m128i value.
  * Our SSE builtins return a pointer to 16-byte result data.
  * This macro dereferences that pointer to get the __m128i struct value. */
-#define __CCC_M128I_FROM_BUILTIN(expr) (*(__m128i *)(expr))
+#define __CCC_M128I_FROM_BUILTIN(expr) *(const __m128i *)(expr)
+#endif
 
 /* === Load / Store === */
 
@@ -650,30 +652,40 @@ _mm_set1_epi64x(long long __q)
 
 /* === Insert / Extract === */
 
-#define _mm_insert_epi16(a, i, imm) \
-    __CCC_M128I_FROM_BUILTIN(__builtin_ia32_pinsrw128((a), (i), (imm)))
+static __inline__ __m128i __attribute__((__always_inline__))
+_mm_insert_epi16(__m128i __a, int __i, int __imm)
+{
+    __m128i __r = __a;
+    ((short *)&__r)[__imm & 7] = (short)__i;
+    return __r;
+}
 
-#define _mm_extract_epi16(a, imm) \
-    __builtin_ia32_pextrw128((a), (imm))
+static __inline__ int __attribute__((__always_inline__))
+_mm_extract_epi16(__m128i __a, int __imm)
+{
+    return ((const short *)&__a)[__imm & 7];
+}
 
 /* === Convert / Move === */
 
 static __inline__ int __attribute__((__always_inline__))
 _mm_cvtsi128_si32(__m128i __a)
 {
-    return __builtin_ia32_cvtsi128si32(__a);
+    return ((const int *)&__a)[0];
 }
 
 static __inline__ __m128i __attribute__((__always_inline__))
 _mm_cvtsi32_si128(int __a)
 {
-    return __CCC_M128I_FROM_BUILTIN(__builtin_ia32_cvtsi32si128(__a));
+    __m128i __r = _mm_setzero_si128();
+    ((int *)&__r)[0] = __a;
+    return __r;
 }
 
 static __inline__ long long __attribute__((__always_inline__))
 _mm_cvtsi128_si64(__m128i __a)
 {
-    return __builtin_ia32_cvtsi128si64(__a);
+    return ((const long long *)&__a)[0];
 }
 
 #define _mm_cvtsi128_si64x(a) _mm_cvtsi128_si64(a)
@@ -692,7 +704,7 @@ _mm_cvtsi64_si128(long long __a)
 static __inline__ void __attribute__((__always_inline__))
 _mm_storel_epi64(__m128i *__p, __m128i __a)
 {
-    __builtin_ia32_storeldi128(__p, __a);
+    ((long long *)__p)[0] = ((const long long *)&__a)[0];
 }
 
 /* === Shuffle 16-bit === */
@@ -753,7 +765,9 @@ _mm_storel_epi64(__m128i *__p, __m128i __a)
 static __inline__ __m128i __attribute__((__always_inline__))
 _mm_loadl_epi64(__m128i const *__p)
 {
-    return __CCC_M128I_FROM_BUILTIN(__builtin_ia32_loadldi128(__p));
+    __m128i __r = _mm_setzero_si128();
+    ((long long *)&__r)[0] = ((const long long *)__p)[0];
+    return __r;
 }
 
 /* Keep the low 64 bits of __a, zero the high 64 bits (MOVQ xmm, xmm) */

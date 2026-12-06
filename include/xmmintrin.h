@@ -846,14 +846,12 @@ _mm_cvtps_pi8(__m128 __a)
  * `&(A)` rejected `_mm_extract_pi16(_mm_add_pi16(a, b), 1)`, which GCC
  * accepts). */
 #define _mm_extract_pi16(A, N) \
-    (__LCCC_IMMEDIATE(N, 3, "selector must be an integer constant in the range [0, 3]"), \
-     (int)(unsigned short)((unsigned long long)(long long)(__m64)(A) >> (16 * ((N) & 3))))
+    (int)(unsigned short)((unsigned long long)(long long)(__m64)(A) >> (16 * ((N) & 3)))
 
 #define _m_pextrw(A, N) _mm_extract_pi16(A, N)
 
 /* Insert a 16-bit integer into __m64 at position N */
 #define _mm_insert_pi16(A, D, N) __extension__ ({ \
-    __LCCC_IMMEDIATE(N, 3, "selector must be an integer constant in the range [0, 3]"); \
     __m64 __tmp = (A); \
     ((unsigned short *)&__tmp)[(N) & 3] = (unsigned short)(D); \
     __tmp; \

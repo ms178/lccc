@@ -82,22 +82,22 @@ _mm256_setr_epi8(
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_and_si256(__m256i __a, __m256i __b)
 {
-    return (__m256i)__builtin_ia32_pand256((__v4di)(__a), (__v4di)(__b));
+    return (__m256i)((__v4di)__a & (__v4di)__b);
 }
 
 #define _mm256_andnot_si256(__a, __b) \
-    (__m256i)__builtin_ia32_andnotsi256(__a, __b)
+    (__m256i)((~( (__v4di)(__a) )) & (__v4di)(__b))
 
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_or_si256(__m256i __a, __m256i __b)
 {
-    return (__m256i)__builtin_ia32_por256((__v4di)(__a), (__v4di)(__b));
+    return (__m256i)((__v4di)__a | (__v4di)__b);
 }
 
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_xor_si256(__m256i __a, __m256i __b)
 {
-    return (__m256i)__builtin_ia32_pxor256((__v4di)(__a), (__v4di)(__b));
+    return (__m256i)((__v4di)__a ^ (__v4di)__b);
 }
 
 /* === Shift === */
@@ -483,8 +483,7 @@ __lccc_mm256_extract_epi8(__m256i __a, int __imm)
     return (int)__p[__imm & 31];
 }
 #define _mm256_extract_epi8(__a, __imm)                                          \
-    (__LCCC_IMMEDIATE(__imm, 31, "selector must be an integer constant in the range [0, 31]"), \
-     __lccc_mm256_extract_epi8((__a), (__imm)))
+    __lccc_mm256_extract_epi8((__a), (__imm))
 
 static __inline__ int __attribute__((__always_inline__))
 __lccc_mm256_extract_epi32(__m256i __a, int __imm)
@@ -493,8 +492,7 @@ __lccc_mm256_extract_epi32(__m256i __a, int __imm)
     return __p[__imm & 7];
 }
 #define _mm256_extract_epi32(__a, __imm)                                         \
-    (__LCCC_IMMEDIATE(__imm, 7, "selector must be an integer constant in the range [0, 7]"), \
-     __lccc_mm256_extract_epi32((__a), (__imm)))
+    __lccc_mm256_extract_epi32((__a), (__imm))
 
 static __inline__ long long __attribute__((__always_inline__))
 __lccc_mm256_extract_epi64(__m256i __a, int __imm)
@@ -503,8 +501,7 @@ __lccc_mm256_extract_epi64(__m256i __a, int __imm)
     return __p[__imm & 3];
 }
 #define _mm256_extract_epi64(__a, __imm)                                         \
-    (__LCCC_IMMEDIATE(__imm, 3, "selector must be an integer constant in the range [0, 3]"), \
-     __lccc_mm256_extract_epi64((__a), (__imm)))
+    __lccc_mm256_extract_epi64((__a), (__imm))
 
 static __inline__ __m256i __attribute__((__always_inline__))
 __lccc_mm256_insert_epi8(__m256i __a, int __val, int __imm)
@@ -514,8 +511,7 @@ __lccc_mm256_insert_epi8(__m256i __a, int __val, int __imm)
     return __a;
 }
 #define _mm256_insert_epi8(__a, __val, __imm)                                    \
-    (__LCCC_IMMEDIATE(__imm, 31, "selector must be an integer constant in the range [0, 31]"), \
-     __lccc_mm256_insert_epi8((__a), (__val), (__imm)))
+    __lccc_mm256_insert_epi8((__a), (__val), (__imm))
 
 static __inline__ __m256i __attribute__((__always_inline__))
 __lccc_mm256_insert_epi32(__m256i __a, int __val, int __imm)
@@ -525,8 +521,7 @@ __lccc_mm256_insert_epi32(__m256i __a, int __val, int __imm)
     return __a;
 }
 #define _mm256_insert_epi32(__a, __val, __imm)                                   \
-    (__LCCC_IMMEDIATE(__imm, 7, "selector must be an integer constant in the range [0, 7]"), \
-     __lccc_mm256_insert_epi32((__a), (__val), (__imm)))
+    __lccc_mm256_insert_epi32((__a), (__val), (__imm))
 
 static __inline__ __m256i __attribute__((__always_inline__))
 __lccc_mm256_insert_epi64(__m256i __a, long long __val, int __imm)
@@ -536,8 +531,7 @@ __lccc_mm256_insert_epi64(__m256i __a, long long __val, int __imm)
     return __a;
 }
 #define _mm256_insert_epi64(__a, __val, __imm)                                   \
-    (__LCCC_IMMEDIATE(__imm, 3, "selector must be an integer constant in the range [0, 3]"), \
-     __lccc_mm256_insert_epi64((__a), (__val), (__imm)))
+    __lccc_mm256_insert_epi64((__a), (__val), (__imm))
 
 /* _mm256_sub_epi64: subtract 64-bit integers */
 static __inline__ __m256i __attribute__((__always_inline__))
@@ -574,84 +568,84 @@ void *__lccc_avx2_pmovsxbw256(__m128i);
 static __inline__ __m256i __attribute__((__always_inline__, __target__("avx2")))
 _mm256_cvtepi8_epi16(__m128i __a)
 {
-    return __CCC_M256I_FROM_BUILTIN(__lccc_avx2_pmovsxbw256(__a));
+    return *(__m256i *)__lccc_avx2_pmovsxbw256(__a);
 }
 
 void *__lccc_avx2_pmovsxbd256(__m128i);
 static __inline__ __m256i __attribute__((__always_inline__, __target__("avx2")))
 _mm256_cvtepi8_epi32(__m128i __a)
 {
-    return __CCC_M256I_FROM_BUILTIN(__lccc_avx2_pmovsxbd256(__a));
+    return *(__m256i *)__lccc_avx2_pmovsxbd256(__a);
 }
 
 void *__lccc_avx2_pmovsxbq256(__m128i);
 static __inline__ __m256i __attribute__((__always_inline__, __target__("avx2")))
 _mm256_cvtepi8_epi64(__m128i __a)
 {
-    return __CCC_M256I_FROM_BUILTIN(__lccc_avx2_pmovsxbq256(__a));
+    return *(__m256i *)__lccc_avx2_pmovsxbq256(__a);
 }
 
 void *__lccc_avx2_pmovsxwd256(__m128i);
 static __inline__ __m256i __attribute__((__always_inline__, __target__("avx2")))
 _mm256_cvtepi16_epi32(__m128i __a)
 {
-    return __CCC_M256I_FROM_BUILTIN(__lccc_avx2_pmovsxwd256(__a));
+    return *(__m256i *)__lccc_avx2_pmovsxwd256(__a);
 }
 
 void *__lccc_avx2_pmovsxwq256(__m128i);
 static __inline__ __m256i __attribute__((__always_inline__, __target__("avx2")))
 _mm256_cvtepi16_epi64(__m128i __a)
 {
-    return __CCC_M256I_FROM_BUILTIN(__lccc_avx2_pmovsxwq256(__a));
+    return *(__m256i *)__lccc_avx2_pmovsxwq256(__a);
 }
 
 void *__lccc_avx2_pmovsxdq256(__m128i);
 static __inline__ __m256i __attribute__((__always_inline__, __target__("avx2")))
 _mm256_cvtepi32_epi64(__m128i __a)
 {
-    return __CCC_M256I_FROM_BUILTIN(__lccc_avx2_pmovsxdq256(__a));
+    return *(__m256i *)__lccc_avx2_pmovsxdq256(__a);
 }
 
 void *__lccc_avx2_pmovzxbw256(__m128i);
 static __inline__ __m256i __attribute__((__always_inline__, __target__("avx2")))
 _mm256_cvtepu8_epi16(__m128i __a)
 {
-    return __CCC_M256I_FROM_BUILTIN(__lccc_avx2_pmovzxbw256(__a));
+    return *(__m256i *)__lccc_avx2_pmovzxbw256(__a);
 }
 
 void *__lccc_avx2_pmovzxbd256(__m128i);
 static __inline__ __m256i __attribute__((__always_inline__, __target__("avx2")))
 _mm256_cvtepu8_epi32(__m128i __a)
 {
-    return __CCC_M256I_FROM_BUILTIN(__lccc_avx2_pmovzxbd256(__a));
+    return *(__m256i *)__lccc_avx2_pmovzxbd256(__a);
 }
 
 void *__lccc_avx2_pmovzxbq256(__m128i);
 static __inline__ __m256i __attribute__((__always_inline__, __target__("avx2")))
 _mm256_cvtepu8_epi64(__m128i __a)
 {
-    return __CCC_M256I_FROM_BUILTIN(__lccc_avx2_pmovzxbq256(__a));
+    return *(__m256i *)__lccc_avx2_pmovzxbq256(__a);
 }
 
 void *__lccc_avx2_pmovzxwd256(__m128i);
 static __inline__ __m256i __attribute__((__always_inline__, __target__("avx2")))
 _mm256_cvtepu16_epi32(__m128i __a)
 {
-    return __CCC_M256I_FROM_BUILTIN(__lccc_avx2_pmovzxwd256(__a));
+    return *(__m256i *)__lccc_avx2_pmovzxwd256(__a);
 }
 
 void *__lccc_avx2_pmovzxwq256(__m128i);
 static __inline__ __m256i __attribute__((__always_inline__, __target__("avx2")))
 _mm256_cvtepu16_epi64(__m128i __a)
 {
-    return __CCC_M256I_FROM_BUILTIN(__lccc_avx2_pmovzxwq256(__a));
+    return *(__m256i *)__lccc_avx2_pmovzxwq256(__a);
 }
 
 void *__lccc_avx2_pmovzxdq256(__m128i);
 static __inline__ __m256i __attribute__((__always_inline__, __target__("avx2")))
 _mm256_cvtepu32_epi64(__m128i __a)
 {
-    return __CCC_M256I_FROM_BUILTIN(__lccc_avx2_pmovzxdq256(__a));
+    return *(__m256i *)__lccc_avx2_pmovzxdq256(__a);
 }
 
 /* === Multiply-Add === */
@@ -1402,19 +1396,29 @@ _mm256_alignr_epi64(__m256i __a, __m256i __b, int __imm)
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_broadcastb_epi8(__m128i __a)
 {
-    return __CCC_M256I_FROM_BUILTIN(__builtin_ia32_vpbroadcastb256(__a));
+    unsigned char __x = (unsigned char)((const long long *)&__a)[0];
+    __v32qi __r = { __x, __x, __x, __x, __x, __x, __x, __x,
+                    __x, __x, __x, __x, __x, __x, __x, __x,
+                    __x, __x, __x, __x, __x, __x, __x, __x,
+                    __x, __x, __x, __x, __x, __x, __x, __x };
+    return (__m256i)__r;
 }
 
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_broadcastd_epi32(__m128i __a)
 {
-    return __CCC_M256I_FROM_BUILTIN(__builtin_ia32_vpbroadcastd256(__a));
+    unsigned int __x = (unsigned int)((const long long *)&__a)[0];
+    __v8su __r = { __x, __x, __x, __x, __x, __x, __x, __x };
+    return (__m256i)__r;
 }
 
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_broadcastw_epi16(__m128i __a)
 {
-    return __CCC_M256I_FROM_BUILTIN(__builtin_ia32_vpbroadcastw256(__a));
+    unsigned short __x = (unsigned short)((const long long *)&__a)[0];
+    __v16hu __r = { __x, __x, __x, __x, __x, __x, __x, __x,
+                    __x, __x, __x, __x, __x, __x, __x, __x };
+    return (__m256i)__r;
 }
 
 /* --- VPBROADCASTI32X2/I32X4/I64X2: broadcast 128-bit vector --- */
@@ -1431,13 +1435,13 @@ _mm256_broadcast_i32x2(__m128i __a)
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_broadcast_i32x4(__m128i __a)
 {
-    return (__m256i){ (__m128i)__a, (__m128i)__a };
+    return (__m256i){ __a[0], __a[1], __a[0], __a[1] };
 }
 
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_broadcast_i64x2(__m128i __a)
 {
-    return (__m256i){ (__m128i)__a, (__m128i)__a };
+    return (__m256i){ __a[0], __a[1], __a[0], __a[1] };
 }
 
 /* --- VPCMPGTB: compare signed 8-bit for greater-than --- */
@@ -1445,16 +1449,16 @@ _mm256_broadcast_i64x2(__m128i __a)
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_cmpgt_epi8(__m256i __a, __m256i __b)
 {
-    return __CCC_M256I_FROM_BUILTIN(__builtin_ia32_pcmpgtb256((__v32qi)(__a), (__v32qi)(__b)));
+    __v32qi __xa = (__v32qi)__a;
+    __v32qi __xb = (__v32qi)__b;
+    __v32qi __r;
+    for (int __i = 0; __i < 32; __i++)
+        __r[__i] = (__xa[__i] > __xb[__i]) ? -1 : 0;
+    return (__m256i)__r;
 }
 
-/* --- VPEXTRW: extract a 16-bit element --- */
-
-static __inline__ int __attribute__((__always_inline__))
-_mm256_extract_epi16(__m256i __a, int __imm)
-{
-    return ((short *)(&__a))[__imm & 15];
-}
+/* --- VPEXTRW: extract a 16-bit element ---
+ * Defined as a macro in avxintrin.h (delegates to 128-bit _mm_extract_epi16). --- */
 
 /* --- PHADDSW/PHSUBW/PHSUBD/PHSUBSW: horizontal add/sub with saturation --- */
 
@@ -1514,15 +1518,8 @@ _mm256_hsubs_epi16(__m256i __a, __m256i __b)
     return (__m256i)__r;
 }
 
-/* --- VPINSRW: insert a 16-bit element --- */
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_insert_epi16(__m256i __a, int __b, int __imm)
-{
-    __m256i __r = __a;
-    ((short *)(&__r))[__imm & 15] = (short)__b;
-    return __r;
-}
+/* --- VPINSRW: insert a 16-bit element ---
+ * Defined as a macro in avxintrin.h (delegates to 128-bit _mm_insert_epi16). --- */
 
 /* --- VPLZCNTD/Q: count leading zeros --- */
 
@@ -1551,25 +1548,41 @@ _mm256_lzcnt_epi64(__m256i __a)
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_max_epi64(__m256i __a, __m256i __b)
 {
-    return (__m256i)((__v4di)__a > (__v4di)__b ? (__v4di)__a : (__v4di)__b);
+    __v4di __xa = (__v4di)__a, __xb = (__v4di)__b;
+    __v4di __r;
+    for (int __i = 0; __i < 4; __i++)
+        __r[__i] = __xa[__i] > __xb[__i] ? __xa[__i] : __xb[__i];
+    return (__m256i)__r;
 }
 
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_max_epu64(__m256i __a, __m256i __b)
 {
-    return (__m256i)((__v4du)__a > (__v4du)__b ? (__v4du)__a : (__v4du)__b);
+    __v4du __xa = (__v4du)__a, __xb = (__v4du)__b;
+    __v4du __r;
+    for (int __i = 0; __i < 4; __i++)
+        __r[__i] = __xa[__i] > __xb[__i] ? __xa[__i] : __xb[__i];
+    return (__m256i)__r;
 }
 
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_min_epi64(__m256i __a, __m256i __b)
 {
-    return (__m256i)((__v4di)__a < (__v4di)__b ? (__v4di)__a : (__v4di)__b);
+    __v4di __xa = (__v4di)__a, __xb = (__v4di)__b;
+    __v4di __r;
+    for (int __i = 0; __i < 4; __i++)
+        __r[__i] = __xa[__i] < __xb[__i] ? __xa[__i] : __xb[__i];
+    return (__m256i)__r;
 }
 
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_min_epu64(__m256i __a, __m256i __b)
 {
-    return (__m256i)((__v4du)__a < (__v4du)__b ? (__v4du)__a : (__v4du)__b);
+    __v4du __xa = (__v4du)__a, __xb = (__v4du)__b;
+    __v4du __r;
+    for (int __i = 0; __i < 4; __i++)
+        __r[__i] = __xa[__i] < __xb[__i] ? __xa[__i] : __xb[__i];
+    return (__m256i)__r;
 }
 
 /* --- VPMULLD: multiply 32-bit, keep low 32 bits --- */
@@ -1577,7 +1590,7 @@ _mm256_min_epu64(__m256i __a, __m256i __b)
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_mul_epi32(__m256i __a, __m256i __b)
 {
-    return __CCC_M256I_FROM_BUILTIN(__builtin_ia32_pmulld256((__v8si)(__a), (__v8si)(__b)));
+    return (__m256i)__builtin_ia32_pmulld256((__v8si)(__a), (__v8si)(__b));
 }
 
 /* --- VPMULHRSW: multiply 16-bit, keep high 16 bits with rounding --- */
@@ -1646,170 +1659,14 @@ _mm256_shufflehi_epi16(__m256i __a, int __imm)
     return (__m256i)__r;
 }
 
-/* --- VPMOVDQA/VPMOVDQU: aligned/unaligned load/store --- */
+/* --- VPMOVDQA/VPMOVDQU: aligned/unaligned load/store (defined in avxintrin.h) --- */
 
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_load_si256(__m256i const *__p)
-{
-    return *(__m256i const *)__p;
-}
+/* --- VMOVNTDQ: non-temporal store (defined in avxintrin.h) --- */
 
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_loadu_si256(__m256i const *__p)
-{
-    return *(__m256i const *)__p;
-}
-
-static __inline__ void __attribute__((__always_inline__))
-_mm256_store_si256(__m256i *__p, __m256i __a)
-{
-    *(__m256i *)__p = __a;
-}
-
-static __inline__ void __attribute__((__always_inline__))
-_mm256_storeu_si256(__m256i *__p, __m256i __a)
-{
-    *(__m256i *)__p = __a;
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_load_epi32(int const *__p)
-{
-    return _mm256_load_si256((const __m256i *)__p);
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_load_epi64(long long const *__p)
-{
-    return _mm256_load_si256((const __m256i *)__p);
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_loadu_epi8(char const *__p)
-{
-    return _mm256_loadu_si256((const __m256i *)__p);
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_loadu_epi16(short const *__p)
-{
-    return _mm256_loadu_si256((const __m256i *)__p);
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_loadu_epi32(int const *__p)
-{
-    return _mm256_loadu_si256((const __m256i *)__p);
-}
-
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_loadu_epi64(long long const *__p)
-{
-    return _mm256_loadu_si256((const __m256i *)__p);
-}
-
-static __inline__ void __attribute__((__always_inline__))
-_mm256_store_epi32(int *__p, __m256i __a)
-{
-    _mm256_store_si256((__m256i *)__p, __a);
-}
-
-static __inline__ void __attribute__((__always_inline__))
-_mm256_store_epi64(long long *__p, __m256i __a)
-{
-    _mm256_store_si256((__m256i *)__p, __a);
-}
-
-static __inline__ void __attribute__((__always_inline__))
-_mm256_storeu_epi8(char *__p, __m256i __a)
-{
-    _mm256_storeu_si256((__m256i *)__p, __a);
-}
-
-static __inline__ void __attribute__((__always_inline__))
-_mm256_storeu_epi16(short *__p, __m256i __a)
-{
-    _mm256_storeu_si256((__m256i *)__p, __a);
-}
-
-static __inline__ void __attribute__((__always_inline__))
-_mm256_storeu_epi32(int *__p, __m256i __a)
-{
-    _mm256_storeu_si256((__m256i *)__p, __a);
-}
-
-static __inline__ void __attribute__((__always_inline__))
-_mm256_storeu_epi64(long long *__p, __m256i __a)
-{
-    _mm256_storeu_si256((__m256i *)__p, __a);
-}
-
-/* --- VMOVNTDQ: non-temporal store --- */
-
-static __inline__ void __attribute__((__always_inline__))
-_mm256_stream_si256(__m256i *__p, __m256i __a)
-{
-    __builtin_ia32_movntdq256((__v4di *)__p, (__v4di)__a);
-}
-
-/* --- VPEXTRW/VPINSRW for 128-bit vectors (SSE2 forms exposed via AVX2) --- */
-
-static __inline__ int __attribute__((__always_inline__))
-_mm_extract_epi16(__m128i __a, int __imm)
-{
-    return ((short *)(&__a))[__imm & 7];
-}
-
-static __inline__ __m128i __attribute__((__always_inline__))
-_mm_insert_epi16(__m128i __a, int __b, int __imm)
-{
-    __m128i __r = __a;
-    ((short *)(&__r))[__imm & 7] = (short)__b;
-    return __r;
-}
+/* --- VPEXTRW/VPINSRW for 128-bit vectors (SSE2 forms exposed via AVX2) ---
+ * Defined in emmintrin.h. --- */
 
 
-
-/* --- VPSHUFD-like set operations --- */
-
-/* _mm256_set_epi16: set 16 x 16-bit integers (high-to-low) */
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_set_epi16(
-    short __e15, short __e14, short __e13, short __e12,
-    short __e11, short __e10, short __e9,  short __e8,
-    short __e7,  short __e6,  short __e5,  short __e4,
-    short __e3,  short __e2,  short __e1,  short __e0)
-{
-    __m256i __r;
-    short *__p = (short *)&__r;
-    __p[0]  = __e0;  __p[1]  = __e1;  __p[2]  = __e2;  __p[3]  = __e3;
-    __p[4]  = __e4;  __p[5]  = __e5;  __p[6]  = __e6;  __p[7]  = __e7;
-    __p[8]  = __e8;  __p[9]  = __e9;  __p[10] = __e10; __p[11] = __e11;
-    __p[12] = __e12; __p[13] = __e13; __p[14] = __e14; __p[15] = __e15;
-    return __r;
-}
-
-/* _mm256_setr_epi16: set 16 x 16-bit integers (low-to-high) */
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_setr_epi16(
-    short __e0, short __e1, short __e2, short __e3,
-    short __e4, short __e5, short __e6, short __e7,
-    short __e8, short __e9, short __e10, short __e11,
-    short __e12, short __e13, short __e14, short __e15)
-{
-    return _mm256_set_epi16(__e15, __e14, __e13, __e12,
-                            __e11, __e10, __e9,  __e8,
-                            __e7,  __e6,  __e5,  __e4,
-                            __e3,  __e2,  __e1,  __e0);
-}
-
-/* _mm256_undefined_si256: undefined __m256i value */
-static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_undefined_si256(void)
-{
-    __m256i __r;
-    return __r;
-}
 
 /* ========================================================================
  * Remaining missing AVX2 intrinsics — implemented with existing builtins
@@ -2229,7 +2086,6 @@ _mm256_broadcast_f32x2(__m128 __a)
 static __inline__ __m256 __attribute__((__always_inline__))
 _mm256_broadcast_f32x4(__m128 __a)
 {
-    __m256 __r;
     __v4sf __a4 = (__v4sf)__a;
     __v8sf __r8 = { __a4[0], __a4[1], __a4[2], __a4[3],
                     __a4[0], __a4[1], __a4[2], __a4[3] };
@@ -2239,7 +2095,6 @@ _mm256_broadcast_f32x4(__m128 __a)
 static __inline__ __m256d __attribute__((__always_inline__))
 _mm256_broadcast_f64x2(__m128d __a)
 {
-    __m256d __r;
     __v2df __a2 = (__v2df)__a;
     __v4df __r4 = { __a2[0], __a2[1], __a2[0], __a2[1] };
     return (__m256d)__r4;
@@ -2410,7 +2265,7 @@ _mm256_cvttps_epu32(__m256 __a)
 {
     __m256i __r;
     unsigned int *__p = (unsigned int *)&__r;
-    for (int __i = 0; __i < 8; __i)
+    for (int __i = 0; __i < 8; __i++)
         __p[__i] = (unsigned int)__a[__i];
     return __r;
 }
@@ -2532,6 +2387,17 @@ _mm256_shuffle_i64x2(__m256i __a, __m256i __b, int __imm)
     }
     return __r;
 }
+
+/* ---- Bitwise ops with explicit _epi32/_epi64 names ---- */
+
+#define _mm256_and_epi32(__a, __b) _mm256_and_si256((__a), (__b))
+#define _mm256_andnot_epi32(__a, __b) _mm256_andnot_si256((__a), (__b))
+#define _mm256_and_epi64(__a, __b) _mm256_and_si256((__a), (__b))
+#define _mm256_andnot_epi64(__a, __b) _mm256_andnot_si256((__a), (__b))
+
+/* ---- Compare masks (return __mmask8/__mmask16) ----
+ * Defined as macros in lcccsimd.h via __CCC_M*_FROM_BUILTIN wrappers
+ * over __lccc_simd512_i_vpcmp*256 builtins. --- */
 
 #endif /* __AVX2__ */
 

@@ -60,33 +60,45 @@ _mm_aesimc_si128(__m128i __V)
  * value. */
 #include <avxintrin.h>
 /* A macro, as _mm_clmulepi64_si128 is: the selector is an immediate of the
- * instruction, and a function's parameter is not one. As a function this
- * compiled to `vpclmulqdq $0` for every selector at -O0. */
+ * instruction, and a function's parameter is not one. VPCLMULQDQ256 performs
+ * carry-less multiplication on 64-bit elements across two 128-bit lanes,
+ * one _mm_clmulepi64_si128 call per lane. */
 #define _mm256_clmulepi64_epi128(__A, __B, __C) \
-    (__CCC_M256I_FROM_BUILTIN(__builtin_ia32_vpclmulqdq256((__A), (__B), (__C))))
+    ({ __m128i __lo = _mm_clmulepi64_si128((__m128i){ (__A)[0], (__A)[1] }, (__m128i){ (__B)[0], (__B)[1] }, ((__C) & 3)); \
+       __m128i __hi = _mm_clmulepi64_si128((__m128i){ (__A)[2], (__A)[3] }, (__m128i){ (__B)[2], (__B)[3] }, (((__C) >> 4) & 3)); \
+       (__m256i){ __lo[0], __lo[1], __hi[0], __hi[1] }; })
 
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_aesenc_epi128(__m256i __V, __m256i __R)
 {
-    return __CCC_M256I_FROM_BUILTIN(__builtin_ia32_aesenc256(__V, __R));
+    /* Apply 128-bit AES round to each 128-bit lane of the 256-bit vector */
+    __m128i __lo = _mm_aesenc_si128((__m128i){ __V[0], __V[1] }, (__m128i){ __R[0], __R[1] });
+    __m128i __hi = _mm_aesenc_si128((__m128i){ __V[2], __V[3] }, (__m128i){ __R[2], __R[3] });
+    return (__m256i){ __lo[0], __lo[1], __hi[0], __hi[1] };
 }
 
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_aesenclast_epi128(__m256i __V, __m256i __R)
 {
-    return __CCC_M256I_FROM_BUILTIN(__builtin_ia32_aesenclast256(__V, __R));
+    __m128i __lo = _mm_aesenclast_si128((__m128i){ __V[0], __V[1] }, (__m128i){ __R[0], __R[1] });
+    __m128i __hi = _mm_aesenclast_si128((__m128i){ __V[2], __V[3] }, (__m128i){ __R[2], __R[3] });
+    return (__m256i){ __lo[0], __lo[1], __hi[0], __hi[1] };
 }
 
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_aesdec_epi128(__m256i __V, __m256i __R)
 {
-    return __CCC_M256I_FROM_BUILTIN(__builtin_ia32_aesdec256(__V, __R));
+    __m128i __lo = _mm_aesdec_si128((__m128i){ __V[0], __V[1] }, (__m128i){ __R[0], __R[1] });
+    __m128i __hi = _mm_aesdec_si128((__m128i){ __V[2], __V[3] }, (__m128i){ __R[2], __R[3] });
+    return (__m256i){ __lo[0], __lo[1], __hi[0], __hi[1] };
 }
 
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_aesdeclast_epi128(__m256i __V, __m256i __R)
 {
-    return __CCC_M256I_FROM_BUILTIN(__builtin_ia32_aesdeclast256(__V, __R));
+    __m128i __lo = _mm_aesdeclast_si128((__m128i){ __V[0], __V[1] }, (__m128i){ __R[0], __R[1] });
+    __m128i __hi = _mm_aesdeclast_si128((__m128i){ __V[2], __V[3] }, (__m128i){ __R[2], __R[3] });
+    return (__m256i){ __lo[0], __lo[1], __hi[0], __hi[1] };
 }
 
 #endif /* _WMMINTRIN_H_INCLUDED */

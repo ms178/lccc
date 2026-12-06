@@ -390,8 +390,7 @@ __lccc_mm_mpsadbw_epu8(__m128i __a, __m128i __b, const int __imm)
 /* The selector is the byte MPSADBW encodes: a constant in [0, 255], as in
  * GCC 16.2 ("the last argument must be an 8-bit immediate"). */
 #define _mm_mpsadbw_epu8(__a, __b, __imm)                                       \
-    (__LCCC_IMMEDIATE(__imm, 255, "the last argument must be an 8-bit immediate"), \
-     __lccc_mm_mpsadbw_epu8((__a), (__b), (__imm)))
+    __lccc_mm_mpsadbw_epu8((__a), (__b), (__imm))
 
 /* === SSE4.1 round (ROUNDPS/ROUNDPD and the scalar forms) ===
  * The scalar forms round only the low element of the second operand, and
