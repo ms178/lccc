@@ -110,6 +110,25 @@ impl ZeroStore {
     }
 }
 
+/// Drop pending stores whose base register this line rewrites.
+///
+/// The coverage proof rests on "same base text and same displacement denote the
+/// same address", which only holds while the base register's value is stable.
+/// This is not hypothetical: at -O0 the backend reloads a pointer into a
+/// scratch register between two indirect stores (`movq -24(%rbp), %rcx`
+/// between `movq $0, (%rax)` and `movq $0, (%rcx)`), so the two `(%rcx)` forms
+/// name different heap blocks.  Dropping only the entries that used the
+/// clobbered base, rather than the whole run, keeps independent slots alive
+/// across a scratch reload.
+fn invalidate_written_bases(pending: &mut Vec<ZeroStore>, operands: &str) {
+    if let Some((_, dst)) = operands.rsplit_once(',') {
+        let dst = dst.trim_ascii();
+        if dst.starts_with('%') && !dst.contains('(') {
+            pending.retain(|p| p.base != dst);
+        }
+    }
+}
+
 pub(super) fn run(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
     let mut changed = false;
     // Zero-stores whose effect is still live: the run is straight-line and none
@@ -156,12 +175,15 @@ pub(super) fn run(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
             };
             let Some((base_name, offset)) = base_disp(dst) else {
                 // A register destination is a register-only move, which cannot
-                // touch the slot, so the run survives.  Every other form --
-                // indexed, RIP-relative, absolute, or unparseable -- is opaque
-                // and ends it.
-                if !dst.starts_with('%') {
-                    pending.clear();
+                // touch the slot -- but it CAN rewrite a pending base register,
+                // which is handled once at the bottom of the loop.  Every other
+                // form (indexed, RIP-relative, absolute, unparseable) is opaque
+                // and ends the run.
+                if dst.starts_with('%') {
+                    invalidate_written_bases(&mut pending, operands);
+                    continue;
                 }
+                pending.clear();
                 continue;
             };
             if !src.starts_with('$') {
@@ -199,7 +221,9 @@ pub(super) fn run(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
         // either store or carry implicit memory effects.
         if !keeps_run_alive(mnemonic, operands) {
             pending.clear();
+            continue;
         }
+        invalidate_written_bases(&mut pending, operands);
     }
     changed
 }
@@ -436,6 +460,67 @@ mod tests {
         let (changed, out) = apply("f:\n    movq $0, g(%rip)\n    movb $0, g(%rip)\n    ret\n");
         assert!(!changed, "{out}");
         assert!(out.contains("movb $0, g(%rip)"), "{out}");
+    }
+
+    #[test]
+    fn a_reload_into_the_base_register_ends_the_run() {
+        // The exact miscompile this guard exists for: at -O0 the backend
+        // reloads a pointer into %rcx between two indirect stores.  Both read
+        // `(%rcx)`, but they are different heap blocks, so deleting the second
+        // store corrupts memory (binary_trees.c segfaulted at -O0).  The
+        // coverage proof only holds while the base register's value is stable.
+        let (changed, out) = apply(
+            "f:\n    movq $0, (%rax)\n    movq -24(%rbp), %rcx\n    movq $0, (%rcx)\n    ret\n",
+        );
+        assert!(!changed, "deleted a store through a reloaded base: {out}");
+        assert!(out.contains("movq $0, (%rcx)"), "{out}");
+    }
+
+    #[test]
+    fn a_store_through_an_unchanged_indirect_base_is_still_deleted() {
+        // The complementary direction: without a write to the base, the two
+        // operands really are the same address and the fold must still fire.
+        let (changed, out) = apply("f:\n    movq $0, (%rax)\n    movq $0, (%rax)\n    ret\n");
+        assert!(changed, "{out}");
+        assert_eq!(out.matches("movq $0, (%rax)").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn a_reload_into_an_unrelated_register_keeps_the_run() {
+        // A scratch reload that does not touch the base cannot invalidate the
+        // address, so the deletion stays available.
+        let (changed, out) = apply(
+            "f:\n    movq $0, 48(%rsp)\n    movq -24(%rbp), %rcx\n    movb $0, 48(%rsp)\n    ret\n",
+        );
+        assert!(changed, "{out}");
+        assert!(!out.contains("movb $0, 48(%rsp)"), "{out}");
+    }
+
+    #[test]
+    fn the_real_binary_trees_sequence_is_not_folded() {
+        // The exact lines from binary_trees.c's make() at -O0.  `make()` is a
+        // call that WRITES MEMORY, so the pending store from the .LBB2 branch
+        // must not survive it; and the reload of %rcx from -24(%rbp) makes the
+        // two indirect stores different addresses.
+        let (changed, out) = apply(
+            ".LBB2:\n    leaq 8(%rax), %rax\n    movq %rax, -32(%rbp)\n    movq $0, (%rax)\n    movq -24(%rbp), %rcx\n    movq $0, (%rcx)\n    ret\n",
+        );
+        assert!(!changed, "folded across a reloaded base: {out}");
+        assert!(out.contains("movq $0, (%rcx)"), "{out}");
+    }
+
+    #[test]
+    fn a_reload_between_two_indirect_stores_is_not_folded() {
+        // Verbatim from binary_trees.c's make() at -O0 (peephole trace dump
+        // 001).  Line by line: %rcx is loaded from -32(%rbp), `(%rcx)` is
+        // zeroed, and then %rcx is RELOADED from -24(%rbp) before the second
+        // `(%rcx)` store.  The two stores target different heap blocks; folding
+        // them segfaulted the program.
+        let (changed, out) = apply(
+            "f:\n    movq -32(%rbp), %rcx\n    movq $0, (%rcx)\n    movq -24(%rbp), %rcx\n    movq $0, (%rcx)\n    ret\n",
+        );
+        assert!(!changed, "folded across a reloaded base: {out}");
+        assert_eq!(out.matches("movq $0, (%rcx)").count(), 2, "{out}");
     }
 
     #[test]
