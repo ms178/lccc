@@ -75,13 +75,7 @@ pub(super) fn fold(
             // Shift-by-zero is a no-op; compare the dividend directly.
             *dividend
         } else {
-            out.push(bin(
-                fresh,
-                IrBinOp::LShr,
-                *dividend,
-                constant(k, *ty),
-                *ty,
-            ));
+            out.push(bin(fresh, IrBinOp::LShr, *dividend, constant(k, *ty), *ty));
             Operand::Value(fresh)
         };
         out.push(Instruction::Cmp {

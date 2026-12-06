@@ -176,7 +176,13 @@ fn threshold_one_emits_no_shift() {
             };
             // k == 0: no LShr may be emitted; the dividend is compared directly.
             assert!(
-                !replacement.iter().any(|inst| matches!(inst, Instruction::BinOp { op: IrBinOp::LShr, .. })),
+                !replacement.iter().any(|inst| matches!(
+                    inst,
+                    Instruction::BinOp {
+                        op: IrBinOp::LShr,
+                        ..
+                    }
+                )),
                 "LShr must not be emitted for k == 0 ({predicate:?})"
             );
             assert_eq!(replacement.len(), 1);
@@ -192,7 +198,10 @@ fn threshold_one_emits_no_shift() {
             }
             for x in 0..256 {
                 for y in 0..256 {
-                    assert_eq!(evaluate(&src, x, y), evaluate(&transformed(&src, replacement.clone()), x, y));
+                    assert_eq!(
+                        evaluate(&src, x, y),
+                        evaluate(&transformed(&src, replacement.clone()), x, y)
+                    );
                 }
             }
         }
