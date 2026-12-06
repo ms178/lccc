@@ -4,7 +4,7 @@
 # of the missing names (--list HEADER prints them).
 gcc 16.2.0
 callable 7502
-missing 5812
+missing 5811
 header adxintrin.h 6 0 e3b0c442
 header ammintrin.h 6 6 920b74f4
 header amxtileintrin.h 3 3 2f72485e
@@ -14,7 +14,7 @@ header avx10_2copyintrin.h 2 0 e3b0c442
 header avx10_2mediaintrin.h 100 100 2cb5fd8b
 header avx10_2minmaxintrin.h 63 63 290b518f
 header avx10_2satcvtintrin.h 268 268 a5d58750
-header avx2intrin.h 221 88 35821cde
+header avx2intrin.h 221 87 cc8ca3be
 header avx512bf16intrin.h 13 13 ceb03da9
 header avx512bf16vlintrin.h 29 29 ffdb9237
 header avx512bitalgintrin.h 8 6 a33ef0fd

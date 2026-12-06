@@ -61,6 +61,36 @@ def controls():
         ('memset','memset(p,0,sizeof(p));'),
     ]:add(21,'memory/'+name,memory+'void f(int *p,int *q){'+body+'}',('-Wsizeof-pointer-memaccess',))
     add(21,'memory/no-builtin',memory+'void f(int *p,int *q){memcpy(p,q,sizeof(p));}',('-Wsizeof-pointer-memaccess','-fno-builtin'))
+    # A pointer object can itself be the copied value. Checking the other
+    # operand's pointer type before the pointee-size contract rejects valid
+    # memcpy(&value, raw_bytes, sizeof value), even though GCC accepts it.
+    pointer_memory = memory + 'void *memmove(void*,const void*,__SIZE_TYPE__);int memcmp(const void*,const void*,__SIZE_TYPE__);'
+    for name,source in [
+        ('load','void *f(const void*q){void*p;memcpy(&p,q,sizeof p);return p;}'),
+        ('store','void f(void*q,void*p){memcpy(q,&p,sizeof p);}'),
+        ('other-size-expression','void *f(void*q){void*p;memcpy(&p,q,sizeof q);return p;}'),
+        ('explicit-type','void *f(void*q){void*p;memcpy(&p,q,sizeof(void*));return p;}'),
+        ('member','struct S{void*p;};void f(struct S*s,void*q){memcpy(&s->p,q,sizeof s->p);}'),
+        ('dereference','void f(void**p,void*q){memcpy(p,q,sizeof *p);}'),
+        ('array','void f(void*q){void*p[2];memcpy(p,q,sizeof p[0]);}'),
+        ('nested-pointer','void f(void***p,void**q){memcpy(p,q,sizeof(void**));}'),
+        ('function-pointer','void f(void(**p)(int name),void(*q)(int other)){memcpy(p,&q,sizeof q);}'),
+        ('qualified','void f(const int**p,const int*q){memcpy(p,q,sizeof q);}'),
+        ('pointer-to-array','void f(int(**p)[4],int(*q)[4]){memcpy(p,q,sizeof q);}'),
+        ('cast-destination','void f(void*p,void*q){memcpy((void*)&p,q,sizeof p);}'),
+        ('cast-source','void f(void*p,void*q){memcpy(q,(void*)&p,sizeof p);}'),
+        ('memmove','void f(void*p,void*q){memmove(&p,q,sizeof p);}'),
+        ('memcmp','int f(void*p,void*q){return memcmp(&p,q,sizeof p);}'),
+        ('memset','void f(void*p){memset(&p,0,sizeof p);}'),
+        ('unrelated-void-pointer','void f(void*p,void*q){void*r=0;memcpy(p,q,sizeof r);}'),
+        ('bad-same-void-pointer','void f(void*p,void*q){memcpy(p,q,sizeof p);}'),
+        ('bad-sizeof-pointer-to-pointer','void f(void**p,void*q){memcpy(p,q,sizeof p);}'),
+        ('bad-both-pointer-to-pointer','void f(void**p,void**q){memcpy(p,q,sizeof p);}'),
+        ('bad-incompatible-pointee','void f(int**p,char*q){memcpy(p,q,sizeof q);}'),
+        ('bad-unrelated-int-pointer','void f(int*p,int*q){int*r=0;memcpy(p,q,sizeof r);}'),
+    ]:
+        for flags in [('-Wsizeof-pointer-memaccess',),('-Werror=sizeof-pointer-memaccess',),('-Wno-sizeof-pointer-memaccess','-Werror')]:
+            add(21,'pointer-object/'+name+'/'+str(flags),pointer_memory+source,flags)
     for name,source in [
         ('nonnull-valid','void take(void*) __attribute__((nonnull));void f(int *p){take(p);}'),
         ('nonnull-unannotated','void take(void*);void f(void){take(0);}'),
@@ -232,7 +262,7 @@ def main():
             r=subprocess.run(cmd,env=ENV,capture_output=True,text=True,timeout=40)
             return r.returncode,signature(r.stderr),r.stderr
         for c in cases:
-            for arch,compiler in targets if c in ANCHORS else targets[:1]:
+            for arch,compiler in targets if c in ANCHORS or c.name.startswith('pointer-object/') else targets[:1]:
                 gcc=run(ns.gcc,c,arch);got=run(compiler,c,arch)
                 ok=gcc[:2]==got[:2] and (not c.positive or bool(gcc[1]))
                 ok=ok and 'tolerated but not implemented' not in got[2]

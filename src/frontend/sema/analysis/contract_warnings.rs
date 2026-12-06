@@ -3,7 +3,7 @@
 use super::{SemanticAnalyzer, expression_warnings::same_expression, gcc_format_type_name};
 use crate::common::error::WarningKind as W;
 use crate::common::source::Span;
-use crate::common::types::CType;
+use crate::common::types::{CType, ctypes_compatible};
 use crate::frontend::parser::ast::{Expr, SizeofArg};
 
 impl SemanticAnalyzer {
@@ -197,22 +197,68 @@ impl SemanticAnalyzer {
         let Some(size_ty @ CType::Pointer(..)) = self.sizeof_type(size) else {
             return;
         };
-        for (index, role) in [(0, "destination"), (1, "source")] {
+        // A pointer may be the OBJECT being copied, not the accidental size
+        // of a buffer pointer: memcpy(&p, bytes, sizeof p), or the reverse.
+        // Check both object types before diagnosing either buffer's type.
+        // This is a type-compatibility test, not equal pointer sizes (which
+        // would silence real mistakes involving unrelated pointer types).
+        let checker = self.expr_type_checker();
+        for arg in args.iter().take(if name == "memset" { 1 } else { 2 }) {
+            let mut value = arg;
+            // Discard only pointer-to-pointer casts in the same address
+            // space. A void* cast of &p does not change the copied object.
+            while let Expr::Cast(_, inner, _, _) = value {
+                match (
+                    checker.infer_expr_ctype(value),
+                    checker.infer_expr_ctype(inner),
+                ) {
+                    (Some(CType::Pointer(_, a)), Some(CType::Pointer(_, b)))
+                        if a.space == b.space =>
+                    {
+                        value = inner
+                    }
+                    _ => break,
+                }
+            }
+            if let Some(CType::Pointer(element, _) | CType::Array(element, _)) =
+                checker.infer_expr_ctype(value)
+                && ctypes_compatible(&element, &size_ty)
+            {
+                return;
+            }
+        }
+        let roles = if name == "memcmp" {
+            [(0, "first source"), (1, "second source")]
+        } else {
+            [(0, "destination"), (1, "source")]
+        };
+        for (index, role) in roles {
             if index == 1 && name == "memset" {
                 break;
             }
-            let Some(CType::Pointer(element, quals)) =
-                self.expr_type_checker().infer_expr_ctype(&args[index])
+            let Some(CType::Pointer(element, quals)) = checker.infer_expr_ctype(&args[index])
             else {
                 continue;
             };
             let arg_ty = CType::Pointer(element.clone(), quals);
             let same = matches!(&**size,SizeofArg::Expr(e) if same_expression(e,&args[index]));
+            let string_op = matches!(name, "strncpy" | "strncat");
             let message = if same {
+                let suggestion =
+                    if !string_op && matches!(&**size, SizeofArg::Expr(Expr::AddressOf(..))) {
+                        "remove the addressof"
+                    } else if string_op || element.is_char_type() {
+                        "provide an explicit length"
+                    } else {
+                        "dereference it"
+                    };
                 format!(
-                    "argument to 'sizeof' in '{name}' call is the same expression as the {role}; did you mean to dereference it?"
+                    "argument to 'sizeof' in '{name}' call is the same expression as the {role}; did you mean to {suggestion}?"
                 )
-            } else if arg_ty == size_ty {
+            } else if !string_op && arg_ty == size_ty && !matches!(*element, CType::Void) {
+                // An unrelated void* sizeof expression carries no buffer
+                // element type. GCC diagnoses identical expressions above,
+                // but does not infer a mistake from void* type equality.
                 format!(
                     "argument to 'sizeof' in '{name}' call is the same pointer type '{}' as the {role}; expected '{}' or an explicit length",
                     gcc_format_type_name(&arg_ty),

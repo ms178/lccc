@@ -790,6 +790,8 @@ gate "binary-equivalence-contracts" fast \
 
 gate "benchmark-harness-contracts" fast \
     python3 tests/benchmark/test_benchmark_harness.py
+gate "quotient-pricing-harness-contracts" fast \
+    python3 tests/benchmark/test_quotient_observations_benchmark.py
 gate "benchmark-hybrid-perf-contracts" fast \
     python3 scripts/test_benchmark_hybrid_perf.py
 gate "zlib-compare256-correctness" fast \
@@ -2521,7 +2523,37 @@ count_observations_benchmark() (
         --output target/count-observation-evidence/timings.json
 )
 gate "count-observations-benchmark" slow count_observations_benchmark
+quotient_observations_benchmark() (
+    set -euo pipefail
+    local icx=${LCCC_ICX_BIN:-} baseline=${LCCC_QUOTIENT_BASELINE:-} work base
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    if [ -z "$baseline" ]; then
+        base=${LCCC_QUOTIENT_BASE_COMMIT:-$(git merge-base HEAD origin/main)}
+        mkdir -p "$work/source"
+        git archive "$base" | tar -x -C "$work/source"
+        CARGO_TARGET_DIR="$work/target" LCCC_SWAP_SIZE=8G \
+            bash "$work/source/scripts/build_lccc_fast.sh"
+        baseline="$work/target/fastbuild/lccc"
+    fi
+    if [ -z "$icx" ]; then
+        icx=$(bash scripts/ensure_icx_2026.sh "${LCCC_ICX_PREFIX:-$HOME/.cache/intel-icx-2026.2}")
+    fi
+    python3 scripts/restore_llvm_oracle_slice.py --prefix "$HOME/.cache/lccc/llvm-oracle-23.1.7"
+    python3 scripts/benchmark_quotient_observations.py \
+        --baseline "$baseline" --candidate "$CCC" --gcc "${GCC16:-gcc-16}" \
+        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" --icx "$icx" \
+        --pairs 9 --repetitions 1024 --output target/quotient-evidence/paired.tsv
+    python3 scripts/benchmark_quotient_observations.py \
+        --baseline "$baseline" --candidate "$CCC" --gcc "${GCC16:-gcc-16}" \
+        --clang "$HOME/.cache/lccc/llvm-oracle-23.1.7/bin/clang" --icx "$icx" \
+        --pairs 9 --repetitions 2048 --cases one-hot-or32 unchanged-control \
+        --modes generated --output target/quotient-evidence/generated.tsv
+)
+gate "quotient-observations-benchmark" slow quotient_observations_benchmark
 gate "llvm-scalar-logic" fast python3 tests/regression/check_llvm_scalar_logic.py
+gate "llvm-bounded-shift-algebra" fast python3 tests/regression/check_llvm_bounded_shift_algebra.py
+gate "llvm-quotient-observation" fast python3 tests/regression/check_llvm_quotient_observation.py
 gate "llvm-ring-identities" fast python3 tests/regression/check_llvm_ring_identities.py
 gate "llvm-predicate-relations" fast python3 tests/regression/check_llvm_predicate_relations.py
 # Mask and interval folds: `(x << k) >>u k` is a mask, and {0,1} membership is one unsigned
