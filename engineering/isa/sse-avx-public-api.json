@@ -8101,6 +8101,23 @@
       "arities": [
         1
       ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
+      "header": "avx2intrin.h",
+      "name": "_mm256_broadcastq_epi64",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm256_set1_epi64x"
+      ]
+    },
+    {
+      "arities": [
+        1
+      ],
       "canonical_override": true,
       "definitions": 1,
       "forms": [
@@ -23305,7 +23322,7 @@
     "_mm_move_epi32",
     "_mm_mwait"
   ],
-  "declarations": 1399,
+  "declarations": 1400,
   "missing_reference_names": [
     "_mm128_bitrev_epi8",
     "_mm128_mask_bitrev_epi8",
@@ -23356,7 +23373,6 @@
     "_mm256_broadcastd_epi32",
     "_mm256_broadcastmb_epi64",
     "_mm256_broadcastmw_epi32",
-    "_mm256_broadcastq_epi64",
     "_mm256_broadcastsd_pd",
     "_mm256_broadcastss_ps",
     "_mm256_broadcastw_epi16",
@@ -28134,5 +28150,5 @@
     "lcccsimd.h"
   ],
   "status": "inventory-only; no instruction/manual/runtime sign-off implied",
-  "unique_names": 1399
+  "unique_names": 1400
 }
