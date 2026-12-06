@@ -120,7 +120,7 @@ fn transformed(source: &[Instruction], replacement: Vec<Instruction>) -> Vec<Ins
 
 #[test]
 fn exhaustive_byte_quotients_all_power_thresholds_and_operand_orders() {
-    for k in 1..8 {
+    for k in 0..8 {
         let threshold = 1 << k;
         for (predicate, bound) in [
             (IrCmpOp::Uge, threshold),
@@ -146,6 +146,52 @@ fn exhaustive_byte_quotients_all_power_thresholds_and_operand_orders() {
                             assert_eq!(evaluate(&src, x, y), evaluate(&dst, x, y));
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+// T == 1 (k == 0): the shift is a no-op, so no LShr instruction is emitted
+// and the dividend is compared directly with the divisor.
+#[test]
+fn threshold_one_emits_no_shift() {
+    for predicate in [IrCmpOp::Uge, IrCmpOp::Ugt, IrCmpOp::Ult, IrCmpOp::Ule] {
+        for reverse in [false, true] {
+            let bound = match predicate {
+                IrCmpOp::Uge | IrCmpOp::Ult => 1,
+                IrCmpOp::Ugt | IrCmpOp::Ule => 0,
+            };
+            let mut src = source(IrType::U8, predicate, bound, reverse);
+            src[0] = bin(
+                Value(2),
+                IrBinOp::Or,
+                v(1),
+                constant(1, IrType::U8),
+                IrType::U8,
+            );
+            let Some(replacement) = rewrite(&src, false) else {
+                panic!("threshold-one rewrite should succeed for {predicate:?}");
+            };
+            // k == 0: no LShr may be emitted; the dividend is compared directly.
+            assert!(
+                !replacement.iter().any(|inst| matches!(inst, Instruction::BinOp { op: IrBinOp::LShr, .. })),
+                "LShr must not be emitted for k == 0 ({predicate:?})"
+            );
+            assert_eq!(replacement.len(), 1);
+            let Instruction::Cmp { lhs, rhs, ty, .. } = &replacement[0] else {
+                panic!("expected a Cmp replacement");
+            };
+            assert_eq!(ty, &IrType::U8);
+            assert_eq!(rhs, &Operand::Value(Value(2))); // divisor = y | 1
+            if reverse {
+                assert_eq!(lhs, &Operand::Value(Value(0))); // dividend compared directly
+            } else {
+                assert_eq!(lhs, &Operand::Value(Value(0)));
+            }
+            for x in 0..256 {
+                for y in 0..256 {
+                    assert_eq!(evaluate(&src, x, y), evaluate(&transformed(&src, replacement.clone()), x, y));
                 }
             }
         }

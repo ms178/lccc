@@ -6,6 +6,9 @@
 //! final form uses only a bounded logical shift, so it also works when T*y
 //! would overflow. Require a private quotient and an explicit nonzero fact;
 //! do not infer nonzero from division's undefined domain.
+//!
+//! When k == 0 (T == 1) the shift is a no-op, so the dividend is compared
+//! directly — no shift instruction is emitted at all.
 use super::*;
 
 pub(super) fn fold(
@@ -44,9 +47,10 @@ pub(super) fn fold(
             }
             _ => continue,
         };
-        // Leave quotient-zero observations and non-power-of-two thresholds
-        // to their existing owners. k is in 1..width, never an overshift.
-        if threshold < 2 || !threshold.is_power_of_two() {
+        // k == 0 (T == 1) is allowed: the shift amount is zero and the
+        // dividend is compared directly, so no shift instruction is emitted.
+        // k is in 0..width-1, never an overshift.
+        if threshold < 1 || !threshold.is_power_of_two() {
             continue;
         }
         if !matches!(quotient, Operand::Value(v) if cx.uses.get(v.0 as usize) == Some(&1)) {
@@ -65,22 +69,29 @@ pub(super) fn fold(
         if word != ty || cx.known(*divisor, *ty, facts, 8).1 == 0 {
             continue;
         }
-        return Some(vec![
-            bin(
+        let k = u64::from(threshold.trailing_zeros());
+        let mut out = Vec::new();
+        let cmp_lhs = if k == 0 {
+            // Shift-by-zero is a no-op; compare the dividend directly.
+            *dividend
+        } else {
+            out.push(bin(
                 fresh,
                 IrBinOp::LShr,
                 *dividend,
-                constant(u64::from(threshold.trailing_zeros()), *ty),
+                constant(k, *ty),
                 *ty,
-            ),
-            Instruction::Cmp {
-                dest: *dest,
-                op: if above { IrCmpOp::Uge } else { IrCmpOp::Ult },
-                lhs: Operand::Value(fresh),
-                rhs: *divisor,
-                ty: *ty,
-            },
-        ]);
+            ));
+            Operand::Value(fresh)
+        };
+        out.push(Instruction::Cmp {
+            dest: *dest,
+            op: if above { IrCmpOp::Uge } else { IrCmpOp::Ult },
+            lhs: cmp_lhs,
+            rhs: *divisor,
+            ty: *ty,
+        });
+        return Some(out);
     }
     None
 }
