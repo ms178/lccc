@@ -103,10 +103,18 @@ struct ZeroStore {
 
 impl ZeroStore {
     /// True when `self` writes every byte `other` writes.
+    ///
+    /// The end offsets are computed in `i64`.  Every operand here is an `i32`
+    /// displacement, so the sums cannot overflow there, while the `i32` form
+    /// would panic in a debug build on (unreachable but not impossible)
+    /// adversarial input.  A peephole pass must never turn hostile assembly
+    /// text into a compiler panic, and widening costs nothing.
     fn covers(&self, other: &ZeroStore) -> bool {
+        let self_end = i64::from(self.offset) + i64::from(self.width);
+        let other_end = i64::from(other.offset) + i64::from(other.width);
         self.base == other.base
-            && self.offset <= other.offset
-            && other.offset + other.width <= self.offset + self.width
+            && i64::from(self.offset) <= i64::from(other.offset)
+            && other_end <= self_end
     }
 }
 
@@ -521,6 +529,37 @@ mod tests {
         );
         assert!(!changed, "folded across a reloaded base: {out}");
         assert_eq!(out.matches("movq $0, (%rcx)").count(), 2, "{out}");
+    }
+
+    #[test]
+    fn covers_does_not_overflow_at_the_i32_extremes() {
+        // A hostile or corrupted displacement must not panic the compiler in a
+        // debug build; the comparison is widened to i64 for exactly this.
+        let a = ZeroStore {
+            base: "%rsp".into(),
+            offset: i32::MAX - 3,
+            width: 8,
+        };
+        let b = ZeroStore {
+            base: "%rsp".into(),
+            offset: i32::MAX,
+            width: 8,
+        };
+        // Neither contains the other; the point is that this returns rather
+        // than panicking on the `offset + width` sums.
+        assert!(!a.covers(&b));
+        assert!(!b.covers(&a));
+        let at_min = ZeroStore {
+            base: "%rsp".into(),
+            offset: i32::MIN,
+            width: 8,
+        };
+        let inside = ZeroStore {
+            base: "%rsp".into(),
+            offset: i32::MIN + 2,
+            width: 4,
+        };
+        assert!(at_min.covers(&inside));
     }
 
     #[test]
