@@ -747,7 +747,7 @@ fn fold(
     if let Some(replacement) = shift_observe::fold(inst, cx) {
         return Some(replacement);
     }
-    if let Some(replacement) = shift_algebra::fold(inst, cx, fresh) {
+    if let Some(replacement) = shift_algebra::fold(inst, cx) {
         return Some(replacement);
     }
     let budget = cx.visits.get();

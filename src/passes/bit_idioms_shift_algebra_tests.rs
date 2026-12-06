@@ -28,7 +28,6 @@ fn rewrite(source: &[Instruction], extra_user: Option<u32>) -> Option<Vec<Instru
             disable_logic: false,
             wrap_signed_overflow: false,
         },
-        Value(32),
     )
 }
 fn extract(ty: IrType, mask: Operand, reverse: bool) -> Vec<Instruction> {
@@ -120,20 +119,17 @@ fn eval(program: &[Instruction], x: u64, count: u64, runtime_mask: u64) -> u64 {
 }
 
 #[test]
-fn all_byte_inputs_masks_counts_and_operand_orders_agree() {
-    for ty in [IrType::U8, IrType::I8] {
-        for reverse in [false, true] {
-            let source = extract(ty, v(6), reverse);
-            let replacement = rewrite(&source, None).unwrap();
-            assert_eq!(replacement.len(), 2);
-            for count in 0..8 {
-                for x in 0..256 {
-                    for mask in 0..256 {
-                        assert_eq!(
-                            eval(&source, x, count, mask),
-                            eval(&replacement, x, count, mask),
-                            "{ty:?} x={x} mask={mask} count={count}"
-                        );
+fn every_one_hot_position_count_and_operand_order_includes_shifted_out_zero() {
+    for ty in [IrType::U8, IrType::U16, IrType::U32, IrType::U64] {
+        let width = ty.size() * 8;
+        for bit in 0..width {
+            for reverse in [false, true] {
+                for unary in [false, true] {
+                    let source = one_hot(ty, 1 << bit, IrBinOp::Or, reverse, unary);
+                    let replacement = rewrite(&source, None).unwrap();
+                    assert_eq!(replacement.len(), 1);
+                    for count in 0..width as u64 {
+                        assert_eq!(eval(&source, 0, count, 0), eval(&replacement, 0, count, 0));
                     }
                 }
             }
@@ -142,33 +138,36 @@ fn all_byte_inputs_masks_counts_and_operand_orders_agree() {
 }
 
 #[test]
-fn sparse_full_width_masks_and_every_one_hot_position_include_shifted_out_zero() {
-    for ty in [IrType::U8, IrType::U16, IrType::U32, IrType::U64] {
-        let width = ty.size() * 8;
-        let full = u64::MAX >> (64 - width);
-        for mask in [0, 1, 3, 7, 0x55, 0x81, 0xdead_beef, full, full >> 1] {
-            for reverse in [false, true] {
-                let source = extract(ty, constant(mask, ty), reverse);
-                let replacement = rewrite(&source, None).unwrap();
-                for count in 0..width as u64 {
-                    for x in [0, 1, full, full >> 1, 0x81, 0x9876_5432_10fe_dcba & full] {
-                        assert_eq!(eval(&source, x, count, 0), eval(&replacement, x, count, 0));
-                    }
-                }
-            }
+fn fixed_counts_and_producer_widths_are_checked() {
+    let ty = IrType::U32;
+    for count in [0, 1, 30, 31, 32, 63, u64::MAX] {
+        let mut source = one_hot(ty, 2, IrBinOp::Or, false, true);
+        if let Instruction::BinOp { rhs, .. } = &mut source[1] {
+            *rhs = constant(count, ty);
         }
-        for bit in 0..width {
-            for op in [IrBinOp::Or, IrBinOp::Xor] {
-                for reverse in [false, true] {
-                    for unary in [false, true] {
-                        let source = one_hot(ty, 1 << bit, op, reverse, unary);
-                        let replacement = rewrite(&source, None).unwrap();
-                        assert_eq!(replacement.len(), 1);
-                        for count in 0..width as u64 {
-                            assert_eq!(eval(&source, 0, count, 0), eval(&replacement, 0, count, 0));
-                        }
-                    }
-                }
+        let replacement = rewrite(&source, None);
+        if count < 32 {
+            assert_eq!(eval(&source, 0, 0, 0), eval(&replacement.unwrap(), 0, 0, 0));
+        } else {
+            assert!(replacement.is_none());
+        }
+    }
+    let mut source = one_hot(ty, 2, IrBinOp::Or, false, true);
+    if let Instruction::BinOp { ty, .. } = &mut source[1] {
+        *ty = IrType::U64;
+    }
+    assert!(rewrite(&source, None).is_none());
+}
+
+#[test]
+fn leave_unprofitable_extraction_and_xor_identities_alone() {
+    for ty in [IrType::U8, IrType::U16, IrType::U32, IrType::U64] {
+        for reverse in [false, true] {
+            for mask in [v(6), constant(3, ty), constant(0x81, ty)] {
+                assert!(rewrite(&extract(ty, mask, reverse), None).is_none());
+            }
+            for unary in [false, true] {
+                assert!(rewrite(&one_hot(ty, 1, IrBinOp::Xor, reverse, unary), None).is_none());
             }
         }
     }

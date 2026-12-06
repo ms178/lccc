@@ -1,8 +1,8 @@
-//! Cancel bounded scalar shifts without manufacturing a variable mask.
+//! Fold a private one-hot-or-zero value ORed with its unsigned negation.
 //!
-//! Keep the original count and its type. No LLVM poison, no-wrap or
-//! out-of-range-shift assumptions are imported. Replacements leave shared
-//! producers alone; private-use checks also prevent extra live computations.
+//! Keep the original bounded count and its type. No LLVM poison, no-wrap or
+//! out-of-range-shift assumptions are imported. The shift and negation must
+//! die so that the rewrite cannot add work beside a shared producer.
 use super::*;
 
 fn bounded(count: Operand, ty: IrType, cx: &Context<'_>) -> bool {
@@ -37,10 +37,10 @@ fn negated(op: Operand, base: Operand, ty: IrType, cx: &Context<'_>) -> bool {
     }
 }
 
-pub(super) fn fold(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option<Vec<Instruction>> {
+pub(super) fn fold(inst: &Instruction, cx: &Context<'_>) -> Option<Vec<Instruction>> {
     let Instruction::BinOp {
         dest,
-        op,
+        op: IrBinOp::Or,
         lhs,
         rhs,
         ty,
@@ -48,59 +48,36 @@ pub(super) fn fold(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option
     else {
         return None;
     };
-    if !scalar(*ty) {
+    if !scalar(*ty) || !ty.is_unsigned() {
         return None;
     }
-    if *op == IrBinOp::LShr {
-        // (x & (mask << n)) >>u n == (x >>u n) & mask.
-        // Bits lost by the left shift meet zero-fill from the right shift.
-        // This works for sparse and runtime masks too, not just one-hot masks.
-        let (a, b) = cx.binary(*lhs, IrBinOp::And, *ty)?;
-        if !used(*lhs, 1, cx) || !bounded(*rhs, *ty, cx) {
-            return None;
+    // For a power of two OR ZERO p, p | -p == -p. A bounded shift of a
+    // one-hot constant remains power-of-two-or-zero even when its set bit
+    // shifts out. In the unsigned ring, -(c << n) == (-c) << n.
+    // Do not invent a signed left shift of a negative constant.
+    //
+    // The related XOR and shifted-field extraction identities are not
+    // included: scalar-call pricing found regressions despite smaller code.
+    for (power, neg) in [(*lhs, *rhs), (*rhs, *lhs)] {
+        if !used(power, 2, cx) || !used(neg, 1, cx) || !negated(neg, power, *ty, cx) {
+            continue;
         }
-        for (shift, x) in [(a, b), (b, a)] {
-            if let Some((mask, count)) = cx.binary(shift, IrBinOp::Shl, *ty)
-                && count == *rhs
-                && used(shift, 1, cx)
-            {
-                return Some(vec![
-                    bin(fresh, IrBinOp::LShr, x, count, *ty),
-                    bin(*dest, IrBinOp::And, Operand::Value(fresh), mask, *ty),
-                ]);
-            }
+        let Some((base, count)) = cx.binary(power, IrBinOp::Shl, *ty) else {
+            continue;
+        };
+        let Some(c) = const_in_ring(base, ty.size() * 8) else {
+            continue;
+        };
+        if !c.is_power_of_two() || !bounded(count, *ty, cx) {
+            continue;
         }
-    } else if matches!(op, IrBinOp::Or | IrBinOp::Xor) && ty.is_unsigned() {
-        // For a power of two OR ZERO p, p | -p == -p and p ^ -p == -2*p.
-        // A bounded shift of a one-hot constant is power-of-two-or-zero even
-        // when its set bit shifts out. Emit unsigned arithmetic only: do not
-        // invent a signed left shift of a negative constant.
-        for (power, neg) in [(*lhs, *rhs), (*rhs, *lhs)] {
-            if !used(power, 2, cx) || !used(neg, 1, cx) || !negated(neg, power, *ty, cx) {
-                continue;
-            }
-            let Some((base, count)) = cx.binary(power, IrBinOp::Shl, *ty) else {
-                continue;
-            };
-            let Some(c) = const_in_ring(base, ty.size() * 8) else {
-                continue;
-            };
-            if !c.is_power_of_two() || !bounded(count, *ty, cx) {
-                continue;
-            }
-            let c = if *op == IrBinOp::Xor {
-                c.wrapping_mul(2)
-            } else {
-                c
-            };
-            return Some(vec![bin(
-                *dest,
-                IrBinOp::Shl,
-                constant(c.wrapping_neg(), *ty),
-                count,
-                *ty,
-            )]);
-        }
+        return Some(vec![bin(
+            *dest,
+            IrBinOp::Shl,
+            constant(c.wrapping_neg(), *ty),
+            count,
+            *ty,
+        )]);
     }
     None
 }

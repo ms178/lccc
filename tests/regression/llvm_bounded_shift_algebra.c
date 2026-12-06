@@ -1,4 +1,5 @@
-/* LLVM reports 238695, 245520 and 244101: bounded scalar shift algebra.
+/* LLVM 244101: bounded one-hot OR algebra. Reports 238695 and 245520
+ * remain value/refusal controls: scalar pricing rejected their rewrites.
  * No undefined shifts, signed overflow, target intrinsics or widened accesses.
  * The deliberately simple bit-by-bit oracle is independent of the rewrite.
  */
