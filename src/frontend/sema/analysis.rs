@@ -258,6 +258,8 @@ pub struct SemaResult {
     /// constant context is not the general initializer context. Source spans
     /// survive initializer canonicalization, which can clone AST expressions.
     pub alloca_alignments: FxHashMap<Span, usize>,
+    /// Object-size query mode after the formal int conversion.
+    pub object_size_modes: FxHashMap<Span, u8>,
     /// Resolved constant-query verdicts keyed by their argument span. Like
     /// alloca immediates these must survive initializer AST cloning; lowering
     /// must not answer again using a different const-object policy.
@@ -310,6 +312,7 @@ impl Default for SemaResult {
             call_entities: FxHashMap::default(),
             const_values: ConstMap::default(),
             alloca_alignments: FxHashMap::default(),
+            object_size_modes: FxHashMap::default(),
             constant_queries: FxHashMap::default(),
             enumerator_refs: FxHashMap::default(),
             local_address_returns: FxHashSet::default(),
@@ -4837,6 +4840,7 @@ impl SemanticAnalyzer {
                 // immediate into a runtime operand. Bare alloca definitions
                 // still follow ordinary user-function binding.
                 self.check_alloca_builtin_call(name, args, *callee_span);
+                self.check_object_size_call(name, args, *callee_span);
                 self.check_builtin_vector_arguments(name, args);
                 self.check_ms_varargs_builtin(name, args, *callee_span);
                 // A builtin under its own name carries no prototype, so
@@ -7660,6 +7664,39 @@ dereference it before applying '->' to it?"
         }
     }
 
+    /// A conditional of nonnegative integer constants remains nonnegative
+    /// after its signed common-type conversion. Do not look through a cast:
+    /// `(signed char)(condition ? 1 : 255)` is an important negative control.
+    fn sign_compare_nonnegative_conditional(&self, expr: &Expr, depth: usize) -> bool {
+        let Some(depth) = depth.checked_sub(1) else {
+            return false;
+        };
+        let checker = self.expr_type_checker();
+        let Some(ty) = checker.infer_expr_ctype(expr) else {
+            return false;
+        };
+        if !ty.is_integer() {
+            return false;
+        }
+        if checker.is_integer_constant_expr(expr) {
+            return ty.is_unsigned()
+                || self
+                    .eval_const_expr_value(expr)
+                    .and_then(IrConst::to_i128)
+                    .is_some_and(|value| value >= 0);
+        }
+        let Expr::Conditional(_, yes, no, _) = expr else {
+            return false;
+        };
+        // Every arm is converted to this result type. For a signed result,
+        // ordinary arithmetic conversion cannot narrow a nonnegative integer
+        // arm to a negative value; unsigned results are already handled by
+        // the promoted operand checks in warn_sign_compare.
+        ty.is_signed()
+            && self.sign_compare_nonnegative_conditional(yes, depth)
+            && self.sign_compare_nonnegative_conditional(no, depth)
+    }
+
     /// GCC `-Wsign-compare`: diagnose mixed-sign comparisons only when the
     /// common arithmetic type is unsigned and neither a non-negative constant
     /// nor a boolean-valued operand makes the comparison harmless. GCC
@@ -7709,6 +7746,16 @@ dereference it before applying '->' to it?"
 
         if Self::is_boolean_result_expr(lhs, &lhs_type)
             || Self::is_boolean_result_expr(rhs, &rhs_type)
+        {
+            return;
+        }
+
+        if (lhs_promoted.is_signed()
+            && matches!(lhs, Expr::Conditional(..))
+            && self.sign_compare_nonnegative_conditional(lhs, 32))
+            || (rhs_promoted.is_signed()
+                && matches!(rhs, Expr::Conditional(..))
+                && self.sign_compare_nonnegative_conditional(rhs, 32))
         {
             return;
         }
@@ -8766,6 +8813,66 @@ dereference it before applying '->' to it?"
             .collect();
         self.check_argument_conversions(name, args, &params);
         true
+    }
+
+    /// Object queries still have a prototype and an immediate mode. Do not
+    /// silently pick mode zero for malformed calls or re-evaluate the mode
+    /// under lowering's initializer-cache policy.
+    fn check_object_size_call(&mut self, name: &str, args: &[Expr], span: Span) {
+        if !matches!(
+            name,
+            "__builtin_object_size" | "__builtin_dynamic_object_size"
+        ) {
+            return;
+        }
+        if self
+            .symbol_table
+            .lookup(name)
+            .is_some_and(|symbol| !matches!(symbol.ty, CType::Function(_)))
+            || self.scoped_call_entity(name).is_some()
+            || self
+                .result
+                .functions
+                .get(name)
+                .is_some_and(|function| function.is_defined)
+        {
+            return;
+        }
+        let pointer = CType::Pointer(
+            Box::new(CType::Void),
+            PtrQuals::recorded(AddressSpace::Default, PtrQuals::CONST),
+        );
+        self.check_call_arguments(
+            name,
+            args,
+            &[(pointer, None), (CType::Int, None)],
+            false,
+            span,
+        );
+        let [_, mode] = args else { return };
+        let evaluator = SemaConstEval {
+            const_values: None,
+            not_const: None,
+            // Unlike alloca alignment, this query's own mode must resolve
+            // now. A constant_p parameter query contributes zero; no future
+            // pointer optimization may change the selected object-size mode.
+            folding_initializer: true,
+            named_constants_only: !self.optimize_builtin_constants,
+            ..self.sema_const_eval()
+        };
+        if let Some(kind @ 0..=3) = evaluator.eval_int_parameter_constant(mode) {
+            self.result
+                .object_size_modes
+                .insert(mode.span(), kind as u8);
+        } else {
+            self.diagnostics.borrow_mut().error(
+                format!(
+                    "last argument of '{}' is not an integer constant between 0 and 3",
+                    name
+                ),
+                mode.span(),
+            );
+        }
     }
 
     /// Formal conversions precede GCC's alignment/max constant checks.

@@ -97,9 +97,13 @@ pub(crate) const X86_64_INTEGER_RESULTS: &[IntrinsicOp] = &[
     IntrinsicOp::Cvtss2Si64,
 ];
 
-/// Whether `op` is one of [`X86_64_INTEGER_RESULTS`].
+/// The fixed operations above and the typed VTEST/VPTEST family share the
+/// same scratch/landing contract. These tests return scalar flags, not a
+/// vector home. Omitting them forced a store/reload (and a frame) when
+/// widening through the public inline API or using the result in arithmetic.
+/// Every public family member is exercised by `integer_result_contract_tests`.
 pub(crate) fn x86_64_integer_result_in_accumulator(op: IntrinsicOp) -> bool {
-    X86_64_INTEGER_RESULTS.contains(&op)
+    matches!(op, IntrinsicOp::AvxTest(_)) || X86_64_INTEGER_RESULTS.contains(&op)
 }
 
 /// Packed element shifts saturate by the full count, not its low byte.

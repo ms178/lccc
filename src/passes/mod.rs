@@ -2458,7 +2458,7 @@ pub(crate) fn run_passes(
         // and glibc's magnitude at -O0), so this is parity, not aggression.
         constant_fold::fold_string_library_calls(module);
         if !pass_disabled(&disabled, "library_fold") {
-            library_fold::run(module, target, opt_level >= 4);
+            library_fold::run(module, target, opt_level >= 4, x86_isa);
         }
         o1_checkpoint!("string_library_fold");
         // Resolve remaining __builtin_constant_p queries BEFORE the final DCE:
@@ -2602,7 +2602,7 @@ pub(crate) fn run_passes(
     // disappears.
     constant_fold::fold_string_library_calls(module);
     if !pass_disabled(&disabled, "library_fold") {
-        library_fold::run(module, target, opt_level >= 4);
+        library_fold::run(module, target, opt_level >= 4, x86_isa);
         preloop_dump!("library_fold");
     }
     constant_fold::resolve_remaining_is_constant(module);
