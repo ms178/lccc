@@ -161,6 +161,7 @@ fn threshold_one_emits_no_shift() {
             let bound = match predicate {
                 IrCmpOp::Uge | IrCmpOp::Ult => 1,
                 IrCmpOp::Ugt | IrCmpOp::Ule => 0,
+                _ => unreachable!("loop only iterates unsigned ordered predicates"),
             };
             let mut src = source(IrType::U8, predicate, bound, reverse);
             src[0] = bin(
@@ -236,7 +237,9 @@ fn refuse_unknown_zero_signed_shared_mixed_width_and_non_power_thresholds() {
     for predicate in [IrCmpOp::Eq, IrCmpOp::Ne, IrCmpOp::Slt, IrCmpOp::Sge] {
         assert!(rewrite(&source(IrType::U64, predicate, 2, false), false).is_none());
     }
-    for bound in [0, 1, 3, 5, u64::MAX] {
+    // bound == 1 (T == 1, k == 0) is now accepted: x / (y | 1) >= 1 iff x >= (y | 1) iff x >> 0 >= (y | 1).
+    // The divisor y | 1 is proven nonzero by its known-one bit 0.
+    for bound in [0, 3, 5, u64::MAX] {
         assert!(rewrite(&source(IrType::U64, IrCmpOp::Uge, bound, false), false).is_none());
     }
     for bound in [u64::MAX, u64::MAX - 1] {
