@@ -3955,6 +3955,25 @@ fn build_pack(
                                 },
                             }
                         };
+                        // A right shift reads the HIGH bits of its operand, and
+                        // a demoted nested binop carries only its low lane bits.
+                        // `(short)(((int)a * (int)b) >> 15)` therefore cannot be
+                        // packed as `pmullw` followed by `psraw`: the product's
+                        // bits 16..31 feed the result. Only a widening cast of the
+                        // lane type proves that the high bits are a pure sign or
+                        // zero extension of the lane. Shl needs just the low bits,
+                        // so nested binops remain legal under it.
+                        if matches!(op, IrBinOp::LShr | IrBinOp::AShr)
+                            && let Operand::Value(w) = lhs
+                            && !matches!(
+                                ctx.def_pos.get(&w.0).map(|&k| &block.instructions[k]),
+                                Some(Instruction::Cast { from_ty, to_ty, .. })
+                                    if *from_ty == ty && wider_int(*to_ty)
+                            )
+                        {
+                            ops_ok = false;
+                            break;
+                        }
                         match (strip(lhs), strip(rhs)) {
                             (Some(a), Some(b)) => {
                                 op_a.push(a);
