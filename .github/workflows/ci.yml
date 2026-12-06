@@ -1421,6 +1421,7 @@ jobs:
         set -euo pipefail
         python3 tests/regression/check_llvm_scalar_logic.py
         python3 tests/regression/check_llvm_bounded_shift_algebra.py
+        python3 tests/regression/check_llvm_quotient_observation.py
     - name: Verify binary-equivalence attribution contracts
       run: python3 tests/corpus/test_binary_equivalence.py
     - name: Ill-typed builtin acceptance
@@ -5500,7 +5501,7 @@ jobs:
         exec > >(tee intel-evidence/dispatch.log) 2>&1
         trap 'status=$?; if [ "$status" -ne 0 ]; then while IFS= read -r line; do printf "::error::%s\n" "$line"; done < <(tail -n 30 intel-evidence/dispatch.log); fi' EXIT
         python3 scripts/test_local_oracles.py
-        for fixture in popcount_loop_idiom crc32_index_narrowing_variants affine_scaled_index_matrix sign_test_cmov shufflevector_value_convention count_observations; do
+        for fixture in popcount_loop_idiom crc32_index_narrowing_variants affine_scaled_index_matrix sign_test_cmov shufflevector_value_convention count_observations llvm_bounded_shift_algebra llvm_quotient_observation; do
           "$LCCC_ICX_BIN" -O2 -fwrapv -Wall -Wextra -Werror "tests/regression/$fixture.c" -o "intel-evidence/$fixture-icx"
           target/fastbuild/lccc -O2 -fwrapv -Wall -Wextra -Werror "tests/regression/$fixture.c" -o "intel-evidence/$fixture-lccc"
           "intel-evidence/$fixture-icx" > "intel-evidence/$fixture-icx.txt"

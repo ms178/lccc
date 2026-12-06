@@ -750,6 +750,11 @@ fn fold(
     if let Some(replacement) = shift_algebra::fold(inst, cx, fresh) {
         return Some(replacement);
     }
+    let budget = cx.visits.get();
+    if let Some(replacement) = quotient_observe::fold(inst, cx, facts, fresh) {
+        return Some(replacement);
+    }
+    cx.visits.set(budget);
     if let Some(replacement) = relational_guards::fold(inst, cx) {
         return Some(replacement);
     }
@@ -1621,6 +1626,9 @@ mod shift_observe;
 
 #[path = "bit_idioms_shift_algebra.rs"]
 mod shift_algebra;
+
+#[path = "bit_idioms_quotient_observe.rs"]
+mod quotient_observe;
 
 #[path = "bit_idioms_select_facts.rs"]
 mod select_facts;

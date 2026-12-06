@@ -1,0 +1,190 @@
+use super::*;
+
+fn v(n: u32) -> Operand {
+    Operand::Value(Value(n))
+}
+
+fn source(ty: IrType, predicate: IrCmpOp, threshold: u64, reverse: bool) -> Vec<Instruction> {
+    let (lhs, rhs) = if reverse {
+        (constant(threshold, ty), v(3))
+    } else {
+        (v(3), constant(threshold, ty))
+    };
+    vec![
+        bin(Value(2), IrBinOp::Or, v(1), constant(1, ty), ty),
+        bin(Value(3), IrBinOp::UDiv, v(0), v(2), ty),
+        Instruction::Cmp {
+            dest: Value(4),
+            op: if reverse {
+                predicate.swapped()
+            } else {
+                predicate
+            },
+            lhs,
+            rhs,
+            ty,
+        },
+    ]
+}
+
+fn rewrite(source: &[Instruction], shared: bool) -> Option<Vec<Instruction>> {
+    let mut defs = vec![None; 16];
+    let mut uses = vec![0; 16];
+    for inst in source {
+        if let Some(dest) = inst.dest() {
+            defs[dest.0 as usize] = Some(inst.clone());
+        }
+        crate::backend::liveness::for_each_operand_in_instruction(inst, |operand| {
+            if let Operand::Value(value) = operand {
+                uses[value.0 as usize] += 1;
+            }
+        });
+    }
+    if shared {
+        uses[3] += 1;
+    }
+    fold(
+        source.last()?,
+        &Context {
+            defs: &defs,
+            uses: &uses,
+            visits: std::cell::Cell::new(512),
+            disable_logic: false,
+            wrap_signed_overflow: false,
+        },
+        &Facts(vec![]),
+        Value(8),
+    )
+}
+
+fn evaluate(program: &[Instruction], x: u64, y: u64) -> u64 {
+    let mut values = [0u64; 16];
+    values[0] = x;
+    values[1] = y;
+    values[2] = y | 1;
+    let mut result = 0;
+    for inst in program {
+        let operand = |op: Operand, ty: IrType| {
+            let full = u64::MAX >> (64 - ty.size() * 8);
+            match op {
+                Operand::Value(v) => values[v.0 as usize] & full,
+                _ => const_in_ring(op, ty.size() * 8).unwrap(),
+            }
+        };
+        let (dest, value) = match *inst {
+            Instruction::BinOp {
+                dest,
+                op,
+                lhs,
+                rhs,
+                ty,
+            } => {
+                let (a, b) = (operand(lhs, ty), operand(rhs, ty));
+                let value = match op {
+                    IrBinOp::Or => a | b,
+                    IrBinOp::UDiv => a / b,
+                    IrBinOp::LShr => a >> b,
+                    _ => panic!("unexpected operation {op:?}"),
+                };
+                (dest, value)
+            }
+            Instruction::Cmp {
+                dest,
+                op,
+                lhs,
+                rhs,
+                ty,
+            } => (
+                dest,
+                u64::from(compare(
+                    op,
+                    operand(lhs, ty),
+                    operand(rhs, ty),
+                    ty.size() * 8,
+                )),
+            ),
+            _ => panic!("unexpected instruction {inst:?}"),
+        };
+        values[dest.0 as usize] = value;
+        result = value;
+    }
+    result
+}
+
+#[test]
+fn exhaustive_byte_quotients_all_power_thresholds_and_operand_orders() {
+    for k in 1..8 {
+        let threshold = 1 << k;
+        for (predicate, bound) in [
+            (IrCmpOp::Uge, threshold),
+            (IrCmpOp::Ugt, threshold - 1),
+            (IrCmpOp::Ult, threshold),
+            (IrCmpOp::Ule, threshold - 1),
+        ] {
+            for reverse in [false, true] {
+                let src = source(IrType::U8, predicate, bound, reverse);
+                let dst = rewrite(&src, false).unwrap();
+                for x in 0..256 {
+                    for y in 0..256 {
+                        assert_eq!(evaluate(&src, x, y), evaluate(&dst, x, y));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn full_width_divisors_include_threshold_products_that_overflow() {
+    for ty in [IrType::U16, IrType::U32, IrType::U64] {
+        let width = ty.size() * 8;
+        let full = u64::MAX >> (64 - width);
+        let sign = 1u64 << (width - 1);
+        for k in 1..width {
+            let src = source(ty, IrCmpOp::Uge, 1 << k, false);
+            let dst = rewrite(&src, false).unwrap();
+            for x in [0, 1, 2, 3, sign - 1, sign, full - 1, full] {
+                for y in [0, 1, 2, 3, sign - 1, sign, full - 1, full] {
+                    assert_eq!(evaluate(&src, x, y), evaluate(&dst, x, y));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn refuse_unknown_zero_signed_shared_mixed_width_and_non_power_thresholds() {
+    for ty in [IrType::I8, IrType::I16, IrType::I32, IrType::I64] {
+        assert!(rewrite(&source(ty, IrCmpOp::Uge, 2, false), false).is_none());
+    }
+    for predicate in [IrCmpOp::Eq, IrCmpOp::Ne, IrCmpOp::Slt, IrCmpOp::Sge] {
+        assert!(rewrite(&source(IrType::U64, predicate, 2, false), false).is_none());
+    }
+    for bound in [0, 1, 3, 5, u64::MAX] {
+        assert!(rewrite(&source(IrType::U64, IrCmpOp::Uge, bound, false), false).is_none());
+    }
+    for bound in [u64::MAX, u64::MAX - 1] {
+        assert!(rewrite(&source(IrType::U64, IrCmpOp::Ugt, bound, false), false).is_none());
+    }
+    let src = source(IrType::U64, IrCmpOp::Uge, 2, false);
+    assert!(rewrite(&src, true).is_none());
+    let mut unknown = src.clone();
+    unknown[0] = bin(
+        Value(2),
+        IrBinOp::And,
+        v(1),
+        constant(1, IrType::U64),
+        IrType::U64,
+    );
+    assert!(rewrite(&unknown, false).is_none());
+    let mut narrow = src.clone();
+    if let Instruction::BinOp { ty, .. } = &mut narrow[1] {
+        *ty = IrType::U32;
+    }
+    assert!(rewrite(&narrow, false).is_none());
+    let mut signed = src;
+    if let Instruction::BinOp { op, .. } = &mut signed[1] {
+        *op = IrBinOp::SDiv;
+    }
+    assert!(rewrite(&signed, false).is_none());
+}
