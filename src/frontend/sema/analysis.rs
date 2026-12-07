@@ -3155,6 +3155,17 @@ impl SemanticAnalyzer {
     /// string literals.
     fn count_initializer_elements(&self, init: &Initializer, elem_ty: &CType) -> Option<usize> {
         match init {
+            Initializer::List(items) if elem_ty.vector_info().is_some() => {
+                // Vector elements take GCC's lane brace elision, not one
+                // element per scalar (see `init_cursor::vector_array_bound`).
+                let (_, lanes) = elem_ty.vector_info()?;
+                Some(super::init_cursor::vector_array_bound(
+                    items,
+                    lanes,
+                    |e| self.eval_designator_index(e),
+                    |e| self.expr_ctype(e).is_some_and(|t| t.vector_info().is_some()),
+                ))
+            }
             Initializer::List(items) => {
                 // Check for brace-wrapped string literal: char c[] = {"hello"}
                 let is_char_elem = matches!(

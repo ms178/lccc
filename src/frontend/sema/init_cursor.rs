@@ -325,6 +325,152 @@ fn member_chain(cx: &dyn InitContext, record: &CType, name: &str) -> Option<Vec<
     None
 }
 
+/// Element count of an unsized array of vectors, `V a[] = init` (C11
+/// 6.7.9p22), under GCC's vector brace elision: a vector's lanes are its
+/// scalar subobjects. A braced item, or an expression of vector type,
+/// initializes one whole element. A scalar item fills the lanes of the
+/// current element, and the position advances once that element is full.
+/// An index designator moves the position and restarts the element.
+///
+/// The bound is one past the last element any item reaches, so a partly
+/// filled final element still counts. `index_value` evaluates a designator
+/// index; `is_vector_expr` says whether an expression has vector type.
+pub(crate) fn vector_array_bound(
+    items: &[crate::frontend::parser::ast::InitializerItem],
+    lanes: usize,
+    mut index_value: impl FnMut(&Expr) -> Option<usize>,
+    mut is_vector_expr: impl FnMut(&Expr) -> bool,
+) -> usize {
+    use crate::frontend::parser::ast::Initializer;
+    let lanes = lanes.max(1);
+    let (mut elem, mut filled, mut bound) = (0usize, 0usize, 0usize);
+    for item in items {
+        match item.designators.first() {
+            Some(Designator::Index(e)) => {
+                if let Some(i) = index_value(e) {
+                    elem = i;
+                    filled = 0;
+                }
+            }
+            Some(Designator::Range(_, hi)) => {
+                if let Some(i) = index_value(hi) {
+                    elem = i;
+                    filled = 0;
+                }
+            }
+            _ => {}
+        }
+        let whole = match &item.init {
+            Initializer::List(_) => true,
+            Initializer::Expr(e) => is_vector_expr(e),
+        };
+        if whole {
+            if filled > 0 {
+                elem += 1;
+                filled = 0;
+            }
+            bound = bound.max(elem + 1);
+            elem += 1;
+        } else {
+            bound = bound.max(elem + 1);
+            filled += 1;
+            if filled == lanes {
+                elem += 1;
+                filled = 0;
+            }
+        }
+    }
+    bound
+}
+
+#[cfg(test)]
+mod vector_array_bound_tests {
+    use super::*;
+    use crate::frontend::parser::ast::{Initializer, InitializerItem};
+
+    fn int(v: i64) -> Expr {
+        Expr::IntLiteral(v, crate::common::source::Span::new(0, 0, 0))
+    }
+    fn span() -> crate::common::source::Span {
+        crate::common::source::Span::new(0, 0, 0)
+    }
+    fn scalar(v: i64) -> InitializerItem {
+        InitializerItem {
+            span: span(),
+            designators: vec![],
+            init: Initializer::Expr(int(v)),
+        }
+    }
+    fn braced(n: usize) -> InitializerItem {
+        InitializerItem {
+            span: span(),
+            designators: vec![],
+            init: Initializer::List((0..n).map(|i| scalar(i as i64)).collect()),
+        }
+    }
+    fn index(d: i64, item: InitializerItem) -> InitializerItem {
+        InitializerItem {
+            span: span(),
+            designators: vec![Designator::Index(int(d))],
+            init: item.init,
+        }
+    }
+    fn bound(items: &[InitializerItem], lanes: usize) -> usize {
+        vector_array_bound(items, lanes, |e| match e {
+            Expr::IntLiteral(v, _) => usize::try_from(*v).ok(),
+            _ => None,
+        }, |_| false)
+    }
+
+    /// GCC: `v4si a[] = {{1,2,3,4},{5,6,7,8}}` has two elements.
+    #[test]
+    fn braced_items_are_one_element_each() {
+        assert_eq!(bound(&[braced(4), braced(4)], 4), 2);
+    }
+
+    /// GCC: `v4si a[] = {1,2,3,4,5,6,7,8}` fills two elements by lanes.
+    #[test]
+    fn flat_scalars_fill_lanes() {
+        let flat: Vec<_> = (1..=8).map(scalar).collect();
+        assert_eq!(bound(&flat, 4), 2);
+    }
+
+    /// A partly filled final element still counts: nine scalars, four lanes.
+    #[test]
+    fn partial_final_element_counts() {
+        let flat: Vec<_> = (1..=9).map(scalar).collect();
+        assert_eq!(bound(&flat, 4), 3);
+    }
+
+    /// GCC: `v4si a[] = {{1,2}, {3}, {4,5,6,7}}` has three elements.
+    #[test]
+    fn mixed_braced_items_each_take_an_element() {
+        assert_eq!(bound(&[braced(2), braced(1), braced(4)], 4), 3);
+    }
+
+    /// A braced item after a partly filled element starts a new element.
+    #[test]
+    fn braced_item_closes_a_partial_element() {
+        let items = [scalar(1), scalar(2), braced(4)];
+        assert_eq!(bound(&items, 4), 2);
+    }
+
+    /// An index designator names the element; the bound is past it.
+    #[test]
+    fn designator_sets_the_position() {
+        assert_eq!(bound(&[index(5, braced(4))], 4), 6);
+        assert_eq!(bound(&[index(3, scalar(1)), scalar(2)], 4), 4);
+    }
+
+    /// A vector-typed expression initializes one whole element.
+    #[test]
+    fn vector_expression_is_one_element() {
+        let items = [scalar(1), scalar(2)];
+        let n = vector_array_bound(&items, 4, |_| None, |_| true);
+        assert_eq!(n, 2);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,3 +613,4 @@ mod tests {
         assert_eq!(paths(&a, &init), ["[0]=1", "[1]=2", "[2]=3"]);
     }
 }
+

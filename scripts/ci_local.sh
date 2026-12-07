@@ -992,6 +992,11 @@ gate "vector-static-init" fast \
 gate "vector-ext-codegen" fast \
     env CCC="$LCCC" GCC="${GCC:-gcc-16}" bash tests/regression/check_vector_ext_codegen.sh
 
+# __builtin_convertvector over 8 x i32 <-> 8 x f32: one vcvtdq2ps/vcvttps2dq
+# on a ymm with AVX and the lane loop without it, bit-exact against GCC 16.2.
+gate "convertvector-avx-lanes" fast \
+    env CCC="$LCCC" GCC="${GCC:-gcc-16}" bash tests/regression/check_convertvector_avx_lanes.sh
+
 # MMX entry points: the generated 90-intrinsic __m64 differential against
 # GCC's real-MMX implementation (m64 + m32) plus the packed-codegen
 # witnesses (one SSE2 op on the XMM low half, no per-lane scalar loop).

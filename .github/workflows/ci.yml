@@ -1285,6 +1285,16 @@ jobs:
       run: |
         [ -s "$RUNNER_TEMP/vector-ext-codegen.log" ] || exit 0
         python3 scripts/ci_annotate_log.py --title "vector-ext codegen" "$RUNNER_TEMP/vector-ext-codegen.log"
+    - name: __builtin_convertvector 8-lane AVX lowering (shape + bit-exact vs GCC)
+      run: |
+        set -o pipefail
+        env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_convertvector_avx_lanes.sh 2>&1 |
+          tee "$RUNNER_TEMP/convertvector-avx.log"
+    - name: Surface convertvector AVX lowering failures in annotations
+      if: failure()
+      run: |
+        [ -s "$RUNNER_TEMP/convertvector-avx.log" ] || exit 0
+        python3 scripts/ci_annotate_log.py --title "convertvector AVX" "$RUNNER_TEMP/convertvector-avx.log"
     needs:
     - build
   frontend-c:
