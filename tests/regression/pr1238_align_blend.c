@@ -1269,6 +1269,14 @@ static void check_blend(void)
 
 int main(void)
 {
+    /* The AVX-512 lowering runs only where the host has these features; a
+     * host without them reports a skip, the same convention as the other
+     * runtime AVX-512 tests. */
+    __builtin_cpu_init();
+    if (!__builtin_cpu_supports("avx512f") || !__builtin_cpu_supports("avx512bw") || !__builtin_cpu_supports("avx512vl")) {
+        printf("SKIP host lacks AVX-512F AVX-512BW AVX-512VL\n");
+        return 0;
+    }
     int a32[16], b32[16];
     long long a64[8], b64[8];
     for (int i = 0; i < 16; i++) { a32[i] = 1000 + i; b32[i] = -2000 - i; }

@@ -339,16 +339,16 @@ _mm256_inserti128_si256(__m256i __a, __m128i __b, int __imm)
 #define _mm256_shufflelo_epi16(__a, __imm) \
     ((__m256i)_mm256_inserti128_si256(                                   \
         _mm256_castsi128_si256(_mm_shufflelo_epi16(                      \
-            _mm256_castsi256_si128((__m256i)(__a)), (int)(__imm))),      \
+            _mm256_castsi256_si128((__m256i)(__a)), __builtin_lccc_imm8((__imm)))),      \
         _mm_shufflelo_epi16(_mm256_extracti128_si256((__m256i)(__a), 1), \
-                            (int)(__imm)), 1))
+                            __builtin_lccc_imm8((__imm))), 1))
 
 #define _mm256_shufflehi_epi16(__a, __imm) \
     ((__m256i)_mm256_inserti128_si256(                                   \
         _mm256_castsi128_si256(_mm_shufflehi_epi16(                      \
-            _mm256_castsi256_si128((__m256i)(__a)), (int)(__imm))),      \
+            _mm256_castsi256_si128((__m256i)(__a)), __builtin_lccc_imm8((__imm)))),      \
         _mm_shufflehi_epi16(_mm256_extracti128_si256((__m256i)(__a), 1), \
-                            (int)(__imm)), 1))
+                            __builtin_lccc_imm8((__imm))), 1))
 
 /* === Shift (16-bit) === */
 
@@ -1366,7 +1366,7 @@ _mm_maskstore_epi64(long long *__p, __m128i __m, __m128i __a)
 /* --- VPALIGNR: align and shuffle within/between 128-bit lanes --- */
 
 static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_alignr_epi8(__m256i __a, __m256i __b, const int __imm)
+__lccc_imm_mm256_alignr_epi8(__m256i __a, __m256i __b, const int __imm)
 {
     /* VPALIGNR: per 128-bit lane, the 32-byte value (a:b) is shifted right by
      * imm bytes, where b supplies the low 16 bytes.  A count of 32 or more
@@ -1387,12 +1387,17 @@ _mm256_alignr_epi8(__m256i __a, __m256i __b, const int __imm)
     return __r;
 }
 
+/* _mm256_alignr_epi8: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm256_alignr_epi8(__a, __b, __imm) \
+    __lccc_imm_mm256_alignr_epi8((__a), (__b), __builtin_lccc_imm8((__imm)))
+
 /* VALIGND ymm (AVX512VL): the 8 dwords of __a:__b shifted right by
  * n = imm & 7 dwords. Element i is __b[i+n] while i+n < 8, else __a[i+n-8].
  * Two VPERMD (cross-lane) and a vector select. Lanes with i+n >= 8 are those
  * where 7 - pos is negative; its sign bit widened to all-ones is the mask. */
 static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_alignr_epi32(__m256i __a, __m256i __b, int __imm)
+__lccc_imm_mm256_alignr_epi32(__m256i __a, __m256i __b, int __imm)
 {
     static const int __iota[8] = {0, 1, 2, 3, 4, 5, 6, 7};
     const __m256i __pos = _mm256_add_epi32(_mm256_loadu_si256((const __m256i *)__iota),
@@ -1407,12 +1412,17 @@ _mm256_alignr_epi32(__m256i __a, __m256i __b, int __imm)
                            _mm256_andnot_si256(__m, __pb));
 }
 
+/* _mm256_alignr_epi32: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm256_alignr_epi32(__a, __b, __imm) \
+    __lccc_imm_mm256_alignr_epi32((__a), (__b), __builtin_lccc_imm8((__imm)))
+
 /* VALIGNQ ymm (AVX512VL): 4 qwords, n = imm & 3. VPERMD has no qword form,
  * so each qword moves as the dword pair it occupies: dword e belongs to
  * qword j = e >> 1, reads dword 2*q + (e & 1) with q = (j + n) mod 4, and
  * comes from __a when j + n >= 4. */
 static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_alignr_epi64(__m256i __a, __m256i __b, int __imm)
+__lccc_imm_mm256_alignr_epi64(__m256i __a, __m256i __b, int __imm)
 {
     static const int __e[8] = {0, 1, 2, 3, 4, 5, 6, 7};
     const __m256i __e8 = _mm256_loadu_si256((const __m256i *)__e);
@@ -1429,6 +1439,11 @@ _mm256_alignr_epi64(__m256i __a, __m256i __b, int __imm)
     return _mm256_or_si256(_mm256_and_si256(__pa, __m),
                            _mm256_andnot_si256(__m, __pb));
 }
+
+/* _mm256_alignr_epi64: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm256_alignr_epi64(__a, __b, __imm) \
+    __lccc_imm_mm256_alignr_epi64((__a), (__b), __builtin_lccc_imm8((__imm)))
 
 /* --- VPBLENDW: blend 16-bit elements by immediate mask --- */
 
@@ -1974,34 +1989,54 @@ _mm256_cvtepu32_ps(__m256i __a)
 
 /* Extract/Insert FP */
 static __inline__ __m128 __attribute__((__always_inline__))
-_mm256_extractf32x4_ps(__m256 __a, int __imm)
+__lccc_imm_mm256_extractf32x4_ps(__m256 __a, int __imm)
 {
     return ((__m128 *)&__a)[__imm & 1];
 }
 
+/* _mm256_extractf32x4_ps: the immediate is an integer constant of 0..1 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm256_extractf32x4_ps(__a, __imm) \
+    __lccc_imm_mm256_extractf32x4_ps((__a), __builtin_lccc_imm1((__imm)))
+
 static __inline__ __m128d __attribute__((__always_inline__))
-_mm256_extractf64x2_pd(__m256d __a, int __imm)
+__lccc_imm_mm256_extractf64x2_pd(__m256d __a, int __imm)
 {
     return ((__m128d *)&__a)[__imm & 1];
 }
 
+/* _mm256_extractf64x2_pd: the immediate is an integer constant of 0..1 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm256_extractf64x2_pd(__a, __imm) \
+    __lccc_imm_mm256_extractf64x2_pd((__a), __builtin_lccc_imm1((__imm)))
+
 static __inline__ __m256 __attribute__((__always_inline__))
-_mm256_insertf32x4(__m256 __a, __m128 __b, int __imm)
+__lccc_imm_mm256_insertf32x4(__m256 __a, __m128 __b, int __imm)
 {
     ((__m128 *)&__a)[__imm & 1] = __b;
     return __a;
 }
 
+/* _mm256_insertf32x4: the immediate is an integer constant of 0..1 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm256_insertf32x4(__a, __b, __imm) \
+    __lccc_imm_mm256_insertf32x4((__a), (__b), __builtin_lccc_imm1((__imm)))
+
 static __inline__ __m256d __attribute__((__always_inline__))
-_mm256_insertf64x2(__m256d __a, __m128d __b, int __imm)
+__lccc_imm_mm256_insertf64x2(__m256d __a, __m128d __b, int __imm)
 {
     ((__m128d *)&__a)[__imm & 1] = __b;
     return __a;
 }
 
+/* _mm256_insertf64x2: the immediate is an integer constant of 0..1 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm256_insertf64x2(__a, __b, __imm) \
+    __lccc_imm_mm256_insertf64x2((__a), (__b), __builtin_lccc_imm1((__imm)))
+
 /* Permute/Shuffle */
 static __inline__ __m256d __attribute__((__always_inline__))
-_mm256_permute4x64_pd(__m256d __a, int __imm)
+__lccc_imm_mm256_permute4x64_pd(__m256d __a, int __imm)
 {
     __m256d __r;
     int __sel[4] = { __imm & 3, (__imm >> 2) & 3, (__imm >> 4) & 3, (__imm >> 6) & 3 };
@@ -2009,6 +2044,11 @@ _mm256_permute4x64_pd(__m256d __a, int __imm)
         __r[__i] = __a[__sel[__i]];
     return __r;
 }
+
+/* _mm256_permute4x64_pd: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm256_permute4x64_pd(__a, __imm) \
+    __lccc_imm_mm256_permute4x64_pd((__a), __builtin_lccc_imm8((__imm)))
 
 static __inline__ __m256 __attribute__((__always_inline__))
 _mm256_permutevar8x32_ps(__m256 __a, __m256i __v)
@@ -2021,7 +2061,7 @@ _mm256_permutevar8x32_ps(__m256 __a, __m256i __v)
 }
 
 static __inline__ __m256 __attribute__((__always_inline__))
-_mm256_shuffle_f32x4(__m256 __a, __m256 __b, const int __imm)
+__lccc_imm_mm256_shuffle_f32x4(__m256 __a, __m256 __b, const int __imm)
 {
     /* 128-bit lane shuffle.  Lanes 0..1 select from a, lanes 2..3 from b (or
      * lanes 0..1 from a and 1 from b for the 256-bit forms); each selector
@@ -2040,8 +2080,13 @@ _mm256_shuffle_f32x4(__m256 __a, __m256 __b, const int __imm)
     return __r;
 }
 
+/* _mm256_shuffle_f32x4: the immediate is an integer constant of 0..3 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm256_shuffle_f32x4(__a, __b, __imm) \
+    __lccc_imm_mm256_shuffle_f32x4((__a), (__b), __builtin_lccc_imm2((__imm)))
+
 static __inline__ __m256d __attribute__((__always_inline__))
-_mm256_shuffle_f64x2(__m256d __a, __m256d __b, const int __imm)
+__lccc_imm_mm256_shuffle_f64x2(__m256d __a, __m256d __b, const int __imm)
 {
     /* 128-bit lane shuffle.  Lanes 0..1 select from a, lanes 2..3 from b (or
      * lanes 0..1 from a and 1 from b for the 256-bit forms); each selector
@@ -2060,8 +2105,13 @@ _mm256_shuffle_f64x2(__m256d __a, __m256d __b, const int __imm)
     return __r;
 }
 
+/* _mm256_shuffle_f64x2: the immediate is an integer constant of 0..3 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm256_shuffle_f64x2(__a, __b, __imm) \
+    __lccc_imm_mm256_shuffle_f64x2((__a), (__b), __builtin_lccc_imm2((__imm)))
+
 static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_shuffle_i32x4(__m256i __a, __m256i __b, const int __imm)
+__lccc_imm_mm256_shuffle_i32x4(__m256i __a, __m256i __b, const int __imm)
 {
     /* 128-bit lane shuffle.  Lanes 0..1 select from a, lanes 2..3 from b (or
      * lanes 0..1 from a and 1 from b for the 256-bit forms); each selector
@@ -2080,8 +2130,13 @@ _mm256_shuffle_i32x4(__m256i __a, __m256i __b, const int __imm)
     return __r;
 }
 
+/* _mm256_shuffle_i32x4: the immediate is an integer constant of 0..3 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm256_shuffle_i32x4(__a, __b, __imm) \
+    __lccc_imm_mm256_shuffle_i32x4((__a), (__b), __builtin_lccc_imm2((__imm)))
+
 static __inline__ __m256i __attribute__((__always_inline__))
-_mm256_shuffle_i64x2(__m256i __a, __m256i __b, const int __imm)
+__lccc_imm_mm256_shuffle_i64x2(__m256i __a, __m256i __b, const int __imm)
 {
     /* 128-bit lane shuffle.  Lanes 0..1 select from a, lanes 2..3 from b (or
      * lanes 0..1 from a and 1 from b for the 256-bit forms); each selector
@@ -2099,6 +2154,11 @@ _mm256_shuffle_i64x2(__m256i __a, __m256i __b, const int __imm)
     }
     return __r;
 }
+
+/* _mm256_shuffle_i64x2: the immediate is an integer constant of 0..3 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm256_shuffle_i64x2(__a, __b, __imm) \
+    __lccc_imm_mm256_shuffle_i64x2((__a), (__b), __builtin_lccc_imm2((__imm)))
 
 /* ---- Bitwise ops with explicit _epi32/_epi64 names ---- */
 

@@ -472,16 +472,26 @@ _mm512_extractf128_pd(__m512d __a, int __imm)
 }
 
 static __inline__ __m256 __attribute__((__always_inline__))
-_mm512_extractf32x8_ps(__m512 __a, int __imm)
+__lccc_imm_mm512_extractf32x8_ps(__m512 __a, int __imm)
 {
     return ((const __m256 *)&__a)[__imm & 1];
 }
 
+/* _mm512_extractf32x8_ps: the immediate is an integer constant of 0..1 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_extractf32x8_ps(__a, __imm) \
+    __lccc_imm_mm512_extractf32x8_ps((__a), __builtin_lccc_imm1((__imm)))
+
 static __inline__ __m256d __attribute__((__always_inline__))
-_mm512_extractf64x4_pd(__m512d __a, int __imm)
+__lccc_imm_mm512_extractf64x4_pd(__m512d __a, int __imm)
 {
     return ((const __m256d *)&__a)[__imm & 1];
 }
+
+/* _mm512_extractf64x4_pd: the immediate is an integer constant of 0..1 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_extractf64x4_pd(__a, __imm) \
+    __lccc_imm_mm512_extractf64x4_pd((__a), __builtin_lccc_imm1((__imm)))
 
 /* =========================================================================
  * Insert
@@ -1049,7 +1059,7 @@ _mm512_broadcastsd_pd(const double *__p)
  * ========================================================================= */
 
 static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_bslli_epi128(__m512i __a, const int __imm)
+__lccc_imm_mm512_bslli_epi128(__m512i __a, const int __imm)
 {
     /* VPSLLDQ / VPSRLDQ: a byte shift applied independently to each 128-bit
      * lane.  The count is the imm8 byte; a count above 15 clears the lane. */
@@ -1068,8 +1078,13 @@ _mm512_bslli_epi128(__m512i __a, const int __imm)
     return __r;
 }
 
+/* _mm512_bslli_epi128: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_bslli_epi128(__a, __imm) \
+    __lccc_imm_mm512_bslli_epi128((__a), __builtin_lccc_imm8((__imm)))
+
 static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_bsrli_epi128(__m512i __a, const int __imm)
+__lccc_imm_mm512_bsrli_epi128(__m512i __a, const int __imm)
 {
     /* VPSLLDQ / VPSRLDQ: a byte shift applied independently to each 128-bit
      * lane.  The count is the imm8 byte; a count above 15 clears the lane. */
@@ -1087,6 +1102,11 @@ _mm512_bsrli_epi128(__m512i __a, const int __imm)
         }
     return __r;
 }
+
+/* _mm512_bsrli_epi128: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_bsrli_epi128(__a, __imm) \
+    __lccc_imm_mm512_bsrli_epi128((__a), __builtin_lccc_imm8((__imm)))
 
 /* =========================================================================
  * LZCNT
@@ -1237,7 +1257,7 @@ _mm512_moveldup_ps(__m512 __a)
  *   permutevar_ps: dword i selects (i & ~3) + (idx.dword[i] & 3)
  * Masks are per element (qword for _pd, dword for _ps). */
 static __inline__ __m512d __attribute__((__always_inline__))
-_mm512_permute_pd(__m512d __a, int __imm)
+__lccc_imm_mm512_permute_pd(__m512d __a, int __imm)
 {
     __m512d __r;
     for (int __i = 0; __i < 8; __i++)
@@ -1245,26 +1265,41 @@ _mm512_permute_pd(__m512d __a, int __imm)
     return __r;
 }
 
+/* _mm512_permute_pd: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_permute_pd(__a, __imm) \
+    __lccc_imm_mm512_permute_pd((__a), __builtin_lccc_imm8((__imm)))
+
 static __inline__ __m512d __attribute__((__always_inline__))
-_mm512_mask_permute_pd(__m512d __W, __mmask8 __U, __m512d __A, int __imm)
+__lccc_imm_mm512_mask_permute_pd(__m512d __W, __mmask8 __U, __m512d __A, int __imm)
 {
-    __m512d __r = _mm512_permute_pd(__A, __imm);
+    __m512d __r = __lccc_imm_mm512_permute_pd(__A, __imm);
     for (int __i = 0; __i < 8; __i++)
         if (!((__U >> __i) & 1)) __r[__i] = __W[__i];
     return __r;
 }
 
+/* _mm512_mask_permute_pd: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_mask_permute_pd(__W, __U, __A, __imm) \
+    __lccc_imm_mm512_mask_permute_pd((__W), (__U), (__A), __builtin_lccc_imm8((__imm)))
+
 static __inline__ __m512d __attribute__((__always_inline__))
-_mm512_maskz_permute_pd(__mmask8 __U, __m512d __A, int __imm)
+__lccc_imm_mm512_maskz_permute_pd(__mmask8 __U, __m512d __A, int __imm)
 {
-    __m512d __r = _mm512_permute_pd(__A, __imm);
+    __m512d __r = __lccc_imm_mm512_permute_pd(__A, __imm);
     for (int __i = 0; __i < 8; __i++)
         if (!((__U >> __i) & 1)) __r[__i] = 0.0;
     return __r;
 }
 
+/* _mm512_maskz_permute_pd: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_maskz_permute_pd(__U, __A, __imm) \
+    __lccc_imm_mm512_maskz_permute_pd((__U), (__A), __builtin_lccc_imm8((__imm)))
+
 static __inline__ __m512 __attribute__((__always_inline__))
-_mm512_permute_ps(__m512 __a, int __imm)
+__lccc_imm_mm512_permute_ps(__m512 __a, int __imm)
 {
     __m512 __r;
     for (int __i = 0; __i < 16; __i++)
@@ -1272,23 +1307,38 @@ _mm512_permute_ps(__m512 __a, int __imm)
     return __r;
 }
 
+/* _mm512_permute_ps: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_permute_ps(__a, __imm) \
+    __lccc_imm_mm512_permute_ps((__a), __builtin_lccc_imm8((__imm)))
+
 static __inline__ __m512 __attribute__((__always_inline__))
-_mm512_mask_permute_ps(__m512 __W, __mmask16 __U, __m512 __A, int __imm)
+__lccc_imm_mm512_mask_permute_ps(__m512 __W, __mmask16 __U, __m512 __A, int __imm)
 {
-    __m512 __r = _mm512_permute_ps(__A, __imm);
+    __m512 __r = __lccc_imm_mm512_permute_ps(__A, __imm);
     for (int __i = 0; __i < 16; __i++)
         if (!((__U >> __i) & 1)) __r[__i] = __W[__i];
     return __r;
 }
 
+/* _mm512_mask_permute_ps: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_mask_permute_ps(__W, __U, __A, __imm) \
+    __lccc_imm_mm512_mask_permute_ps((__W), (__U), (__A), __builtin_lccc_imm8((__imm)))
+
 static __inline__ __m512 __attribute__((__always_inline__))
-_mm512_maskz_permute_ps(__mmask16 __U, __m512 __A, int __imm)
+__lccc_imm_mm512_maskz_permute_ps(__mmask16 __U, __m512 __A, int __imm)
 {
-    __m512 __r = _mm512_permute_ps(__A, __imm);
+    __m512 __r = __lccc_imm_mm512_permute_ps(__A, __imm);
     for (int __i = 0; __i < 16; __i++)
         if (!((__U >> __i) & 1)) __r[__i] = 0.0f;
     return __r;
 }
+
+/* _mm512_maskz_permute_ps: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_maskz_permute_ps(__U, __A, __imm) \
+    __lccc_imm_mm512_maskz_permute_ps((__U), (__A), __builtin_lccc_imm8((__imm)))
 
 static __inline__ __m512d __attribute__((__always_inline__))
 _mm512_permutevar_pd(__m512d __a, __m512i __idx)
@@ -1348,7 +1398,7 @@ _mm512_maskz_permutevar_ps(__mmask16 __U, __m512 __A, __m512i __idx)
 
 /* _mm512_shuffle_f64x2: shuffle 2 doubles from a and 2 from b per 128-bit lane */
 static __inline__ __m512d __attribute__((__always_inline__))
-_mm512_shuffle_f64x2(__m512d __a, __m512d __b, const int __imm)
+__lccc_imm_mm512_shuffle_f64x2(__m512d __a, __m512d __b, const int __imm)
 {
     /* 128-bit lane shuffle.  Lanes 0..1 select from a, lanes 2..3 from b (or
      * lanes 0..1 from a and 1 from b for the 256-bit forms); each selector
@@ -1371,9 +1421,14 @@ _mm512_shuffle_f64x2(__m512d __a, __m512d __b, const int __imm)
     return __r;
 }
 
+/* _mm512_shuffle_f64x2: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_shuffle_f64x2(__a, __b, __imm) \
+    __lccc_imm_mm512_shuffle_f64x2((__a), (__b), __builtin_lccc_imm8((__imm)))
+
 /* _mm512_shuffle_f32x4: shuffle 4 floats from a or b per 128-bit lane */
 static __inline__ __m512 __attribute__((__always_inline__))
-_mm512_shuffle_f32x4(__m512 __a, __m512 __b, const int __imm)
+__lccc_imm_mm512_shuffle_f32x4(__m512 __a, __m512 __b, const int __imm)
 {
     /* 128-bit lane shuffle.  Lanes 0..1 select from a, lanes 2..3 from b (or
      * lanes 0..1 from a and 1 from b for the 256-bit forms); each selector
@@ -1396,9 +1451,14 @@ _mm512_shuffle_f32x4(__m512 __a, __m512 __b, const int __imm)
     return __r;
 }
 
+/* _mm512_shuffle_f32x4: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_shuffle_f32x4(__a, __b, __imm) \
+    __lccc_imm_mm512_shuffle_f32x4((__a), (__b), __builtin_lccc_imm8((__imm)))
+
 /* _mm512_shuffle_i64x2 / i32x4: integer shuffle from two sources */
 static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_shuffle_i64x2(__m512i __a, __m512i __b, const int __imm)
+__lccc_imm_mm512_shuffle_i64x2(__m512i __a, __m512i __b, const int __imm)
 {
     /* 128-bit lane shuffle.  Lanes 0..1 select from a, lanes 2..3 from b (or
      * lanes 0..1 from a and 1 from b for the 256-bit forms); each selector
@@ -1421,8 +1481,13 @@ _mm512_shuffle_i64x2(__m512i __a, __m512i __b, const int __imm)
     return __r;
 }
 
+/* _mm512_shuffle_i64x2: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_shuffle_i64x2(__a, __b, __imm) \
+    __lccc_imm_mm512_shuffle_i64x2((__a), (__b), __builtin_lccc_imm8((__imm)))
+
 static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_shuffle_i32x4(__m512i __a, __m512i __b, const int __imm)
+__lccc_imm_mm512_shuffle_i32x4(__m512i __a, __m512i __b, const int __imm)
 {
     /* 128-bit lane shuffle.  Lanes 0..1 select from a, lanes 2..3 from b (or
      * lanes 0..1 from a and 1 from b for the 256-bit forms); each selector
@@ -1444,13 +1509,18 @@ _mm512_shuffle_i32x4(__m512i __a, __m512i __b, const int __imm)
     }
     return __r;
 }
+
+/* _mm512_shuffle_i32x4: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_shuffle_i32x4(__a, __b, __imm) \
+    __lccc_imm_mm512_shuffle_i32x4((__a), (__b), __builtin_lccc_imm8((__imm)))
 
 /* =========================================================================
  * Extract / Insert FP (256-bit granularity)
  * ========================================================================= */
 
 static __inline__ __m128 __attribute__((__always_inline__))
-_mm512_extractf32x4_ps(__m512 __a, const int __imm)
+__lccc_imm_mm512_extractf32x4_ps(__m512 __a, const int __imm)
 {
     /* Four 128-bit lanes; the imm selects lane (imm & 3). */
     __m128 __r;
@@ -1461,8 +1531,13 @@ _mm512_extractf32x4_ps(__m512 __a, const int __imm)
     return __r;
 }
 
+/* _mm512_extractf32x4_ps: the immediate is an integer constant of 0..3 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_extractf32x4_ps(__a, __imm) \
+    __lccc_imm_mm512_extractf32x4_ps((__a), __builtin_lccc_imm2((__imm)))
+
 static __inline__ __m128d __attribute__((__always_inline__))
-_mm512_extractf64x2_pd(__m512d __a, const int __imm)
+__lccc_imm_mm512_extractf64x2_pd(__m512d __a, const int __imm)
 {
     __m128d __r;
     const double *__s = (const double *)&__a + ((__imm & 3) * 2);
@@ -1472,8 +1547,13 @@ _mm512_extractf64x2_pd(__m512d __a, const int __imm)
     return __r;
 }
 
+/* _mm512_extractf64x2_pd: the immediate is an integer constant of 0..3 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_extractf64x2_pd(__a, __imm) \
+    __lccc_imm_mm512_extractf64x2_pd((__a), __builtin_lccc_imm2((__imm)))
+
 static __inline__ __m512 __attribute__((__always_inline__))
-_mm512_insertf32x4(__m512 __a, __m128 __b, int __imm)
+__lccc_imm_mm512_insertf32x4(__m512 __a, __m128 __b, int __imm)
 {
     int __lane = __imm & 3;
     __m512 __r = __a;
@@ -1481,14 +1561,24 @@ _mm512_insertf32x4(__m512 __a, __m128 __b, int __imm)
     return __r;
 }
 
+/* _mm512_insertf32x4: the immediate is an integer constant of 0..3 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_insertf32x4(__a, __b, __imm) \
+    __lccc_imm_mm512_insertf32x4((__a), (__b), __builtin_lccc_imm2((__imm)))
+
 static __inline__ __m512d __attribute__((__always_inline__))
-_mm512_insertf64x2(__m512d __a, __m128d __b, int __imm)
+__lccc_imm_mm512_insertf64x2(__m512d __a, __m128d __b, int __imm)
 {
     int __lane = __imm & 3;
     __m512d __r = __a;
     ((__m128d *)&__r)[__lane] = __b;
     return __r;
 }
+
+/* _mm512_insertf64x2: the immediate is an integer constant of 0..3 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_insertf64x2(__a, __b, __imm) \
+    __lccc_imm_mm512_insertf64x2((__a), (__b), __builtin_lccc_imm2((__imm)))
 
 /* =========================================================================
  * Integer Load / Store
@@ -1710,13 +1800,18 @@ __ccc_dbsad_compute(__m512i __a, __m512i __b, int __imm)
 }
 
 static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_dbsad_epu8(__m512i __a, __m512i __b, int __imm)
+__lccc_imm_mm512_dbsad_epu8(__m512i __a, __m512i __b, int __imm)
 {
     return __ccc_dbsad_compute(__a, __b, __imm);
 }
 
+/* _mm512_dbsad_epu8: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_dbsad_epu8(__a, __b, __imm) \
+    __lccc_imm_mm512_dbsad_epu8((__a), (__b), __builtin_lccc_imm8((__imm)))
+
 static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_mask_dbsad_epu8(__m512i __src, __mmask32 __k, __m512i __a, __m512i __b, int __imm)
+__lccc_imm_mm512_mask_dbsad_epu8(__m512i __src, __mmask32 __k, __m512i __a, __m512i __b, int __imm)
 {
     __m512i __r = __ccc_dbsad_compute(__a, __b, __imm);
     const unsigned short *__ps = (const unsigned short *)&__src;
@@ -1726,8 +1821,13 @@ _mm512_mask_dbsad_epu8(__m512i __src, __mmask32 __k, __m512i __a, __m512i __b, i
     return __r;
 }
 
+/* _mm512_mask_dbsad_epu8: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_mask_dbsad_epu8(__src, __k, __a, __b, __imm) \
+    __lccc_imm_mm512_mask_dbsad_epu8((__src), (__k), (__a), (__b), __builtin_lccc_imm8((__imm)))
+
 static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_maskz_dbsad_epu8(__mmask32 __k, __m512i __a, __m512i __b, int __imm)
+__lccc_imm_mm512_maskz_dbsad_epu8(__mmask32 __k, __m512i __a, __m512i __b, int __imm)
 {
     __m512i __r = __ccc_dbsad_compute(__a, __b, __imm);
     unsigned short *__pr = (unsigned short *)&__r;
@@ -1735,6 +1835,11 @@ _mm512_maskz_dbsad_epu8(__mmask32 __k, __m512i __a, __m512i __b, int __imm)
         if (!((__k >> __i) & 1)) __pr[__i] = 0;
     return __r;
 }
+
+/* _mm512_maskz_dbsad_epu8: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_maskz_dbsad_epu8(__k, __a, __b, __imm) \
+    __lccc_imm_mm512_maskz_dbsad_epu8((__k), (__a), (__b), __builtin_lccc_imm8((__imm)))
 
 /* =========================================================================
  * CVTSD_F64 / CVTSS_F32
@@ -1845,7 +1950,7 @@ _mm512_mask_blend_epi64(__mmask8 __k, __m512i __a, __m512i __w)
  * widened to all-ones, is the select mask; this keeps the select in vector
  * registers instead of expanding a k-mask through memory. */
 static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_alignr_epi32(__m512i __a, __m512i __b, int __imm)
+__lccc_imm_mm512_alignr_epi32(__m512i __a, __m512i __b, int __imm)
 {
     static const int __iota[16] = {0, 1, 2, 3, 4, 5, 6, 7,
                                    8, 9, 10, 11, 12, 13, 14, 15};
@@ -1861,10 +1966,15 @@ _mm512_alignr_epi32(__m512i __a, __m512i __b, int __imm)
                            _mm512_andnot_si512(__m, __pb));
 }
 
+/* _mm512_alignr_epi32: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_alignr_epi32(__a, __b, __imm) \
+    __lccc_imm_mm512_alignr_epi32((__a), (__b), __builtin_lccc_imm8((__imm)))
+
 /* VALIGNQ zmm: the same construction over 8 qwords, n = imm & 7. Lanes with
  * i+n >= 8 are the ones where 7 - pos is negative. */
 static __inline__ __m512i __attribute__((__always_inline__))
-_mm512_alignr_epi64(__m512i __a, __m512i __b, int __imm)
+__lccc_imm_mm512_alignr_epi64(__m512i __a, __m512i __b, int __imm)
 {
     static const long long __iota[8] = {0, 1, 2, 3, 4, 5, 6, 7};
     const __m512i __pos = _mm512_add_epi64(_mm512_loadu_si512(__iota),
@@ -1878,6 +1988,11 @@ _mm512_alignr_epi64(__m512i __a, __m512i __b, int __imm)
     return _mm512_or_si512(_mm512_and_si512(__pa, __m),
                            _mm512_andnot_si512(__m, __pb));
 }
+
+/* _mm512_alignr_epi64: the immediate is an integer constant of 0..255 at the
+ * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
+#define _mm512_alignr_epi64(__a, __b, __imm) \
+    __lccc_imm_mm512_alignr_epi64((__a), (__b), __builtin_lccc_imm8((__imm)))
 
 /* _mm512_mask_add_epi32: merge add result with __src under mask __k */
 static __inline__ __m512i __attribute__((__always_inline__))
@@ -2339,49 +2454,49 @@ _mm512_srav_epi64(__m512i __a, __m512i __count)
     (__mmask64)(__lccc_simd512_i_vpcmpb512(4, _mm512_and_si512((__a), (__b)), _mm512_setzero_si512()))
 
 #define _mm512_mask_test_epi8_mask(__k, __a, __b) \
-    (__mmask64)((__k) & _mm512_test_epi8_mask((__a), (__b)))
+    (__mmask64)((__mmask64)(__k) & _mm512_test_epi8_mask((__a), (__b)))
 
 #define _mm512_testn_epi8_mask(__a, __b) \
     (__mmask64)(__lccc_simd512_i_vpcmpb512(0, _mm512_and_si512((__a), (__b)), _mm512_setzero_si512()))
 
 #define _mm512_mask_testn_epi8_mask(__k, __a, __b) \
-    (__mmask64)((__k) & _mm512_testn_epi8_mask((__a), (__b)))
+    (__mmask64)((__mmask64)(__k) & _mm512_testn_epi8_mask((__a), (__b)))
 
 #define _mm512_test_epi16_mask(__a, __b) \
     (__mmask32)(__lccc_simd512_i_vpcmpw512(4, _mm512_and_si512((__a), (__b)), _mm512_setzero_si512()))
 
 #define _mm512_mask_test_epi16_mask(__k, __a, __b) \
-    (__mmask32)((__k) & _mm512_test_epi16_mask((__a), (__b)))
+    (__mmask32)((__mmask32)(__k) & _mm512_test_epi16_mask((__a), (__b)))
 
 #define _mm512_testn_epi16_mask(__a, __b) \
     (__mmask32)(__lccc_simd512_i_vpcmpw512(0, _mm512_and_si512((__a), (__b)), _mm512_setzero_si512()))
 
 #define _mm512_mask_testn_epi16_mask(__k, __a, __b) \
-    (__mmask32)((__k) & _mm512_testn_epi16_mask((__a), (__b)))
+    (__mmask32)((__mmask32)(__k) & _mm512_testn_epi16_mask((__a), (__b)))
 
 #define _mm512_test_epi32_mask(__a, __b) \
     (__mmask16)(__lccc_simd512_i_vpcmpd512(4, _mm512_and_si512((__a), (__b)), _mm512_setzero_si512()))
 
 #define _mm512_mask_test_epi32_mask(__k, __a, __b) \
-    (__mmask16)((__k) & _mm512_test_epi32_mask((__a), (__b)))
+    (__mmask16)((__mmask16)(__k) & _mm512_test_epi32_mask((__a), (__b)))
 
 #define _mm512_testn_epi32_mask(__a, __b) \
     (__mmask16)(__lccc_simd512_i_vpcmpd512(0, _mm512_and_si512((__a), (__b)), _mm512_setzero_si512()))
 
 #define _mm512_mask_testn_epi32_mask(__k, __a, __b) \
-    (__mmask16)((__k) & _mm512_testn_epi32_mask((__a), (__b)))
+    (__mmask16)((__mmask16)(__k) & _mm512_testn_epi32_mask((__a), (__b)))
 
 #define _mm512_test_epi64_mask(__a, __b) \
     (__mmask8)(__lccc_simd512_i_vpcmpq512(4, _mm512_and_si512((__a), (__b)), _mm512_setzero_si512()))
 
 #define _mm512_mask_test_epi64_mask(__k, __a, __b) \
-    (__mmask8)((__k) & _mm512_test_epi64_mask((__a), (__b)))
+    (__mmask8)((__mmask8)(__k) & _mm512_test_epi64_mask((__a), (__b)))
 
 #define _mm512_testn_epi64_mask(__a, __b) \
     (__mmask8)(__lccc_simd512_i_vpcmpq512(0, _mm512_and_si512((__a), (__b)), _mm512_setzero_si512()))
 
 #define _mm512_mask_testn_epi64_mask(__k, __a, __b) \
-    (__mmask8)((__k) & _mm512_testn_epi64_mask((__a), (__b)))
+    (__mmask8)((__mmask8)(__k) & _mm512_testn_epi64_mask((__a), (__b)))
 
 
 /* BEGIN GENERATED: scripts/gen_avx512_convert.py (do not edit) */

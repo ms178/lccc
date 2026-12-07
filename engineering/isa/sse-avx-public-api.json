@@ -8019,24 +8019,13 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx2intrin.h",
       "name": "_mm256_alignr_epi32",
       "raw_builtins": [],
-      "wrapper_dependencies": [
-        "_mm256_add_epi32",
-        "_mm256_and_si256",
-        "_mm256_andnot_si256",
-        "_mm256_loadu_si256",
-        "_mm256_or_si256",
-        "_mm256_permutevar8x32_epi32",
-        "_mm256_set1_epi32",
-        "_mm256_setzero_si256",
-        "_mm256_srli_epi32",
-        "_mm256_sub_epi32"
-      ]
+      "wrapper_dependencies": []
     },
     {
       "arities": [
@@ -8045,25 +8034,13 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx2intrin.h",
       "name": "_mm256_alignr_epi64",
       "raw_builtins": [],
-      "wrapper_dependencies": [
-        "_mm256_add_epi32",
-        "_mm256_and_si256",
-        "_mm256_andnot_si256",
-        "_mm256_loadu_si256",
-        "_mm256_or_si256",
-        "_mm256_permutevar8x32_epi32",
-        "_mm256_set1_epi32",
-        "_mm256_setzero_si256",
-        "_mm256_slli_epi32",
-        "_mm256_srli_epi32",
-        "_mm256_sub_epi32"
-      ]
+      "wrapper_dependencies": []
     },
     {
       "arities": [
@@ -8072,7 +8049,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx2intrin.h",
@@ -8824,7 +8801,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx2intrin.h",
@@ -8839,7 +8816,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx2intrin.h",
@@ -9023,7 +9000,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx2intrin.h",
@@ -9038,7 +9015,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx2intrin.h",
@@ -9754,7 +9731,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx2intrin.h",
@@ -10062,7 +10039,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx2intrin.h",
@@ -10077,7 +10054,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx2intrin.h",
@@ -10092,7 +10069,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx2intrin.h",
@@ -10107,7 +10084,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx2intrin.h",
@@ -13323,24 +13300,13 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
       "name": "_mm512_alignr_epi32",
       "raw_builtins": [],
-      "wrapper_dependencies": [
-        "_mm512_add_epi32",
-        "_mm512_and_si512",
-        "_mm512_andnot_si512",
-        "_mm512_loadu_si512",
-        "_mm512_or_si512",
-        "_mm512_permutexvar_epi32",
-        "_mm512_set1_epi32",
-        "_mm512_setzero_si512",
-        "_mm512_srli_epi32",
-        "_mm512_sub_epi32"
-      ]
+      "wrapper_dependencies": []
     },
     {
       "arities": [
@@ -13349,24 +13315,13 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
       "name": "_mm512_alignr_epi64",
       "raw_builtins": [],
-      "wrapper_dependencies": [
-        "_mm512_add_epi64",
-        "_mm512_and_si512",
-        "_mm512_andnot_si512",
-        "_mm512_loadu_si512",
-        "_mm512_or_si512",
-        "_mm512_permutexvar_epi64",
-        "_mm512_set1_epi64",
-        "_mm512_setzero_si512",
-        "_mm512_srli_epi64",
-        "_mm512_sub_epi64"
-      ]
+      "wrapper_dependencies": []
     },
     {
       "arities": [
@@ -13646,7 +13601,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
@@ -13661,7 +13616,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
@@ -14841,7 +14796,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
@@ -14980,7 +14935,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
@@ -14995,7 +14950,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
@@ -15010,7 +14965,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
@@ -15025,7 +14980,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
@@ -15379,7 +15334,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
@@ -15394,7 +15349,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
@@ -16451,7 +16406,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
@@ -16496,15 +16451,13 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_permute_pd",
       "raw_builtins": [],
-      "wrapper_dependencies": [
-        "_mm512_permute_pd"
-      ]
+      "wrapper_dependencies": []
     },
     {
       "arities": [
@@ -16513,15 +16466,13 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
       "name": "_mm512_mask_permute_ps",
       "raw_builtins": [],
-      "wrapper_dependencies": [
-        "_mm512_permute_ps"
-      ]
+      "wrapper_dependencies": []
     },
     {
       "arities": [
@@ -17340,7 +17291,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
@@ -17402,15 +17353,13 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
       "name": "_mm512_maskz_permute_pd",
       "raw_builtins": [],
-      "wrapper_dependencies": [
-        "_mm512_permute_pd"
-      ]
+      "wrapper_dependencies": []
     },
     {
       "arities": [
@@ -17419,15 +17368,13 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
       "name": "_mm512_maskz_permute_ps",
       "raw_builtins": [],
-      "wrapper_dependencies": [
-        "_mm512_permute_ps"
-      ]
+      "wrapper_dependencies": []
     },
     {
       "arities": [
@@ -17796,7 +17743,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
@@ -17811,7 +17758,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
@@ -18276,7 +18223,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
@@ -18291,7 +18238,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
@@ -18306,7 +18253,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",
@@ -18321,7 +18268,7 @@
       "canonical_override": false,
       "definitions": 1,
       "forms": [
-        "function"
+        "macro"
       ],
       "generic_helpers": [],
       "header": "avx512fintrin.h",

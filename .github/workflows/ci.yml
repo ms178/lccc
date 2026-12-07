@@ -2376,6 +2376,13 @@ jobs:
         python3 scripts/x86_intrinsic_values.py --check --lccc target/fastbuild/lccc
         --gcc "${{ steps.gcc162.outputs.bin }}"
         --as "$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/as"
+    # The values check above refuses an out-of-range immediate only where the
+    # oracle places it; this is the self-contained form: each refusal is on the
+    # line of its call, and the largest legal value of each width compiles.
+    - name: Verify the immediate ranges of the AVX-512 lane intrinsics
+      env:
+        CCC: target/fastbuild/lccc
+      run: bash tests/regression/check_immediate_range_diagnostics.sh
     - name: Directive-legality matrix
       run: |
         set -euo pipefail

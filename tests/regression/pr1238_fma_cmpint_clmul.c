@@ -206,6 +206,14 @@ static void test_clmul(void) {
 }
 
 int main(void) {
+    /* The AVX-512 lowering runs only where the host has these features; a
+     * host without them reports a skip, the same convention as the other
+     * runtime AVX-512 tests. */
+    __builtin_cpu_init();
+    if (!__builtin_cpu_supports("avx512f") || !__builtin_cpu_supports("avx512bw") || !__builtin_cpu_supports("avx512vl") || !__builtin_cpu_supports("vpclmulqdq") || !__builtin_cpu_supports("pclmul")) {
+        printf("SKIP host lacks AVX-512F AVX-512BW AVX-512VL VPCLMULQDQ PCLMUL\n");
+        return 0;
+    }
     init_inputs();
     test_fma_ps();
     test_fma_pd();

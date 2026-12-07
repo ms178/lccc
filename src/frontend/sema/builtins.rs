@@ -3114,6 +3114,16 @@ static BUILTIN_MAP: LazyLock<FxHashMap<&'static str, BuiltinInfo>> = LazyLock::n
         "_mm256_cmpgt_epi64",
         BuiltinInfo::intrinsic(BuiltinIntrinsic::X86Pcmpgtq256),
     );
+    for (name, bits) in [
+        ("__builtin_lccc_imm1", 1),
+        ("__builtin_lccc_imm2", 2),
+        ("__builtin_lccc_imm8", 8),
+    ] {
+        m.insert(
+            name,
+            BuiltinInfo::intrinsic(BuiltinIntrinsic::X86CheckedImmediate(bits)),
+        );
+    }
     m.insert(
         "_mm256_extracti128_si256",
         BuiltinInfo::intrinsic(BuiltinIntrinsic::X86Extracti128),
@@ -4394,6 +4404,11 @@ pub enum BuiltinIntrinsic {
     X86Pcmpgtd256,
     X86Pcmpgtq256,
     X86Extracti128,
+    /// An integer constant the header passes to a wrapper, checked against
+    /// `0..2^N` where the call is (`__builtin_lccc_imm{1,2,8}`). The value is
+    /// the constant itself; a value the encoding does not hold is a diagnostic
+    /// on the call, as GCC 16.2 gives for an `_mm512_permute_ps` immediate of 256.
+    X86CheckedImmediate(u8),
     X86Setzero256,
     X86AddPs256,
     X86SubPs256,

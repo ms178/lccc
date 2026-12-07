@@ -184,6 +184,14 @@ static void test_blend_epi16(void) {
 }
 
 int main(void) {
+    /* The AVX-512 lowering runs only where the host has these features; a
+     * host without them reports a skip, the same convention as the other
+     * runtime AVX-512 tests. */
+    __builtin_cpu_init();
+    if (!__builtin_cpu_supports("avx512f")) {
+        printf("SKIP host lacks AVX-512F\n");
+        return 0;
+    }
     test_mask_add();
     test_unpack_ps();
     test_sll_epi32();

@@ -7,6 +7,7 @@ use super::types::{CType, IrType};
 #[rustfmt::skip]
 fn result_type_0(name: &str) -> Option<CType> {
     Some(match name {
+        "__builtin_lccc_imm1" | "__builtin_lccc_imm2" | "__builtin_lccc_imm8" => CType::Int,
         "__builtin_ia32_pmovmskb128"
         | "__builtin_ia32_pmovmskb256" => CType::Int,
         "__builtin_ia32_cvtsd2si64"
@@ -692,6 +693,7 @@ pub(crate) fn argument_vector_widths(name: &str) -> Option<&'static [usize]> {
 #[rustfmt::skip]
 fn argument_scalar_types_0(name: &str) -> Option<&'static [Option<IrType>]> {
     Some(match name {
+        "__builtin_lccc_imm1" | "__builtin_lccc_imm2" | "__builtin_lccc_imm8" => &[Some(IrType::I32)],
         "__builtin_ia32_crc32hi" => &[Some(IrType::U32), Some(IrType::U16)],
         "__builtin_ia32_bzhi_si"
         | "__builtin_ia32_crc32si"

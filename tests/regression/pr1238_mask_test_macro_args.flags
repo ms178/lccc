@@ -1,0 +1,1 @@
+-mavx512f -mavx512bw -mavx512vl -O2 -Wall -Wextra
