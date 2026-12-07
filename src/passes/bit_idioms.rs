@@ -3397,35 +3397,41 @@ fn queue_consecutive_eq_or(
     block_bi: usize,
     index: usize,
     inst: &Instruction,
-    defs: &mut [Option<Instruction>],
-    use_counts: &mut [u32],
+    defs: &mut Vec<Option<Instruction>>,
+    use_counts: &mut Vec<u32>,
     next_value_id: &mut u32,
     expansions: &mut Vec<Expansion>,
 ) -> bool {
-    let Some((prelude, result)) = predicate::fold_consecutive_eq_or(
-        inst,
-        defs,
-        use_counts,
-        Value(*next_value_id),
-        Value(next_value_id.saturating_add(1)),
-    ) else {
+    let fresh = Value(*next_value_id);
+    let fresh2 = Value(next_value_id.saturating_add(1));
+    let Some((prelude, result)) =
+        predicate::fold_consecutive_eq_or(inst, defs, use_counts, fresh, fresh2)
+    else {
         return false;
     };
     let Some(dest) = result.dest() else {
         return false;
     };
+    // The fresh definitions are not inserted until after the scan, but a
+    // later parent Or in this same scan must be able to inspect the range
+    // comparison just queued here. Grow the snapshots to cover both
+    // temporaries and register their planned definitions now; this is what
+    // lets `(x == 0 || x == 1) || x == 2` merge into one `[0, 2]` range
+    // rather than leaving the child `[0, 1]` range and a third comparison.
+    let needed = fresh2.0 as usize + 1;
+    defs.resize_with(needed, || None);
+    use_counts.resize(needed, 0);
+    for p in &prelude {
+        if let Some(d) = p.dest() {
+            defs[d.0 as usize] = Some(p.clone());
+        }
+    }
     // The old disjunction's leaf reads move to the new instructions; the
     // singleton comparison it reused stays defined and is read by the result.
     retarget_use_counts(inst, &result, use_counts);
     for p in &prelude {
         note_instruction_uses(p, use_counts, true);
     }
-    // Only the result is registered now: its dest is the disjunction's own
-    // (already-allocated) dest, so the index is in bounds. The prelude's fresh
-    // temporaries are defined by instructions spliced in after the scan, and
-    // their `defs` entries are rebuilt from the final layout then -- indexing
-    // them here would reach past the `defs` capacity, which is sized to the
-    // pre-scan value space.
     defs[dest.0 as usize] = Some(result.clone());
     *next_value_id = next_value_id.saturating_add(2);
     expansions.push(Expansion {
@@ -7576,6 +7582,89 @@ mod split_scan_and_popcount_pred_tests {
         });
         func.next_value_id = max_id;
         func
+    }
+
+    #[test]
+    fn consecutive_eq_or_merges_parent_after_queuing_child() {
+        let insts = vec![
+            Instruction::ParamRef {
+                dest: Value(1),
+                param_idx: 0,
+                ty: IrType::U32,
+            },
+            Instruction::Cmp {
+                dest: Value(2),
+                op: IrCmpOp::Eq,
+                lhs: Operand::Value(Value(1)),
+                rhs: Operand::Const(IrConst::I32(0)),
+                ty: IrType::U32,
+            },
+            Instruction::Cmp {
+                dest: Value(3),
+                op: IrCmpOp::Eq,
+                lhs: Operand::Value(Value(1)),
+                rhs: Operand::Const(IrConst::I32(1)),
+                ty: IrType::U32,
+            },
+            Instruction::BinOp {
+                dest: Value(4),
+                op: IrBinOp::Or,
+                lhs: Operand::Value(Value(2)),
+                rhs: Operand::Value(Value(3)),
+                ty: IrType::I32,
+            },
+            Instruction::Cmp {
+                dest: Value(5),
+                op: IrCmpOp::Eq,
+                lhs: Operand::Value(Value(1)),
+                rhs: Operand::Const(IrConst::I32(2)),
+                ty: IrType::U32,
+            },
+            Instruction::BinOp {
+                dest: Value(6),
+                op: IrBinOp::Or,
+                lhs: Operand::Value(Value(4)),
+                rhs: Operand::Value(Value(5)),
+                ty: IrType::I32,
+            },
+        ];
+        let mut func = single_block_fn(insts, Value(6), 7);
+        func.params.push(crate::ir::reexports::IrParam {
+            ty: IrType::U32,
+            noalias: false,
+            struct_size: None,
+            struct_align: None,
+            param_align: None,
+            struct_eightbyte_classes: Vec::new(),
+            is_f128_sse: false,
+            fp_agg_class: None,
+        });
+
+        assert!(recognize_function(&mut func, false, 64, 8, false, true, true) > 0);
+        let insts = &func.blocks[0].instructions;
+        assert!(
+            insts.iter().any(|inst| matches!(
+                inst,
+                Instruction::Cmp {
+                    op: IrCmpOp::Ule,
+                    rhs: Operand::Const(c),
+                    ty: IrType::U32,
+                    ..
+                } if c.to_i128() == Some(2)
+            )),
+            "the parent must extend the child [0,1] range to [0,2]: {insts:#?}"
+        );
+        assert!(
+            !insts.iter().any(|inst| matches!(
+                inst,
+                Instruction::BinOp {
+                    dest: Value(6),
+                    op: IrBinOp::Or,
+                    ..
+                }
+            )),
+            "the returned three-point disjunction should be replaced"
+        );
     }
 
     #[test]

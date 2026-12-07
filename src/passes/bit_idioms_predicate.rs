@@ -366,20 +366,23 @@ pub(crate) fn fold_predicate_merge(
     }
 }
 
-/// Flatten one side of an `Or` into the equality-comparison leaves it is
-/// built from.
+/// Flatten one side of an `Or` into unsigned points and ranges over one value.
 ///
 /// Returns the tested operand `x`, the common unsigned operand type `cty`, and
-/// every leaf's `(dest, constant)`, or `None` when the side is not a pure
-/// disjunction of `x == c` tests. The disjunction may be associated
-/// arbitrarily, so both a nested `Or` and a bare `Cmp { Eq }` are walked; a
-/// leaf that is anything else (a different comparison, a non-comparison, a
-/// different tested operand, a signed or non-scalar carrier) declines the
-/// whole side.
+/// each leaf's `(result, low, high)`. Besides equality leaves, accept unsigned
+/// `Ule` range predicates (including the `(x - low) <= span` form emitted by
+/// this fold) and same-width integer casts of boolean leaves. That lets a later,
+/// wider OR continue folding after an earlier child was rewritten during the
+/// scan or a simplification removed its zero subtraction (for example,
+/// `(x == 0 || x == 1) || x == 2`).
+///
+/// Any other comparison, a non-comparison, a different tested operand, or a
+/// signed/non-scalar range declines the whole side. The bounded iterative
+/// walk avoids recursion on long source-level OR chains.
 fn flatten_eq_or(
     op: Operand,
     defs: &[Option<Instruction>],
-) -> Option<(Value, IrType, Vec<(Value, u64)>)> {
+) -> Option<(Value, IrType, Vec<(Value, u64, u64)>)> {
     let Operand::Value(root) = op else {
         return None;
     };
@@ -418,7 +421,51 @@ fn flatten_eq_or(
                 } else {
                     common_operand = Some((*x, *ty));
                 }
-                leaves.push((*dest, constant));
+                leaves.push((*dest, constant, constant));
+            }
+            Instruction::Cmp {
+                dest,
+                op: IrCmpOp::Ule,
+                lhs: Operand::Value(sub),
+                rhs: Operand::Const(span),
+                ty,
+            } if *dest == value
+                && matches!(ty, IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64) =>
+            {
+                // Every unsigned `x <= span` is the interval [0, span].
+                // When the LHS is a recognized `x - low`, recover its
+                // original interval [low, low + span] as well. If the
+                // subtraction's interval would wrap, keep the compare in its
+                // actual value domain (`sub` itself) instead of pretending it
+                // is one interval over the source `x`.
+                let width = ty.size() * 8;
+                let full = u64::MAX >> (64 - width);
+                let span = const_in_ring(Operand::Const(*span), width)?;
+                let direct = (*sub, 0);
+                let parsed_sub = match defs.get(sub.0 as usize).and_then(Option::as_ref) {
+                    Some(Instruction::BinOp {
+                        dest: sub_dest,
+                        op: IrBinOp::Sub,
+                        lhs: Operand::Value(x),
+                        rhs: Operand::Const(low),
+                        ty: sub_ty,
+                    }) if *sub_dest == *sub && sub_ty == ty => {
+                        const_in_ring(Operand::Const(*low), width)
+                            .filter(|&low| low.checked_add(span).is_some_and(|high| high <= full))
+                            .map(|low| (*x, low))
+                    }
+                    _ => None,
+                };
+                let (x, low) = parsed_sub.unwrap_or(direct);
+                let high = low.checked_add(span).filter(|&high| high <= full)?;
+                if let Some((old_x, old_ty)) = common_operand {
+                    if old_x != x || old_ty != *ty {
+                        return None;
+                    }
+                } else {
+                    common_operand = Some((x, *ty));
+                }
+                leaves.push((*dest, low, high));
             }
             Instruction::BinOp {
                 dest,
@@ -432,6 +479,20 @@ fn flatten_eq_or(
                 // long source-level OR chains.
                 pending.push(*rhs);
                 pending.push(*lhs);
+            }
+            Instruction::Cast {
+                dest,
+                src: Operand::Value(src),
+                from_ty,
+                to_ty,
+            } if *dest == value
+                && from_ty.is_integer()
+                && to_ty.is_integer()
+                && from_ty.size() == to_ty.size() =>
+            {
+                // Equality/range results are 0 or 1, so a same-width signed-
+                // versus-unsigned carrier cast preserves the bit pattern.
+                pending.push(*src);
             }
             _ => return None,
         }
@@ -451,13 +512,14 @@ fn flatten_eq_or(
 /// hazard, which is why the rewrite is restricted to unsigned carriers (a
 /// signed `x - c` would be a signed overflow, undefined in C, when `x < c`).
 ///
-/// The disjunction's leaves are collected across any association, sorted, and
-/// split into maximal consecutive runs. Each run of two or more becomes one
-/// range comparison; a lone constant stays a single `Eq`. The per-run results
-/// are re-disjoined at the original carrier. To stay within the two fresh
-/// values the queue hands over, at most one run may be a range (the others,
-/// at most one, are singletons whose existing comparison is reused in place);
-/// any other shape declines.
+/// The disjunction's point/range leaves are collected across any association,
+/// sorted, and merged when they overlap or touch. This also lets a parent OR
+/// absorb a child range that an earlier scan step already generated. The fold
+/// accepts one merged range and, optionally, one disjoint singleton whose
+/// existing comparison is reused in place; any more complex union declines.
+/// It does not re-emit an already formed range plus a disjoint singleton: a
+/// merge must occur in this invocation, so a second optimization iteration
+/// cannot keep rebuilding the same expression.
 ///
 /// `use_counts` is accepted for symmetry with [`fold_predicate_merge`] but is
 /// not required: the rewrite is a pure substitution of the disjunction, so a
@@ -505,28 +567,46 @@ pub(crate) fn fold_consecutive_eq_or(
         return None;
     }
 
-    // Sort by constant, drop duplicates, partition into maximal runs.
-    leaves.sort_by_key(|leaf| leaf.1);
-    leaves.dedup_by_key(|leaf| leaf.1);
-    let mut runs: Vec<Vec<(Value, u64)>> = Vec::new();
-    for leaf in leaves {
-        match runs.last_mut() {
-            Some(run) if run.last().is_some_and(|&(_, prev)| leaf.1 == prev + 1) => {
-                run.push(leaf);
-            }
-            _ => runs.push(vec![leaf]),
+    // Sort and deduplicate identical intervals. Adjacent or overlapping
+    // intervals form one maximal run; remember that at least one merge took
+    // place so a pre-existing range OR an unrelated singleton is not
+    // needlessly reconstructed on every pass iteration.
+    leaves.sort_by_key(|leaf| (leaf.1, leaf.2));
+    leaves.dedup_by_key(|leaf| (leaf.1, leaf.2));
+    if leaves.len() < 2 {
+        return None;
+    }
+    let mut runs: Vec<(u64, u64, Value)> = Vec::new();
+    let mut merged_any = false;
+    for (leaf, low, high) in leaves {
+        if let Some(last) = runs.last_mut()
+            && (low <= last.1 || last.1.checked_add(1) == Some(low))
+        {
+            last.1 = last.1.max(high);
+            merged_any = true;
+        } else {
+            runs.push((low, high, leaf));
         }
     }
-
-    let range: &Vec<(Value, u64)> = runs.iter().find(|r| r.len() >= 2)?;
-    let singletons: Vec<&Vec<(Value, u64)>> = runs.iter().filter(|r| r.len() == 1).collect();
-    // At most one range run and at most one singleton (two fresh values).
-    if runs.iter().filter(|r| r.len() >= 2).count() != 1 || singletons.len() > 1 {
+    if !merged_any {
         return None;
     }
 
-    let cmin = range[0].1;
-    let cmax = range.last().expect("non-empty run").1;
+    let mut range = None;
+    let mut singletons = Vec::new();
+    for &(low, high, leaf) in &runs {
+        if low < high {
+            if range.replace((low, high)).is_some() {
+                return None;
+            }
+        } else {
+            singletons.push(leaf);
+        }
+    }
+    let (cmin, cmax) = range?;
+    if singletons.len() > 1 {
+        return None;
+    }
     let span = cmax - cmin; // >= 1
 
     let sub = Instruction::BinOp {
@@ -571,7 +651,7 @@ pub(crate) fn fold_consecutive_eq_or(
         // One range run and one singleton: reuse the singleton's comparison
         // and disjoin it with the range result at the original carrier.
         [sing] => {
-            let sing_dest = sing[0].0;
+            let sing_dest = *sing;
             let or = Instruction::BinOp {
                 dest: *dest,
                 op: IrBinOp::Or,

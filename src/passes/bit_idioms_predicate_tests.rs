@@ -1028,6 +1028,182 @@ fn consecutive_eq_or_collapses_a_run_to_one_range_test() {
 }
 
 #[test]
+fn consecutive_eq_or_composes_an_already_folded_child_range() {
+    // The pass visits the left-associated front-end tree from the leaves up.
+    // Model the first rewrite of `(x == 0) | (x == 1)` as a same-width
+    // signedness cast of its U32 range result, then ask the parent to absorb
+    // `x == 2` and extend that range to `[0, 2]`.
+    let (original, result) = eq_or_fixture(IrType::U32, IrType::I32, &[0, 1, 2]);
+    let (child, child_result) = eq_or_fixture(IrType::U32, IrType::I32, &[0, 1]);
+    let (child_prelude, child_folded) =
+        fold_consecutive(&child, 20).expect("the child pair folds first");
+    assert!(matches!(
+        child_folded,
+        Instruction::Cast {
+            dest,
+            from_ty: IrType::U32,
+            to_ty: IrType::I32,
+            ..
+        } if dest == child_result
+    ));
+
+    // Replace the child's Or with the emitted Sub/Cmp/Cast, then retain the
+    // parent's original equality and Or. This is the def table the main pass
+    // sees after it queued the first expansion.
+    let mut after_child = child[..child.len() - 1].to_vec();
+    after_child.extend(child_prelude.iter().cloned());
+    after_child.push(child_folded.clone());
+    after_child.push(cmp(
+        4,
+        IrCmpOp::Eq,
+        v(0),
+        Operand::Const(IrConst::I32(2)),
+        IrType::U32,
+    ));
+    after_child.push(Instruction::BinOp {
+        dest: result,
+        op: IrBinOp::Or,
+        lhs: Operand::Value(child_result),
+        rhs: v(4),
+        ty: IrType::I32,
+    });
+
+    let (parent_prelude, parent_folded) =
+        fold_consecutive(&after_child, 30).expect("the parent absorbs the child range");
+    assert_eq!(parent_prelude.len(), 2, "subtraction + range comparison");
+    assert!(matches!(
+        parent_folded,
+        Instruction::Cast {
+            dest,
+            from_ty: IrType::U32,
+            to_ty: IrType::I32,
+            ..
+        } if dest == result
+    ));
+
+    let mut composed = after_child[..after_child.len() - 1].to_vec();
+    composed.extend(parent_prelude);
+    composed.push(parent_folded);
+    for &x in &inputs(32) {
+        assert_eq!(
+            evaluate(&original, &[x], result),
+            evaluate(&composed, &[x], result),
+            "x={x:#x}"
+        );
+    }
+
+    // The generated range form also carries nonzero lower bounds: `(x - 1)
+    // <= 1` is `[1, 2]`, which a parent equality at 3 can extend to `[1, 3]`.
+    let (original_nonzero, result_nonzero) = eq_or_fixture(IrType::U32, IrType::I32, &[1, 2, 3]);
+    let (child_nonzero, child_nonzero_result) = eq_or_fixture(IrType::U32, IrType::I32, &[1, 2]);
+    let (nonzero_prelude, nonzero_folded) =
+        fold_consecutive(&child_nonzero, 20).expect("the nonzero child pair folds first");
+    let mut after_nonzero_child = child_nonzero[..child_nonzero.len() - 1].to_vec();
+    after_nonzero_child.extend(nonzero_prelude.iter().cloned());
+    after_nonzero_child.push(nonzero_folded);
+    after_nonzero_child.push(cmp(
+        4,
+        IrCmpOp::Eq,
+        v(0),
+        Operand::Const(IrConst::I32(3)),
+        IrType::U32,
+    ));
+    after_nonzero_child.push(Instruction::BinOp {
+        dest: result_nonzero,
+        op: IrBinOp::Or,
+        lhs: Operand::Value(child_nonzero_result),
+        rhs: v(4),
+        ty: IrType::I32,
+    });
+    let (nonzero_parent_prelude, nonzero_parent_folded) =
+        fold_consecutive(&after_nonzero_child, 30).expect("the parent extends the nonzero range");
+    let mut nonzero_composed = after_nonzero_child[..after_nonzero_child.len() - 1].to_vec();
+    nonzero_composed.extend(nonzero_parent_prelude);
+    nonzero_composed.push(nonzero_parent_folded);
+    for &x in &inputs(32) {
+        assert_eq!(
+            evaluate(&original_nonzero, &[x], result_nonzero),
+            evaluate(&nonzero_composed, &[x], result_nonzero),
+            "nonzero range x={x:#x}"
+        );
+    }
+
+    // A later simplification removes `x - 0`, leaving the child as the direct
+    // unsigned predicate `x <= 1`. The parent must still recognize that as
+    // `[0, 1]` and merge its adjacent equality.
+    let zero_sub = child_prelude[0].dest().unwrap();
+    let mut after_zero_sub = child[..child.len() - 1].to_vec();
+    for inst in child_prelude.iter().skip(1) {
+        let mut inst = inst.clone();
+        if let Instruction::Cmp { lhs, .. } = &mut inst {
+            assert_eq!(*lhs, Operand::Value(zero_sub));
+            *lhs = v(0);
+        }
+        after_zero_sub.push(inst);
+    }
+    after_zero_sub.push(child_folded.clone());
+    after_zero_sub.push(cmp(
+        4,
+        IrCmpOp::Eq,
+        v(0),
+        Operand::Const(IrConst::I32(2)),
+        IrType::U32,
+    ));
+    after_zero_sub.push(Instruction::BinOp {
+        dest: result,
+        op: IrBinOp::Or,
+        lhs: Operand::Value(child_result),
+        rhs: v(4),
+        ty: IrType::I32,
+    });
+    let (simplified_prelude, simplified_folded) =
+        fold_consecutive(&after_zero_sub, 40).expect("the parent absorbs a simplified range");
+    assert!(matches!(
+        simplified_folded,
+        Instruction::Cast {
+            dest,
+            from_ty: IrType::U32,
+            to_ty: IrType::I32,
+            ..
+        } if dest == result
+    ));
+    let mut simplified_composed = after_zero_sub[..after_zero_sub.len() - 1].to_vec();
+    simplified_composed.extend(simplified_prelude);
+    simplified_composed.push(simplified_folded);
+    for &x in &inputs(32) {
+        assert_eq!(
+            evaluate(&original, &[x], result),
+            evaluate(&simplified_composed, &[x], result),
+            "simplified range x={x:#x}"
+        );
+    }
+
+    // A child range plus an unrelated singleton is already in the supported
+    // one-range-plus-one-singleton form; with no overlap/adjacency, another
+    // pass must leave it alone instead of rebuilding the same tree forever.
+    let (range_child, range_result) = eq_or_fixture(IrType::U32, IrType::I32, &[1, 2]);
+    let (range_prelude, range_folded) = fold_consecutive(&range_child, 40).unwrap();
+    let mut disjoint = range_child[..range_child.len() - 1].to_vec();
+    disjoint.extend(range_prelude);
+    disjoint.push(range_folded);
+    disjoint.push(cmp(
+        4,
+        IrCmpOp::Eq,
+        v(0),
+        Operand::Const(IrConst::I32(10)),
+        IrType::U32,
+    ));
+    disjoint.push(Instruction::BinOp {
+        dest: Value(5),
+        op: IrBinOp::Or,
+        lhs: Operand::Value(range_result),
+        rhs: v(4),
+        ty: IrType::I32,
+    });
+    assert!(fold_consecutive(&disjoint, 50).is_none());
+}
+
+#[test]
 fn consecutive_eq_or_partitions_mixed_runs_and_reuses_singletons() {
     // The real-world `p_65720` shape: `(x==10)|(x==1)|(x==2)`. The constants
     // sort to {1,2,10}: {1,2} is a consecutive run (collapses to a range) and
