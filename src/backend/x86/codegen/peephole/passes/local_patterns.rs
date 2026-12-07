@@ -12264,6 +12264,16 @@ pub(super) fn fold_broadcast_load_into_broadcast(
     changed
 }
 
+/// True when `op` is the vector register `%<class><n>` in canonical decimal
+/// (`%xmm1`, not `%xmm01`), compared without allocating.
+fn is_vec_reg(op: &str, class: &str, n: u32) -> bool {
+    let Some(num) = op.strip_prefix('%').and_then(|reg| reg.strip_prefix(class)) else {
+        return false;
+    };
+    let canonical = num == "0" || !num.starts_with('0');
+    canonical && num.bytes().all(|b| b.is_ascii_digit()) && num.parse::<u32>().ok() == Some(n)
+}
+
 /// Fold `(v)movdqu MEM, %xmmD` + `vinserti128 $1, %xmmD, %ymmD, %ymmD` into
 /// `vbroadcasti128 MEM, %ymmD`.
 ///
@@ -12354,13 +12364,17 @@ pub(super) fn fold_load_into_vinserti128_broadcast(
             i += 1;
             continue;
         };
-        let operands: Vec<&str> = insert.split(',').map(|op| op.trim_ascii()).collect();
-        let d = format!("{d_num}");
-        let is_pair = operands.len() == 4
-            && operands[0] == "$1"
-            && operands[1] == format!("%xmm{d}")
-            && operands[2] == format!("%ymm{d}")
-            && operands[3] == format!("%ymm{d}");
+        // Compare register numbers without building a pattern string: this
+        // runs for every load followed by a vinserti128, and the census
+        // ratchet forbids a `format!`-built probe here.
+        let mut ops = insert.split(',').map(|op| op.trim_ascii());
+        let is_pair = matches!(
+            (ops.next(), ops.next(), ops.next(), ops.next(), ops.next()),
+            (Some("$1"), Some(x), Some(y), Some(z), None)
+                if is_vec_reg(x, "xmm", d_num)
+                    && is_vec_reg(y, "ymm", d_num)
+                    && is_vec_reg(z, "ymm", d_num)
+        );
         if !is_pair {
             i += 1;
             continue;
@@ -12371,7 +12385,7 @@ pub(super) fn fold_load_into_vinserti128_broadcast(
         }
 
         // Rewrite: the broadcast carries the load's operand; the load goes.
-        let replacement = format!("    vbroadcasti128 {mem}, %ymm{d}");
+        let replacement = format!("    vbroadcasti128 {mem}, %ymm{d_num}");
         crate::backend::x86::codegen::peephole::types::mark_nop(&mut infos[i]);
         crate::backend::x86::codegen::peephole::types::replace_line(
             store,
