@@ -134,6 +134,10 @@ fn evaluate(code: &[Instruction], inputs: &[u64], result: Value) -> u64 {
                 let value = match op {
                     IrBinOp::Or => a | b,
                     IrBinOp::And => a & b,
+                    // Wrapping subtraction at the operand width: the range fold
+                    // emits `x - c` for an unsigned carrier, whose underflow is
+                    // the wrap that makes the unsigned range test correct.
+                    IrBinOp::Sub => a.wrapping_sub(b),
                     _ => panic!("unsupported evaluator operation: {op:?}"),
                 };
                 (*dest, value & mask)
@@ -152,6 +156,21 @@ fn evaluate(code: &[Instruction], inputs: &[u64], result: Value) -> u64 {
                     *false_val
                 };
                 (*dest, get(chosen, w, &values))
+            }
+            Instruction::Cast {
+                dest,
+                src,
+                from_ty,
+                to_ty,
+            } => {
+                // The merge cast re-tags a `0`/`1` carrier from `from_ty` to
+                // `to_ty`; a `0`/`1` value is bit-identical at every integer
+                // width, so the evaluator reads it at the source width and
+                // masks to the destination width (identity for `0`/`1`).
+                let w = from_ty.size() * 8;
+                let tw = to_ty.size() * 8;
+                let mask = if tw == 64 { u64::MAX } else { (1u64 << tw) - 1 };
+                (*dest, get(*src, w, &values) & mask)
             }
             _ => panic!("unsupported evaluator instruction: {inst:?}"),
         };
@@ -316,7 +335,13 @@ fn fold_merge(
     for (value, count) in uses {
         counted[*value as usize] = *count;
     }
-    super::predicate::fold_predicate_merge(code.last().unwrap(), &defs, &counted, Value(fresh))
+    super::predicate::fold_predicate_merge(
+        code.last().unwrap(),
+        &defs,
+        &counted,
+        Value(fresh),
+        Value(fresh + 1),
+    )
 }
 
 /// The two-comparison merge fixture: `(a op 0) <binop> (b op 0)`.
@@ -366,6 +391,72 @@ fn disjunction_merge_agrees_with_the_selector_it_replaces() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// `(a != 0) | (b != 0)` where `a`,`b` are `u32` but the boolean carrier is the
+/// function's `int` return (`I32`).  The two zero tests live at `U32` while the
+/// disjunction is typed at `I32`; the merge must still fire, type the merged
+/// `a | b` and its comparison at the operand type (`U32`), and re-tag the
+/// `0`/`1` result to the `I32` carrier with a value-preserving cast.  This is
+/// the real-world shape of an `unsigned`-argument, `int`-returning predicate
+/// (e.g. `return (a != 0) | (b != 0);` with `unsigned` parameters).
+#[test]
+fn mixed_signedness_carrier_merge_casts_the_result() {
+    let op_ty = IrType::U32;
+    let carrier = IrType::I32;
+    let zero_u = Operand::Const(IrConst::from_i64(0, op_ty));
+    let code = vec![
+        Instruction::ParamRef {
+            dest: Value(0),
+            param_idx: 0,
+            ty: op_ty,
+        },
+        Instruction::ParamRef {
+            dest: Value(1),
+            param_idx: 1,
+            ty: op_ty,
+        },
+        cmp(2, IrCmpOp::Ne, v(0), zero_u, op_ty),
+        cmp(3, IrCmpOp::Ne, v(1), zero_u, op_ty),
+        Instruction::BinOp {
+            dest: Value(4),
+            op: IrBinOp::Or,
+            lhs: v(2),
+            rhs: v(3),
+            ty: carrier,
+        },
+    ];
+    let (prelude, result) =
+        fold_merge(&code, &[(2, 1), (3, 1)], 20).expect("merge must fire across signedness");
+    // The merged Or and the comparison are at the operand type; the result is a
+    // Cast from the operand type to the carrier.
+    assert!(
+        matches!(&prelude[0], Instruction::BinOp { ty, .. } if *ty == op_ty),
+        "merged Or must be at the operand type"
+    );
+    assert!(
+        matches!(&prelude[1], Instruction::Cmp { ty, .. } if *ty == op_ty),
+        "merged comparison must be at the operand type"
+    );
+    assert!(
+        matches!(&result, Instruction::Cast { from_ty, to_ty, .. }
+            if *from_ty == op_ty && *to_ty == carrier),
+        "result must cast the operand-type comparison to the carrier"
+    );
+    let mut folded = code[..2].to_vec();
+    folded.extend(prelude);
+    folded.push(result);
+    let w = op_ty.size() * 8;
+    for &x in &inputs(w) {
+        for &y in &inputs(w) {
+            let original = evaluate(&code, &[x, y], Value(4));
+            let merged = evaluate(&folded, &[x, y], Value(4));
+            assert_eq!(
+                original, merged,
+                "u32 operand / i32 carrier x={x:#x} y={y:#x}"
+            );
         }
     }
 }
@@ -799,4 +890,242 @@ fn unknown_producers_fail_closed() {
         ),
     ];
     assert!(fold_last(&code, &[]).is_none());
+}
+
+// ── Consecutive-equality range merge ───────────────────────────────────────
+//
+// `(x == c) | (x == c+1) | ...` over a maximal run of consecutive constants
+// is the single unsigned range test `(unsigned)(x - c) <= k`.
+
+/// Run the range fold against a definition table derived from `code`.
+fn fold_consecutive(code: &[Instruction], fresh: u32) -> Option<(Vec<Instruction>, Instruction)> {
+    let mut defs = vec![None; 32];
+    let mut counted = vec![0u32; 32];
+    for inst in code {
+        if let Some(dest) = inst.dest() {
+            defs[dest.0 as usize] = Some(inst.clone());
+        }
+        crate::backend::liveness::for_each_operand_in_instruction(inst, |op| {
+            if let Operand::Value(value) = op {
+                counted[value.0 as usize] += 1;
+            }
+        });
+    }
+    super::predicate::fold_consecutive_eq_or(
+        code.last().unwrap(),
+        &defs,
+        &counted,
+        Value(fresh),
+        Value(fresh + 1),
+    )
+}
+
+/// The stream the fold leaves behind: the original parameters and comparisons
+/// (a singleton comparison the result reuses stays defined), the prelude, and
+/// the result. The original `Or` nodes are dropped -- the result replaces the
+/// top one, and the inner ones are dead once their consumers are gone.
+fn folded_stream(
+    code: &[Instruction],
+    prelude: &[Instruction],
+    result: &Instruction,
+) -> Vec<Instruction> {
+    let mut out: Vec<Instruction> = code
+        .iter()
+        .filter(|i| matches!(i, Instruction::ParamRef { .. } | Instruction::Cmp { .. }))
+        .cloned()
+        .collect();
+    out.extend(prelude.iter().cloned());
+    out.push(result.clone());
+    out
+}
+
+/// Build the left-associated `(...((x==c0)|(x==c1))|...|(x==cn))` tree the
+/// front end emits, with the comparisons at `op_ty` and the disjunctions at
+/// `carrier`. Returns the instruction stream (the last instruction is the top
+/// `Or`) and its result value.
+fn eq_or_fixture(op_ty: IrType, carrier: IrType, consts: &[u64]) -> (Vec<Instruction>, Value) {
+    let mut code = vec![Instruction::ParamRef {
+        dest: Value(0),
+        param_idx: 0,
+        ty: op_ty,
+    }];
+    let mut next = 1u32;
+    let mut acc: Option<(u32, Operand)> = None;
+    for &c in consts {
+        let cmp_dest = next;
+        next += 1;
+        code.push(cmp(
+            cmp_dest,
+            IrCmpOp::Eq,
+            v(0),
+            Operand::Const(IrConst::from_i64(c as i64, op_ty)),
+            op_ty,
+        ));
+        let cur = Operand::Value(Value(cmp_dest));
+        acc = match acc {
+            Some((_, a)) => {
+                let or_dest = next;
+                next += 1;
+                code.push(Instruction::BinOp {
+                    dest: Value(or_dest),
+                    op: IrBinOp::Or,
+                    lhs: a,
+                    rhs: cur,
+                    ty: carrier,
+                });
+                Some((or_dest, Operand::Value(Value(or_dest))))
+            }
+            None => Some((cmp_dest, cur)),
+        };
+    }
+    let result = acc.expect("at least one constant").0;
+    (code, Value(result))
+}
+
+#[test]
+fn consecutive_eq_or_collapses_a_run_to_one_range_test() {
+    // `(x==1)|(x==2)` (op_ty U32, carrier U32: same type, no cast) folds to
+    // `(unsigned)(x-1) <= 1`, a single comparison.
+    let (code, result) = eq_or_fixture(IrType::U32, IrType::U32, &[1, 2]);
+    let (prelude, folded) =
+        fold_consecutive(&code, 20).expect("a two-element consecutive run folds");
+    // Prelude is the subtraction; the result is the range comparison in place.
+    assert_eq!(prelude.len(), 1, "one subtraction in the prelude");
+    assert!(matches!(
+        folded,
+        Instruction::Cmp {
+            dest,
+            op: IrCmpOp::Ule,
+            lhs: _,
+            rhs,
+            ty,
+        } if dest == result && ty == IrType::U32 && matches!(rhs, Operand::Const(_))
+    ));
+    // The range comparison reads the subtraction's fresh value.
+    let sub_dest = prelude[0].dest().unwrap();
+    assert!(matches!(folded, Instruction::Cmp { lhs, .. } if lhs == Operand::Value(sub_dest)));
+    // Exhaustive over the 32-bit edge set: the fold equals the original.
+    for &x in &inputs(32) {
+        let original = evaluate(&code, &[x], result);
+        let folded_code = folded_stream(&code, &prelude, &folded);
+        assert_eq!(original, evaluate(&folded_code, &[x], result), "x={x:#x}");
+    }
+}
+
+#[test]
+fn consecutive_eq_or_partitions_mixed_runs_and_reuses_singletons() {
+    // The real-world `p_65720` shape: `(x==10)|(x==1)|(x==2)`. The constants
+    // sort to {1,2,10}: {1,2} is a consecutive run (collapses to a range) and
+    // {10} is a lone singleton (its comparison is reused). The result is the
+    // disjunction of the range result and the reused comparison.
+    let (code, result) = eq_or_fixture(IrType::U32, IrType::I32, &[10, 1, 2]);
+    let (prelude, folded) = fold_consecutive(&code, 20).expect("a run plus a singleton folds");
+    // Prelude: subtraction + range comparison (the singleton comparison is not
+    // re-emitted, so it is absent from the prelude).
+    assert_eq!(prelude.len(), 2, "subtraction + range comparison");
+    assert!(matches!(
+        folded,
+        Instruction::BinOp {
+            op: IrBinOp::Or,
+            ..
+        }
+    ));
+    // Exhaustive over the 32-bit edge set: the fold equals the original.
+    for &x in &inputs(32) {
+        let original = evaluate(&code, &[x], result);
+        let folded_code = folded_stream(&code, &prelude, &folded);
+        assert_eq!(original, evaluate(&folded_code, &[x], result), "x={x:#x}");
+    }
+}
+
+#[test]
+fn consecutive_eq_or_declines_non_consecutive_and_signed() {
+    // Two constants that are not consecutive cannot form a range.
+    let (code, _) = eq_or_fixture(IrType::U32, IrType::U32, &[1, 3]);
+    assert!(fold_consecutive(&code, 20).is_none());
+
+    // A single constant is not a disjunction at all (no `Or` to fold).
+    let (code1, _) = eq_or_fixture(IrType::U32, IrType::U32, &[5]);
+    assert!(fold_consecutive(&code1, 20).is_none());
+
+    // Signed operands are refused: `x - c` would be a signed overflow (UB in
+    // C) for `x < c`, so the unsigned range test does not apply.
+    let (signed, _) = eq_or_fixture(IrType::I32, IrType::I32, &[1, 2]);
+    assert!(fold_consecutive(&signed, 20).is_none());
+}
+
+#[test]
+fn consecutive_eq_or_casts_when_carrier_differs_in_signedness() {
+    // Op type U32, carrier I32 (same width, different signedness): the single
+    // range result is re-tagged at the carrier with a value-preserving cast.
+    let (code, result) = eq_or_fixture(IrType::U32, IrType::I32, &[4, 5]);
+    let (prelude, folded) =
+        fold_consecutive(&code, 20).expect("a consecutive run with a cast folds");
+    assert_eq!(prelude.len(), 2, "subtraction + range comparison");
+    assert!(matches!(folded, Instruction::Cast { dest, .. } if dest == result));
+    for &x in &inputs(32) {
+        let original = evaluate(&code, &[x], result);
+        let folded_code = folded_stream(&code, &prelude, &folded);
+        assert_eq!(original, evaluate(&folded_code, &[x], result), "x={x:#x}");
+    }
+}
+
+#[test]
+fn consecutive_eq_or_mixed_run_keeps_the_range_result_for_same_type_carriers() {
+    // With an identical operand and carrier type, the range comparison still
+    // needs a fresh result when a singleton is ORed with it. In particular,
+    // it must not overwrite the original destination and then read an
+    // uninitialized temporary in the final `Or`.
+    let (code, result) = eq_or_fixture(IrType::U32, IrType::U32, &[10, 1, 2]);
+    let (prelude, folded) = fold_consecutive(&code, 20).expect("a run plus singleton folds");
+    assert_eq!(prelude.len(), 2, "subtraction + range comparison");
+    let range_dest = prelude[1].dest().expect("range comparison result");
+    assert_eq!(range_dest, Value(21), "range boolean uses the second fresh value");
+    assert!(matches!(
+        folded,
+        Instruction::BinOp {
+            dest,
+            op: IrBinOp::Or,
+            lhs: Operand::Value(lhs),
+            rhs: Operand::Value(Value(1)),
+            ty: IrType::U32,
+        } if dest == result && lhs == range_dest
+    ));
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for x in [0, 1, 2, 9, 10, 11, u32::MAX as u64] {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn consecutive_eq_or_accepts_high_unsigned_u64_constants() {
+    // U64 constants with their high bit set use a signed I64 storage carrier;
+    // interpretation must use the U64 ring rather than reject negative
+    // `to_i128()` values.
+    let constants = [u64::MAX - 1, u64::MAX];
+    let (code, result) = eq_or_fixture(IrType::U64, IrType::U64, &constants);
+    let (prelude, folded) =
+        fold_consecutive(&code, 20).expect("adjacent high U64 values fold");
+    assert_eq!(prelude.len(), 1, "one subtraction before the range comparison");
+    assert!(matches!(
+        folded,
+        Instruction::Cmp {
+            dest,
+            op: IrCmpOp::Ule,
+            ty: IrType::U64,
+            ..
+        } if dest == result
+    ));
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for x in [0, 1, 1u64 << 63, u64::MAX - 2, u64::MAX - 1, u64::MAX] {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
 }

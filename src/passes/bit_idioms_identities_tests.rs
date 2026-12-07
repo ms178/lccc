@@ -838,6 +838,122 @@ fn multiply_by_a_non_boolean_or_unrelated_factor_is_refused() {
     assert!(matches!(false_val, Operand::Const(c) if c.to_i128() == Some(0)));
 }
 
+// ── Lowest-set-bit isolation ──────────────────────────────────────────────────
+//
+// `n - (n & (n - 1))` is `n & -n`: the subtraction peels off the lowest set
+// bit, which two's complement isolates as `n & -n`.
+
+/// The canonical chain the front end emits for `n - (n & (n - 1))`:
+/// `sub1 = n - 1`, `and1 = (n - 1) & n`, `outer = n - and1`.
+fn lowest_set_bit_chain(ty: IrType, and_swapped: bool) -> Vec<Instruction> {
+    let n = Operand::Value(Value(0));
+    let sub1 = bin(Value(1), IrBinOp::Sub, n, constant(1, ty), ty);
+    let and_lhs = if and_swapped {
+        n
+    } else {
+        Operand::Value(Value(1))
+    };
+    let and_rhs = if and_swapped {
+        Operand::Value(Value(1))
+    } else {
+        n
+    };
+    let and1 = bin(Value(2), IrBinOp::And, and_lhs, and_rhs, ty);
+    let outer = bin(Value(3), IrBinOp::Sub, n, Operand::Value(Value(2)), ty);
+    vec![sub1, and1, outer]
+}
+
+#[test]
+fn lowest_set_bit_subtraction_isolates_the_lowest_set_bit() {
+    for ty in [IrType::U8, IrType::U16, IrType::U32, IrType::U64] {
+        for swapped in [false, true] {
+            let source = lowest_set_bit_chain(ty, swapped);
+            let replacement =
+                rewrite(&source, None).unwrap_or_else(|| panic!("{ty:?} swapped={swapped}"));
+            assert_eq!(replacement.len(), 2, "{ty:?} swapped={swapped}");
+            // `neg n` then `n & neg`: the isolated lowest set bit. The `ty`
+            // field is bound and guarded against the loop's carrier type so
+            // the rewrite is asserted to emit at the same width it matched.
+            assert!(matches!(
+                replacement[0],
+                Instruction::UnaryOp {
+                    dest: Value(6),
+                    op: IrUnaryOp::Neg,
+                    src: Operand::Value(Value(0)),
+                    ty: got_ty,
+                } if got_ty == ty
+            ));
+            assert!(matches!(
+                replacement[1],
+                Instruction::BinOp {
+                    dest: Value(3),
+                    op: IrBinOp::And,
+                    lhs: Operand::Value(Value(0)),
+                    rhs: Operand::Value(Value(6)),
+                    ty: got_ty,
+                } if got_ty == ty
+            ));
+        }
+        // Exhaustive byte ring: `n - (n & (n-1))` equals `n & -n` for every n.
+        let ring = mask(ty);
+        for n in 0..=255u64 {
+            let n = n & ring;
+            let peeled = n.wrapping_sub(n & n.wrapping_sub(1));
+            let isolated = n.isolate_lowest_one();
+            assert_eq!(peeled, isolated, "{ty:?} n={n}");
+        }
+    }
+}
+
+#[test]
+fn lowest_set_bit_subtraction_refuses_signed_and_unrelated_shapes() {
+    // Signed carriers are refused: the negation is a signed overflow (UB in C)
+    // when the sign bit is set, so the rewrite is unsigned-only.
+    let signed = lowest_set_bit_chain(IrType::I32, false);
+    assert!(rewrite(&signed, None).is_none());
+
+    // A subtrahend that is not `n & (n - 1)` does not match: `n - (m & (n-1))`
+    // where the And's other operand is an unrelated value.
+    let ty = IrType::U32;
+    let n = Operand::Value(Value(0));
+    let sub1 = bin(Value(1), IrBinOp::Sub, n, constant(1, ty), ty);
+    let unrelated = bin(
+        Value(4),
+        IrBinOp::And,
+        Operand::Value(Value(1)),
+        Operand::Value(Value(5)),
+        ty,
+    );
+    let outer = bin(Value(3), IrBinOp::Sub, n, Operand::Value(Value(4)), ty);
+    // `Value(5)` has no definition, so the And is not `n & (n - 1)`.
+    let source = vec![sub1, unrelated, outer];
+    assert!(rewrite(&source, None).is_none());
+}
+
+#[test]
+fn lowest_set_bit_subtraction_refuses_mixed_width_carriers() {
+    // The `And` and the inner `Sub` must share the outer subtraction's
+    // unsigned carrier type. A cast-staged or mixed-width chain is a
+    // different expression and must never be folded: folding it would pair a
+    // `neg` at one width with an `and` at another.
+    //
+    // Outer subtraction is U32 but the `And` is U16 (e.g. a truncated cast of
+    // the low 16 bits): the type guard rejects the rewrite.
+    let ty = IrType::U32;
+    let and_ty = IrType::U16;
+    let n = Operand::Value(Value(0));
+    let sub1 = bin(Value(1), IrBinOp::Sub, n, constant(1, and_ty), and_ty);
+    let and1 = bin(Value(2), IrBinOp::And, Operand::Value(Value(1)), n, and_ty);
+    let outer = bin(Value(3), IrBinOp::Sub, n, Operand::Value(Value(2)), ty);
+    let source = vec![sub1, and1, outer];
+    assert!(rewrite(&source, None).is_none());
+
+    // The matching-width chain still folds, proving the guard is narrowly
+    // about type equality and does not disable the rewrite outright.
+    let ok = lowest_set_bit_chain(IrType::U32, false);
+    assert!(rewrite(&ok, None).is_some());
+}
+
 // ── Select/boolean lattice ───────────────────────────────────────────────────
 //
 // `implied_condition_sense`, `zero_when_zero` and `zero_or_one` decide the

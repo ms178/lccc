@@ -125,36 +125,42 @@ def inventory_csv(items, statuses=None):
 
 
 def enumerate_items(get):
+    """Enumerate the whole label with cursor pagination.
+
+    GitHub rejects the ``page`` query parameter with HTTP 422
+    ("Pagination with the page parameter is not supported for large datasets")
+    once the result set crosses the threshold, so page-walking is not a
+    supported collection method for this label. ``gh api --paginate`` follows
+    the ``Link: rel="next"`` cursor chain itself. The CLI can emit a JSON array
+    per page, so ``GitHub`` flattens those arrays before the fail-closed checks
+    (label membership on every row, duplicate detection, non-empty result) and
+    counts each emitted page in the request total.
+    """
     items = {}
-    page = 1
-    while True:
-        rows = get(
-            f"repos/{REPO}/issues?"
-            + urlencode(
-                dict(
-                    state="all",
-                    labels=LABEL,
-                    sort="created",
-                    direction="asc",
-                    per_page=100,
-                    page=page,
-                )
+    rows = get(
+        f"repos/{REPO}/issues?"
+        + urlencode(
+            dict(
+                state="all",
+                labels=LABEL,
+                sort="created",
+                direction="asc",
+                per_page=100,
             )
-        )
-        if not isinstance(rows, list):
-            raise ValueError("issues endpoint did not return a list")
-        for item in rows:
-            number = item["number"]
-            if number in items:
-                raise ValueError(
-                    f"pagination moved or duplicate issue #{number}; retry inventory"
-                )
-            if LABEL not in {x["name"] for x in item["labels"]}:
-                raise ValueError(f"unexpected label membership on #{number}")
-            items[number] = item
-        if len(rows) < 100:
-            break
-        page += 1
+        ),
+        paginate=True,
+    )
+    if not isinstance(rows, list):
+        raise ValueError("issues endpoint did not return a list")
+    for item in rows:
+        number = item["number"]
+        if number in items:
+            raise ValueError(
+                f"pagination moved or duplicate issue #{number}; retry inventory"
+            )
+        if LABEL not in {x["name"] for x in item["labels"]}:
+            raise ValueError(f"unexpected label membership on #{number}")
+        items[number] = item
     if not items:
         raise ValueError("empty inventory; refusing to publish")
     return items
@@ -167,13 +173,37 @@ def atomic(path, data):
     temporary.replace(path)
 
 
+def paginated_json(stdout):
+    """Flatten JSON-array pages emitted by ``gh api --paginate``.
+
+    ``gh`` writes each REST page as a separate JSON value; treating the whole
+    stream as one ``json.loads`` document fails as soon as a second page is
+    present. Parse every top-level value and require an array for each page.
+    """
+    decoder = json.JSONDecoder()
+    position = 0
+    rows = []
+    pages = 0
+    while position < len(stdout):
+        while position < len(stdout) and stdout[position].isspace():
+            position += 1
+        if position == len(stdout):
+            break
+        page, position = decoder.raw_decode(stdout, position)
+        if not isinstance(page, list):
+            raise ValueError("paginated API response did not return an array")
+        rows.extend(page)
+        pages += 1
+    return rows, pages
+
+
 class GitHub:
     def __init__(self):
         self.lock = threading.Lock()
         self.next_request = 0.0
         self.requests = 0
 
-    def __call__(self, endpoint):
+    def __call__(self, endpoint, paginate=False):
         for attempt in range(4):
             with self.lock:
                 pause = self.next_request - time.monotonic()
@@ -181,11 +211,20 @@ class GitHub:
                     time.sleep(pause)
                 self.next_request = time.monotonic() + 0.2
                 self.requests += 1
+            argv = ["gh", "api"]
+            if paginate:
+                argv.append("--paginate")
+            argv.append(endpoint)
             result = subprocess.run(
-                ["gh", "api", endpoint], capture_output=True, text=True, timeout=90
+                argv, capture_output=True, text=True, timeout=90
             )
             if not result.returncode:
-                return json.loads(result.stdout)
+                if not paginate:
+                    return json.loads(result.stdout)
+                rows, pages = paginated_json(result.stdout)
+                with self.lock:
+                    self.requests += max(0, pages - 1)
+                return rows
             if attempt < 3 and any(
                 x in result.stderr.lower()
                 for x in ("rate limit", "http 502", "http 503", "http 504")
@@ -199,17 +238,13 @@ class GitHub:
 def comments(get, item):
     rows = []
     if item["comments"]:
-        page = 1
-        while True:
-            chunk = get(
-                f"repos/{REPO}/issues/{item['number']}/comments?per_page=100&page={page}"
-            )
-            if not isinstance(chunk, list):
-                raise ValueError("comments endpoint did not return a list")
-            rows.extend(chunk)
-            if len(chunk) < 100:
-                break
-            page += 1
+        chunk = get(
+            f"repos/{REPO}/issues/{item['number']}/comments?per_page=100",
+            paginate=True,
+        )
+        if not isinstance(chunk, list):
+            raise ValueError("comments endpoint did not return a list")
+        rows.extend(chunk)
     ids = [x["id"] for x in rows]
     if len(ids) != len(set(ids)):
         raise ValueError(f"incomplete/moving comment collection for #{item['number']}")

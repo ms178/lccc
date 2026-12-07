@@ -1354,6 +1354,132 @@ fn unsigned_le_const(
     }
 }
 
+/// `select(c, c, a)` collapses to `c` when `a` is a **bitwise subset** of `c`
+/// (every bit set in `a` is also set in `c`, written `a ⊆ c`):
+///
+/// ```text
+/// c != 0  ->  the select takes the true arm ->  c        (either way)
+/// c == 0  ->  the select takes the false arm ->  a        but a ⊆ c = 0 => a == 0
+/// ```
+///
+/// so the false arm can never disagree with `c`, and the conditional select
+/// is redundant.  GCC recognises this and emits `select(c, c, a)` as `c`
+/// (equivalently `a | c`) directly; lccc kept the three-operand select.  The
+/// subset relation is admitted here only through two **sound structural
+/// proofs**, never by guessing a value:
+///
+/// 1. `a` is a **leaf of `c`'s `Or`-tree** — if `c = a | r` then `c`'s bits
+///    are the union of `a`'s and `r`'s, hence `a ⊆ c` with no arithmetic.
+/// 2. `a` is the constant zero — zero is a subset of every value.
+///
+/// Any other constant `a` is left to constant folding.  The condition and
+/// the true arm must name the SAME SSA value (modulo `Copy` chains); the
+/// condition must be a value (a constant condition is constant folding's
+/// job, not this rule's).  Only integer carriers are touched, and the
+/// producer of `c` is never edited — only the select is replaced by a
+/// `Copy` of `c`, whose ordinary dead-code pass then drops `a` when this
+/// was its last reader.
+fn fold_select_self_submask(
+    inst: &Instruction,
+    defs: &[Option<Instruction>],
+) -> Option<Instruction> {
+    let Instruction::Select {
+        dest,
+        cond,
+        true_val,
+        false_val,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !ty.is_integer() {
+        return None;
+    }
+    let cond = peel_copies(*cond, defs);
+    let true_val = peel_copies(*true_val, defs);
+    let false_val = peel_copies(*false_val, defs);
+    // The condition must be literally the true arm: `select(c, c, a)`.
+    if !same_value(cond, true_val, defs) {
+        return None;
+    }
+    // A constant condition is a constant-folding case, not a select-algebra
+    // case; keep this rule on value predicates so the two never overlap.
+    if !matches!(cond, Operand::Value(_)) {
+        return None;
+    }
+    // `a` must be a provable bitwise subset of `c`: a leaf of `c`'s `Or`
+    // tree, or the constant zero.
+    let subset = matches!(false_val, Operand::Const(c) if c.to_i128() == Some(0))
+        || or_leaf_contains(cond, false_val, defs);
+    if !subset {
+        return None;
+    }
+    Some(Instruction::Copy {
+        dest: *dest,
+        src: cond,
+    })
+}
+
+/// Is `a` a leaf of `c`'s `Or`-tree — i.e. does some chain of `Or`
+/// operations defining `c` use `a` directly as one of its operands?  Recurses
+/// through `BinOp { op: Or, .. }` producers, comparing operands by SSA
+/// identity (`same_value`), so a `Copy` indirection or a leaf repeated on
+/// either side of the tree is still found.  Returns `true` immediately when
+/// `c` and `a` are the same value: a `c` that is not an `Or` and equals `a`
+/// is its own (trivial) leaf, which makes `select(c, c, c) = c` fold too.
+fn or_leaf_contains(c: Operand, a: Operand, defs: &[Option<Instruction>]) -> bool {
+    if same_value(c, a, defs) {
+        return true;
+    }
+    let Operand::Value(cv) = peel_copies(c, defs) else {
+        return false;
+    };
+    let Some(Instruction::BinOp {
+        op: IrBinOp::Or,
+        lhs,
+        rhs,
+        ..
+    }) = defs.get(cv.0 as usize).and_then(Option::as_ref)
+    else {
+        return false;
+    };
+    or_leaf_contains(*lhs, a, defs) || or_leaf_contains(*rhs, a, defs)
+}
+
+/// `select(c, a, a)` is `a`: with both arms the same value the condition is
+/// irrelevant, because the select returns `a` whether `c` is zero or not.  This
+/// is the always-valid special case of the subset reasoning in
+/// [`fold_select_self_submask`] — no proof about `c` is required, so it fires
+/// for any integer carrier.  The arms are compared by SSA identity modulo
+/// `Copy` chains; the producer of `a` is never edited, and the replaced select
+/// is dropped by the ordinary dead-code pass when `a` has other readers.
+fn fold_select_identical_arms(
+    inst: &Instruction,
+    defs: &[Option<Instruction>],
+) -> Option<Instruction> {
+    let Instruction::Select {
+        dest,
+        cond: _,
+        true_val,
+        false_val,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !ty.is_integer() {
+        return None;
+    }
+    if !same_value(*true_val, *false_val, defs) {
+        return None;
+    }
+    Some(Instruction::Copy {
+        dest: *dest,
+        src: peel_copies(*true_val, defs),
+    })
+}
+
 /// A nested select reached through one arm already knows the outer
 /// predicate's truth value. Keep SSA identity (Copy-only): integer casts of
 /// predicates can change zero-ness. No producer is removed or repurposed.
@@ -1517,6 +1643,38 @@ fn fold_shift_pair_into_mask(
         return None;
     }
     shift_pair_to_mask(*dest, *source, *ty, bits as u32, amount as usize, true)
+}
+
+/// Idempotence of the bitwise lattice: `a | a` and `a & a` are both `a`.
+///
+/// Sound for every operand — the lattice is idempotent pointwise — so the
+/// only proof needed is that both operands name the SAME value (SSA identity
+/// modulo `Copy` chains; a cast, a shift or any different producer is a
+/// different value and is refused). Replacing the duplicated-operand binop
+/// with a single-use `Copy` lets the backend reuse the producer's register
+/// instead of emitting a redundant `orl`/`andl`, which is what GCC does for
+/// `(x == c) | (x == c)` and friends.
+fn fold_idempotent_or_and(inst: &Instruction, defs: &[Option<Instruction>]) -> Option<Instruction> {
+    let Instruction::BinOp {
+        dest,
+        op,
+        lhs,
+        rhs,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !matches!(op, IrBinOp::Or | IrBinOp::And) || !ty.is_integer() {
+        return None;
+    }
+    if !same_value(*lhs, *rhs, defs) {
+        return None;
+    }
+    Some(Instruction::Copy {
+        dest: *dest,
+        src: peel_copies(*lhs, defs),
+    })
 }
 
 /// `(x & M) == C` where `M` is a leading run of ones in its own field and `C`
@@ -3161,9 +3319,13 @@ fn queue_predicate_merge(
     next_value_id: &mut u32,
     expansions: &mut Vec<Expansion>,
 ) -> bool {
-    let Some((prelude, result)) =
-        predicate::fold_predicate_merge(inst, defs, use_counts, Value(*next_value_id))
-    else {
+    let Some((prelude, result)) = predicate::fold_predicate_merge(
+        inst,
+        defs,
+        use_counts,
+        Value(*next_value_id),
+        Value(next_value_id.saturating_add(1)),
+    ) else {
         return false;
     };
     let Some(dest) = result.dest() else {
@@ -3176,7 +3338,62 @@ fn queue_predicate_merge(
         note_instruction_uses(inst, use_counts, true);
     }
     defs[dest.0 as usize] = Some(result.clone());
-    *next_value_id = next_value_id.saturating_add(1);
+    *next_value_id = next_value_id.saturating_add(2);
+    expansions.push(Expansion {
+        block: block_bi,
+        index,
+        dest,
+        replacement: prelude.into_iter().chain(std::iter::once(result)).collect(),
+    });
+    true
+}
+
+/// Queue the consecutive-equality range merge for one instruction.
+///
+/// `(x == c) | (x == c+1) | ...` over a maximal run of consecutive constants
+/// collapses to the single unsigned range test `(unsigned)(x - c) <= k`,
+/// collapsing several `setcc` results into one. The rewrite allocates a
+/// subtraction and a comparison of its own, so -- like the predicate merge --
+/// it is queued as an [`Expansion`] and spliced after the scan, with `defs`
+/// and `use_counts` updated immediately so later matchers see the truth.
+///
+/// Returns false (and touches nothing) when the shape is not a mergeable
+/// consecutive-equality disjunction.
+fn queue_consecutive_eq_or(
+    block_bi: usize,
+    index: usize,
+    inst: &Instruction,
+    defs: &mut [Option<Instruction>],
+    use_counts: &mut [u32],
+    next_value_id: &mut u32,
+    expansions: &mut Vec<Expansion>,
+) -> bool {
+    let Some((prelude, result)) = predicate::fold_consecutive_eq_or(
+        inst,
+        defs,
+        use_counts,
+        Value(*next_value_id),
+        Value(next_value_id.saturating_add(1)),
+    ) else {
+        return false;
+    };
+    let Some(dest) = result.dest() else {
+        return false;
+    };
+    // The old disjunction's leaf reads move to the new instructions; the
+    // singleton comparison it reused stays defined and is read by the result.
+    retarget_use_counts(inst, &result, use_counts);
+    for p in &prelude {
+        note_instruction_uses(p, use_counts, true);
+    }
+    // Only the result is registered now: its dest is the disjunction's own
+    // (already-allocated) dest, so the index is in bounds. The prelude's fresh
+    // temporaries are defined by instructions spliced in after the scan, and
+    // their `defs` entries are rebuilt from the final layout then -- indexing
+    // them here would reach past the `defs` capacity, which is sized to the
+    // pre-scan value space.
+    defs[dest.0 as usize] = Some(result.clone());
+    *next_value_id = next_value_id.saturating_add(2);
     expansions.push(Expansion {
         block: block_bi,
         index,
@@ -3692,15 +3909,37 @@ pub(crate) fn recognize_function_with_bmi2(
                 continue;
             }
 
+            // `(x == c) | (x == c+1) | ...` over a consecutive run collapses
+            // to one unsigned range test. It needs its own subtraction and
+            // comparison, so it is spliced in after the scan like the merge.
+            if !predicate_disabled
+                && queue_consecutive_eq_or(
+                    block_bi,
+                    index,
+                    &block.instructions[index],
+                    &mut defs,
+                    &mut use_counts,
+                    &mut next_value_id,
+                    &mut expansions,
+                )
+            {
+                changes += 1;
+                index += 1;
+                continue;
+            }
+
             if let Some(new) = (!predicate_disabled)
                 .then(|| {
                     predicate::fold_predicate_select(&block.instructions[index], &defs, &use_counts)
                 })
                 .flatten()
                 .or_else(|| fold_same_condition_select(&block.instructions[index], &defs))
+                .or_else(|| fold_select_self_submask(&block.instructions[index], &defs))
+                .or_else(|| fold_select_identical_arms(&block.instructions[index], &defs))
                 .or_else(|| fold_sign_choice_zero(&block.instructions[index], &defs))
                 .or_else(|| fold_shift_pair_into_mask(&block.instructions[index], &defs))
                 .or_else(|| fold_lshr_shl_pair_into_mask(&block.instructions[index], &defs))
+                .or_else(|| fold_idempotent_or_and(&block.instructions[index], &defs))
                 .or_else(|| {
                     (!compare_dominance_disabled)
                         .then(|| {
