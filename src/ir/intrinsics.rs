@@ -330,9 +330,11 @@ pub enum IntrinsicOp {
     /// Hardware IEEE binary32 -> binary16 conversion (`vcvtps2ph` on x86 F16C, `fcvt` on AArch64).
     /// On x86 the immediate is 4: imm8[2] = 1 takes the rounding mode from MXCSR.RC, so the
     /// result follows the dynamic rounding mode (nearest-even by default). It is not fixed RNE.
-    /// Targets without the hardware instruction lower the cast in software (`half_float.rs`),
-    /// which always rounds to nearest-even: a divergence from the dynamic mode, recorded as open.
     F32ToF16,
+    /// The x86 MXCSR.RC field (bits 13:14) as 0..=3 in the instruction-level encoding
+    /// (0 nearest, 1 down, 2 up, 3 toward zero). It reads mutable FP state, so it is
+    /// never pure: no pass may merge, hoist, or delete it across a rounding-mode change.
+    X86MxcsrRc,
     /// long double (80-bit x87) fabs: clear bit 79 in the 10-byte slot.
     LDFabs,
     /// long double (80-bit x87) copysign: x magnitude with y sign bit 79.
@@ -2860,7 +2862,13 @@ impl IntrinsicOp {
             IntrinsicOp::RoundScalarF32(_) | IntrinsicOp::RoundScalarF64(_) |
             IntrinsicOp::CopysignF32 | IntrinsicOp::CopysignF64 |
             IntrinsicOp::F128Fabs | IntrinsicOp::F128Neg | IntrinsicOp::F128Copysign |
-            IntrinsicOp::F16ToF32 | IntrinsicOp::F32ToF16 |
+            // F16ToF32 is a function of its operand: widening is exact and raises
+            // no rounding flag. Only a signalling-NaN input raises Invalid, which
+            // this classification ignores for every scalar conversion (the same
+            // as the SSE scalar converts above; recorded as open). F32ToF16 is
+            // deliberately absent: its immediate selects MXCSR.RC, so its result
+            // is a function of mutable state.
+            IntrinsicOp::F16ToF32 |
             IntrinsicOp::UsubSat32 |
             // A function of its three operands: no memory, no flags that
             // outlive it.
@@ -3696,6 +3704,17 @@ mod vector_width_tests {
             assert_eq!(op.vector_home_width(), Some(16), "{op:?} home");
             assert_eq!(op.vector_result_width(), Some(16), "{op:?} result");
         }
+    }
+
+    /// The F16 conversions are not interchangeable. `F16ToF32` is a function of
+    /// its operand. `F32ToF16` and `X86MxcsrRc` read MXCSR.RC, the dynamic
+    /// rounding mode, so neither may be pure: a pure classification lets a pass
+    /// merge or hoist it across a change of mode.
+    #[test]
+    fn f16_conversions_respect_the_dynamic_rounding_mode() {
+        assert!(IntrinsicOp::F16ToF32.is_pure());
+        assert!(!IntrinsicOp::F32ToF16.is_pure());
+        assert!(!IntrinsicOp::X86MxcsrRc.is_pure());
     }
 
     #[test]

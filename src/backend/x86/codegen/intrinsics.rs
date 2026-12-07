@@ -4093,6 +4093,22 @@ impl X86Codegen {
                     self.store_rax_to(d);
                 }
             }
+            IntrinsicOp::X86MxcsrRc => {
+                // The 4-byte MXCSR image goes to a temporary just below rsp: no
+                // red zone and no frame slot. The subq/addq pair brackets only the
+                // store and the load, with no call and no rsp-relative operand
+                // between them, so nothing else can observe the temporary.
+                self.state.emit("    subq $8, %rsp");
+                self.state.emit("    stmxcsr (%rsp)");
+                self.state.emit("    movl (%rsp), %eax");
+                self.state.emit("    addq $8, %rsp");
+                self.state.emit("    shrl $13, %eax");
+                self.state.emit("    andl $3, %eax");
+                self.state.reg_cache.invalidate_acc();
+                if let Some(d) = dest {
+                    self.store_rax_to(d);
+                }
+            }
             IntrinsicOp::FabsF64 => {
                 // single andpd against a rodata mask, honoring the
                 // XMM-allocated destination (was movabsq + movq + andpd +

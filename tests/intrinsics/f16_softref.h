@@ -3,7 +3,8 @@
  * Independent of the processor: every result is derived from the bit fields
  * of the operand, so a hardware result is checked against the definition, not
  * against another compiler's code. Used by the F16C differential cases and by
- * tests/regression/check_f16c_mxcsr_rounding.sh.
+ * tests/regression/check_f16c_mxcsr_rounding.sh and the software-path fixture
+ * tests/regression/f16_soft_mxcsr_rounding.c.
  *
  * Semantics (Intel SDM, VCVTPH2PS and VCVTPS2PH):
  *   - binary16 -> binary32 is exact except for NaN: an SNaN is quieted (the

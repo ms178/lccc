@@ -498,6 +498,20 @@ impl I686Codegen {
                     self.emit_store_result(d);
                 }
             }
+            IntrinsicOp::X86MxcsrRc => {
+                // Same contract as the x86-64 arm: a 4-byte temporary just below
+                // %esp, bracketed by the adjustment pair with nothing between.
+                self.state.emit("    subl $4, %esp");
+                self.state.emit("    stmxcsr (%esp)");
+                self.state.emit("    movl (%esp), %eax");
+                self.state.emit("    addl $4, %esp");
+                self.state.emit("    shrl $13, %eax");
+                self.state.emit("    andl $3, %eax");
+                self.state.reg_cache.invalidate_acc();
+                if let Some(d) = dest {
+                    self.emit_store_result(d);
+                }
+            }
             // S11: directed-rounding scalar intrinsics. simplify.rs
             // rewrites floor/ceil/trunc/rint/nearbyint/roundeven into
             // RoundScalar* intrinsics unconditionally (required for glibc
