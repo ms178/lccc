@@ -2354,6 +2354,11 @@ gate "vector-store-forward" fast \
 # values, so this needs the pair (identical output) AND (vcvtph2ps present).
 gate "f16-conversion-parity" fast \
     bash tests/regression/check_f16_conversion_parity.sh --lccc target/fastbuild/lccc
+# VCVTPS2PH with imm8[2]=1 takes its rounding from MXCSR, and the scalar
+# converts _cvtsh_ss/_cvtss_sh are checked against the integer-only binary16
+# reference, never against another compiler (GCC 16.2 -O2 is wrong here).
+gate "f16c-mxcsr-rounding" fast \
+    bash tests/regression/check_f16c_mxcsr_rounding.sh --lccc target/fastbuild/lccc
 gate "kernel-tree-clear" fast bash tests/regression/check_kernel_tree_clear.sh
 # The shared mount-table helper and the chroot/kernel-tree root guards.
 gate "destructive-path-guards" fast bash tests/regression/check_destructive_guards.sh

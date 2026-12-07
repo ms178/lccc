@@ -124,7 +124,9 @@ reject() {
     # user never wrote it, so the message must not name it. (The source snippet
     # under a macro expansion prints the expanded text and is not checked here:
     # that is the separate macro-snippet defect.)
-    if grep 'error:' <<<"$out" | grep -q '__lccc_'; then
+    # `grep -c`, not `grep -q`: -q exits at the first match and would SIGPIPE
+    # the first grep under pipefail.
+    if [ "$(grep 'error:' <<<"$out" | grep -c '__lccc_')" -ne 0 ]; then
         printf '%s\n' "$out" >&2
         fail "$src: the error message names an internal builtin"
     fi
