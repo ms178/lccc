@@ -2044,7 +2044,18 @@ impl Lowerer {
                         (None, Initializer::List(items)) => {
                             e_size * self.compute_init_list_array_size(items)
                         }
-                        (None, Initializer::Expr(_)) => e_size,
+                        // Sema rejects every expression initializer of an
+                        // array except a string literal whose element type
+                        // matches it, and such a literal always has a length
+                        // here. Reaching this arm means sema could not
+                        // classify the expression, so diagnose it rather than
+                        // size the array as one element.
+                        (None, Initializer::Expr(expr)) => {
+                            self.diagnostics
+                                .borrow_mut()
+                                .error("invalid initializer", expr.span());
+                            e_size
+                        }
                     }
                 };
                 (e_size, elem_ir_ty, size)
