@@ -46,9 +46,12 @@ unsigned plain32(unsigned y) { return 1u << __builtin_ctz(y); }
 unsigned long long plain64(unsigned long long y) { return 1ull << __builtin_ctzll(y); }
 C
 
-"$CCC" -O2 -S "$tmp/shapes.c" -o "$tmp/shapes.s"
-CCC_NO_LOWEST_SET_BIT=1 "$CCC" -O2 -S "$tmp/shapes.c" -o "$tmp/shapes_nolsb.s"
-CCC_SIMPLIFY_SKIP=zeroneg "$CCC" -O2 -S "$tmp/shapes.c" -o "$tmp/shapes_nozeroneg.s"
+# These first legs intentionally use a BMI1-free architectural baseline.
+# The project's no-flag default is x86-64-v3, which permits BMI1 and would make
+# the legacy `neg`/`and` assertions below test the new BLSI fold instead.
+"$CCC" -O2 -march=x86-64 -mno-bmi -S "$tmp/shapes.c" -o "$tmp/shapes.s"
+CCC_NO_LOWEST_SET_BIT=1 "$CCC" -O2 -march=x86-64 -mno-bmi -S "$tmp/shapes.c" -o "$tmp/shapes_nolsb.s"
+CCC_SIMPLIFY_SKIP=zeroneg "$CCC" -O2 -march=x86-64 -mno-bmi -S "$tmp/shapes.c" -o "$tmp/shapes_nozeroneg.s"
 
 fn_body() { # $1 = asm file, $2 = label; body between the label and ret
     sed -n "/^$2:/,/ret/p" "$1"
@@ -196,6 +199,7 @@ int main(void) {
         uint64_t y = UINT64_C(1) << bit;
         if (check((uint32_t)y, y) || check((uint32_t)~y, ~y)) return 1;
     }
+    if (check(0, 0) || check(UINT32_MAX, UINT64_MAX)) return 1;
     uint32_t a = UINT32_C(0x12345678);
     uint64_t b = UINT64_C(0x9e3779b97f4a7c15);
     for (unsigned i = 0; i < 4096; ++i) {
