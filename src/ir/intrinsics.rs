@@ -327,7 +327,11 @@ pub enum IntrinsicOp {
     F128Copysign,
     /// Hardware IEEE binary16 -> binary32 conversion (`vcvtph2ps` on x86 F16C, `fcvt` on AArch64).
     F16ToF32,
-    /// Hardware IEEE binary32 -> binary16 RNE conversion (`vcvtps2ph` on x86 F16C, `fcvt` on AArch64).
+    /// Hardware IEEE binary32 -> binary16 conversion (`vcvtps2ph` on x86 F16C, `fcvt` on AArch64).
+    /// On x86 the immediate is 4: imm8[2] = 1 takes the rounding mode from MXCSR.RC, so the
+    /// result follows the dynamic rounding mode (nearest-even by default). It is not fixed RNE.
+    /// Targets without the hardware instruction lower the cast in software (`half_float.rs`),
+    /// which always rounds to nearest-even: a divergence from the dynamic mode, recorded as open.
     F32ToF16,
     /// long double (80-bit x87) fabs: clear bit 79 in the 10-byte slot.
     LDFabs,

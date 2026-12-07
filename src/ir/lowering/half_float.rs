@@ -230,7 +230,12 @@ impl Lowerer {
         self.emit_bitcast_u32_to_f32(Operand::Value(out_u32))
     }
 
-    /// Narrow an `IrType::F32` value to `_Float16` (`IrType::U16`) under IEEE-754 RNE.
+    /// Narrow an `IrType::F32` value to `_Float16` (`IrType::U16`).
+    ///
+    /// Rounding: a compile-time constant folds to nearest-even when the FP environment is not
+    /// observable. With hardware F16C the value goes to `F32ToF16` (MXCSR-controlled, default
+    /// nearest-even). Otherwise the software sequence below rounds to nearest-even whatever
+    /// MXCSR says; GCC and Clang honour the dynamic mode there, so this is a recorded divergence.
     pub(super) fn emit_f32_to_f16(&mut self, val_f32: Operand) -> Value {
         if let Operand::Const(IrConst::F32(f)) = &val_f32 {
             if !self.pass_policy.fp_environment_observable {
