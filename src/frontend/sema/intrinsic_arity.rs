@@ -333,6 +333,7 @@ const ARITY_TABLE: &[(&str, u8)] = &[
     ("__builtin_ia32_subps256", 2),
     ("__builtin_ia32_subsd", 2),
     ("__builtin_ia32_subss", 2),
+    ("__builtin_ia32_vbroadcasti128", 1),
     ("__builtin_ia32_vextractf128_pd256", 2),
     ("__builtin_ia32_vextractf128_ps256", 2),
     ("__builtin_ia32_vextractf128_si256", 2),
