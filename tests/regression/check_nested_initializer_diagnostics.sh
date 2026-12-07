@@ -26,7 +26,7 @@ reject() { # reject <case> <source>
     errors=$(printf '%s\n' "$out" | grep -cE ':[0-9]+:[0-9]+: error:')
     if [[ $rc -eq 0 || $errors -ne 1 ]]; then
         echo "FAIL reject $name: rc=$rc errors=$errors (want rc!=0, 1 error)"
-        printf '%s\n' "$out" | head -4
+        sed -n '1,4p' <<<"$out"
         fail=1
     fi
 }
@@ -38,7 +38,7 @@ accept() { # accept <case> <source>
     rc=$?
     if [[ $rc -ne 0 ]]; then
         echo "FAIL accept $name: rc=$rc"
-        printf '%s\n' "$out" | head -4
+        sed -n '1,4p' <<<"$out"
         fail=1
     fi
 }
