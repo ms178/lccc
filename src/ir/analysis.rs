@@ -246,7 +246,7 @@ pub fn build_cfg(
                     }
                 }
             }
-            Terminator::Return(_) | Terminator::Unreachable => {}
+            Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
         }
         // InlineAsm goto_labels are implicit control flow edges.
         for label in asm_goto_successors(block) {

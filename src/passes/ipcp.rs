@@ -554,7 +554,9 @@ fn eval_const_function_at(
             *budget -= 1;
             match &block.terminator {
                 Terminator::Return(Some(op)) => return eval_const_operand(op, &values),
-                Terminator::Return(None) | Terminator::Unreachable => return None,
+                Terminator::Return(None) | Terminator::Unreachable | Terminator::Trap => {
+                    return None;
+                }
                 Terminator::Branch(label) => {
                     predecessor = Some(block.label.0);
                     current_idx = *label_to_idx.get(&label.0)?;
@@ -819,14 +821,14 @@ fn find_dead_call_functions(module: &IrModule) -> FxHashSet<String> {
             continue;
         }
         // All terminators must be compatible with dead call elimination.
-        // Unreachable terminators represent trap instructions (ud2/brk/ebreak)
-        // which are observable side effects - functions containing them must
-        // NOT be eliminated (e.g., functions wrapping __builtin_trap()).
+        // Keep both explicit traps and fail-closed Unreachable terminators
+        // conservative here; only cfg_simplify's narrowly proven edge fold
+        // treats an empty Unreachable successor as undefined behavior.
         let safe_to_eliminate = func.blocks.iter().all(|b| {
             match &b.terminator {
                 Terminator::Return(None) => true,
                 Terminator::Return(Some(_)) => false,
-                Terminator::Unreachable => false,
+                Terminator::Unreachable | Terminator::Trap => false,
                 // Non-return terminators (Branch, CondBranch, Switch, etc.) are fine
                 _ => true,
             }
@@ -1394,7 +1396,7 @@ mod may_not_return_tests {
     fn a_constant_return_behind_a_trap_is_not_the_value_of_the_call() {
         let check = vec![
             block(0, either(1, 2)),
-            block(1, Terminator::Unreachable),
+            block(1, Terminator::Trap),
             block(2, zero()),
         ];
         assert!(call_survives(IrType::I32, check));

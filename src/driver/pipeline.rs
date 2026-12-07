@@ -3786,7 +3786,7 @@ impl Driver {
                         worklist.push(*default);
                         worklist.extend(cases.iter().map(|(_, target)| *target));
                     }
-                    Terminator::Return(_) | Terminator::Unreachable => {}
+                    Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
                 }
             }
             for block in &func.blocks {
@@ -4692,7 +4692,7 @@ impl Driver {
                                 }
                             }
                         }
-                        Terminator::Return(_) | Terminator::Unreachable => {}
+                        Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
                     }
                 }
             }

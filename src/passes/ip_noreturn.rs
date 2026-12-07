@@ -143,7 +143,7 @@ fn terminator_targets(term: &Terminator) -> Vec<BlockId> {
         Terminator::Switch { cases, default, .. } => std::iter::once(*default)
             .chain(cases.iter().map(|&(_, label)| label))
             .collect(),
-        Terminator::Return(_) | Terminator::Unreachable => Vec::new(),
+        Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => Vec::new(),
     }
 }
 

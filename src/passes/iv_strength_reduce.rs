@@ -304,7 +304,7 @@ fn ivsr_cfg_shape(func: &IrFunction) -> IvsrCfgShape {
             .blocks
             .iter()
             .map(|block| match &block.terminator {
-                Terminator::Return(_) | Terminator::Unreachable => Vec::new(),
+                Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => Vec::new(),
                 Terminator::Branch(label) => vec![*label],
                 Terminator::CondBranch {
                     true_label,

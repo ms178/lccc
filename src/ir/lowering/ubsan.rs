@@ -1,7 +1,7 @@
 //! Trap-mode UndefinedBehaviorSanitizer (`-fsanitize=undefined` +
 //! `-fsanitize-trap=...` / `-fsanitize-undefined-trap-on-error`, `MB-07c`).
 //!
-//! All checks emit inline SSA branch guards to cold `Terminator::Unreachable`
+//! All checks emit inline SSA branch guards to cold `Terminator::Trap`
 //! blocks (`ud2` on x86-64/i686, `brk #0` on AArch64, `unimp` on RISC-V) with
 //! zero runtime library calls (`__ubsan_handle_*` is never referenced), making
 //! trap-mode UBSan safe in freestanding / Linux kernel builds as well as
@@ -204,7 +204,7 @@ impl Lowerer {
                 || (!self.wrap_signed_overflow && self.ubsan_active(UbsanFlags::SIGNED_OVERFLOW)))
     }
 
-    /// Emit a cold hardware trap branch (`if (bad != 0) unreachable;`).
+    /// Emit a cold hardware trap branch (`if (bad != 0) trap;`).
     pub(super) fn emit_ubsan_trap_if(&mut self, bad_cond: Value) {
         let ok_label = self.fresh_label();
         let trap_label = self.fresh_label();
@@ -214,7 +214,7 @@ impl Lowerer {
             false_label: ok_label,
         });
         self.start_block(trap_label);
-        self.terminate(Terminator::Unreachable);
+        self.terminate(Terminator::Trap);
         self.start_block(ok_label);
     }
 

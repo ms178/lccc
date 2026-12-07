@@ -1172,7 +1172,7 @@ fn get_successor_labels(term: &Terminator) -> Vec<BlockId> {
             }
             targets
         }
-        Terminator::Return(_) | Terminator::Unreachable => Vec::new(),
+        Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => Vec::new(),
     }
 }
 

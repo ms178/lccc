@@ -226,7 +226,7 @@ fn for_each_terminator_target(term: &Terminator, mut f: impl FnMut(BlockId)) {
                 }
             }
         }
-        Terminator::Return(_) | Terminator::Unreachable => {}
+        Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
     }
 }
 
@@ -275,8 +275,9 @@ fn simplify_redundant_cond_branches(func: &mut IrFunction) -> usize {
 }
 
 /// Fold a conditional branch when exactly one successor is an empty
-/// `Unreachable` block. Reaching an `Unreachable` terminator has no defined
-/// continuation, so only the other arm can contribute to a defined execution.
+/// `Unreachable` block. That terminator represents undefined behavior, not an
+/// explicit trap: only the other arm can contribute to a defined execution.
+/// Observable traps use `Terminator::Trap` and are deliberately not folded.
 ///
 /// The deliberately narrow empty-block requirement avoids moving or deleting
 /// instructions, PHIs, or inline-assembly statements as part of this CFG edit.
@@ -2200,6 +2201,23 @@ mod tests {
             );
             assert!(violations.is_empty(), "{violations:?}");
         }
+    }
+
+    #[test]
+    fn conditional_edge_to_explicit_trap_is_not_pruned() {
+        let mut func = parameterized_conditional(true, Vec::new());
+        func.blocks[1].terminator = Terminator::Trap;
+
+        assert_eq!(simplify_cfg(&mut func), 0);
+        assert!(matches!(
+            &func.blocks[0].terminator,
+            Terminator::CondBranch {
+                true_label: BlockId(1),
+                false_label: BlockId(2),
+                ..
+            }
+        ));
+        assert!(matches!(func.blocks[1].terminator, Terminator::Trap));
     }
 
     #[test]

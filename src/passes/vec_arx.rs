@@ -2618,7 +2618,7 @@ fn retarget_terminator(t: &mut Terminator, from: u32, to: u32) {
                 fix(b);
             }
         }
-        Terminator::Return(_) | Terminator::Unreachable => {}
+        Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
     }
 }
 
@@ -2646,7 +2646,7 @@ fn terminator_targets(t: &Terminator) -> Vec<u32> {
         Terminator::IndirectBranch {
             possible_targets, ..
         } => possible_targets.iter().map(|b| b.0).collect(),
-        Terminator::Return(_) | Terminator::Unreachable => Vec::new(),
+        Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => Vec::new(),
     }
 }
 

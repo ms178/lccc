@@ -88,6 +88,7 @@ pub fn cfg_fingerprint(name: &str, unit: &str, f: &IrFunction) -> u64 {
             }
             Terminator::Return(_) => hb(&mut h, 5),
             Terminator::Unreachable => hb(&mut h, 6),
+            Terminator::Trap => hb(&mut h, 7),
         }
     }
     h

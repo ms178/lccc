@@ -561,7 +561,10 @@ fn redirect(term: &mut Terminator, from: BlockId, to: BlockId) {
             cases.iter_mut().for_each(|(_, target)| swap(target));
             swap(default);
         }
-        Terminator::IndirectBranch { .. } | Terminator::Return(_) | Terminator::Unreachable => {}
+        Terminator::IndirectBranch { .. }
+        | Terminator::Return(_)
+        | Terminator::Unreachable
+        | Terminator::Trap => {}
     }
 }
 

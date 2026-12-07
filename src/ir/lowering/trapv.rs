@@ -19,7 +19,7 @@ pub enum TrivialAutoVarInit {
 }
 
 impl Lowerer {
-    /// Emit a cold trap branch (`if (ovf != 0) { abort(); unreachable; }`) for `-ftrapv`.
+    /// Emit a cold trap branch (`if (ovf != 0) { trap; }`) for `-ftrapv`.
     ///
     /// Uses inline SSA arithmetic on the hot fall-through path (matching Clang's
     /// inline overflow check performance rather than GCC's out-of-line
@@ -49,7 +49,7 @@ impl Lowerer {
                 },
             });
         }
-        self.terminate(Terminator::Unreachable);
+        self.terminate(Terminator::Trap);
         self.start_block(ok_label);
     }
 
@@ -288,7 +288,7 @@ impl Lowerer {
                             },
                         });
                     }
-                    self.terminate(Terminator::Unreachable);
+                    self.terminate(Terminator::Trap);
                     self.start_block(done_bb);
                     res
                 }

@@ -171,7 +171,7 @@ fn predecessors(func: &IrFunction, label: BlockId) -> Option<Vec<BlockId>> {
                     preds.push(b.label);
                 }
             }
-            Terminator::Return(_) | Terminator::Unreachable => {}
+            Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
             _ => return None,
         }
     }

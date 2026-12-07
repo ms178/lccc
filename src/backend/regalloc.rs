@@ -14285,7 +14285,7 @@ fn collect_i686_scratch_hazard_points_refined(
             Terminator::CondBranch { .. } => (false, true),
             Terminator::Switch { .. } => (false, true),
             Terminator::IndirectBranch { .. } => (false, false),
-            Terminator::Unreachable => (true, true),
+            Terminator::Unreachable | Terminator::Trap => (true, true),
         };
         if !t_ecx_clean {
             ecx.push(point);
@@ -14316,8 +14316,8 @@ fn collect_i686_scratch_hazard_points_refined(
 /// the emitted code provably does not use %eax as scratch. On i686 that set
 /// is tiny — every binop/cast/load/store/call/div/asm stages through %eax —
 /// so this is a WHITELIST of the emitters known to leave %eax untouched:
-///   * `Phi`               — emits no code;
-///   * `Branch`/`Unreachable` terminators — emit no code.
+///   * `Phi` and `Branch` — emit no code;
+///   * `Unreachable` and `Trap` — emit `ud2`, which does not touch %eax.
 /// Everything else (including `Return` — its operand staging writes %eax —
 /// `CondBranch`/`Switch` condition consumption, copies, GEP/GlobalAddr/
 /// LabelAddr materialisation, and all ALU/memory ops) is a hazard point.
@@ -14338,7 +14338,7 @@ fn collect_i686_eax_hazard_points(func: &IrFunction) -> Vec<u32> {
         }
         if !matches!(
             &block.terminator,
-            Terminator::Branch(_) | Terminator::Unreachable
+            Terminator::Branch(_) | Terminator::Unreachable | Terminator::Trap
         ) {
             hazards.push(point);
         }

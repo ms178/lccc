@@ -271,7 +271,7 @@ fn collect_case_blocks(
             Terminator::Switch { .. } | Terminator::IndirectBranch { .. } => {
                 return None;
             }
-            Terminator::Return(_) | Terminator::Unreachable => {}
+            Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
         }
     }
 
@@ -519,7 +519,10 @@ fn visit_terminator_uses(term: &Terminator, mut f: impl FnMut(Value, IrType)) {
                 f(*v, IrType::Ptr);
             }
         }
-        Terminator::Return(None) | Terminator::Branch(_) | Terminator::Unreachable => {}
+        Terminator::Return(None)
+        | Terminator::Branch(_)
+        | Terminator::Unreachable
+        | Terminator::Trap => {}
     }
 }
 
@@ -1440,6 +1443,7 @@ fn remap_terminator(
             possible_targets: possible_targets.iter().map(|bid| remap_bid(*bid)).collect(),
         },
         Terminator::Unreachable => Terminator::Unreachable,
+        Terminator::Trap => Terminator::Trap,
     }
 }
 

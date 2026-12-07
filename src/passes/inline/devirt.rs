@@ -68,7 +68,7 @@ fn terminator_targets_block(term: &Terminator, target: BlockId) -> bool {
         Terminator::IndirectBranch {
             possible_targets, ..
         } => possible_targets.contains(&target),
-        Terminator::Return(_) | Terminator::Unreachable => false,
+        Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => false,
     }
 }
 

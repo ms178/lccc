@@ -604,7 +604,7 @@ fn prove_lockstep_equal(
                     );
                 }
             }
-            Terminator::Return(_) | Terminator::Unreachable => {}
+            Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
             Terminator::IndirectBranch { .. } => {
                 // Indirect control flow may target any block in the loop;
                 // fail closed rather than missing active edges.

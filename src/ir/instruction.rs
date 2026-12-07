@@ -1055,8 +1055,16 @@ pub enum Terminator {
         ty: IrType,
     },
 
-    /// Unreachable (e.g., after noreturn call)
+    /// No defined continuation (e.g. after `__builtin_unreachable` or a
+    /// noreturn call that returns contrary to its contract). The backend may
+    /// emit a trap as a fail-closed implementation, but optimizers may treat
+    /// execution here as undefined.
     Unreachable,
+
+    /// An explicit, observable hardware trap (e.g. `__builtin_trap`, trap-mode
+    /// UBSan, or `-ftrapv`). Unlike `Unreachable`, this must not be optimized
+    /// away merely because it has no successor.
+    Trap,
 }
 
 // === Instruction impl: dest, result_type, value visitors ===
@@ -1856,7 +1864,7 @@ impl Terminator {
             Terminator::IndirectBranch {
                 possible_targets, ..
             } => possible_targets.iter().copied().for_each(f),
-            Terminator::Return(_) | Terminator::Unreachable => {}
+            Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
         }
     }
 
@@ -1872,7 +1880,7 @@ impl Terminator {
             Terminator::CondBranch { cond, .. }
             | Terminator::IndirectBranch { target: cond, .. }
             | Terminator::Switch { val: cond, .. } => f(cond),
-            Terminator::Branch(_) | Terminator::Unreachable => {}
+            Terminator::Branch(_) | Terminator::Unreachable | Terminator::Trap => {}
         }
     }
 

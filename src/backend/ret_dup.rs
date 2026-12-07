@@ -205,7 +205,7 @@ fn targets(term: &Terminator, label: BlockId) -> bool {
         Terminator::Switch { cases, default, .. } => {
             *default == label || cases.iter().any(|(_, t)| *t == label)
         }
-        Terminator::Return(_) | Terminator::Unreachable => false,
+        Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => false,
     }
 }
 

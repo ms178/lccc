@@ -1077,7 +1077,10 @@ fn rewrite_terminator_operands(t: &mut Terminator, f: &mut dyn FnMut(&mut Operan
         Terminator::CondBranch { cond, .. } => f(cond),
         Terminator::IndirectBranch { target, .. } => f(target),
         Terminator::Switch { val, .. } => f(val),
-        Terminator::Return(None) | Terminator::Branch(_) | Terminator::Unreachable => {}
+        Terminator::Return(None)
+        | Terminator::Branch(_)
+        | Terminator::Unreachable
+        | Terminator::Trap => {}
     }
 }
 
@@ -1089,7 +1092,10 @@ fn terminator_uses_any(t: &Terminator, vals: &[Value; 16]) -> bool {
         Terminator::CondBranch { cond, .. } => hit(cond),
         Terminator::IndirectBranch { target, .. } => hit(target),
         Terminator::Switch { val, .. } => hit(val),
-        Terminator::Return(None) | Terminator::Branch(_) | Terminator::Unreachable => false,
+        Terminator::Return(None)
+        | Terminator::Branch(_)
+        | Terminator::Unreachable
+        | Terminator::Trap => false,
     }
 }
 
