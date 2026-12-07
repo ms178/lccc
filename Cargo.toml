@@ -11,7 +11,7 @@ version = "0.1.0"
 # syntax compiling -- the opposite of that intent.
 #
 # What replaces the guarantee is not "untested": the pinned toolchain is still
-# stated once, in scripts/ci_local.sh (1.99.1), and the hosted `build`,
+# stated once, in scripts/ci_local.sh (1.100.1), and the hosted `build`,
 # `debug`, `clippy` and `rustfmt` lanes all run `--locked` against it, so a
 # Cargo.lock that does not resolve on current Rust still fails loudly.
 # scripts/check_toolchain_cache_freshness.py fails if this key comes back.

@@ -2,7 +2,7 @@
 
 `cache-lock.json` pins content-addressed Rust and Clang release assets on the
 existing `harness-cache-4` release. `agent-cache-lock.json` pins the immutable
-`harness-cache-9` tag, its commit/tree/CACHE.json hashes and each tool archive.
+`harness-cache-4` tag, its commit/tree/CACHE.json hashes and each tool archive.
 These are restoration inputs, not disposable measurement dumps.
 
 ## One Clang revision and one slice
@@ -51,7 +51,7 @@ identity, plus live CI/local selections. Its online mode separately checks
 upstream releases. The release-only publisher reuses the reviewed Clang tag
 archive verbatim instead of repacking an installation with extra cache markers.
 
-Other current tools remain GCC 16.2.0, Rust 1.99.1, GDB 18.1 (`-march=haswell`),
+Other current tools remain GCC 16.2.0, Rust 1.100.1, GDB 18.1 (`-march=haswell`),
 binutils 2.47, mold 3.0.0, QEMU user 11.1.3, kernel relocs v7.3.1 and Arm A64
 ISA XML 2026-09, plus the bookworm runtime snapshot. ICX 2026.2 and Valgrind
 3.28.0 have their own enforcing provisioners. The repository tracks Rust stable

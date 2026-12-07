@@ -19,12 +19,12 @@ idempotent: a verified prefix is reused, never re-downloaded.
 
 Pins (all hashes are content, not version labels):
 
-* Rust 1.99.1, the official ``rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz``
+* Rust 1.100.1, the official ``rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz``
   distribution, stored as three 90 MiB chunks in ``kelexine/rust-toolchain``
-  at ``toolchains/1.99.1/``.  Reassembled SHA-256:
+  at ``toolchains/1.100.1/``.  Reassembled SHA-256:
   231fcae47ee950621374725b5fc3b5441d2fbda2955ac45dd7dc816d8876cfe7
-  (that repository's own ``rust-1.99.1.tar.xz.sha256``).  The cache-lock
-  release asset ``harness-cache-4/rust-1.99.1-2876…tar.xz`` is the same
+  (that repository's own ``rust-1.100.1.tar.xz.sha256``).  The cache-lock
+  release asset ``harness-cache-4/rust-1.100.1-2876…tar.xz`` is the same
   toolchain but a different archive layout; the blob route is used because
   release assets are unreachable here.
 * GCC 16.2.0 relocatable prefix from ``ms178/lccc`` tag ``harness-cache-1``,
@@ -76,7 +76,7 @@ RUST_CHUNKS = (
 )
 RUST_SHA256 = "231fcae47ee950621374725b5fc3b5441d2fbda2955ac45dd7dc816d8876cfe7"
 RUST_REPO = "kelexine/rust-toolchain"
-RUST_VERSION = "1.99.1"
+RUST_VERSION = "1.100.1"
 
 GCC_BLOB = "0612f4c9bb3e5cfdf0d5326529caa183132b71a4"
 GCC_SHA256 = "4fa6af4f6b29991e31631af18d83964a69caa9daf3f78546d4dc30f39880cd8a"

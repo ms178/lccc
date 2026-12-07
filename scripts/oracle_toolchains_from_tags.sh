@@ -16,7 +16,7 @@
 # to be run.
 #
 # `harness-cache-1` carries GCC/binutils, verified against its manifest.
-# Rust 1.99.1 uses engineering/toolchains/cache-lock.json, whose reviewed
+# Rust 1.100.1 uses engineering/toolchains/cache-lock.json, whose reviewed
 # hashes describe content-addressed release assets. No source tag is
 # relabelled. Two packages moved OFF tag/lock transport onto digest-pinned
 # upstream installers, because a main-branch patch cannot re-issue a release
@@ -89,7 +89,7 @@ OFFLINE=0
 # different version is a provisioning error, not a new default.
 GCC_VERSION=16.2.0
 CLANG_VERSION=23.1.7
-RUST_VERSION=1.99.1
+RUST_VERSION=1.100.1
 MOLD_VERSION=3.0.0
 BINUTILS_VERSION=2.47
 GDB_VERSION=18.1

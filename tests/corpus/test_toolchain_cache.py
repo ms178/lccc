@@ -49,8 +49,8 @@ class ToolchainCache(unittest.TestCase):
 
     def entry(self):
         sha = 'a' * 64
-        return {'version': '1.99.1', 'sha256': sha,
-                'url': f'https://github.com/ms178/lccc/releases/download/harness-cache-4/rust-1.99.1-{sha}.tar.xz'}
+        return {'version': '1.100.1', 'sha256': sha,
+                'url': f'https://github.com/ms178/lccc/releases/download/harness-cache-4/rust-1.100.1-{sha}.tar.xz'}
 
     def test_version_digest_and_origin_are_independent_requirements(self):
         cache.validate(self.entry(), 'rust')
@@ -102,9 +102,9 @@ class ToolchainCache(unittest.TestCase):
             entry = self.entry()
             entry['sha256'] = hashlib.sha256(archive.read_bytes()).hexdigest()
             entry['url'] = (f'https://github.com/ms178/lccc/releases/download/harness-cache-4/'
-                            f'rust-1.99.1-{entry["sha256"]}.tar.xz')
+                            f'rust-1.100.1-{entry["sha256"]}.tar.xz')
             archive.rename(downloads / entry['url'].rsplit('/', 1)[1])
-            target = root / 'rust-1.99.1'
+            target = root / 'rust-1.100.1'
             def verify_staged(staging, name):
                 self.assertFalse(target.exists())
                 self.assertEqual(stat.S_IMODE(staging.stat().st_mode), 0o700)
@@ -159,7 +159,7 @@ class OfflineCombinedInstaller(unittest.TestCase):
                     identities = {'gcc-16.2.0/bin/gcc-16': 'gcc-16 (GCC) 16.2.0',
                                   'clang-23.1.7/bin/clang-23': 'clang version 23.1.7 (fixture)',
                                   'bin/mold': 'mold 3.0.0',
-                                  'rust-1.99.1/bin/rustc': 'rustc 1.99.1 (fixture)',
+                                  'rust-1.100.1/bin/rustc': 'rustc 1.100.1 (fixture)',
                                   # The pinned gdb oracle is part of the
                                   # offline contract now; derive its version
                                   # from the installer so this fixture cannot

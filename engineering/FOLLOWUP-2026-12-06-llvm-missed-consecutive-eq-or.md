@@ -184,10 +184,26 @@ corrections noted below.
 
 ## Current application status
 
-- The change is based on current `main` at `c3c1562` and passed both Git's
-  strict apply check and GNU `patch --fuzz=0`.
-- Static review additionally fixed the mixed-run range temporary when operand
-  and carrier types match, and interprets high-bit U64 constants in their
-  unsigned ring.
-- No compilation or tests were run during this application; CI is the
-  validation gate for the final state.
+- Re-based onto latest `ms178/lccc` main (`03ea4c4b1`, which merged PR #1240
+  plus new upstream BMI1/F16C work). Zero merge conflicts.
+- **`fold_consecutive_eq_or` signedness hardening** (commit `b05d426af`):
+  the `[sing]` arm now rejects `cty != *ty` -- mixing a U32 range comparison
+  into an `Or` at a different carrier produces a type-inconsistent
+  instruction. Regression test added.
+- **Rust 1.99.1 -> 1.100.1** bulk update across all operational files
+  (scripts, `cache-lock.json`, `agent-cache-lock.json`, `Cargo.toml`, test
+  fixtures). Published release tags (`harness-cache-4` / `harness-cache-9`)
+  unchanged. Toolchain cache tests: **26 passed**.
+- **Subset-lattice mask fold** (commits `eeb94114a` + `95f8fe48e`):
+  `(x == c0) | (x == c1) | ...` where the constants form a COMPLETE subset
+  lattice of bit-mask `M` collapses to `(x & ~M) == 0`. The De Morgan dual
+  `(x != c0) & (x != c1) & ...` collapses to `(x & ~M) != 0`. Oracle-verified
+  against GCC 16.2.0 and Clang 23.1.7 (both emit 4 instructions for the
+  4-constant pattern). 12 regression tests with exhaustive evaluation.
+- **Multi-way predicate merge chaining** (commit `f66bd1747`): verified that
+  `(a != 0) | (b != 0) | (c != 0)` chains through successive binary merges
+  into `(a | b | c) != 0`. Regression test added.
+- rustfmt clean on all modified files. CI is the compilation/test validation
+  gate (sandbox RAM ~1.9 GiB cannot type-check the full compiler crate).
+- Oracles secured: **GCC 16.2.0** and **Clang 23.1.7** both working. ICX
+  2026.2 not fetchable (apt-provisioned; direct download 403 Forbidden).

@@ -29,10 +29,10 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     # --verify-tag below never creates or moves a Git ref.
     run("gh", "api", f"repos/{REPO}/git/ref/tags/{TAG}")
-    rustc = Path(run("rustup", "which", "--toolchain", "1.99.1", "rustc"))
+    rustc = Path(run("rustup", "which", "--toolchain", "1.100.1", "rustc"))
     rust = rustc.parent.parent
     clang = Path(os.environ["LCCC_CLANG_ORACLE_PREFIX"]).resolve()
-    assert run(str(rustc), "--version").split()[1] == "1.99.1"
+    assert run(str(rustc), "--version").split()[1] == "1.100.1"
     assert run(str(clang / "bin/clang"), "-dumpversion") == "23.1.7"
     if subprocess.run(["gh", "release", "view", TAG, "--repo", REPO],
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
@@ -41,7 +41,7 @@ def main():
                         "--notes", "Content-addressed toolchain assets. The existing transport tag is unchanged."], check=True)
     lock = {"schema": 1, "repository": REPO, "tag": TAG, "tools": {}}
     for name, version, root, binary, arguments in (
-        ("rust", "1.99.1", rust, "bin/rustc", ["--version"]),
+        ("rust", "1.100.1", rust, "bin/rustc", ["--version"]),
         ("clang", "23.1.7", clang, "bin/clang", ["-dumpversion"]),
     ):
         archive = output / f"{name}-{version}.tar.xz"

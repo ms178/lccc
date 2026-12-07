@@ -3551,8 +3551,13 @@ fn queue_consecutive_eq_or(
 ) -> bool {
     let fresh = Value(*next_value_id);
     let fresh2 = Value(next_value_id.saturating_add(1));
+    // Try the consecutive-equality range merge first; it handles arithmetic
+    // progressions. If that declines, try the subset-lattice mask fold,
+    // which handles combinatorial bit-mask patterns like
+    // `(x==0)|(x==4)|(x==8)|(x==12)` -> `(x & ~12) == 0`.
     let Some((prelude, result)) =
         predicate::fold_consecutive_eq_or(inst, defs, use_counts, fresh, fresh2)
+            .or_else(|| predicate::fold_eq_or_mask(inst, defs, use_counts, fresh, fresh2))
     else {
         return false;
     };

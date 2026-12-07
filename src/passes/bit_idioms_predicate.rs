@@ -650,7 +650,14 @@ pub(crate) fn fold_consecutive_eq_or(
         }
         // One range run and one singleton: reuse the singleton's comparison
         // and disjoin it with the range result at the original carrier.
+        // The singleton's comparison is emitted at `cty` (unsigned); mixing it
+        // into an `Or` at a different carrier would produce a type-inconsistent
+        // instruction. Unlike the `[]` arm, there is no cast fallback here, so
+        // decline when the signedness (or any other type mismatch) differs.
         [sing] => {
+            if cty != *ty {
+                return None;
+            }
             let sing_dest = *sing;
             let or = Instruction::BinOp {
                 dest: *dest,
@@ -663,5 +670,262 @@ pub(crate) fn fold_consecutive_eq_or(
         }
         // The guard above caps singletons at one; anything else declines.
         _ => None,
+    }
+}
+
+/// Flatten one side of an `And` into inequality leaves over one value.
+///
+/// The mirror of [`flatten_eq_or`]: walks an `And` tree collecting every
+/// `Cmp { op: Ne, lhs: Value(x), rhs: Const(c) }` leaf. All leaves must test
+/// the same operand `x` at the same unsigned scalar type. Same-width integer
+/// casts of boolean leaves are transparent (a `0`/`1` value keeps its
+/// zero-ness through any integer cast). Range predicates are NOT accepted:
+/// a `Ne` test against a non-zero constant has no interval form.
+fn flatten_ne_and(
+    op: Operand,
+    defs: &[Option<Instruction>],
+) -> Option<(Value, IrType, Vec<(Value, u64, u64)>)> {
+    let Operand::Value(root) = op else {
+        return None;
+    };
+    let mut pending = vec![root];
+    let mut visited = HashSet::new();
+    let mut common_operand = None;
+    let mut leaves = Vec::new();
+
+    while let Some(value) = pending.pop() {
+        if visited.contains(&value.0) {
+            continue;
+        }
+        if visited.len() >= MAX_OR_TREE_NODES {
+            return None;
+        }
+        let inst = defs.get(value.0 as usize).and_then(Option::as_ref)?;
+        visited.insert(value.0);
+        match inst {
+            Instruction::Cmp {
+                dest,
+                op: IrCmpOp::Ne,
+                lhs: Operand::Value(x),
+                rhs: Operand::Const(c),
+                ty,
+            } if *dest == value
+                && matches!(ty, IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64) =>
+            {
+                let constant = const_in_ring(Operand::Const(*c), ty.size() * 8)?;
+                if let Some((old_x, old_ty)) = common_operand {
+                    if old_x != *x || old_ty != *ty {
+                        return None;
+                    }
+                } else {
+                    common_operand = Some((*x, *ty));
+                }
+                leaves.push((*dest, constant, constant));
+            }
+            Instruction::BinOp {
+                dest,
+                op: IrBinOp::And,
+                lhs: Operand::Value(lhs),
+                rhs: Operand::Value(rhs),
+                ty,
+            } if *dest == value && ty.is_integer() => {
+                pending.push(*rhs);
+                pending.push(*lhs);
+            }
+            Instruction::Cast {
+                dest,
+                src: Operand::Value(src),
+                from_ty,
+                to_ty,
+            } if *dest == value
+                && from_ty.is_integer()
+                && to_ty.is_integer()
+                && from_ty.size() == to_ty.size() =>
+            {
+                pending.push(*src);
+            }
+            _ => return None,
+        }
+    }
+
+    let (x, cty) = common_operand?;
+    Some((x, cty, leaves))
+}
+
+/// Does the sorted, deduplicated set of constants form the COMPLETE subset
+/// lattice of some bit-mask `M`?
+///
+/// A complete subset lattice of `M` is the set of all values `s` with
+/// `s & ~M == 0` — every subset of the bits set in `M`. There are exactly
+/// `2^popcount(M)` such values. When a disjunction of equality tests
+/// covers ALL of them, the test "x is one of these constants" is
+/// equivalent to "every set bit of x lies within M", i.e. `(x & ~M) == 0`.
+///
+/// The check is: (1) `M` is the bitwise union of all constants, (2) every
+/// constant is a subset of `M`, and (3) the count equals `2^popcount(M)`.
+/// If all three hold, the constants are distinct subsets of `M` and there
+/// are exactly as many as the lattice has, so they ARE the lattice.
+///
+/// Returns `Some(M)` when the lattice is complete, `None` otherwise.
+fn subset_lattice_mask(constants: &[u64]) -> Option<u64> {
+    if constants.is_empty() {
+        return None;
+    }
+    let m: u64 = constants.iter().fold(0u64, |acc, &c| acc | c);
+    let popcount = m.count_ones() as usize;
+    // `2^popcount` must fit in the constant count; reject overflow.
+    let lattice_size = 1u64.checked_shl(popcount as u32)?;
+    if constants.len() as u64 != lattice_size {
+        return None;
+    }
+    for &c in constants {
+        // Every constant must be a subset of M: no bit outside M.
+        if c & !m != 0 {
+            return None;
+        }
+    }
+    Some(m)
+}
+
+/// `(x == c0) | (x == c1) | ... | (x == cn)` where the constants form a
+/// complete subset lattice of mask `M` collapses to `(x & ~M) == 0`.
+///
+/// This is the multi-point generalization of the consecutive-equality range
+/// merge. The range merge handles constants that are consecutive integers
+/// (an arithmetic progression); this fold handles constants that are all
+/// subsets of a bit-mask (a combinatorial lattice). Both are the same fact
+/// about a disjunction of equality tests: the disjunction is true exactly
+/// when x belongs to the set, and when that set has a compact bit-level
+/// description, a single AND + comparison replaces the disjunction.
+///
+/// GCC 16.2 and Clang 23.1.7 both recognise this pattern:
+/// `(x == 0) | (x == 4) | (x == 8) | (x == 12)` emits
+/// `andl $-13, %edi; sete %al` (GCC) / `testl $-13, %edi; sete %al` (Clang)
+/// — 4 instructions against the 12 the naive disjunction costs.
+///
+/// The rewrite is restricted to unsigned scalar carriers (same guard as the
+/// range merge: the `~M` constant and the `0`/`1` result are bit-identical
+/// at the operand width). A signed carrier would need the same signedness
+/// cast the range merge's `[]` arm applies.
+///
+/// Also handles the De Morgan dual: `(x != c0) & (x != c1) & ...` where the
+/// constants form a complete subset lattice of mask `M` collapses to
+/// `(x & ~M) != 0`. GCC 16.2 and Clang 23.1.7 both emit
+/// `andl $-13, %edi; setne %al` / `testl $-13, %edi; setne %al` for
+/// `(x!=0)&(x!=4)&(x!=8)&(x!=12)`.
+pub(crate) fn fold_eq_or_mask(
+    inst: &Instruction,
+    defs: &[Option<Instruction>],
+    _use_counts: &[u32],
+    fresh: Value,
+    fresh2: Value,
+) -> Option<(Vec<Instruction>, Instruction)> {
+    // Both polarities share the same structure: a bitwise tree of
+    // comparison leaves against one operand. `Or` pairs with `Eq`; `And`
+    // pairs with `Ne`.
+    let (tree_op, cmp_op) = match inst {
+        Instruction::BinOp {
+            op: IrBinOp::Or, ..
+        } => (IrBinOp::Or, IrCmpOp::Eq),
+        Instruction::BinOp {
+            op: IrBinOp::And, ..
+        } => (IrBinOp::And, IrCmpOp::Ne),
+        _ => return None,
+    };
+    let Instruction::BinOp {
+        dest,
+        op,
+        lhs,
+        rhs,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if *op != tree_op || !ty.is_integer() {
+        return None;
+    }
+    // Flatten both sides with the polarity-appropriate walker.
+    let (x, cty, mut leaves) = match tree_op {
+        IrBinOp::Or => {
+            let (x1, cty1, l1) = flatten_eq_or(*lhs, defs)?;
+            let (x2, cty2, l2) = flatten_eq_or(*rhs, defs)?;
+            if x1 != x2 || cty1 != cty2 {
+                return None;
+            }
+            let mut l = l1;
+            l.extend(l2);
+            (x1, cty1, l)
+        }
+        IrBinOp::And => {
+            let (x1, cty1, l1) = flatten_ne_and(*lhs, defs)?;
+            let (x2, cty2, l2) = flatten_ne_and(*rhs, defs)?;
+            if x1 != x2 || cty1 != cty2 {
+                return None;
+            }
+            let mut l = l1;
+            l.extend(l2);
+            (x1, cty1, l)
+        }
+        _ => return None,
+    };
+    if !matches!(cty, IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64) {
+        return None;
+    }
+    if cty.size() != ty.size() {
+        return None;
+    }
+    if leaves.len() < 2 {
+        return None;
+    }
+
+    // Sort and deduplicate. The mask fold needs all constants to be
+    // singletons (low == high); a range leaf would mean the constants are
+    // not a pure subset lattice.
+    leaves.sort_by_key(|leaf| (leaf.1, leaf.2));
+    leaves.dedup_by_key(|leaf| (leaf.1, leaf.2));
+    if leaves.len() < 2 {
+        return None;
+    }
+    // Collect the constants and verify they are all singletons.
+    let mut constants = Vec::with_capacity(leaves.len());
+    for &(_, low, high) in &leaves {
+        if low != high {
+            return None; // A range leaf is not a subset-lattice constant.
+        }
+        constants.push(low);
+    }
+
+    let mask = subset_lattice_mask(&constants)?;
+    let bits = cty.size() * 8;
+    let ring_mask: u64 = u64::MAX >> (64 - bits);
+    let not_mask = ring_mask ^ mask;
+
+    let and_inst = Instruction::BinOp {
+        dest: fresh,
+        op: IrBinOp::And,
+        lhs: Operand::Value(x),
+        rhs: Operand::Const(IrConst::from_i64(not_mask as i64, cty)),
+        ty: cty,
+    };
+    let cmp_dest = if cty == *ty { *dest } else { fresh2 };
+    let cmp = Instruction::Cmp {
+        dest: cmp_dest,
+        op: cmp_op,
+        lhs: Operand::Value(fresh),
+        rhs: Operand::Const(IrConst::from_i64(0, cty)),
+        ty: cty,
+    };
+    if cty == *ty {
+        Some((vec![and_inst], cmp))
+    } else {
+        // Re-tag the `0`/`1` result at the disjunction's carrier.
+        let cast = Instruction::Cast {
+            dest: *dest,
+            src: Operand::Value(fresh2),
+            from_ty: cty,
+            to_ty: *ty,
+        };
+        Some((vec![and_inst, cmp], cast))
     }
 }
