@@ -6412,12 +6412,17 @@ fn unsettled_x86_requirement(module: &crate::ir::module::IrModule) -> Option<Str
         .collect();
     let names: Vec<&str> = missing.iter().map(|f| f.name()).collect();
     let flags: Vec<String> = names.iter().map(|n| format!("-m{n}")).collect();
+    // `first_use` is the subject already, quoted as written or "the intrinsic".
+    let subject = needs
+        .first_use
+        .clone()
+        .unwrap_or_else(|| format!("`{}`", unsettled.name));
     Some(format!(
-        "in function '{}': `{}` requires {} ({}), which the requested target does not \
+        "in function '{}': {} requires {} ({}), which the requested target does not \
          have; inlining failed in call to 'always_inline' '{}': target specific option \
          mismatch",
         site.name,
-        needs.first_use.as_deref().unwrap_or(&unsettled.name),
+        subject,
         names.join(", "),
         flags.join(" "),
         unsettled.name,

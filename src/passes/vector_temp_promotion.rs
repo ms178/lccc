@@ -99,9 +99,10 @@ fn temp_result_width(op: IntrinsicOp) -> Option<usize> {
     match op {
         CvtPs2Ep32_128 | CvtEp32ToPs128 | CvttPs2Ep32_128 | CvtPs2Pd128 | CvtPd2Ps128
         | CvtPd2Ep32_128 | CvtEp32ToPd128 | CvttPd2Ep32_128 | CvtPd2Ps256 | CvtPd2Ep32_256
-        | CvttPd2Ep32_256 => Some(16),
+        | CvttPd2Ep32_256 | CvtPh2Ps128 | CvtPs2Ph128 | CvtPs2Ph256 => Some(16),
         CvtPs2Ep32_256 | CvtEp32ToPs256 | CvttPs2Ep32_256 | CvtPs2Pd256 | CvtEp32ToPd256
-        | CvtPd2Ps512 | CvtPd2Ep32_512 | CvttPd2Ep32_512 | Cast512to256 | VpermilPd256 => Some(32),
+        | CvtPd2Ps512 | CvtPd2Ep32_512 | CvttPd2Ep32_512 | Cast512to256 | VpermilPd256
+        | CvtPh2Ps256 => Some(32),
         Loadu512 | CvtPs2Pd512 | CvtEp32_2Ps512 | CvtPs2Ep32_512 | CvttPs2Ep32_512
         | CvtEp32_2Pd512 | Zext128to512 | Cast128to512 | Cast256to512 => Some(64),
         _ => op.vector_result_width().map(|width| width as usize),
@@ -164,14 +165,18 @@ pub(crate) fn pointer_vector_arg_width(op: IntrinsicOp, index: usize) -> Option<
         | O::CvttSd2Si128
         | O::CvtPs2Pd256
         | O::CvtEp32ToPd256
+        | O::CvtPh2Ps256
         | O::Zext128to512
-        | O::Cast128to512 => return (index == 0).then_some(16),
+        | O::Cast128to512
+        | O::CvtPh2Ps128
+        | O::CvtPs2Ph128 => return (index == 0).then_some(16),
         O::CvtPs2Ep32_256
         | O::CvtEp32ToPs256
         | O::CvttPs2Ep32_256
         | O::CvtPd2Ps256
         | O::CvtPd2Ep32_256
         | O::CvttPd2Ep32_256
+        | O::CvtPs2Ph256
         | O::CvtPs2Pd512
         | O::CvtEp32_2Pd512
         | O::Cast256to512
@@ -1038,6 +1043,7 @@ pub(crate) fn register_operand_arg_width(op: IntrinsicOp, index: usize) -> Optio
         | O::StoreuPd256
         | O::Extracti128
         | O::Vextractf128
+        | O::CvtPs2Ph256
         | O::Cast256to128
         | O::Pabsb256
         | O::Pabsw256
@@ -1089,6 +1095,7 @@ pub(crate) fn register_operand_arg_width(op: IntrinsicOp, index: usize) -> Optio
         | O::Pmovsxwd256
         | O::CvtPs2Pd256
         | O::CvtEp32ToPd256
+        | O::CvtPh2Ps256
         | O::Zext128to256 => (index == 0).then_some(16),
         _ => None,
     }
@@ -1119,6 +1126,7 @@ pub(crate) fn register_result_form_is_self_contained(op: IntrinsicOp) -> bool {
             | BlendvPd256
             | Extracti128
             | Vextractf128
+            | CvtPs2Ph256
             | Insert128to256
             | Vinsertf128
             | Zext128to256
@@ -1266,6 +1274,7 @@ pub(crate) fn register_result_form_is_self_contained(op: IntrinsicOp) -> bool {
             | CvtEp32ToPs256
             | CvttPs2Ep32_256
             | CvtPs2Pd256
+            | CvtPh2Ps256
             | CvtEp32ToPd256
             | CvtPd2Ps256
             | CvtPd2Ep32_256
@@ -4216,6 +4225,10 @@ mod tests {
             (CvttPs2Ep32_256, 32, 32),
             (CvtEp32ToPs256, 32, 32),
             (CvtPs2Pd256, 16, 32),
+            (CvtPh2Ps128, 16, 16),
+            (CvtPs2Ph128, 16, 16),
+            (CvtPh2Ps256, 16, 32),
+            (CvtPs2Ph256, 32, 16),
             (CvtEp32ToPd256, 16, 32),
             (CvtPd2Ps256, 32, 16),
             (CvtPd2Ep32_256, 32, 16),

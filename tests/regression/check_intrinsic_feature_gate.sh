@@ -120,6 +120,16 @@ reject() {
     [ "$rc" -ne 0 ] || fail "$src compiled with $* (rc=0); the instruction needs an extension this target lacks"
     grep -q -- "$want" <<<"$out" ||
         { printf '%s\n' "$out" >&2; fail "$src: the diagnostic does not name $want"; }
+    # An internal helper (__lccc_simd*) is the lowering of a public wrapper; the
+    # user never wrote it, so no line of the diagnostic may name it: neither the
+    # message nor the source snippet (render_snippet omits snippets whose line
+    # carries an internal name). Every line is checked, not only `error:` lines.
+    # `grep -c`, not `grep -q`: -q exits at the first match and would SIGPIPE
+    # the first grep under pipefail.
+    if [ "$(grep -c '__lccc_' <<<"$out")" -ne 0 ]; then
+        printf '%s\n' "$out" >&2
+        fail "$src: the diagnostic names an internal builtin"
+    fi
     [ ! -s "$asm" ] || fail "$src: assembly was emitted despite the diagnostic"
 }
 
@@ -322,6 +332,16 @@ cat >"$tmp/sha_imm_ok.c" <<'SRC'
 __m128i sha_ok(__m128i a, __m128i b) { return _mm_sha1rnds4_epu32(a, b, 3); }
 SRC
 reject sha_imm_big.c "the last argument to '_mm_sha1rnds4_epu32' must be a 2-bit immediate" -msha -msse4.1
+cat >"$tmp/cvtss_sh_var.c" <<'SRC'
+#include <immintrin.h>
+unsigned short cvt_var(float x, int i) { return _cvtss_sh(x, i); }
+SRC
+cat >"$tmp/cvtss_sh_256.c" <<'SRC'
+#include <immintrin.h>
+unsigned short cvt_256(float x) { return _cvtss_sh(x, 256); }
+SRC
+reject cvtss_sh_var.c "the last argument must be a constant integer immediate" -mf16c
+reject cvtss_sh_256.c "the last argument must be an 8-bit immediate" -mf16c
 reject sha_imm_var.c "the last argument to '_mm_sha1rnds4_epu32' must be a 2-bit immediate" -msha -msse4.1
 accept sha_imm_ok.c sha1rnds4 -msha -msse4.1
 # Argument counts of the public SHA names are checked against their arity
@@ -1225,6 +1245,19 @@ if [ "$host_gaps" -gt 0 ]; then
     # silent: the gate still proves every cell it could measure.
     echo "note: $host_gaps oracle comparison(s) skipped (this host cannot preprocess the probe in that mode)"
 fi
+# Snippet control: a diagnostic inside a USER macro names no internal helper,
+# so its source snippet and caret line must still be printed. The suppression
+# in render_snippet must not over-reach onto ordinary macro diagnostics.
+printf '%s\n' '#define ADD(a, b) ((a) + (b) + undefined_name)' \
+    'int f(int x) { return ADD(x, 2); }' > "$tmp/macro_snippet_control.c"
+# The compile is an `if` condition on purpose: a failing command outside a
+# condition fires the top-level ERR trap, and this rejection is the expected
+# outcome.
+if out=$("$ccc" -O0 -c "$tmp/macro_snippet_control.c" -o /dev/null 2>&1); then
+    fail "macro snippet control compiled; it must be rejected"
+fi
+[ "$(grep -c '^ *\^' <<<"$out")" -ge 1 ] ||
+    { printf '%s\n' "$out" >&2; fail "macro snippet control: the caret line was suppressed"; }
 echo "PASS: ISA-sensitive intrinsics are gated on the permitted feature set, oracle-checked"
 
 # Legacy SSE1 / SSE2 permission, exact instruction ceiling and native ABI legs.

@@ -251,6 +251,8 @@ gate "driver-option-contract-core" fast \
 # Hosted CI runs the same scripts.
 gate "attribute-class-diagnostics" fast \
     env CCC="$LCCC" bash tests/regression/check_attribute_diagnostics.sh
+gate "nested-initializer-diagnostics" fast \
+    env CCC="$LCCC" bash tests/regression/check_nested_initializer_diagnostics.sh
 gate "microsoft-scalar-abi" fast \
     env CCC="$LCCC" bash tests/regression/check_ms_abi.sh
 gate "microsoft-record-abi" fast \
@@ -991,6 +993,11 @@ gate "vector-static-init" fast \
 # -O2 -mavx2 (`add8` 2, GCC parity; it was 37).
 gate "vector-ext-codegen" fast \
     env CCC="$LCCC" GCC="${GCC:-gcc-16}" bash tests/regression/check_vector_ext_codegen.sh
+
+# __builtin_convertvector over 8 x i32 <-> 8 x f32: one vcvtdq2ps/vcvttps2dq
+# on a ymm with AVX and the lane loop without it, bit-exact against GCC 16.2.
+gate "convertvector-avx-lanes" fast \
+    env CCC="$LCCC" GCC="${GCC:-gcc-16}" bash tests/regression/check_convertvector_avx_lanes.sh
 
 # MMX entry points: the generated 90-intrinsic __m64 differential against
 # GCC's real-MMX implementation (m64 + m32) plus the packed-codegen
@@ -2347,6 +2354,11 @@ gate "vector-store-forward" fast \
 # values, so this needs the pair (identical output) AND (vcvtph2ps present).
 gate "f16-conversion-parity" fast \
     bash tests/regression/check_f16_conversion_parity.sh --lccc target/fastbuild/lccc
+# VCVTPS2PH with imm8[2]=1 takes its rounding from MXCSR, and the scalar
+# converts _cvtsh_ss/_cvtss_sh are checked against the integer-only binary16
+# reference, never against another compiler (GCC 16.2 -O2 is wrong here).
+gate "f16c-mxcsr-rounding" fast \
+    bash tests/regression/check_f16c_mxcsr_rounding.sh --lccc target/fastbuild/lccc
 gate "kernel-tree-clear" fast bash tests/regression/check_kernel_tree_clear.sh
 # The shared mount-table helper and the chroot/kernel-tree root guards.
 gate "destructive-path-guards" fast bash tests/regression/check_destructive_guards.sh

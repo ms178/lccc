@@ -327,8 +327,14 @@ pub enum IntrinsicOp {
     F128Copysign,
     /// Hardware IEEE binary16 -> binary32 conversion (`vcvtph2ps` on x86 F16C, `fcvt` on AArch64).
     F16ToF32,
-    /// Hardware IEEE binary32 -> binary16 RNE conversion (`vcvtps2ph` on x86 F16C, `fcvt` on AArch64).
+    /// Hardware IEEE binary32 -> binary16 conversion (`vcvtps2ph` on x86 F16C, `fcvt` on AArch64).
+    /// On x86 the immediate is 4: imm8[2] = 1 takes the rounding mode from MXCSR.RC, so the
+    /// result follows the dynamic rounding mode (nearest-even by default). It is not fixed RNE.
     F32ToF16,
+    /// The x86 MXCSR.RC field (bits 13:14) as 0..=3 in the instruction-level encoding
+    /// (0 nearest, 1 down, 2 up, 3 toward zero). It reads mutable FP state, so it is
+    /// never pure: no pass may merge, hoist, or delete it across a rounding-mode change.
+    X86MxcsrRc,
     /// long double (80-bit x87) fabs: clear bit 79 in the 10-byte slot.
     LDFabs,
     /// long double (80-bit x87) copysign: x magnitude with y sign bit 79.
@@ -2120,6 +2126,10 @@ pub enum IntrinsicOp {
     MovemaskPd256,
     CvtPd2Ep32_256,
     CvtEp32ToPd256,
+    CvtPh2Ps128,
+    CvtPh2Ps256,
+    CvtPs2Ph128,
+    CvtPs2Ph256,
     CvttPd2Ep32_256,
     VpermilPs128,
     VpermilPs256,
@@ -2645,6 +2655,7 @@ impl IntrinsicOp {
             | VpermilvarPs256 | VpermilvarPd256 | BlendPs256 | BlendPd256
             | Vperm2f128 | Vinsertf128 | Vbroadcastss | Vbroadcastsd
             | CvtPs2Ep32_256 | CvtEp32ToPs256 | CvttPs2Ep32_256 | CvtPs2Pd256 | CvtEp32ToPd256
+            | CvtPh2Ps256
             // The variable blends, the FMA3 forms and the rest of the VNNI
             // dot products write a 32-byte result like every row above; the
             // list had the immediate blends, no FMA and three of the
@@ -2710,6 +2721,7 @@ impl IntrinsicOp {
             | RcpSs128 | RsqrtSs128
             | CmpPs128 | ShufPs128 | UnpcklPs128 | UnpckhPs128
             | CvtPs2Ep32_128 | CvtEp32ToPs128 | CvttPs2Ep32_128 | CvtPs2Pd128 | CvtPd2Ps128
+            | CvtPh2Ps128 | CvtPs2Ph128
             | CmpPd128 | ShufPd128 | UnpcklPd128 | UnpckhPd128
             | CvtPd2Ep32_128 | CvtEp32ToPd128 | CvttPd2Ep32_128
             | CvtSs2Sd128 | CvtSd2Ss128 | CvtSi2Ss128 | CvtSi2Sd128
@@ -2802,7 +2814,7 @@ impl IntrinsicOp {
             // SSE4.1 extrema: 16-byte results like the SSE2 pairs above.
             | Pminud128 | Pmaxud128 | Pminsd128 | Pmaxsd128 | Pminsb128 | Pmaxsb128
             | Punpckldq128 | Punpckhdq128 | Punpcklqdq128 | Punpckhqdq128
-            | Setzero128 | SetzeroPs128 | Extracti128 | Vextractf128
+            | Setzero128 | SetzeroPs128 | Extracti128 | Vextractf128 | CvtPs2Ph256
             | CvtPd2Ps256 | CvtPd2Ep32_256 | CvttPd2Ep32_256
             // ARX lane family: 128-bit XMM results (pslld/pshufd/pshufb/
             // pack are x4-lane).
@@ -2850,7 +2862,13 @@ impl IntrinsicOp {
             IntrinsicOp::RoundScalarF32(_) | IntrinsicOp::RoundScalarF64(_) |
             IntrinsicOp::CopysignF32 | IntrinsicOp::CopysignF64 |
             IntrinsicOp::F128Fabs | IntrinsicOp::F128Neg | IntrinsicOp::F128Copysign |
-            IntrinsicOp::F16ToF32 | IntrinsicOp::F32ToF16 |
+            // F16ToF32 is a function of its operand: widening is exact and raises
+            // no rounding flag. Only a signalling-NaN input raises Invalid, which
+            // this classification ignores for every scalar conversion (the same
+            // as the SSE scalar converts above; recorded as open). F32ToF16 is
+            // deliberately absent: its immediate selects MXCSR.RC, so its result
+            // is a function of mutable state.
+            IntrinsicOp::F16ToF32 |
             IntrinsicOp::UsubSat32 |
             // A function of its three operands: no memory, no flags that
             // outlive it.
@@ -3678,11 +3696,25 @@ mod vector_width_tests {
             IntrinsicOp::CvtSi2Sd64_128,
             IntrinsicOp::Movss128,
             IntrinsicOp::Movsd128,
+            IntrinsicOp::CvtPh2Ps128,
+            IntrinsicOp::CvtPs2Ph128,
+            IntrinsicOp::CvtPs2Ph256,
         ];
         for op in vector_results {
             assert_eq!(op.vector_home_width(), Some(16), "{op:?} home");
             assert_eq!(op.vector_result_width(), Some(16), "{op:?} result");
         }
+    }
+
+    /// The F16 conversions are not interchangeable. `F16ToF32` is a function of
+    /// its operand. `F32ToF16` and `X86MxcsrRc` read MXCSR.RC, the dynamic
+    /// rounding mode, so neither may be pure: a pure classification lets a pass
+    /// merge or hoist it across a change of mode.
+    #[test]
+    fn f16_conversions_respect_the_dynamic_rounding_mode() {
+        assert!(IntrinsicOp::F16ToF32.is_pure());
+        assert!(!IntrinsicOp::F32ToF16.is_pure());
+        assert!(!IntrinsicOp::X86MxcsrRc.is_pure());
     }
 
     #[test]

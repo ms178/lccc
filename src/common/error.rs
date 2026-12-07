@@ -2608,6 +2608,16 @@ impl DiagnosticEngine {
             return;
         }
 
+        // A line that is the expansion of a builtin wrapper carries internal
+        // helper names (`__lccc_simd*`, `__builtin_ia32_*`) that the user never
+        // wrote. The message already names the public intrinsic through its
+        // "in expansion of macro" note, so the snippet is omitted rather than
+        // showing the lowering. Checked on the whole line, before windowing,
+        // so an internal name outside the window is still caught.
+        if source_line.contains("__lccc_") || source_line.contains("__builtin_ia32_") {
+            return;
+        }
+
         // Resolve the column for caret positioning.
         //
         // Coordinate systems (kept strictly separate):

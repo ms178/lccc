@@ -79,7 +79,12 @@ def _linker_runner_module():
 class SeverityStartupAnnotations(unittest.TestCase):
     def test_unwrapped_frontend_gate_names_its_command_and_preserves_failure(self):
         workflow = yaml.safe_load(WORKFLOW.read_text())
-        body = next(step['run'] for step in workflow['jobs']['frontend-b']['steps']
+        # The gate lives in whichever frontend shard the lane plan assigns it
+        # to; the contract is the step, not its shard.
+        body = next(step['run']
+                    for job_name, job in workflow['jobs'].items()
+                    if job_name.startswith('frontend')
+                    for step in job['steps']
                     if step.get('name') == 'GCC 16.2 diagnostic severity parity')
         trap = next(line.strip() for line in body.splitlines()
                     if line.strip().startswith('trap ')

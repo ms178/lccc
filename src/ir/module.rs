@@ -276,7 +276,9 @@ pub struct X86IsaNeeds {
     /// Features an `always_inline` body without `target(...)` needs but
     /// its translation unit does not have.
     pub deferred: u64,
-    /// The first intrinsic that needs a deferred feature.
+    /// The subject of the first intrinsic that needs a deferred feature, as a
+    /// diagnostic names it: quoted as written, or "the intrinsic" for an
+    /// internal helper the user did not write.
     pub first_use: Option<String>,
 }
 

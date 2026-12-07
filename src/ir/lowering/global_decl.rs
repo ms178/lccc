@@ -1223,6 +1223,26 @@ impl Lowerer {
                     }
                 }
             }
+            // Arrays of vectors: lanes are the scalar subobjects, so a flat
+            // list fills an element per `lanes` items (GCC brace elision).
+            // Without this the placeholder bound (256 elements) stayed.
+            if let (Initializer::List(items), Some(CType::Array(elem, None))) =
+                (initializer, da.c_type.as_ref())
+            {
+                if let Some((_, lanes)) = elem.vector_info() {
+                    let count = crate::frontend::sema::init_cursor::vector_array_bound(
+                        items,
+                        lanes,
+                        |e| self.eval_const_expr_for_designator(e),
+                        |e| self.expr_ctype(e).vector_info().is_some(),
+                    );
+                    da.alloc_size = count * da.elem_size;
+                    da.actual_alloc_size = da.alloc_size;
+                    if da.array_dim_strides.len() <= 1 {
+                        da.array_dim_strides = vec![da.elem_size];
+                    }
+                }
+            }
             // Arrays of aggregates: one element per braced item, or per
             // struct's worth of scalars with elided braces.
             if let (Initializer::List(items), Some(layout)) = (initializer, &da.struct_layout) {

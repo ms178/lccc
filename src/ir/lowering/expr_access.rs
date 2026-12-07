@@ -1630,12 +1630,15 @@ impl Lowerer {
     /// through it. The source goes through `vector_operand_ptr`, so a small
     /// vector returned in a register is spilled to an address first.
     ///
-    /// x86-64 converts the one pair with a single SSE2 equivalent, signed
-    /// 4 x i32 <-> 4 x f32: `cvtdq2ps` rounds as the scalar conversion does,
-    /// and `cvttps2dq` truncates as C does (its out-of-range result is the
-    /// conversion's undefined case). Unsigned lanes, every other shape, and
-    /// every other target convert lane by lane; i686 included, because its
-    /// scalar casts honour a TU without SSE2 and a packed form would not.
+    /// x86-64 converts two pairs with one packed instruction each: signed
+    /// 4 x i32 <-> 4 x f32 with SSE2 (`cvtdq2ps`/`cvttps2dq`), and signed
+    /// 8 x i32 <-> 8 x f32 with AVX (`vcvtdq2ps`/`vcvttps2dq` on a ymm). Both
+    /// round and truncate as the scalar conversion does; the out-of-range
+    /// result is the conversion's undefined case in both forms. The 256-bit
+    /// pair is taken only when the function has AVX, so a non-AVX TU keeps the
+    /// lane loop. Unsigned lanes, every other shape, and every other target
+    /// convert lane by lane; i686 included, because its scalar casts honour a
+    /// TU without SSE2 and a packed form would not.
     pub(super) fn lower_convertvector(
         &mut self,
         src_expr: &Expr,
@@ -1696,13 +1699,31 @@ impl Lowerer {
         to: IrType,
     ) -> Option<crate::ir::intrinsics::IntrinsicOp> {
         use crate::backend::Target;
+        use crate::common::x86_features::X86Feature;
         use crate::ir::intrinsics::IntrinsicOp;
-        if lanes != 4 || self.target != Target::X86_64 {
+        if self.target != Target::X86_64 {
             return None;
         }
-        match (from, to) {
-            (IrType::I32, IrType::F32) => Some(IntrinsicOp::CvtEp32ToPs128),
-            (IrType::F32, IrType::I32) => Some(IntrinsicOp::CvttPs2Ep32_128),
+        match (lanes, from, to) {
+            (4, IrType::I32, IrType::F32) => Some(IntrinsicOp::CvtEp32ToPs128),
+            (4, IrType::F32, IrType::I32) => Some(IntrinsicOp::CvttPs2Ep32_128),
+            // The 256-bit VEX forms need AVX in the function. Without it the
+            // lane loop stays, so a non-AVX TU never emits a VEX instruction.
+            (8, IrType::I32 | IrType::F32, IrType::F32 | IrType::I32) => {
+                let avx = crate::backend::x86::isa::function_features(
+                    self.func_state
+                        .as_ref()
+                        .map_or(&[][..], |f| &f.target_features),
+                    true,
+                )
+                .contains(X86Feature::Avx);
+                match (from, to) {
+                    _ if !avx => None,
+                    (IrType::I32, IrType::F32) => Some(IntrinsicOp::CvtEp32ToPs256),
+                    (IrType::F32, IrType::I32) => Some(IntrinsicOp::CvttPs2Ep32_256),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }

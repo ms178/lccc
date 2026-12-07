@@ -377,6 +377,10 @@ pub struct SemanticAnalyzer {
     /// occurrence and `type_spec_to_ctype` resolves each occurrence
     /// repeatedly, so the walk is keyed on the expression's span).
     typeof_seen: RefCell<FxHashSet<(u32, u32, u32)>>,
+    /// Initializer expressions the subobject walk rejected as a record or array
+    /// mismatch. Their constness verdict would be a second error for the same
+    /// expression, which GCC does not report.
+    rejected_initializer_spans: RefCell<FxHashSet<Span>>,
     /// Return type of the function body currently being checked.
     current_return_type: Option<CType>,
     referenced_functions: FxHashSet<String>,
@@ -576,6 +580,7 @@ impl SemanticAnalyzer {
             packed_alignment_checked: RefCell::new(FxHashSet::default()),
             designated_init_seen: RefCell::new(FxHashSet::default()),
             typeof_seen: RefCell::new(FxHashSet::default()),
+            rejected_initializer_spans: RefCell::new(FxHashSet::default()),
             current_return_type: None,
             referenced_functions: FxHashSet::default(),
             switch_diagnostics: Vec::new(),
@@ -2691,6 +2696,23 @@ impl SemanticAnalyzer {
             let (folded_mark, constexpr_mark) = if let Some(marks) = pre_init_marks {
                 marks
             } else {
+                // C11 6.7.9p11 and p14: an array object takes a brace list,
+                // or a string literal when its element type matches the
+                // literal's kind. Any other expression initializer is a
+                // constraint violation at every storage duration, which the
+                // array-valued check below does not cover: it only sees
+                // array-typed sources. Without this, `int d[] = 5;` compiled
+                // and sized `d` as one element, and `int a[] = "abc";` sized
+                // `a` as 4 bytes. GCC 16.2 rejects both with "invalid
+                // initializer".
+                if let (CType::Array(elem, _), Some(Initializer::Expr(expr))) =
+                    (&declared_ty, &init_decl.init)
+                    && !self.array_expr_initializer_is_valid(elem, expr)
+                {
+                    self.diagnostics
+                        .borrow_mut()
+                        .error("invalid initializer".to_string(), expr.span());
+                }
                 if let (Some(Initializer::Expr(expr)), false) = (&init_decl.init, static_duration) {
                     let array_target = matches!(declared_ty, CType::Array(..));
                     let array_source = array_target && self.initializer_is_array_valued(expr);
@@ -2745,6 +2767,12 @@ impl SemanticAnalyzer {
         if !(auto_analyzed_first && decl_idx == 0) {
             self.analyze_initializer(init);
         }
+        // The subobject walk runs first: the constness check in
+        // `check_object_initializer` drops the expressions it already rejected
+        // as a record or array mismatch.
+        if let Initializer::List(_) = init {
+            self.check_initializer_element_spaces(var_ty, init);
+        }
         let folded_mark =
             self.check_object_initializer(decl, init_decl, init, object_volatile, var_ty);
         if !static_duration && Self::has_direct_compound_initializer(init) {
@@ -2755,9 +2783,6 @@ impl SemanticAnalyzer {
         } else {
             None
         };
-        if let Initializer::List(_) = init {
-            self.check_initializer_element_spaces(var_ty, init);
-        }
         if let Initializer::Expr(init_expr) = init {
             let checker = self.expr_type_checker();
             if self.check_assignment_operand(
@@ -3082,11 +3107,24 @@ impl SemanticAnalyzer {
                 &ctype,
                 &select,
             );
-            let non_constant = if static_storage {
-                checker.non_constant_leaves_for(init, var_ty)
+            // An expression that can never initialize this object is already
+            // diagnosed as an invalid initializer (an array with a bad string,
+            // or a record of another type); reporting its constness too would
+            // double-count one error (GCC reports one).
+            let rejected = self.rejected_initializer_spans.borrow();
+            let non_constant = if static_storage
+                && !self.array_expr_initializer_is_invalid(var_ty, init)
+                && !self.record_initializer_is_mismatched(var_ty, init)
+            {
+                checker
+                    .non_constant_leaves_for(init, var_ty)
+                    .into_iter()
+                    .filter(|span| !rejected.contains(span))
+                    .collect()
             } else {
                 Vec::new()
             };
+            drop(rejected);
             let volatile_non_pointer = object_volatile && !matches!(var_ty, CType::Pointer(..));
             let folds = declares_const_object(decl, init_decl)
                 && !volatile_non_pointer
@@ -3155,6 +3193,20 @@ impl SemanticAnalyzer {
     /// string literals.
     fn count_initializer_elements(&self, init: &Initializer, elem_ty: &CType) -> Option<usize> {
         match init {
+            Initializer::List(items) if elem_ty.vector_info().is_some() => {
+                // Vector elements take GCC's lane brace elision, not one
+                // element per scalar (see `init_cursor::vector_array_bound`).
+                let (_, lanes) = elem_ty.vector_info()?;
+                Some(super::init_cursor::vector_array_bound(
+                    items,
+                    lanes,
+                    |e| self.eval_designator_index(e),
+                    |e| {
+                        self.expr_ctype(e)
+                            .is_some_and(|t| t.vector_info().is_some())
+                    },
+                ))
+            }
             Initializer::List(items) => {
                 // Check for brace-wrapped string literal: char c[] = {"hello"}
                 let is_char_elem = matches!(
@@ -5823,6 +5875,17 @@ impl SemanticAnalyzer {
         let Some(from_ty) = self.assignment_source_ctype(from) else {
             return false;
         };
+        // An expression initializing an array object is judged by the
+        // invalid-initializer rule of the declaration (see
+        // `array_expr_initializer_is_valid`), which reports GCC's one error.
+        // The record, `void` and `nullptr` conversion verdicts below would
+        // name the same expression a second time. A record initializing a
+        // nested array member is accepted today (GCC rejects it; open, see the
+        // PR notes), so this suppression removes no diagnostic lccc emits for
+        // nested members.
+        if matches!(ctx, IConvContext::Initialization) && matches!(to, CType::Array(..)) {
+            return false;
+        }
         // GCC 16.2's anchors for the conversion verdicts below (measured with
         // `-Wint-conversion`, `-Wincompatible-pointer-types` and
         // `-Wdiscarded-qualifiers` alike): an initialization points at the
@@ -7282,6 +7345,22 @@ dereference it before applying '->' to it?"
 
     /// One braced list for the object `target` (see `check_initializer_element_spaces`).
     fn check_braced_element_spaces(&self, target: &CType, items: &[InitializerItem]) {
+        // 6.7.9p14: a string literal, optionally enclosed in braces, initializes
+        // a character array as a whole. The walker below would give the
+        // string the array's first element as its slot instead.
+        if let (CType::Array(elem, _), [item]) = (target, items) {
+            if let (true, Initializer::Expr(expr)) = (item.designators.is_empty(), &item.init) {
+                if matches!(
+                    expr,
+                    Expr::StringLiteral(..)
+                        | Expr::WideStringLiteral(..)
+                        | Expr::Char16StringLiteral(..)
+                ) && self.array_expr_initializer_is_valid(elem, expr)
+                {
+                    return;
+                }
+            }
+        }
         if !target.is_struct_or_union() && !matches!(target, CType::Array(..)) {
             // A scalar in braces (`gp_t x = { q };`) initializes from its first element.
             if let Some(first) = items.first() {
@@ -7472,7 +7551,12 @@ dereference it before applying '->' to it?"
             Initializer::List(items) => self.check_braced_element_spaces(slot, items),
             Initializer::Expr(expr) => {
                 if self.expr_initializes_whole(slot, expr) {
-                    self.check_element_space(slot, expr);
+                    // The conversion check covers everything the element
+                    // check would (enum, arithmetic and address-space
+                    // verdicts), so running both would report one error twice.
+                    if !self.check_subobject_conversion(slot, expr) {
+                        self.check_element_space(slot, expr);
+                    }
                     return;
                 }
                 stack.push(WalkFrame {
@@ -7487,11 +7571,101 @@ dereference it before applying '->' to it?"
         }
     }
 
+    /// The assignment-constraint verdict for a subobject initialized by an
+    /// expression in a braced list or a brace-elided path. The top-level
+    /// initializer and the element checks already judge the other shapes.
+    ///
+    /// * An array slot takes a string literal as a whole only when the
+    ///   element type accepts it (6.7.9p14), otherwise the string is wrong
+    ///   for the array (`array_expr_initializer_is_valid`).
+    /// * Any other slot takes an aggregate source (array, struct or union) or
+    ///   a string under the assignment rules: `int a = { "abc" }`,
+    ///   `struct W { int a; } w = { (struct S){1} }`, `struct W { struct S s; }
+    ///   w = { (struct T){1} }`.
+    /// * A pointer slot takes an integer under the same rules, so a
+    ///   non-null-constant integer is `-Wint-conversion` (an error by default):
+    ///   `int *p[2] = { 1 }`. A null pointer constant stays valid.
+    /// * A pointer slot takes a pointer source under the pointee rules
+    ///   (`int *q[2] = { (char *)0 }` is an incompatible pointer type).
+    ///
+    /// GCC 16.2 rejects each rejected shape with one error (measured).
+    ///
+    /// Returns whether this check ran the assignment-constraint verdict, which
+    /// already includes the enum, arithmetic and address-space checks of
+    /// `check_element_space`; the caller skips that check then.
+    fn check_subobject_conversion(&self, slot: &CType, expr: &Expr) -> bool {
+        // An array takes only a string of its element type or an array
+        // object (6.7.9p14); any other expression is an invalid initializer.
+        if let CType::Array(elem, _) = slot {
+            if !self.array_expr_initializer_is_valid(elem, expr) {
+                self.diagnostics
+                    .borrow_mut()
+                    .error("invalid initializer".to_string(), expr.span());
+                self.rejected_initializer_spans
+                    .borrow_mut()
+                    .insert(expr.span());
+            }
+            return true;
+        }
+        // `infer_expr_ctype` has no type for some compound-literal records, so
+        // a record source falls back to the assignment operand's type. Other
+        // sources keep the inferred type only: a pointer or integer whose type
+        // is unknown may still brace-elide into a first member, so it is not
+        // judged here.
+        let is_string = matches!(
+            expr,
+            Expr::StringLiteral(..) | Expr::WideStringLiteral(..) | Expr::Char16StringLiteral(..)
+        );
+        let source = self.expr_type_checker().infer_expr_ctype(expr).or_else(|| {
+            self.assignment_source_ctype(expr)
+                .filter(|ty| matches!(ty, CType::Struct(_) | CType::Union(_)))
+        });
+        let to_pointer = matches!(slot, CType::Pointer(..));
+        let judged = match &source {
+            Some(CType::Array(..) | CType::Struct(_) | CType::Union(_) | CType::Pointer(..)) => {
+                true
+            }
+            Some(ty) => to_pointer && ty.is_integer(),
+            None => false,
+        };
+        if is_string || judged {
+            let reported = self.check_assignment_operand(
+                expr,
+                slot,
+                expr.span(),
+                IConvContext::Initialization,
+            );
+            if reported && matches!(source, Some(CType::Struct(_) | CType::Union(_))) {
+                self.rejected_initializer_spans
+                    .borrow_mut()
+                    .insert(expr.span());
+            }
+            return true;
+        }
+        false
+    }
+
     /// Whether `expr` initializes an aggregate `slot` as a whole, without brace
     /// elision: the expression has the aggregate's own type or is an array.
+    ///
+    /// A string literal initializes an array slot as a whole only when the
+    /// element type accepts it (6.7.9p14, `array_expr_initializer_is_valid`).
+    /// Otherwise the braces elide and the string initializes the first scalar
+    /// subobject, as in `char *pa[2][3] = { "abc" }`, which GCC 16.2 accepts
+    /// (measured).
     fn expr_initializes_whole(&self, slot: &CType, expr: &Expr) -> bool {
         if !slot.is_struct_or_union() && !matches!(slot, CType::Array(..)) {
             return true;
+        }
+        if let CType::Array(elem, _) = slot {
+            if matches!(
+                expr,
+                Expr::StringLiteral(..)
+                    | Expr::WideStringLiteral(..)
+                    | Expr::Char16StringLiteral(..)
+            ) {
+                return self.array_expr_initializer_is_valid(elem, expr);
+            }
         }
         let checker = self.expr_type_checker();
         match checker.infer_expr_ctype(expr) {
@@ -9464,7 +9638,10 @@ dereference it before applying '->' to it?"
         self.analyze_initializer(init);
         let ct = self.type_spec_to_ctype(ts);
         self.check_initializer_element_spaces(&ct, init);
-        if storage.is_static && !self.symbol_table.at_file_scope() {
+        if storage.is_static
+            && !self.symbol_table.at_file_scope()
+            && !self.array_expr_initializer_is_invalid(&ct, init)
+        {
             let bad = {
                 let tc = self.expr_type_checker();
                 let eval = |e: &Expr| self.eval_initializer_value(e);
@@ -11786,6 +11963,58 @@ dereference it before applying '->' to it?"
             .is_some_and(|t| matches!(t, CType::Array(..)))
     }
 
+    /// Whether `expr` may initialize an array whose element type is `elem`.
+    ///
+    /// A string literal is valid only when `elem` is the character type of
+    /// its kind, using the same pairs as the string sizing in
+    /// `count_initializer_elements`: narrow with the char family, wide with
+    /// `int`/`unsigned int`, char16 with the 16-bit family. An array-valued
+    /// expression is accepted here because the array-valued check owns its
+    /// diagnostic. Any other expression of known non-array type is invalid.
+    /// An expression whose type cannot be inferred is accepted, so this
+    /// check never rejects code it cannot classify.
+    fn array_expr_initializer_is_valid(&self, elem: &CType, expr: &Expr) -> bool {
+        match expr {
+            Expr::StringLiteral(..) => {
+                matches!(
+                    elem,
+                    CType::Char | CType::SChar | CType::UChar | CType::PlainUChar
+                )
+            }
+            Expr::WideStringLiteral(..) => matches!(elem, CType::Int | CType::UInt),
+            Expr::Char16StringLiteral(..) => matches!(elem, CType::UShort | CType::Short),
+            _ => self
+                .expr_type_checker()
+                .infer_expr_ctype(expr)
+                .is_none_or(|t| matches!(t, CType::Array(..))),
+        }
+    }
+
+    /// Whether `init` is a record expression of a different type than the
+    /// record object `ty` (`struct S s = t;` with `t` a `struct T`). The
+    /// constraint check reports it; no constness verdict applies.
+    fn record_initializer_is_mismatched(&self, ty: &CType, init: &Initializer) -> bool {
+        match (ty, init) {
+            (CType::Struct(_) | CType::Union(_), Initializer::Expr(expr)) => matches!(
+                self.expr_type_checker().infer_expr_ctype(expr),
+                Some(source @ (CType::Struct(_) | CType::Union(_))) if source != *ty
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether `init` is an expression that can never initialize an object of
+    /// type `ty`: an array with an expression that
+    /// `array_expr_initializer_is_valid` rejects.
+    fn array_expr_initializer_is_invalid(&self, ty: &CType, init: &Initializer) -> bool {
+        match (ty, init) {
+            (CType::Array(elem, _), Initializer::Expr(expr)) => {
+                !self.array_expr_initializer_is_valid(elem, expr)
+            }
+            _ => false,
+        }
+    }
+
     fn expr_type_checker(&self) -> super::type_checker::ExprTypeChecker<'_> {
         super::type_checker::ExprTypeChecker {
             symbols: &self.symbol_table,
@@ -13614,6 +13843,123 @@ mod kr_prototype_tests {
             "the prototype's noreturn survives the definition"
         );
         assert!(nested.is_defined, "the definition is what defines it");
+    }
+
+    /// A non-string expression can never initialize an array (C11 6.7.9p11),
+    /// and a string literal initializes only an element of its own character
+    /// kind (6.7.9p14). Each reject row is rejected by GCC 16.2 with exactly
+    /// one "invalid initializer" (`gcc-16 -c`, measured); each accept row
+    /// compiles under GCC 16.2 as well. Before this check, the unsized rows
+    /// were sized as one element and `int a[] = "abc"` as four bytes.
+    #[test]
+    fn array_expression_initializers_follow_c11_6_7_9() {
+        let reject = [
+            "int d[] = 5;",
+            "int d[2] = 5;",
+            "int a[] = \"abc\";",
+            "char s[] = 'a';",
+            "int main(void) { int d[] = 5; return (int)sizeof d; }",
+            "int main(void) { static int d[] = 5; return (int)sizeof d; }",
+            "int main(void) { int a[] = (int){5}; return (int)sizeof a; }",
+            "typedef int v4si __attribute__((vector_size(16))); v4si e[] = 5;",
+            "int *p; int a[] = p;",
+            "struct S { int x; }; struct S s[] = (struct S){1};",
+            "struct S { int x; }; struct S s[] = 5;",
+            "char s[] = L\"ab\";",
+            "char s[] = u\"ab\";",
+            "char s[2][4] = \"abc\";",
+            "int a[8] = \"abc\";",
+        ];
+        for src in reject {
+            let (_, result) = analyze(src);
+            assert_eq!(result, Err(1), "expected exactly one error for: {src}");
+        }
+        let accept = [
+            "char s[] = \"abc\";",
+            "char s[] = (\"abc\");",
+            "const char s[] = \"abc\";",
+            "unsigned char u[] = \"abc\";",
+            "int a[] = {1, 2};",
+            "int a[] = (int[]){1, 2};",
+            "static int d[] = {5};",
+            "int w[] = L\"abc\";",
+            "unsigned short s[] = u\"ab\";",
+        ];
+        for src in accept {
+            let (_, result) = analyze(src);
+            assert!(
+                result.is_ok(),
+                "GCC 16.2 accepts this, lccc must too: {src}"
+            );
+        }
+    }
+
+    /// A nested subobject takes the verdict of its own slot: the assignment
+    /// constraints (6.5.16.1p1) for scalars and records, and the string and
+    /// array rules (6.7.9p14) for arrays. Each reject row is rejected by GCC
+    /// 16.2 with exactly one error, and each accept row compiles under it
+    /// (`gcc-16 -c`, measured). Before this check, these shapes compiled
+    /// silently, and a record of another tag was accepted as a whole object.
+    #[test]
+    fn nested_subobjects_follow_the_assignment_constraints() {
+        let reject = [
+            // A string or array into a subobject of another element type.
+            "struct V { int s[4]; } v = { \"abc\" };",
+            "struct V { int s[4]; } v = { { \"abc\" } };",
+            "int a[2][4] = { \"abc\" };",
+            "int a[2] = { \"abc\" };",
+            "void f(void) { int a[2][4] = { \"abc\" }; }",
+            "struct V { int s[4]; }; int f(void) { struct V v = { \"abc\" }; return v.s[0]; }",
+            "struct V { int s[4]; }; int f(void) { static struct V v = { \"abc\" }; return 0; }",
+            // A record into a subobject that is an array or a scalar.
+            "struct S { int x; }; int a[2] = { (struct S){1} };",
+            "struct S { int x; }; struct W { char s[4]; } w = { (struct S){1} };",
+            "struct S { int x; }; struct W { int a; } w = { (struct S){1} };",
+            // A record of another tag, nested or whole.
+            "struct S { int x; }; struct T { int x; }; struct W { struct S s; } w = { (struct T){1} };",
+            "struct S { int x; }; struct T { int x; }; struct T t; struct S s = t;",
+            "struct S { int x; }; struct T { int x; }; struct T t; struct S s; void f(void) { s = t; }",
+            // An integer that is not a null pointer constant into a pointer.
+            "int *p[2] = { 1 };",
+            "struct S { int *p; } s = { 1 };",
+            "struct S { struct S *next; int x; }; struct S b = { 1 };",
+            "struct S { int *p; } s = { 0x10 };",
+            // A pointer to another pointee type.
+            "int *q[2] = { (char *)0 };",
+        ];
+        for src in reject {
+            let (_, result) = analyze(src);
+            assert_eq!(result, Err(1), "expected exactly one error for: {src}");
+        }
+        let accept = [
+            // A string takes a pointer element through brace elision, and a
+            // matching array as a whole.
+            "char *pa[2][3] = { \"abc\" };",
+            "void f(void) { char *pa[2][3] = { \"abc\" }; }",
+            "char *a[2] = { \"abc\", \"x\" };",
+            "struct W { char *p; } w = { \"abc\" };",
+            "int w[4] = { L\"ab\" };",
+            "char a[2][4] = { \"abc\", \"xyz\" };",
+            "struct U { char s[4]; } u = { \"abc\" };",
+            "char s[4] = { \"abc\" };",
+            "void f(void) { char s[4] = { \"abc\" }; }",
+            // The same record type, nested or whole.
+            "struct S { int x; }; struct W { struct S s; } w = { (struct S){1} };",
+            "struct S { int x; }; void f(void) { struct S a; struct S b = a; (void)b; }",
+            "void f(void) { typedef struct { int x; } T; T a; T b = a; (void)b; }",
+            // A null pointer constant, and a pointer of the element type.
+            "struct S { int *p; } s = { 0 };",
+            "int *p[2] = { 0 };",
+            "struct S { int *p; int a[2]; } s = { 0, { 1, 2 } };",
+            "struct S { int *p; } s = { (void *)0 };",
+        ];
+        for src in accept {
+            let (_, result) = analyze(src);
+            assert!(
+                result.is_ok(),
+                "GCC 16.2 accepts this, lccc must too: {src}"
+            );
+        }
     }
 
     fn analyze(source: &str) -> (SemanticAnalyzer, Result<(), usize>) {

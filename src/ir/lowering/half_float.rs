@@ -230,7 +230,18 @@ impl Lowerer {
         self.emit_bitcast_u32_to_f32(Operand::Value(out_u32))
     }
 
-    /// Narrow an `IrType::F32` value to `_Float16` (`IrType::U16`) under IEEE-754 RNE.
+    /// Narrow an `IrType::F32` value to `_Float16` (`IrType::U16`).
+    ///
+    /// Rounding mode:
+    /// - A compile-time constant folds to nearest-even when the FP environment
+    ///   is not observable (the C default: no `FENV_ACCESS`, no `-frounding-math`).
+    /// - With hardware F16C the value goes to `F32ToF16`, whose immediate selects
+    ///   MXCSR.RC: it follows the dynamic mode.
+    /// - Otherwise the software sequence runs. When the environment is observable
+    ///   on x86 it reads MXCSR.RC (`X86MxcsrRc`) and honours all four modes, as
+    ///   GCC -O0 and Clang do. When it is not observable the nearest-even sequence
+    ///   is emitted with no MXCSR read, so default builds pay nothing.
+    ///   RISC-V reads `frm` in hardware, not MXCSR; it stays nearest-even (open).
     pub(super) fn emit_f32_to_f16(&mut self, val_f32: Operand) -> Value {
         if let Operand::Const(IrConst::F32(f)) = &val_f32 {
             if !self.pass_policy.fp_environment_observable {
@@ -248,11 +259,47 @@ impl Lowerer {
             });
             return dst;
         }
-        self.emit_f32_to_f16_inline(val_f32)
+        let rc = if self.pass_policy.fp_environment_observable
+            && matches!(self.target, Target::X86_64 | Target::I686)
+        {
+            let dst = self.fresh_value();
+            self.emit(Instruction::Intrinsic {
+                dest: Some(dst),
+                op: IntrinsicOp::X86MxcsrRc,
+                dest_ptr: None,
+                args: vec![],
+            });
+            Some(dst)
+        } else {
+            None
+        };
+        self.emit_f32_to_f16_inline(val_f32, rc)
     }
 
-    /// Branchless IEEE-754 RNE binary32 -> binary16 SSA lowering.
-    fn emit_f32_to_f16_inline(&mut self, val_f32: Operand) -> Value {
+    /// Branchless IEEE-754 binary32 -> binary16 SSA lowering.
+    ///
+    /// `rc` is `None` for round-to-nearest-even: the sequence is then the
+    /// fixed-mode sequence, with no mode selects at all. `rc` is `Some(v)` for
+    /// the dynamic mode, where `v` holds MXCSR.RC in the instruction encoding
+    /// (0 nearest, 1 down, 2 up, 3 toward zero). A directed mode differs from
+    /// nearest only in its bias, so each region keeps the same carry structure:
+    ///
+    /// - normal: `(abs - 0x3800_0000 + bias) >> 13`. Nearest has bias
+    ///   `0x0fff + odd`. A mode that rounds the magnitude away from zero has
+    ///   bias `0x1fff`: any nonzero discarded bit carries. Toward zero has 0.
+    /// - subnormal: the same shift-and-remainder form. Away from zero adds one
+    ///   when the remainder is nonzero.
+    /// - tiny (below 2^-25): away from zero yields the smallest subnormal
+    ///   (`0x0001`) for any nonzero input; otherwise the signed zero.
+    /// - overflow (abs >= 65536): nearest and away-from-zero give infinity;
+    ///   toward zero gives the largest finite value `0x7bff`. Within
+    ///   [65504, 65536) the carry already yields `0x7bff` or `0x7c00` correctly.
+    ///   An infinite input is infinity in every mode.
+    ///
+    /// "Away from zero" is `rc == 2` (up) for a positive input and `rc == 1`
+    /// (down) for a negative one. NaN and infinity do not depend on the mode
+    /// except as stated above.
+    fn emit_f32_to_f16_inline(&mut self, val_f32: Operand, rc: Option<Value>) -> Value {
         let c32 = |v: u32| Operand::Const(IrConst::I32(v as i32));
         let u = self.emit_bitcast_f32_to_u32(val_f32);
         let sign_s = self.emit_binop_val(IrBinOp::LShr, Operand::Value(u), c32(16), IrType::U32);
@@ -270,11 +317,10 @@ impl Lowerer {
         );
 
         // NaN: sign | 0x7e00 | ((abs >> 13) & 0x01ff)
-        let nan_pl_s =
-            self.emit_binop_val(IrBinOp::LShr, Operand::Value(abs), c32(13), IrType::U32);
+        let mant13 = self.emit_binop_val(IrBinOp::LShr, Operand::Value(abs), c32(13), IrType::U32);
         let nan_pl = self.emit_binop_val(
             IrBinOp::And,
-            Operand::Value(nan_pl_s),
+            Operand::Value(mant13),
             c32(0x01ff),
             IrType::U32,
         );
@@ -289,35 +335,237 @@ impl Lowerer {
         let inf_h =
             self.emit_binop_val(IrBinOp::Or, Operand::Value(sign), c32(0x7c00), IrType::U32);
 
-        // Normal RNE (0x3880_0000 <= abs < 0x4780_0000; 65520.0 ties overflow to 0x7c00):
-        let odd_bit =
-            self.emit_binop_val(IrBinOp::And, Operand::Value(nan_pl_s), c32(1), IrType::U32);
-        let norm_bias = self.emit_binop_val(
-            IrBinOp::Sub,
+        let dyn_mode = rc.map(|rc| self.emit_f16_dyn_predicates(rc, sign, abs));
+        let norm_h = self.emit_f16_normal_h(sign, abs, mant13, dyn_mode);
+        let sub_h = self.emit_f16_subnormal_h(sign, abs, dyn_mode);
+
+        let is_zero = self.emit_cmp_val(
+            IrCmpOp::Ult,
             Operand::Value(abs),
-            c32(0x3800_0000 - 0x0fff),
+            c32(0x3300_0000),
             IrType::U32,
         );
-        let norm_rnd = self.emit_binop_val(
-            IrBinOp::Add,
-            Operand::Value(norm_bias),
-            Operand::Value(odd_bit),
+        let is_sub = self.emit_cmp_val(
+            IrCmpOp::Ult,
+            Operand::Value(abs),
+            c32(0x3880_0000),
             IrType::U32,
         );
+        let is_ovf = self.emit_cmp_val(
+            IrCmpOp::Uge,
+            Operand::Value(abs),
+            c32(0x4780_0000),
+            IrType::U32,
+        );
+        let is_nan = self.emit_cmp_val(
+            IrCmpOp::Ugt,
+            Operand::Value(abs),
+            c32(0x7f80_0000),
+            IrType::U32,
+        );
+
+        // Tiny: nearest and toward-zero give the signed zero. Away from zero
+        // gives the smallest subnormal for any nonzero magnitude below 2^-25.
+        let tiny_h = match dyn_mode {
+            None => sign,
+            Some((_, away, _)) => {
+                let abs_nz =
+                    self.emit_cmp_val(IrCmpOp::Ne, Operand::Value(abs), c32(0), IrType::U32);
+                let bump = self.emit_binop_val(
+                    IrBinOp::And,
+                    Operand::Value(away),
+                    Operand::Value(abs_nz),
+                    IrType::I32,
+                );
+                let bump_u32 = self.emit_cast_val(Operand::Value(bump), IrType::I32, IrType::U32);
+                self.emit_binop_val(
+                    IrBinOp::Or,
+                    Operand::Value(sign),
+                    Operand::Value(bump_u32),
+                    IrType::U32,
+                )
+            }
+        };
+        let sub_or_zero = self.emit_select_val(
+            Operand::Value(is_zero),
+            Operand::Value(tiny_h),
+            Operand::Value(sub_h),
+            IrType::U32,
+        );
+        let fin_h = self.emit_select_val(
+            Operand::Value(is_sub),
+            Operand::Value(sub_or_zero),
+            Operand::Value(norm_h),
+            IrType::U32,
+        );
+
+        // Overflow: infinity for nearest, away-from-zero, and an infinite input;
+        // otherwise the largest finite value with the input's sign.
+        let ovf_h = match dyn_mode {
+            None => inf_h,
+            Some((_, _, to_inf)) => {
+                let max_finite = self.emit_binop_val(
+                    IrBinOp::Or,
+                    Operand::Value(sign),
+                    c32(0x7bff),
+                    IrType::U32,
+                );
+                self.emit_select_val(
+                    Operand::Value(to_inf),
+                    Operand::Value(inf_h),
+                    Operand::Value(max_finite),
+                    IrType::U32,
+                )
+            }
+        };
+        let ovf_or_fin = self.emit_select_val(
+            Operand::Value(is_ovf),
+            Operand::Value(ovf_h),
+            Operand::Value(fin_h),
+            IrType::U32,
+        );
+        let res_u32 = self.emit_select_val(
+            Operand::Value(is_nan),
+            Operand::Value(nan_h),
+            Operand::Value(ovf_or_fin),
+            IrType::U32,
+        );
+        self.emit_cast_val(Operand::Value(res_u32), IrType::U32, IrType::U16)
+    }
+
+    /// The dynamic-mode predicates shared by every directed region, as
+    /// `(rn, away, to_inf)`, each an `I32` 0/1 value.
+    ///
+    /// - `rn`: nearest (`rc == 0`).
+    /// - `away`: the magnitude rounds up. That is up (`rc == 2`) for a positive
+    ///   input and down (`rc == 1`) for a negative one.
+    /// - `to_inf`: the overflow result is infinity. That holds for nearest,
+    ///   for away-from-zero, and for an infinite input, which is infinity in
+    ///   every mode. Without the last term a toward-zero or downward mode would
+    ///   return the largest finite value for `+/-inf`.
+    fn emit_f16_dyn_predicates(
+        &mut self,
+        rc: Value,
+        sign: Value,
+        abs: Value,
+    ) -> (Value, Value, Value) {
+        let c32 = |v: u32| Operand::Const(IrConst::I32(v as i32));
+        let rn = self.emit_cmp_val(IrCmpOp::Eq, Operand::Value(rc), c32(0), IrType::U32);
+        let neg = self.emit_cmp_val(IrCmpOp::Ne, Operand::Value(sign), c32(0), IrType::U32);
+        let want = self.emit_select_val(Operand::Value(neg), c32(1), c32(2), IrType::U32);
+        let away = self.emit_cmp_val(
+            IrCmpOp::Eq,
+            Operand::Value(rc),
+            Operand::Value(want),
+            IrType::U32,
+        );
+        let is_inf = self.emit_cmp_val(
+            IrCmpOp::Eq,
+            Operand::Value(abs),
+            c32(0x7f80_0000),
+            IrType::U32,
+        );
+        let rn_or_away = self.emit_binop_val(
+            IrBinOp::Or,
+            Operand::Value(rn),
+            Operand::Value(away),
+            IrType::I32,
+        );
+        let to_inf = self.emit_binop_val(
+            IrBinOp::Or,
+            Operand::Value(rn_or_away),
+            Operand::Value(is_inf),
+            IrType::I32,
+        );
+        (rn, away, to_inf)
+    }
+
+    /// The normal-range binary16 magnitude with the sign applied:
+    /// `sign | ((abs - 0x3800_0000 + bias) >> 13)`. `mant13` is `abs >> 13`, whose
+    /// low bit is the tie-to-even parity for nearest. In the fixed-mode form the
+    /// bias is `0x0fff + odd`. In the dynamic form it is the mode's bias: nearest
+    /// as above, away-from-zero `0x1fff`, toward zero `0`.
+    fn emit_f16_normal_h(
+        &mut self,
+        sign: Value,
+        abs: Value,
+        mant13: Value,
+        dyn_mode: Option<(Value, Value, Value)>,
+    ) -> Value {
+        let c32 = |v: u32| Operand::Const(IrConst::I32(v as i32));
+        let odd_bit =
+            self.emit_binop_val(IrBinOp::And, Operand::Value(mant13), c32(1), IrType::U32);
+        let norm_rnd = match dyn_mode {
+            None => {
+                let norm_bias = self.emit_binop_val(
+                    IrBinOp::Sub,
+                    Operand::Value(abs),
+                    c32(0x3800_0000 - 0x0fff),
+                    IrType::U32,
+                );
+                self.emit_binop_val(
+                    IrBinOp::Add,
+                    Operand::Value(norm_bias),
+                    Operand::Value(odd_bit),
+                    IrType::U32,
+                )
+            }
+            Some((rn, away, _)) => {
+                // bias = rn ? 0x0fff + odd : (away ? 0x1fff : 0)
+                let nearest_bias = self.emit_binop_val(
+                    IrBinOp::Add,
+                    Operand::Value(odd_bit),
+                    c32(0x0fff),
+                    IrType::U32,
+                );
+                let away_bias =
+                    self.emit_select_val(Operand::Value(away), c32(0x1fff), c32(0), IrType::U32);
+                let bias = self.emit_select_val(
+                    Operand::Value(rn),
+                    Operand::Value(nearest_bias),
+                    Operand::Value(away_bias),
+                    IrType::U32,
+                );
+                let base = self.emit_binop_val(
+                    IrBinOp::Sub,
+                    Operand::Value(abs),
+                    c32(0x3800_0000),
+                    IrType::U32,
+                );
+                self.emit_binop_val(
+                    IrBinOp::Add,
+                    Operand::Value(base),
+                    Operand::Value(bias),
+                    IrType::U32,
+                )
+            }
+        };
         let norm_sh = self.emit_binop_val(
             IrBinOp::LShr,
             Operand::Value(norm_rnd),
             c32(13),
             IrType::U32,
         );
-        let norm_h = self.emit_binop_val(
+        self.emit_binop_val(
             IrBinOp::Or,
             Operand::Value(sign),
             Operand::Value(norm_sh),
             IrType::U32,
-        );
+        )
+    }
 
-        // Subnormal RNE (0x3300_0000 <= abs < 0x3880_0000): shift in 14..=24
+    /// The subnormal-range binary16 magnitude with the sign applied, for
+    /// `0x3300_0000 <= abs < 0x3880_0000`. The shift is clamped to 14..=24. The
+    /// result is `sign | (q + inc)`, where `q` is the truncated significand and
+    /// `inc` is the increment chosen by the mode. A carry to `0x400` is the
+    /// smallest normal, exactly as required.
+    fn emit_f16_subnormal_h(
+        &mut self,
+        sign: Value,
+        abs: Value,
+        dyn_mode: Option<(Value, Value, Value)>,
+    ) -> Value {
+        let c32 = |v: u32| Operand::Const(IrConst::I32(v as i32));
         let exp32 = self.emit_binop_val(IrBinOp::LShr, Operand::Value(abs), c32(23), IrType::U32);
         let raw_s = self.emit_binop_val(IrBinOp::Sub, c32(126), Operand::Value(exp32), IrType::U32);
         let lt14 = self.emit_cmp_val(IrCmpOp::Ult, Operand::Value(raw_s), c32(14), IrType::U32);
@@ -384,12 +632,32 @@ impl Lowerer {
             Operand::Value(q_odd),
             IrType::I32,
         );
-        let do_inc = self.emit_binop_val(
+        let inc_rn = self.emit_binop_val(
             IrBinOp::Or,
             Operand::Value(gt_half),
             Operand::Value(tie_up),
             IrType::I32,
         );
+        let do_inc = match dyn_mode {
+            None => inc_rn,
+            Some((rn, away, _)) => {
+                // Directed: away from zero adds one iff any discarded bit is set.
+                let rem_ne =
+                    self.emit_cmp_val(IrCmpOp::Ne, Operand::Value(rem), c32(0), IrType::U32);
+                let dir_inc = self.emit_binop_val(
+                    IrBinOp::And,
+                    Operand::Value(away),
+                    Operand::Value(rem_ne),
+                    IrType::I32,
+                );
+                self.emit_select_val(
+                    Operand::Value(rn),
+                    Operand::Value(inc_rn),
+                    Operand::Value(dir_inc),
+                    IrType::I32,
+                )
+            }
+        };
         let inc_u32 = self.emit_cast_val(Operand::Value(do_inc), IrType::I32, IrType::U32);
         let q_rnd = self.emit_binop_val(
             IrBinOp::Add,
@@ -397,63 +665,12 @@ impl Lowerer {
             Operand::Value(inc_u32),
             IrType::U32,
         );
-        let sub_h = self.emit_binop_val(
+        self.emit_binop_val(
             IrBinOp::Or,
             Operand::Value(sign),
             Operand::Value(q_rnd),
             IrType::U32,
-        );
-
-        let is_zero = self.emit_cmp_val(
-            IrCmpOp::Ult,
-            Operand::Value(abs),
-            c32(0x3300_0000),
-            IrType::U32,
-        );
-        let is_sub = self.emit_cmp_val(
-            IrCmpOp::Ult,
-            Operand::Value(abs),
-            c32(0x3880_0000),
-            IrType::U32,
-        );
-        let is_ovf = self.emit_cmp_val(
-            IrCmpOp::Uge,
-            Operand::Value(abs),
-            c32(0x4780_0000),
-            IrType::U32,
-        );
-        let is_nan = self.emit_cmp_val(
-            IrCmpOp::Ugt,
-            Operand::Value(abs),
-            c32(0x7f80_0000),
-            IrType::U32,
-        );
-
-        let sub_or_zero = self.emit_select_val(
-            Operand::Value(is_zero),
-            Operand::Value(sign),
-            Operand::Value(sub_h),
-            IrType::U32,
-        );
-        let fin_h = self.emit_select_val(
-            Operand::Value(is_sub),
-            Operand::Value(sub_or_zero),
-            Operand::Value(norm_h),
-            IrType::U32,
-        );
-        let ovf_or_fin = self.emit_select_val(
-            Operand::Value(is_ovf),
-            Operand::Value(inf_h),
-            Operand::Value(fin_h),
-            IrType::U32,
-        );
-        let res_u32 = self.emit_select_val(
-            Operand::Value(is_nan),
-            Operand::Value(nan_h),
-            Operand::Value(ovf_or_fin),
-            IrType::U32,
-        );
-        self.emit_cast_val(Operand::Value(res_u32), IrType::U32, IrType::U16)
+        )
     }
 
     /// Widen a `__bf16` (`IrType::U16`) value to `IrType::F32` (with SNaN quieting).

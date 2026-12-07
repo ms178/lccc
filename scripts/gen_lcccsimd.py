@@ -849,6 +849,27 @@ for width in (128, 256, 512):
         wrap(f"{dst_ty} {pfx}{name}({src_ty} __a)",
              f"{{ return __CCC_{dst_ty[2:].upper()}_FROM_BUILTIN(__lccc_simd{width}_ps_{mn}(0, __a)); }}")
 
+# ---- F16C half-precision conversions (<f16cintrin.h>) ----
+# vcvtph2ps widens the low halves exactly. vcvtps2ph rounds each float under an
+# imm8 that is a builtin immediate, so it is a macro, like _mm_blend_ps.
+# The half-precision carrier is __m128i, which the generic conversion table
+# above cannot express (it types only the float and double vectors).
+w("/* F16C (<f16cintrin.h>). vcvtph2ps widens the four low halves exactly.")
+w(" * vcvtps2ph rounds each float under an imm8 that is a builtin immediate,")
+w(" * so these two are macros, like _mm_blend_ps. */")
+proto("128_ps_cvtph2ps128", "m128", ["long", "__m128i __a"])
+wrap("__m128 _mm_cvtph_ps(__m128i __a)",
+     "{ return __CCC_M128_FROM_BUILTIN(__lccc_simd128_ps_cvtph2ps128(0, __a)); }")
+proto("256_ps_vcvtph2ps256", "m256", ["long", "__m128i __a"])
+wrap("__m256 _mm256_cvtph_ps(__m128i __a)",
+     "{ return __CCC_M256_FROM_BUILTIN(__lccc_simd256_ps_vcvtph2ps256(0, __a)); }")
+proto("128_ps_cvtps2ph128", "m128i", ["long", "__m128 __a"])
+macro("_mm_cvtps_ph(__a, __imm)",
+      "__CCC_M128I_FROM_BUILTIN(__lccc_simd128_ps_cvtps2ph128(__imm, __a))")
+proto("256_ps_vcvtps2ph256", "m128i", ["long", "__m256 __a"])
+macro("_mm256_cvtps_ph(__a, __imm)",
+      "__CCC_M128I_FROM_BUILTIN(__lccc_simd256_ps_vcvtps2ph256(__imm, __a))")
+
 for name, mn in FP128_UNI:
     if name.startswith("cvt"):
         continue

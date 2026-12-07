@@ -4,7 +4,7 @@
 # of the missing names (--list HEADER prints them).
 gcc 16.2.0
 callable 7502
-missing 5256
+missing 5250
 header adxintrin.h 6 0 e3b0c442
 header ammintrin.h 6 6 920b74f4
 header amxtileintrin.h 3 3 2f72485e
@@ -58,7 +58,7 @@ header clzerointrin.h 1 0 e3b0c442
 header cmpccxaddintrin.h 2 2 a6a8f132
 header emmintrin.h 237 0 e3b0c442
 header enqcmdintrin.h 2 0 e3b0c442
-header f16cintrin.h 6 6 97ca73f6
+header f16cintrin.h 6 0 e3b0c442
 header fma4intrin.h 32 32 8275c6b7
 header fmaintrin.h 32 0 e3b0c442
 header fxsrintrin.h 4 0 e3b0c442
