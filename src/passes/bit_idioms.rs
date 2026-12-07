@@ -2023,6 +2023,98 @@ fn fold_lshr_shl_pair_into_mask(
     shift_pair_to_mask(*dest, *source, *ty, bits as u32, amount as usize, false)
 }
 
+/// Rewrite the measured unequal-count case `(x >>u k) << (k+1)` as
+/// `(x + x) & ~((1 << (k+1)) - 1)`.
+///
+/// In bit positions, the original keeps input bits `[k, W-1)` and moves them
+/// up one place; `x + x` performs that one-bit move modulo the unsigned ring,
+/// and clearing the low `k+1` output bits discards exactly the bits that the
+/// original right shift would have zero-filled.  The two operations are
+/// selected as a non-destructive LEA plus an AND on x86: the measured
+/// `shl_lshr_pair` falls from four instructions to three.
+///
+/// This is intentionally narrower than the bit-vector identity. It accepts
+/// only an unsigned carrier, a direct inner-shift edge with one use, a
+/// one-bit count difference, and `1 <= n <= 11`. The single-use guard avoids
+/// duplicating the inner shift when it has other readers, and the count cap
+/// keeps the mask immediate small. The pass dispatcher enables this rewrite
+/// only on x86-64: there, `Add(x, x)` lowers to a non-destructive LEA and the
+/// measured shift pair falls from four instructions to three. The current
+/// AArch64 lowering ties the original pair, while RV64 and i686 lower this
+/// mask less favorably. Equal counts remain owned by
+/// [`fold_lshr_shl_pair_into_mask`]; other count differences, `n < k`, copy
+/// chains, and wider masks are conservatively left alone.
+fn fold_lshr_shl_unequal_counts(
+    inst: &Instruction,
+    defs: &[Option<Instruction>],
+    use_counts: &[u32],
+    fresh: Value,
+) -> Option<(Instruction, Instruction)> {
+    let Instruction::BinOp {
+        dest,
+        op: IrBinOp::Shl,
+        lhs: Operand::Value(inner),
+        rhs: outer_amount,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !ty.is_unsigned() {
+        return None;
+    }
+    let bits = ty.size() * 8;
+    if bits == 0 || bits > 64 {
+        return None;
+    }
+    let outer = const_in_ring(*outer_amount, bits)?;
+    if outer == 0 || outer > 11 || outer >= bits as u64 {
+        return None;
+    }
+    if use_counts.get(inner.0 as usize).copied() != Some(1) {
+        return None;
+    }
+    let Some(Instruction::BinOp {
+        dest: inner_dest,
+        op: IrBinOp::LShr,
+        lhs: source,
+        rhs: inner_amount,
+        ty: inner_ty,
+    }) = defs.get(inner.0 as usize).and_then(Option::as_ref)
+    else {
+        return None;
+    };
+    if *inner_dest != *inner || *inner_ty != *ty {
+        return None;
+    }
+    let inner_amount = const_in_ring(*inner_amount, bits)?;
+    if inner_amount == 0 || inner_amount >= outer || outer - inner_amount != 1 {
+        return None;
+    }
+
+    let ring = if bits == 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
+    let mask = ring & !((1u64 << outer) - 1);
+    let doubled = Instruction::BinOp {
+        dest: fresh,
+        op: IrBinOp::Add,
+        lhs: *source,
+        rhs: *source,
+        ty: *ty,
+    };
+    let masked = Instruction::BinOp {
+        dest: *dest,
+        op: IrBinOp::And,
+        lhs: Operand::Value(fresh),
+        rhs: Operand::Const(IrConst::from_i64(mask as i64, *ty)),
+        ty: *ty,
+    };
+    Some((doubled, masked))
+}
+
 /// A comparison of one SSA value against a constant, viewed through `Copy`
 /// chains: the comparison op, the value, the constant (in the ring of the
 /// compared type) and that type.  Ordering comparisons are admitted only
@@ -3443,6 +3535,49 @@ fn queue_consecutive_eq_or(
     true
 }
 
+/// Queue the unequal-count logical-right/left-shift fold. The doubled value
+/// needs a fresh ID, so it follows the same deferred-splice protocol as the
+/// other one-to-many idioms: publish the planned definitions and exact use
+/// counts now, then insert both instructions after the scan.
+fn queue_lshr_shl_unequal_pair(
+    block_bi: usize,
+    index: usize,
+    inst: &Instruction,
+    enabled_for_target: bool,
+    defs: &mut Vec<Option<Instruction>>,
+    use_counts: &mut Vec<u32>,
+    next_value_id: &mut u32,
+    expansions: &mut Vec<Expansion>,
+) -> bool {
+    if !enabled_for_target {
+        return false;
+    }
+    let fresh = Value(*next_value_id);
+    let Some((doubled, masked)) = fold_lshr_shl_unequal_counts(inst, defs, use_counts, fresh)
+    else {
+        return false;
+    };
+    let Some(dest) = masked.dest() else {
+        return false;
+    };
+    let needed = fresh.0 as usize + 1;
+    defs.resize_with(needed, || None);
+    use_counts.resize(needed, 0);
+
+    retarget_use_counts(inst, &masked, use_counts);
+    note_instruction_uses(&doubled, use_counts, true);
+    defs[fresh.0 as usize] = Some(doubled.clone());
+    defs[dest.0 as usize] = Some(masked.clone());
+    *next_value_id = next_value_id.saturating_add(1);
+    expansions.push(Expansion {
+        block: block_bi,
+        index,
+        dest,
+        replacement: vec![doubled, masked],
+    });
+    true
+}
+
 /// Add every read `inst` performs to the use counts (`add`), or remove them
 /// (`!add`).  The 1 -> N expansions have to account for each written
 /// instruction individually, so the visit is exposed separately.
@@ -3529,6 +3664,7 @@ pub(crate) fn recognize_function(
         native_bswap,
         predicate_folds,
         false,
+        true,
     )
 }
 
@@ -3542,6 +3678,7 @@ pub(crate) fn recognize_function_with_bmi2(
     native_bswap: bool,
     predicate_folds: bool,
     has_bmi2: bool,
+    enable_unequal_shift_pair: bool,
 ) -> usize {
     let pre_changes = canonicalize_narrow_crc_casts(func);
     // Difference-branch canonicalization runs BEFORE the def/use snapshot
@@ -4001,6 +4138,21 @@ pub(crate) fn recognize_function_with_bmi2(
                     &mut expansions,
                 )
             {
+                changes += 1;
+                index += 1;
+                continue;
+            }
+
+            if queue_lshr_shl_unequal_pair(
+                block_bi,
+                index,
+                &block.instructions[index],
+                enable_unequal_shift_pair,
+                &mut defs,
+                &mut use_counts,
+                &mut next_value_id,
+                &mut expansions,
+            ) {
                 changes += 1;
                 index += 1;
                 continue;

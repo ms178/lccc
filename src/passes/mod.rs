@@ -2092,6 +2092,9 @@ pub(crate) fn run_passes(
     // re-read environment variable mid-pipeline).
     let has_scalar_andn = scalar_andn_available(target, x86_bmi1);
     let has_bmi2 = target == crate::backend::Target::X86_64 && x86_bmi2;
+    // This shift-pair fold is profitable only on x86-64 with the current
+    // scalar lowerings; keep both bit_idioms placements on the same policy.
+    let enable_unequal_shift_pair = target == crate::backend::Target::X86_64;
     // FMA3 ISA availability for the vectorizer's VecFma/VecMadd contraction
     // (see vectorize::set_x86_fma_enabled). AArch64 fmla is baseline ISA and
     // ignores this.
@@ -3669,6 +3672,7 @@ pub(crate) fn run_passes(
                             native_bswap,
                             false,
                             fn_bmi2,
+                            enable_unequal_shift_pair,
                         )
                     })
                 )
@@ -4004,6 +4008,7 @@ pub(crate) fn run_passes(
                         native_bswap,
                         true,
                         fn_bmi2,
+                        enable_unequal_shift_pair,
                     )
                 })
             );

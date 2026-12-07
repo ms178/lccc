@@ -90,10 +90,13 @@ int parse_wide(uint16_t ch, int prefix) {
     return r > -1 ? prefix + r : -1;
 }
 
-/* Shift-pair canonicalisation.  `(x >> k) << k` is `x & ~(2^k - 1)` for every
- * x; `(x >> 6) << 7` is NOT that shape (the counts differ) and must keep both
- * shifts.  Regression fixture for
- * passes::bit_idioms::mask_interval_tests::lshr_shl_*. */
+/* Shift-pair canonicalisation. `(x >> 6) << 6` clears the low six bits; the
+ * unequal-count case `(x >> 6) << 7` is `(x << 1) & ~127`. The latter is the
+ * measured x86-64 missed-optimization fixture: the adjacent-count fold turns
+ * four instructions into three. The pass keeps the original pair on targets
+ * whose current lowering does not improve. The focused mask-interval tests
+ * cover both forms.
+ */
 unsigned shl_lshr_pair(unsigned x) { return (x >> 6) << 7; }
 unsigned lshr_shl_same(unsigned x) { return (x >> 6) << 6; }
 uint64_t pair64(uint64_t x) { return (x >> 12) << 20; }

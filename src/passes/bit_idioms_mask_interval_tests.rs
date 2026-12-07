@@ -1,8 +1,11 @@
-//! Production-matcher tests for two scalar identities:
+//! Production-matcher tests for scalar bit-mask identities:
 //!
 //! * [`super::fold_shift_pair_into_mask`] — `(x << k) >>u k` becomes `x & (2^(W-k) - 1)`
 //!   (LLVM's `InstCombine` "shift pair to mask"; the audit's `#233830` cohort
 //!   kept hitting it in byte/nibble extraction).
+//! * [`super::fold_lshr_shl_pair_into_mask`] — `(x >>u k) << k` clears the low
+//!   `k` bits, and [`super::fold_lshr_shl_unequal_counts`] handles the measured
+//!   `k` / `k+1` form as a doubled-and mask.
 //! * [`super::fold_unit_interval_test`] — `(x == 0) | (x == 1)` becomes
 //!   `x <=u 1`, and `(x != 0) & (x != 1)` becomes `x >u 1` (the comparator form
 //!   of the implied-false disjunct in LLVM #234703 and the guarded-OR fold in
@@ -429,6 +432,32 @@ fn lshr_shl_fixture(ty: IrType, amount: u64) -> (Vec<Option<Instruction>>, Instr
     (defs, inst)
 }
 
+fn lshr_shl_unequal_fixture(
+    ty: IrType,
+    right_amount: u64,
+    left_amount: u64,
+) -> (Vec<Option<Instruction>>, Instruction, Vec<u32>) {
+    let mut defs = vec![None; 4];
+    defs[1] = Some(Instruction::BinOp {
+        dest: Value(1),
+        op: IrBinOp::LShr,
+        lhs: v(0),
+        rhs: Operand::Const(IrConst::from_i64(right_amount as i64, ty)),
+        ty,
+    });
+    let inst = Instruction::BinOp {
+        dest: Value(2),
+        op: IrBinOp::Shl,
+        lhs: v(1),
+        rhs: Operand::Const(IrConst::from_i64(left_amount as i64, ty)),
+        ty,
+    };
+    // The direct inner shift has exactly the consumer under test as its user.
+    let mut use_counts = vec![0; 4];
+    use_counts[1] = 1;
+    (defs, inst, use_counts)
+}
+
 /// Evaluate the pair exactly the way the two IR instructions would: the right
 /// shift first (in the ring), then the left shift (in the ring).  Values are
 /// carried in a u64 and masked after each step so the 64-bit ring is exact.
@@ -606,6 +635,187 @@ fn lshr_shl_mask_is_a_skip_of_the_unfoldable_shapes_only() {
     // `>> 31 << 31` clears the low 31 bits: `andq $-2147483648` is an imm32.
     let (defs, inst) = lshr_shl_fixture(IrType::U64, 31);
     assert!(fold_lshr_shl_pair_into_mask(&inst, &defs).is_some());
+}
+
+fn assert_lshr_shl_unequal_fold(ty: IrType, right_amount: u32, left_amount: u32, values: &[u64]) {
+    let (defs, inst, use_counts) =
+        lshr_shl_unequal_fixture(ty, right_amount as u64, left_amount as u64);
+    let bits = (ty.size() * 8) as u32;
+    let (doubled, masked) = fold_lshr_shl_unequal_counts(&inst, &defs, &use_counts, Value(3))
+        .unwrap_or_else(|| panic!("{ty:?} >> {right_amount} << {left_amount} must fold"));
+
+    let Instruction::BinOp {
+        dest: doubled_dest,
+        op: IrBinOp::Add,
+        lhs: doubled_lhs,
+        rhs: doubled_rhs,
+        ty: doubled_ty,
+    } = &doubled
+    else {
+        panic!("prelude must double the source");
+    };
+    assert_eq!(*doubled_dest, Value(3));
+    assert_eq!(*doubled_lhs, v(0));
+    assert_eq!(*doubled_rhs, v(0));
+    assert_eq!(*doubled_ty, ty);
+
+    let Instruction::BinOp {
+        dest,
+        op: IrBinOp::And,
+        lhs: Operand::Value(masked_source),
+        rhs: Operand::Const(mask),
+        ty: masked_ty,
+    } = &masked
+    else {
+        panic!("result must be an AND");
+    };
+    assert_eq!(*dest, Value(2));
+    assert_eq!(*masked_source, Value(3));
+    assert_eq!(*masked_ty, ty);
+    let mask = const_in_ring(Operand::Const(*mask), bits as usize).expect("integer mask");
+    assert_eq!(
+        mask,
+        ring_mask(bits) & !((1u64 << left_amount) - 1),
+        "the output mask clears exactly the low left-shift count"
+    );
+
+    let ring = ring_mask(bits);
+    for &x in values {
+        let x = x & ring;
+        let original = ((x >> right_amount).wrapping_shl(left_amount)) & ring;
+        let replacement = x.wrapping_add(x) & ring & mask;
+        assert_eq!(replacement, original, "{ty:?} x={x:#x}");
+    }
+}
+
+#[test]
+fn lshr_shl_unequal_counts_match_exhaustively_at_u8_and_u16() {
+    for (ty, bits) in [(IrType::U8, 8u32), (IrType::U16, 16)] {
+        let values: Vec<u64> = (0..(1u64 << bits)).collect();
+        for left in 2..=11.min(bits - 1) {
+            let right = left - 1;
+            assert_lshr_shl_unequal_fold(ty, right, left, &values);
+        }
+    }
+}
+
+#[test]
+fn lshr_shl_unequal_counts_match_u32_u64_boundaries_and_sweep() {
+    for (ty, bits) in [(IrType::U32, 32u32), (IrType::U64, 64)] {
+        let ring = ring_mask(bits);
+        let mut values = vec![
+            0,
+            1,
+            ring,
+            ring - 1,
+            1u64 << (bits - 1),
+            (1u64 << (bits - 1)) - 1,
+            0x0123_4567_89ab_cdef & ring,
+            0xfedc_ba98_7654_3210 & ring,
+        ];
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..64 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            values.push(x & ring);
+        }
+        for (right, left) in [(1, 2), (6, 7), (10, 11)] {
+            assert_lshr_shl_unequal_fold(ty, right, left, &values);
+        }
+    }
+}
+
+#[test]
+fn lshr_shl_unequal_counts_decline_nonmembers_and_unprofitable_shapes() {
+    // The new matcher is only the adjacent `n == k+1` case. Equal counts
+    // stay with the existing one-instruction fold; a larger gap or a smaller
+    // outer count is not guessed at.
+    let (defs, equal, use_counts) = lshr_shl_unequal_fixture(IrType::U32, 6, 6);
+    assert!(fold_lshr_shl_unequal_counts(&equal, &defs, &use_counts, Value(3)).is_none());
+    assert!(fold_lshr_shl_pair_into_mask(&equal, &defs).is_some());
+    for (right, left) in [(7, 6), (5, 7)] {
+        let (defs, inst, use_counts) = lshr_shl_unequal_fixture(IrType::U32, right, left);
+        assert!(fold_lshr_shl_unequal_counts(&inst, &defs, &use_counts, Value(3)).is_none());
+    }
+
+    // Zero, out-of-range counts and a mask outside the common immediate range.
+    for (ty, right, left) in [
+        (IrType::U32, 0, 2),
+        (IrType::U32, 1, 0),
+        (IrType::U32, 1, 32),
+        (IrType::U64, 10, 12),
+    ] {
+        let (defs, inst, use_counts) = lshr_shl_unequal_fixture(ty, right, left);
+        assert!(fold_lshr_shl_unequal_counts(&inst, &defs, &use_counts, Value(3)).is_none());
+    }
+
+    // A second reader means the inner shift remains live; don't add another
+    // shift-and sequence beside it.
+    let (defs, inst, mut use_counts) = lshr_shl_unequal_fixture(IrType::U32, 6, 7);
+    use_counts[1] = 2;
+    assert!(fold_lshr_shl_unequal_counts(&inst, &defs, &use_counts, Value(3)).is_none());
+
+    // Only the unsigned logical-shift shape is admitted. Arithmetic shifts,
+    // signed carriers, width changes and a Copy around the producer all decline.
+    let (mut defs, inst, use_counts) = lshr_shl_unequal_fixture(IrType::U32, 6, 7);
+    if let Some(Instruction::BinOp { op, .. }) = defs[1].as_mut() {
+        *op = IrBinOp::AShr;
+    }
+    assert!(fold_lshr_shl_unequal_counts(&inst, &defs, &use_counts, Value(3)).is_none());
+    let (defs, inst, use_counts) = lshr_shl_unequal_fixture(IrType::I32, 6, 7);
+    assert!(fold_lshr_shl_unequal_counts(&inst, &defs, &use_counts, Value(3)).is_none());
+
+    let (mut defs, inst, use_counts) = lshr_shl_unequal_fixture(IrType::U32, 6, 7);
+    defs[1] = Some(Instruction::BinOp {
+        dest: Value(1),
+        op: IrBinOp::LShr,
+        lhs: v(0),
+        rhs: Operand::Const(IrConst::from_i64(6, IrType::U16)),
+        ty: IrType::U16,
+    });
+    assert!(fold_lshr_shl_unequal_counts(&inst, &defs, &use_counts, Value(3)).is_none());
+
+    let (defs, mut inst, use_counts) = lshr_shl_unequal_fixture(IrType::U32, 6, 7);
+    if let Instruction::BinOp { lhs, .. } = &mut inst {
+        *lhs = v(3);
+    }
+    let mut defs = defs;
+    defs[3] = Some(Instruction::Copy {
+        dest: Value(3),
+        src: v(1),
+    });
+    assert!(fold_lshr_shl_unequal_counts(&inst, &defs, &use_counts, Value(4)).is_none());
+}
+
+#[test]
+fn lshr_shl_unequal_expansion_respects_target_gate() {
+    let (mut defs, inst, mut use_counts) = lshr_shl_unequal_fixture(IrType::U32, 6, 7);
+    let original_use_counts = use_counts.clone();
+    let mut next_value_id = 4;
+    let mut expansions = Vec::new();
+
+    assert!(!queue_lshr_shl_unequal_pair(
+        0,
+        0,
+        &inst,
+        false,
+        &mut defs,
+        &mut use_counts,
+        &mut next_value_id,
+        &mut expansions,
+    ));
+    assert!(matches!(
+        defs[1].as_ref(),
+        Some(Instruction::BinOp {
+            dest: Value(1),
+            op: IrBinOp::LShr,
+            ..
+        })
+    ));
+    assert_eq!(use_counts, original_use_counts);
+    assert_eq!(next_value_id, 4);
+    assert!(expansions.is_empty());
 }
 
 // ---------------------------------------------------------------------------
