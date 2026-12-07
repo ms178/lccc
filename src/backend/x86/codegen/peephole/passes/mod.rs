@@ -1228,6 +1228,17 @@ fn peephole_optimize_inner(
                     );
                 }
             }
+            // Broadcast half, 128-bit integer lanes: `movdqu MEM,%xmmD;
+            // vinserti128 $1,%xmmD,%ymmD,%ymmD` -> `vbroadcasti128 MEM,%ymmD`,
+            // the form GCC and Clang emit for `_mm256_broadcastsi128_si256(*p)`.
+            {
+                if has_vec {
+                    fix1!(
+                        "fold_load_into_vinserti128_broadcast",
+                        local_patterns::fold_load_into_vinserti128_broadcast(&mut store, &mut infos)
+                    );
+                }
+            }
         }
         if !sk("fp_roundtrips") {
             {

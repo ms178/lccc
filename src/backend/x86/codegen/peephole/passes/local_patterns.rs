@@ -12264,6 +12264,127 @@ pub(super) fn fold_broadcast_load_into_broadcast(
     changed
 }
 
+/// Fold `(v)movdqu MEM, %xmmD` + `vinserti128 $1, %xmmD, %ymmD, %ymmD` into
+/// `vbroadcasti128 MEM, %ymmD`.
+///
+/// `_mm256_broadcastsi128_si256(*p)` lowers to that pair: the 16-byte load
+/// into `%xmmD`, then the insert that duplicates it into the upper lane.
+/// GCC 16.2 and Clang 23.1.7 emit the single `vbroadcasti128 (%rdi), %ymm0`.
+/// The memory form is one instruction whose load is the only uop that
+/// touches the address (on Intel cores the broadcast-from-memory form is a
+/// load-port operation); the pair spends an additional port-0/1/5 shuffle
+/// uop on the insert, and its legacy `movdqu` write leaves bits 255:128 of
+/// the destination dirty until that insert overwrites them.
+///
+/// Equivalence, bit for bit, of every architectural register state after the
+/// pair: the load writes `%xmmD` = MEM[0:16] and leaves bits 255:128 as they
+/// were. `vinserti128` then sets bits 127:0 to the old low lane (`%xmmD`,
+/// i.e. MEM[0:16]) and bits 255:128 to `%xmmD` (MEM[0:16]), and both VEX
+/// forms zero bits 511:256. The broadcast writes bits 127:0 and 255:128 with
+/// MEM[0:16] and zeroes bits 511:256 — the same state. Consequently no
+/// deadness proof is needed for `%xmmD`: after the rewrite it still holds
+/// MEM[0:16] as the low lane of `%ymmD`, which is what the pair left there.
+///
+/// The faulting behaviour is unchanged: one 16-byte read of the same address,
+/// and the rewrite never touches flags. `movdqa`/`vmovdqa` are deliberately
+/// excluded: an aligned load faults on a misaligned address, and the broadcast
+/// does not, so folding it would remove a fault. Adjacency is exact (only NOP
+/// or empty lines between the two), so a label cannot separate them. Both
+/// instructions require AVX2, and the pair already requires it (the insert
+/// is AVX2), so the rewrite introduces no new ISA requirement. Registers must
+/// be below 16 (VEX-encodable); the memory operand must pass the same
+/// validation as every other fused memory operand.
+pub(super) fn fold_load_into_vinserti128_broadcast(
+    store: &mut LineStore,
+    infos: &mut [LineInfo],
+) -> bool {
+    let len = store.len();
+    let mut changed = false;
+    let mut i = 0;
+
+    while i + 1 < len {
+        if infos[i].is_nop() {
+            i += 1;
+            continue;
+        }
+        // Match: `(v)movdqu MEM, %xmmD` or `(v)movups MEM, %xmmD`.
+        let line_i = infos[i].trimmed(store.get(i));
+        let rest = ["vmovdqu ", "movdqu ", "vmovups ", "movups "]
+            .iter()
+            .find_map(|prefix| line_i.strip_prefix(prefix));
+        let Some(rest) = rest else {
+            i += 1;
+            continue;
+        };
+        let Some((mem, dst)) = rest.split_once(", %") else {
+            i += 1;
+            continue;
+        };
+        let mem = mem.trim_ascii();
+        let dst = dst.trim_ascii();
+        let Some(d_num) = dst
+            .strip_prefix("xmm")
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|n| n.parse::<u32>().ok())
+            .filter(|&n| n < 16)
+        else {
+            i += 1;
+            continue;
+        };
+        if mem.contains("%xmm")
+            || mem.contains("%ymm")
+            || mem.contains("%zmm")
+            || !super::load_op_fuse::is_plain_memory_operand(mem)
+        {
+            i += 1;
+            continue;
+        }
+
+        // Next active line; a label in between fails the match below.
+        let mut j = i + 1;
+        while j < len && (infos[j].is_nop() || matches!(infos[j].kind, LineKind::Empty)) {
+            j += 1;
+        }
+        if j >= len {
+            i += 1;
+            continue;
+        }
+        let line_j = infos[j].trimmed(store.get(j));
+        let Some(insert) = line_j.strip_prefix("vinserti128 ") else {
+            i += 1;
+            continue;
+        };
+        let operands: Vec<&str> = insert.split(',').map(|op| op.trim_ascii()).collect();
+        let d = format!("{d_num}");
+        let is_pair = operands.len() == 4
+            && operands[0] == "$1"
+            && operands[1] == format!("%xmm{d}")
+            && operands[2] == format!("%ymm{d}")
+            && operands[3] == format!("%ymm{d}");
+        if !is_pair {
+            i += 1;
+            continue;
+        }
+        if !all_editable(infos, &[i, j]) || infos[i].volatile_access {
+            i += 1;
+            continue;
+        }
+
+        // Rewrite: the broadcast carries the load's operand; the load goes.
+        let replacement = format!("    vbroadcasti128 {mem}, %ymm{d}");
+        crate::backend::x86::codegen::peephole::types::mark_nop(&mut infos[i]);
+        crate::backend::x86::codegen::peephole::types::replace_line(
+            store,
+            &mut infos[j],
+            j,
+            replacement,
+        );
+        changed = true;
+        i = j;
+    }
+    changed
+}
+
 /// Commutative scalar VEX mnemonics (operand roles may be swapped, which
 /// the memory fold relies on). Returns (mnemonic, rest-of-line).
 fn commutative_vex_scalar<'a>(line: &'a str, width: &str) -> Option<(&'static str, &'a str)> {
@@ -17509,5 +17630,142 @@ mod scan_matcher_probe_tests {
                 "copy must survive for `{mid}`: {out:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod insert_broadcast_fold_tests {
+    use super::*;
+
+    fn run(asm: &str) -> Vec<String> {
+        let mut store = LineStore::new(asm.to_string());
+        let mut infos: Vec<LineInfo> = (0..store.len())
+            .map(|i| classify_line(store.get(i)))
+            .collect();
+        fold_load_into_vinserti128_broadcast(&mut store, &mut infos);
+        (0..store.len())
+            .filter(|&i| !infos[i].is_nop())
+            .map(|i| store.get(i).trim_ascii().to_string())
+            .collect()
+    }
+
+    /// `_mm256_broadcastsi128_si256(*p)`: the shape lccc emits, verbatim.
+    #[test]
+    fn fires_on_the_pair_lccc_emits_for_a_memory_source() {
+        let out = run(concat!(
+            "    movdqu (%rdi), %xmm0\n",
+            "    vinserti128 $1, %xmm0, %ymm0, %ymm0\n",
+            "    ret\n",
+        ));
+        assert_eq!(out, vec!["vbroadcasti128 (%rdi), %ymm0", "ret"]);
+    }
+
+    #[test]
+    fn fires_for_vex_and_single_precision_loads_and_high_registers() {
+        for (load, reg) in [
+            ("vmovdqu", "%xmm9"),
+            ("movups", "%xmm3"),
+            ("vmovups", "%xmm15"),
+        ] {
+            let d = reg.trim_start_matches("%xmm");
+            let input = format!(
+                "    {load} (%rsi,%rcx,8), {reg}\n    vinserti128 $1, {reg}, %ymm{d}, %ymm{d}\n"
+            );
+            let out = run(&input);
+            assert_eq!(
+                out,
+                vec![format!("vbroadcasti128 (%rsi,%rcx,8), %ymm{d}")],
+                "{load} into {reg} must fold"
+            );
+        }
+    }
+
+    #[test]
+    fn fires_for_a_rip_relative_operand() {
+        let out = run(concat!(
+            "    movdqu table(%rip), %xmm1\n",
+            "    vinserti128 $1, %xmm1, %ymm1, %ymm1\n",
+        ));
+        assert_eq!(out, vec!["vbroadcasti128 table(%rip), %ymm1"]);
+    }
+
+    /// An aligned load faults on a misaligned address; the broadcast does not.
+    #[test]
+    fn refuses_aligned_loads() {
+        for load in ["movdqa", "vmovdqa", "movaps", "vmovaps"] {
+            let input = format!(
+                "    {load} (%rdi), %xmm0\n    vinserti128 $1, %xmm0, %ymm0, %ymm0\n"
+            );
+            let out = run(&input);
+            assert!(
+                out.iter().any(|l| l.starts_with(load)),
+                "{load} must be kept: {out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_a_different_insert_destination_or_source() {
+        for insert in [
+            "vinserti128 $1, %xmm0, %ymm1, %ymm0",
+            "vinserti128 $1, %xmm1, %ymm0, %ymm0",
+            "vinserti128 $1, %xmm0, %ymm0, %ymm1",
+        ] {
+            let input = format!("    movdqu (%rdi), %xmm0\n    {insert}\n");
+            let out = run(&input);
+            assert!(
+                out.iter().any(|l| l.starts_with("movdqu")),
+                "{insert} must not fold: {out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_the_low_lane_insert_and_other_immediates() {
+        let input = "    movdqu (%rdi), %xmm0\n    vinserti128 $0, %xmm0, %ymm0, %ymm0\n";
+        assert!(run(input).iter().any(|l| l.starts_with("movdqu")));
+    }
+
+    /// A label between the load and the insert means a second entry path.
+    #[test]
+    fn refuses_across_a_label() {
+        let out = run(concat!(
+            "    movdqu (%rdi), %xmm0\n",
+            ".Lentry:\n",
+            "    vinserti128 $1, %xmm0, %ymm0, %ymm0\n",
+        ));
+        assert!(out.iter().any(|l| l.starts_with("movdqu")), "{out:?}");
+    }
+
+    /// Adjacency is exact: an intervening instruction keeps the pair (the
+    /// rewrite is only proven for back-to-back lines).
+    #[test]
+    fn refuses_when_another_instruction_intervenes() {
+        let out = run(concat!(
+            "    movdqu (%rdi), %xmm0\n",
+            "    addq $8, %rdi\n",
+            "    vinserti128 $1, %xmm0, %ymm0, %ymm0\n",
+        ));
+        assert!(out.iter().any(|l| l.starts_with("movdqu")), "{out:?}");
+    }
+
+    /// A vector register in the address is not a GPR base; never fold.
+    #[test]
+    fn refuses_a_vector_register_in_the_address() {
+        let out = run(concat!(
+            "    movdqu (%xmm1), %xmm0\n",
+            "    vinserti128 $1, %xmm0, %ymm0, %ymm0\n",
+        ));
+        assert!(out.iter().any(|l| l.starts_with("movdqu")), "{out:?}");
+    }
+
+    /// `%xmm16`+ needs EVEX, and `vbroadcasti128` has no such encoding here.
+    #[test]
+    fn refuses_registers_that_need_evex() {
+        let out = run(concat!(
+            "    vmovdqu (%rdi), %xmm16\n",
+            "    vinserti128 $1, %xmm16, %ymm16, %ymm16\n",
+        ));
+        assert!(out.iter().any(|l| l.starts_with("vmovdqu")), "{out:?}");
     }
 }
