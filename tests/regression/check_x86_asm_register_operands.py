@@ -369,7 +369,11 @@ def check_diagnostics(lccc: str, gcc: str | None, tmp: str) -> int:
         elif done.returncode == 0 or want not in errors:
             problem(f"diagnostic {index}: `{body}`: expected '{want}', got {errors}")
         if gcc:
-            theirs = run([gcc, "-O2", *flags.split(), "-S", source, "-o", out])
+            # GCC quotes `'asm'` as the Unicode ‘asm’ under a UTF-8 locale and as
+            # ASCII under C; lccc always prints ASCII. The words are what is
+            # compared, so the oracle runs under LC_ALL=C.
+            theirs = run([gcc, "-O2", *flags.split(), "-S", source, "-o", out],
+                         env={**os.environ, "LC_ALL": "C"})
             if (theirs.returncode != 0) != gcc_refuses:
                 problem(
                     f"diagnostic {index}: GCC {'accepts' if gcc_refuses else 'refuses'}"

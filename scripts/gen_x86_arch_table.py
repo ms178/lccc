@@ -319,7 +319,13 @@ def cpu_macros(mode, name, defined, base):
     tuned = lowercase_macros([mode, f'-mtune={name}']) or set()
     tune = sorted(m for m in tuned if m.startswith('__tune_'))
     sse = '__SSE__' in defined
-    implied = [] if name.startswith('x86-64') else [m for m in tune if sse or not is_sse_companion(m)]
+    # -march=NAME implies -mtune=NAME with the ISA of -march itself, which has
+    # SSE for athlon-4, so the companion appears. Measured under -mtune alone
+    # (default ISA, no SSE in 32-bit) the companion is absent, which is why the
+    # rule is checked against the -march measurement and not the -mtune one.
+    marched = lowercase_macros([mode, f'-march={name}']) or set()
+    march_tunes = sorted(m for m in marched if m.startswith('__tune_'))
+    implied = [] if name.startswith('x86-64') else [m for m in march_tunes if sse or not is_sse_companion(m)]
     if march_tune != implied:
         sys.exit(f'{name}: -march= tunes {march_tune}, the lccc rule says {implied}')
     if any(is_sse_companion(m) for m in arch) and not sse:

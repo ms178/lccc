@@ -4,7 +4,7 @@
 # of the missing names (--list HEADER prints them).
 gcc 16.2.0
 callable 7502
-missing 5811
+missing 5256
 header adxintrin.h 6 0 e3b0c442
 header ammintrin.h 6 6 920b74f4
 header amxtileintrin.h 3 3 2f72485e
@@ -14,17 +14,17 @@ header avx10_2copyintrin.h 2 0 e3b0c442
 header avx10_2mediaintrin.h 100 100 2cb5fd8b
 header avx10_2minmaxintrin.h 63 63 290b518f
 header avx10_2satcvtintrin.h 268 268 a5d58750
-header avx2intrin.h 221 87 cc8ca3be
+header avx2intrin.h 221 70 6a0a8777
 header avx512bf16intrin.h 13 13 ceb03da9
 header avx512bf16vlintrin.h 29 29 ffdb9237
 header avx512bitalgintrin.h 8 6 a33ef0fd
-header avx512bitalgvlintrin.h 16 16 5682a9c7
+header avx512bitalgvlintrin.h 16 14 fc6f3758
 header avx512bmmintrin.h 5 5 cafd0857
 header avx512bmmvlintrin.h 8 8 3dd19717
-header avx512bwintrin.h 323 213 c9b6098d
-header avx512cdintrin.h 14 14 1048c45c
-header avx512dqintrin.h 224 218 d225e85d
-header avx512fintrin.h 1395 1235 2e0f984d
+header avx512bwintrin.h 323 180 36595a23
+header avx512cdintrin.h 14 10 392287e0
+header avx512dqintrin.h 224 174 17fe098f
+header avx512fintrin.h 1395 1022 012ef5e3
 header avx512fp16intrin.h 563 563 32014ae6
 header avx512fp16vlintrin.h 341 341 10ad3daa
 header avx512ifmaintrin.h 6 6 da7b478c
@@ -33,15 +33,15 @@ header avx512vbmi2intrin.h 50 50 eeb6b66d
 header avx512vbmi2vlintrin.h 100 100 6d269f1d
 header avx512vbmiintrin.h 10 10 7efd977f
 header avx512vbmivlintrin.h 20 20 3ef14597
-header avx512vlbwintrin.h 501 381 afc690e2
-header avx512vldqintrin.h 177 177 741bfb61
-header avx512vlintrin.h 1253 1137 1504b3f9
+header avx512vlbwintrin.h 501 360 77f4ab3e
+header avx512vldqintrin.h 177 98 8c364291
+header avx512vlintrin.h 1253 997 a6511a0a
 header avx512vnniintrin.h 12 10 c608cf9b
 header avx512vnnivlintrin.h 16 16 12b5c155
 header avx512vp2intersectintrin.h 2 2 252caaf0
 header avx512vp2intersectvlintrin.h 4 4 0321bf81
 header avx512vpopcntdqintrin.h 6 4 2d9560c0
-header avx512vpopcntdqvlintrin.h 12 12 a289018c
+header avx512vpopcntdqvlintrin.h 12 10 3f486d7c
 header avxifmaintrin.h 4 4 52265d8b
 header avxintrin.h 183 0 e3b0c442
 header avxneconvertintrin.h 14 14 463bbb9c

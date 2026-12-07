@@ -1898,6 +1898,10 @@ impl Lowerer {
                 self.check_x86_intrinsic_feature(intrinsic, name, args);
                 self.lower_x86_intrinsic(intrinsic, name, args)
             }
+            // A checked immediate is a constant, not an instruction: no ISA check.
+            BuiltinIntrinsic::X86CheckedImmediate(_) => {
+                self.lower_x86_intrinsic(intrinsic, name, args)
+            }
             // __builtin_shufflevector(v1, v2, idx...): constant-index lane
             // gather, one result lane per index (Clang/GCC generic shuffle).
             BuiltinIntrinsic::ShuffleVector => self.lower_shufflevector(args),
@@ -3533,6 +3537,23 @@ impl Lowerer {
     /// selector 0 without a word, and then a refusal of a call GCC
     /// compiles.
     pub(super) fn integer_constant_argument(&self, arg: &Expr) -> Option<IrConst> {
+        // A checked immediate (`__builtin_lccc_immN(c)`, which the header puts
+        // around a wrapper's immediate) is the constant `c` when `c` fits its
+        // width. It is a constant of the call, so a builtin that takes an
+        // immediate directly (`__builtin_ia32_pshuflw128`) accepts it.
+        if let Expr::FunctionCall(callee, call_args, _) = arg {
+            if let (Expr::Identifier(name, _), [inner]) = (callee.as_ref(), call_args.as_slice()) {
+                if let Some(bits) = name
+                    .strip_prefix("__builtin_lccc_imm")
+                    .and_then(|n| n.parse::<u32>().ok())
+                {
+                    let value = self.integer_constant_argument(inner)?.to_i128()?;
+                    return (0..(1i128 << bits))
+                        .contains(&value)
+                        .then_some(IrConst::I64(value as i64));
+                }
+            }
+        }
         let ty = self.expr_ctype(arg);
         let value = self.eval_const_expr(arg)?;
         if ty.is_integer() {
@@ -3542,6 +3563,66 @@ impl Lowerer {
             return None;
         }
         converted_to_int(value.to_f64()?).map(IrConst::I64)
+    }
+
+    /// Checks the immediate of an x86 builtin before any operand is lowered.
+    ///
+    /// `immediate` is the builtin's immediate (`x86_immediate`) and
+    /// `immediate_value` its encoded value, `None` when the call's last argument
+    /// is not an integer constant the encoding holds.
+    ///
+    /// `None`: the call is not decided here (no immediate, or one the encoding
+    /// holds), so lowering goes on. `Some(result)`: the call is decided here,
+    /// with `result` as its value: `Some(None)` for a diagnostic on an immediate
+    /// the encoding does not hold, or `Some(Some(constant))` for a checked
+    /// immediate, which is the constant itself and has no instruction.
+    fn decide_x86_immediate_call(
+        &mut self,
+        intrinsic: &BuiltinIntrinsic,
+        name: &str,
+        args: &[Expr],
+        immediate: Option<X86Immediate>,
+        immediate_value: Option<i64>,
+    ) -> Option<Option<Operand>> {
+        if let Some(immediate) = immediate {
+            let bits = immediate.bits();
+            if immediate_value.is_none() {
+                if let BuiltinIntrinsic::X86CheckedImmediate(_) = intrinsic {
+                    // The builtin is the header's own check, not a GCC name:
+                    // say what the call needs.
+                    return Some(self.reject_builtin_call(
+                        format!(
+                            "the immediate must be an integer constant from 0 to {}",
+                            (1u64 << bits) - 1
+                        ),
+                        args,
+                        16,
+                    ));
+                }
+                // GCC 16.2 spells the article from the number ("a 1-bit",
+                // "a 2-bit", "an 8-bit"); a fixed "an" was wrong for 1 and 2.
+                let article = if bits == 8 || bits == 11 || bits == 18 {
+                    "an"
+                } else {
+                    "a"
+                };
+                return Some(self.reject_builtin_call(
+                    format!("the last argument to '{name}' must be {article} {bits}-bit immediate"),
+                    args,
+                    16,
+                ));
+            }
+        }
+        // The pass-through immediate is the constant itself: it has no
+        // instruction, so it is a constant operand of the call, not code.
+        if let BuiltinIntrinsic::X86CheckedImmediate(_) = intrinsic {
+            return Some(
+                immediate_value
+                    .and_then(|value| i32::try_from(value).ok())
+                    .map(|value| Operand::Const(IrConst::I32(value))),
+            );
+        }
+        None
     }
 
     fn lower_x86_intrinsic(
@@ -3566,9 +3647,9 @@ impl Lowerer {
                 return self.reject_builtin_call(message, args, 16);
             }
         }
-        // An immediate is a constant the encoding holds (`x86_immediate`).
-        // The check runs before any operand is lowered, so a rejected call
-        // leaves no half-built expressions.
+        // An immediate is a constant the encoding holds (`x86_immediate`). It is
+        // checked before any operand is lowered, so a rejected call leaves no
+        // half-built expressions; `immediate_value` is what the operand becomes.
         let immediate = x86_immediate(intrinsic, name);
         let immediate_value = immediate.and_then(|immediate| {
             args.last()
@@ -3576,22 +3657,10 @@ impl Lowerer {
                 .and_then(|value| value.to_i64())
                 .and_then(|value| immediate.encoded(value))
         });
-        if let Some(immediate) = immediate {
-            let bits = immediate.bits();
-            if immediate_value.is_none() {
-                // GCC 16.2 spells the article from the number ("a 1-bit",
-                // "a 2-bit", "an 8-bit"); a fixed "an" was wrong for 1 and 2.
-                let article = if bits == 8 || bits == 11 || bits == 18 {
-                    "an"
-                } else {
-                    "a"
-                };
-                return self.reject_builtin_call(
-                    format!("the last argument to '{name}' must be {article} {bits}-bit immediate"),
-                    args,
-                    16,
-                );
-            }
+        if let Some(decided) =
+            self.decide_x86_immediate_call(intrinsic, name, args, immediate, immediate_value)
+        {
+            return decided;
         }
         // AUD-SILENT-ZERO-1: an x86-only intrinsic compiled for a foreign
         // target used to lower to a silently zeroed result in the ARM/RISC-V
@@ -4170,7 +4239,6 @@ pub(super) fn private_x86_argument_scalar_types(name: &str) -> Option<&'static [
         | "__builtin_ia32_cvtsi128si64"
         | "__builtin_ia32_loadldi128"
         | "__builtin_ia32_mfence"
-        | "__builtin_ia32_pand256"
         | "__builtin_ia32_pextrb128"
         | "__builtin_ia32_pextrd128"
         | "__builtin_ia32_pextrq128"
@@ -4213,6 +4281,7 @@ fn x86_var_shift_arity(intrinsic: &BuiltinIntrinsic) -> Option<usize> {
         | BuiltinIntrinsic::X86Psrlq128
         | BuiltinIntrinsic::X86Psraw128
         | BuiltinIntrinsic::X86Psrad128 => Some(2),
+        BuiltinIntrinsic::X86CheckedImmediate(_) => Some(1),
         _ => None,
     }
 }
@@ -4273,6 +4342,8 @@ fn x86_immediate(intrinsic: &BuiltinIntrinsic, name: &str) -> Option<X86Immediat
         | BuiltinIntrinsic::X86Vinsertf128 => Bits(1),
         // SHA1RNDS4 selects one of four round functions.
         BuiltinIntrinsic::X86Sha1rnds4128 => Bits(2),
+        // A header's checked immediate: the width the call is held to.
+        BuiltinIntrinsic::X86CheckedImmediate(bits) => Bits(u32::from(*bits)),
         // An element of the vector: 16 bytes, 8 words, 4 doublewords, 2
         // quadwords. An index past the vector was masked into it.
         BuiltinIntrinsic::X86Pextrb128 | BuiltinIntrinsic::X86Pinsrb128 => Bits(4),
@@ -4310,6 +4381,25 @@ fn x86_immediate(intrinsic: &BuiltinIntrinsic, name: &str) -> Option<X86Immediat
 #[cfg(test)]
 mod x86_immediate_tests {
     use super::{BuiltinIntrinsic as B, X86Immediate, x86_immediate};
+
+    /// The pass-through immediate takes exactly the values of its width: the
+    /// header's check of an intrinsic's immediate (`__builtin_lccc_imm8`)
+    /// refuses 256 and -1 as GCC 16.2 does for the 8-bit shuffles, and a
+    /// 1-bit one refuses 2 for `_mm256_extractf32x4_ps`.
+    #[test]
+    fn a_checked_immediate_takes_exactly_its_width() {
+        for bits in [1u8, 2, 8] {
+            let immediate = x86_immediate(&B::X86CheckedImmediate(bits), "__builtin_lccc_imm")
+                .expect("has an immediate");
+            let top = (1i64 << bits) - 1;
+            assert_eq!(immediate.bits(), u32::from(bits));
+            assert_eq!(immediate.encoded(0), Some(0), "{bits}");
+            assert_eq!(immediate.encoded(top), Some(top), "{bits}");
+            for value in [top + 1, -1, 256] {
+                assert_eq!(immediate.encoded(value), None, "{bits}-bit {value}");
+            }
+        }
+    }
 
     /// GCC 16.2's ranges: "selector must be an integer constant in the
     /// range [0, 15]" for a byte, [0, 7] for a word, [0, 3], [0, 1].
@@ -5724,7 +5814,6 @@ mod private_x86_argument_tests {
             "__builtin_ia32_cvtsi128si64",
             "__builtin_ia32_loadldi128",
             "__builtin_ia32_mfence",
-            "__builtin_ia32_pand256",
             "__builtin_ia32_pextrb128",
             "__builtin_ia32_pextrd128",
             "__builtin_ia32_pextrq128",

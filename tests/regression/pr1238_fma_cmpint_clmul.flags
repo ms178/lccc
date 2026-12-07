@@ -1,0 +1,1 @@
+-mavx512f -mavx512bw -mavx512vl -mvpclmulqdq -mpclmul -O2 -Wall -Wextra

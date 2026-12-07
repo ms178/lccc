@@ -315,7 +315,10 @@ if ! grep -Eq '^[[:space:]]+addl[[:space:]]+g,' "$TMP/foldsym.s"; then
     cat "$TMP/foldsym.s" >&2
     fail=1
 fi
-gcc_expect=$("$GCC" -O2 -S "$TMP/foldsym.c" -o - 2>/dev/null | grep -Ec '^[[:space:]]+addl[[:space:]]+g,')
+# -fno-pic: Debian GCC defaults to PIE, where an undefined symbol is not an
+# immediate and gcc refuses the shape ("impossible constraint"); lccc emits the
+# non-PIC form, so the folding oracle is measured non-PIC.
+gcc_expect=$("$GCC" -O2 -fno-pic -S "$TMP/foldsym.c" -o - 2>/dev/null | grep -Ec '^[[:space:]]+addl[[:space:]]+g,')
 if [[ $gcc_expect != 1 ]]; then
     echo "FAIL: the oracle no longer folds this shape (gcc printed $gcc_expect matches)" >&2
     fail=1

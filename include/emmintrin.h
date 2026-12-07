@@ -296,8 +296,7 @@ _mm_and_si128(__m128i __a, __m128i __b)
 static __inline__ __m128i __attribute__((__always_inline__))
 _mm_andnot_si128(__m128i __a, __m128i __b)
 {
-    return (__m128i){  ~__a[0] & __b[0],
-                        ~__a[1] & __b[1]  };
+    return (__m128i)__builtin_ia32_pandn128((__v2di)__a, (__v2di)__b);
 }
 
 static __inline__ __m128i __attribute__((__always_inline__))

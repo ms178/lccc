@@ -586,7 +586,11 @@ DECLARATORS = [
 
 
 def unused_signature(cc, flags, tmp: Path):
-    p = run([cc, "-fsyntax-only", "-fdiagnostics-color=never", *flags, tmp / "unused.c"])
+    # The names are matched between ASCII quotes. GCC quotes them ‘x’ under a
+    # UTF-8 locale, so both compilers run under LC_ALL=C (as the other
+    # diagnostic gates do).
+    p = run([cc, "-fsyntax-only", "-fdiagnostics-color=never", *flags, tmp / "unused.c"],
+            env={"LC_ALL": "C"})
     names = re.findall(
         r"warning: (?:'(\w+)' defined but not used|unused variable '(\w+)'|"
         r"variable '(\w+)' set but not used)",
@@ -598,7 +602,9 @@ def unused_signature(cc, flags, tmp: Path):
 def quoted_type(cc, declarator: str, tmp: Path):
     src = tmp / "declarator.c"
     src.write_text(f"struct S;\nvoid f({declarator}) {{ char *c = h; (void)c; }}\n")
-    p = run([cc, "-fsyntax-only", "-fdiagnostics-color=never", src])
+    # The type is matched between ASCII quotes: run under LC_ALL=C (see
+    # unused_signature).
+    p = run([cc, "-fsyntax-only", "-fdiagnostics-color=never", src], env={"LC_ALL": "C"})
     m = re.search(r"from incompatible pointer type '([^']+)'", p.stderr)
     return (m.group(1) if m else None), p.stderr
 
