@@ -11,6 +11,8 @@
 //! 7. Merging single-predecessor blocks into their predecessor
 //! 8. Returning the condition of a branch into two blocks that return the
 //!    constants 1 and 0 (`if (c) return 1; return 0;` -> `return c != 0;`)
+//! 9. Removing a conditional edge to an empty `Unreachable` block: that arm
+//!    has no defined execution, so only the other arm can produce a result.
 //!
 //! This pass runs to a fixpoint, since one simplification can enable others.
 //! Phi nodes in successor blocks are updated when edges are redirected.
@@ -74,6 +76,7 @@ pub(crate) fn simplify_cfg(func: &mut IrFunction) -> usize {
         changed += fold_boolean_return_branches(func, &label_to_idx);
         changed += thread_jump_chains(func, &label_to_idx);
         changed += thread_switch_case_relays(func, &label_to_idx);
+        changed += fold_cond_branches_to_live_successor(func, &label_to_idx);
         changed += eliminate_unreachable_blocks(func);
         changed += simplify_trivial_phis(func);
         changed += merge_single_pred_blocks(func);
@@ -269,6 +272,57 @@ fn simplify_redundant_cond_branches(func: &mut IrFunction) -> usize {
         }
     }
     count
+}
+
+/// Fold a conditional branch when exactly one successor is an empty
+/// `Unreachable` block. Reaching an `Unreachable` terminator has no defined
+/// continuation, so only the other arm can contribute to a defined execution.
+///
+/// The deliberately narrow empty-block requirement avoids moving or deleting
+/// instructions, PHIs, or inline-assembly statements as part of this CFG edit.
+/// The condition's now-dead computation is left for DCE, which still preserves
+/// any instructions with observable effects.
+fn fold_cond_branches_to_live_successor(
+    func: &mut IrFunction,
+    label_to_idx: &FxHashMap<BlockId, usize>,
+) -> usize {
+    let is_empty_unreachable = |label: BlockId| {
+        label_to_idx.get(&label).is_some_and(|&index| {
+            func.blocks.get(index).is_some_and(|target| {
+                target.instructions.is_empty()
+                    && matches!(&target.terminator, Terminator::Unreachable)
+            })
+        })
+    };
+
+    let rewrites: Vec<(usize, BlockId)> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, block)| {
+            let Terminator::CondBranch {
+                true_label,
+                false_label,
+                ..
+            } = &block.terminator
+            else {
+                return None;
+            };
+            match (
+                is_empty_unreachable(*true_label),
+                is_empty_unreachable(*false_label),
+            ) {
+                (true, false) => Some((index, *false_label)),
+                (false, true) => Some((index, *true_label)),
+                _ => None,
+            }
+        })
+        .collect();
+
+    for &(index, live_successor) in &rewrites {
+        func.blocks[index].terminator = Terminator::Branch(live_successor);
+    }
+    rewrites.len()
 }
 
 // ---------------------------------------------------------------------------
@@ -2066,6 +2120,170 @@ fn consts_equal_for_phi(a: &IrConst, b: &IrConst) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::module::IrParam;
+
+    fn parameterized_conditional(
+        unreachable_on_true: bool,
+        unreachable_instructions: Vec<Instruction>,
+    ) -> IrFunction {
+        let param = IrParam {
+            ty: IrType::I32,
+            noalias: false,
+            struct_size: None,
+            struct_align: None,
+            param_align: None,
+            struct_eightbyte_classes: Vec::new(),
+            is_f128_sse: false,
+            fp_agg_class: None,
+        };
+        let mut func = IrFunction::new("unreachable_edge".into(), IrType::I32, vec![param], false);
+        let unreachable = BlockId(1);
+        let live = BlockId(2);
+        let (true_label, false_label) = if unreachable_on_true {
+            (unreachable, live)
+        } else {
+            (live, unreachable)
+        };
+        func.blocks.push(make_block(
+            BlockId(0),
+            vec![Instruction::ParamRef {
+                dest: Value(0),
+                param_idx: 0,
+                ty: IrType::I32,
+            }],
+            Terminator::CondBranch {
+                cond: Operand::Value(Value(0)),
+                true_label,
+                false_label,
+            },
+        ));
+        func.blocks.push(make_block(
+            unreachable,
+            unreachable_instructions,
+            Terminator::Unreachable,
+        ));
+        func.blocks.push(make_block(
+            live,
+            Vec::new(),
+            Terminator::Return(Some(Operand::Const(IrConst::I32(42)))),
+        ));
+        func.next_value_id = 2;
+        func.next_label = 3;
+        func
+    }
+
+    #[test]
+    fn conditional_edge_to_empty_unreachable_is_pruned_for_either_polarity() {
+        for unreachable_on_true in [false, true] {
+            let mut func = parameterized_conditional(unreachable_on_true, Vec::new());
+            assert!(simplify_cfg(&mut func) > 0);
+            assert!(
+                !func
+                    .blocks
+                    .iter()
+                    .any(|block| matches!(&block.terminator, Terminator::CondBranch { .. })),
+                "the surviving defined edge must no longer be conditional"
+            );
+            assert!(
+                !func.blocks.iter().any(|block| block.label == BlockId(1)),
+                "the now-unreferenced empty unreachable block should be removed"
+            );
+            assert!(func.blocks.iter().any(|block| matches!(
+                &block.terminator,
+                Terminator::Return(Some(Operand::Const(IrConst::I32(42))))
+            )));
+            let mut violations = Vec::new();
+            crate::passes::verify::verify_function(
+                &func,
+                "unreachable-edge-pruning",
+                &mut violations,
+            );
+            assert!(violations.is_empty(), "{violations:?}");
+        }
+    }
+
+    #[test]
+    fn conditional_unreachable_edge_preserves_the_live_successors_phi() {
+        let mut func = parameterized_conditional(true, Vec::new());
+        func.blocks[2].instructions.push(Instruction::Phi {
+            dest: Value(2),
+            ty: IrType::I32,
+            incoming: vec![(Operand::Const(IrConst::I32(42)), BlockId(0))],
+        });
+        func.blocks[2].terminator = Terminator::Return(Some(Operand::Value(Value(2))));
+        func.next_value_id = 3;
+
+        assert!(simplify_cfg(&mut func) > 0);
+        let mut violations = Vec::new();
+        crate::passes::verify::verify_function(&func, "unreachable-edge-live-phi", &mut violations);
+        assert!(violations.is_empty(), "{violations:?}");
+        assert!(!func.blocks.iter().any(|block| {
+            block
+                .instructions
+                .iter()
+                .any(|inst| matches!(inst, Instruction::Phi { .. }))
+        }));
+    }
+
+    #[test]
+    fn two_empty_unreachable_successors_are_not_arbitrarily_rewritten() {
+        let mut func = parameterized_conditional(false, Vec::new());
+        func.blocks[2].terminator = Terminator::Unreachable;
+        assert_eq!(simplify_cfg(&mut func), 0);
+        assert!(matches!(
+            &func.blocks[0].terminator,
+            Terminator::CondBranch {
+                true_label: BlockId(2),
+                false_label: BlockId(1),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn conditional_edge_to_nonempty_unreachable_is_conservatively_kept() {
+        let mut func = parameterized_conditional(
+            true,
+            vec![Instruction::InlineAsm {
+                template: "nop".into(),
+                outputs: Vec::new(),
+                inputs: Vec::new(),
+                clobbers: vec!["memory".into()],
+                operand_types: Vec::new(),
+                goto_labels: Vec::new(),
+                input_symbols: Vec::new(),
+                seg_overrides: Vec::new(),
+            }],
+        );
+        assert_eq!(simplify_cfg(&mut func), 0);
+        assert!(matches!(
+            &func.blocks[0].terminator,
+            Terminator::CondBranch {
+                true_label: BlockId(1),
+                false_label: BlockId(2),
+                ..
+            }
+        ));
+        assert!(matches!(
+            func.blocks[1].instructions.as_slice(),
+            [Instruction::InlineAsm { .. }]
+        ));
+    }
+
+    #[test]
+    fn conditional_with_two_defined_successors_is_preserved() {
+        let mut func = parameterized_conditional(false, Vec::new());
+        func.blocks[1].terminator = Terminator::Return(Some(Operand::Const(IrConst::I32(17))));
+        assert_eq!(simplify_cfg(&mut func), 0);
+        assert!(matches!(
+            &func.blocks[0].terminator,
+            Terminator::CondBranch {
+                true_label: BlockId(2),
+                false_label: BlockId(1),
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn pruning_constant_edges_repairs_live_phis_even_without_dead_blocks() {
