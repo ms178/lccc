@@ -1898,7 +1898,7 @@
     "frontend-a": {
       "group": "frontend",
       "mode": "steps",
-      "predicted_gate_seconds": 371.26,
+      "predicted_gate_seconds": 362.23,
       "shards": 3,
       "steps": [
         {
@@ -1914,24 +1914,8 @@
           "name": "Flag-output operands (=@cc) are per-target and materialised, not stored stale"
         },
         {
-          "measured_s": 3.0,
-          "name": "ext_vector_type padded layout vs the compiler oracle"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Check a value live across a 16-byte atomic survives the libatomic call"
-        },
-        {
-          "measured_s": 0.5,
-          "name": "Attribute diagnostics match the GCC 16.2 classes"
-        },
-        {
           "measured_s": 1.0,
           "name": "Check 16-byte atomic load/store/RMW semantics (full 128 bits, vs GCC oracle)"
-        },
-        {
-          "measured_s": 0.6,
-          "name": "Linked executables keep writable data page-aligned (hot-global page-straddle gate)"
         },
         {
           "measured_s": 0.25,
@@ -1942,32 +1926,24 @@
           "name": "x86 execute regression fixes on both ABIs"
         },
         {
-          "measured_s": 1.0,
-          "name": "Store-forwarding DWORD self-reload contracts"
+          "measured_s": 1.65,
+          "name": "GCC 16.2 inline-asm constraint grammar on both ABIs"
+        },
+        {
+          "measured_s": 0.34,
+          "name": "Parser pointer-depth resource limit"
+        },
+        {
+          "measured_s": 0.5,
+          "name": "Modifiable-lvalue const-member rules (C11 6.3.2.1p3)"
         },
         {
           "measured_s": 4.0,
           "name": "Conditional value carriers for decimal, _Float16 and complex arms"
         },
         {
-          "measured_s": 0.25,
-          "name": "Check the recursion-to-iteration pass"
-        },
-        {
           "measured_s": 8.0,
           "name": "Ext-vector rvalue subscript cross-ABI"
-        },
-        {
-          "measured_s": 6.0,
-          "name": "Vector argument operand forms against GCC 16"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Check hot-loop register homes survive an in-loop call"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Const-object read folding"
         },
         {
           "measured_s": 3.0,
@@ -1982,22 +1958,6 @@
           "name": "Cross-target intrinsic trap"
         },
         {
-          "measured_s": 2.0,
-          "name": "Named-space conversion parity"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Verify _mm_cvtts*_si32 truncation under every MXCSR rounding mode"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Verify benchmark harness oracle and timing contracts"
-        },
-        {
-          "measured_s": 1.01,
-          "name": "C digraph token, macro and directive parity"
-        },
-        {
           "measured_s": 56.0,
           "name": "ext_vector_type by-value ABI grid vs the Clang 23.1.7 oracle"
         },
@@ -2006,24 +1966,8 @@
           "name": "IVSR integer-domain contracts"
         },
         {
-          "measured_s": 2.35,
-          "name": "Multiline comment and splice translation phases"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Typedef-volatile code generation"
-        },
-        {
           "measured_s": 0.46,
           "name": "GNU retain section flags and linker garbage collection"
-        },
-        {
-          "measured_s": 2.0,
-          "name": "GNU object-placement declarator scopes"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "RISC-V shared-binding relocation algebra"
         },
         {
           "measured_s": 0.25,
@@ -2038,10 +1982,6 @@
           "name": "Surface GNU vector alignment ABI failures in annotations"
         },
         {
-          "measured_s": 4.0,
-          "name": "RISC-V relocation rejection and positive controls"
-        },
-        {
           "measured_s": 2.0,
           "name": "PGO buffered I/O lock lifetime and injected failures"
         },
@@ -2051,63 +1991,11 @@
         },
         {
           "measured_s": 0.25,
-          "name": "Named-space brace-elided initializers"
-        },
-        {
-          "measured_s": 7.59,
-          "name": "Intrinsic differential corpus (lccc vs GCC)"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Check FP-contraction parity with GCC"
-        },
-        {
-          "measured_s": 3.0,
-          "name": "IV-widen exposed-latch trajectory gates"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Check temporary-file symlink isolation"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Debug knobs are neutral"
-        },
-        {
-          "measured_s": 0.25,
           "name": "Check 16-byte CAS lowering (libatomic by default, cmpxchg16b under -mcx16)"
-        },
-        {
-          "measured_s": 5.0,
-          "name": "ext_vector_type by-value ABI under the AVX ABI level vs the Clang 23.1.7 oracle"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Surface ext-vector ABI failures in annotations"
         },
         {
           "measured_s": 1.0,
           "name": "Builtin floor float narrowing contracts"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Const-volatile object reads are not folded"
-        },
-        {
-          "measured_s": 2.0,
-          "name": "ext_vector_type cross-compiler by-value ABI"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Verify local oracle identity and ICX provisioning (offline, mock only)"
-        },
-        {
-          "measured_s": 8.0,
-          "name": "Preprocessor builtins whose value is the file or the host clock"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "One-lane ext_vector caller-side marshalling (-O0/-O1/-O2)"
         },
         {
           "measured_s": 29.0,
@@ -2116,66 +2004,6 @@
         {
           "measured_s": 20.0,
           "name": "Check baseline-SSE2 packed multiply-add codegen"
-        },
-        {
-          "measured_s": 0.45,
-          "name": "GCC 17 C-torture builtin semantics on both ABIs"
-        },
-        {
-          "measured_s": 0.56,
-          "name": "Computed-goto label identity and diagnostics on both ABIs"
-        },
-        {
-          "measured_s": 3.57,
-          "name": "Type-attribute scope and static-init address constants on both ABIs"
-        },
-        {
-          "measured_s": 1.65,
-          "name": "GCC 16.2 inline-asm constraint grammar on both ABIs"
-        },
-        {
-          "measured_s": 0.7,
-          "name": "Byte-exact .ascii string literals on both ABIs"
-        },
-        {
-          "measured_s": 4.44,
-          "name": "O(n) i686 dead-move census differential equivalence"
-        },
-        {
-          "measured_s": 0.93,
-          "name": "GCC 16.2 per-vectorizer tri-state and serial OpenMP policy"
-        },
-        {
-          "measured_s": 0.55,
-          "name": "GNU declaration corners and tentative definitions on both ABIs"
-        },
-        {
-          "measured_s": 0.34,
-          "name": "Parser pointer-depth resource limit"
-        },
-        {
-          "measured_s": 0.5,
-          "name": "Modifiable-lvalue const-member rules (C11 6.3.2.1p3)"
-        }
-      ]
-    },
-    "frontend-b": {
-      "group": "frontend",
-      "mode": "steps",
-      "predicted_gate_seconds": 359.63,
-      "shards": 3,
-      "steps": [
-        {
-          "measured_s": 4.77,
-          "name": "Designated initializer diagnostic parity"
-        },
-        {
-          "measured_s": 78.16,
-          "name": "Optimized VLA diagnostic parity"
-        },
-        {
-          "measured_s": 6.34,
-          "name": "Verify zlib-ng match kernel across optimization levels and ABIs"
         },
         {
           "measured_s": 0.25,
@@ -2187,59 +2015,15 @@
         },
         {
           "measured_s": 1.0,
-          "name": "IV-widen paired-counter mirror proof (gcc-16 parity and proof-firing assertion)"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Designated initializer validity"
-        },
-        {
-          "measured_s": 2.0,
-          "name": "LCCC vs GCC compatibility suite"
-        },
-        {
-          "measured_s": 3.0,
-          "name": "IVSR vecaddr struct-walk shape and contracts"
-        },
-        {
-          "measured_s": 1.0,
           "name": "IVSR/univsr loop-strength-reduction probe contracts"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Verify native VEX flag-read architectural controls"
-        },
-        {
-          "measured_s": 11.0,
-          "name": "Scalar lane types, stack boundaries and opt-in homes"
-        },
-        {
-          "measured_s": 45.0,
-          "name": "Frontend and frame-addressing differential family"
         },
         {
           "measured_s": 0.25,
           "name": "ext_vector_type target widths and invalid element diagnostics"
         },
         {
-          "measured_s": 1.0,
-          "name": "Inline-asm memory operands always carry an address"
-        },
-        {
           "measured_s": 2.0,
           "name": "Verify the two-wide matmul lowering on the x86-64 baseline"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Named-space pointer declarator levels"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Verify benchmark codegen registry and evidence (mock only)"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Lexer extensions and their diagnostics match GCC 16.2"
         },
         {
           "measured_s": 1.0,
@@ -2258,44 +2042,8 @@
           "name": "Ternary common type through every evaluator"
         },
         {
-          "measured_s": 15.0,
-          "name": "Memory value forwarding and predicate effect contracts"
-        },
-        {
-          "measured_s": 36.0,
-          "name": "Verify GCC provisioning contracts (mock only)"
-        },
-        {
-          "measured_s": 6.0,
-          "name": "MMX intrinsics differential and packed-codegen witnesses"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Surface MMX intrinsic failures in annotations"
-        },
-        {
-          "measured_s": 19.0,
-          "name": "Native packed FP helper runtime and mixed compiler ABI"
-        },
-        {
           "measured_s": 0.25,
           "name": "Narrow one-lane ext_vector arithmetic and small-slot A/B"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Shuffle builtin diagnostics"
-        },
-        {
-          "measured_s": 2.0,
-          "name": "Relocation and PGO harness red-team tests"
-        },
-        {
-          "measured_s": 5.0,
-          "name": "Preprocessor rescanning, conditional comma, character constants, wchar_t and pragma rendering"
-        },
-        {
-          "measured_s": 0.26,
-          "name": "GNU assertion semantics, pinned and differential against GCC 16.2"
         },
         {
           "measured_s": 0.63,
@@ -2306,8 +2054,228 @@
           "name": "RISC-V shared-binding mutation controls"
         },
         {
+          "measured_s": 1.0,
+          "name": "Verify exact shift and byte sign-extension fold"
+        },
+        {
           "measured_s": 0.25,
-          "name": "Verify manifest Rust-toolchain selection"
+          "name": "Sema constraints (incl. lvalue constraints)"
+        },
+        {
+          "measured_s": 8.0,
+          "name": "Signed affine-step and signed index home contracts"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Identifier UCN/UTF-8 character classes match GCC 16.2"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Intrinsic arity table matches the headers"
+        },
+        {
+          "measured_s": 0.79,
+          "name": "__builtin_convertvector 8-lane AVX lowering (shape + bit-exact vs GCC)"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Surface convertvector AVX lowering failures in annotations"
+        },
+        {
+          "measured_s": 2.0,
+          "name": "ext-vector swizzle diagnostics"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Verify binary-equivalence attribution contracts"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Check GOT-slot references to local symbols"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "No merge conflict markers"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Verify peephole allocation-cost experiment contracts"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "SIMD commutativity must agree across the 128/256/512-bit layers"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Check builtin_cpu_supports runtime semantics"
+        },
+        {
+          "measured_s": 2.0,
+          "name": "Empty-aggregate cross-compiler ABI contracts"
+        },
+        {
+          "measured_s": 0.8,
+          "name": "Verify ANDQ narrow-width facts and boundaries"
+        },
+        {
+          "measured_s": 4.0,
+          "name": "Incoming MEMORY parameter homes and cross-compiler ABI"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Vector arguments and returns at the compiler boundary"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Verify generator-map vectorizer (fires, matches gcc-16, kill switch)"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "SSE AVX public API inventory and parser controls"
+        },
+        {
+          "measured_s": 5.0,
+          "name": "Duplicate definition and the GNU89 inline husk"
+        },
+        {
+          "measured_s": 3.0,
+          "name": "__builtin_types_compatible_p answers about the type"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Check signed matmul bounds across AVX2 and two-wide paths"
+        }
+      ]
+    },
+    "frontend-b": {
+      "group": "frontend",
+      "mode": "steps",
+      "predicted_gate_seconds": 362.46,
+      "shards": 3,
+      "steps": [
+        {
+          "measured_s": 3.0,
+          "name": "ext_vector_type padded layout vs the compiler oracle"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Check a value live across a 16-byte atomic survives the libatomic call"
+        },
+        {
+          "measured_s": 0.5,
+          "name": "Attribute diagnostics match the GCC 16.2 classes"
+        },
+        {
+          "measured_s": 0.6,
+          "name": "Linked executables keep writable data page-aligned (hot-global page-straddle gate)"
+        },
+        {
+          "measured_s": 3.57,
+          "name": "Type-attribute scope and static-init address constants on both ABIs"
+        },
+        {
+          "measured_s": 0.7,
+          "name": "Byte-exact .ascii string literals on both ABIs"
+        },
+        {
+          "measured_s": 4.44,
+          "name": "O(n) i686 dead-move census differential equivalence"
+        },
+        {
+          "measured_s": 6.0,
+          "name": "Vector argument operand forms against GCC 16"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Check hot-loop register homes survive an in-loop call"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Const-object read folding"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Typedef-volatile code generation"
+        },
+        {
+          "measured_s": 2.0,
+          "name": "GNU object-placement declarator scopes"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "RISC-V shared-binding relocation algebra"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Check temporary-file symlink isolation"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Debug knobs are neutral"
+        },
+        {
+          "measured_s": 8.0,
+          "name": "Preprocessor builtins whose value is the file or the host clock"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "One-lane ext_vector caller-side marshalling (-O0/-O1/-O2)"
+        },
+        {
+          "measured_s": 78.16,
+          "name": "Optimized VLA diagnostic parity"
+        },
+        {
+          "measured_s": 6.34,
+          "name": "Verify zlib-ng match kernel across optimization levels and ABIs"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "IV-widen paired-counter mirror proof (gcc-16 parity and proof-firing assertion)"
+        },
+        {
+          "measured_s": 2.0,
+          "name": "LCCC vs GCC compatibility suite"
+        },
+        {
+          "measured_s": 3.0,
+          "name": "IVSR vecaddr struct-walk shape and contracts"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Verify native VEX flag-read architectural controls"
+        },
+        {
+          "measured_s": 11.0,
+          "name": "Scalar lane types, stack boundaries and opt-in homes"
+        },
+        {
+          "measured_s": 45.0,
+          "name": "Frontend and frame-addressing differential family"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Named-space pointer declarator levels"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Lexer extensions and their diagnostics match GCC 16.2"
+        },
+        {
+          "measured_s": 15.0,
+          "name": "Memory value forwarding and predicate effect contracts"
+        },
+        {
+          "measured_s": 36.0,
+          "name": "Verify GCC provisioning contracts (mock only)"
+        },
+        {
+          "measured_s": 19.0,
+          "name": "Native packed FP helper runtime and mixed compiler ABI"
+        },
+        {
+          "measured_s": 0.26,
+          "name": "GNU assertion semantics, pinned and differential against GCC 16.2"
         },
         {
           "measured_s": 1.0,
@@ -2318,28 +2286,8 @@
           "name": "Named-space typedef code generation"
         },
         {
-          "measured_s": 1.0,
-          "name": "Verify exact shift and byte sign-extension fold"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Sema constraints (incl. lvalue constraints)"
-        },
-        {
           "measured_s": 11.0,
           "name": "Variadic pack count inlining contracts"
-        },
-        {
-          "measured_s": 8.0,
-          "name": "Signed affine-step and signed index home contracts"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Integer order and bit-reversal networks"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Verify W2 load->cast fold structure and runtime"
         },
         {
           "measured_s": 2.0,
@@ -2358,20 +2306,8 @@
           "name": "Every input file is compiled, as GCC 16.2 does"
         },
         {
-          "measured_s": 0.75,
-          "name": "Inline-asm operand and template diagnostics match GCC 16.2"
-        },
-        {
           "measured_s": 4.0,
           "name": "Ring identities against GCC 16 and Clang 23.1.7"
-        },
-        {
-          "measured_s": 2.45,
-          "name": "GCC 16.2 diagnostic severity parity"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Identifier UCN/UTF-8 character classes match GCC 16.2"
         },
         {
           "measured_s": 2.0,
@@ -2382,12 +2318,8 @@
           "name": "Surface void-declarator failures in annotations"
         },
         {
-          "measured_s": 0.25,
-          "name": "Intrinsic arity table matches the headers"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Intrinsic lowering tables are complete (outer pattern vs mnemonic)"
+          "measured_s": 0.85,
+          "name": "Libc builtin arity table matches GCC 16.2"
         },
         {
           "measured_s": 0.25,
@@ -2402,21 +2334,229 @@
           "name": "Surface vector-extension codegen failures in annotations"
         },
         {
-          "measured_s": 0.38,
-          "name": "Library builtin prototypes match GCC 16.2"
+          "measured_s": 7.0,
+          "name": "Scalar logic against GCC 16 and Clang 23.1.7"
         },
         {
-          "measured_s": 0.85,
-          "name": "Libc builtin arity table matches GCC 16.2"
+          "measured_s": 1.0,
+          "name": "GAS character literals and quoted macro defaults across assemblers"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Archived bulk evidence stays archived"
+        },
+        {
+          "measured_s": 2.0,
+          "name": "Check -ftrapv boundary matrix (m32)"
+        },
+        {
+          "measured_s": 5.0,
+          "name": "a9987 salvage and SWAR cast soundness"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Verify label-reference cost experiment contracts"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Verify the allocate-before-filter ratchet contracts"
+        },
+        {
+          "measured_s": 0.5,
+          "name": "Backend probes must not allocate their pattern (format! census)"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Verify the format!-probe census contracts"
+        },
+        {
+          "measured_s": 3.0,
+          "name": "Host-clock macros against the zone database"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "vector scalar conversion diagnostics"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "C23 inventory and warning parity against GCC 16.2"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Vector initializers inside aggregates"
+        },
+        {
+          "measured_s": 6.0,
+          "name": "Promotion sweep of the unary and conditional forms over every integer pair"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Diagnostic positions survive the preprocessor"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Check default ISA policy (x86-64 default emits no post-baseline instruction)"
+        },
+        {
+          "measured_s": 2.0,
+          "name": "Check -ftrapv boundary matrix (m64)"
         }
       ]
     },
     "frontend-c": {
       "group": "frontend",
       "mode": "steps",
-      "predicted_gate_seconds": 355.02,
+      "predicted_gate_seconds": 362.26,
       "shards": 3,
       "steps": [
+        {
+          "measured_s": 0.45,
+          "name": "GCC 17 C-torture builtin semantics on both ABIs"
+        },
+        {
+          "measured_s": 0.56,
+          "name": "Computed-goto label identity and diagnostics on both ABIs"
+        },
+        {
+          "measured_s": 0.93,
+          "name": "GCC 16.2 per-vectorizer tri-state and serial OpenMP policy"
+        },
+        {
+          "measured_s": 0.55,
+          "name": "GNU declaration corners and tentative definitions on both ABIs"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Store-forwarding DWORD self-reload contracts"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Check the recursion-to-iteration pass"
+        },
+        {
+          "measured_s": 2.0,
+          "name": "Named-space conversion parity"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Verify _mm_cvtts*_si32 truncation under every MXCSR rounding mode"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Verify benchmark harness oracle and timing contracts"
+        },
+        {
+          "measured_s": 1.01,
+          "name": "C digraph token, macro and directive parity"
+        },
+        {
+          "measured_s": 2.35,
+          "name": "Multiline comment and splice translation phases"
+        },
+        {
+          "measured_s": 4.0,
+          "name": "RISC-V relocation rejection and positive controls"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Named-space brace-elided initializers"
+        },
+        {
+          "measured_s": 7.59,
+          "name": "Intrinsic differential corpus (lccc vs GCC)"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Check FP-contraction parity with GCC"
+        },
+        {
+          "measured_s": 3.0,
+          "name": "IV-widen exposed-latch trajectory gates"
+        },
+        {
+          "measured_s": 5.0,
+          "name": "ext_vector_type by-value ABI under the AVX ABI level vs the Clang 23.1.7 oracle"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Surface ext-vector ABI failures in annotations"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Const-volatile object reads are not folded"
+        },
+        {
+          "measured_s": 2.0,
+          "name": "ext_vector_type cross-compiler by-value ABI"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Verify local oracle identity and ICX provisioning (offline, mock only)"
+        },
+        {
+          "measured_s": 4.77,
+          "name": "Designated initializer diagnostic parity"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Designated initializer validity"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Inline-asm memory operands always carry an address"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Verify benchmark codegen registry and evidence (mock only)"
+        },
+        {
+          "measured_s": 6.0,
+          "name": "MMX intrinsics differential and packed-codegen witnesses"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Surface MMX intrinsic failures in annotations"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Shuffle builtin diagnostics"
+        },
+        {
+          "measured_s": 2.0,
+          "name": "Relocation and PGO harness red-team tests"
+        },
+        {
+          "measured_s": 5.0,
+          "name": "Preprocessor rescanning, conditional comma, character constants, wchar_t and pragma rendering"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Verify manifest Rust-toolchain selection"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Integer order and bit-reversal networks"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Verify W2 load->cast fold structure and runtime"
+        },
+        {
+          "measured_s": 0.75,
+          "name": "Inline-asm operand and template diagnostics match GCC 16.2"
+        },
+        {
+          "measured_s": 2.45,
+          "name": "GCC 16.2 diagnostic severity parity"
+        },
+        {
+          "measured_s": 0.38,
+          "name": "Library builtin prototypes match GCC 16.2"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "Intrinsic lowering tables are complete (outer pattern vs mnemonic)"
+        },
         {
           "measured_s": 9.22,
           "name": "Microsoft x64 scalar, record and variadic ABI interoperability and unwind contracts"
@@ -2434,20 +2574,8 @@
           "name": "SIMD helper operand and alias permission contracts"
         },
         {
-          "measured_s": 2.0,
-          "name": "ext-vector swizzle diagnostics"
-        },
-        {
           "measured_s": 3.0,
           "name": "Check bundled scalar x86 intrinsics (BMI1/BMI2/LZCNT/ia32) against GCC"
-        },
-        {
-          "measured_s": 7.0,
-          "name": "Scalar logic against GCC 16 and Clang 23.1.7"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Verify binary-equivalence attribution contracts"
         },
         {
           "measured_s": 2.0,
@@ -2462,30 +2590,6 @@
           "name": "Verify restored linker oracle versions"
         },
         {
-          "measured_s": 1.0,
-          "name": "GAS character literals and quoted macro defaults across assemblers"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Archived bulk evidence stays archived"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Check GOT-slot references to local symbols"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "No merge conflict markers"
-        },
-        {
-          "measured_s": 2.0,
-          "name": "Check -ftrapv boundary matrix (m32)"
-        },
-        {
-          "measured_s": 5.0,
-          "name": "a9987 salvage and SWAR cast soundness"
-        },
-        {
           "measured_s": 0.25,
           "name": "Verify the YARPGen provisioner contract (offline, no network)"
         },
@@ -2495,51 +2599,11 @@
         },
         {
           "measured_s": 0.25,
-          "name": "Verify label-reference cost experiment contracts"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Verify peephole allocation-cost experiment contracts"
-        },
-        {
-          "measured_s": 0.25,
           "name": "Peephole must not allocate before a rejecting filter"
         },
         {
           "measured_s": 0.25,
-          "name": "Verify the allocate-before-filter ratchet contracts"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "SIMD commutativity must agree across the 128/256/512-bit layers"
-        },
-        {
-          "measured_s": 0.25,
           "name": "Verify the SIMD commutativity ratchet contracts"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Check builtin_cpu_supports runtime semantics"
-        },
-        {
-          "measured_s": 3.0,
-          "name": "Host-clock macros against the zone database"
-        },
-        {
-          "measured_s": 2.0,
-          "name": "Empty-aggregate cross-compiler ABI contracts"
-        },
-        {
-          "measured_s": 0.8,
-          "name": "Verify ANDQ narrow-width facts and boundaries"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "vector scalar conversion diagnostics"
-        },
-        {
-          "measured_s": 4.0,
-          "name": "Incoming MEMORY parameter homes and cross-compiler ABI"
         },
         {
           "measured_s": 9.0,
@@ -2559,23 +2623,7 @@
         },
         {
           "measured_s": 0.25,
-          "name": "Vector arguments and returns at the compiler boundary"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "C23 inventory and warning parity against GCC 16.2"
-        },
-        {
-          "measured_s": 0.25,
           "name": "i686 execution capability policy"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Verify generator-map vectorizer (fires, matches gcc-16, kill switch)"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Vector initializers inside aggregates"
         },
         {
           "measured_s": 4.0,
@@ -2584,10 +2632,6 @@
         {
           "measured_s": 45.0,
           "name": "SysV by-value aggregate and vector ABI against GCC 16"
-        },
-        {
-          "measured_s": 6.0,
-          "name": "Promotion sweep of the unary and conditional forms over every integer pair"
         },
         {
           "measured_s": 2.0,
@@ -2599,35 +2643,7 @@
         },
         {
           "measured_s": 0.25,
-          "name": "SSE AVX public API inventory and parser controls"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Diagnostic positions survive the preprocessor"
-        },
-        {
-          "measured_s": 5.0,
-          "name": "Duplicate definition and the GNU89 inline husk"
-        },
-        {
-          "measured_s": 0.25,
           "name": "One-lane ext_vector FP/int carrier correctness"
-        },
-        {
-          "measured_s": 3.0,
-          "name": "__builtin_types_compatible_p answers about the type"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Check signed matmul bounds across AVX2 and two-wide paths"
-        },
-        {
-          "measured_s": 0.25,
-          "name": "Check default ISA policy (x86-64 default emits no post-baseline instruction)"
-        },
-        {
-          "measured_s": 2.0,
-          "name": "Check -ftrapv boundary matrix (m64)"
         },
         {
           "measured_s": 14.0,
@@ -2636,14 +2652,6 @@
         {
           "measured_s": 60.0,
           "name": "Check driver option contracts (core)"
-        },
-        {
-          "measured_s": 0.5,
-          "name": "Backend probes must not allocate their pattern (format! census)"
-        },
-        {
-          "measured_s": 1.0,
-          "name": "Verify the format!-probe census contracts"
         }
       ]
     }
@@ -2669,9 +2677,9 @@
       "source": "measured by scripts/ci_gate_costs.py"
     },
     "frontend": {
-      "costs": "/home/user/checkpoints/ci-main-union-costs.tsv",
-      "measured_seconds_total": 1062.95,
-      "source": "Union with main 662b771c0; retain both sides coverage and previously measured diagnostic gate costs. Four 2026-11-04 GCC-16.2 follow-up gates added to frontend-a with locally measured worst-of-3 wall times (scripts/ci_local.sh toolchain, fastbuild binaries): asm-constraints 1.65 s, vectorizer-openmp 0.93 s, gnu-declaration-corners 0.55 s, parser-depth-limits 0.34 s (worst-of-3 remeasured after the 64-spelling red-team differential gate landed). GNU object-placement declarator scopes added to frontend-a (local worst of three 2.00 s; fastbuild and GCC 16.2). Feature capability truthfulness added to frontend-b (local worst-of-3 wall 0.63 s; fastbuild, GCC 16.2 / Clang 23.1.5 oracles). 2026-11-22 modifiable-lvalue gate (C11 6.3.2.1p3 const-member structural rule) added to frontend-a with locally measured worst-of-3 wall time 0.50 s (8 error-contract cases incl. live gcc-16 wording cross-check). Every-input compilation (the driver compiles each input of a command line and reports each failure, as GCC 16.2 and Clang 23.1.5 do) added to frontend-b (local worst-of-3 wall 0.29 s; fastbuild, GCC 16.2 oracle). Intrinsic differential corpus remeasured with its five new cases (compare predicates, shift counts, 512-bit reductions, carry-less selectors, extended state), at -O2 as before (local worst-of-3 wall 7.59 s, was 5.0 s with eleven cases; fastbuild); the cases without optimization run in the unsharded backend job against GCC 16.2. Library builtin prototypes (the generated table of GCC's types for the library builtins and the generated argument test, checked against gcc-16) added to frontend-b, before the arity table that reads it (local worst-of-3 wall 0.38 s for the self-test and --check; GCC 16.2, no compiler binary)."
+      "costs": "/tmp/work/frontend_costs.tsv",
+      "measured_seconds_total": 1086.95,
+      "source": "measured by scripts/ci_gate_costs.py"
     },
     "postmerge-gate-refresh": {
       "alloca_seconds": 8.93,
