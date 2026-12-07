@@ -43,6 +43,41 @@ fn exact_immediate_operand(op: &Operand) -> bool {
     }
 }
 
+/// The message for a rejected immediate. A `__lccc_simd*` helper is the
+/// lowering of a public wrapper (`_mm_cvtps_ph`, `_cvtss_sh`): the user never
+/// wrote its name, so the message leaves it out and reads as GCC 16.2's does
+/// ("the last argument must be an 8-bit immediate"). Any other callee is named
+/// as the user wrote it.
+fn immediate_diagnostic(callee: &str, requirement: &str) -> String {
+    if callee.starts_with("__lccc_") {
+        format!("the last argument {requirement}")
+    } else {
+        format!("the last argument to '{callee}' {requirement}")
+    }
+}
+
+/// How a diagnostic names the intrinsic a call uses, as the subject of its
+/// sentence. A `__lccc_simd*` helper is the lowering of a public wrapper the
+/// user did not write, so it is "the intrinsic"; any other name is quoted as
+/// written. `quote` is the quotation mark the message uses.
+fn named_subject(callee: &str, quote: char) -> String {
+    if callee.starts_with("__lccc_") {
+        "the intrinsic".to_string()
+    } else {
+        format!("{quote}{callee}{quote}")
+    }
+}
+
+/// [`named_subject`] with the backticks of the instruction-set messages.
+pub(super) fn intrinsic_subject(callee: &str) -> String {
+    named_subject(callee, '`')
+}
+
+/// [`named_subject`] with the single quotes of the availability messages.
+pub(super) fn quoted_subject(callee: &str) -> String {
+    named_subject(callee, '\'')
+}
+
 /// Width in bits of the immediate of a generic helper: the constant has to
 /// be in `0..1 << bits`, as GCC 16.2 and Clang 23.1.5 require of it.
 ///
@@ -1899,7 +1934,11 @@ impl Lowerer {
         );
         if !x86_target && !portable_simd_op(op) {
             return self.reject_builtin_call(
-                format!("'{name}' is not available on {}", self.target.triple()),
+                format!(
+                    "{} is not available on {}",
+                    quoted_subject(name),
+                    self.target.triple()
+                ),
                 args,
                 width.max(16),
             );
@@ -1934,7 +1973,10 @@ impl Lowerer {
             });
             if self.target == crate::backend::Target::I686 && uses_avx512 {
                 return self.reject_builtin_call(
-                    format!("'{name}' uses an AVX-512 encoding not implemented for i686"),
+                    format!(
+                        "{} uses an AVX-512 encoding not implemented for i686",
+                        quoted_subject(name)
+                    ),
                     args,
                     width.max(16),
                 );
@@ -1972,7 +2014,7 @@ impl Lowerer {
             let runtime_count = count_may_be_runtime(canonical) && matches!(op, Operand::Value(_));
             if !runtime_count && !exact_immediate_operand(&op) {
                 return self.reject_builtin_call(
-                    format!("the last argument to '{name}' must be a constant integer immediate"),
+                    immediate_diagnostic(name, "must be a constant integer immediate"),
                     args,
                     width.max(16),
                 );
@@ -1981,7 +2023,7 @@ impl Lowerer {
                 let bits = immediate_bits(canonical).unwrap_or(1);
                 let article = if bits == 8 { "an" } else { "a" };
                 return self.reject_builtin_call(
-                    format!("the last argument to '{name}' must be {article} {bits}-bit immediate"),
+                    immediate_diagnostic(name, &format!("must be {article} {bits}-bit immediate")),
                     args,
                     width.max(16),
                 );
@@ -2272,9 +2314,37 @@ mod portable_subset_tests {
 mod immediate_diagnostic_tests {
     use super::{
         compare_predicate_needs_avx, count_may_be_runtime, exact_immediate_operand, immediate_bits,
-        immediate_in_range, immediate_is_low_byte, lccc_simd_lookup, low_byte_immediate,
+        immediate_diagnostic, immediate_in_range, immediate_is_low_byte, intrinsic_subject,
+        lccc_simd_lookup, low_byte_immediate, quoted_subject,
     };
     use crate::ir::reexports::{IrConst as C, Operand, Value};
+
+    /// The rejected-immediate message never names an internal helper: a public
+    /// wrapper such as `_cvtss_sh` lowers to `__lccc_simd128_ps_cvtps2ph128`,
+    /// which the user did not write. A user-written callee is still named.
+    #[test]
+    fn rejected_immediate_message_hides_internal_helpers() {
+        let helper = "__lccc_simd128_ps_cvtps2ph128";
+        let msg = immediate_diagnostic(helper, "must be an 8-bit immediate");
+        assert_eq!(msg, "the last argument must be an 8-bit immediate");
+        assert!(!msg.contains("__lccc_"), "{msg}");
+        let msg = immediate_diagnostic(helper, "must be a constant integer immediate");
+        assert_eq!(
+            msg,
+            "the last argument must be a constant integer immediate"
+        );
+        assert_eq!(
+            immediate_diagnostic("_mm_sha1rnds4_epu32", "must be a 2-bit immediate"),
+            "the last argument to '_mm_sha1rnds4_epu32' must be a 2-bit immediate"
+        );
+        assert_eq!(intrinsic_subject(helper), "the intrinsic");
+        assert_eq!(quoted_subject(helper), "the intrinsic");
+        assert_eq!(quoted_subject("_mm_add_ps"), "'_mm_add_ps'");
+        assert_eq!(
+            intrinsic_subject("_mm512_cmpeq_epi8_mask"),
+            "`_mm512_cmpeq_epi8_mask`"
+        );
+    }
 
     /// GCC 16.2 / Clang 23.1.5 hard-error on a runtime `vpcmp` predicate;
     /// LCCC used to emit `$0` with no diagnostic.  The gate must accept every

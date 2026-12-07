@@ -120,6 +120,14 @@ reject() {
     [ "$rc" -ne 0 ] || fail "$src compiled with $* (rc=0); the instruction needs an extension this target lacks"
     grep -q -- "$want" <<<"$out" ||
         { printf '%s\n' "$out" >&2; fail "$src: the diagnostic does not name $want"; }
+    # An internal helper (__lccc_simd*) is the lowering of a public wrapper; the
+    # user never wrote it, so the message must not name it. (The source snippet
+    # under a macro expansion prints the expanded text and is not checked here:
+    # that is the separate macro-snippet defect.)
+    if grep 'error:' <<<"$out" | grep -q '__lccc_'; then
+        printf '%s\n' "$out" >&2
+        fail "$src: the error message names an internal builtin"
+    fi
     [ ! -s "$asm" ] || fail "$src: assembly was emitted despite the diagnostic"
 }
 
@@ -322,6 +330,16 @@ cat >"$tmp/sha_imm_ok.c" <<'SRC'
 __m128i sha_ok(__m128i a, __m128i b) { return _mm_sha1rnds4_epu32(a, b, 3); }
 SRC
 reject sha_imm_big.c "the last argument to '_mm_sha1rnds4_epu32' must be a 2-bit immediate" -msha -msse4.1
+cat >"$tmp/cvtss_sh_var.c" <<'SRC'
+#include <immintrin.h>
+unsigned short cvt_var(float x, int i) { return _cvtss_sh(x, i); }
+SRC
+cat >"$tmp/cvtss_sh_256.c" <<'SRC'
+#include <immintrin.h>
+unsigned short cvt_256(float x) { return _cvtss_sh(x, 256); }
+SRC
+reject cvtss_sh_var.c "the last argument must be a constant integer immediate" -mf16c
+reject cvtss_sh_256.c "the last argument must be an 8-bit immediate" -mf16c
 reject sha_imm_var.c "the last argument to '_mm_sha1rnds4_epu32' must be a 2-bit immediate" -msha -msse4.1
 accept sha_imm_ok.c sha1rnds4 -msha -msse4.1
 # Argument counts of the public SHA names are checked against their arity

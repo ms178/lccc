@@ -3179,7 +3179,9 @@ impl Lowerer {
             if sse2_missing {
                 needs.deferred |= 1 << crate::common::x86_features::X86Feature::Sse2 as u8;
             }
-            needs.first_use.get_or_insert_with(|| name.to_string());
+            needs
+                .first_use
+                .get_or_insert_with(|| super::expr_builtins_lcccsimd::intrinsic_subject(name));
             return;
         }
         let also = if sse2_missing {
@@ -3188,8 +3190,8 @@ impl Lowerer {
             requirement.also.unwrap_or("")
         };
         let message = format!(
-            "`{}` requires the {} instruction-set extension ({}){}, which the requested target does not have",
-            name,
+            "{} requires the {} instruction-set extension ({}){}, which the requested target does not have",
+            super::expr_builtins_lcccsimd::intrinsic_subject(name),
             requirement.feature.name(),
             requirement.flag,
             also
