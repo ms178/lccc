@@ -851,3 +851,321 @@ fn review_crc_cast_distribution_matches_bitvectors_for_xor_or_and_both_roles() {
         }
     }
 }
+
+/// `select(c, c, a)` collapses to `c` whenever `a` is a provable bitwise
+/// subset of `c`. Covers every integer carrier, a leaf on either side of a
+/// nested `Or` tree, and the constant-zero arm; each case is checked both at
+/// the fold (returns `Copy(c)`) and end-to-end (the pass fires and every
+/// input value is preserved against the un-folded function).
+#[test]
+fn review_select_self_submask_collapses_to_the_condition() {
+    for ty in [IrType::I32, IrType::U32, IrType::I64, IrType::U64] {
+        // `select(x|y, x|y, x)` -> `x|y`: x is a leaf of the Or tree.
+        let mut g = Graph::new();
+        let x = g.param(0, ty);
+        let y = g.param(1, ty);
+        let cond = g.bin(IrBinOp::Or, x, y, ty);
+        let result = g.sel(cond, cond, x, ty);
+        let select_inst = g.insts.last().unwrap().clone();
+        let defs = definitions(&g.insts);
+        assert!(
+            matches!(
+                fold_select_self_submask(&select_inst, &defs),
+                Some(Instruction::Copy { src, .. }) if same_value(src, cond, &defs)
+            ),
+            "{ty:?}: select(c, c, a) with a an Or-leaf must fold to Copy(c)"
+        );
+        let mut f = g.function(result);
+        let original = f.clone();
+        assert!(recognize_function(&mut f, false, 64, 8, false, true, true) >= 1);
+        for a in [0, 1, 2, 0xFF, 0x8000_0000, 0xFFFF_FFFF, u64::MAX] {
+            for b in [0, 1, 0x55, 0xAA, u64::MAX] {
+                assert_eq!(
+                    evaluate(&f, &[a, b]),
+                    evaluate(&original, &[a, b]),
+                    "{ty:?} x={a:x} y={b:x}"
+                );
+            }
+        }
+    }
+    // Nested Or tree `((x|y)|z)`: the leaf may be inside the inner Or or on
+    // the outer right; the recursion must find it in both positions.
+    for ty in [IrType::U32, IrType::U64] {
+        for leaf_is_x in [true, false] {
+            let mut g = Graph::new();
+            let x = g.param(0, ty);
+            let y = g.param(1, ty);
+            let z = g.param(2, ty);
+            let inner = g.bin(IrBinOp::Or, x, y, ty);
+            let cond = g.bin(IrBinOp::Or, inner, z, ty);
+            let a = if leaf_is_x { x } else { y };
+            let result = g.sel(cond, cond, a, ty);
+            let select_inst = g.insts.last().unwrap().clone();
+            let defs = definitions(&g.insts);
+            assert!(
+                matches!(
+                    fold_select_self_submask(&select_inst, &defs),
+                    Some(Instruction::Copy { src, .. }) if same_value(src, cond, &defs)
+                ),
+                "{ty:?} nested leaf_is_x={leaf_is_x}"
+            );
+            let mut f = g.function(result);
+            let original = f.clone();
+            assert!(recognize_function(&mut f, false, 64, 8, false, true, true) >= 1);
+            for a in [0, 1, 0xFF, u64::MAX] {
+                for b in [0, 1, 0x55, u64::MAX] {
+                    for c in [0, 1, 0xAA, u64::MAX] {
+                        assert_eq!(evaluate(&f, &[a, b, c]), evaluate(&original, &[a, b, c]));
+                    }
+                }
+            }
+        }
+    }
+    // `select(c, c, 0)`: zero is a subset of every value, so it folds too.
+    for ty in [IrType::I32, IrType::U32, IrType::I64, IrType::U64] {
+        let mut g = Graph::new();
+        let x = g.param(0, ty);
+        let y = g.param(1, ty);
+        let cond = g.bin(IrBinOp::Or, x, y, ty);
+        let result = g.sel(cond, cond, c(0), ty);
+        let select_inst = g.insts.last().unwrap().clone();
+        let defs = definitions(&g.insts);
+        assert!(
+            matches!(
+                fold_select_self_submask(&select_inst, &defs),
+                Some(Instruction::Copy { src, .. }) if same_value(src, cond, &defs)
+            ),
+            "{ty:?}: select(c, c, 0) must fold to Copy(c)"
+        );
+        let mut f = g.function(result);
+        assert!(recognize_function(&mut f, false, 64, 8, false, true, true) >= 1);
+    }
+}
+
+/// The iterative leaf search must bound work on oversized OR graphs while
+/// avoiding recursive expansion of shared subexpressions. `c | c` duplicates a
+/// DAG edge rather than the underlying subtree, so the walk should visit each
+/// SSA definition only once.
+fn repeated_or_select(or_nodes: usize) -> (Graph, Instruction) {
+    let mut g = Graph::new();
+    let x = g.param(0, IrType::U32);
+    let y = g.param(1, IrType::U32);
+    let mut cond = g.bin(IrBinOp::Or, x, y, IrType::U32);
+    for _ in 1..or_nodes {
+        cond = g.bin(IrBinOp::Or, cond, cond, IrType::U32);
+    }
+    g.sel(cond, cond, x, IrType::U32);
+    let select = g.insts.last().unwrap().clone();
+    (g, select)
+}
+
+#[test]
+fn review_select_self_submask_or_walk_is_iterative_bounded_and_dag_safe() {
+    for (or_nodes, should_fold) in [
+        (64, true),
+        (MAX_OR_TREE_NODES, true),
+        (MAX_OR_TREE_NODES + 1, false),
+    ] {
+        let (g, select) = repeated_or_select(or_nodes);
+        let defs = definitions(&g.insts);
+        assert_eq!(
+            matches!(
+                fold_select_self_submask(&select, &defs),
+                Some(Instruction::Copy { .. })
+            ),
+            should_fold,
+            "OR nodes={or_nodes}"
+        );
+    }
+}
+
+/// The subset proof must not fire when it cannot be made: a false arm that is
+/// not a leaf of the Or, a true arm that is not the condition, a non-`Or`
+/// condition, and a non-zero constant that is not provably a subset.
+#[test]
+fn review_select_self_submask_refuses_non_subset_and_mismatched_arms() {
+    for ty in [IrType::I32, IrType::U32, IrType::I64, IrType::U64] {
+        // (a) False arm is an independent value, not a leaf of the Or:
+        //     `select(x|y, x|y, z)` — z is not a subset of x|y in general.
+        let mut g = Graph::new();
+        let x = g.param(0, ty);
+        let y = g.param(1, ty);
+        let z = g.param(2, ty);
+        let cond = g.bin(IrBinOp::Or, x, y, ty);
+        g.sel(cond, cond, z, ty);
+        let select_inst = g.insts.last().unwrap().clone();
+        let defs = definitions(&g.insts);
+        assert!(
+            fold_select_self_submask(&select_inst, &defs).is_none(),
+            "{ty:?}: non-subset false arm must not fold"
+        );
+
+        // (b) True arm does not match the condition: `select(x|y, x, x|y)`.
+        let mut g = Graph::new();
+        let x = g.param(0, ty);
+        let y = g.param(1, ty);
+        let cond = g.bin(IrBinOp::Or, x, y, ty);
+        g.sel(cond, x, cond, ty);
+        let select_inst = g.insts.last().unwrap().clone();
+        let defs = definitions(&g.insts);
+        assert!(
+            fold_select_self_submask(&select_inst, &defs).is_none(),
+            "{ty:?}: mismatched true arm must not fold"
+        );
+
+        // (c) Condition is not an Or and the false arm is an independent
+        //     param: `select(p, p, q)` — q is not provably a subset of p.
+        let mut g = Graph::new();
+        let p = g.param(0, ty);
+        let q = g.param(1, ty);
+        g.sel(p, p, q, ty);
+        let select_inst = g.insts.last().unwrap().clone();
+        let defs = definitions(&g.insts);
+        assert!(
+            fold_select_self_submask(&select_inst, &defs).is_none(),
+            "{ty:?}: non-Or condition with non-subset arm must not fold"
+        );
+    }
+    // (d) A non-zero constant false arm that is not provably a subset:
+    //     `select(x|y, x|y, 42)` must not fold.
+    let mut g = Graph::new();
+    let x = g.param(0, IrType::U32);
+    let y = g.param(1, IrType::U32);
+    let cond = g.bin(IrBinOp::Or, x, y, IrType::U32);
+    g.sel(cond, cond, c(42), IrType::U32);
+    let select_inst = g.insts.last().unwrap().clone();
+    let defs = definitions(&g.insts);
+    assert!(
+        fold_select_self_submask(&select_inst, &defs).is_none(),
+        "non-zero non-subset constant must not fold"
+    );
+}
+
+/// `select(c, a, a)` is `a` for any condition. Checked at the fold (a `Copy`
+/// of the arm) and end-to-end, plus the different-arms refusal.
+#[test]
+fn review_select_identical_arms_collapses_to_the_arm() {
+    for ty in [IrType::I32, IrType::U32, IrType::I64, IrType::U64] {
+        let mut g = Graph::new();
+        let cond = g.param(0, IrType::U32);
+        let a = g.param(1, ty);
+        let result = g.sel(cond, a, a, ty);
+        let select_inst = g.insts.last().unwrap().clone();
+        let defs = definitions(&g.insts);
+        assert!(
+            matches!(
+                fold_select_identical_arms(&select_inst, &defs),
+                Some(Instruction::Copy { src, .. }) if same_value(src, a, &defs)
+            ),
+            "{ty:?}: select(c, a, a) must fold to Copy(a)"
+        );
+        let mut f = g.function(result);
+        let original = f.clone();
+        assert!(recognize_function(&mut f, false, 64, 8, false, true, true) >= 1);
+        for cv in [0, 1, u64::MAX] {
+            for av in [0, 1, 0xFF, 0x1234, u64::MAX] {
+                assert_eq!(
+                    evaluate(&f, &[cv, av]),
+                    evaluate(&original, &[cv, av]),
+                    "{ty:?} c={cv} a={av:x}"
+                );
+            }
+        }
+    }
+    // Arms differ: no fold.
+    let mut g = Graph::new();
+    let cond = g.param(0, IrType::U32);
+    let a = g.param(1, IrType::U32);
+    let b = g.param(2, IrType::U32);
+    g.sel(cond, a, b, IrType::U32);
+    let select_inst = g.insts.last().unwrap().clone();
+    let defs = definitions(&g.insts);
+    assert!(fold_select_identical_arms(&select_inst, &defs).is_none());
+}
+
+/// Constant identity is numeric across integer carrier widths, but bit-exact
+/// for non-integer constants. In particular, `to_i128()` returns `None` for
+/// both Decimal32 values and must not make unrelated values compare equal.
+#[test]
+fn review_constant_identity_does_not_alias_noninteger_constants() {
+    let no_defs = [];
+    let decimal_zero = Operand::Const(IrConst::D32(838_860_800));
+    let decimal_six = Operand::Const(IrConst::D32(838_860_860));
+    assert!(!same(decimal_zero, decimal_six, &no_defs));
+    assert!(!same_value(decimal_zero, decimal_six, &no_defs));
+    assert!(same(decimal_zero, decimal_zero, &no_defs));
+    assert!(same_value(decimal_zero, decimal_zero, &no_defs));
+
+    // Signed zero has different observable bits in floating-point values.
+    let plus_zero = Operand::Const(IrConst::F64(0.0));
+    let minus_zero = Operand::Const(IrConst::F64(-0.0));
+    assert!(!same(plus_zero, minus_zero, &no_defs));
+    assert!(!same_value(plus_zero, minus_zero, &no_defs));
+
+    // Preserve the intentional numeric equivalence of integer constants with
+    // different IR carrier widths.
+    let i32_one = Operand::Const(IrConst::I32(1));
+    let i64_one = Operand::Const(IrConst::I64(1));
+    assert!(same(i32_one, i64_one, &no_defs));
+    assert!(same_value(i32_one, i64_one, &no_defs));
+}
+
+/// A Decimal32 conditional arrives with an integer carrier on the Select but
+/// decimal arm constants. The integer identity fold must fail closed instead
+/// of treating both failed `to_i128()` conversions as equal.
+#[test]
+fn review_identical_arm_fold_refuses_distinct_decimal_constants() {
+    let select = Instruction::Select {
+        dest: Value(1),
+        cond: Operand::Value(Value(0)),
+        true_val: Operand::Const(IrConst::D32(838_860_800)),
+        false_val: Operand::Const(IrConst::D32(838_860_860)),
+        ty: IrType::I64,
+    };
+    let defs = vec![None; 2];
+    assert!(fold_select_identical_arms(&select, &defs).is_none());
+}
+
+/// `a | a` and `a & a` are `a` (lattice idempotence). Checked at the fold and
+/// end-to-end for both ops across carriers, plus the different-operand and
+/// non-Or/And refusals.
+#[test]
+fn review_idempotent_or_and_collapse_duplicated_operands() {
+    for op in [IrBinOp::Or, IrBinOp::And] {
+        for ty in [IrType::I32, IrType::U32, IrType::I64, IrType::U64] {
+            let mut g = Graph::new();
+            let a = g.param(0, ty);
+            let result = g.bin(op, a, a, ty);
+            let result_inst = g.insts.last().unwrap().clone();
+            let defs = definitions(&g.insts);
+            assert!(
+                matches!(
+                    fold_idempotent_or_and(&result_inst, &defs),
+                    Some(Instruction::Copy { src, .. }) if same_value(src, a, &defs)
+                ),
+                "{op:?} {ty:?}: a op a must fold to Copy(a)"
+            );
+            let mut f = g.function(result);
+            let original = f.clone();
+            assert!(recognize_function(&mut f, false, 64, 8, false, true, true) >= 1);
+            for av in [0, 1, 0xFF, 0x1234, u64::MAX] {
+                assert_eq!(evaluate(&f, &[av]), evaluate(&original, &[av]));
+            }
+        }
+    }
+    // Different operands and a non-idempotent op both decline.
+    let mut g = Graph::new();
+    let a = g.param(0, IrType::U32);
+    let b = g.param(1, IrType::U32);
+    g.bin(IrBinOp::Or, a, b, IrType::U32);
+    let result_inst = g.insts.last().unwrap().clone();
+    let defs = definitions(&g.insts);
+    assert!(fold_idempotent_or_and(&result_inst, &defs).is_none());
+
+    let mut g = Graph::new();
+    let a = g.param(0, IrType::U32);
+    g.bin(IrBinOp::Xor, a, a, IrType::U32);
+    let result_inst = g.insts.last().unwrap().clone();
+    let defs = definitions(&g.insts);
+    assert!(fold_idempotent_or_and(&result_inst, &defs).is_none());
+}

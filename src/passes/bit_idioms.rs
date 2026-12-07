@@ -4,10 +4,17 @@
 //! shifts and masks.  Recognizing the complete data-flow graph here lets every
 //! backend select its native instruction without making codegen source-specific.
 
+use std::collections::HashSet;
+
 use crate::common::types::{AddressSpace, IrType};
 use crate::ir::reexports::{
     Instruction, IntrinsicOp, IrBinOp, IrCmpOp, IrConst, IrFunction, IrUnaryOp, Operand, Value,
 };
+
+/// Bound structural OR-tree walks used by scalar predicate folds. Oversized
+/// expressions fail closed instead of consuming unbounded compile time or
+/// recursion stack; 4096 nodes is far beyond the ordinary scalar idioms.
+const MAX_OR_TREE_NODES: usize = 4096;
 
 // Carrier-view comparisons remain only for small, nonnegative shift counts
 // and rotate complements. They cannot alias a negative carrier to those
@@ -62,10 +69,23 @@ fn peel_copies(mut op: Operand, defs: &[Option<Instruction>]) -> Operand {
     op
 }
 
+/// Compare constant operands without treating all non-integer constants as
+/// equal. `to_i128` deliberately returns `None` for floats and decimals, so
+/// comparing its `Option`s directly makes `None == None` and aliases unrelated
+/// constants (for example Decimal32 `0.0` and `6.0`). Integer constants keep
+/// the existing cross-width numeric comparison; every other constant uses its
+/// bit-exact key, preserving signed zero and decimal encodings.
+fn same_constant(a: IrConst, b: IrConst) -> bool {
+    match (a.to_i128(), b.to_i128()) {
+        (Some(a), Some(b)) => a == b,
+        _ => a.to_hash_key() == b.to_hash_key(),
+    }
+}
+
 fn same(a: Operand, b: Operand, defs: &[Option<Instruction>]) -> bool {
     match (peel(a, defs), peel(b, defs)) {
         (Operand::Value(a), Operand::Value(b)) => a == b,
-        (Operand::Const(a), Operand::Const(b)) => a.to_i128() == b.to_i128(),
+        (Operand::Const(a), Operand::Const(b)) => same_constant(a, b),
         _ => false,
     }
 }
@@ -81,7 +101,7 @@ fn same(a: Operand, b: Operand, defs: &[Option<Instruction>]) -> bool {
 fn same_value(a: Operand, b: Operand, defs: &[Option<Instruction>]) -> bool {
     match (peel_copies(a, defs), peel_copies(b, defs)) {
         (Operand::Value(a), Operand::Value(b)) => a == b,
-        (Operand::Const(a), Operand::Const(b)) => a.to_i128() == b.to_i128(),
+        (Operand::Const(a), Operand::Const(b)) => same_constant(a, b),
         _ => false,
     }
 }
@@ -1354,6 +1374,146 @@ fn unsigned_le_const(
     }
 }
 
+/// `select(c, c, a)` collapses to `c` when `a` is a **bitwise subset** of `c`
+/// (every bit set in `a` is also set in `c`, written `a ⊆ c`):
+///
+/// ```text
+/// c != 0  ->  the select takes the true arm ->  c        (either way)
+/// c == 0  ->  the select takes the false arm ->  a        but a ⊆ c = 0 => a == 0
+/// ```
+///
+/// so the false arm can never disagree with `c`, and the conditional select
+/// is redundant.  GCC recognises this and emits `select(c, c, a)` as `c`
+/// (equivalently `a | c`) directly; lccc kept the three-operand select.  The
+/// subset relation is admitted here only through two **sound structural
+/// proofs**, never by guessing a value:
+///
+/// 1. `a` is a **leaf of `c`'s `Or`-tree** — if `c = a | r` then `c`'s bits
+///    are the union of `a`'s and `r`'s, hence `a ⊆ c` with no arithmetic.
+/// 2. `a` is the constant zero — zero is a subset of every value.
+///
+/// Any other constant `a` is left to constant folding.  The condition and
+/// the true arm must name the SAME SSA value (modulo `Copy` chains); the
+/// condition must be a value (a constant condition is constant folding's
+/// job, not this rule's).  Only integer carriers are touched, and the
+/// producer of `c` is never edited — only the select is replaced by a
+/// `Copy` of `c`, whose ordinary dead-code pass then drops `a` when this
+/// was its last reader.
+fn fold_select_self_submask(
+    inst: &Instruction,
+    defs: &[Option<Instruction>],
+) -> Option<Instruction> {
+    let Instruction::Select {
+        dest,
+        cond,
+        true_val,
+        false_val,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !ty.is_integer() {
+        return None;
+    }
+    let cond = peel_copies(*cond, defs);
+    let true_val = peel_copies(*true_val, defs);
+    let false_val = peel_copies(*false_val, defs);
+    // The condition must be literally the true arm: `select(c, c, a)`.
+    if !same_value(cond, true_val, defs) {
+        return None;
+    }
+    // A constant condition is a constant-folding case, not a select-algebra
+    // case; keep this rule on value predicates so the two never overlap.
+    if !matches!(cond, Operand::Value(_)) {
+        return None;
+    }
+    // `a` must be a provable bitwise subset of `c`: a leaf of `c`'s `Or`
+    // tree, or the constant zero.
+    let subset = matches!(false_val, Operand::Const(c) if c.to_i128() == Some(0))
+        || or_leaf_contains(cond, false_val, defs);
+    if !subset {
+        return None;
+    }
+    Some(Instruction::Copy {
+        dest: *dest,
+        src: cond,
+    })
+}
+
+/// Is `a` a leaf of `c`'s `Or`-tree — i.e. does some chain of `Or`
+/// operations defining `c` use `a` directly as one of its operands? The walk
+/// is iterative and cycle-safe; repeated SSA nodes in a shared DAG are visited
+/// once. Operands are compared by SSA identity (`same_value`), so Copy
+/// indirections and leaves on either side are recognized. Returns `true`
+/// immediately when `c` and `a` are the same value. Trees beyond
+/// `MAX_OR_TREE_NODES` fail closed rather than risking unbounded compile time.
+fn or_leaf_contains(c: Operand, a: Operand, defs: &[Option<Instruction>]) -> bool {
+    let mut pending = vec![c];
+    let mut visited = HashSet::new();
+    while let Some(node) = pending.pop() {
+        if same_value(node, a, defs) {
+            return true;
+        }
+        let Operand::Value(cv) = peel_copies(node, defs) else {
+            continue;
+        };
+        let Some(Instruction::BinOp {
+            op: IrBinOp::Or,
+            lhs,
+            rhs,
+            ty,
+            ..
+        }) = defs.get(cv.0 as usize).and_then(Option::as_ref)
+        else {
+            continue;
+        };
+        if !ty.is_integer() || visited.contains(&cv.0) {
+            continue;
+        }
+        if visited.len() >= MAX_OR_TREE_NODES {
+            return false;
+        }
+        visited.insert(cv.0);
+        pending.push(*rhs);
+        pending.push(*lhs);
+    }
+    false
+}
+
+/// `select(c, a, a)` is `a`: with both arms the same value the condition is
+/// irrelevant, because the select returns `a` whether `c` is zero or not.  This
+/// is the always-valid special case of the subset reasoning in
+/// [`fold_select_self_submask`] — no proof about `c` is required, so it fires
+/// for any integer carrier.  The arms are compared by SSA identity modulo
+/// `Copy` chains; the producer of `a` is never edited, and the replaced select
+/// is dropped by the ordinary dead-code pass when `a` has other readers.
+fn fold_select_identical_arms(
+    inst: &Instruction,
+    defs: &[Option<Instruction>],
+) -> Option<Instruction> {
+    let Instruction::Select {
+        dest,
+        cond: _,
+        true_val,
+        false_val,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !ty.is_integer() {
+        return None;
+    }
+    if !same_value(*true_val, *false_val, defs) {
+        return None;
+    }
+    Some(Instruction::Copy {
+        dest: *dest,
+        src: peel_copies(*true_val, defs),
+    })
+}
+
 /// A nested select reached through one arm already knows the outer
 /// predicate's truth value. Keep SSA identity (Copy-only): integer casts of
 /// predicates can change zero-ness. No producer is removed or repurposed.
@@ -1517,6 +1677,38 @@ fn fold_shift_pair_into_mask(
         return None;
     }
     shift_pair_to_mask(*dest, *source, *ty, bits as u32, amount as usize, true)
+}
+
+/// Idempotence of the bitwise lattice: `a | a` and `a & a` are both `a`.
+///
+/// Sound for every operand — the lattice is idempotent pointwise — so the
+/// only proof needed is that both operands name the SAME value (SSA identity
+/// modulo `Copy` chains; a cast, a shift or any different producer is a
+/// different value and is refused). Replacing the duplicated-operand binop
+/// with a single-use `Copy` lets the backend reuse the producer's register
+/// instead of emitting a redundant `orl`/`andl`, which is what GCC does for
+/// `(x == c) | (x == c)` and friends.
+fn fold_idempotent_or_and(inst: &Instruction, defs: &[Option<Instruction>]) -> Option<Instruction> {
+    let Instruction::BinOp {
+        dest,
+        op,
+        lhs,
+        rhs,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !matches!(op, IrBinOp::Or | IrBinOp::And) || !ty.is_integer() {
+        return None;
+    }
+    if !same_value(*lhs, *rhs, defs) {
+        return None;
+    }
+    Some(Instruction::Copy {
+        dest: *dest,
+        src: peel_copies(*lhs, defs),
+    })
 }
 
 /// `(x & M) == C` where `M` is a leading run of ones in its own field and `C`
@@ -3161,9 +3353,13 @@ fn queue_predicate_merge(
     next_value_id: &mut u32,
     expansions: &mut Vec<Expansion>,
 ) -> bool {
-    let Some((prelude, result)) =
-        predicate::fold_predicate_merge(inst, defs, use_counts, Value(*next_value_id))
-    else {
+    let Some((prelude, result)) = predicate::fold_predicate_merge(
+        inst,
+        defs,
+        use_counts,
+        Value(*next_value_id),
+        Value(next_value_id.saturating_add(1)),
+    ) else {
         return false;
     };
     let Some(dest) = result.dest() else {
@@ -3176,7 +3372,68 @@ fn queue_predicate_merge(
         note_instruction_uses(inst, use_counts, true);
     }
     defs[dest.0 as usize] = Some(result.clone());
-    *next_value_id = next_value_id.saturating_add(1);
+    *next_value_id = next_value_id.saturating_add(2);
+    expansions.push(Expansion {
+        block: block_bi,
+        index,
+        dest,
+        replacement: prelude.into_iter().chain(std::iter::once(result)).collect(),
+    });
+    true
+}
+
+/// Queue the consecutive-equality range merge for one instruction.
+///
+/// `(x == c) | (x == c+1) | ...` over a maximal run of consecutive constants
+/// collapses to the single unsigned range test `(unsigned)(x - c) <= k`,
+/// collapsing several `setcc` results into one. The rewrite allocates a
+/// subtraction and a comparison of its own, so -- like the predicate merge --
+/// it is queued as an [`Expansion`] and spliced after the scan, with `defs`
+/// and `use_counts` updated immediately so later matchers see the truth.
+///
+/// Returns false (and touches nothing) when the shape is not a mergeable
+/// consecutive-equality disjunction.
+fn queue_consecutive_eq_or(
+    block_bi: usize,
+    index: usize,
+    inst: &Instruction,
+    defs: &mut Vec<Option<Instruction>>,
+    use_counts: &mut Vec<u32>,
+    next_value_id: &mut u32,
+    expansions: &mut Vec<Expansion>,
+) -> bool {
+    let fresh = Value(*next_value_id);
+    let fresh2 = Value(next_value_id.saturating_add(1));
+    let Some((prelude, result)) =
+        predicate::fold_consecutive_eq_or(inst, defs, use_counts, fresh, fresh2)
+    else {
+        return false;
+    };
+    let Some(dest) = result.dest() else {
+        return false;
+    };
+    // The fresh definitions are not inserted until after the scan, but a
+    // later parent Or in this same scan must be able to inspect the range
+    // comparison just queued here. Grow the snapshots to cover both
+    // temporaries and register their planned definitions now; this is what
+    // lets `(x == 0 || x == 1) || x == 2` merge into one `[0, 2]` range
+    // rather than leaving the child `[0, 1]` range and a third comparison.
+    let needed = fresh2.0 as usize + 1;
+    defs.resize_with(needed, || None);
+    use_counts.resize(needed, 0);
+    for p in &prelude {
+        if let Some(d) = p.dest() {
+            defs[d.0 as usize] = Some(p.clone());
+        }
+    }
+    // The old disjunction's leaf reads move to the new instructions; the
+    // singleton comparison it reused stays defined and is read by the result.
+    retarget_use_counts(inst, &result, use_counts);
+    for p in &prelude {
+        note_instruction_uses(p, use_counts, true);
+    }
+    defs[dest.0 as usize] = Some(result.clone());
+    *next_value_id = next_value_id.saturating_add(2);
     expansions.push(Expansion {
         block: block_bi,
         index,
@@ -3214,6 +3471,44 @@ fn ctz_source(count: Value, ty: IrType, defs: &[Option<Instruction>]) -> Option<
         } if *t == ty => Some(*v),
         _ => None,
     }
+}
+
+/// Apply the ordered one-instruction scalar predicate/select rewrites.
+///
+/// Keeping matcher priority in one small, side-effect-free dispatcher makes
+/// the main block scan responsible only for applying a successful rewrite and
+/// maintaining its def/use tables. The order is semantic: specialized
+/// predicate and compare folds get first refusal, then structural select/bit
+/// identities, and finally the broader interval predicate.
+fn fold_scalar_predicate_idiom(
+    inst: &Instruction,
+    defs: &[Option<Instruction>],
+    use_counts: &[u32],
+    predicate_disabled: bool,
+    compare_dominance_disabled: bool,
+    bit_select_disabled: bool,
+) -> Option<Instruction> {
+    (!predicate_disabled)
+        .then(|| predicate::fold_predicate_select(inst, defs, use_counts))
+        .flatten()
+        .or_else(|| fold_same_condition_select(inst, defs))
+        .or_else(|| fold_select_self_submask(inst, defs))
+        .or_else(|| fold_select_identical_arms(inst, defs))
+        .or_else(|| fold_sign_choice_zero(inst, defs))
+        .or_else(|| fold_shift_pair_into_mask(inst, defs))
+        .or_else(|| fold_lshr_shl_pair_into_mask(inst, defs))
+        .or_else(|| fold_idempotent_or_and(inst, defs))
+        .or_else(|| {
+            (!compare_dominance_disabled)
+                .then(|| compare_dominance::fold_compare_dominance(inst, defs))
+                .flatten()
+        })
+        .or_else(|| {
+            (!bit_select_disabled)
+                .then(|| bit_select::fold_bit_select(inst, defs, use_counts))
+                .flatten()
+        })
+        .or_else(|| fold_unit_interval_test(inst, defs))
 }
 
 pub(crate) fn recognize_function(
@@ -3692,38 +3987,33 @@ pub(crate) fn recognize_function_with_bmi2(
                 continue;
             }
 
-            if let Some(new) = (!predicate_disabled)
-                .then(|| {
-                    predicate::fold_predicate_select(&block.instructions[index], &defs, &use_counts)
-                })
-                .flatten()
-                .or_else(|| fold_same_condition_select(&block.instructions[index], &defs))
-                .or_else(|| fold_sign_choice_zero(&block.instructions[index], &defs))
-                .or_else(|| fold_shift_pair_into_mask(&block.instructions[index], &defs))
-                .or_else(|| fold_lshr_shl_pair_into_mask(&block.instructions[index], &defs))
-                .or_else(|| {
-                    (!compare_dominance_disabled)
-                        .then(|| {
-                            compare_dominance::fold_compare_dominance(
-                                &block.instructions[index],
-                                &defs,
-                            )
-                        })
-                        .flatten()
-                })
-                .or_else(|| {
-                    (!bit_select_disabled)
-                        .then(|| {
-                            bit_select::fold_bit_select(
-                                &block.instructions[index],
-                                &defs,
-                                &use_counts,
-                            )
-                        })
-                        .flatten()
-                })
-                .or_else(|| fold_unit_interval_test(&block.instructions[index], &defs))
+            // `(x == c) | (x == c+1) | ...` over a consecutive run collapses
+            // to one unsigned range test. It needs its own subtraction and
+            // comparison, so it is spliced in after the scan like the merge.
+            if !predicate_disabled
+                && queue_consecutive_eq_or(
+                    block_bi,
+                    index,
+                    &block.instructions[index],
+                    &mut defs,
+                    &mut use_counts,
+                    &mut next_value_id,
+                    &mut expansions,
+                )
             {
+                changes += 1;
+                index += 1;
+                continue;
+            }
+
+            if let Some(new) = fold_scalar_predicate_idiom(
+                &block.instructions[index],
+                &defs,
+                &use_counts,
+                predicate_disabled,
+                compare_dominance_disabled,
+                bit_select_disabled,
+            ) {
                 // New direct arm uses must be counted BEFORE a later boolean
                 // matcher can repurpose a supposedly single-use producer.
                 crate::backend::liveness::for_each_operand_in_instruction(
@@ -7292,6 +7582,89 @@ mod split_scan_and_popcount_pred_tests {
         });
         func.next_value_id = max_id;
         func
+    }
+
+    #[test]
+    fn consecutive_eq_or_merges_parent_after_queuing_child() {
+        let insts = vec![
+            Instruction::ParamRef {
+                dest: Value(1),
+                param_idx: 0,
+                ty: IrType::U32,
+            },
+            Instruction::Cmp {
+                dest: Value(2),
+                op: IrCmpOp::Eq,
+                lhs: Operand::Value(Value(1)),
+                rhs: Operand::Const(IrConst::I32(0)),
+                ty: IrType::U32,
+            },
+            Instruction::Cmp {
+                dest: Value(3),
+                op: IrCmpOp::Eq,
+                lhs: Operand::Value(Value(1)),
+                rhs: Operand::Const(IrConst::I32(1)),
+                ty: IrType::U32,
+            },
+            Instruction::BinOp {
+                dest: Value(4),
+                op: IrBinOp::Or,
+                lhs: Operand::Value(Value(2)),
+                rhs: Operand::Value(Value(3)),
+                ty: IrType::I32,
+            },
+            Instruction::Cmp {
+                dest: Value(5),
+                op: IrCmpOp::Eq,
+                lhs: Operand::Value(Value(1)),
+                rhs: Operand::Const(IrConst::I32(2)),
+                ty: IrType::U32,
+            },
+            Instruction::BinOp {
+                dest: Value(6),
+                op: IrBinOp::Or,
+                lhs: Operand::Value(Value(4)),
+                rhs: Operand::Value(Value(5)),
+                ty: IrType::I32,
+            },
+        ];
+        let mut func = single_block_fn(insts, Value(6), 7);
+        func.params.push(crate::ir::reexports::IrParam {
+            ty: IrType::U32,
+            noalias: false,
+            struct_size: None,
+            struct_align: None,
+            param_align: None,
+            struct_eightbyte_classes: Vec::new(),
+            is_f128_sse: false,
+            fp_agg_class: None,
+        });
+
+        assert!(recognize_function(&mut func, false, 64, 8, false, true, true) > 0);
+        let insts = &func.blocks[0].instructions;
+        assert!(
+            insts.iter().any(|inst| matches!(
+                inst,
+                Instruction::Cmp {
+                    op: IrCmpOp::Ule,
+                    rhs: Operand::Const(c),
+                    ty: IrType::U32,
+                    ..
+                } if c.to_i128() == Some(2)
+            )),
+            "the parent must extend the child [0,1] range to [0,2]: {insts:#?}"
+        );
+        assert!(
+            !insts.iter().any(|inst| matches!(
+                inst,
+                Instruction::BinOp {
+                    dest: Value(6),
+                    op: IrBinOp::Or,
+                    ..
+                }
+            )),
+            "the returned three-point disjunction should be replaced"
+        );
     }
 
     #[test]

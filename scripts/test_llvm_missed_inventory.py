@@ -16,7 +16,9 @@ from llvm_missed_inventory import (
     inventory_csv,
     classify,
     main,
+    paginated_json,
 )
+from llvm_missed_triage import tier_for
 
 
 def item(n, **extra):
@@ -33,21 +35,31 @@ def item(n, **extra):
 
 
 class InventoryTests(unittest.TestCase):
+    def test_paginated_json_flattens_sequential_page_arrays(self):
+        rows, pages = paginated_json(
+            '[{"number":1},{"number":2}]\n[{"number":3}]\n'
+        )
+        self.assertEqual([row["number"] for row in rows], [1, 2, 3])
+        self.assertEqual(pages, 2)
+
     def test_paginates_past_search_limit_and_keeps_prs(self):
         rows = [item(n) for n in range(1, 1202)]
         rows[-1]["pull_request"] = {"url": "pr"}
-        get = Mock(side_effect=[rows[n : n + 100] for n in range(0, len(rows), 100)])
+        get = Mock(return_value=rows)
         found = enumerate_items(get)
         self.assertEqual(len(found), 1201)
-        self.assertIn("page=13", get.call_args.args[0])
+        self.assertEqual(get.call_count, 1)
+        self.assertIn("per_page=100", get.call_args.args[0])
+        self.assertTrue(get.call_args.kwargs["paginate"])
         csv_rows = list(csv.DictReader(io.StringIO(inventory_csv(found.values()))))
         self.assertEqual(csv_rows[-1]["kind"], "pr")
         self.assertEqual(csv_rows[0]["review_status"], "unreviewed")
 
-    def test_exact_page_multiple_fetches_terminating_page(self):
-        get = Mock(side_effect=[[item(n) for n in range(100)], []])
+    def test_exact_page_multiple_is_returned_by_paginated_request(self):
+        get = Mock(return_value=[item(n) for n in range(100)])
         self.assertEqual(len(enumerate_items(get)), 100)
-        self.assertEqual(get.call_count, 2)
+        self.assertEqual(get.call_count, 1)
+        self.assertTrue(get.call_args.kwargs["paginate"])
 
     def test_empty_duplicate_wrong_label_and_error_fail_closed(self):
         for replies in (
@@ -73,10 +85,10 @@ class InventoryTests(unittest.TestCase):
     def test_comments_paginate_and_reject_incomplete_or_duplicate(self):
         x = item(1)
         x["comments"] = 101
-        result = comments(
-            Mock(side_effect=[[{"id": n} for n in range(100)], [{"id": 100}]]), x
-        )
+        get = Mock(return_value=[{"id": n} for n in range(101)])
+        result = comments(get, x)
         self.assertEqual(len(result["comments"]), 101)
+        self.assertTrue(get.call_args.kwargs["paginate"])
         gap = comments(Mock(return_value=[{"id": 1}]), x)
         self.assertEqual(gap["counter_gap"], 100)
         with self.assertRaises(ValueError):
@@ -162,6 +174,111 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(classify(x)[0], "supported-target-review")
         x["labels"] = [{"name": "backend:AMDGPU"}]
         self.assertEqual(classify(x)[0], "unsupported-target-review")
+
+    def test_triage_keeps_supported_backends_and_shared_ir_opportunities(self):
+        cases = (
+            (
+                "[AArch64] shift lowering regression",
+                "x86 is mentioned in the discussion",
+                "aarch64-scalar-backend",
+                True,
+            ),
+            (
+                "[RISCV] improve integer shift lowering",
+                "",
+                "riscv-scalar-backend",
+                True,
+            ),
+            (
+                "C++ InstCombine missed bitwise fold",
+                "",
+                "middle-end-scalar",
+                True,
+            ),
+            (
+                "[MLIR] missed optimization in scalar fold",
+                "",
+                "middle-end-scalar",
+                True,
+            ),
+            (
+                "[AMDGPU] wavefront intrinsic lowering",
+                "",
+                "manual-check",
+                False,
+            ),
+        )
+        for title, body, expected_tier, expected_applicable in cases:
+            with self.subTest(title=title):
+                tier, applicable = tier_for({"title": title, "body": body})
+                self.assertEqual(tier, expected_tier)
+                self.assertEqual(applicable, expected_applicable)
+        # A mention in the body does not override the report's x86 scope.
+        tier, applicable = tier_for(
+            {"title": "[x86] scalar shift lowering", "body": "also affects AMDGPU"}
+        )
+        self.assertEqual(tier, "x86-scalar-backend")
+        self.assertTrue(applicable)
+
+        # Language/framework labels by themselves are not unsupported-target
+        # evidence. Applicability is determined from the title's target, not
+        # the issue's C++ or MLIR labels.
+        for label in ("C++", "MLIR"):
+            with self.subTest(language_label=label):
+                tier, applicable = tier_for(
+                    {
+                        "title": "Missed optimization in a scalar fold",
+                        "body": "",
+                        "labels": [{"name": label}],
+                    }
+                )
+                self.assertEqual(tier, "middle-end-scalar")
+                self.assertTrue(applicable)
+
+        # Keep exclusion matching robust to LLVM's glued target/pass names and
+        # common ABI suffixes. These are unsupported-target reports, unlike a
+        # title that explicitly compares an unsupported target with RISC-V.
+        for title in (
+            "AMDGPURewriteAGPRCopyMFMA should handle ds_write2 instructions",
+            "MipsR6: fcmp+select for FP64 emits needless moves",
+            "PowerPC64LE codegen misses a folding opportunity",
+        ):
+            with self.subTest(unsupported_title=title):
+                self.assertFalse(tier_for({"title": title, "body": ""})[1])
+        tier, applicable = tier_for(
+            {"title": "[RISC-V] codegen compared with MIPS", "body": ""}
+        )
+        self.assertEqual(tier, "riscv-scalar-backend")
+        self.assertTrue(applicable)
+        self.assertEqual(
+            tier_for({"title": "RV64IMAFDC missed optimization", "body": ""})[0],
+            "riscv-scalar-backend",
+        )
+
+    def test_triage_keyword_boundaries_avoid_substring_false_positives(self):
+        for title in (
+            "Missed optimization for a generic scalar expression",
+            "Intrinsic lowering opportunity",
+            "[clang] div/ldiv/lldiv should be recognized as builtin",
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(
+                    tier_for({"title": title, "body": ""})[0], "manual-check"
+                )
+        self.assertEqual(
+            tier_for({"title": "SSE2 missed optimization", "body": ""})[0],
+            "x86-scalar-backend",
+        )
+        self.assertEqual(
+            tier_for({"title": "AVX512BW missed optimization", "body": ""})[0],
+            "x86-scalar-backend",
+        )
+        self.assertEqual(
+            tier_for(
+                {"title": "MergeICmps does not work for non-eq comparisons", "body": ""}
+            )[0],
+            "middle-end-scalar",
+        )
 
 
 if __name__ == "__main__":

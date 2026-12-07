@@ -645,6 +645,8 @@ impl X86Codegen {
         // Store function pointer for indexed addressing detection; the
         // setter also bumps the per-function cache generation.
         self.set_current_function(func);
+        self.blsi_fused_neg_dests.clear();
+        self.blsi_fused_and_sources.clear();
         self.state.func_calling_convention = func.calling_convention;
         self.state.num_params = func.params.len();
         // The IPA-RA keep set answers for one function (set below, after
@@ -1612,6 +1614,10 @@ impl X86Codegen {
             self.fused_cmp_dests = fused;
             self.fused_forward_dests = fused_forward;
             self.value_use_counts = use_counts;
+            let (negs, ands) =
+                super::alu::collect_blsi_fusions(func, &self.value_use_counts, self.bmi1_enabled);
+            self.blsi_fused_neg_dests = negs;
+            self.blsi_fused_and_sources = ands;
 
             self.value_types = value_types;
 
@@ -1983,7 +1989,11 @@ impl X86Codegen {
         // allocator's interference checks: in split-latch loops it blocks the
         // apply-phase phi-coalescing override (adler_split's s-chain kept a
         // `movq %r10, %r8` per iteration because the fused exit Cmp's home
-        // sat in %r8) and the scan's birth-at-death register handoff.
+        // sat in %r8) and the scan's birth-at-death register handoff. The
+        // same rule applies to a BLSI-fused Neg: its only And consumer reads
+        // the original source instead, so the Neg result must have neither a
+        // register home nor a spill slot. The fusion collector proves that
+        // it has exactly that one consumer before admitting it here.
         // Certified never-written values may hold no home at all. Replay
         // Cmps and materialized booleans keep their homes (they are not in
         // `fused_cmp_dests`/`fused_forward_dests` by construction).
@@ -2002,6 +2012,15 @@ impl X86Codegen {
                     .copied()
                     .chain(self.fused_forward_dests.iter().copied()),
             );
+            // The And emitter reads the original x directly, so the one-use
+            // Neg result has no machine-code consumer. Excluding it from both
+            // the stack-layout and register-allocation views prevents a stale
+            // stack slot or phantom RA home from taxing an otherwise one-op
+            // BLSI lowering.
+            self.state
+                .never_materialized_values
+                .extend(self.blsi_fused_neg_dests.iter().copied());
+            set.extend(self.blsi_fused_neg_dests.iter().copied());
             let frame_addrs =
                 crate::backend::generation::collect_never_materialized_frame_addrs(func);
             self.state

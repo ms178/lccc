@@ -556,6 +556,104 @@ fn boolean_multiply(
     None
 }
 
+/// Lowest-set-bit isolation: `n - (n & (n - 1))` is `n & -n`.
+///
+/// `n & (n - 1)` clears the lowest set bit of `n`, so subtracting it back
+/// from `n` leaves exactly that bit -- the lowest set bit, which in two's
+/// complement is `n & -n`. Restricted to unsigned scalar carriers: the
+/// bit-pattern identity also holds for signed values, but the negation is a
+/// signed overflow (undefined behaviour in C) when the sign bit is set, and
+/// the backends only emit the `neg`/`and` pair for unsigned sources. The
+/// rewrite collapses the three-instruction chain (`n-1`, `n&(n-1)`, `n-...`)
+/// into `neg` + `and`, matching GCC's `movl;negl;andl`. The inner `Sub` and
+/// `And` lose their consumer here and are retired by DCE; the rewrite is
+/// correct regardless of their remaining use count.
+fn lowest_set_bit_sub(
+    inst: &Instruction,
+    cx: &Context<'_>,
+    fresh: Value,
+) -> Option<Vec<Instruction>> {
+    let Instruction::BinOp {
+        dest,
+        op: IrBinOp::Sub,
+        lhs,
+        rhs,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !matches!(ty, IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64) {
+        return None;
+    }
+    let Operand::Value(outer_n) = lhs else {
+        return None;
+    };
+    let Operand::Value(and_v) = rhs else {
+        return None;
+    };
+    let Instruction::BinOp {
+        op: IrBinOp::And,
+        lhs: Operand::Value(and_a),
+        rhs: Operand::Value(and_b),
+        ty: and_ty,
+        ..
+    } = cx.def(Operand::Value(*and_v))?
+    else {
+        return None;
+    };
+    // The `And` must carry the same unsigned carrier type as the outer
+    // subtraction; a mixed-width or cast-staged `And` is a different
+    // expression and must not be folded.
+    if *and_ty != *ty {
+        return None;
+    }
+    // `And` is commutative: one operand is `outer_n`, the other is the
+    // `outer_n - 1` subtrahend, in either order (the IR emits `(n - 1) & n`).
+    let sub_v = if *and_a == *outer_n {
+        *and_b
+    } else if *and_b == *outer_n {
+        *and_a
+    } else {
+        return None;
+    };
+    let Instruction::BinOp {
+        op: IrBinOp::Sub,
+        lhs: Operand::Value(sub_lhs),
+        rhs: sub_rhs,
+        ty: sub_ty,
+        ..
+    } = cx.def(Operand::Value(sub_v))?
+    else {
+        return None;
+    };
+    // The inner subtraction must also be at the same unsigned carrier type.
+    if *sub_ty != *ty {
+        return None;
+    }
+    if *sub_lhs != *outer_n {
+        return None;
+    }
+    if !matches!(sub_rhs, Operand::Const(c) if c.to_i128() == Some(1)) {
+        return None;
+    }
+    Some(vec![
+        Instruction::UnaryOp {
+            dest: fresh,
+            op: IrUnaryOp::Neg,
+            src: Operand::Value(*outer_n),
+            ty: *ty,
+        },
+        bin(
+            *dest,
+            IrBinOp::And,
+            Operand::Value(*outer_n),
+            Operand::Value(fresh),
+            *ty,
+        ),
+    ])
+}
+
 /// Re-express one wide ring operand at the truncating width `to_ty`.
 ///
 /// An operand that is a widening `Cast` from `to_ty` collapses to its own
@@ -784,9 +882,9 @@ pub(super) fn fold(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option
             out.push(bin(*dest, op, lhs, rhs, *to_ty));
             Some(out)
         }
-        Instruction::BinOp { .. } => {
-            signed_shift_through_mask(inst, cx).or_else(|| boolean_multiply(inst, cx, &budget))
-        }
+        Instruction::BinOp { .. } => signed_shift_through_mask(inst, cx)
+            .or_else(|| boolean_multiply(inst, cx, &budget))
+            .or_else(|| lowest_set_bit_sub(inst, cx, fresh)),
         _ => saturated_bound(inst, cx, &budget),
     }
 }

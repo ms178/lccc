@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Lowest-set-bit recognition and the `0 - x` negation canonicalisation.
 #
-# Two rules are pinned here, both from the SCALAR-PREDICATE-FOLDS backlog:
+# Three related rules are pinned here:
 #
 #   1. `1 << Ctz(y)` is `y & -y` for `y != 0`, and `1` for `y == 0` -- the
 #      shift masks its count modulo the operand width, so `1 << W` wraps to
@@ -17,6 +17,8 @@
 #      with `not` (or `add`) / `and` / `cmov` in both cases.
 #   2. `0 - x` folds to `Neg`: on x86 that is one `negl` instead of
 #      `xorl` + `subl`, and it is what makes `x & (0u - x)` recognisable.
+#   3. Under explicit BMI1, the strict unsigned 32-/64-bit `x & -x` shape is
+#      one BLSI; baseline targets and unsafe/nonmatching shapes keep fallback.
 #
 # The gate pins the emitted shapes, the ownership of both kill switches, and
 # bit-exact agreement between -O0, -O2, -O3 and the disabled-fold builds over
@@ -44,9 +46,12 @@ unsigned plain32(unsigned y) { return 1u << __builtin_ctz(y); }
 unsigned long long plain64(unsigned long long y) { return 1ull << __builtin_ctzll(y); }
 C
 
-"$CCC" -O2 -S "$tmp/shapes.c" -o "$tmp/shapes.s"
-CCC_NO_LOWEST_SET_BIT=1 "$CCC" -O2 -S "$tmp/shapes.c" -o "$tmp/shapes_nolsb.s"
-CCC_SIMPLIFY_SKIP=zeroneg "$CCC" -O2 -S "$tmp/shapes.c" -o "$tmp/shapes_nozeroneg.s"
+# These first legs intentionally use a BMI1-free architectural baseline.
+# The project's no-flag default is x86-64-v3, which permits BMI1 and would make
+# the legacy `neg`/`and` assertions below test the new BLSI fold instead.
+"$CCC" -O2 -march=x86-64 -mno-bmi -S "$tmp/shapes.c" -o "$tmp/shapes.s"
+CCC_NO_LOWEST_SET_BIT=1 "$CCC" -O2 -march=x86-64 -mno-bmi -S "$tmp/shapes.c" -o "$tmp/shapes_nolsb.s"
+CCC_SIMPLIFY_SKIP=zeroneg "$CCC" -O2 -march=x86-64 -mno-bmi -S "$tmp/shapes.c" -o "$tmp/shapes_nozeroneg.s"
 
 fn_body() { # $1 = asm file, $2 = label; body between the label and ret
     sed -n "/^$2:/,/ret/p" "$1"
@@ -110,6 +115,124 @@ if ! has "$body" 'sub[lq]\? %'; then
     echo "control lowbit does not restore the subtraction:" >&2
     echo "$body" >&2
     exit 1
+fi
+
+# ── Rule 3: BMI1 isolates unsigned 32-/64-bit x & -x with BLSI ──────────────
+# The default x86-64 baseline above deliberately has no BMI1. Explicit v3
+# enables it; the same source under -mno-bmi must retain the ordinary pair.
+cat > "$tmp/blsi.c" <<'C'
+unsigned isolate32(unsigned x) { return x & (0u - x); }
+unsigned long long isolate64(unsigned long long x) { return x & (0ull - x); }
+unsigned subtract32(unsigned x) { return x - (x & (x - 1u)); }
+unsigned long long subtract64(unsigned long long x) {
+    return x - (x & (x - 1ull));
+}
+int signed32(int x) { return x & -x; }
+unsigned short narrow16(unsigned short x) {
+    return (unsigned short)(x & (unsigned short)(0u - x));
+}
+unsigned cast_barrier32(unsigned x) {
+    unsigned short y = (unsigned short)x;
+    return x & (0u - (unsigned)y);
+}
+unsigned multi_use32(unsigned x) {
+    unsigned neg = 0u - x;
+    return (x & neg) ^ neg;
+}
+__attribute__((target("bmi")))
+unsigned isolate_attr_bmi(unsigned x) { return x & (0u - x); }
+__attribute__((target("no-bmi")))
+unsigned isolate_attr_no_bmi(unsigned x) { return x & (0u - x); }
+C
+"$CCC" -O2 -march=x86-64-v3 -S "$tmp/blsi.c" -o "$tmp/blsi_v3.s"
+for name in isolate32 isolate64 subtract32 subtract64; do
+    body=$(fn_body "$tmp/blsi_v3.s" "$name")
+    if ! has "$body" 'blsi'; then
+        echo "$name did not use BMI1 BLSI under x86-64-v3:" >&2
+        echo "$body" >&2
+        exit 1
+    fi
+    lacks "$body" 'neg[lq]\? %' "$name still emits a separate negation"
+    lacks "$body" 'and[lq]\? %' "$name still emits a separate and"
+done
+for name in signed32 narrow16 cast_barrier32 multi_use32; do
+    body=$(fn_body "$tmp/blsi_v3.s" "$name")
+    lacks "$body" 'blsi' "$name must keep the conservative fallback"
+done
+body=$(fn_body "$tmp/blsi_v3.s" isolate_attr_no_bmi)
+lacks "$body" 'blsi' 'target("no-bmi") function leaked BMI1 from the v3 translation unit'
+
+# Function-specific features are applied before collection too: an attributed
+# BMI function may use BLSI in a baseline TU, while a no-BMI function above
+# must keep fallback even when the TU is v3.
+"$CCC" -O2 -march=x86-64 -S "$tmp/blsi.c" -o "$tmp/blsi_attr_base.s"
+body=$(fn_body "$tmp/blsi_attr_base.s" isolate_attr_bmi)
+if ! has "$body" 'blsi'; then
+    echo 'target("bmi") function did not use BLSI in a baseline TU:' >&2
+    echo "$body" >&2
+    exit 1
+fi
+body=$(fn_body "$tmp/blsi_attr_base.s" isolate32)
+lacks "$body" 'blsi' 'baseline isolate32 emitted BMI1 without a target attribute'
+
+"$CCC" -O2 -march=x86-64-v3 -mno-bmi -S "$tmp/blsi.c" -o "$tmp/blsi_nobmi.s"
+for name in isolate32 isolate64 subtract32 subtract64; do
+    body=$(fn_body "$tmp/blsi_nobmi.s" "$name")
+    lacks "$body" 'blsi' "$name emitted BMI1 despite -mno-bmi"
+    if ! has "$body" 'neg[lq]\? %' || ! has "$body" 'and[lq]\? %'; then
+        echo "$name lost the non-BMI fallback under -mno-bmi:" >&2
+        echo "$body" >&2
+        exit 1
+    fi
+done
+
+# Execute the BMI1 path only on hosts that advertise BMI1. Use an x86-64
+# baseline plus -mbmi rather than v3 so this does not assume BMI2/AVX2. The
+# independent references scan bit positions instead of repeating x & -x.
+if grep -qw bmi1 /proc/cpuinfo 2>/dev/null; then
+    cat > "$tmp/blsi_runtime.c" <<'C'
+#include <stdint.h>
+#include "blsi.c"
+
+static uint32_t ref32(uint32_t x) {
+    for (uint32_t bit = 1; bit != 0; bit <<= 1) {
+        if (x & bit) return bit;
+    }
+    return 0;
+}
+static uint64_t ref64(uint64_t x) {
+    for (uint64_t bit = 1; bit != 0; bit <<= 1) {
+        if (x & bit) return bit;
+    }
+    return 0;
+}
+static int check(uint32_t x, uint64_t y) {
+    if (isolate32(x) != ref32(x) || subtract32(x) != ref32(x) ||
+        isolate64(y) != ref64(y) || subtract64(y) != ref64(y)) {
+        return 1;
+    }
+    return 0;
+}
+int main(void) {
+    for (unsigned bit = 0; bit < 64; ++bit) {
+        uint64_t y = UINT64_C(1) << bit;
+        if (check((uint32_t)y, y) || check((uint32_t)~y, ~y)) return 1;
+    }
+    if (check(0, 0) || check(UINT32_MAX, UINT64_MAX)) return 1;
+    uint32_t a = UINT32_C(0x12345678);
+    uint64_t b = UINT64_C(0x9e3779b97f4a7c15);
+    for (unsigned i = 0; i < 4096; ++i) {
+        a = a * UINT32_C(1664525) + UINT32_C(1013904223);
+        b = b * UINT64_C(6364136223846793005) + 1;
+        if (check(a, b)) return 1;
+    }
+    return 0;
+}
+C
+    "$CCC" -O2 -march=x86-64 -mbmi "$tmp/blsi_runtime.c" -o "$tmp/blsi_runtime"
+    "$tmp/blsi_runtime"
+else
+    echo "  BMI1 runtime check skipped (host does not advertise bmi1)"
 fi
 
 # ── Kill-switch ownership ───────────────────────────────────────────────────
