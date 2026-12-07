@@ -19,6 +19,7 @@
 #include <avxintrin.h>
 #include <avx2intrin.h>
 #include <fmaintrin.h>
+#include <f16cintrin.h>
 #include <avx512fintrin.h>
 
 /* === RDRAND / RDSEED intrinsics === */

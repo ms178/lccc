@@ -872,6 +872,8 @@ impl X86Codegen {
                 | CvtEp32ToPs256
                 | CvttPs2Ep32_256
                 | CvtPs2Pd256
+                | CvtPh2Ps256
+                | CvtPs2Ph256
                 | CvtPd2Ps256
                 | CvtPd2Ep32_256
                 | CvtEp32ToPd256
@@ -1832,6 +1834,10 @@ impl X86Codegen {
                 self.emit_sse_fp_128_op(dptr, op, args);
                 true
             }
+            CvtPh2Ps128 | CvtPs2Ph128 => {
+                self.emit_f16c_128(dptr, op, args);
+                true
+            }
             DivPs256 | MinPs256 | MaxPs256 | SqrtPs256 | DivPd256 | MinPd256 | MaxPd256
             | SqrtPd256 | CmpPs256 | CmpPd256 | ShufPs256 | ShufPd256 | UnpcklPs256
             | UnpckhPs256 | UnpcklPd256 | UnpckhPd256 | HaddPs256 | HsubPs256 | AddsubPs256
@@ -1840,10 +1846,11 @@ impl X86Codegen {
             | AddsubPd256 | DpPs256 | RcpPs256 | RsqrtPs256 | VpermilvarPs128 | VpermilvarPd128
             | Vbroadcastss | Vbroadcastsd | CvtPs2Ep32_256 | CvtEp32ToPs256 | CvttPs2Ep32_256
             | CvtPs2Pd256 | CvtPd2Ps256 | CvtPd2Ep32_256 | CvtEp32ToPd256 | CvttPd2Ep32_256
-            | VpermilvarPs256 | VpermilvarPd256 | FmaPs132v256 | FmaPs213v256 | FmaPs231v256
-            | FmaPd132v256 | FmaPd213v256 | FmaPd231v256 | FmsubPs132v256 | FnmaddPs132v256
-            | FnmsubPs132v256 | FmaddsubPs132v256 | FmsubaddPs132v256 | FmsubPd132v256
-            | FnmaddPd132v256 | FnmsubPd132v256 | FmaddsubPd132v256 | FmsubaddPd132v256 => {
+            | CvtPh2Ps256 | CvtPs2Ph256 | VpermilvarPs256 | VpermilvarPd256 | FmaPs132v256
+            | FmaPs213v256 | FmaPs231v256 | FmaPd132v256 | FmaPd213v256 | FmaPd231v256
+            | FmsubPs132v256 | FnmaddPs132v256 | FnmsubPs132v256 | FmaddsubPs132v256
+            | FmsubaddPs132v256 | FmsubPd132v256 | FnmaddPd132v256 | FnmsubPd132v256
+            | FmaddsubPd132v256 | FmsubaddPd132v256 => {
                 self.emit_avx_fp_256_op(dptr, op, args);
                 true
             }
@@ -2923,6 +2930,41 @@ impl X86Codegen {
         self.sse_store_dest(dest_ptr, "xmm0");
     }
 
+    /// 128-bit F16C half-float converts: `vcvtph2ps` and `vcvtps2ph`.
+    ///
+    /// Both are VEX-only, so they cannot use the legacy-SSE `unary` closure of
+    /// `emit_sse_fp_128_op`, which would emit a non-VEX encoding. `vcvtph2ps`
+    /// reads only the low 64 bits of its source and may fold a memory source;
+    /// the 16-byte source home covers that read. `vcvtps2ph` takes its rounding
+    /// control as an imm8 that the lowering has already range-checked.
+    fn emit_f16c_128(&mut self, dest_ptr: &Value, op: &IntrinsicOp, args: &[Operand]) {
+        match op {
+            IntrinsicOp::CvtPh2Ps128 => {
+                let dst = self.xmm_target(dest_ptr, "xmm0");
+                if !self.operand_is_reg_or_pending(&args[0])
+                    && let Some(m) = self.evex_arg_mem(&args[0])
+                {
+                    self.state
+                        .emit_fmt(format_args!("    vcvtph2ps {}, %{}", m, dst));
+                } else {
+                    let src = self.xmm_source(&args[0], "xmm1");
+                    self.state
+                        .emit_fmt(format_args!("    vcvtph2ps %{}, %{}", src, dst));
+                }
+                self.sse_store_dest(dest_ptr, dst);
+            }
+            IntrinsicOp::CvtPs2Ph128 => {
+                let imm = self.simd_imm(&args[1]);
+                let src = self.xmm_source(&args[0], "xmm1");
+                let dst = self.xmm_target(dest_ptr, "xmm0");
+                self.state
+                    .emit_fmt(format_args!("    vcvtps2ph ${}, %{}, %{}", imm, src, dst));
+                self.sse_store_dest(dest_ptr, dst);
+            }
+            _ => unreachable!("emit_f16c_128 called with non-F16C op {op:?}"),
+        }
+    }
+
     /// `vfmadd*/vfmsub*/vfnmadd*/vfnmsub*/vfmaddsub*/vfmsubadd*` 256-bit FMA3.
     fn emit_avx_fma_256(&mut self, dest_ptr: &Value, op: &IntrinsicOp, args: &[Operand]) {
         use IntrinsicOp::*;
@@ -3093,6 +3135,19 @@ impl X86Codegen {
             CvtEp32ToPs256 => unary(self, "vcvtdq2ps"),
             CvttPs2Ep32_256 => unary(self, "vcvttps2dq"),
             CvtPs2Pd256 => widen(self, "vcvtps2pd"),
+            // VCVTPH2PS: xmm (four halves, low 64 bits read) -> ymm; the
+            // widening memory form reads the 16-byte source home.
+            CvtPh2Ps256 => widen(self, "vcvtph2ps"),
+            // VCVTPS2PH: imm8 rounding control, ymm source (register only:
+            // the memory form is the destination), xmm destination.
+            CvtPs2Ph256 => {
+                let imm = self.simd_imm(&args[1]);
+                let src = self.ymm_source(&args[0], "ymm0");
+                let dst = self.xmm_target(dest_ptr, "xmm0");
+                self.state
+                    .emit_fmt(format_args!("    vcvtps2ph ${}, %{}, %{}", imm, src, dst));
+                self.sse_store_dest(dest_ptr, dst);
+            }
             CvtEp32ToPd256 => widen(self, "vcvtdq2pd"),
             CvtPd2Ps256 => narrow(self, "vcvtpd2ps"),
             CvtPd2Ep32_256 => narrow(self, "vcvtpd2dq"),
@@ -5762,5 +5817,137 @@ mod integer_result_contract_tests {
             Some(rest) => format!("e{rest}"),
             None => name.to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod f16c_emission_tests {
+    use super::*;
+    use crate::backend::regalloc::PhysReg;
+    use crate::backend::state::StackSlot;
+    use crate::ir::reexports::IrConst;
+
+    /// Value 0 lives in ymm6 (a register-held source), value 2 in ymm7 (the
+    /// destination). Register homes are what makes the operand width visible
+    /// in the emitted text.
+    fn register_homes() -> X86Codegen {
+        let mut cg = X86Codegen::new();
+        cg.reg_assignments.insert(0, PhysReg(24)); // ymm6
+        cg.reg_assignments.insert(2, PhysReg(25)); // ymm7
+        cg.state.vector_values.extend([0, 2]);
+        cg.state.value_use_counts = vec![1; 10];
+        cg
+    }
+
+    fn imm(value: i64) -> Operand {
+        Operand::Const(IrConst::I64(value))
+    }
+
+    /// VCVTPH2PS reads four halves from the low 64 bits of an XMM source and
+    /// writes eight floats. A register source is therefore named at XMM width;
+    /// `%ymm6, %ymm7` is the operand-size mismatch the assembler rejects.
+    #[test]
+    fn widening_convert_reads_a_register_source_at_xmm_width() {
+        let mut cg = register_homes();
+        cg.emit_avx_fp_256_op(
+            &Value(2),
+            &IntrinsicOp::CvtPh2Ps256,
+            &[Operand::Value(Value(0))],
+        );
+        let out = &cg.state.out.buf;
+        assert!(out.contains("vcvtph2ps %xmm6, %ymm7"), "{out}");
+        assert!(!out.contains("%ymm6, %ymm7"), "{out}");
+    }
+
+    /// A stack-homed source is a 16-byte home. The memory operand is one
+    /// `vcvtph2ps` with no separate load, and the result is a YMM store.
+    #[test]
+    fn widening_convert_folds_a_16_byte_memory_source() {
+        let mut cg = X86Codegen::new();
+        // Source id 5 lives at -192(%rbp); destination id 2 at -96(%rbp).
+        for (id, off) in [(5u32, -192i64), (2, -96)] {
+            cg.state.value_locations.insert(id, StackSlot(off));
+            cg.state.vector_values.insert(id);
+        }
+        cg.state.value_use_counts = vec![1; 10];
+        cg.emit_avx_fp_256_op(
+            &Value(2),
+            &IntrinsicOp::CvtPh2Ps256,
+            &[Operand::Value(Value(5))],
+        );
+        let out = &cg.state.out.buf;
+        assert!(out.contains("vcvtph2ps -192(%rbp), %ymm0"), "{out}");
+        assert!(
+            !out.contains("vmovdqu %xmm"),
+            "a 16-byte load must not be emitted: {out}"
+        );
+    }
+
+    /// VCVTPS2PH takes a YMM source (register only; memory is its destination)
+    /// and writes an XMM result, with the rounding control as an imm8.
+    #[test]
+    fn narrowing_convert_reads_ymm_writes_xmm_and_keeps_the_immediate() {
+        let mut cg = register_homes();
+        cg.emit_avx_fp_256_op(
+            &Value(2),
+            &IntrinsicOp::CvtPs2Ph256,
+            &[Operand::Value(Value(0)), imm(4)],
+        );
+        let out = &cg.state.out.buf;
+        assert!(out.contains("vcvtps2ph $4, %ymm6, %xmm7"), "{out}");
+    }
+
+    /// The 128-bit forms are VEX-only. Emitting them through the legacy SSE
+    /// closure would produce a non-VEX `cvtph2ps`, which does not exist.
+    #[test]
+    fn f16c_128_forms_are_vex_and_carry_their_immediate() {
+        let mut cg = register_homes();
+        cg.emit_f16c_128(
+            &Value(2),
+            &IntrinsicOp::CvtPh2Ps128,
+            &[Operand::Value(Value(0))],
+        );
+        let out = &cg.state.out.buf;
+        assert!(out.contains("vcvtph2ps %xmm6, %xmm7"), "{out}");
+
+        let mut cg = register_homes();
+        cg.emit_f16c_128(
+            &Value(2),
+            &IntrinsicOp::CvtPs2Ph128,
+            &[Operand::Value(Value(0)), imm(255)],
+        );
+        let out = &cg.state.out.buf;
+        assert!(out.contains("vcvtps2ph $255, %xmm6, %xmm7"), "{out}");
+        assert!(
+            !out.lines().any(|l| l.trim_start().starts_with("cvt")),
+            "every F16C instruction must be VEX-encoded: {out}"
+        );
+    }
+
+    /// The dispatcher must route the 128-bit F16C ops to their VEX emitter.
+    /// If they fell through, the op would be silently dropped or emitted as
+    /// its legacy-SSE spelling.
+    #[test]
+    fn emit_simd_op_routes_128_bit_f16c_to_the_vex_emitter() {
+        let mut cg = register_homes();
+        let handled = cg.emit_simd_op(
+            &Some(Value(2)),
+            &IntrinsicOp::CvtPh2Ps128,
+            &Some(Value(2)),
+            &[Operand::Value(Value(0))],
+        );
+        assert!(handled, "CvtPh2Ps128 must be handled by emit_simd_op");
+        assert!(cg.state.out.buf.contains("vcvtph2ps %xmm6, %xmm7"));
+    }
+
+    /// The 256-bit F16C ops take the register-result path like their siblings
+    /// (`CvtPd2Ps256` narrows the same way). The 128-bit ones do not: they keep
+    /// the memory-result form, which is the existing 128-bit convert behaviour.
+    #[test]
+    fn f16c_256_ops_are_on_the_register_result_path() {
+        assert!(X86Codegen::is_avx_fp_256_op(&IntrinsicOp::CvtPh2Ps256));
+        assert!(X86Codegen::is_avx_fp_256_op(&IntrinsicOp::CvtPs2Ph256));
+        assert!(!X86Codegen::is_avx_fp_256_op(&IntrinsicOp::CvtPh2Ps128));
+        assert!(!X86Codegen::is_avx_fp_256_op(&IntrinsicOp::CvtPs2Ph128));
     }
 }

@@ -79,6 +79,9 @@ fn immediate_bits(mnemonic: &str) -> Option<u32> {
         | "vextracti64x4_maskz512"
         | "vinserti32x8_512"
         | "vinserti64x4_512" => Some(1),
+        // VCVTPS2PH rounding control: the whole imm8 (bits 1:0 mode, bit 2
+        // selects MXCSR.RC, bit 3 suppresses the precision exception).
+        "cvtps2ph128" | "vcvtps2ph256" => Some(8),
         // One lane of four, one float of four, a blend of two doubles.
         "blendpd128"
         | "extractps128"
@@ -507,6 +510,8 @@ pub(crate) fn lccc_simd_lookup(
         "pmovmskb128" => s1(Scalar, Pmovmskb128),
         "cvtps2dq128" => u(Vec128, CvtPs2Ep32_128),
         "cvtdq2ps128" => u(Vec128, CvtEp32ToPs128),
+        "cvtph2ps128" => u(Vec128, CvtPh2Ps128),
+        "cvtps2ph128" => ui(Vec128, CvtPs2Ph128),
         "cvttps2dq128" => u(Vec128, CvttPs2Ep32_128),
         "cvtps2pd128" => u(Vec128, CvtPs2Pd128),
         "cvtpd2ps128" => u(Vec128, CvtPd2Ps128),
@@ -601,6 +606,8 @@ pub(crate) fn lccc_simd_lookup(
         "vmovmskps256" => s1(Scalar, MovemaskPs256),
         "vcvtps2dq256" => u(Vec256, CvtPs2Ep32_256),
         "vcvtdq2ps256" => u(Vec256, CvtEp32ToPs256),
+        "vcvtph2ps256" => u(Vec256, CvtPh2Ps256),
+        "vcvtps2ph256" => ui(Vec128, CvtPs2Ph256),
         "vcvttps2dq256" => u(Vec256, CvttPs2Ep32_256),
         "vcvtps2pd256" => u(Vec256, CvtPs2Pd256),
         "vcvtpd2ps256" => u(Vec128, CvtPd2Ps256),
@@ -690,6 +697,14 @@ fn legacy_simd_feature(mnemonic: &str) -> Option<SimdFeatureRequirement> {
     use crate::common::x86_features::X86Feature as F;
     if mnemonic.ends_with("512") {
         return None;
+    }
+    // F16C is its own feature: the `v*` default below would require only AVX,
+    // and the non-`v` 128-bit spellings would fall to SSE2.
+    if matches!(
+        mnemonic,
+        "vcvtph2ps256" | "vcvtps2ph256" | "cvtph2ps128" | "cvtps2ph128"
+    ) {
+        return Some((F::F16c, "-mf16c"));
     }
     let fma_stem = mnemonic.strip_prefix('v').unwrap_or(mnemonic);
     let is_fma3 = ["fmadd", "fmsub", "fnmadd", "fnmsub", "fmaddsub", "fmsubadd"]
@@ -2184,6 +2199,10 @@ mod legacy_permission_tests {
             ("roundps128", F::Sse41),
             ("vcvtpd2ps256", F::Avx),
             ("vextractf128", F::Avx),
+            ("vcvtph2ps256", F::F16c),
+            ("vcvtps2ph256", F::F16c),
+            ("cvtph2ps128", F::F16c),
+            ("cvtps2ph128", F::F16c),
             ("vpermilps128", F::Avx),
             ("vpblendd256", F::Avx2),
             ("vpblendd128", F::Avx2),

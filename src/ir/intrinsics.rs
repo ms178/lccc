@@ -2120,6 +2120,10 @@ pub enum IntrinsicOp {
     MovemaskPd256,
     CvtPd2Ep32_256,
     CvtEp32ToPd256,
+    CvtPh2Ps128,
+    CvtPh2Ps256,
+    CvtPs2Ph128,
+    CvtPs2Ph256,
     CvttPd2Ep32_256,
     VpermilPs128,
     VpermilPs256,
@@ -2645,6 +2649,7 @@ impl IntrinsicOp {
             | VpermilvarPs256 | VpermilvarPd256 | BlendPs256 | BlendPd256
             | Vperm2f128 | Vinsertf128 | Vbroadcastss | Vbroadcastsd
             | CvtPs2Ep32_256 | CvtEp32ToPs256 | CvttPs2Ep32_256 | CvtPs2Pd256 | CvtEp32ToPd256
+            | CvtPh2Ps256
             // The variable blends, the FMA3 forms and the rest of the VNNI
             // dot products write a 32-byte result like every row above; the
             // list had the immediate blends, no FMA and three of the
@@ -2710,6 +2715,7 @@ impl IntrinsicOp {
             | RcpSs128 | RsqrtSs128
             | CmpPs128 | ShufPs128 | UnpcklPs128 | UnpckhPs128
             | CvtPs2Ep32_128 | CvtEp32ToPs128 | CvttPs2Ep32_128 | CvtPs2Pd128 | CvtPd2Ps128
+            | CvtPh2Ps128 | CvtPs2Ph128
             | CmpPd128 | ShufPd128 | UnpcklPd128 | UnpckhPd128
             | CvtPd2Ep32_128 | CvtEp32ToPd128 | CvttPd2Ep32_128
             | CvtSs2Sd128 | CvtSd2Ss128 | CvtSi2Ss128 | CvtSi2Sd128
@@ -2802,7 +2808,7 @@ impl IntrinsicOp {
             // SSE4.1 extrema: 16-byte results like the SSE2 pairs above.
             | Pminud128 | Pmaxud128 | Pminsd128 | Pmaxsd128 | Pminsb128 | Pmaxsb128
             | Punpckldq128 | Punpckhdq128 | Punpcklqdq128 | Punpckhqdq128
-            | Setzero128 | SetzeroPs128 | Extracti128 | Vextractf128
+            | Setzero128 | SetzeroPs128 | Extracti128 | Vextractf128 | CvtPs2Ph256
             | CvtPd2Ps256 | CvtPd2Ep32_256 | CvttPd2Ep32_256
             // ARX lane family: 128-bit XMM results (pslld/pshufd/pshufb/
             // pack are x4-lane).
@@ -3678,6 +3684,9 @@ mod vector_width_tests {
             IntrinsicOp::CvtSi2Sd64_128,
             IntrinsicOp::Movss128,
             IntrinsicOp::Movsd128,
+            IntrinsicOp::CvtPh2Ps128,
+            IntrinsicOp::CvtPs2Ph128,
+            IntrinsicOp::CvtPs2Ph256,
         ];
         for op in vector_results {
             assert_eq!(op.vector_home_width(), Some(16), "{op:?} home");
