@@ -1989,7 +1989,11 @@ impl X86Codegen {
         // allocator's interference checks: in split-latch loops it blocks the
         // apply-phase phi-coalescing override (adler_split's s-chain kept a
         // `movq %r10, %r8` per iteration because the fused exit Cmp's home
-        // sat in %r8) and the scan's birth-at-death register handoff.
+        // sat in %r8) and the scan's birth-at-death register handoff. The
+        // same rule applies to a BLSI-fused Neg: its only And consumer reads
+        // the original source instead, so the Neg result must have neither a
+        // register home nor a spill slot. The fusion collector proves that
+        // it has exactly that one consumer before admitting it here.
         // Certified never-written values may hold no home at all. Replay
         // Cmps and materialized booleans keep their homes (they are not in
         // `fused_cmp_dests`/`fused_forward_dests` by construction).
@@ -2008,6 +2012,15 @@ impl X86Codegen {
                     .copied()
                     .chain(self.fused_forward_dests.iter().copied()),
             );
+            // The And emitter reads the original x directly, so the one-use
+            // Neg result has no machine-code consumer. Excluding it from both
+            // the stack-layout and register-allocation views prevents a stale
+            // stack slot or phantom RA home from taxing an otherwise one-op
+            // BLSI lowering.
+            self.state
+                .never_materialized_values
+                .extend(self.blsi_fused_neg_dests.iter().copied());
+            set.extend(self.blsi_fused_neg_dests.iter().copied());
             let frame_addrs =
                 crate::backend::generation::collect_never_materialized_frame_addrs(func);
             self.state
