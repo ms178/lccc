@@ -587,7 +587,11 @@ pub(super) fn assignment(from: Operand<'_>, to: &CType, ctx: AssignmentCtx<'_>) 
         // An object of type `void` cannot exist; nothing to diagnose here.
         (_, Kind::Void) => true,
         _ if record_vector_pair(fk, tk) => true,
-        (Kind::Record, Kind::Record) => true,
+        // 6.5.16.1p1: the record operand must have a type compatible with the
+        // target. Record types are identified by key (no qualifiers are
+        // carried on `CType::Struct`/`Union`), so compatibility is equality:
+        // `struct S x = t;` with `t` of type `struct T` is a constraint error.
+        (Kind::Record, Kind::Record) => from.ty == to,
         (Kind::Record, _) | (_, Kind::Record) => false,
         (_, Kind::NullPtr) => fk == Kind::NullPtr || from.null_constant,
         (Kind::NullPtr, _) => tk == Kind::Pointer || matches!(to, CType::Bool),
