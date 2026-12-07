@@ -1516,6 +1516,11 @@ gate "simd-isa-permissions" fast \
 # assembly lccc writes.
 gate "x86-intrinsic-values-self-test" fast \
     python3 -m unittest tests.corpus.test_x86_intrinsic_values
+# The immediate-range form of the same contract (hosted in the self-test
+# step of the backend lane): an out-of-range call is refused on its own
+# line, and the largest legal value of each width compiles.
+gate "x86-immediate-range-diagnostics" fast \
+    env CCC="$LCCC" bash tests/regression/check_immediate_range_diagnostics.sh
 gate "x86-intrinsic-values" slow \
     python3 scripts/x86_intrinsic_values.py --check --lccc "$LCCC" --gcc "${GCC16:-gcc-16}" \
         --as "$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/as"
