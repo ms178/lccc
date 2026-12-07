@@ -354,7 +354,7 @@ The `dest()` method returns the `Option<Value>` defined by the instruction, and
 
 ## Terminators
 
-The `Terminator` enum defines the **6 block-ending** control flow operations:
+The `Terminator` enum defines the **7 block-ending** control flow operations:
 
 | Variant | Fields | Description |
 |---------|--------|-------------|
@@ -363,7 +363,8 @@ The `Terminator` enum defines the **6 block-ending** control flow operations:
 | `CondBranch` | `cond, true_label, false_label` | Conditional branch. |
 | `IndirectBranch` | `target, possible_targets` | Indirect branch (computed goto: `goto *addr`). `possible_targets` lists all labels that could be reached. |
 | `Switch` | `val, cases: Vec<(i64, BlockId)>, default, ty` | Switch dispatch via jump table. The backend emits a jump table instead of a chain of compare-and-branch instructions. `cases` maps case values to target block IDs. |
-| `Unreachable` | (none) | Unreachable code (e.g., after a `noreturn` call). |
+| `Unreachable` | (none) | No defined continuation, such as `__builtin_unreachable` or the continuation after a `noreturn` call. The backend may emit a fail-closed trap if it survives optimization. |
+| `Trap` | (none) | Observable explicit hardware trap, such as `__builtin_trap`, trap-mode UBSan, or `-ftrapv`; optimizers must preserve it. |
 
 ---
 

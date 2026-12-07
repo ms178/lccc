@@ -8769,6 +8769,7 @@ fn remap_terminator(term: &Terminator, vo: u32, labels: &mut LabelMap) -> Termin
             ty: *ty,
         },
         Terminator::Unreachable => Terminator::Unreachable,
+        Terminator::Trap => Terminator::Trap,
     }
 }
 
@@ -8964,6 +8965,7 @@ fn format_terminator(term: &Terminator) -> String {
             )
         }
         Terminator::Unreachable => "unreachable".to_string(),
+        Terminator::Trap => "trap".to_string(),
     }
 }
 

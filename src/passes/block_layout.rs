@@ -716,7 +716,7 @@ pub(crate) fn relayout_blocks_static_chain(
                     && func.blocks[t].instructions.len() <= 8
                     && !matches!(
                         func.blocks[t].terminator,
-                        Terminator::Return(_) | Terminator::Unreachable
+                        Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap
                     )
                     && succs[t].contains(&loops[li].header)
                 {
@@ -1325,7 +1325,10 @@ pub(crate) fn layout_branch_cost(func: &IrFunction) -> u64 {
         // decided by the table, not by which case happens to be last.
         if matches!(
             func.blocks[pos].terminator,
-            Terminator::Return(_) | Terminator::Unreachable | Terminator::Switch { .. }
+            Terminator::Return(_)
+                | Terminator::Unreachable
+                | Terminator::Trap
+                | Terminator::Switch { .. }
         ) {
             continue;
         }
@@ -1470,7 +1473,7 @@ fn collect_successor_labels(term: &Terminator, out: &mut Vec<u32>) {
             out.extend(cases.iter().map(|(_, l)| l.0));
             out.push(default.0);
         }
-        Terminator::Return(_) | Terminator::Unreachable => {}
+        Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
     }
 }
 

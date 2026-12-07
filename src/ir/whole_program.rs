@@ -251,7 +251,7 @@ fn shift_block_refs(b: &mut BasicBlock, offset: u32) {
             }
             default.0 += offset;
         }
-        Terminator::Return(_) | Terminator::Unreachable => {}
+        Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
     }
 }
 

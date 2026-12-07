@@ -174,7 +174,7 @@ pub(crate) fn verify_rewrite(
                     check_target(*t)?;
                 }
             }
-            Terminator::Return(_) | Terminator::Unreachable => {}
+            Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
         }
     }
 

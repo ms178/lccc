@@ -318,7 +318,8 @@ impl OrderProblem {
                 // has no successor: no ordering changes what they cost.
                 Terminator::IndirectBranch { .. }
                 | Terminator::Return(_)
-                | Terminator::Unreachable => Term::NONE,
+                | Terminator::Unreachable
+                | Terminator::Trap => Term::NONE,
             };
             terms.push(term);
         }

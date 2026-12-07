@@ -215,7 +215,7 @@ fn successor_count(block: &BasicBlock) -> usize {
     // a precondition.
     set.begin(widest_target_id(block).saturating_add(1));
     match &block.terminator {
-        Terminator::Return(_) | Terminator::Unreachable => {}
+        Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
         Terminator::Branch(label) => {
             set.insert(label.0 as usize);
         }
@@ -257,7 +257,7 @@ fn widest_target_id(block: &BasicBlock) -> usize {
     let mut widest = 0u32;
     let mut bump = |id: u32| widest = widest.max(id);
     match &block.terminator {
-        Terminator::Return(_) | Terminator::Unreachable => {}
+        Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
         Terminator::Branch(label) => bump(label.0),
         Terminator::CondBranch {
             true_label,
@@ -1881,9 +1881,10 @@ fn self_loop_copies_can_hoist(
         Terminator::Switch { cases, default, .. } => {
             *default == self_label || cases.iter().any(|&(_, t)| t == self_label)
         }
-        Terminator::Return(_) | Terminator::Unreachable | Terminator::IndirectBranch { .. } => {
-            false
-        }
+        Terminator::Return(_)
+        | Terminator::Unreachable
+        | Terminator::Trap
+        | Terminator::IndirectBranch { .. } => false,
     };
     if !has_self_edge {
         return false;

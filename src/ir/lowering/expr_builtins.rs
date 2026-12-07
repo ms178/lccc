@@ -443,10 +443,9 @@ impl Lowerer {
             _ => {}
         }
 
-        // __builtin_unreachable() - marks code path as unreachable. Emit a trap instruction
-        // (ud2 on x86, brk #0 on ARM, ebreak on RISC-V) via Terminator::Unreachable.
-        // This must NOT generate a call to abort() because abort() may not exist
-        // (e.g., in kernel code).
+        // __builtin_unreachable() marks this path as undefined. The backend
+        // emits a fail-closed trap when it survives optimization, but the IR
+        // distinction lets optimizers remove this edge when appropriate.
         if name == "__builtin_unreachable" {
             self.terminate(Terminator::Unreachable);
             // Start a new (unreachable) block so subsequent code can still be lowered
@@ -455,10 +454,12 @@ impl Lowerer {
             return Some(Operand::Const(IrConst::I64(0)));
         }
 
-        // __builtin_trap() - generates a trap instruction to intentionally crash.
-        // Like unreachable, this must emit the hardware trap directly, not call abort().
+        // __builtin_trap() is an observable trap, distinct from undefined
+        // behavior: retain its explicit trap terminator through optimization.
+        // Emit the hardware trap directly rather than calling abort(), which
+        // may not exist in freestanding targets such as the kernel.
         if name == "__builtin_trap" {
-            self.terminate(Terminator::Unreachable);
+            self.terminate(Terminator::Trap);
             let dead_label = self.fresh_label();
             self.start_block(dead_label);
             return Some(Operand::Const(IrConst::I64(0)));

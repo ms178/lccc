@@ -15,7 +15,8 @@ static BUILTIN_MAP: LazyLock<FxHashMap<&'static str, BuiltinInfo>> = LazyLock::n
 
     // Abort/exit
     // Note: __builtin_trap and __builtin_unreachable are handled directly in
-    // expr_builtins.rs as Terminator::Unreachable (emitting ud2/brk/ebreak),
+    // expr_builtins.rs as distinct Trap and Unreachable terminators (both may
+    // emit ud2/brk/ebreak if they survive optimization),
     // not as calls to abort(). This is critical for kernel code where abort()
     // doesn't exist.
     m.insert("__builtin_abort", BuiltinInfo::simple("abort"));

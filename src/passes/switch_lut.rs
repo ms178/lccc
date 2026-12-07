@@ -188,7 +188,7 @@ fn find_next_plan(func: &IrFunction, definitions: &SwitchDefinitions) -> Option<
                     *pred_edges.entry(*t).or_insert(0) += 1;
                 }
             }
-            Terminator::Return(_) | Terminator::Unreachable => {}
+            Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
         }
     }
 

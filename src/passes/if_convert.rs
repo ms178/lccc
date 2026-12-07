@@ -1242,7 +1242,7 @@ fn sim_prune_unreachable(probe: &mut IrFunction) {
             Terminator::IndirectBranch {
                 possible_targets, ..
             } => possible_targets.clone(),
-            Terminator::Return(_) | Terminator::Unreachable => Vec::new(),
+            Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => Vec::new(),
         };
         for l in succ {
             if let Some(&i) = label_map.get(&l) {

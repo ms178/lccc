@@ -108,3 +108,11 @@ int sign_bits(int64_t x, int64_t y) {
     (void)sy;
     return ((x & y) < 0) ? 1 : 0;
 }
+
+/* LLVM #61223 — the even case is undefined, so the only defined path is
+ * odd.  GCC and Clang discard the edge to `__builtin_unreachable`; lccc used
+ * to keep a test/branch/ud2 sequence before computing `(n - 1) / 2`. */
+__attribute__((noinline)) unsigned odd_halve(unsigned n) {
+    if ((n & 1u) == 0) __builtin_unreachable();
+    return (n - 1u) / 2u;
+}

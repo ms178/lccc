@@ -518,7 +518,7 @@ fn fold_round(func: &mut IrFunction) -> usize {
                     bump(*t);
                 }
             }
-            Terminator::Return(_) | Terminator::Unreachable => {}
+            Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
         }
     }
     let label_to_idx: FxHashMap<u32, usize> = func

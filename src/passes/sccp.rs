@@ -843,7 +843,7 @@ fn evaluate_terminator(term: &Terminator, block_idx: u32, state: &mut SccpState)
             }
         }
 
-        Terminator::Return(_) | Terminator::Unreachable => {}
+        Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
     }
 }
 

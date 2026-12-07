@@ -364,7 +364,7 @@ struct Flow {
     cyclic: bool,
 }
 
-/// The flow of `func`, or `None` if a reachable block ends in a trap.
+/// The flow of `func`, or `None` if a reachable block ends in a trap-like terminator.
 ///
 /// The edges are the function's own ([`analysis::build_cfg`]), the ones an
 /// asm goto takes ahead of its block's terminator included: a block that only
@@ -376,7 +376,12 @@ struct Flow {
 /// a valid input.
 fn flow_of(func: &IrFunction) -> Option<Flow> {
     let (preds, succs) = analysis::build_cfg(func, &analysis::build_label_map(func));
-    let traps = |u: usize| matches!(func.blocks[u].terminator, Terminator::Unreachable);
+    let traps = |u: usize| {
+        matches!(
+            func.blocks[u].terminator,
+            Terminator::Unreachable | Terminator::Trap
+        )
+    };
     let blocks = func.blocks.len();
     let mut cyclic = false;
     // 0 = white (unvisited), 1 = gray (on the DFS path), 2 = black (finished).
@@ -1250,7 +1255,8 @@ fn analyze_function_body(
             | Terminator::Branch(_)
             | Terminator::CondBranch { .. }
             | Terminator::Switch { .. }
-            | Terminator::Unreachable => {}
+            | Terminator::Unreachable
+            | Terminator::Trap => {}
             Terminator::IndirectBranch { .. } => {
                 return BodyFacts::UNKNOWN;
             }
@@ -1646,10 +1652,16 @@ mod always_returns_tests {
     fn a_reachable_trap_is_neither_pure_nor_const() {
         let check = vec![
             block(0, vec![], either(1, 2)),
-            block(1, vec![], Terminator::Unreachable),
+            block(1, vec![], Terminator::Trap),
             block(2, vec![], ret(0)),
         ];
         assert_eq!(purity(check), (false, false));
+        assert_eq!(
+            purity(vec![block(0, vec![], Terminator::Trap)]),
+            (false, false)
+        );
+        // Keep the historical fail-closed treatment of an `Unreachable`
+        // terminator here; only the dedicated CFG rewrite reasons about UB.
         assert_eq!(
             purity(vec![block(0, vec![], Terminator::Unreachable)]),
             (false, false)
@@ -1734,7 +1746,7 @@ mod always_returns_tests {
         assert_eq!(purity(counts(IrCmpOp::Slt, 2)), (false, false));
         // A trap behind a loop that ends is still a trap.
         let mut traps = counts(IrCmpOp::Slt, 1);
-        traps[3].terminator = Terminator::Unreachable;
+        traps[3].terminator = Terminator::Trap;
         assert_eq!(purity(traps), (false, false));
     }
 
@@ -1762,7 +1774,7 @@ mod always_returns_tests {
             vec![
                 block(0, vec![asm_goto(2)], branch(1)),
                 block(1, vec![], ret(0)),
-                block(2, vec![], Terminator::Unreachable),
+                block(2, vec![], Terminator::Trap),
             ],
         );
         assert!(!body_always_returns(&trap_behind_the_label));
@@ -1864,7 +1876,7 @@ mod always_returns_tests {
         // ... and ahead of a branch that may trap.
         let may_trap = vec![
             block(0, vec![], either(1, 2)),
-            block(1, vec![], Terminator::Unreachable),
+            block(1, vec![], Terminator::Trap),
             block(2, vec![], ret(0)),
         ];
         assert_eq!(writes_through(may_trap, 0), None);
@@ -1912,7 +1924,7 @@ mod always_returns_tests {
             "checks",
             vec![
                 block(0, vec![], either(1, 2)),
-                block(1, vec![], Terminator::Unreachable),
+                block(1, vec![], Terminator::Trap),
                 block(2, vec![], ret(0)),
             ],
         )
@@ -1956,7 +1968,7 @@ mod always_returns_tests {
                 "checks",
                 vec![
                     block(0, vec![], either(1, 2)),
-                    block(1, vec![], Terminator::Unreachable),
+                    block(1, vec![], Terminator::Trap),
                     block(2, vec![], ret(0)),
                 ],
                 (false, false),
@@ -2001,7 +2013,7 @@ mod always_returns_tests {
             "checks",
             vec![
                 block(0, vec![], either(1, 2)),
-                block(1, vec![], Terminator::Unreachable),
+                block(1, vec![], Terminator::Trap),
                 block(2, vec![], ret(0)),
             ],
         ));
@@ -2037,7 +2049,7 @@ mod always_returns_tests {
                         volatile: false,
                     },
                 ],
-                Terminator::Unreachable,
+                Terminator::Trap,
             )],
         );
         let cases = [

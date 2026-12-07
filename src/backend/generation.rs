@@ -10113,7 +10113,7 @@ fn generate_terminator(
             cg.record_branch_edge(*default);
             cg.set_home_fallthrough(false);
         }
-        Terminator::Unreachable => {
+        Terminator::Unreachable | Terminator::Trap => {
             cg.emit_unreachable();
             cg.set_home_fallthrough(false);
         }
