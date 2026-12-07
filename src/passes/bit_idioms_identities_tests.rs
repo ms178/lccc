@@ -898,9 +898,29 @@ fn lowest_set_bit_subtraction_isolates_the_lowest_set_bit() {
         let ring = mask(ty);
         for n in 0..=255u64 {
             let n = n & ring;
-            let peeled = n.wrapping_sub(n & n.wrapping_sub(1));
-            let isolated = n.isolate_lowest_one();
+            let peeled = n.wrapping_sub(n & n.wrapping_sub(1)) & ring;
+            let isolated = n.isolate_lowest_one() & ring;
             assert_eq!(peeled, isolated, "{ty:?} n={n}");
+        }
+        // High-bit and sign-boundary values exercise the full U32/U64 rings;
+        // the byte sweep above alone would never test a high unsigned bit.
+        for n in [
+            0,
+            1,
+            2,
+            3,
+            0x7fff_ffff,
+            0x8000_0000,
+            0xffff_fffe,
+            0xffff_ffff,
+            1u64 << 63,
+            u64::MAX - 1,
+            u64::MAX,
+        ] {
+            let n = n & ring;
+            let peeled = n.wrapping_sub(n & n.wrapping_sub(1)) & ring;
+            let isolated = n.isolate_lowest_one() & ring;
+            assert_eq!(peeled, isolated, "{ty:?} edge n={n:#x}");
         }
     }
 }
@@ -947,6 +967,44 @@ fn lowest_set_bit_subtraction_refuses_mixed_width_carriers() {
     let outer = bin(Value(3), IrBinOp::Sub, n, Operand::Value(Value(2)), ty);
     let source = vec![sub1, and1, outer];
     assert!(rewrite(&source, None).is_none());
+
+    // A cast-staged low-width chain is also a different expression: `n` is
+    // truncated before the inner subtraction/And, then widened back before
+    // the outer subtraction. Matching only the outer ring would miscompile it.
+    let cast = Instruction::Cast {
+        dest: Value(1),
+        src: n,
+        from_ty: IrType::U32,
+        to_ty: IrType::U16,
+    };
+    let sub1 = bin(
+        Value(2),
+        IrBinOp::Sub,
+        Operand::Value(Value(1)),
+        constant(1, IrType::U16),
+        IrType::U16,
+    );
+    let and1 = bin(
+        Value(3),
+        IrBinOp::And,
+        Operand::Value(Value(1)),
+        Operand::Value(Value(2)),
+        IrType::U16,
+    );
+    let widen = Instruction::Cast {
+        dest: Value(4),
+        src: Operand::Value(Value(3)),
+        from_ty: IrType::U16,
+        to_ty: IrType::U32,
+    };
+    let outer = bin(
+        Value(5),
+        IrBinOp::Sub,
+        n,
+        Operand::Value(Value(4)),
+        IrType::U32,
+    );
+    assert!(rewrite(&[cast, sub1, and1, widen, outer], None).is_none());
 
     // The matching-width chain still folds, proving the guard is narrowly
     // about type equality and does not disable the rewrite outright.

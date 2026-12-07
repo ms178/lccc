@@ -18,6 +18,7 @@ from llvm_missed_inventory import (
     main,
     paginated_json,
 )
+from llvm_missed_triage import tier_for
 
 
 def item(n, **extra):
@@ -173,6 +174,111 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(classify(x)[0], "supported-target-review")
         x["labels"] = [{"name": "backend:AMDGPU"}]
         self.assertEqual(classify(x)[0], "unsupported-target-review")
+
+    def test_triage_keeps_supported_backends_and_shared_ir_opportunities(self):
+        cases = (
+            (
+                "[AArch64] shift lowering regression",
+                "x86 is mentioned in the discussion",
+                "aarch64-scalar-backend",
+                True,
+            ),
+            (
+                "[RISCV] improve integer shift lowering",
+                "",
+                "riscv-scalar-backend",
+                True,
+            ),
+            (
+                "C++ InstCombine missed bitwise fold",
+                "",
+                "middle-end-scalar",
+                True,
+            ),
+            (
+                "[MLIR] missed optimization in scalar fold",
+                "",
+                "middle-end-scalar",
+                True,
+            ),
+            (
+                "[AMDGPU] wavefront intrinsic lowering",
+                "",
+                "manual-check",
+                False,
+            ),
+        )
+        for title, body, expected_tier, expected_applicable in cases:
+            with self.subTest(title=title):
+                tier, applicable = tier_for({"title": title, "body": body})
+                self.assertEqual(tier, expected_tier)
+                self.assertEqual(applicable, expected_applicable)
+        # A mention in the body does not override the report's x86 scope.
+        tier, applicable = tier_for(
+            {"title": "[x86] scalar shift lowering", "body": "also affects AMDGPU"}
+        )
+        self.assertEqual(tier, "x86-scalar-backend")
+        self.assertTrue(applicable)
+
+        # Language/framework labels by themselves are not unsupported-target
+        # evidence. Applicability is determined from the title's target, not
+        # the issue's C++ or MLIR labels.
+        for label in ("C++", "MLIR"):
+            with self.subTest(language_label=label):
+                tier, applicable = tier_for(
+                    {
+                        "title": "Missed optimization in a scalar fold",
+                        "body": "",
+                        "labels": [{"name": label}],
+                    }
+                )
+                self.assertEqual(tier, "middle-end-scalar")
+                self.assertTrue(applicable)
+
+        # Keep exclusion matching robust to LLVM's glued target/pass names and
+        # common ABI suffixes. These are unsupported-target reports, unlike a
+        # title that explicitly compares an unsupported target with RISC-V.
+        for title in (
+            "AMDGPURewriteAGPRCopyMFMA should handle ds_write2 instructions",
+            "MipsR6: fcmp+select for FP64 emits needless moves",
+            "PowerPC64LE codegen misses a folding opportunity",
+        ):
+            with self.subTest(unsupported_title=title):
+                self.assertFalse(tier_for({"title": title, "body": ""})[1])
+        tier, applicable = tier_for(
+            {"title": "[RISC-V] codegen compared with MIPS", "body": ""}
+        )
+        self.assertEqual(tier, "riscv-scalar-backend")
+        self.assertTrue(applicable)
+        self.assertEqual(
+            tier_for({"title": "RV64IMAFDC missed optimization", "body": ""})[0],
+            "riscv-scalar-backend",
+        )
+
+    def test_triage_keyword_boundaries_avoid_substring_false_positives(self):
+        for title in (
+            "Missed optimization for a generic scalar expression",
+            "Intrinsic lowering opportunity",
+            "[clang] div/ldiv/lldiv should be recognized as builtin",
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(
+                    tier_for({"title": title, "body": ""})[0], "manual-check"
+                )
+        self.assertEqual(
+            tier_for({"title": "SSE2 missed optimization", "body": ""})[0],
+            "x86-scalar-backend",
+        )
+        self.assertEqual(
+            tier_for({"title": "AVX512BW missed optimization", "body": ""})[0],
+            "x86-scalar-backend",
+        )
+        self.assertEqual(
+            tier_for(
+                {"title": "MergeICmps does not work for non-eq comparisons", "body": ""}
+            )[0],
+            "middle-end-scalar",
+        )
 
 
 if __name__ == "__main__":

@@ -380,41 +380,65 @@ fn flatten_eq_or(
     op: Operand,
     defs: &[Option<Instruction>],
 ) -> Option<(Value, IrType, Vec<(Value, u64)>)> {
-    let Operand::Value(v) = op else {
+    let Operand::Value(root) = op else {
         return None;
     };
-    match defs.get(v.0 as usize).and_then(Option::as_ref) {
-        Some(Instruction::Cmp {
-            dest,
-            op: IrCmpOp::Eq,
-            lhs: Operand::Value(x),
-            rhs: Operand::Const(c),
-            ty,
-        }) if matches!(ty, IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64) => {
-            // Interpret the constant in the comparison's unsigned ring. In
-            // particular, a U64 value with its high bit set is stored as a
-            // negative I64 carrier, but is still a valid unsigned constant.
-            let n = const_in_ring(Operand::Const(*c), ty.size() * 8)?;
-            Some((*x, *ty, vec![(*dest, n)]))
+    let mut pending = vec![root];
+    let mut visited = HashSet::new();
+    let mut common_operand = None;
+    let mut leaves = Vec::new();
+
+    while let Some(value) = pending.pop() {
+        if visited.contains(&value.0) {
+            continue;
         }
-        Some(Instruction::BinOp {
-            op: IrBinOp::Or,
-            lhs: Operand::Value(a),
-            rhs: Operand::Value(b),
-            ..
-        }) => {
-            let (x, cty, la) = flatten_eq_or(Operand::Value(*a), defs)?;
-            let (x2, cty2, lb) = flatten_eq_or(Operand::Value(*b), defs)?;
-            // Both sides must test the same operand at the same unsigned type.
-            if x != x2 || cty != cty2 {
-                return None;
+        if visited.len() >= MAX_OR_TREE_NODES {
+            return None;
+        }
+        let inst = defs.get(value.0 as usize).and_then(Option::as_ref)?;
+        visited.insert(value.0);
+        match inst {
+            Instruction::Cmp {
+                dest,
+                op: IrCmpOp::Eq,
+                lhs: Operand::Value(x),
+                rhs: Operand::Const(c),
+                ty,
+            } if *dest == value
+                && matches!(ty, IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64) =>
+            {
+                // Interpret the constant in the comparison's unsigned ring.
+                // In particular, a U64 value with its high bit set is stored
+                // as a negative I64 carrier but remains a valid U64 constant.
+                let constant = const_in_ring(Operand::Const(*c), ty.size() * 8)?;
+                if let Some((old_x, old_ty)) = common_operand {
+                    if old_x != *x || old_ty != *ty {
+                        return None;
+                    }
+                } else {
+                    common_operand = Some((*x, *ty));
+                }
+                leaves.push((*dest, constant));
             }
-            let mut out = la;
-            out.extend(lb);
-            Some((x, cty, out))
+            Instruction::BinOp {
+                dest,
+                op: IrBinOp::Or,
+                lhs: Operand::Value(lhs),
+                rhs: Operand::Value(rhs),
+                ty,
+            } if *dest == value && ty.is_integer() => {
+                // The IR is in SSA form, so shared subtrees are harmless and
+                // visited once. The explicit worklist avoids stack growth for
+                // long source-level OR chains.
+                pending.push(*rhs);
+                pending.push(*lhs);
+            }
+            _ => return None,
         }
-        _ => None,
     }
+
+    let (x, cty) = common_operand?;
+    Some((x, cty, leaves))
 }
 
 /// `(x == c) | (x == c+1) | ... | (x == c+k)` collapses to one range test.

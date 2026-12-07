@@ -78,9 +78,17 @@ fn compare_bits(op: IrCmpOp, a: u64, b: u64, w: usize) -> bool {
 /// `n`-th input; `Select` tests its condition for zero-ness the way the IR
 /// contract does (a condition is a truthiness, not a `0`/`1` carrier).
 fn evaluate(code: &[Instruction], inputs: &[u64], result: Value) -> u64 {
-    let mut values = [0u64; 32];
+    let max_dest = code
+        .iter()
+        .filter_map(Instruction::dest)
+        .map(|value| value.0 as usize)
+        .max()
+        .unwrap_or(0);
+    let last_input = inputs.len().saturating_sub(1);
+    let table_len = max_dest.max(result.0 as usize).max(last_input) + 1;
+    let mut values = vec![0u64; table_len];
     values[..inputs.len()].copy_from_slice(inputs);
-    let get = |op: Operand, w: usize, values: &[u64; 32]| match op {
+    let get = |op: Operand, w: usize, values: &[u64]| match op {
         Operand::Value(value) => {
             let mask = if w == 64 { u64::MAX } else { (1u64 << w) - 1 };
             values[value.0 as usize] & mask
@@ -899,8 +907,15 @@ fn unknown_producers_fail_closed() {
 
 /// Run the range fold against a definition table derived from `code`.
 fn fold_consecutive(code: &[Instruction], fresh: u32) -> Option<(Vec<Instruction>, Instruction)> {
-    let mut defs = vec![None; 32];
-    let mut counted = vec![0u32; 32];
+    let max_dest = code
+        .iter()
+        .filter_map(Instruction::dest)
+        .map(|value| value.0)
+        .max()
+        .unwrap_or(0);
+    let table_len = max_dest.max(fresh.saturating_add(1)) as usize + 1;
+    let mut defs = vec![None; table_len];
+    let mut counted = vec![0u32; table_len];
     for inst in code {
         if let Some(dest) = inst.dest() {
             defs[dest.0 as usize] = Some(inst.clone());
@@ -1080,7 +1095,11 @@ fn consecutive_eq_or_mixed_run_keeps_the_range_result_for_same_type_carriers() {
     let (prelude, folded) = fold_consecutive(&code, 20).expect("a run plus singleton folds");
     assert_eq!(prelude.len(), 2, "subtraction + range comparison");
     let range_dest = prelude[1].dest().expect("range comparison result");
-    assert_eq!(range_dest, Value(21), "range boolean uses the second fresh value");
+    assert_eq!(
+        range_dest,
+        Value(21),
+        "range boolean uses the second fresh value"
+    );
     assert!(matches!(
         folded,
         Instruction::BinOp {
@@ -1102,15 +1121,36 @@ fn consecutive_eq_or_mixed_run_keeps_the_range_result_for_same_type_carriers() {
 }
 
 #[test]
+fn consecutive_eq_or_is_exhaustive_at_u8_and_u16_wrap_boundaries() {
+    for (ty, maximum) in [(IrType::U8, u8::MAX as u64), (IrType::U16, u16::MAX as u64)] {
+        let constants = [maximum - 1, maximum];
+        let (code, result) = eq_or_fixture(ty, ty, &constants);
+        let (prelude, folded) = fold_consecutive(&code, 20)
+            .unwrap_or_else(|| panic!("{ty:?} consecutive max values must fold"));
+        let folded_code = folded_stream(&code, &prelude, &folded);
+        for x in 0..=maximum {
+            assert_eq!(
+                evaluate(&code, &[x], result),
+                evaluate(&folded_code, &[x], result),
+                "{ty:?} x={x:#x}"
+            );
+        }
+    }
+}
+
+#[test]
 fn consecutive_eq_or_accepts_high_unsigned_u64_constants() {
     // U64 constants with their high bit set use a signed I64 storage carrier;
     // interpretation must use the U64 ring rather than reject negative
     // `to_i128()` values.
     let constants = [u64::MAX - 1, u64::MAX];
     let (code, result) = eq_or_fixture(IrType::U64, IrType::U64, &constants);
-    let (prelude, folded) =
-        fold_consecutive(&code, 20).expect("adjacent high U64 values fold");
-    assert_eq!(prelude.len(), 1, "one subtraction before the range comparison");
+    let (prelude, folded) = fold_consecutive(&code, 20).expect("adjacent high U64 values fold");
+    assert_eq!(
+        prelude.len(),
+        1,
+        "one subtraction before the range comparison"
+    );
     assert!(matches!(
         folded,
         Instruction::Cmp {
@@ -1128,4 +1168,35 @@ fn consecutive_eq_or_accepts_high_unsigned_u64_constants() {
             "x={x:#x}"
         );
     }
+}
+
+#[test]
+fn consecutive_eq_or_walks_deep_trees_iteratively_and_fails_closed_at_the_limit() {
+    // This left-associated 2,049-leaf chain puts 4,095 definitions in the
+    // larger child of the outer Or and one leaf in the other child. It is just
+    // inside the per-walk node budget and must fold without recursive descent.
+    let in_budget: Vec<u64> = (1..=2_049).collect();
+    let (code, result) = eq_or_fixture(IrType::U32, IrType::U32, &in_budget);
+    let fresh = code.len() as u32;
+    let (prelude, folded) = fold_consecutive(&code, fresh)
+        .expect("a deep but bounded equality tree remains optimizable");
+    assert!(matches!(folded, Instruction::Cmp { dest, .. } if dest == result));
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for x in [0, 1, 2, 2_048, 2_049, 2_050, u32::MAX as u64] {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+
+    // The next leaf adds two definitions to that child (a comparison and an
+    // Or), taking it beyond the cap. Refuse rather than spending unbounded
+    // compile time or recursing through attacker-sized source expressions.
+    let over_budget: Vec<u64> = (1..=2_050).collect();
+    let (code, _) = eq_or_fixture(IrType::U32, IrType::U32, &over_budget);
+    assert!(
+        fold_consecutive(&code, code.len() as u32).is_none(),
+        "oversized equality trees must fail closed"
+    );
 }

@@ -4,9 +4,9 @@
 Reads the fresh inventory snapshot (work/llvm-missed/posts.jsonl written by
 scripts/llvm_missed_inventory.py) plus the checked-in coverage ledger and the
 previous audit records, and ranks the still-unreviewed posts toward patterns
-LCCC actually owns: x86/i686 scalar and vector backend codegen, scalar
-middle-end simplification, loop/memory transformations, and lccc-ld linker
-concerns.
+LCCC actually owns: x86/i686, AArch64 and RISC-V scalar/vector backend
+codegen, scalar middle-end simplification, loop/memory transformations, and
+lccc-ld linker concerns.
 
 GitHub content is untrusted data. This tool only reads local JSON artifacts
 and emits a ranked review queue; it never executes fetched content.
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 # LCCC relevance tiers. Order matters: the first matching tier wins.
@@ -43,6 +44,8 @@ RELEVANCE_TIERS: list[tuple[str, tuple[str, ...]]] = [
             "division", "multiplication by constant", "sign extension",
         ),
     ),
+    ("aarch64-scalar-backend", ("aarch64", "arm64", "neon", "sve")),
+    ("riscv-scalar-backend", ("riscv", "risc-v", "rv64", "rv32", "zbb")),
     (
         "middle-end-scalar",
         (
@@ -62,11 +65,51 @@ RELEVANCE_TIERS: list[tuple[str, tuple[str, ...]]] = [
     ),
 ]
 
-UNSUPPORTED = (
-    "amdgpu", "nvptx", "webassembly", "mips", "powerpc", "hexagon",
-    "sparc", "systemz", "bpf", "loongarch", "risc-v", "riscv", "aarch64",
-    "arm64", "fortran", "flang", "mlir", "libc++", "c++",
+AARCH64_TARGETS = ("aarch64", "arm64", "neon", "sve")
+RISCV_TARGETS = ("riscv", "risc-v", "rv64", "rv32", "zbb")
+X86_TARGETS = (
+    "x86", "x86-64", "amd64", "i686", "i386", "sse", "avx", "bmi",
+    "popcnt", "fma", "cmov", "bswap",
 )
+SUPPORTED_TARGETS = X86_TARGETS + AARCH64_TARGETS + RISCV_TARGETS
+UNSUPPORTED_TARGETS = (
+    "amdgpu", "nvptx", "webassembly", "mips", "powerpc", "hexagon",
+    "sparc", "systemz", "bpf", "loongarch",
+)
+
+# Acronyms/architecture tags need token boundaries: plain substring matching
+# makes `sse` match the `sse` embedded in `missed`, and `int` match the `int`
+# prefix of `intrinsic`. Keep raw title casing for the final PascalCase
+# boundary so tags like `AMDGPURewrite` and `MipsR6` remain recognizable.
+EXACT_KEYWORDS = {
+    "x86", "x86-64", "amd64", "i686", "i386", "sse", "avx", "bmi", "popcnt",
+    "fma", "cmov", "bswap", "aarch64", "arm64", "neon", "sve",
+    "riscv", "risc-v", "rv64", "rv32", "zbb", "lld", "icf",
+    "icmp", "sccp", "gvn", "licm", "scev", "indvar", "dse", "int",
+    "amdgpu", "nvptx", "webassembly", "mips", "powerpc", "hexagon",
+    "sparc", "systemz", "bpf", "loongarch",
+}
+
+
+def contains_keyword(text: str, needle: str) -> bool:
+    if needle not in EXACT_KEYWORDS:
+        return needle in text.lower()
+    # Accept numeric ISA/ABI suffixes (SSE2, AVX512BW, x86-64, PowerPC64LE)
+    # and the common MIPS R6 spelling, while requiring a real token boundary.
+    suffix = r"(?:[-_]?\d+(?:(?i:p\d+|[a-z]+))?|(?i:r)\d+)?"
+    if needle == "icmp":
+        # LLVM titles commonly use the plural `ICmps` for comparison ops.
+        suffix = r"(?i:s)?"
+    elif needle in {"rv32", "rv64"}:
+        # RISC-V ISA strings commonly continue with extension letters, e.g.
+        # RV64IMAFDC or rv64gcv.
+        suffix = r"(?i:[a-z]+)?"
+    pattern = (
+        rf"(?:(?<![A-Za-z0-9])|(?<=[a-z0-9])(?=[A-Z]))"
+        rf"(?i:{re.escape(needle)}){suffix}"
+        rf"(?=$|[^A-Za-z0-9]|[A-Z](?=[a-z0-9]))"
+    )
+    return re.search(pattern, text) is not None
 
 
 def load_numbers(path: Path) -> set[int]:
@@ -86,14 +129,17 @@ def load_numbers(path: Path) -> set[int]:
 
 
 def tier_for(item: dict) -> tuple[str, bool]:
-    title = (item.get("title") or "").lower()
-    text = title + " " + (item.get("body") or "").lower()
-    # Applicability is a TITLE-level target signal: a "[AArch64]"/"[RISCV]"
-    # prefix means the report demonstrates the pattern on that target. The
-    # underlying scalar identity may still be portable, so such reports stay
-    # in the queue (the reviewer decides portability); a body mention of an
+    title = item.get("title") or ""
+    text = title + " " + (item.get("body") or "")
+    # Applicability is a TITLE-level target signal: unsupported hardware in a
+    # target-specific title is excluded, while a supported target in a
+    # multi-target comparison keeps the report in scope. With no explicit
+    # target, language/framework mentions are not exclusions: C++, MLIR, etc.
+    # may still expose a portable shared-IR opportunity. A body mention of an
     # unsupported target must not disqualify an x86-titled report.
-    applicable = not any(u in title for u in UNSUPPORTED)
+    unsupported = any(contains_keyword(title, u) for u in UNSUPPORTED_TARGETS)
+    supported = any(contains_keyword(title, target) for target in SUPPORTED_TARGETS)
+    applicable = not unsupported or supported
     # The linker tier is title-only: "lld", "linker", "ICF" etc. in a title is
     # a strong routing signal, while body prose (e.g. "without unwinding the
     # stack") produces false positives.
@@ -101,12 +147,19 @@ def tier_for(item: dict) -> tuple[str, bool]:
         "lld", "linker", "relocation", "identical code folding",
         "icf", "gc-sect", "gc_sections", "eh frame", "debug info link",
     )
-    if any(n in title for n in linker_needles):
+    if any(contains_keyword(title, n) for n in linker_needles):
         return "linker-lccc-ld", applicable
+    # Route target-specific supported reports before scanning their bodies:
+    # an x86 mention in an AArch64/RISC-V report's discussion must not steal
+    # the target-specific owner.
+    if any(contains_keyword(title, n) for n in AARCH64_TARGETS):
+        return "aarch64-scalar-backend", applicable
+    if any(contains_keyword(title, n) for n in RISCV_TARGETS):
+        return "riscv-scalar-backend", applicable
     for name, needles in RELEVANCE_TIERS:
         if name == "linker-lccc-ld":
             continue
-        if any(n in text for n in needles):
+        if any(contains_keyword(text, n) for n in needles):
             return name, applicable
     return "manual-check", applicable
 

@@ -4,10 +4,17 @@
 //! shifts and masks.  Recognizing the complete data-flow graph here lets every
 //! backend select its native instruction without making codegen source-specific.
 
+use std::collections::HashSet;
+
 use crate::common::types::{AddressSpace, IrType};
 use crate::ir::reexports::{
     Instruction, IntrinsicOp, IrBinOp, IrCmpOp, IrConst, IrFunction, IrUnaryOp, Operand, Value,
 };
+
+/// Bound structural OR-tree walks used by scalar predicate folds. Oversized
+/// expressions fail closed instead of consuming unbounded compile time or
+/// recursion stack; 4096 nodes is far beyond the ordinary scalar idioms.
+const MAX_OR_TREE_NODES: usize = 4096;
 
 // Carrier-view comparisons remain only for small, nonnegative shift counts
 // and rotate complements. They cannot alias a negative carrier to those
@@ -62,10 +69,23 @@ fn peel_copies(mut op: Operand, defs: &[Option<Instruction>]) -> Operand {
     op
 }
 
+/// Compare constant operands without treating all non-integer constants as
+/// equal. `to_i128` deliberately returns `None` for floats and decimals, so
+/// comparing its `Option`s directly makes `None == None` and aliases unrelated
+/// constants (for example Decimal32 `0.0` and `6.0`). Integer constants keep
+/// the existing cross-width numeric comparison; every other constant uses its
+/// bit-exact key, preserving signed zero and decimal encodings.
+fn same_constant(a: IrConst, b: IrConst) -> bool {
+    match (a.to_i128(), b.to_i128()) {
+        (Some(a), Some(b)) => a == b,
+        _ => a.to_hash_key() == b.to_hash_key(),
+    }
+}
+
 fn same(a: Operand, b: Operand, defs: &[Option<Instruction>]) -> bool {
     match (peel(a, defs), peel(b, defs)) {
         (Operand::Value(a), Operand::Value(b)) => a == b,
-        (Operand::Const(a), Operand::Const(b)) => a.to_i128() == b.to_i128(),
+        (Operand::Const(a), Operand::Const(b)) => same_constant(a, b),
         _ => false,
     }
 }
@@ -81,7 +101,7 @@ fn same(a: Operand, b: Operand, defs: &[Option<Instruction>]) -> bool {
 fn same_value(a: Operand, b: Operand, defs: &[Option<Instruction>]) -> bool {
     match (peel_copies(a, defs), peel_copies(b, defs)) {
         (Operand::Value(a), Operand::Value(b)) => a == b,
-        (Operand::Const(a), Operand::Const(b)) => a.to_i128() == b.to_i128(),
+        (Operand::Const(a), Operand::Const(b)) => same_constant(a, b),
         _ => false,
     }
 }
@@ -1422,29 +1442,43 @@ fn fold_select_self_submask(
 }
 
 /// Is `a` a leaf of `c`'s `Or`-tree — i.e. does some chain of `Or`
-/// operations defining `c` use `a` directly as one of its operands?  Recurses
-/// through `BinOp { op: Or, .. }` producers, comparing operands by SSA
-/// identity (`same_value`), so a `Copy` indirection or a leaf repeated on
-/// either side of the tree is still found.  Returns `true` immediately when
-/// `c` and `a` are the same value: a `c` that is not an `Or` and equals `a`
-/// is its own (trivial) leaf, which makes `select(c, c, c) = c` fold too.
+/// operations defining `c` use `a` directly as one of its operands? The walk
+/// is iterative and cycle-safe; repeated SSA nodes in a shared DAG are visited
+/// once. Operands are compared by SSA identity (`same_value`), so Copy
+/// indirections and leaves on either side are recognized. Returns `true`
+/// immediately when `c` and `a` are the same value. Trees beyond
+/// `MAX_OR_TREE_NODES` fail closed rather than risking unbounded compile time.
 fn or_leaf_contains(c: Operand, a: Operand, defs: &[Option<Instruction>]) -> bool {
-    if same_value(c, a, defs) {
-        return true;
+    let mut pending = vec![c];
+    let mut visited = HashSet::new();
+    while let Some(node) = pending.pop() {
+        if same_value(node, a, defs) {
+            return true;
+        }
+        let Operand::Value(cv) = peel_copies(node, defs) else {
+            continue;
+        };
+        let Some(Instruction::BinOp {
+            op: IrBinOp::Or,
+            lhs,
+            rhs,
+            ty,
+            ..
+        }) = defs.get(cv.0 as usize).and_then(Option::as_ref)
+        else {
+            continue;
+        };
+        if !ty.is_integer() || visited.contains(&cv.0) {
+            continue;
+        }
+        if visited.len() >= MAX_OR_TREE_NODES {
+            return false;
+        }
+        visited.insert(cv.0);
+        pending.push(*rhs);
+        pending.push(*lhs);
     }
-    let Operand::Value(cv) = peel_copies(c, defs) else {
-        return false;
-    };
-    let Some(Instruction::BinOp {
-        op: IrBinOp::Or,
-        lhs,
-        rhs,
-        ..
-    }) = defs.get(cv.0 as usize).and_then(Option::as_ref)
-    else {
-        return false;
-    };
-    or_leaf_contains(*lhs, a, defs) || or_leaf_contains(*rhs, a, defs)
+    false
 }
 
 /// `select(c, a, a)` is `a`: with both arms the same value the condition is
@@ -3433,6 +3467,44 @@ fn ctz_source(count: Value, ty: IrType, defs: &[Option<Instruction>]) -> Option<
     }
 }
 
+/// Apply the ordered one-instruction scalar predicate/select rewrites.
+///
+/// Keeping matcher priority in one small, side-effect-free dispatcher makes
+/// the main block scan responsible only for applying a successful rewrite and
+/// maintaining its def/use tables. The order is semantic: specialized
+/// predicate and compare folds get first refusal, then structural select/bit
+/// identities, and finally the broader interval predicate.
+fn fold_scalar_predicate_idiom(
+    inst: &Instruction,
+    defs: &[Option<Instruction>],
+    use_counts: &[u32],
+    predicate_disabled: bool,
+    compare_dominance_disabled: bool,
+    bit_select_disabled: bool,
+) -> Option<Instruction> {
+    (!predicate_disabled)
+        .then(|| predicate::fold_predicate_select(inst, defs, use_counts))
+        .flatten()
+        .or_else(|| fold_same_condition_select(inst, defs))
+        .or_else(|| fold_select_self_submask(inst, defs))
+        .or_else(|| fold_select_identical_arms(inst, defs))
+        .or_else(|| fold_sign_choice_zero(inst, defs))
+        .or_else(|| fold_shift_pair_into_mask(inst, defs))
+        .or_else(|| fold_lshr_shl_pair_into_mask(inst, defs))
+        .or_else(|| fold_idempotent_or_and(inst, defs))
+        .or_else(|| {
+            (!compare_dominance_disabled)
+                .then(|| compare_dominance::fold_compare_dominance(inst, defs))
+                .flatten()
+        })
+        .or_else(|| {
+            (!bit_select_disabled)
+                .then(|| bit_select::fold_bit_select(inst, defs, use_counts))
+                .flatten()
+        })
+        .or_else(|| fold_unit_interval_test(inst, defs))
+}
+
 pub(crate) fn recognize_function(
     func: &mut IrFunction,
     enable_bit_reverse: bool,
@@ -3928,41 +4000,14 @@ pub(crate) fn recognize_function_with_bmi2(
                 continue;
             }
 
-            if let Some(new) = (!predicate_disabled)
-                .then(|| {
-                    predicate::fold_predicate_select(&block.instructions[index], &defs, &use_counts)
-                })
-                .flatten()
-                .or_else(|| fold_same_condition_select(&block.instructions[index], &defs))
-                .or_else(|| fold_select_self_submask(&block.instructions[index], &defs))
-                .or_else(|| fold_select_identical_arms(&block.instructions[index], &defs))
-                .or_else(|| fold_sign_choice_zero(&block.instructions[index], &defs))
-                .or_else(|| fold_shift_pair_into_mask(&block.instructions[index], &defs))
-                .or_else(|| fold_lshr_shl_pair_into_mask(&block.instructions[index], &defs))
-                .or_else(|| fold_idempotent_or_and(&block.instructions[index], &defs))
-                .or_else(|| {
-                    (!compare_dominance_disabled)
-                        .then(|| {
-                            compare_dominance::fold_compare_dominance(
-                                &block.instructions[index],
-                                &defs,
-                            )
-                        })
-                        .flatten()
-                })
-                .or_else(|| {
-                    (!bit_select_disabled)
-                        .then(|| {
-                            bit_select::fold_bit_select(
-                                &block.instructions[index],
-                                &defs,
-                                &use_counts,
-                            )
-                        })
-                        .flatten()
-                })
-                .or_else(|| fold_unit_interval_test(&block.instructions[index], &defs))
-            {
+            if let Some(new) = fold_scalar_predicate_idiom(
+                &block.instructions[index],
+                &defs,
+                &use_counts,
+                predicate_disabled,
+                compare_dominance_disabled,
+                bit_select_disabled,
+            ) {
                 // New direct arm uses must be counted BEFORE a later boolean
                 // matcher can repurpose a supposedly single-use producer.
                 crate::backend::liveness::for_each_operand_in_instruction(

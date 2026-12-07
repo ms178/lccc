@@ -942,6 +942,43 @@ fn review_select_self_submask_collapses_to_the_condition() {
     }
 }
 
+/// The iterative leaf search must bound work on oversized OR graphs while
+/// avoiding recursive expansion of shared subexpressions. `c | c` duplicates a
+/// DAG edge rather than the underlying subtree, so the walk should visit each
+/// SSA definition only once.
+fn repeated_or_select(or_nodes: usize) -> (Graph, Instruction) {
+    let mut g = Graph::new();
+    let x = g.param(0, IrType::U32);
+    let y = g.param(1, IrType::U32);
+    let mut cond = g.bin(IrBinOp::Or, x, y, IrType::U32);
+    for _ in 1..or_nodes {
+        cond = g.bin(IrBinOp::Or, cond, cond, IrType::U32);
+    }
+    g.sel(cond, cond, x, IrType::U32);
+    let select = g.insts.last().unwrap().clone();
+    (g, select)
+}
+
+#[test]
+fn review_select_self_submask_or_walk_is_iterative_bounded_and_dag_safe() {
+    for (or_nodes, should_fold) in [
+        (64, true),
+        (MAX_OR_TREE_NODES, true),
+        (MAX_OR_TREE_NODES + 1, false),
+    ] {
+        let (g, select) = repeated_or_select(or_nodes);
+        let defs = definitions(&g.insts);
+        assert_eq!(
+            matches!(
+                fold_select_self_submask(&select, &defs),
+                Some(Instruction::Copy { .. })
+            ),
+            should_fold,
+            "OR nodes={or_nodes}"
+        );
+    }
+}
+
 /// The subset proof must not fire when it cannot be made: a false arm that is
 /// not a leaf of the Or, a true arm that is not the condition, a non-`Or`
 /// condition, and a non-zero constant that is not provably a subset.
@@ -1044,6 +1081,49 @@ fn review_select_identical_arms_collapses_to_the_arm() {
     let select_inst = g.insts.last().unwrap().clone();
     let defs = definitions(&g.insts);
     assert!(fold_select_identical_arms(&select_inst, &defs).is_none());
+}
+
+/// Constant identity is numeric across integer carrier widths, but bit-exact
+/// for non-integer constants. In particular, `to_i128()` returns `None` for
+/// both Decimal32 values and must not make unrelated values compare equal.
+#[test]
+fn review_constant_identity_does_not_alias_noninteger_constants() {
+    let no_defs = [];
+    let decimal_zero = Operand::Const(IrConst::D32(838_860_800));
+    let decimal_six = Operand::Const(IrConst::D32(838_860_860));
+    assert!(!same(decimal_zero, decimal_six, &no_defs));
+    assert!(!same_value(decimal_zero, decimal_six, &no_defs));
+    assert!(same(decimal_zero, decimal_zero, &no_defs));
+    assert!(same_value(decimal_zero, decimal_zero, &no_defs));
+
+    // Signed zero has different observable bits in floating-point values.
+    let plus_zero = Operand::Const(IrConst::F64(0.0));
+    let minus_zero = Operand::Const(IrConst::F64(-0.0));
+    assert!(!same(plus_zero, minus_zero, &no_defs));
+    assert!(!same_value(plus_zero, minus_zero, &no_defs));
+
+    // Preserve the intentional numeric equivalence of integer constants with
+    // different IR carrier widths.
+    let i32_one = Operand::Const(IrConst::I32(1));
+    let i64_one = Operand::Const(IrConst::I64(1));
+    assert!(same(i32_one, i64_one, &no_defs));
+    assert!(same_value(i32_one, i64_one, &no_defs));
+}
+
+/// A Decimal32 conditional arrives with an integer carrier on the Select but
+/// decimal arm constants. The integer identity fold must fail closed instead
+/// of treating both failed `to_i128()` conversions as equal.
+#[test]
+fn review_identical_arm_fold_refuses_distinct_decimal_constants() {
+    let select = Instruction::Select {
+        dest: Value(1),
+        cond: Operand::Value(Value(0)),
+        true_val: Operand::Const(IrConst::D32(838_860_800)),
+        false_val: Operand::Const(IrConst::D32(838_860_860)),
+        ty: IrType::I64,
+    };
+    let defs = vec![None; 2];
+    assert!(fold_select_identical_arms(&select, &defs).is_none());
 }
 
 /// `a | a` and `a & a` are `a` (lattice idempotence). Checked at the fold and
