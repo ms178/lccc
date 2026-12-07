@@ -1235,7 +1235,9 @@ fn peephole_optimize_inner(
                 if has_vec {
                     fix1!(
                         "fold_load_into_vinserti128_broadcast",
-                        local_patterns::fold_load_into_vinserti128_broadcast(&mut store, &mut infos)
+                        local_patterns::fold_load_into_vinserti128_broadcast(
+                            &mut store, &mut infos
+                        )
                     );
                 }
             }

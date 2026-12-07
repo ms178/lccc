@@ -416,10 +416,15 @@ mod vector_array_bound_tests {
         }
     }
     fn bound(items: &[InitializerItem], lanes: usize) -> usize {
-        vector_array_bound(items, lanes, |e| match e {
-            Expr::IntLiteral(v, _) => usize::try_from(*v).ok(),
-            _ => None,
-        }, |_| false)
+        vector_array_bound(
+            items,
+            lanes,
+            |e| match e {
+                Expr::IntLiteral(v, _) => usize::try_from(*v).ok(),
+                _ => None,
+            },
+            |_| false,
+        )
     }
 
     /// GCC: `v4si a[] = {{1,2,3,4},{5,6,7,8}}` has two elements.
@@ -613,4 +618,3 @@ mod tests {
         assert_eq!(paths(&a, &init), ["[0]=1", "[1]=2", "[2]=3"]);
     }
 }
-

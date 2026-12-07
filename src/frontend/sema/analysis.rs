@@ -3163,7 +3163,10 @@ impl SemanticAnalyzer {
                     items,
                     lanes,
                     |e| self.eval_designator_index(e),
-                    |e| self.expr_ctype(e).is_some_and(|t| t.vector_info().is_some()),
+                    |e| {
+                        self.expr_ctype(e)
+                            .is_some_and(|t| t.vector_info().is_some())
+                    },
                 ))
             }
             Initializer::List(items) => {

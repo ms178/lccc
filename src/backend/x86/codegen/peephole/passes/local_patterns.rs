@@ -17693,9 +17693,8 @@ mod insert_broadcast_fold_tests {
     #[test]
     fn refuses_aligned_loads() {
         for load in ["movdqa", "vmovdqa", "movaps", "vmovaps"] {
-            let input = format!(
-                "    {load} (%rdi), %xmm0\n    vinserti128 $1, %xmm0, %ymm0, %ymm0\n"
-            );
+            let input =
+                format!("    {load} (%rdi), %xmm0\n    vinserti128 $1, %xmm0, %ymm0, %ymm0\n");
             let out = run(&input);
             assert!(
                 out.iter().any(|l| l.starts_with(load)),
