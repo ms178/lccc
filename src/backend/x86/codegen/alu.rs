@@ -5,7 +5,9 @@ use crate::backend::regalloc::PhysReg;
 use crate::backend::traits::ArchCodegen;
 use crate::common::types::IrType;
 use crate::ir::intrinsics::CarryOp;
-use crate::ir::reexports::{BlockId, IrBinOp, IrCmpOp, IrConst, Operand, Value};
+use crate::ir::reexports::{
+    BlockId, Instruction, IrBinOp, IrCmpOp, IrConst, IrFunction, IrUnaryOp, Operand, Value,
+};
 
 /// Where a full adder finds its carry in ([`X86Codegen::emit_carry_impl`]).
 enum CarryIn {
@@ -1871,6 +1873,19 @@ impl X86Codegen {
         if self.demorgan_skip.contains(&dest.0) {
             return;
         }
+        // The per-function scan only records a uniquely defined unsigned
+        // x & Neg(x) pair with a single-use negation. Emit BMI1 BLSI here;
+        // the negation itself was suppressed at its earlier definition.
+        if op == IrBinOp::And
+            && self.bmi1_enabled
+            && let Some(source) = self.blsi_fused_and_sources.get(&dest.0).copied()
+        {
+            assert!(
+                self.emit_blsi_direct(dest, &source, ty),
+                "a collected BLSI candidate must have BMI1 and a supported unsigned width"
+            );
+            return;
+        }
         if op == IrBinOp::BitTest && self.try_emit_bit_test_flags(dest, lhs, rhs, ty) {
             return;
         }
@@ -3564,6 +3579,337 @@ impl X86Codegen {
         // destination's home (XMM register or slot).
         self.operand_to_rax_rdx(src);
         self.store_rax_rdx_to(dest);
+    }
+}
+
+/// Find single-use `Neg(x)` values whose only consumer is `And(x, Neg(x))`.
+///
+/// The x86-64 emitter can replace each pair with BMI1 `BLSI` when that
+/// function's target-feature permission includes BMI1. Keep this scan
+/// deliberately strict: it does not look through casts, rejects signed
+/// rings and non-32/64-bit widths, requires unambiguous definitions for the
+/// source/Neg/And values, and declines any second read of the negated value.
+/// Declined shapes retain their original lowering; the canonical pair stays
+/// as separate `neg` and `and` instructions.
+pub(super) fn collect_blsi_fusions(
+    func: &IrFunction,
+    use_counts: &crate::common::fx_hash::FxHashMap<u32, u32>,
+    bmi1_enabled: bool,
+) -> (
+    crate::common::fx_hash::FxHashSet<u32>,
+    crate::common::fx_hash::FxHashMap<u32, Operand>,
+) {
+    if !bmi1_enabled {
+        return Default::default();
+    }
+    let mut defs: crate::common::fx_hash::FxHashMap<u32, Option<&Instruction>> =
+        crate::common::fx_hash::FxHashMap::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Some(dest) = inst.dest() {
+                defs.entry(dest.0)
+                    .and_modify(|def| *def = None)
+                    .or_insert(Some(inst));
+            }
+        }
+    }
+
+    let mut neg_dests = crate::common::fx_hash::FxHashSet::default();
+    let mut and_sources = crate::common::fx_hash::FxHashMap::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            let Instruction::BinOp {
+                dest,
+                op: IrBinOp::And,
+                lhs,
+                rhs,
+                ty,
+            } = inst
+            else {
+                continue;
+            };
+            if !matches!(ty, IrType::U32 | IrType::U64)
+                || !matches!(defs.get(&dest.0), Some(Some(def)) if std::ptr::eq(*def, inst))
+            {
+                continue;
+            }
+
+            for (maybe_neg, other) in [(*lhs, *rhs), (*rhs, *lhs)] {
+                let Operand::Value(neg) = maybe_neg else {
+                    continue;
+                };
+                if use_counts.get(&neg.0) != Some(&1) {
+                    continue;
+                }
+                let Some(Some(def)) = defs.get(&neg.0) else {
+                    continue;
+                };
+                let Instruction::UnaryOp {
+                    dest: neg_dest,
+                    op: IrUnaryOp::Neg,
+                    src,
+                    ty: neg_ty,
+                } = *def
+                else {
+                    continue;
+                };
+                if *neg_dest != neg || *neg_ty != *ty || *src != other {
+                    continue;
+                }
+                if let Operand::Value(source) = *src
+                    && !matches!(defs.get(&source.0), Some(Some(_)))
+                {
+                    continue;
+                }
+                neg_dests.insert(neg.0);
+                and_sources.insert(dest.0, *src);
+                break;
+            }
+        }
+    }
+    (neg_dests, and_sources)
+}
+
+#[cfg(test)]
+mod blsi_fusion_tests {
+    use super::*;
+    use crate::common::fx_hash::FxHashMap;
+    use crate::ir::reexports::{BasicBlock, BlockId, IrParam, Terminator};
+
+    fn fixture(ty: IrType, swapped_and: bool) -> IrFunction {
+        let mut func = IrFunction::new(
+            "isolate_lowest_one".into(),
+            ty,
+            vec![IrParam {
+                ty,
+                noalias: false,
+                struct_size: None,
+                struct_align: None,
+                param_align: None,
+                struct_eightbyte_classes: Vec::new(),
+                fp_agg_class: None,
+                is_f128_sse: false,
+            }],
+            false,
+        );
+        let (lhs, rhs) = if swapped_and {
+            (Operand::Value(Value(1)), Operand::Value(Value(0)))
+        } else {
+            (Operand::Value(Value(0)), Operand::Value(Value(1)))
+        };
+        func.blocks.push(BasicBlock {
+            label: BlockId(0),
+            instructions: vec![
+                Instruction::ParamRef {
+                    dest: Value(0),
+                    param_idx: 0,
+                    ty,
+                },
+                Instruction::UnaryOp {
+                    dest: Value(1),
+                    op: IrUnaryOp::Neg,
+                    src: Operand::Value(Value(0)),
+                    ty,
+                },
+                Instruction::BinOp {
+                    dest: Value(2),
+                    op: IrBinOp::And,
+                    lhs,
+                    rhs,
+                    ty,
+                },
+            ],
+            terminator: Terminator::Return(Some(Operand::Value(Value(2)))),
+            source_spans: vec![],
+            source_inline_ids: vec![],
+        });
+        func
+    }
+
+    fn use_counts(func: &IrFunction) -> FxHashMap<u32, u32> {
+        let mut uses = FxHashMap::default();
+        for block in &func.blocks {
+            for inst in &block.instructions {
+                inst.for_each_used_value(|value| *uses.entry(value).or_insert(0) += 1);
+            }
+            block
+                .terminator
+                .for_each_used_value(|value| *uses.entry(value).or_insert(0) += 1);
+        }
+        uses
+    }
+
+    #[test]
+    fn collects_unsigned_32_and_64_bit_isolations_in_either_and_order() {
+        for ty in [IrType::U32, IrType::U64] {
+            for swapped in [false, true] {
+                let func = fixture(ty, swapped);
+                let (negs, ands) = collect_blsi_fusions(&func, &use_counts(&func), true);
+                assert_eq!(negs.len(), 1);
+                assert!(negs.contains(&1));
+                assert_eq!(ands.get(&2), Some(&Operand::Value(Value(0))));
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_without_bmi1_and_for_signed_or_subword_carriers() {
+        for (ty, bmi1) in [
+            (IrType::U32, false),
+            (IrType::I32, true),
+            (IrType::U8, true),
+            (IrType::U16, true),
+        ] {
+            let func = fixture(ty, false);
+            let (negs, ands) = collect_blsi_fusions(&func, &use_counts(&func), bmi1);
+            assert!(negs.is_empty(), "{ty:?}, bmi1={bmi1}");
+            assert!(ands.is_empty(), "{ty:?}, bmi1={bmi1}");
+        }
+    }
+
+    #[test]
+    fn refuses_mismatched_operands_shared_negations_and_duplicate_defs() {
+        let mut mismatched = fixture(IrType::U32, false);
+        if let Instruction::BinOp { rhs, .. } = &mut mismatched.blocks[0].instructions[2] {
+            *rhs = Operand::Value(Value(3));
+        }
+        assert!(
+            collect_blsi_fusions(&mismatched, &use_counts(&mismatched), true)
+                .0
+                .is_empty()
+        );
+
+        let mut casted = fixture(IrType::U32, false);
+        casted.blocks[0].instructions.insert(
+            1,
+            Instruction::Cast {
+                dest: Value(3),
+                src: Operand::Value(Value(0)),
+                from_ty: IrType::U32,
+                to_ty: IrType::U32,
+            },
+        );
+        if let Instruction::UnaryOp { src, .. } = &mut casted.blocks[0].instructions[2] {
+            *src = Operand::Value(Value(3));
+        }
+        assert!(
+            collect_blsi_fusions(&casted, &use_counts(&casted), true)
+                .1
+                .is_empty()
+        );
+
+        let mut shared = fixture(IrType::U32, false);
+        shared.blocks[0].instructions.push(Instruction::Copy {
+            dest: Value(3),
+            src: Operand::Value(Value(1)),
+        });
+        assert!(
+            collect_blsi_fusions(&shared, &use_counts(&shared), true)
+                .0
+                .is_empty()
+        );
+
+        let mut duplicate_neg = fixture(IrType::U32, false);
+        duplicate_neg.blocks[0]
+            .instructions
+            .push(Instruction::Copy {
+                dest: Value(1),
+                src: Operand::Value(Value(0)),
+            });
+        assert!(
+            collect_blsi_fusions(&duplicate_neg, &use_counts(&duplicate_neg), true)
+                .0
+                .is_empty()
+        );
+
+        let mut duplicate_and = fixture(IrType::U32, false);
+        duplicate_and.blocks[0]
+            .instructions
+            .push(Instruction::Copy {
+                dest: Value(2),
+                src: Operand::Value(Value(0)),
+            });
+        assert!(
+            collect_blsi_fusions(&duplicate_and, &use_counts(&duplicate_and), true)
+                .1
+                .is_empty()
+        );
+
+        let mut duplicate_source = fixture(IrType::U32, false);
+        duplicate_source.blocks[0]
+            .instructions
+            .push(Instruction::Copy {
+                dest: Value(0),
+                src: Operand::Const(IrConst::I32(7)),
+            });
+        assert!(
+            collect_blsi_fusions(&duplicate_source, &use_counts(&duplicate_source), true)
+                .1
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn emits_one_blsi_and_skips_the_negation_for_a_collected_pair() {
+        use crate::backend::regalloc::PhysReg;
+
+        for (ty, mnemonic, suffix) in [(IrType::U32, "blsi", "l"), (IrType::U64, "blsi", "q")] {
+            let mut cg = X86Codegen::new();
+            cg.bmi1_enabled = true;
+            cg.blsi_fused_neg_dests.insert(1);
+            cg.blsi_fused_and_sources
+                .insert(2, Operand::Value(Value(0)));
+            cg.reg_assignments.insert(0, PhysReg(14)); // %rdi
+            cg.reg_assignments.insert(2, PhysReg(12)); // %r8
+            cg.emit_unaryop_impl(&Value(1), IrUnaryOp::Neg, &Operand::Value(Value(0)), ty);
+            assert!(
+                cg.state.out.buf.is_empty(),
+                "neg was not skipped: {}",
+                cg.state.out.buf
+            );
+            cg.emit_int_binop_impl(
+                &Value(2),
+                IrBinOp::And,
+                &Operand::Value(Value(0)),
+                &Operand::Value(Value(1)),
+                ty,
+            );
+            let text = cg.state.out.buf;
+            assert!(text.contains(&format!("{mnemonic}{suffix}")), "{text}");
+            assert!(!text.contains("neg"), "{text}");
+            assert!(!text.contains(&format!("and{suffix}")), "{text}");
+        }
+    }
+
+    #[test]
+    fn blsi_never_uses_an_apx_egpr_as_a_vex_operand() {
+        use crate::backend::regalloc::PhysReg;
+
+        let mut cg = X86Codegen::new();
+        cg.bmi1_enabled = true;
+        cg.apx_enabled = true;
+        cg.blsi_fused_neg_dests.insert(1);
+        cg.blsi_fused_and_sources
+            .insert(2, Operand::Value(Value(0)));
+        cg.reg_assignments.insert(0, PhysReg(40)); // %r16
+        cg.reg_assignments.insert(2, PhysReg(41)); // %r17
+        cg.emit_unaryop_impl(
+            &Value(1),
+            IrUnaryOp::Neg,
+            &Operand::Value(Value(0)),
+            IrType::U32,
+        );
+        cg.emit_int_binop_impl(
+            &Value(2),
+            IrBinOp::And,
+            &Operand::Value(Value(0)),
+            &Operand::Value(Value(1)),
+            IrType::U32,
+        );
+        let text = cg.state.out.buf;
+        let blsi = text.lines().find(|line| line.contains("blsi")).unwrap();
+        assert!(blsi.contains("%eax, %eax"), "{blsi}");
+        assert!(!blsi.contains("r16") && !blsi.contains("r17"), "{blsi}");
     }
 }
 

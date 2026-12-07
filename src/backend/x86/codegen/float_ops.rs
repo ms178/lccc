@@ -22,6 +22,7 @@ enum BitCountMnem {
     Popcnt,
     Lzcnt,
     Tzcnt,
+    Blsi,
 }
 
 impl BitCountMnem {
@@ -30,6 +31,7 @@ impl BitCountMnem {
             BitCountMnem::Popcnt => "popcnt",
             BitCountMnem::Lzcnt => "lzcnt",
             BitCountMnem::Tzcnt => "tzcnt",
+            BitCountMnem::Blsi => "blsi",
         }
     }
 }
@@ -1170,13 +1172,15 @@ impl X86Codegen {
         }
     }
 
-    /// Dest-only ABM/BMI: `popcnt`/`lzcnt`/`tzcnt %src, %dest`.
+    /// Direct bit-count and bit-isolation instructions: `popcnt`/`lzcnt`/
+    /// `tzcnt` and BMI1 `blsi`, all in AT&T's `%src, %dest` order.
     ///
-    /// Intel (pre Ice Lake) has a false dependency on the destination of these
-    /// instructions; GCC breaks it with `xorl %dest32, %dest32` whenever dest
-    /// is distinct from src. We do the same. When dest has no GPR home the
-    /// result is written to `%eax`/`%rax` so the return path does not emit a
-    /// staging `movq %src, %rax` that the peephole then fails to delete.
+    /// Intel (pre Ice Lake) has a false dependency on the destination of the
+    /// count instructions; GCC breaks it with `xorl %dest32, %dest32` whenever
+    /// dest is distinct from src. We do the same. BLSI writes its destination
+    /// from the separate source and has no such break. When dest has no suitable GPR
+    /// home the result is written to `%eax`/`%rax` so the return path does not
+    /// emit a staging `movq %src, %rax` that the peephole then fails to delete.
     fn emit_bitcount_direct(
         &mut self,
         dest: &Value,
@@ -1186,8 +1190,18 @@ impl X86Codegen {
     ) -> bool {
         let use_32bit = matches!(ty, IrType::I32 | IrType::U32);
         let suffix = if use_32bit { "l" } else { "q" };
-        let src_gpr = self.operand_reg(src).filter(|r| !is_xmm_reg(*r));
-        let dest_gpr = self.dest_reg(dest).filter(|r| !is_xmm_reg(*r));
+        // BLSI is VEX-encoded: it can name legacy GPRs through r15, but not
+        // APX EGPRs r16-r31. Use only the allocator's homes that have the
+        // width-specific names this path needs; reserved RAX/RCX (whose 32-bit
+        // names are intentionally absent from phys_reg_name_32) and EGPRs go
+        // through the accumulator fallback instead.
+        let blsi_legacy_gpr = |r: crate::backend::regalloc::PhysReg| matches!(r.0, 1..=6 | 10..=16);
+        let src_gpr = self.operand_reg(src).filter(|r| {
+            !is_xmm_reg(*r) && (!matches!(mnem, BitCountMnem::Blsi) || blsi_legacy_gpr(*r))
+        });
+        let dest_gpr = self.dest_reg(dest).filter(|r| {
+            !is_xmm_reg(*r) && (!matches!(mnem, BitCountMnem::Blsi) || blsi_legacy_gpr(*r))
+        });
 
         let src_name: String = if let Some(s_reg) = src_gpr {
             if use_32bit {
@@ -1201,6 +1215,15 @@ impl X86Codegen {
                 phys_reg_name_32(d_reg).to_string()
             } else {
                 phys_reg_name(d_reg).to_string()
+            }
+        } else if matches!(mnem, BitCountMnem::Blsi) {
+            // The accumulator is always a legal BMI1 GPR, including when the
+            // source/result currently live in an XMM or APX home.
+            self.operand_to_rax(src);
+            if use_32bit {
+                "eax".to_string()
+            } else {
+                "rax".to_string()
             }
         } else {
             return false;
@@ -1229,6 +1252,7 @@ impl X86Codegen {
             BitCountMnem::Popcnt => self.tune.break_popcnt_dep(),
             BitCountMnem::Lzcnt => self.tune.break_lzcnt_dep(),
             BitCountMnem::Tzcnt => self.tune.break_tzcnt_dep(),
+            BitCountMnem::Blsi => false,
         };
         if needs_break && src_name != dst_name && src_name != dst32 {
             self.state
@@ -1241,11 +1265,32 @@ impl X86Codegen {
             src_name,
             dst_name
         ));
+        if matches!(mnem, BitCountMnem::Blsi)
+            && let Some(d_reg) = dest_gpr
+        {
+            self.note_inplace_compute(d_reg, dest.0);
+        }
         self.state.reg_cache.invalidate_acc();
         if dest_gpr.is_none() {
             self.store_rax_to(dest);
+            if matches!(mnem, BitCountMnem::Blsi)
+                && let Some(d_reg) = self.reg_assignments.get(&dest.0).copied()
+            {
+                // The accumulator fallback may have copied the result into an
+                // APX or other non-direct home; publish that write to the
+                // alias/freshness bookkeeping just like the direct form.
+                self.note_inplace_compute(d_reg, dest.0);
+            }
         }
         true
+    }
+
+    /// Emit BMI1 BLSI for the unsigned `x & -x` bit-isolation idiom.
+    pub(super) fn emit_blsi_direct(&mut self, dest: &Value, src: &Operand, ty: IrType) -> bool {
+        if !self.bmi1_enabled || !matches!(ty, IrType::U32 | IrType::U64) {
+            return false;
+        }
+        self.emit_bitcount_direct(dest, src, ty, BitCountMnem::Blsi)
     }
 
     /// Baseline direct form for a source that is explicit nonzero IR.
@@ -1405,6 +1450,12 @@ impl X86Codegen {
         src: &Operand,
         ty: IrType,
     ) {
+        if self.bmi1_enabled && op == IrUnaryOp::Neg && self.blsi_fused_neg_dests.contains(&dest.0)
+        {
+            // Its only And consumer emits BLSI from the original source.
+            // Deferring the result here removes the standalone negation.
+            return;
+        }
         if ty == IrType::F128 && op == IrUnaryOp::Neg {
             self.emit_f128_load_to_x87(src);
             self.state.emit("    fchs");

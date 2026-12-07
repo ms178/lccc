@@ -1247,6 +1247,11 @@ pub struct X86Codegen {
     /// never emitted. Computed by the prologue scan beside
     /// `fused_cmp_dests`.
     pub(super) fused_cmpxchg_dests: crate::common::fx_hash::FxHashSet<u32>,
+    /// Negations whose sole use is `x & -x`, and the corresponding And
+    /// destinations. Filled per function only under BMI1 permission; the
+    /// text emitter skips the negation and emits one BLSI at the And.
+    pub(super) blsi_fused_neg_dests: FxHashSet<u32>,
+    pub(super) blsi_fused_and_sources: FxHashMap<u32, Operand>,
     /// Atomic read-modify-writes whose result -- the object's previous
     /// value -- has no use of any kind. Such an update is one locked ALU
     /// instruction on the memory operand (`lock add`, `lock or`); see
@@ -1789,6 +1794,8 @@ impl X86Codegen {
             narrow_call_arg_sign_casts: FxHashSet::default(),
             fused_cmp_dests: FxHashMap::default(),
             fused_cmpxchg_dests: Default::default(),
+            blsi_fused_neg_dests: FxHashSet::default(),
+            blsi_fused_and_sources: FxHashMap::default(),
             unused_atomic_rmw_dests: Default::default(),
             fused_forward_dests: FxHashSet::default(),
             cmp_replay: FxHashMap::default(),
@@ -8975,6 +8982,26 @@ impl ArchCodegen for X86Codegen {
         }
         if machinst_result_needs_sext(inst, &self.needs_sext_values) {
             return false;
+        }
+        // The fused unary has no standalone result: its only And consumer
+        // emits BLSI from the original source. Keep that And on the mature
+        // emitter path, where the function-specific BMI1 gate and BLSI
+        // register fallback are both available.
+        if self.bmi1_enabled {
+            use crate::ir::reexports::Instruction as I;
+            match inst {
+                I::UnaryOp {
+                    dest,
+                    op: IrUnaryOp::Neg,
+                    ..
+                } if self.blsi_fused_neg_dests.contains(&dest.0) => return true,
+                I::BinOp {
+                    dest,
+                    op: IrBinOp::And,
+                    ..
+                } if self.blsi_fused_and_sources.contains_key(&dest.0) => return false,
+                _ => {}
+            }
         }
         // DE MORGAN SPLIT: And/Or + Cmp dests claimed by the branch split
         // must NOT take the MachInst fast path — the branch re-emits both

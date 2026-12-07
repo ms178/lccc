@@ -645,6 +645,8 @@ impl X86Codegen {
         // Store function pointer for indexed addressing detection; the
         // setter also bumps the per-function cache generation.
         self.set_current_function(func);
+        self.blsi_fused_neg_dests.clear();
+        self.blsi_fused_and_sources.clear();
         self.state.func_calling_convention = func.calling_convention;
         self.state.num_params = func.params.len();
         // The IPA-RA keep set answers for one function (set below, after
@@ -1612,6 +1614,10 @@ impl X86Codegen {
             self.fused_cmp_dests = fused;
             self.fused_forward_dests = fused_forward;
             self.value_use_counts = use_counts;
+            let (negs, ands) =
+                super::alu::collect_blsi_fusions(func, &self.value_use_counts, self.bmi1_enabled);
+            self.blsi_fused_neg_dests = negs;
+            self.blsi_fused_and_sources = ands;
 
             self.value_types = value_types;
 
