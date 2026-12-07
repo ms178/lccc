@@ -53,6 +53,8 @@
     "xmmintrin.h": "883e02f8361806d9d38cf4319cf27416dfffcdba9ed59309ff50934d1f060dda"
   },
   "names": [
+    "_cvtsh_ss",
+    "_cvtss_sh",
     "_mm128_bitrev_epi8",
     "_mm128_mask_bitrev_epi8",
     "_mm128_maskz_bitrev_epi8",

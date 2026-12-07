@@ -11573,6 +11573,44 @@
         "function"
       ],
       "generic_helpers": [],
+      "header": "f16cintrin.h",
+      "name": "_cvtsh_ss",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtph_ps",
+        "_mm_cvtsi32_si128",
+        "_mm_cvtss_f32"
+      ]
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [],
+      "header": "f16cintrin.h",
+      "name": "_cvtss_sh",
+      "raw_builtins": [],
+      "wrapper_dependencies": [
+        "_mm_cvtps_ph",
+        "_mm_extract_epi16",
+        "_mm_set_ss"
+      ]
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [],
       "header": "avx512fintrin.h",
       "name": "_mm256_cvtepi16_epi8",
       "raw_builtins": [],
@@ -33229,7 +33267,7 @@
     "_mm_move_epi32",
     "_mm_mwait"
   ],
-  "declarations": 2011,
+  "declarations": 2013,
   "missing_reference_names": [
     "_mm128_bitrev_epi8",
     "_mm128_mask_bitrev_epi8",
@@ -37481,7 +37519,7 @@
     "_mm_xor_epi32",
     "_mm_xor_epi64"
   ],
-  "reference_names": 6173,
+  "reference_names": 6175,
   "schema": 1,
   "scope": [
     "xmmintrin.h",
@@ -37501,5 +37539,5 @@
     "lcccsimd.h"
   ],
   "status": "inventory-only; no instruction/manual/runtime sign-off implied",
-  "unique_names": 2002
+  "unique_names": 2004
 }

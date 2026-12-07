@@ -41,8 +41,13 @@ REFERENCE_HEADERS = (
     'avxvnniintrin.h', 'avxvnniint8intrin.h', 'avxvnniint16intrin.h',
 )
 COMMENT = re.compile(r'/\*.*?\*/|//[^\n]*', re.S)
-DEFINITION = re.compile(r'^[^\n;#={}]*?\b(_mm(?:128|256|512)?_\w+)\s*\(', re.M)
-MACRO = re.compile(r'^\s*#\s*define\s+(_mm(?:128|256|512)?_\w+)\(', re.M)
+# The F16C scalar converts are the only public SSE/AVX names without the `_mm`
+# prefix (GCC 16.2 f16cintrin.h). Matching them by name, not by a broader
+# pattern, keeps every other unprefixed identifier out of the inventory. Without
+# them the inventory and the reference were blind to names the census counts.
+SCALAR_F16C = r'_cvtsh_ss|_cvtss_sh'
+DEFINITION = re.compile(r'^[^\n;#={}]*?\b(_mm(?:128|256|512)?_\w+|' + SCALAR_F16C + r')\s*\(', re.M)
+MACRO = re.compile(r'^\s*#\s*define\s+(_mm(?:128|256|512)?_\w+|' + SCALAR_F16C + r')\(', re.M)
 OBJECT_ALIAS = re.compile(r'^\s*#\s*define\s+(_mm(?:128|256|512)?_\w+)[ \t]+(_mm(?:128|256|512)?_\w+)\s*$', re.M)
 CALL = re.compile(r'\b((?:__builtin_ia32_|__lccc_simd|_mm(?:128|256|512)?_)\w*)\s*\(')
 CANONICAL = re.compile(r'm\.insert\(\s*"(_mm(?:128|256|512)?_\w+)"\s*,\s*BuiltinInfo::intrinsic\(', re.S)
@@ -98,10 +103,15 @@ static inline V _mm_macro(V a, V b) { return _mm_test(a, b); }
 V _mm_prototype(V a);
 static inline V _mm_null(void) { return _mm_test(0, 0); }
 static inline V _mm_callback(void (*f)(int, int), V a) __attribute__((unused)) { return a; }
+static inline float _cvtsh_ss(unsigned short s) { return (float)s; }
+#define _cvtss_sh(f, i) ((unsigned short)(f) + (i))
 ''')
         (root / 'include/lcccsimd.h').write_text('static inline V _mm256_shared(V a) { return a; }')
         rows = {r['name']: r for r in inventory(root)['apis']}
-        assert set(rows) == {'_mm_test', '_mm_macro', '_mm_alias', '_mm_null', '_mm_callback', '_mm256_shared'}, rows
+        assert set(rows) == {'_mm_test', '_mm_macro', '_mm_alias', '_mm_null', '_mm_callback', '_mm256_shared',
+                             '_cvtsh_ss', '_cvtss_sh'}, rows
+        assert rows['_cvtsh_ss']['arities'] == [1], rows['_cvtsh_ss']
+        assert rows['_cvtss_sh']['arities'] == [2], rows['_cvtss_sh']
         assert rows['_mm_test']['arities'] == [2]
         assert rows['_mm_test']['generic_helpers'] == ['__lccc_simd128_ps_minps128']
         assert rows['_mm_macro']['definitions'] == 2
