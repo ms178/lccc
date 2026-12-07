@@ -866,7 +866,10 @@ _mm256_zextsi128_si256(__m128i __a)
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_broadcastsi128_si256(__m128i __a)
 {
-    return _mm256_inserti128_si256(_mm256_castsi128_si256(__a), __a, 1);
+    /* VBROADCASTI128: both lanes hold the 128-bit source. The builtin is the
+     * broadcast op itself, so a slot-resident source is one memory-operand
+     * vbroadcasti128 and a register source is one vinserti128. */
+    return (__m256i)__builtin_ia32_vbroadcasti128((__v2di)__a);
 }
 
 /* Replicate the low qword, not the whole 128-bit input. Reuse the existing

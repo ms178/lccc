@@ -273,8 +273,10 @@ _mm256_set_ps(float __f7, float __f6, float __f5, float __f4,
  * an AVX2 instruction:
  *  - AVX2: the scalar forms are _mm256_set1_*, which lower to one
  *    vbroadcastss/vbroadcastsd from memory (identical to GCC); the 128-bit
- *    forms are __builtin_ia32_vbroadcasti128 on a register value, which lowers
- *    to a register-only vinserti128 with no stack round trip.
+ *    forms are __builtin_ia32_vbroadcasti128 (the VBROADCASTI128 op). A
+ *    memory source is a single broadcast only when its address is a frame
+ *    slot; otherwise lccc emits a load plus vinserti128. A by-value register
+ *    source currently round-trips through the stack (open codegen item).
  *  - AVX1: plain vector operations (set1 and an 8-lane shuffle), correct on
  *    any AVX CPU. They currently materialise through the stack; selecting
  *    vbroadcastss/vbroadcastsd/vbroadcastf128 under AVX1 is an open codegen

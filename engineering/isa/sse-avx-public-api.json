@@ -8412,11 +8412,10 @@
       "generic_helpers": [],
       "header": "avx2intrin.h",
       "name": "_mm256_broadcastsi128_si256",
-      "raw_builtins": [],
-      "wrapper_dependencies": [
-        "_mm256_castsi128_si256",
-        "_mm256_inserti128_si256"
-      ]
+      "raw_builtins": [
+        "__builtin_ia32_vbroadcasti128"
+      ],
+      "wrapper_dependencies": []
     },
     {
       "arities": [
