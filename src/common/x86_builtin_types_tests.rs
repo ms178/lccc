@@ -6,7 +6,7 @@
 //! tests live in their own module rather than in the generated table.
 
 use super::types::CType;
-use super::x86_builtin_types::result_type;
+use super::x86_builtin_types::{argument_scalar_types, result_type};
 
 /// The 128-bit lane extracts return a 16-byte vector and the 256-bit lane
 /// inserts return a 32-byte vector. `builtin_return_type` consults
@@ -50,6 +50,27 @@ fn wide_raw_builtins_keep_their_result_types() {
         assert!(
             matches!(result_type(name), Some(CType::Vector(_, 16))),
             "{name} must return a 16-byte vector"
+        );
+    }
+}
+
+/// The generated table holds GCC's builtins only. `__builtin_lccc_imm{1,2,8}`
+/// are lccc's own checked immediates: sema gives them their type, and
+/// `x86_immediate` passes the constant through, so they have no row. A row
+/// written into the generated file by hand is what made
+/// `scripts/gen_x86_builtin_types.py --check` fail in CI; this pins the scope
+/// so the same mistake fails in `cargo test` too.
+#[test]
+fn lccc_checked_immediates_have_no_gnu_contract_row() {
+    for name in [
+        "__builtin_lccc_imm1",
+        "__builtin_lccc_imm2",
+        "__builtin_lccc_imm8",
+    ] {
+        assert!(result_type(name).is_none(), "{name} is not a GNU builtin");
+        assert!(
+            argument_scalar_types(name).is_none(),
+            "{name} takes its immediate as a constant, not a converted operand"
         );
     }
 }
