@@ -2252,12 +2252,7 @@ impl I686Codegen {
             | IntrinsicOp::RsqrtPs256
             | IntrinsicOp::CvtPs2Ep32_256
             | IntrinsicOp::CvttPs2Ep32_256
-            | IntrinsicOp::CvtEp32ToPs256
-            | IntrinsicOp::CvtPs2Pd256
-            | IntrinsicOp::CvtPd2Ps256
-            | IntrinsicOp::CvtPd2Ep32_256
-            | IntrinsicOp::CvttPd2Ep32_256
-            | IntrinsicOp::CvtEp32ToPd256 => {
+            | IntrinsicOp::CvtEp32ToPs256 => {
                 if let Some(dptr) = dest_ptr {
                     let inst = match op {
                         IntrinsicOp::SqrtPs256 => "vsqrtps",
@@ -2267,17 +2262,95 @@ impl I686Codegen {
                         IntrinsicOp::CvtPs2Ep32_256 => "vcvtps2dq",
                         IntrinsicOp::CvttPs2Ep32_256 => "vcvttps2dq",
                         IntrinsicOp::CvtEp32ToPs256 => "vcvtdq2ps",
-                        IntrinsicOp::CvtPs2Pd256 => "vcvtps2pd",
-                        IntrinsicOp::CvtPd2Ps256 => "vcvtpd2ps",
-                        IntrinsicOp::CvtPd2Ep32_256 => "vcvtpd2dq",
-                        IntrinsicOp::CvttPd2Ep32_256 => "vcvttpd2dq",
-                        IntrinsicOp::CvtEp32ToPd256 => "vcvtdq2pd",
                         _ => unreachable!("unexpected AVX float unary op: {:?}", op),
                     };
                     self.emit_avx_load(&args[0], "ymm0");
                     self.state
                         .emit_fmt(format_args!("    {} %ymm0, %ymm0", inst));
                     self.emit_avx_store_dest(dptr);
+                } else if dest.is_some() {
+                    self.reject_value_form(op);
+                }
+            }
+
+            // VCVTPS2PD / VCVTDQ2PD / VCVTPH2PS: 128-bit source (only its low
+            // half is read) widened to a 256-bit result. The source is loaded
+            // as exactly 16 bytes, the width of its home, and the result is
+            // stored as 32 bytes.
+            IntrinsicOp::CvtPs2Pd256 | IntrinsicOp::CvtEp32ToPd256 | IntrinsicOp::CvtPh2Ps256 => {
+                if let Some(dptr) = dest_ptr {
+                    let inst = match op {
+                        IntrinsicOp::CvtPs2Pd256 => "vcvtps2pd",
+                        IntrinsicOp::CvtEp32ToPd256 => "vcvtdq2pd",
+                        IntrinsicOp::CvtPh2Ps256 => "vcvtph2ps",
+                        _ => unreachable!("unexpected AVX widening convert: {:?}", op),
+                    };
+                    self.emit_avx_load128(&args[0], "xmm0");
+                    self.state
+                        .emit_fmt(format_args!("    {} %xmm0, %ymm0", inst));
+                    self.emit_avx_store_dest(dptr);
+                } else if dest.is_some() {
+                    self.reject_value_form(op);
+                }
+            }
+
+            // VCVTPD2PS / VCVTPD2DQ / VCVTTPD2DQ: 256-bit source narrowed to a
+            // 128-bit result. The result home is 16 bytes, so it is stored with
+            // a 16-byte move; a 32-byte store would overrun it.
+            IntrinsicOp::CvtPd2Ps256
+            | IntrinsicOp::CvtPd2Ep32_256
+            | IntrinsicOp::CvttPd2Ep32_256 => {
+                if let Some(dptr) = dest_ptr {
+                    let inst = match op {
+                        IntrinsicOp::CvtPd2Ps256 => "vcvtpd2ps",
+                        IntrinsicOp::CvtPd2Ep32_256 => "vcvtpd2dq",
+                        IntrinsicOp::CvttPd2Ep32_256 => "vcvttpd2dq",
+                        _ => unreachable!("unexpected AVX narrowing convert: {:?}", op),
+                    };
+                    self.emit_avx_load(&args[0], "ymm0");
+                    self.state
+                        .emit_fmt(format_args!("    {} %ymm0, %xmm0", inst));
+                    self.operand_to_eax(&Operand::Value(*dptr));
+                    self.state.emit("    vmovdqu %xmm0, (%eax)");
+                } else if dest.is_some() {
+                    self.reject_value_form(op);
+                }
+            }
+
+            // VCVTPS2PH with a 256-bit source: imm8 rounding control, 16-byte result.
+            IntrinsicOp::CvtPs2Ph256 => {
+                if let Some(dptr) = dest_ptr {
+                    let imm = Self::operand_to_imm_i64(&args[1]) & 0xff;
+                    self.emit_avx_load(&args[0], "ymm0");
+                    self.state
+                        .emit_fmt(format_args!("    vcvtps2ph ${}, %ymm0, %xmm0", imm));
+                    self.operand_to_eax(&Operand::Value(*dptr));
+                    self.state.emit("    vmovdqu %xmm0, (%eax)");
+                } else if dest.is_some() {
+                    self.reject_value_form(op);
+                }
+            }
+
+            // 128-bit F16C: VEX-only, so these cannot share the legacy-SSE
+            // unary arm above. vcvtph2ps reads the low 64 bits of a 16-byte home.
+            IntrinsicOp::CvtPh2Ps128 => {
+                if let Some(dptr) = dest_ptr {
+                    self.emit_avx_load128(&args[0], "xmm0");
+                    self.state.emit("    vcvtph2ps %xmm0, %xmm0");
+                    self.operand_to_eax(&Operand::Value(*dptr));
+                    self.state.emit("    vmovdqu %xmm0, (%eax)");
+                } else if dest.is_some() {
+                    self.reject_value_form(op);
+                }
+            }
+            IntrinsicOp::CvtPs2Ph128 => {
+                if let Some(dptr) = dest_ptr {
+                    let imm = Self::operand_to_imm_i64(&args[1]) & 0xff;
+                    self.emit_avx_load128(&args[0], "xmm0");
+                    self.state
+                        .emit_fmt(format_args!("    vcvtps2ph ${}, %xmm0, %xmm0", imm));
+                    self.operand_to_eax(&Operand::Value(*dptr));
+                    self.state.emit("    vmovdqu %xmm0, (%eax)");
                 } else if dest.is_some() {
                     self.reject_value_form(op);
                 }
@@ -4780,5 +4853,137 @@ mod sha512_pointer_form_tests {
             );
         }));
         assert!(result.is_err(), "i686 accepted the SHA-512 value form");
+    }
+}
+
+#[cfg(test)]
+mod avx_convert_width_tests {
+    use super::*;
+    use crate::backend::state::StackSlot;
+    use crate::ir::reexports::IrConst;
+
+    /// Home value `id` (an alloca address) at `off(%ebp)`. Every i686 operand
+    /// is addressed through `%eax`, so the emitted load and store widths are
+    /// visible directly in the text.
+    fn home(cg: &mut I686Codegen, id: u32, off: i64) {
+        cg.state.value_locations.insert(id, StackSlot(off));
+    }
+
+    fn emit(cg: &mut I686Codegen, op: IntrinsicOp, imm: Option<i64>) {
+        let mut args = vec![Operand::Value(Value(0))];
+        if let Some(v) = imm {
+            args.push(Operand::Const(IrConst::I64(v)));
+        }
+        cg.emit_intrinsic_impl(&None, &op, &Some(Value(2)), &args);
+    }
+
+    /// Regression: the widening converts used to load their 128-bit source as
+    /// 32 bytes (`vmovdqu (%eax), %ymm0`) and emit `vcvtps2pd %ymm0, %ymm0`,
+    /// which GNU as rejects with "operand size mismatch". The source home is
+    /// 16 bytes, so the load must be exactly 16 bytes and the convert must
+    /// read `%xmm0` and write `%ymm0`.
+    #[test]
+    fn widening_converts_load_16_bytes_and_write_ymm() {
+        for op in [
+            IntrinsicOp::CvtPs2Pd256,
+            IntrinsicOp::CvtEp32ToPd256,
+            IntrinsicOp::CvtPh2Ps256,
+        ] {
+            let mut cg = I686Codegen::new();
+            home(&mut cg, 0, -16);
+            home(&mut cg, 2, -48);
+            emit(&mut cg, op, None);
+            let out = &cg.state.out.buf;
+            assert!(out.contains("vmovdqu (%eax), %xmm0"), "{op:?}: {out}");
+            assert!(
+                !out.contains("vmovdqu (%eax), %ymm0"),
+                "{op:?} over-reads its source: {out}"
+            );
+            assert!(
+                !out.contains("%ymm0, %ymm0"),
+                "{op:?} emits an invalid ymm->ymm form: {out}"
+            );
+            assert!(
+                out.contains("%xmm0, %ymm0"),
+                "{op:?} must widen xmm0 into ymm0: {out}"
+            );
+            assert!(
+                out.contains("vmovdqu %ymm0, (%eax)"),
+                "{op:?} must store its 32-byte result: {out}"
+            );
+        }
+    }
+
+    /// Regression: the narrowing converts stored their 16-byte result with a
+    /// 32-byte `vmovdqu %ymm0, (%eax)`, overrunning the result home. The
+    /// result must be stored as 16 bytes from `%xmm0`.
+    #[test]
+    fn narrowing_converts_store_16_bytes_from_xmm() {
+        for op in [
+            IntrinsicOp::CvtPd2Ps256,
+            IntrinsicOp::CvtPd2Ep32_256,
+            IntrinsicOp::CvttPd2Ep32_256,
+        ] {
+            let mut cg = I686Codegen::new();
+            home(&mut cg, 0, -32);
+            home(&mut cg, 2, -16);
+            emit(&mut cg, op, None);
+            let out = &cg.state.out.buf;
+            assert!(
+                out.contains("%ymm0, %xmm0"),
+                "{op:?} must narrow ymm0 to xmm0: {out}"
+            );
+            assert!(
+                out.contains("vmovdqu %xmm0, (%eax)"),
+                "{op:?} must store 16 bytes: {out}"
+            );
+            assert!(
+                !out.contains("vmovdqu %ymm0, (%eax)"),
+                "{op:?} overruns its 16-byte home: {out}"
+            );
+            assert!(
+                !out.contains("%ymm0, %ymm0"),
+                "{op:?} emits an invalid ymm->ymm form: {out}"
+            );
+        }
+    }
+
+    /// VCVTPS2PH with a 256-bit source writes an XMM result (imm8 control).
+    #[test]
+    fn cvtps2ph256_reads_ymm_and_stores_xmm() {
+        let mut cg = I686Codegen::new();
+        home(&mut cg, 0, -32);
+        home(&mut cg, 2, -16);
+        emit(&mut cg, IntrinsicOp::CvtPs2Ph256, Some(4));
+        let out = &cg.state.out.buf;
+        assert!(out.contains("vcvtps2ph $4, %ymm0, %xmm0"), "{out}");
+        assert!(out.contains("vmovdqu %xmm0, (%eax)"), "{out}");
+        assert!(!out.contains("vmovdqu %ymm0, (%eax)"), "{out}");
+    }
+
+    /// The 128-bit F16C forms are VEX, read a 16-byte source, and write a
+    /// 16-byte result. They must not fall back to the legacy-SSE spelling.
+    #[test]
+    fn f16c_128_forms_are_vex_with_16_byte_homes() {
+        let mut cg = I686Codegen::new();
+        home(&mut cg, 0, -16);
+        home(&mut cg, 2, -32);
+        emit(&mut cg, IntrinsicOp::CvtPh2Ps128, None);
+        let out = &cg.state.out.buf;
+        assert!(out.contains("vmovdqu (%eax), %xmm0"), "{out}");
+        assert!(out.contains("vcvtph2ps %xmm0, %xmm0"), "{out}");
+        assert!(out.contains("vmovdqu %xmm0, (%eax)"), "{out}");
+
+        let mut cg = I686Codegen::new();
+        home(&mut cg, 0, -16);
+        home(&mut cg, 2, -32);
+        emit(&mut cg, IntrinsicOp::CvtPs2Ph128, Some(8));
+        let out = &cg.state.out.buf;
+        assert!(out.contains("vcvtps2ph $8, %xmm0, %xmm0"), "{out}");
+        assert!(out.contains("vmovdqu %xmm0, (%eax)"), "{out}");
+        assert!(
+            !out.lines().any(|l| l.trim_start().starts_with("cvt")),
+            "F16C must be VEX-encoded: {out}"
+        );
     }
 }
