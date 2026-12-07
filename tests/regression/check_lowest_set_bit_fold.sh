@@ -139,6 +139,10 @@ unsigned multi_use32(unsigned x) {
     unsigned neg = 0u - x;
     return (x & neg) ^ neg;
 }
+__attribute__((target("bmi")))
+unsigned isolate_attr_bmi(unsigned x) { return x & (0u - x); }
+__attribute__((target("no-bmi")))
+unsigned isolate_attr_no_bmi(unsigned x) { return x & (0u - x); }
 C
 "$CCC" -O2 -march=x86-64-v3 -S "$tmp/blsi.c" -o "$tmp/blsi_v3.s"
 for name in isolate32 isolate64 subtract32 subtract64; do
@@ -155,6 +159,21 @@ for name in signed32 narrow16 cast_barrier32 multi_use32; do
     body=$(fn_body "$tmp/blsi_v3.s" "$name")
     lacks "$body" 'blsi' "$name must keep the conservative fallback"
 done
+body=$(fn_body "$tmp/blsi_v3.s" isolate_attr_no_bmi)
+lacks "$body" 'blsi' 'target("no-bmi") function leaked BMI1 from the v3 translation unit'
+
+# Function-specific features are applied before collection too: an attributed
+# BMI function may use BLSI in a baseline TU, while a no-BMI function above
+# must keep fallback even when the TU is v3.
+"$CCC" -O2 -march=x86-64 -S "$tmp/blsi.c" -o "$tmp/blsi_attr_base.s"
+body=$(fn_body "$tmp/blsi_attr_base.s" isolate_attr_bmi)
+if ! has "$body" 'blsi'; then
+    echo 'target("bmi") function did not use BLSI in a baseline TU:' >&2
+    echo "$body" >&2
+    exit 1
+fi
+body=$(fn_body "$tmp/blsi_attr_base.s" isolate32)
+lacks "$body" 'blsi' 'baseline isolate32 emitted BMI1 without a target attribute'
 
 "$CCC" -O2 -march=x86-64-v3 -mno-bmi -S "$tmp/blsi.c" -o "$tmp/blsi_nobmi.s"
 for name in isolate32 isolate64 subtract32 subtract64; do
