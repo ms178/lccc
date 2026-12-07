@@ -31,6 +31,13 @@
       "note": "",
       "required_features": []
     },
+    "cvtps2ph128": {
+      "enforce": false,
+      "gcc_header": "f16cintrin.h",
+      "intrinsic": "_mm_cvtps_ph",
+      "note": "",
+      "required_features": []
+    },
     "dppd128": {
       "enforce": false,
       "gcc_header": "smmintrin.h",
@@ -252,6 +259,13 @@
       "enforce": false,
       "gcc_header": "avx2intrin.h",
       "intrinsic": "_mm256_cmp_ps",
+      "note": "",
+      "required_features": []
+    },
+    "vcvtps2ph256": {
+      "enforce": false,
+      "gcc_header": "f16cintrin.h",
+      "intrinsic": "_mm256_cvtps_ph",
       "note": "",
       "required_features": []
     },
@@ -1076,6 +1090,6 @@
   },
   "schema": 1,
   "source": "GCC 16.2.0 intrinsic headers (harness-cache-8 tag cache)",
-  "unique_mnemonics": 126,
-  "wrapper_pairs": 477
+  "unique_mnemonics": 128,
+  "wrapper_pairs": 479
 }

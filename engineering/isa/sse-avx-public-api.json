@@ -22442,6 +22442,23 @@
         "function"
       ],
       "generic_helpers": [
+        "__lccc_simd256_ps_vcvtph2ps256"
+      ],
+      "header": "lcccsimd.h",
+      "name": "_mm256_cvtph_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [
         "__lccc_simd256_ps_vcvtps2dq256"
       ],
       "header": "lcccsimd.h",
@@ -22463,6 +22480,23 @@
       ],
       "header": "lcccsimd.h",
       "name": "_mm256_cvtps_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [
+        "__lccc_simd256_ps_vcvtps2ph256"
+      ],
+      "header": "lcccsimd.h",
+      "name": "_mm256_cvtps_ph",
       "raw_builtins": [],
       "wrapper_dependencies": []
     },
@@ -30484,6 +30518,23 @@
         "function"
       ],
       "generic_helpers": [
+        "__lccc_simd128_ps_cvtph2ps128"
+      ],
+      "header": "lcccsimd.h",
+      "name": "_mm_cvtph_ps",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        1
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "function"
+      ],
+      "generic_helpers": [
         "__lccc_simd128_ps_cvtps2dq128"
       ],
       "header": "lcccsimd.h",
@@ -30505,6 +30556,23 @@
       ],
       "header": "lcccsimd.h",
       "name": "_mm_cvtps_pd",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        2
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [
+        "__lccc_simd128_ps_cvtps2ph128"
+      ],
+      "header": "lcccsimd.h",
+      "name": "_mm_cvtps_ph",
       "raw_builtins": [],
       "wrapper_dependencies": []
     },
@@ -33161,7 +33229,7 @@
     "_mm_move_epi32",
     "_mm_mwait"
   ],
-  "declarations": 2007,
+  "declarations": 2011,
   "missing_reference_names": [
     "_mm128_bitrev_epi8",
     "_mm128_mask_bitrev_epi8",
@@ -37413,7 +37481,7 @@
     "_mm_xor_epi32",
     "_mm_xor_epi64"
   ],
-  "reference_names": 6169,
+  "reference_names": 6173,
   "schema": 1,
   "scope": [
     "xmmintrin.h",
@@ -37427,10 +37495,11 @@
     "wmmintrin.h",
     "shaintrin.h",
     "sha512intrin.h",
+    "f16cintrin.h",
     "fmaintrin.h",
     "avx512fintrin.h",
     "lcccsimd.h"
   ],
   "status": "inventory-only; no instruction/manual/runtime sign-off implied",
-  "unique_names": 1998
+  "unique_names": 2002
 }

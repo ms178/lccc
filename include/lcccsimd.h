@@ -1574,23 +1574,6 @@ void * __lccc_simd256_ps_vcvtdq2pd256(long, __m128i __a);
 static __inline__ __attribute__((__always_inline__, __artificial__)) __m256d _mm256_cvtepi32_pd(__m128i __a)
 { return __CCC_M256D_FROM_BUILTIN(__lccc_simd256_ps_vcvtdq2pd256(0, __a)); }
 
-/* F16C (<f16cintrin.h>). vcvtph2ps widens the four low halves exactly.
- * vcvtps2ph rounds each float under an imm8 that is a builtin immediate,
- * so these two are macros, like _mm_blend_ps. */
-__m128 __lccc_simd128_ps_cvtph2ps128(long, __m128i __a);
-static __inline__ __attribute__((__always_inline__, __artificial__)) __m128 _mm_cvtph_ps(__m128i __a)
-{ return __CCC_M128_FROM_NATIVE(__lccc_simd128_ps_cvtph2ps128(0, __a)); }
-
-void * __lccc_simd256_ps_vcvtph2ps256(long, __m128i __a);
-static __inline__ __attribute__((__always_inline__, __artificial__)) __m256 _mm256_cvtph_ps(__m128i __a)
-{ return __CCC_M256_FROM_BUILTIN(__lccc_simd256_ps_vcvtph2ps256(0, __a)); }
-
-__m128i __lccc_simd128_ps_cvtps2ph128(long, __m128 __a);
-#define _mm_cvtps_ph(__a, __imm) __CCC_M128I_FROM_NATIVE(__lccc_simd128_ps_cvtps2ph128(__imm, __a))
-
-void * __lccc_simd256_ps_vcvtps2ph256(long, __m256 __a);
-#define _mm256_cvtps_ph(__a, __imm) __CCC_M128I_FROM_BUILTIN(__lccc_simd256_ps_vcvtps2ph256(__imm, __a))
-
 void * __lccc_simd256_ps_vcvtpd2ps256(long, __m256d __a);
 static __inline__ __attribute__((__always_inline__, __artificial__)) __m128 _mm256_cvtpd_ps(__m256d __a)
 { return __CCC_M128_FROM_BUILTIN(__lccc_simd256_ps_vcvtpd2ps256(0, __a)); }
@@ -1634,6 +1617,23 @@ static __inline__ __attribute__((__always_inline__, __artificial__)) __m256i _mm
 void * __lccc_simd512_ps_vcvttpd2dq512(long, __m512d __a);
 static __inline__ __attribute__((__always_inline__, __artificial__)) __m256i _mm512_cvttpd_epi32(__m512d __a)
 { return __CCC_M256I_FROM_BUILTIN(__lccc_simd512_ps_vcvttpd2dq512(0, __a)); }
+
+/* F16C (<f16cintrin.h>). vcvtph2ps widens the four low halves exactly.
+ * vcvtps2ph rounds each float under an imm8 that is a builtin immediate,
+ * so these two are macros, like _mm_blend_ps. */
+__m128 __lccc_simd128_ps_cvtph2ps128(long, __m128i __a);
+static __inline__ __attribute__((__always_inline__, __artificial__)) __m128 _mm_cvtph_ps(__m128i __a)
+{ return __CCC_M128_FROM_NATIVE(__lccc_simd128_ps_cvtph2ps128(0, __a)); }
+
+void * __lccc_simd256_ps_vcvtph2ps256(long, __m128i __a);
+static __inline__ __attribute__((__always_inline__, __artificial__)) __m256 _mm256_cvtph_ps(__m128i __a)
+{ return __CCC_M256_FROM_BUILTIN(__lccc_simd256_ps_vcvtph2ps256(0, __a)); }
+
+__m128i __lccc_simd128_ps_cvtps2ph128(long, __m128 __a);
+#define _mm_cvtps_ph(__a, __imm) __CCC_M128I_FROM_NATIVE(__lccc_simd128_ps_cvtps2ph128(__imm, __a))
+
+void * __lccc_simd256_ps_vcvtps2ph256(long, __m256 __a);
+#define _mm256_cvtps_ph(__a, __imm) __CCC_M128I_FROM_BUILTIN(__lccc_simd256_ps_vcvtps2ph256(__imm, __a))
 
 __m128 __lccc_simd128_ps_sqrtss128(long, __m128 __a);
 static __inline__ __attribute__((__always_inline__, __artificial__)) __m128 _mm_sqrt_ss(__m128 __a)
