@@ -2369,20 +2369,20 @@ jobs:
     # to GCC 16.2's result, with and without optimization; where GCC wants a
     # constant, lccc is given a value and has to say so or be right; and GNU
     # as has to take the assembly lccc writes for the tests.
+    # The immediate-range form of the same contract: each out-of-range call is
+    # refused on its own line, and the largest legal value of each width
+    # compiles (tests/regression/check_immediate_range_diagnostics.sh).
     - name: Self-test the intrinsic value differential
-      run: python3 -m unittest tests.corpus.test_x86_intrinsic_values
+      env:
+        CCC: target/fastbuild/lccc
+      run: |
+        python3 -m unittest tests.corpus.test_x86_intrinsic_values
+        bash tests/regression/check_immediate_range_diagnostics.sh
     - name: Verify the values of the x86 intrinsics against GCC 16.2
       run: >-
         python3 scripts/x86_intrinsic_values.py --check --lccc target/fastbuild/lccc
         --gcc "${{ steps.gcc162.outputs.bin }}"
         --as "$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/as"
-    # The values check above refuses an out-of-range immediate only where the
-    # oracle places it; this is the self-contained form: each refusal is on the
-    # line of its call, and the largest legal value of each width compiles.
-    - name: Verify the immediate ranges of the AVX-512 lane intrinsics
-      env:
-        CCC: target/fastbuild/lccc
-      run: bash tests/regression/check_immediate_range_diagnostics.sh
     - name: Directive-legality matrix
       run: |
         set -euo pipefail
