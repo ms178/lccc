@@ -13867,6 +13867,152 @@ def _standalone_ld_flags_test(args, oracles):
     return results
 
 
+def _nested_response_files_test(args, _oracles):
+    """GNU ld expands nested @files in place, as libiberty/argv.c specifies."""
+    name = "nested_response_files"
+    lccc_ld = os.path.join(os.path.dirname(args.lccc), "lccc-ld")
+    if not os.path.exists(lccc_ld):
+        return Result(name, "SKIP", "lccc-ld not built")
+    bfd_ld = (os.environ.get("LCCC_BFD_LD") or shutil.which("ld.bfd")
+              or shutil.which("ld"))
+    if not bfd_ld:
+        return Result(name, "SKIP", "GNU ld oracle not found")
+
+    td = tempfile.mkdtemp(prefix="lnk.response.")
+    try:
+        _write(td, "entry.s", textwrap.dedent(r"""
+            .text
+            .globl _start
+            .type _start,@function
+        _start:
+            mov $60, %eax
+            xor %edi, %edi
+            syscall
+            .size _start, .-_start
+            .section .note.GNU-stack,"",@progbits
+        """))
+        assembled = sh([CC, "-c", "entry.s", "-o", "entry object.o"], cwd=td)
+        if assembled.returncode:
+            return Result(name, "FAIL", "fixture assembly failed: "
+                          + assembled.stderr.decode(errors="replace")[:300])
+
+        _write(td, "inner.rsp", '"entry object.o"\n')
+        for who, linker in (("bfd", bfd_ld), ("lccc", lccc_ld)):
+            rsp = f"{who}.rsp"
+            output = f"{who} output"
+            _write(td, rsp, f'@inner.rsp -static -e _start -o "{output}"\n')
+            linked = sh([linker, f"@{rsp}"], cwd=td)
+            if linked.returncode:
+                return Result(name, "FAIL",
+                              f"{who} nested response-file link failed: "
+                              + linked.stderr.decode(errors="replace")[:400])
+            image = os.path.join(td, output)
+            if not os.path.isfile(image):
+                return Result(name, "FAIL", f"{who} did not create {output!r}")
+            ran = sh([image], cwd=td)
+            if ran.returncode != 0:
+                return Result(name, "FAIL", f"{who} image exited {ran.returncode}: "
+                              + ran.stderr.decode(errors="replace")[:200])
+        return Result(name, "PASS")
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def _icf_argument_validation_test(args, _oracles):
+    """The supported --icf option needs a mode and rejects prefix lookalikes."""
+    name = "icf_argument_validation"
+    lccc_ld = os.path.join(os.path.dirname(args.lccc), "lccc-ld")
+    if not os.path.exists(lccc_ld):
+        return Result(name, "SKIP", "lccc-ld not built")
+
+    td = tempfile.mkdtemp(prefix="lnk.icf-arguments.")
+    try:
+        _write(td, "entry.s", textwrap.dedent(r"""
+            .text
+            .globl _start
+            .type _start,@function
+        _start:
+            mov $60, %eax
+            xor %edi, %edi
+            syscall
+            .size _start, .-_start
+            .section .note.GNU-stack,"",@progbits
+        """))
+        assembled = sh([CC, "-c", "entry.s", "-o", "entry.o"], cwd=td)
+        if assembled.returncode:
+            return Result(name, "FAIL", "fixture assembly failed: "
+                          + assembled.stderr.decode(errors="replace")[:300])
+
+        base = ["entry.o", "-static", "-e", "_start", "-o", "out"]
+        missing = sh([lccc_ld, *base, "--icf"], cwd=td)
+        if missing.returncode == 0:
+            return Result(name, "FAIL", "--icf without a mode was accepted")
+        missing_err = missing.stderr.decode(errors="replace")
+        if "--icf needs an argument" not in missing_err:
+            return Result(name, "FAIL", "--icf did not report a missing mode: "
+                          + missing_err[:300])
+
+        typo = sh([lccc_ld, *base, "--fatal-warnings", "--icfx"], cwd=td)
+        if typo.returncode == 0:
+            return Result(name, "FAIL", "--icfx was mistaken for --icf")
+        return Result(name, "PASS")
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def _missing_linker_arguments_test(args, _oracles):
+    """A required option value must not be silently discarded by lccc-ld."""
+    name = "missing_linker_option_arguments"
+    lccc_ld = os.path.join(os.path.dirname(args.lccc), "lccc-ld")
+    if not os.path.exists(lccc_ld):
+        return Result(name, "SKIP", "lccc-ld not built")
+    bfd_ld = (os.environ.get("LCCC_BFD_LD") or shutil.which("ld.bfd")
+              or shutil.which("ld"))
+    if not bfd_ld:
+        return Result(name, "SKIP", "GNU ld oracle not found")
+
+    # GNU ld 2.47 rejects each bare option below with a non-zero status. The
+    # old lccc-ld argument loop silently dropped several and emitted an image.
+    required = (
+        "--entry", "--wrap", "-rpath", "-soname", "-Map", "--version-script",
+        "-L", "-l", "-z", "--sysroot", "-u", "--exclude-libs", "--hash-style",
+        "-plugin", "-plugin-opt", "--sort-section", "--section-ordering-file",
+    )
+    td = tempfile.mkdtemp(prefix="lnk.missing-option.")
+    try:
+        _write(td, "entry.s", textwrap.dedent(r"""
+            .text
+            .globl _start
+            .type _start,@function
+        _start:
+            mov $60, %eax
+            xor %edi, %edi
+            syscall
+            .size _start, .-_start
+            .section .note.GNU-stack,"",@progbits
+        """))
+        assembled = sh([CC, "-c", "entry.s", "-o", "entry.o"], cwd=td)
+        if assembled.returncode:
+            return Result(name, "FAIL", "fixture assembly failed: "
+                          + assembled.stderr.decode(errors="replace")[:300])
+
+        problems = []
+        for index, option in enumerate(required):
+            base = ["entry.o", "-static", "-e", "_start"]
+            ref = sh([bfd_ld, *base, "-o", f"bfd-{index}", option], cwd=td)
+            if ref.returncode == 0:
+                problems.append(f"GNU ld unexpectedly accepted missing value for {option}")
+            ours = sh([lccc_ld, *base, "-o", f"lccc-{index}", option], cwd=td)
+            if ours.returncode == 0:
+                problems.append(f"lccc-ld accepted missing value for {option}")
+            elif "needs an argument" not in ours.stderr.decode(errors="replace"):
+                problems.append(f"{option}: lccc-ld failed without a missing-argument "
+                                f"diagnostic: {ours.stderr.decode(errors='replace')[:180]!r}")
+        return Result(name, "FAIL" if problems else "PASS", "; ".join(problems)[:800])
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def _i686_debug_gotoff_test(args, oracles):
     name = "i686_debug_gotoff"
     ld = os.path.join(os.path.dirname(args.lccc), "lccc-ld")
@@ -14089,6 +14235,11 @@ def _registry(args, oracles):
         group(("lccc_ld_default_search_path_x86_64", "lccc_ld_default_search_path_i386",
                "lccc_ld_new_dtags_x86_64", "lccc_ld_new_dtags_i386"),
               _standalone_ld_flags_test, "dynamic", "i386"),
+        one("nested_response_files", _nested_response_files_test, "driver", "inputs"),
+        one("missing_linker_option_arguments", _missing_linker_arguments_test,
+            "driver", "options", "diagnostics"),
+        one("icf_argument_validation", _icf_argument_validation_test,
+            "driver", "options", "diagnostics"),
         group(("pltoff_library_variable_exec", "pltoff_library_variable_shared",
                "pie_absolute32_refused", "driver_pie_startfiles",
                "as_needed_dropped_library_exports_nothing"),

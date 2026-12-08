@@ -109,69 +109,114 @@ pub fn extract_flat_binary_from_elf(elf: &[u8]) -> Result<Vec<u8>, String> {
         2 => true,
         c => return Err(format!("--oformat=binary: unsupported ELF class {c}")),
     };
+    let header_len = if is_64 { 64 } else { 52 };
+    if elf.len() < header_len || elf[5] != 1 || elf[6] != 1 {
+        return Err("--oformat=binary: invalid ELF header".into());
+    }
+    let malformed = || "--oformat=binary: malformed ELF output".to_string();
     let r16 = |o: usize| -> Result<u16, String> {
-        elf.get(o..o + 2)
+        let end = o
+            .checked_add(2)
+            .ok_or_else(|| "--oformat=binary: truncated ELF header".to_string())?;
+        elf.get(o..end)
             .map(|b| u16::from_le_bytes([b[0], b[1]]))
             .ok_or_else(|| "--oformat=binary: truncated ELF header".into())
     };
     let r32 = |o: usize| -> Result<u32, String> {
-        elf.get(o..o + 4)
+        let end = o
+            .checked_add(4)
+            .ok_or_else(|| "--oformat=binary: truncated ELF header".to_string())?;
+        elf.get(o..end)
             .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
             .ok_or_else(|| "--oformat=binary: truncated ELF header".into())
     };
     let r64 = |o: usize| -> Result<u64, String> {
-        elf.get(o..o + 8)
+        let end = o
+            .checked_add(8)
+            .ok_or_else(|| "--oformat=binary: truncated ELF header".to_string())?;
+        elf.get(o..end)
             .map(|b| u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
             .ok_or_else(|| "--oformat=binary: truncated ELF header".into())
     };
 
+    let ehsize = usize::from(r16(if is_64 { 52 } else { 40 })?);
+    if r32(20)? != 1 || ehsize < header_len || ehsize > elf.len() {
+        return Err("--oformat=binary: invalid ELF header".into());
+    }
+    let to_usize = |value: u64| usize::try_from(value).map_err(|_| malformed());
     let (phoff, phentsize, phnum, shoff, shentsize, shnum) = if is_64 {
         (
-            r64(32)? as usize,
-            r16(54)? as usize,
-            r16(56)? as usize,
-            r64(40)? as usize,
-            r16(58)? as usize,
-            r16(60)? as usize,
+            to_usize(r64(32)?)?,
+            usize::from(r16(54)?),
+            usize::from(r16(56)?),
+            to_usize(r64(40)?)?,
+            usize::from(r16(58)?),
+            usize::from(r16(60)?),
         )
     } else {
         (
-            r32(28)? as usize,
-            r16(42)? as usize,
-            r16(44)? as usize,
-            r32(32)? as usize,
-            r16(46)? as usize,
-            r16(48)? as usize,
+            to_usize(u64::from(r32(28)?))?,
+            usize::from(r16(42)?),
+            usize::from(r16(44)?),
+            to_usize(u64::from(r32(32)?))?,
+            usize::from(r16(46)?),
+            usize::from(r16(48)?),
         )
     };
 
-    // Collect PT_LOAD segments: (file_off, filesz, vaddr, paddr)
+    // Collect PT_LOAD segments: (file_off, file_end, vaddr, paddr).
     let mut loads: Vec<(u64, u64, u64, u64)> = Vec::new();
-    if phoff != 0 && phentsize >= if is_64 { 56 } else { 32 } {
+    if phnum != 0 {
+        let min_phentsize = if is_64 { 56 } else { 32 };
+        if phoff == 0 || phentsize < min_phentsize {
+            return Err(malformed());
+        }
+        let table_size = phnum.checked_mul(phentsize).ok_or_else(malformed)?;
+        let table_end = phoff.checked_add(table_size).ok_or_else(malformed)?;
+        if table_end > elf.len() {
+            return Err(malformed());
+        }
         for i in 0..phnum {
-            let p = phoff + i * phentsize;
+            let p = phoff
+                .checked_add(i.checked_mul(phentsize).ok_or_else(malformed)?)
+                .ok_or_else(malformed)?;
             if r32(p)? != 1 {
                 continue; // PT_LOAD == 1
             }
-            let seg = if is_64 {
+            let (file_off, file_size, vaddr, paddr) = if is_64 {
                 (r64(p + 8)?, r64(p + 32)?, r64(p + 16)?, r64(p + 24)?)
             } else {
                 (
-                    r32(p + 4)? as u64,
-                    r32(p + 16)? as u64,
-                    r32(p + 8)? as u64,
-                    r32(p + 12)? as u64,
+                    u64::from(r32(p + 4)?),
+                    u64::from(r32(p + 16)?),
+                    u64::from(r32(p + 8)?),
+                    u64::from(r32(p + 12)?),
                 )
             };
-            loads.push(seg);
+            let file_end = file_off.checked_add(file_size).ok_or_else(malformed)?;
+            if file_end > elf.len() as u64 {
+                return Err(malformed());
+            }
+            loads.push((file_off, file_end, vaddr, paddr));
         }
     }
 
-    // Collect SHF_ALLOC non-NOBITS sections: (lma, file_off, size)
+    // Collect SHF_ALLOC non-NOBITS sections: (lma, file_off, size).
     let mut chunks: Vec<(u64, usize, usize)> = Vec::new();
-    if shoff != 0 && shentsize >= if is_64 { 64 } else { 40 } {
+    if shnum != 0 {
+        let min_shentsize = if is_64 { 64 } else { 40 };
+        if shoff == 0 || shentsize < min_shentsize {
+            return Err(malformed());
+        }
+        let table_size = shnum.checked_mul(shentsize).ok_or_else(malformed)?;
+        let table_end = shoff.checked_add(table_size).ok_or_else(malformed)?;
+        if table_end > elf.len() {
+            return Err(malformed());
+        }
         for i in 1..shnum {
-            let s = shoff + i * shentsize;
+            let s = shoff
+                .checked_add(i.checked_mul(shentsize).ok_or_else(malformed)?)
+                .ok_or_else(malformed)?;
             let sh_type = r32(s + 4)?;
             if sh_type == 0 || sh_type == 8 {
                 continue; // SHT_NULL or SHT_NOBITS
@@ -180,22 +225,31 @@ pub fn extract_flat_binary_from_elf(elf: &[u8]) -> Result<Vec<u8>, String> {
                 (r64(s + 8)?, r64(s + 16)?, r64(s + 24)?, r64(s + 32)?)
             } else {
                 (
-                    r32(s + 8)? as u64,
-                    r32(s + 12)? as u64,
-                    r32(s + 16)? as u64,
-                    r32(s + 20)? as u64,
+                    u64::from(r32(s + 8)?),
+                    u64::from(r32(s + 12)?),
+                    u64::from(r32(s + 16)?),
+                    u64::from(r32(s + 20)?),
                 )
             };
             if flags & 0x2 == 0 || size == 0 {
                 continue; // not SHF_ALLOC or empty
             }
-            let lma = loads
+            let section_end = off.checked_add(size).ok_or_else(malformed)?;
+            addr.checked_add(size).ok_or_else(malformed)?;
+            if section_end > elf.len() as u64 {
+                return Err("--oformat=binary: section extends past end of ELF file".into());
+            }
+            let lma = if let Some(&(_, _, va, pa)) = loads
                 .iter()
-                .find(|&&(fo, fsz, _, _)| off >= fo && off.saturating_add(size) <= fo + fsz)
-                .map_or(addr, |&(_, _, va, pa)| {
-                    pa.wrapping_add(addr.wrapping_sub(va))
-                });
-            chunks.push((lma, off as usize, size as usize));
+                .find(|&&(file_start, file_end, _, _)| off >= file_start && section_end <= file_end)
+            {
+                let delta = addr.checked_sub(va).ok_or_else(malformed)?;
+                pa.checked_add(delta).ok_or_else(malformed)?
+            } else {
+                addr
+            };
+            lma.checked_add(size).ok_or_else(malformed)?;
+            chunks.push((lma, to_usize(off)?, to_usize(size)?));
         }
     }
 
@@ -204,25 +258,34 @@ pub fn extract_flat_binary_from_elf(elf: &[u8]) -> Result<Vec<u8>, String> {
     }
     chunks.sort_by_key(|&(lma, _, _)| lma);
     let min_lma = chunks[0].0;
-    let max_end = chunks
-        .iter()
-        .map(|&(lma, _, sz)| lma.saturating_add(sz as u64))
-        .max()
-        .unwrap_or(min_lma);
-    let total_len = usize::try_from(max_end - min_lma)
+    let mut max_end = min_lma;
+    for &(lma, _, size) in &chunks {
+        let size = u64::try_from(size).map_err(|_| malformed())?;
+        let end = lma.checked_add(size).ok_or_else(malformed)?;
+        max_end = max_end.max(end);
+    }
+    let span = max_end.checked_sub(min_lma).ok_or_else(malformed)?;
+    let total_len = usize::try_from(span)
         .map_err(|_| "--oformat=binary: image span overflows host memory".to_string())?;
     if total_len > 512 * 1024 * 1024 {
         return Err(format!(
             "--oformat=binary: image span ({total_len} bytes) exceeds 512 MiB safety limit"
         ));
     }
-    let mut flat = vec![0u8; total_len];
+    let mut flat = Vec::new();
+    flat.try_reserve_exact(total_len)
+        .map_err(|_| "--oformat=binary: could not allocate flat image".to_string())?;
+    flat.resize(total_len, 0);
     for (lma, foff, sz) in chunks {
+        let file_end = foff.checked_add(sz).ok_or_else(malformed)?;
         let src = elf
-            .get(foff..foff + sz)
+            .get(foff..file_end)
             .ok_or_else(|| "--oformat=binary: section extends past end of ELF file".to_string())?;
-        let dst = (lma - min_lma) as usize;
-        flat[dst..dst + sz].copy_from_slice(src);
+        let dst = usize::try_from(lma.checked_sub(min_lma).ok_or_else(malformed)?)
+            .map_err(|_| "--oformat=binary: image span overflows host memory".to_string())?;
+        let dst_end = dst.checked_add(sz).ok_or_else(malformed)?;
+        let destination = flat.get_mut(dst..dst_end).ok_or_else(malformed)?;
+        destination.copy_from_slice(src);
     }
     Ok(flat)
 }
@@ -268,6 +331,51 @@ pub fn format_memory_usage_table(regions: &[(String, u64, u64)]) -> String {
         );
     }
     out
+}
+
+#[cfg(test)]
+mod flat_binary_tests {
+    use super::extract_flat_binary_from_elf;
+
+    fn elf64_header() -> Vec<u8> {
+        let mut elf = vec![0u8; 64];
+        elf[..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2; // ELFCLASS64
+        elf[5] = 1; // ELFDATA2LSB
+        elf[6] = 1; // EV_CURRENT
+        elf[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+        elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+        elf[52..54].copy_from_slice(&64u16.to_le_bytes());
+        elf
+    }
+
+    #[test]
+    fn wrapped_section_header_offset_is_rejected() {
+        let mut elf = elf64_header();
+        elf[40..48].copy_from_slice(&(u64::MAX - 63).to_le_bytes());
+        elf[58..60].copy_from_slice(&64u16.to_le_bytes());
+        elf[60..62].copy_from_slice(&2u16.to_le_bytes());
+
+        assert!(extract_flat_binary_from_elf(&elf).is_err());
+    }
+
+    #[test]
+    fn overflowing_section_address_is_rejected_without_panicking() {
+        let mut elf = elf64_header();
+        elf[40..48].copy_from_slice(&64u64.to_le_bytes());
+        elf[58..60].copy_from_slice(&64u16.to_le_bytes());
+        elf[60..62].copy_from_slice(&2u16.to_le_bytes());
+        elf.resize(208, 0);
+
+        let section = 128;
+        elf[section + 4..section + 8].copy_from_slice(&1u32.to_le_bytes()); // SHT_PROGBITS
+        elf[section + 8..section + 16].copy_from_slice(&2u64.to_le_bytes()); // SHF_ALLOC
+        elf[section + 16..section + 24].copy_from_slice(&(u64::MAX - 3).to_le_bytes());
+        elf[section + 24..section + 32].copy_from_slice(&192u64.to_le_bytes());
+        elf[section + 32..section + 40].copy_from_slice(&16u64.to_le_bytes());
+
+        assert!(extract_flat_binary_from_elf(&elf).is_err());
+    }
 }
 
 /// Diagnostic-only ELF inspection: does any `PT_LOAD` carry both `PF_W` and
