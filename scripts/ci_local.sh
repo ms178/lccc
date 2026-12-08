@@ -2569,6 +2569,7 @@ quotient_observations_benchmark() (
 )
 gate "quotient-observations-benchmark" slow quotient_observations_benchmark
 gate "llvm-scalar-logic" fast python3 tests/regression/check_llvm_scalar_logic.py
+gate "llvm-even-ne-parity" fast python3 tests/regression/check_llvm_even_ne_parity.py --gcc "${GCC16:-gcc-16}" --clang "${CLANG:-clang-23}"
 gate "llvm-bounded-shift-algebra" fast python3 tests/regression/check_llvm_bounded_shift_algebra.py
 gate "llvm-quotient-observation" fast python3 tests/regression/check_llvm_quotient_observation.py
 gate "llvm-ring-identities" fast python3 tests/regression/check_llvm_ring_identities.py
