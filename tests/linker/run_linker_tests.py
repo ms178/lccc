@@ -220,6 +220,19 @@ def sh(cmd, cwd=None, timeout=60, env=None):
         raise RuntimeError(f"{what} not found: {missing!r} ({exc}); "
                            "install/create it or skip this suite explicitly") from exc
 
+
+def _bfd_ld_oracle():
+    """Choose an installed GNU ld, ignoring stale configured paths.
+
+    CI may set LCCC_BFD_LD to a pinned tool under an optional cache prefix. A
+    non-empty but absent path must not mask the working ld.bfd/ld on PATH.
+    """
+    configured = os.environ.get("LCCC_BFD_LD")
+    if configured and os.path.isfile(configured) and os.access(configured, os.X_OK):
+        return configured
+    return shutil.which("ld.bfd") or shutil.which("ld")
+
+
 # ============================================================================
 # 1. SYMBOL RESOLUTION
 # ============================================================================
@@ -13873,8 +13886,7 @@ def _nested_response_files_test(args, _oracles):
     lccc_ld = os.path.join(os.path.dirname(args.lccc), "lccc-ld")
     if not os.path.exists(lccc_ld):
         return Result(name, "SKIP", "lccc-ld not built")
-    bfd_ld = (os.environ.get("LCCC_BFD_LD") or shutil.which("ld.bfd")
-              or shutil.which("ld"))
+    bfd_ld = _bfd_ld_oracle()
     if not bfd_ld:
         return Result(name, "SKIP", "GNU ld oracle not found")
 
@@ -13966,8 +13978,7 @@ def _missing_linker_arguments_test(args, _oracles):
     lccc_ld = os.path.join(os.path.dirname(args.lccc), "lccc-ld")
     if not os.path.exists(lccc_ld):
         return Result(name, "SKIP", "lccc-ld not built")
-    bfd_ld = (os.environ.get("LCCC_BFD_LD") or shutil.which("ld.bfd")
-              or shutil.which("ld"))
+    bfd_ld = _bfd_ld_oracle()
     if not bfd_ld:
         return Result(name, "SKIP", "GNU ld oracle not found")
 

@@ -2413,10 +2413,10 @@ jobs:
       run: env CCC=target/fastbuild/lccc CCC_I686=target/fastbuild/lccc-i686 CCC_ARM=target/fastbuild/lccc-arm CCC_RISCV=target/fastbuild/lccc-riscv python3 tests/regression/check_param_home_contracts.py
     - name: Fixture assembler selection contracts
       run: python3 tests/linker/test_fixture_assembler.py
-    # GCC's -fuse-ld=bfd does not discover the triplet-prefixed ld.bfd in the
-    # GAS 2.47 prefix. gotpcrel_edges needs that newer BFD oracle as a fallback;
-    # pass it explicitly so --strict does not turn the unavailable comparison
-    # into a skip.
+    # ensure_gas_247.sh configures with --disable-ld; its prefix supplies GAS
+    # and objdump, not the triplet-prefixed ld.bfd. Leave LCCC_BFD_LD unset so
+    # the suite discovers the installed GNU ld; gotpcrel_edges separately
+    # probes the conventional pinned BFD cache when it needs a newer oracle.
     - name: Linker test suite (lccc-ld vs GNU ld, x86-64 + i386)
       env:
         LCCC_I386_SCRATCH_ROOT: ${{ runner.temp }}/i386-linker-scratch
@@ -2426,35 +2426,9 @@ jobs:
         PATH="$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin:$PATH" \
         LCCC_REQUIRE_I386=1 \
         LCCC_RELOCS_TOOL="$HOME/.cache/lccc-kernel-tools/bin/relocs" \
-        LCCC_BFD_LD="$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/x86_64-linux-gnu-ld.bfd" \
           python3 tests/linker/run_linker_tests.py \
             --lccc target/fastbuild/lccc --strict -v \
             --json "$RUNNER_TEMP/linker-results.json"
-    - name: Surface linker test failures in Checks
-      if: always()
-      env:
-        LCCC_LINKER_RESULTS: ${{ runner.temp }}/linker-results.json
-      run: |
-        python3 - <<'PY'
-        import json
-        import os
-        import sys
-
-        path = os.environ["LCCC_LINKER_RESULTS"]
-        try:
-            with open(path, encoding="utf-8") as f:
-                rows = json.load(f)
-        except Exception as exc:
-            message = f"linker test result JSON unavailable: {type(exc).__name__}: {exc}"
-            print("::error title=Linker suite diagnostics::" + message.replace("%", "%25"))
-            sys.exit(0)  # The test step already owns the failure status.
-
-        for row in rows:
-            if row.get("status") in ("FAIL", "WARN", "SKIP"):
-                message = f"{row.get('status')} {row.get('name')}: {row.get('detail') or 'no detail'}"
-                message = message.replace("%", "%25").replace(chr(13), "%0D").replace(chr(10), "%0A")
-                print("::error title=Linker suite case::" + message)
-        PY
     needs:
     - build
   backend-b:
