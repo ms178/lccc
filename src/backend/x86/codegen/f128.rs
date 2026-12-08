@@ -362,8 +362,12 @@ impl X86Codegen {
     /// (trait method) and the i128 special-case paths in `emit_cast`.
     pub(super) fn emit_cast_instrs_x86(&mut self, from_ty: IrType, to_ty: IrType) {
         // Handle F128 (long double) casts specially using x87 FPU instructions.
+        // The F128 arms below rewrite %rax (the x87 spill round-trip ends with
+        // the result bits in %rax), so each one drops the accumulator's claim
+        // exactly as `emit_generic_cast` does for the arms it handles.
         if to_ty == IrType::F128 && !from_ty.is_float() {
             self.emit_int_to_f128_cast(from_ty);
+            self.state.reg_cache.invalidate_acc();
             return;
         }
         if from_ty == IrType::F128 && !to_ty.is_float() {
@@ -382,12 +386,14 @@ impl X86Codegen {
         }
         if from_ty == IrType::F128 && to_ty == IrType::F32 {
             self.emit_f128_to_f32_cast();
+            self.state.reg_cache.invalidate_acc();
             return;
         }
         if from_ty == IrType::F32 && to_ty == IrType::F128 {
             self.state.emit("    movd %eax, %xmm0");
             self.state.emit("    cvtss2sd %xmm0, %xmm0");
             self.state.emit("    movq %xmm0, %rax");
+            self.state.reg_cache.invalidate_acc();
             return;
         }
         // F64 <-> F128 falls through to Noop since F128 is stored as f64 bit-pattern.
@@ -475,7 +481,27 @@ impl X86Codegen {
 
     /// Dispatch on classify_cast() for non-F128 cast kinds.
     fn emit_generic_cast(&mut self, from_ty: IrType, to_ty: IrType) {
-        match classify_cast(from_ty, to_ty) {
+        let kind = classify_cast(from_ty, to_ty);
+        // Every arm that emits instructions rewrites %rax in place: the result
+        // (or a widened source) replaces the value that the accumulator's claim
+        // refers to. Such a claim, set by `emit_load_operand` / `operand_to_rax`,
+        // must not survive the cast, or a later read sources the new %rax as
+        // that value (the `acc_has_verified` shadow-epoch assertion). The
+        // invalidation is structural here, so no arm can omit it. Arms that
+        // leave %rax untouched keep the claim: a value-preserving cast costs
+        // no reload.
+        let rewrites_rax = !matches!(
+            kind,
+            CastKind::Noop
+                | CastKind::UnsignedToSignedSameSize { .. }
+                | CastKind::SignedToF128 { .. }
+                | CastKind::UnsignedToF128 { .. }
+                | CastKind::F128ToSigned { .. }
+                | CastKind::F128ToUnsigned { .. }
+                | CastKind::FloatToF128 { .. }
+                | CastKind::F128ToFloat { .. }
+        );
+        match kind {
             CastKind::Noop | CastKind::UnsignedToSignedSameSize { .. } => {}
 
             CastKind::FloatToSigned { from_f64 } | CastKind::FloatToUnsigned { from_f64, .. } => {
@@ -488,7 +514,11 @@ impl X86Codegen {
             }
 
             CastKind::SignedToFloat { to_f64, from_ty } => {
-                self.emit_sign_extend_to_rax(from_ty);
+                // `cvtsi2ss`/`cvtsi2sd` in their L form read %eax, so an I32
+                // source needs no widening: the `cltq` would be dead.
+                if from_ty != IrType::I32 {
+                    self.emit_sign_extend_to_rax(from_ty);
+                }
                 self.emit_int_to_float_conv(from_ty, to_f64);
             }
 
@@ -544,6 +574,9 @@ impl X86Codegen {
             | CastKind::F128ToUnsigned { .. }
             | CastKind::FloatToF128 { .. }
             | CastKind::F128ToFloat { .. } => {}
+        }
+        if rewrites_rax {
+            self.state.reg_cache.invalidate_acc();
         }
     }
 

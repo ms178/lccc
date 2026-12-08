@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Pure/mocked Callgrind orchestration; no compiler/program/Valgrind runs."""
 import hashlib
+import io
 import importlib.util
 from pathlib import Path
 import os
@@ -427,6 +428,43 @@ class ArgumentVectorContract(unittest.TestCase):
         with mock.patch.object(sys,'argv',['callgrind_ab.py']),self.assertRaises(SystemExit) as caught:
             cg.main(['mock-mine','mock-ref','--out-root','/tmp/lccc-cg-contract'])
         self.assertEqual(caught.exception.code,2)
+
+    def _usage_error(self,argv):
+        """Run the real `main` over `argv`; return argparse's exit status."""
+        with mock.patch.object(sys,'argv',['callgrind_ab.py']),\
+             mock.patch('sys.stderr',new_callable=io.StringIO),\
+             self.assertRaises(SystemExit) as caught:
+            cg.main(argv)
+        return caught.exception.code
+
+    def test_bench_name_in_option_slot_is_not_taken_as_the_option_string(self):
+        # `mine ref fib` has no option string. Rewriting `fib` into `--opt=fib`
+        # ran the corpus with `fib` as the flags and no benchmark at all.
+        self.assertEqual(self._usage_error(['mock-mine','mock-ref','fib','--out-root','/tmp/lccc-cg-contract']),2)
+
+    def test_double_dash_in_option_slot_is_reported_not_crashed(self):
+        # `mine ref -- fib` used to become `--opt=--`, and `shlex.split` then
+        # received a list and raised AttributeError instead of usage.
+        self.assertEqual(self._usage_error(['mock-mine','mock-ref','--','fib','--out-root','/tmp/lccc-cg-contract']),2)
+
+    def test_abbreviated_own_option_in_option_slot_is_not_rewritten(self):
+        # `--heav` is an argparse abbreviation of `--heavy`; `mine ref --heav`
+        # must report the missing option string, not record `--heav` as opt.
+        self.assertEqual(self._usage_error(['mock-mine','mock-ref','--heav','fib','--out-root','/tmp/lccc-cg-contract']),2)
+
+    def test_help_in_option_slot_prints_help(self):
+        out=io.StringIO()
+        with mock.patch.object(sys,'argv',['callgrind_ab.py']),\
+             mock.patch('sys.stdout',out),self.assertRaises(SystemExit) as caught:
+            cg.main(['mock-mine','mock-ref','-h'])
+        self.assertEqual(caught.exception.code,0)
+        self.assertIn('--instrument-timeout',out.getvalue())
+
+    def test_abbreviation_of_own_option_is_honoured_after_explicit_opt(self):
+        doc=self.manifest_for(['mock-mine','mock-ref','--opt=-O2','--instr=7','fib'])
+        self.assertEqual(doc['opt'],'-O2')
+        self.assertEqual(doc['instrument_timeout_s'],7)
+        self.assertEqual(sorted(doc['results']),['fib'])
 
     def test_own_options_is_derived_from_the_parser_not_a_restatement(self):
         # `_OWN_OPTIONS` used to be a hand-written frozenset declared next to

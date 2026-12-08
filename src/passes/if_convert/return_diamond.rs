@@ -90,6 +90,9 @@ fn returned_value(block: &BasicBlock) -> Option<Operand> {
 pub(super) fn detect_return_diamond(ctx: &IfConvCtx<'_>, pred_idx: usize) -> Option<ReturnDiamond> {
     let func = ctx.func;
     let pred_block = &func.blocks[pred_idx];
+    if branch_reads_asm_goto_flag(ctx, pred_idx) {
+        return None;
+    }
     let Terminator::CondBranch {
         cond,
         true_label,

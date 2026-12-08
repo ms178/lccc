@@ -3391,6 +3391,10 @@ struct IfConvCtx<'a> {
     defs: FxHashMap<u32, Instruction>,
     /// Copy chains dest -> src.
     copy_of: FxHashMap<Value, Value>,
+    /// Blocks whose conditional branch the x86-64 backend fuses with an asm
+    /// goto's own `@cc` flags (see
+    /// [`crate::backend::generation::asm_goto_fused_branch_blocks`]).
+    asm_fused_branch_blocks: FxHashSet<BlockId>,
 }
 
 impl<'a> IfConvCtx<'a> {
@@ -3436,6 +3440,7 @@ impl<'a> IfConvCtx<'a> {
         IfConvCtx {
             func,
             label_to_idx,
+            asm_fused_branch_blocks: crate::backend::generation::asm_goto_fused_branch_blocks(func),
             preds: cfg.preds,
             dom,
             def_block,
@@ -4687,6 +4692,20 @@ fn walk_arm(
     Some(region)
 }
 
+/// Whether the branch ending block `pred_idx` is one the backend fuses with an
+/// asm goto's `@cc` flags. Every detector refuses it: a select on the flag
+/// stores it through the output object and reloads it (measured:
+/// `sete 0(%rsp); cmpb $0, 0(%rsp); cmovne`), where the fused `jcc` costs
+/// nothing. The set is the backend's own certification, so this gate and the
+/// emitted fusion cannot disagree. It is target-independent by construction:
+/// on targets without the fusion, the shape is niche (a single-output `@cc`
+/// asm goto feeding a load-and-branch), and the cost there is a missed select,
+/// never a miscompile.
+fn branch_reads_asm_goto_flag(ctx: &IfConvCtx<'_>, pred_idx: usize) -> bool {
+    ctx.asm_fused_branch_blocks
+        .contains(&ctx.func.blocks[pred_idx].label)
+}
+
 fn detect_diamond(ctx: &IfConvCtx<'_>, pred_idx: usize) -> Option<DiamondInfo> {
     detect_diamond_inner(ctx, pred_idx, false)
 }
@@ -4700,6 +4719,9 @@ fn detect_diamond_inner(
     let label_to_idx = &ctx.label_to_idx;
     let preds = &ctx.preds;
     let pred_block = &func.blocks[pred_idx];
+    if branch_reads_asm_goto_flag(ctx, pred_idx) {
+        return None;
+    }
 
     // Must end with a CondBranch
     let (cond, true_label, false_label) = match &pred_block.terminator {
@@ -4913,6 +4935,9 @@ fn detect_triangle_inner(
     let label_to_idx = &ctx.label_to_idx;
     let preds = &ctx.preds;
     let pred_block = &func.blocks[pred_idx];
+    if branch_reads_asm_goto_flag(ctx, pred_idx) {
+        return None;
+    }
 
     let (cond, true_label, false_label) = match &pred_block.terminator {
         Terminator::CondBranch {
@@ -8483,5 +8508,171 @@ mod decided_on_entry_tests {
         let before = format!("{f:?}");
         assert_eq!(if_convert_function(&mut f), 0);
         assert_eq!(format!("{f:?}"), before);
+    }
+}
+
+#[cfg(test)]
+mod asm_goto_flag_gate_tests {
+    use super::*;
+    use crate::backend::generation::asm_goto_fused_branch_blocks;
+    use crate::common::fx_hash::FxHashSet;
+    use crate::common::types::AddressSpace;
+    use crate::ir::reexports::IrConst;
+
+    fn fused(f: &IrFunction) -> FxHashSet<BlockId> {
+        asm_goto_fused_branch_blocks(f)
+    }
+    fn only(label: u32) -> FxHashSet<BlockId> {
+        [BlockId(label)].into_iter().collect()
+    }
+
+    fn block(label: u32, insts: Vec<Instruction>, term: Terminator) -> BasicBlock {
+        BasicBlock {
+            label: BlockId(label),
+            instructions: insts,
+            terminator: term,
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }
+    }
+    fn int(value: i32) -> Operand {
+        Operand::Const(IrConst::I32(value))
+    }
+    fn ret(value: Operand) -> Terminator {
+        Terminator::Return(Some(value))
+    }
+    /// The flag object: a one-byte stack slot the asm goto writes.
+    fn flag_slot() -> Instruction {
+        Instruction::Alloca {
+            dest: Value(1),
+            ty: IrType::U8,
+            size: 1,
+            align: 1,
+            volatile: false,
+            semantic_volatile: false,
+        }
+    }
+    /// `asm goto("testl %1, %1; jz %l0" : "=@ccz"(flag) : "r"(x) : "cc" : label)`.
+    /// The fall-through edge reads `flag` and branches on it, as the x86-64
+    /// backend requires to fuse the branch.
+    fn asm_goto_flag(label: u32) -> Instruction {
+        Instruction::InlineAsm {
+            template: "testl %1, %1; jz %l0".into(),
+            outputs: vec![("=@ccz".into(), Value(1), None)],
+            inputs: vec![("r".into(), Operand::Value(Value(2)), None)],
+            clobbers: vec!["cc".into()],
+            operand_types: vec![],
+            goto_labels: vec![("l".into(), BlockId(label))],
+            input_symbols: vec![],
+            seg_overrides: vec![],
+        }
+    }
+    fn flag_load() -> Instruction {
+        Instruction::Load {
+            dest: Value(3),
+            ptr: Value(1),
+            ty: IrType::U8,
+            seg_override: AddressSpace::Default,
+            volatile: false,
+        }
+    }
+    fn param_x() -> Instruction {
+        Instruction::ParamRef {
+            dest: Value(2),
+            param_idx: 0,
+            ty: IrType::U32,
+        }
+    }
+
+    /// `if (flag) return 1; return 0;` with the flag produced by the asm goto
+    /// (`asm == true`) or by a plain load of the same slot (control).
+    fn return_form(asm: bool) -> IrFunction {
+        let mut f = IrFunction::new("ret_form".into(), IrType::I32, vec![], false);
+        f.next_value_id = 10;
+        let entry = if asm {
+            vec![flag_slot(), param_x(), asm_goto_flag(2)]
+        } else {
+            vec![flag_slot(), param_x(), flag_load()]
+        };
+        f.blocks = vec![
+            block(0, entry, Terminator::Branch(BlockId(1))),
+            block(
+                1,
+                if asm { vec![flag_load()] } else { vec![] },
+                Terminator::CondBranch {
+                    cond: Operand::Value(Value(3)),
+                    true_label: BlockId(3),
+                    false_label: BlockId(4),
+                },
+            ),
+            block(2, vec![], ret(int(9))),
+            block(3, vec![], ret(int(1))),
+            block(4, vec![], ret(int(0))),
+        ];
+        f
+    }
+
+    /// `r = flag ? 1 : 0; return r;` joined by a phi: the merge converter's shape.
+    fn merge_form(asm: bool) -> IrFunction {
+        let mut f = IrFunction::new("merge_form".into(), IrType::I32, vec![], false);
+        f.next_value_id = 10;
+        let entry = if asm {
+            vec![flag_slot(), param_x(), asm_goto_flag(2)]
+        } else {
+            vec![flag_slot(), param_x(), flag_load()]
+        };
+        f.blocks = vec![
+            block(0, entry, Terminator::Branch(BlockId(1))),
+            block(
+                1,
+                if asm { vec![flag_load()] } else { vec![] },
+                Terminator::CondBranch {
+                    cond: Operand::Value(Value(3)),
+                    true_label: BlockId(3),
+                    false_label: BlockId(4),
+                },
+            ),
+            block(2, vec![], ret(int(9))),
+            block(3, vec![], Terminator::Branch(BlockId(5))),
+            block(4, vec![], Terminator::Branch(BlockId(5))),
+            block(
+                5,
+                vec![Instruction::Phi {
+                    dest: Value(6),
+                    ty: IrType::I32,
+                    incoming: vec![(int(1), BlockId(3)), (int(0), BlockId(4))],
+                }],
+                ret(Operand::Value(Value(6))),
+            ),
+        ];
+        f
+    }
+
+    #[test]
+    fn return_form_on_an_asm_goto_flag_keeps_its_branch() {
+        // The backend fuses this branch into the flag; a select would store
+        // the flag through the output object and reload it.
+        let mut f = return_form(true);
+        assert_eq!(fused(&f), only(1));
+        assert_eq!(if_convert_function(&mut f), 0);
+    }
+
+    #[test]
+    fn merge_form_on_an_asm_goto_flag_keeps_its_branch() {
+        let mut f = merge_form(true);
+        assert_eq!(fused(&f), only(1));
+        assert_eq!(if_convert_function(&mut f), 0);
+    }
+
+    #[test]
+    fn the_same_shapes_without_an_asm_goto_still_convert() {
+        // The gate must not be broader than the fusion: identical control flow
+        // from a plain load converts exactly as before.
+        let mut ret_control = return_form(false);
+        assert!(fused(&ret_control).is_empty());
+        assert_eq!(if_convert_function(&mut ret_control), 1);
+        let mut merge_control = merge_form(false);
+        assert!(fused(&merge_control).is_empty());
+        assert_eq!(if_convert_function(&mut merge_control), 1);
     }
 }

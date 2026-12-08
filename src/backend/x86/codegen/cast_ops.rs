@@ -129,8 +129,10 @@ impl X86Codegen {
             self.emit_zero_extend_to_rax(from_ty);
         } else if from_ty != IrType::I32 {
             // I32 needs no extension: the L-form conversion reads %eax
-            // directly (the cltq would be dead).
+            // directly (the cltq would be dead). Any other widening rewrites
+            // %rax in place; the source's accumulator claim does not survive.
             self.emit_sign_extend_to_rax(from_ty);
+            self.state.reg_cache.invalidate_acc();
         }
         self.emit_cvt_si2fp_from_rax(from_ty, to_f64, dst);
     }
@@ -733,8 +735,10 @@ impl X86Codegen {
                     // U8/U16/U32: zero-extend into %rax so a sign-extended
                     // narrow value in the source register (e.g. (double)
                     // (unsigned short)(short)-9) does not convert as negative
-                    // or huge in %eax/%rax.
+                    // or huge in %eax/%rax. The extension rewrites %rax, so the
+                    // accumulator's claim on the source ends here.
                     self.emit_zero_extend_to_rax(ft);
+                    self.state.reg_cache.invalidate_acc();
                     self.emit_cvt_si2fp_from_rax(ft, to_f64, "xmm0");
                     self.store_xmm_to(dest, "xmm0", to_ty);
                 }
@@ -1995,5 +1999,136 @@ mod zext_home_policy_tests {
             ),
             "a stale home must fall back to the reload path"
         );
+    }
+}
+
+#[cfg(test)]
+mod signed_to_float_accumulator_tests {
+    use super::*;
+
+    /// The source `v1` is parked in %rax, as `emit_load_operand` leaves it
+    /// before the generic cast runs. The `X86Codegen` constructor arms the
+    /// shadow-epoch validator, so every read of the claim below is checked.
+    fn parked_source(from: IrType) -> X86Codegen {
+        let mut cg = X86Codegen::new();
+        cg.value_types.insert(1, from);
+        cg.state.value_use_counts = vec![1; 4];
+        cg.state.park_acc(1, false);
+        cg
+    }
+
+    #[test]
+    fn sub_word_source_widening_drops_the_parked_claim() {
+        // `movsbq %al, %rax` rewrites the parked source's register. Before
+        // this fix the claim survived and the next read tripped the epoch
+        // assertion (`acc_has_verified`): the stale park was sourced as a
+        // live value. Both widths must release the claim.
+        for from in [IrType::I8, IrType::I16] {
+            for to in [IrType::F32, IrType::F64] {
+                let mut cg = parked_source(from);
+                cg.emit_cast_instrs_x86(from, to);
+                assert!(
+                    !cg.state.acc_has_verified(1, false),
+                    "{from:?}->{to:?}: parked claim survived an in-place widening"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn i32_source_needs_no_widening_for_the_l_form_conversion() {
+        // `cvtsi2ssl %eax` reads the low 32 bits itself: a `cltq` before it
+        // is dead, and it is what clobbered the parked source.
+        for to in [IrType::F32, IrType::F64] {
+            let mut cg = parked_source(IrType::I32);
+            cg.emit_cast_instrs_x86(IrType::I32, to);
+            let out = &cg.state.out.buf;
+            assert!(
+                !out.contains("cltq"),
+                "{to:?}: dead sign extension kept: {out}"
+            );
+            assert!(
+                out.contains("cvtsi2ssl %eax") || out.contains("cvtsi2sdl %eax"),
+                "{to:?}: {out}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_rax_rewriting_cast_drops_the_parked_claim() {
+        // `emit_generic_cast` invalidates after any arm that rewrites %rax.
+        // The widening and narrowing arms used to leave the claim intact.
+        for (from, to) in [
+            (IrType::I8, IrType::I64),
+            (IrType::I16, IrType::I64),
+            (IrType::I32, IrType::I64),
+            (IrType::U8, IrType::I64),
+            (IrType::U32, IrType::I64),
+            (IrType::I64, IrType::I32),
+            (IrType::F64, IrType::I32),
+            (IrType::F32, IrType::U64),
+            (IrType::I64, IrType::F128),
+            (IrType::I32, IrType::F128),
+            (IrType::F32, IrType::F128),
+        ] {
+            let mut cg = parked_source(from);
+            cg.emit_cast_instrs_x86(from, to);
+            assert!(
+                !cg.state.acc_has_verified(1, false),
+                "{from:?}->{to:?}: parked claim survived a %rax rewrite"
+            );
+        }
+    }
+
+    #[test]
+    fn value_preserving_casts_keep_the_parked_claim() {
+        // A cast that leaves %rax alone keeps the claim: dropping it would cost
+        // a reload with no correctness gain.
+        for (from, to) in [
+            (IrType::I64, IrType::I64),
+            (IrType::U32, IrType::I32),
+            (IrType::F64, IrType::F128),
+        ] {
+            let mut cg = parked_source(from);
+            cg.emit_cast_instrs_x86(from, to);
+            assert!(
+                cg.state.acc_has_verified(1, false),
+                "{from:?}->{to:?}: a value-preserving cast dropped the claim"
+            );
+        }
+    }
+
+    #[test]
+    fn unsigned_sub_word_to_float_drops_the_parked_claim() {
+        // The `try_emit_scalar_fp_cast` path zero-extends U8/U16/U32 in place
+        // (`movl %eax, %eax`) before the conversion. The claim must end there.
+        for from in [IrType::U8, IrType::U16, IrType::U32] {
+            for to in [IrType::F32, IrType::F64] {
+                let mut cg = parked_source(from);
+                let dest = Value(2);
+                cg.value_types.insert(2, to);
+                cg.try_emit_scalar_fp_cast(&dest, &Operand::Value(Value(1)), from, to);
+                assert!(
+                    !cg.state.acc_has_verified(1, false),
+                    "{from:?}->{to:?}: claim survived the zero extension"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn float_conversion_leaves_no_claim_on_the_overwritten_accumulator() {
+        // The conversion ends with the result bits in %rax (`movd %xmm0,
+        // %eax`) and the float store reads %xmm0, so nothing re-parks %rax.
+        for from in [IrType::I8, IrType::I16, IrType::I32, IrType::I64] {
+            for to in [IrType::F32, IrType::F64] {
+                let mut cg = parked_source(from);
+                cg.emit_cast_instrs_x86(from, to);
+                assert!(
+                    !cg.state.acc_has_verified(1, false),
+                    "{from:?}->{to:?}: claim outlived the rewrite of %rax"
+                );
+            }
+        }
     }
 }
