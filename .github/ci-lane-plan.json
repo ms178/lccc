@@ -2174,7 +2174,7 @@
     "frontend-b": {
       "group": "frontend",
       "mode": "steps",
-      "predicted_gate_seconds": 363.62,
+      "predicted_gate_seconds": 369.82,
       "shards": 3,
       "steps": [
         {
@@ -2334,8 +2334,8 @@
           "name": "Surface vector-extension codegen failures in annotations"
         },
         {
-          "measured_s": 7.0,
-          "name": "Scalar logic against GCC 16 and Clang 23.1.7"
+          "measured_s": 13.2,
+          "name": "Scalar logic and even-NE parity against GCC 16 and Clang 23.1.7"
         },
         {
           "measured_s": 5.0,

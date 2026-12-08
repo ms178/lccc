@@ -3204,7 +3204,8 @@ struct BinOpDef {
 /// `bittest`, `reassoc`, `cast`, `cast_ident`, `gep`, `cmp`, `select`, `ident`,
 /// `negneg`, `addneg`, `cast_narrow`, `cast_widen`, `cast_same`, `cast_mix`,
 /// `pack_extract`, `rotate_chain`, `widened_cond`, `zeroneg`, `negcast`,
-/// `notcast`, `booldiff`, `cmprange`, `cast_sign_range`, `rejoin`.
+/// `notcast`, `booldiff`, `cmprange`, `cast_sign_range`, `rejoin`,
+/// `ne_even_parity`.
 /// `zeroneg` (`0 - x` => `Neg`), `negcast` (a truncation distributes over a
 /// negate) and `notcast` (a truncation distributes over a complement) are the
 /// pieces of a narrow unary op; each is measured on its own by
@@ -3216,6 +3217,118 @@ fn simplify_skip(family: &str) -> bool {
         return false;
     }
     SKIP.split(',').any(|s| s.trim() == family)
+}
+
+/// `x != C` conjoined with `(x & 1) == 0` is exactly `(x != C) ^ (x & 1)`
+/// when `C` is even.  Equality to an even bit-pattern proves the low bit is
+/// zero, so the only possible rows are `(ne, low) = (0, 0)` (the excluded
+/// constant), `(1, 0)` (another even value), and `(1, 1)` (an odd value).
+/// The original conjunction and the XOR both return `0, 1, 0` on those rows.
+///
+/// This is deliberately a same-value, same-width, direct-constant matcher:
+/// it does not reason through casts, PHIs, arithmetic or arbitrary mask bits.
+/// The comparisons produce canonical 0/1 values, and the AND is exactly the
+/// low bit, so replacing the final boolean AND by this XOR preserves the
+/// existing result carrier and does not insert a new instruction.
+fn fold_ne_even_parity_guard(
+    dest: Value,
+    op: IrBinOp,
+    lhs: Operand,
+    rhs: Operand,
+    result_ty: IrType,
+    cmp_defs: &[Option<CmpDef>],
+    binop_defs: &[Option<BinOpDef>],
+) -> Option<Instruction> {
+    if simplify_skip("ne_even_parity")
+        || op != IrBinOp::And
+        || !result_ty.is_integer()
+        || result_ty.size() == 0
+        || result_ty.size() > 8
+    {
+        return None;
+    }
+
+    let const_bits = |value: Operand, bits: usize| -> Option<u64> {
+        let Operand::Const(c) = value else {
+            return None;
+        };
+        if !(1..=64).contains(&bits) {
+            return None;
+        }
+        let mask = u64::MAX >> (64 - bits);
+        c.to_i128().map(|value| value as u64 & mask)
+    };
+    let value_and_const = |a: Operand, b: Operand, bits: usize| {
+        if let (Operand::Value(value), Some(constant)) = (a, const_bits(b, bits)) {
+            Some((value, constant))
+        } else if let (Some(constant), Operand::Value(value)) = (const_bits(a, bits), b) {
+            Some((value, constant))
+        } else {
+            None
+        }
+    };
+
+    // The outer integer `&` is commutative. One input must be `x != C`; the
+    // other must be `((x & 1) == 0)`. Cmp results are defined as 0/1 in IR.
+    for (ne_operand, even_operand) in [(lhs, rhs), (rhs, lhs)] {
+        let Operand::Value(ne_value) = ne_operand else {
+            continue;
+        };
+        let Some(ne_cmp) = cmp_defs.get(ne_value.0 as usize).copied().flatten() else {
+            continue;
+        };
+        if ne_cmp.op != IrCmpOp::Ne || !ne_cmp.ty.is_integer() || ne_cmp.ty.size() > 8 {
+            continue;
+        }
+        let bits = ne_cmp.ty.size() as usize * 8;
+        let Some((base, constant)) = value_and_const(ne_cmp.lhs, ne_cmp.rhs, bits) else {
+            continue;
+        };
+        if constant & 1 != 0 {
+            continue;
+        }
+
+        let Operand::Value(even_value) = even_operand else {
+            continue;
+        };
+        let Some(even_cmp) = cmp_defs.get(even_value.0 as usize).copied().flatten() else {
+            continue;
+        };
+        if even_cmp.op != IrCmpOp::Eq || even_cmp.ty != ne_cmp.ty {
+            continue;
+        }
+        let masked = if const_bits(even_cmp.rhs, bits) == Some(0) {
+            even_cmp.lhs
+        } else if const_bits(even_cmp.lhs, bits) == Some(0) {
+            even_cmp.rhs
+        } else {
+            continue;
+        };
+        let Operand::Value(masked_value) = masked else {
+            continue;
+        };
+        let Some(masked_def) = binop_defs.get(masked_value.0 as usize).copied().flatten() else {
+            continue;
+        };
+        if masked_def.op != IrBinOp::And || masked_def.ty != ne_cmp.ty {
+            continue;
+        }
+        let Some((bit_base, mask)) = value_and_const(masked_def.lhs, masked_def.rhs, bits) else {
+            continue;
+        };
+        if bit_base != base || mask != 1 {
+            continue;
+        }
+
+        return Some(Instruction::BinOp {
+            dest,
+            op: IrBinOp::Xor,
+            lhs: Operand::Value(ne_value),
+            rhs: Operand::Value(masked_value),
+            ty: result_ty,
+        });
+    }
+    None
 }
 
 fn try_simplify_with_types(
@@ -3242,11 +3355,13 @@ fn try_simplify_with_types(
             lhs,
             rhs,
             ty,
-        } => fold_popcount_mask_to_parity(*dest, *op, lhs, rhs, *ty, unary_defs).or_else(|| {
-            simplify_binop(
-                *dest, *op, lhs, rhs, *ty, cast_defs, binop_defs, neg_defs, use_counts,
-            )
-        }),
+        } => fold_ne_even_parity_guard(*dest, *op, *lhs, *rhs, *ty, cmp_defs, binop_defs)
+            .or_else(|| fold_popcount_mask_to_parity(*dest, *op, lhs, rhs, *ty, unary_defs))
+            .or_else(|| {
+                simplify_binop(
+                    *dest, *op, lhs, rhs, *ty, cast_defs, binop_defs, neg_defs, use_counts,
+                )
+            }),
         Instruction::Cast {
             dest,
             src,
@@ -15973,3 +16088,7 @@ mod cast_narrowing_census_tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "simplify_even_parity_tests.rs"]
+mod even_ne_parity_tests;

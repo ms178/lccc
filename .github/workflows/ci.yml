@@ -1217,10 +1217,11 @@ jobs:
     # 376 s). The preamble above is byte-identical in every
     # shard; tests/regression/check_ci_lane_plan.py fails if a gate disappears,
     # is duplicated, or a shard drifts from this record.
-    - name: Scalar logic against GCC 16 and Clang 23.1.7
+    - name: Scalar logic and even-NE parity against GCC 16 and Clang 23.1.7
       run: |
         set -euo pipefail
         python3 tests/regression/check_llvm_scalar_logic.py
+        python3 tests/regression/check_llvm_even_ne_parity.py --gcc "${GCC16:-gcc-16}" --clang "${CLANG:-clang-23}"
         python3 tests/regression/check_llvm_bounded_shift_algebra.py
         python3 tests/regression/check_llvm_quotient_observation.py
     - name: a9987 salvage and SWAR cast soundness
