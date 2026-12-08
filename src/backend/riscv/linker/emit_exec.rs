@@ -39,7 +39,7 @@ const GP_SYMBOL: &str = "__global_pointer$";
 const PAGE_SIZE: u64 = 0x1000;
 const BASE_ADDR: u64 = 0x10000;
 
-const INTERP: &[u8] = b"/lib/ld-linux-riscv64-lp64d.so.1\0";
+pub(super) const INTERP: &[u8] = b"/lib/ld-linux-riscv64-lp64d.so.1\0";
 
 /// Emit a RISC-V ELF executable from pre-resolved linking state.
 ///
@@ -77,6 +77,7 @@ pub fn emit_executable(
     shared_lib_syms: &super::input::SharedLibSyms,
     rpath: Option<&(i64, String)>,
     is_static: bool,
+    interp: Option<&[u8]>,
     debug_sections: &mut debug::DebugSections,
     keep_symtab: bool,
     output_path: &str,
@@ -99,7 +100,12 @@ pub fn emit_executable(
     let got_plt_size = got_plt_entries as u64 * 8;
     let got_size = got.size();
 
-    let interp_size = if is_static { 0 } else { INTERP.len() as u64 };
+    let has_interpreter = !is_static && interp.is_some();
+    let interp_size = if has_interpreter {
+        interp.map_or(0, |bytes| bytes.len() as u64)
+    } else {
+        0
+    };
 
     let dynamic_size = if is_static {
         0
@@ -225,12 +231,12 @@ pub fn emit_executable(
         .is_some_and(|&i| !merged_sections[i].data.is_empty());
     let has_eh_frame_hdr = merged_map.contains_key(".eh_frame_hdr");
 
-    // Exactly the program headers GNU ld emits: PHDR, INTERP and DYNAMIC
+    // Exactly the program headers GNU ld emits: PHDR, optional INTERP and DYNAMIC
     // when dynamic; RISCV_ATTRIBUTES when the section exists; the RX LOAD
     // and, when anything is writable, the RW LOAD;
     // the NOTE groups; TLS; GNU_EH_FRAME with a header; GNU_STACK when the
     // inputs or the command line ask for one; RELRO.
-    let num_phdrs = 3 * u64::from(!is_static)
+    let num_phdrs = (2 * u64::from(!is_static) + u64::from(has_interpreter))
         + u64::from(has_riscv_attrs)
         + 1
         + u64::from(has_rw_segment)
@@ -1229,17 +1235,19 @@ pub fn emit_executable(
             phdr_size,
             8,
         );
-        write_phdr(
-            &mut elf,
-            PT_INTERP,
-            PF_R,
-            interp_offset,
-            interp_vaddr,
-            interp_vaddr,
-            interp_size,
-            interp_size,
-            1,
-        );
+        if has_interpreter {
+            write_phdr(
+                &mut elf,
+                PT_INTERP,
+                PF_R,
+                interp_offset,
+                interp_vaddr,
+                interp_vaddr,
+                interp_size,
+                interp_size,
+                1,
+            );
+        }
     }
 
     if has_riscv_attrs {
@@ -1367,8 +1375,10 @@ pub fn emit_executable(
         elf.extend_from_slice(&merged_sections[bi].data);
     }
     if !is_static {
-        pad_to(&mut elf, interp_offset as usize);
-        elf.extend_from_slice(INTERP);
+        if let Some(interp) = interp.filter(|_| has_interpreter) {
+            pad_to(&mut elf, interp_offset as usize);
+            elf.extend_from_slice(interp);
+        }
         pad_to(&mut elf, gnu_hash_offset as usize);
         elf.extend_from_slice(&gnu_hash_data);
         pad_to(&mut elf, dynsym_offset as usize);

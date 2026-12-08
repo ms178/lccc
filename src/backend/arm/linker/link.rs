@@ -15,7 +15,7 @@ use super::input::{
     load_file, load_file_as_needed, load_library_as_needed, resolve_lib, resolve_lib_prefer_shared,
 };
 use super::plt_got::create_plt_got;
-use super::types::GlobalSymbol;
+use super::types::{GlobalSymbol, INTERP};
 use crate::backend::linker_common;
 use linker_common::OutputSection;
 
@@ -432,6 +432,7 @@ pub fn link_builtin(
     if has_dynamic_syms && !is_static {
         // Create PLT/GOT for dynamic symbols
         let (plt_names, got_entries) = create_plt_got(&objects, &mut globals);
+        let interpreter = parsed_common.requested_interpreter(INTERP)?;
 
         // Emit dynamically-linked executable
         emit_dynamic_executable(
@@ -447,6 +448,7 @@ pub fn link_builtin(
             rpath.as_ref(),
             &pending_defsyms,
             parsed_common.strip_all,
+            interpreter.as_deref(),
         )
     } else {
         // Fall back to static emit
@@ -496,6 +498,7 @@ pub fn link_shared(
         objects.enable_warn_common();
     }
     let rpath = linker_common::rpath_dyn_entry(&parsed_args);
+    let interpreter = parsed_args.requested_interpreter(INTERP)?;
     let soname = parsed_args.soname.clone();
     let defsym_defs = parsed_args.defsym_defs.clone();
 
@@ -647,6 +650,7 @@ pub fn link_shared(
         rpath.as_ref(),
         &pending_defsyms,
         parsed_args.strip_all,
+        interpreter.as_deref(),
     )
 }
 

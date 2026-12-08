@@ -81,6 +81,10 @@ pub struct LinkerArgs {
     /// silently hard-wiring `/lib64/ld-linux-x86-64.so.2` makes an otherwise
     /// valid binary execute against the wrong libc.
     pub dynamic_linker: Option<String>,
+    /// Omit PT_INTERP while retaining dynamic tables and relocations
+    /// (`--no-dynamic-linker`).  A later `--dynamic-linker` re-enables the
+    /// interpreter, matching GNU ld's command-line ordering.
+    pub no_dynamic_linker: bool,
     /// `-soname=NAME`: DT_SONAME recorded in a shared library.
     pub soname: Option<String>,
     /// `--build-id[=STYLE]`: emit `.note.gnu.build-id`.
@@ -251,6 +255,24 @@ impl LinkerArgs {
             Some(missing) => Err(format!("cannot find {missing}: No such file or directory")),
             None => Ok(()),
         }
+    }
+
+    /// The interpreter bytes for a dynamic executable, or `None` when
+    /// `--no-dynamic-linker` suppresses PT_INTERP. `default` is the target ABI
+    /// path including its trailing NUL; a user-selected path gets one here.
+    pub fn requested_interpreter(&self, default: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        if self.no_dynamic_linker {
+            return Ok(None);
+        }
+        let Some(path) = self.dynamic_linker.as_deref() else {
+            return Ok(Some(default.to_vec()));
+        };
+        if path.is_empty() || path.as_bytes().contains(&0) {
+            return Err("invalid --dynamic-linker path".into());
+        }
+        let mut bytes = path.as_bytes().to_vec();
+        bytes.push(0);
+        Ok(Some(bytes))
     }
 
     /// Validate common option values (`--build-id`, `--image-base`, `-z max-page-size`
@@ -1280,15 +1302,19 @@ pub fn parse_linker_args(user_args: &[String]) -> LinkerArgs {
         } else if arg == "-Map" && i + 1 < args.len() {
             i += 1;
             result.map_path = Some(args[i].to_string());
+        } else if arg == "--no-dynamic-linker" {
+            result.no_dynamic_linker = true;
         } else if let Some(v) = arg.strip_prefix("--dynamic-linker=") {
             if !v.is_empty() {
                 result.dynamic_linker = Some(v.to_string());
+                result.no_dynamic_linker = false;
             }
         } else if arg == "--dynamic-linker" || arg == "-dynamic-linker" || arg == "-I" {
             if i + 1 < args.len() {
                 i += 1;
                 if !args[i].is_empty() {
                     result.dynamic_linker = Some(args[i].to_string());
+                    result.no_dynamic_linker = false;
                 }
             }
         } else if arg == "-static" {
@@ -1344,15 +1370,19 @@ pub fn parse_linker_args(user_args: &[String]) -> LinkerArgs {
             let mut j = 0;
             while j < parts.len() {
                 let part = parts[j];
-                if part == "--export-dynamic" || part == "-export-dynamic" || part == "-E" {
+                if part == "--no-dynamic-linker" {
+                    result.no_dynamic_linker = true;
+                } else if part == "--export-dynamic" || part == "-export-dynamic" || part == "-E" {
                     result.export_dynamic = true;
                 } else if let Some(v) = part.strip_prefix("--dynamic-linker=") {
                     if !v.is_empty() {
                         result.dynamic_linker = Some(v.to_string());
+                        result.no_dynamic_linker = false;
                     }
                 } else if let Some(v) = part.strip_prefix("-dynamic-linker=") {
                     if !v.is_empty() {
                         result.dynamic_linker = Some(v.to_string());
+                        result.no_dynamic_linker = false;
                     }
                 } else if (part == "--dynamic-linker" || part == "-dynamic-linker" || part == "-I")
                     && j + 1 < parts.len()
@@ -1360,6 +1390,7 @@ pub fn parse_linker_args(user_args: &[String]) -> LinkerArgs {
                     j += 1;
                     if !parts[j].is_empty() {
                         result.dynamic_linker = Some(parts[j].to_string());
+                        result.no_dynamic_linker = false;
                     }
                 } else if part.starts_with("-rpath-link") || part.starts_with("--rpath-link") {
                     // `-rpath-link DIR` only tells the linker where to find
@@ -1727,6 +1758,41 @@ mod map_arg_tests {
                 "argv={argv:?}"
             );
         }
+    }
+
+    #[test]
+    fn no_dynamic_linker_is_ordered_and_omits_only_the_interpreter() {
+        let default = b"/target/ld.so\0";
+        for (argv, expected) in [
+            (vec!["--no-dynamic-linker"], None),
+            (
+                vec!["--no-dynamic-linker", "--dynamic-linker=/tmp/ld.so"],
+                Some(b"/tmp/ld.so\0".as_slice()),
+            ),
+            (
+                vec!["--dynamic-linker=/tmp/ld.so", "--no-dynamic-linker"],
+                None,
+            ),
+            (vec!["-Wl,--no-dynamic-linker"], None),
+            (
+                vec!["-Wl,--no-dynamic-linker,--dynamic-linker,/tmp/ld.so"],
+                Some(b"/tmp/ld.so\0".as_slice()),
+            ),
+            (
+                vec!["-Wl,--dynamic-linker,/tmp/ld.so,--no-dynamic-linker"],
+                None,
+            ),
+        ] {
+            let parsed = parse_linker_args(&args(&argv));
+            let actual = parsed.requested_interpreter(default).unwrap();
+            assert_eq!(actual.as_deref(), expected, "argv={argv:?}");
+        }
+        assert_eq!(
+            parse_linker_args(&args(&["--no-dynamic-linker"]))
+                .requested_interpreter(default)
+                .unwrap(),
+            None
+        );
     }
 
     #[test]

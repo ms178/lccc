@@ -120,7 +120,7 @@ impl<'a> ExecExports<'a> {
 
 pub(super) fn emit_executable(
     objects: &[ElfObject],
-    interp: &[u8],
+    interp: Option<&[u8]>,
     globals: &mut FxHashMap<String, GlobalSymbol>,
     output_sections: &mut [OutputSection],
     section_map: &FxHashMap<(usize, usize), (usize, u64)>,
@@ -776,13 +776,14 @@ pub(super) fn emit_executable(
         0
     };
     // Static: PHDR, LOAD(ro), LOAD(text), LOAD(rodata), LOAD(rw), GNU_STACK, [TLS]
-    // Dynamic: PHDR, INTERP, LOAD(ro), LOAD(text), LOAD(rodata), LOAD(rw), DYNAMIC, GNU_STACK, [TLS]
+    // Dynamic: PHDR, [INTERP], LOAD(ro), LOAD(text), LOAD(rodata), LOAD(rw), DYNAMIC, GNU_STACK, [TLS]
+    let has_interpreter = !is_static && interp.is_some();
     let mut phdr_count: u64 = if is_static {
         if has_tls_sections { 7 } else { 6 }
     } else if has_tls_sections {
-        9
+        8 + has_interpreter as u64
     } else {
-        8
+        7 + has_interpreter as u64
     };
     if eh_frame_hdr_size > 0 {
         phdr_count += 1;
@@ -907,8 +908,8 @@ pub(super) fn emit_executable(
     let mut offset = 64 + phdr_total_size;
     let interp_offset = offset;
     let interp_addr = vaddr!(offset);
-    if !is_static {
-        offset += interp.len() as u64;
+    if has_interpreter {
+        offset += interp.expect("interpreter presence was counted").len() as u64;
     }
 
     offset = (offset + 7) & !7;
@@ -1654,8 +1655,10 @@ pub(super) fn emit_executable(
         // cross-references did not.  Assigning the index where the header is
         // counted makes that class of bug unrepresentable.
         let mut h = 1usize; // [0] = NULL
-        if !is_static {
+        if has_interpreter {
             h += 1; // .interp
+        }
+        if !is_static {
             if want_gnu_hash {
                 h += 1; // .gnu.hash
             }
@@ -2029,7 +2032,8 @@ pub(super) fn emit_executable(
         8,
     );
     ph += 56;
-    if !is_static {
+    if has_interpreter {
+        let interp = interp.expect("interpreter presence was counted");
         wphdr(
             &mut out,
             ph,
@@ -2271,8 +2275,11 @@ pub(super) fn emit_executable(
 
     // Dynamic linking sections (skipped for static executables)
     if !is_static {
-        // .interp
-        write_bytes(&mut out, interp_offset as usize, interp);
+        // .interp is independent of the dynamic tables: --no-dynamic-linker
+        // suppresses only the loader path, not PT_DYNAMIC or relocations.
+        if let Some(interp) = interp {
+            write_bytes(&mut out, interp_offset as usize, interp);
+        }
 
         // .gnu.hash - proper hash table so dynamic linker can find copy-reloc
         // symbols.  Gated on `want_gnu_hash`: at zero size it aliases
@@ -3819,20 +3826,22 @@ pub(super) fn emit_executable(
     write_shdr(&mut out, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     // Dynamic linking section headers (skipped for static executables)
     if !is_static {
-        // .interp
-        write_shdr(
-            &mut out,
-            get_shname(".interp"),
-            SHT_PROGBITS,
-            SHF_ALLOC,
-            interp_addr,
-            interp_offset,
-            interp.len() as u64,
-            0,
-            0,
-            1,
-            0,
-        );
+        // .interp is absent when --no-dynamic-linker was selected.
+        if let Some(interp) = interp {
+            write_shdr(
+                &mut out,
+                get_shname(".interp"),
+                SHT_PROGBITS,
+                SHF_ALLOC,
+                interp_addr,
+                interp_offset,
+                interp.len() as u64,
+                0,
+                0,
+                1,
+                0,
+            );
+        }
         // .gnu.hash
         if want_gnu_hash {
             write_shdr(

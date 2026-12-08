@@ -2675,6 +2675,361 @@ VERSION {
 """
 
 
+def _no_dynamic_linker_test(args, oracles):
+    """--no-dynamic-linker omits only PT_INTERP and `.interp`.
+
+    A no-libc-reference `_start` lets the no-interpreter image run directly,
+    while `-lc` keeps PT_DYNAMIC and dynamic section headers in the link. Check
+    GNU ld and lccc-ld for the no-interpreter case and for both option orders;
+    the last explicit `--dynamic-linker`/`--no-dynamic-linker` wins.
+    """
+    name = "no_dynamic_linker"
+    lccc_ld = os.path.abspath(os.path.join(os.path.dirname(args.lccc), "lccc-ld"))
+    bfd = shutil.which("ld.bfd") or shutil.which("ld")
+    if not os.path.exists(lccc_ld):
+        return Result(name, "SKIP", "no lccc-ld")
+    if not bfd:
+        return Result(name, "SKIP", "no GNU ld")
+
+    with tempfile.TemporaryDirectory(prefix=f"lnk.{name}.") as td:
+        source = os.path.join(td, "start.s")
+        obj = os.path.join(td, "start.o")
+        with open(source, "w") as f:
+            f.write(""".globl _start
+.type _start,@function
+_start:
+    mov $60, %rax
+    xor %rdi, %rdi
+    syscall
+.section .note.GNU-stack,\"\",@progbits
+""")
+        assembled = sh(["as", "-o", obj, source], cwd=td)
+        if assembled.returncode:
+            return Result(name, "SKIP", "could not assemble the x86-64 fixture")
+
+        cases = [
+            ("no-interpreter", ["--no-dynamic-linker"], False),
+            ("interpreter-reenabled", ["--no-dynamic-linker",
+                                        "--dynamic-linker=/fixture/ld.so"], True),
+            ("interpreter-disabled-last", ["--dynamic-linker=/fixture/ld.so",
+                                           "--no-dynamic-linker"], False),
+        ]
+
+        def link(linker, output, flags):
+            return sh([linker, "-o", output, "-e", "_start",
+                       "-L/usr/lib/x86_64-linux-gnu", *flags, obj, "-lc"], cwd=td)
+
+        def inspect(path):
+            with open(path, "rb") as f:
+                data = f.read()
+            phdrs = _elf_bytes_phdrs(data)
+            if phdrs is None:
+                return None, "not an ELF64 little-endian image"
+            sections = _elf_bytes_shdrs(data)
+            interp = next((s for s in sections if s[0] == ".interp"), None)
+            payload = data[interp[4]:interp[4] + interp[5]] if interp else None
+            return (phdrs, sections, payload), None
+
+        for suffix, flags, expect_interp in cases:
+            outputs = {}
+            for label, linker in (("bfd", bfd), ("lccc", lccc_ld)):
+                output = os.path.join(td, f"{suffix}.{label}")
+                result = link(linker, output, flags)
+                if result.returncode:
+                    return Result(name, "FAIL",
+                                  f"{label} {suffix} link failed: "
+                                  f"{result.stderr.decode(errors='replace')[-350:]}")
+                outputs[label] = output
+                parsed, error = inspect(output)
+                if error:
+                    return Result(name, "FAIL", f"{label} {suffix}: {error}")
+                phdrs, sections, payload = parsed
+                has_interp_phdr = any(p[0] == _PT_INTERP for p in phdrs)
+                has_dynamic_phdr = any(p[0] == _PT_DYNAMIC for p in phdrs)
+                has_dynamic_section = any(s[0] == ".dynamic" for s in sections)
+                has_interp_section = any(s[0] == ".interp" for s in sections)
+                if has_interp_phdr != expect_interp or has_interp_section != expect_interp:
+                    return Result(name, "FAIL",
+                                  f"{label} {suffix}: PT_INTERP={has_interp_phdr}, "
+                                  f".interp={has_interp_section}; expected {expect_interp}")
+                if not has_dynamic_phdr or not has_dynamic_section:
+                    return Result(name, "FAIL",
+                                  f"{label} {suffix}: PT_DYNAMIC/.dynamic was lost")
+                if expect_interp and payload != b"/fixture/ld.so\0":
+                    return Result(name, "FAIL",
+                                  f"{label} {suffix}: .interp payload is {payload!r}")
+
+            # The BFD and LCCC images must agree on the two headers whose
+            # presence this option is supposed to control/preserve.
+            for label, path in outputs.items():
+                parsed, _ = inspect(path)
+                phdrs, sections, _ = parsed
+                shape = (any(p[0] == _PT_INTERP for p in phdrs),
+                         any(p[0] == _PT_DYNAMIC for p in phdrs),
+                         any(s[0] == ".interp" for s in sections),
+                         any(s[0] == ".dynamic" for s in sections))
+                if shape != (expect_interp, True, expect_interp, True):
+                    return Result(name, "FAIL", f"{label} shape mismatch: {shape}")
+
+        run = sh([os.path.join(td, "no-interpreter.lccc")], cwd=td)
+        if run.returncode:
+            return Result(name, "FAIL",
+                          f"no-interpreter image failed to run: {run.returncode}")
+
+        cross_note = "x86-64"
+
+        # Exercise the i386 ELF32 emitter through the host binutils emulation.
+        as_cmd = shutil.which("as")
+        readelf_cmd = shutil.which("readelf")
+        supported_emulations = sh([bfd, "-V"], cwd=td) if bfd else None
+        if as_cmd and readelf_cmd and supported_emulations and \
+                "elf_i386" in supported_emulations.stdout.decode(errors="replace"):
+            dep32_src = os.path.join(td, "i386-dep.s")
+            dep32_obj = os.path.join(td, "i386-dep.o")
+            dep32_so = os.path.join(td, "libi386-dep.so")
+            start32_src = os.path.join(td, "i386-start.s")
+            start32_obj = os.path.join(td, "i386-start.o")
+            with open(dep32_src, "w") as f:
+                f.write(""".text
+.globl dep
+.type dep,@function
+dep:
+    ret
+""")
+            with open(start32_src, "w") as f:
+                f.write(""".text
+.globl _start
+.type _start,@function
+_start:
+    call dep
+    ret
+""")
+            dep_asm = sh([as_cmd, "--32", "-o", dep32_obj, dep32_src], cwd=td)
+            start_asm = sh([as_cmd, "--32", "-o", start32_obj, start32_src], cwd=td)
+            dep_link = sh([bfd, "-m", "elf_i386", "-shared", "-soname",
+                           "libi386-dep.so", "-o", dep32_so, dep32_obj], cwd=td)
+            if dep_asm.returncode == 0 and start_asm.returncode == 0 and \
+                    dep_link.returncode == 0:
+                i386_cases = [
+                    ("i386-no-interpreter", ["--no-dynamic-linker"], False),
+                    ("i386-interpreter-reenabled", ["--no-dynamic-linker",
+                                                     "--dynamic-linker=/fixture/ld.so"], True),
+                    ("i386-interpreter-disabled-last",
+                     ["--dynamic-linker=/fixture/ld.so", "--no-dynamic-linker"], False),
+                ]
+                for suffix, flags, expect_interp in i386_cases:
+                    shapes = {}
+                    for label in ("bfd", "lccc"):
+                        output = os.path.join(td, f"{suffix}.{label}")
+                        if label == "bfd":
+                            command = [bfd, "-m", "elf_i386", "-e", "_start",
+                                       *flags, "-o", output, start32_obj, dep32_so]
+                        else:
+                            command = [lccc_ld, "-m", "elf_i386", "-e", "_start",
+                                       *flags, "-o", output, start32_obj, dep32_so]
+                        result = sh(command, cwd=td)
+                        if result.returncode:
+                            return Result(name, "FAIL",
+                                          f"{label} {suffix} link failed: "
+                                          f"{result.stderr.decode(errors='replace')[-350:]}")
+                        inspected = sh([readelf_cmd, "-l", "-S", output], cwd=td)
+                        if inspected.returncode:
+                            return Result(name, "FAIL",
+                                          f"readelf {suffix} failed: "
+                                          f"{inspected.stderr.decode(errors='replace')[-250:]}")
+                        text = inspected.stdout.decode(errors="replace")
+                        shape = (
+                            any(line.lstrip().startswith("INTERP ")
+                                for line in text.splitlines()),
+                            any(line.lstrip().startswith("DYNAMIC ")
+                                for line in text.splitlines()),
+                            any(line.lstrip().startswith("[") and ".interp" in line.split()
+                                for line in text.splitlines()),
+                            any(line.lstrip().startswith("[") and ".dynamic" in line.split()
+                                for line in text.splitlines()),
+                        )
+                        if shape != (expect_interp, True, expect_interp, True):
+                            return Result(name, "FAIL",
+                                          f"{label} {suffix} ELF32 shape {shape}")
+                        if expect_interp and b"/fixture/ld.so" not in inspected.stdout:
+                            return Result(name, "FAIL",
+                                          f"{label} {suffix} interpreter path was not emitted")
+                        shapes[label] = shape
+                    if shapes["bfd"] != shapes["lccc"]:
+                        return Result(name, "FAIL",
+                                      f"i386 {suffix} disagrees with BFD: {shapes}")
+                cross_note += " and i386"
+            else:
+                cross_note += " (i386 smoke skipped: ELF32 assembler/emulation unavailable)"
+        else:
+            cross_note += " (i386 smoke skipped: ELF32 assembler/emulation unavailable)"
+
+        # Exercise the AArch64 emitter too when the runner has Clang/LLD. The
+        # fixture makes an ET_EXEC with a real dynamic dependency without
+        # needing an AArch64 runtime or cross libc; inspect its ELF headers,
+        # rather than trying to execute a foreign-architecture image. This
+        # pins the per-target PT_INTERP and .interp layout while ensuring the
+        # dynamic linker tables remain present.
+        clang = shutil.which("clang")
+        lld = shutil.which("ld.lld")
+        if clang and lld:
+            dep_src = os.path.join(td, "aarch64-dep.s")
+            dep_obj = os.path.join(td, "aarch64-dep.o")
+            dep_so = os.path.join(td, "libaarch64-dep.so")
+            start_src = os.path.join(td, "aarch64-start.s")
+            start_obj = os.path.join(td, "aarch64-start.o")
+            with open(dep_src, "w") as f:
+                f.write(""".text
+.globl dep
+.type dep,%function
+dep:
+    ret
+""")
+            with open(start_src, "w") as f:
+                f.write(""".text
+.globl _start
+.type _start,%function
+_start:
+    bl dep
+    ret
+""")
+            assembled = sh([clang, "--target=aarch64-linux-gnu", "-c", "-fPIC",
+                            "-o", dep_obj, dep_src], cwd=td)
+            if assembled.returncode == 0:
+                shared = sh([lld, "-shared", "-soname", "libaarch64-dep.so",
+                             "-o", dep_so, dep_obj], cwd=td)
+                assembled_start = sh([clang, "--target=aarch64-linux-gnu", "-c",
+                                      "-fPIC", "-o", start_obj, start_src], cwd=td)
+            else:
+                shared = assembled_start = None
+            if shared is not None and shared.returncode == 0 and \
+                    assembled_start is not None and assembled_start.returncode == 0:
+                cross_cases = [
+                    ("aarch64-no-interpreter", ["--no-dynamic-linker"], False),
+                    ("aarch64-interpreter-reenabled", ["--no-dynamic-linker",
+                                                       "--dynamic-linker=/fixture/ld.so"], True),
+                    ("aarch64-interpreter-disabled-last",
+                     ["--dynamic-linker=/fixture/ld.so", "--no-dynamic-linker"], False),
+                ]
+                for suffix, flags, expect_interp in cross_cases:
+                    output = os.path.join(td, suffix + ".lccc")
+                    result = sh([lccc_ld, "-m", "aarch64linux", "-e", "_start",
+                                 *flags, "-o", output, start_obj, dep_so], cwd=td)
+                    if result.returncode:
+                        return Result(name, "FAIL",
+                                      f"lccc {suffix} link failed: "
+                                      f"{result.stderr.decode(errors='replace')[-350:]}")
+                    with open(output, "rb") as f:
+                        data = f.read()
+                    phdrs = _elf_bytes_phdrs(data)
+                    sections = _elf_bytes_shdrs(data)
+                    if phdrs is None:
+                        return Result(name, "FAIL", f"{suffix}: invalid AArch64 ELF output")
+                    has_interp_phdr = any(p[0] == _PT_INTERP for p in phdrs)
+                    has_dynamic_phdr = any(p[0] == _PT_DYNAMIC for p in phdrs)
+                    interp = next((s for s in sections if s[0] == ".interp"), None)
+                    has_interp_section = interp is not None
+                    has_dynamic_section = any(s[0] == ".dynamic" for s in sections)
+                    if has_interp_phdr != expect_interp or \
+                            has_interp_section != expect_interp:
+                        return Result(name, "FAIL",
+                                      f"{suffix}: PT_INTERP={has_interp_phdr}, "
+                                      f".interp={has_interp_section}; expected {expect_interp}")
+                    if not has_dynamic_phdr or not has_dynamic_section:
+                        return Result(name, "FAIL",
+                                      f"{suffix}: PT_DYNAMIC/.dynamic was lost")
+                    if expect_interp:
+                        payload = data[interp[4]:interp[4] + interp[5]]
+                        if payload != b"/fixture/ld.so\0":
+                            return Result(name, "FAIL",
+                                          f"{suffix}: .interp payload is {payload!r}")
+                # AArch64's ET_DYN emitter has a separate program-header and
+                # section-header path from its ET_EXEC emitter; pin the same
+                # no-interpreter/dynamic-table invariant there as well.
+                shared_output = os.path.join(td, "aarch64-shared-no-interpreter.lccc")
+                result = sh([lccc_ld, "-m", "aarch64linux", "-shared",
+                             "--no-dynamic-linker", "-o", shared_output, start_obj], cwd=td)
+                if result.returncode:
+                    return Result(name, "FAIL",
+                                  "lccc AArch64 shared no-interpreter link failed: "
+                                  f"{result.stderr.decode(errors='replace')[-350:]}")
+                with open(shared_output, "rb") as f:
+                    data = f.read()
+                phdrs = _elf_bytes_phdrs(data)
+                sections = _elf_bytes_shdrs(data)
+                if phdrs is None:
+                    return Result(name, "FAIL", "shared no-interpreter: invalid AArch64 ELF output")
+                if any(p[0] == _PT_INTERP for p in phdrs) or \
+                        any(s[0] == ".interp" for s in sections):
+                    return Result(name, "FAIL",
+                                  "shared no-interpreter: PT_INTERP/.interp was not omitted")
+                if not any(p[0] == _PT_DYNAMIC for p in phdrs) or \
+                        not any(s[0] == ".dynamic" for s in sections):
+                    return Result(name, "FAIL",
+                                  "shared no-interpreter: PT_DYNAMIC/.dynamic was lost")
+                cross_note += " and AArch64"
+                rv_dep_src = os.path.join(td, "riscv-dep.s")
+                rv_dep_obj = os.path.join(td, "riscv-dep.o")
+                rv_dep_so = os.path.join(td, "libriscv-dep.so")
+                rv_start_src = os.path.join(td, "riscv-start.s")
+                rv_start_obj = os.path.join(td, "riscv-start.o")
+                with open(rv_dep_src, "w") as f:
+                    f.write(""".text
+.globl dep
+.type dep,@function
+dep:
+    ret
+""")
+                with open(rv_start_src, "w") as f:
+                    f.write(""".text
+.globl _start
+.type _start,@function
+_start:
+    call dep
+    ret
+""")
+                rv_dep_asm = sh([clang, "--target=riscv64-linux-gnu", "-c", "-fPIC",
+                                 "-o", rv_dep_obj, rv_dep_src], cwd=td)
+                rv_start_asm = sh([clang, "--target=riscv64-linux-gnu", "-c", "-fPIC",
+                                   "-o", rv_start_obj, rv_start_src], cwd=td)
+                if rv_dep_asm.returncode == 0 and rv_start_asm.returncode == 0:
+                    rv_dep_link = sh([lld, "-shared", "-soname", "libriscv-dep.so",
+                                      "-o", rv_dep_so, rv_dep_obj], cwd=td)
+                else:
+                    rv_dep_link = None
+                if rv_dep_link is not None and rv_dep_link.returncode == 0:
+                    output = os.path.join(td, "riscv-no-interpreter.lccc")
+                    result = sh([lccc_ld, "-m", "elf64lriscv", "-e", "_start",
+                                 "--no-dynamic-linker", "-o", output,
+                                 rv_start_obj, rv_dep_so], cwd=td)
+                    if result.returncode:
+                        return Result(name, "FAIL",
+                                      "lccc RISC-V no-interpreter link failed: "
+                                      f"{result.stderr.decode(errors='replace')[-350:]}")
+                    with open(output, "rb") as f:
+                        data = f.read()
+                    phdrs = _elf_bytes_phdrs(data)
+                    sections = _elf_bytes_shdrs(data)
+                    if phdrs is None:
+                        return Result(name, "FAIL", "no-interpreter: invalid RISC-V ELF output")
+                    if any(p[0] == _PT_INTERP for p in phdrs) or \
+                            any(s[0] == ".interp" for s in sections):
+                        return Result(name, "FAIL",
+                                      "RISC-V no-interpreter: PT_INTERP/.interp was not omitted")
+                    if not any(p[0] == _PT_DYNAMIC for p in phdrs) or \
+                            not any(s[0] == ".dynamic" for s in sections):
+                        return Result(name, "FAIL",
+                                      "RISC-V no-interpreter: PT_DYNAMIC/.dynamic was lost")
+                    cross_note += " and RISC-V"
+                else:
+                    cross_note += " (RISC-V smoke skipped: Clang target unavailable)"
+            else:
+                cross_note += " (AArch64 smoke skipped: Clang target unavailable)"
+        else:
+            cross_note += " (AArch64 smoke skipped: Clang/LLD unavailable)"
+    return Result(name, "PASS", cross_note)
+
+
 def _bstatic_positional_test(args, oracles):
     """-Bstatic / -Bdynamic are positional library-search modes (x86-64).
 
@@ -6828,6 +7183,8 @@ def _build_id_note_test(args, oracles):
 
 
 _PT_LOAD = 1
+_PT_DYNAMIC = 2
+_PT_INTERP = 3
 _PT_NOTE = 4
 _PT_GNU_STACK = 0x6474E551
 _PT_GNU_RELRO = 0x6474E552
@@ -13155,6 +13512,7 @@ def _registry(args, oracles):
         one("as_needed_positional_dt_needed", _as_needed_positional_test, "driver"),
         one("script_as_needed_input", _script_as_needed_input_test, "script", "driver"),
         one("bstatic_positional_search", _bstatic_positional_test, "driver"),
+        one("no_dynamic_linker", _no_dynamic_linker_test, "driver", "dynamic", "options"),
         one("print_map_to_stdout", _print_map_test, "map"),
         one("version_script_multiple_nodes", _multi_version_node_test, "exports"),
         one("comdat_group_dedup", _comdat_dedup_test, "sections"),

@@ -21,11 +21,14 @@
 use lccc::backend::linker_common::binary_input::{self, InputFormat};
 
 /// Expand `@file` response-file arguments (GNU ld convention).
-/// Each `@path` argument is replaced by the file's contents split on
+/// Each `@path` argument is replaced in-place by the file's contents split on
 /// whitespace (respecting simple single/double quoting and backslash
-/// escapes). Non-`@` arguments pass through unchanged. If the file
-/// cannot be read, the original `@path` string is preserved so the
-/// downstream parser reports it as a missing input (matching GNU ld).
+/// escapes). Inserted arguments are rescanned, so response files can include
+/// other response files; relative paths are resolved from the process working
+/// directory, like GNU ld. Missing/unreadable files are preserved as `@path`
+/// for the downstream input diagnostic. BFD caps expansion at 2,000 response
+/// file arguments to stop cycles; match that limit rather than recursing on the
+/// Rust stack.
 ///
 /// The kernel's `cmd_ld_multi_m` (scripts/Makefile.build) invokes the
 /// linker as `$(LD) $(ld_flags) -r -o $@ @$<` where `$<` is a `.mod`
@@ -33,22 +36,38 @@ use lccc::backend::linker_common::binary_input::{self, InputFormat};
 /// expansion lccc-ld tried to open a file literally named
 /// `@arch/.../foo.mod` and failed with ENOENT, breaking every
 /// multi-object module link.
-fn expand_response_files(args: &[String]) -> Vec<String> {
-    let mut result = Vec::new();
-    for arg in args {
-        if let Some(path) = arg.strip_prefix('@') {
-            if let Ok(contents) = std::fs::read_to_string(path) {
-                for token in split_response_file(&contents) {
-                    result.push(token);
-                }
-            } else {
-                result.push(arg.clone());
-            }
+const MAX_RESPONSE_FILES: usize = 2_000;
+
+fn expand_response_files(args: &[String]) -> Result<Vec<String>, String> {
+    let mut result = args.to_vec();
+    let mut index = 0;
+    let mut expanded_files = 0;
+    while index < result.len() {
+        let Some(path) = result[index].strip_prefix('@') else {
+            index += 1;
+            continue;
+        };
+        expanded_files += 1;
+        if expanded_files >= MAX_RESPONSE_FILES {
+            return Err("too many @-files encountered".into());
+        }
+        let path = path.to_string();
+        if std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
+            return Err("@-file refers to a directory".into());
+        }
+        if let Ok(contents) = std::fs::read_to_string(&path) {
+            let tokens = split_response_file(&contents);
+            result.splice(index..=index, tokens);
+            // Process the inserted arguments before advancing, including any
+            // nested @-files. An empty file removes this slot and leaves the
+            // next original argument at `index`.
         } else {
-            result.push(arg.clone());
+            // GNU ld leaves a missing response-file token in argv; its normal
+            // input handling then reports it as a missing file.
+            index += 1;
         }
     }
-    result
+    Ok(result)
 }
 
 /// Split response-file contents into tokens, handling simple quoting.
@@ -84,7 +103,13 @@ fn split_response_file(contents: &str) -> Vec<String> {
 
 fn main() {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<String> = expand_response_files(&raw_args);
+    let args: Vec<String> = match expand_response_files(&raw_args) {
+        Ok(args) => args,
+        Err(error) => {
+            lccc::cli::stderr_line(format_args!("lccc-ld: error: {error}"));
+            std::process::exit(1);
+        }
+    };
     if let Some(root) = sysroot_arg(&args) {
         // Publish `--sysroot` without mutating the process environment: glibc's
         // `setenv` may reallocate the `environ` array another thread is walking
@@ -526,7 +551,8 @@ fn run(args: &[String]) -> Result<(), String> {
                 passthrough.push(format!("-Wl,{a}"));
             }
             "-shared" | "-Bshareable" => shared = true,
-            "--no-dynamic-linker" | "--no-ld-generated-unwind-info" => {}
+            "--no-dynamic-linker" => passthrough.push(a.to_string()),
+            "--no-ld-generated-unwind-info" => {}
             // --whole-archive is POSITIONAL: it applies to the archives that
             // follow it.  The local flag covers positional inputs; the shared
             // argument parser needs the flag too, because `-l` libraries are
@@ -1348,7 +1374,54 @@ fn run(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::handle_z_keyword;
+    use super::{expand_response_files, handle_z_keyword};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn response_test_dir() -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "lccc-ld-response-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn nested_response_files_expand_in_place_and_keep_quoted_tokens() {
+        let dir = response_test_dir();
+        let inner = dir.join("inner.rsp");
+        let outer = dir.join("outer.rsp");
+        std::fs::write(&inner, "'two words' tail\n").unwrap();
+        std::fs::write(&outer, format!("before @{} after\n", inner.display())).unwrap();
+        let actual =
+            expand_response_files(&[format!("@{}", outer.display()), "last".into()]).unwrap();
+        assert_eq!(actual, ["before", "two words", "tail", "after", "last"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn response_file_cycles_fail_at_the_bfd_expansion_limit() {
+        let dir = response_test_dir();
+        let cycle = dir.join("cycle.rsp");
+        std::fs::write(&cycle, format!("@{}\n", cycle.display())).unwrap();
+        let error = expand_response_files(&[format!("@{}", cycle.display())]).unwrap_err();
+        assert_eq!(error, "too many @-files encountered");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_response_file_is_left_for_input_diagnostics() {
+        let dir = response_test_dir();
+        let missing = format!("@{}", dir.join("missing.rsp").display());
+        assert_eq!(
+            expand_response_files(std::slice::from_ref(&missing)).unwrap(),
+            [missing]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// Space and joined `-z` spellings share one forwarding path; the shared
     /// linker-argument parser owns validation and page-size resolution.

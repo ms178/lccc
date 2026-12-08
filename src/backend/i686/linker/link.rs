@@ -210,22 +210,12 @@ fn finish_pie_32(
             .join("\n"));
     }
     let needed_sonames = resolved.needed_sonames();
-    let interp_buf: Option<Vec<u8>> =
-        if !resolved.shared_libs.is_empty() || args.dynamic_linker.is_some() {
-            Some(match args.dynamic_linker.as_deref() {
-                Some(path) => {
-                    if path.is_empty() || path.as_bytes().contains(&0) {
-                        return Err("invalid --dynamic-linker path".into());
-                    }
-                    let mut b = path.as_bytes().to_vec();
-                    b.push(0);
-                    b
-                }
-                None => INTERP.to_vec(),
-            })
-        } else {
-            None
-        };
+    let needs_interpreter = !resolved.shared_libs.is_empty() || args.dynamic_linker.is_some();
+    let interp_buf = if needs_interpreter {
+        args.requested_interpreter(INTERP)?
+    } else {
+        None
+    };
     emit_shared_library_32(
         inputs,
         global_symbols,
@@ -375,20 +365,13 @@ pub fn link_builtin(
 
     let needed = resolved.needed_sonames();
 
-    // Phase 10: Layout + emit
-    // PT_INTERP: honour `--dynamic-linker=PATH` (lccc-ld normalises every
-    // GNU spelling to it; the compiler driver forwards `-Wl,…` forms, which
-    // the shared parser also understands) instead of hard-wiring the ABI
-    // loader — a staging/sysroot link must bind against the libc it names.
-    let interp = args
-        .dynamic_linker
-        .clone()
-        .map(|path| {
-            let mut bytes = path.into_bytes();
-            bytes.push(0);
-            bytes
-        })
-        .unwrap_or_else(|| INTERP.to_vec());
+    // Phase 10: Layout + emit. `--no-dynamic-linker` omits PT_INTERP and
+    // `.interp` but leaves a dynamic image's relocation tables intact.
+    let interp = if is_static {
+        None
+    } else {
+        args.requested_interpreter(INTERP)?
+    };
 
     emit_executable(
         &inputs,
@@ -410,7 +393,7 @@ pub fn link_builtin(
         &dso_refs,
         output_path,
         &pending_defsyms,
-        &interp,
+        interp.as_deref(),
     )
 }
 

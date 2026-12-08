@@ -49,6 +49,11 @@ pub fn link_builtin(
     let trace = parsed_args.trace_files;
     let rpath = linker_common::rpath_dyn_entry(&parsed_args);
     let is_static = parsed_args.is_static;
+    let interpreter = if is_static {
+        None
+    } else {
+        parsed_args.requested_interpreter(super::emit_exec::INTERP)?
+    };
     let (strip_all, strip_debug) = (parsed_args.strip_all, parsed_args.strip_debug);
     let build_id = parsed_args.resolved_build_id_style()?;
     let defsym_defs = parsed_args.defsym_defs;
@@ -202,6 +207,7 @@ pub fn link_builtin(
         defsym_defs: &defsym_defs,
         shared_lib_syms: &shared_lib_syms,
         is_static,
+        interpreter: interpreter.as_deref(),
         actual_needed_libs: &actual_needed_libs,
         rpath: rpath.as_ref(),
         strip_all,
@@ -391,6 +397,8 @@ struct ExecLink<'a> {
     defsym_defs: &'a [(String, String)],
     shared_lib_syms: &'a input::SharedLibSyms,
     is_static: bool,
+    /// Interpreter payload, or `None` for --no-dynamic-linker.
+    interpreter: Option<&'a [u8]>,
     actual_needed_libs: &'a [String],
     rpath: Option<&'a (i64, String)>,
     strip_all: bool,
@@ -418,6 +426,7 @@ fn link_objects(
         defsym_defs,
         shared_lib_syms,
         is_static,
+        interpreter,
         actual_needed_libs,
         rpath,
         strip_all,
@@ -553,6 +562,7 @@ fn link_objects(
         shared_lib_syms,
         rpath,
         is_static,
+        interpreter,
         &mut debug_sections,
         !strip_all,
         output_path,

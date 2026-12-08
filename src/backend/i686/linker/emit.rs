@@ -38,7 +38,7 @@ pub(super) fn emit_executable(
     dso_refs: &FxHashSet<String>,
     output_path: &str,
     pending_defsyms: &super::link::PendingDefsyms,
-    interp: &[u8],
+    interp: Option<&[u8]>,
 ) -> Result<(), String> {
     let num_ifunc = ifunc_symbols.len() + local_ifuncs.len();
 
@@ -453,8 +453,9 @@ pub(super) fn emit_executable(
     // has no RELRO-protected dynamic data (and its IRELATIVE slots must stay
     // writable until the startup code has applied them).
     let use_relro = !is_static && opts.relro;
+    let has_interpreter = !is_static && interp.is_some();
     let mut num_phdrs: u32 = 1; // PHDR
-    if !is_static {
+    if has_interpreter {
         num_phdrs += 1;
     } // INTERP
     num_phdrs += 4; // LOAD x4 (headers, text, rodata, data)
@@ -489,8 +490,9 @@ pub(super) fn emit_executable(
 
     let phdrs_total_size = num_phdrs * phdr_size;
 
-    // NUL-terminated PT_INTERP payload chosen by the caller (`link_builtin`).
-    let interp_data = interp.to_vec();
+    // NUL-terminated PT_INTERP payload chosen by the caller (`link_builtin`);
+    // `None` suppresses only the interpreter, not the dynamic sections.
+    let interp_data = interp.unwrap_or(&[]);
 
     // Section layout tracking
     let mut file_offset: u32 = ehdr_size;
@@ -505,7 +507,7 @@ pub(super) fn emit_executable(
     let interp_offset = file_offset;
     let interp_vaddr = vaddr;
     let interp_size = interp_data.len() as u32;
-    if !is_static {
+    if has_interpreter {
         file_offset += interp_size;
         vaddr += interp_size;
     }
@@ -1326,7 +1328,7 @@ pub(super) fn emit_executable(
     let mut shdrs: Vec<Shdr32> = Shdr32::standard_all(&[
         (
             StdSection::Interp,
-            !is_static,
+            has_interpreter,
             interp_vaddr,
             interp_offset,
             interp_size,
@@ -1573,7 +1575,7 @@ pub(super) fn emit_executable(
         PF_R,
         4,
     );
-    if !is_static {
+    if has_interpreter {
         write_ph(
             &mut output,
             &mut phdr_pos,
@@ -1730,8 +1732,10 @@ pub(super) fn emit_executable(
         }
     };
 
+    if has_interpreter {
+        write_data(&mut output, interp_offset, interp_data);
+    }
     if !is_static {
-        write_data(&mut output, interp_offset, &interp_data);
         if want_gnu_hash {
             write_data(&mut output, gnu_hash_offset, &gnu_hash_data);
         }

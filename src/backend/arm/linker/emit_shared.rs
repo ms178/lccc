@@ -34,6 +34,7 @@ pub(super) fn emit_shared_library(
     rpath: Option<&(i64, String)>,
     pending_defsyms: &[(String, String, usize)],
     strip_all: bool,
+    interp: Option<&[u8]>,
 ) -> Result<(), String> {
     let base_addr: u64 = 0;
     // Binding constraints come from the gABI-merged visibility on each
@@ -361,11 +362,9 @@ pub(super) fn emit_shared_library(
             && s.sh_type != SHT_NOBITS
     });
     // An ET_DYN that defines _start is an executable shared object (a "main"
-    // .so): a dynamic loader can only run it as a program when it carries a
-    // PT_INTERP segment, exactly like a PIE. Plain .so files never define
-    // _start, so this never affects regular shared libraries.
-    let is_exec_dyn = globals.contains_key("_start");
-    const INTERP: &[u8] = b"/lib/ld-linux-aarch64.so.1\0";
+    // .so). It gets PT_INTERP by default, unless `--no-dynamic-linker`
+    // explicitly suppresses it. Plain shared libraries never define _start.
+    let has_interpreter = globals.contains_key("_start") && interp.is_some();
 
     // PHDR, LOAD R, LOAD RX, [LOAD R(rodata)], LOAD RW, DYNAMIC, GNU_STACK, [TLS]
     let mut phdr_count: u64 = 7; // base: PHDR + LOAD R + LOAD RX + LOAD RW + DYNAMIC + GNU_STACK + GNU_RELRO
@@ -375,7 +374,7 @@ pub(super) fn emit_shared_library(
     if has_tls_sections {
         phdr_count += 1;
     }
-    if is_exec_dyn {
+    if has_interpreter {
         phdr_count += 1;
     }
     if EhFrameHdr::wanted(output_sections) {
@@ -400,10 +399,10 @@ pub(super) fn emit_shared_library(
     // .interp (executable ET_DYN only), appended to the RO segment.
     let interp_offset: u64;
     let interp_addr: u64;
-    if is_exec_dyn {
+    if has_interpreter {
         interp_offset = offset;
         interp_addr = base_addr + offset;
-        offset += INTERP.len() as u64;
+        offset += interp.expect("interpreter presence was counted").len() as u64;
     } else {
         interp_offset = 0;
         interp_addr = 0;
@@ -873,8 +872,8 @@ pub(super) fn emit_shared_library(
         8,
     );
     ph += 56;
-    let ro_seg_end = if is_exec_dyn {
-        interp_offset + INTERP.len() as u64
+    let ro_seg_end = if has_interpreter {
+        interp_offset + interp.expect("interpreter presence was counted").len() as u64
     } else {
         dynstr_offset + dynstr_size
     };
@@ -882,7 +881,8 @@ pub(super) fn emit_shared_library(
         &mut out, ph, PT_LOAD, PF_R, 0, base_addr, ro_seg_end, ro_seg_end, PAGE_SIZE,
     );
     ph += 56;
-    if is_exec_dyn {
+    if has_interpreter {
+        let interp = interp.expect("interpreter presence was counted");
         wphdr(
             &mut out,
             ph,
@@ -890,8 +890,8 @@ pub(super) fn emit_shared_library(
             PF_R,
             interp_offset,
             interp_addr,
-            INTERP.len() as u64,
-            INTERP.len() as u64,
+            interp.len() as u64,
+            interp.len() as u64,
             1,
         );
         ph += 56;
@@ -1134,8 +1134,12 @@ pub(super) fn emit_shared_library(
     write_bytes(&mut out, dynstr_offset as usize, dynstr.as_bytes());
 
     // .interp (executable ET_DYN only)
-    if is_exec_dyn {
-        write_bytes(&mut out, interp_offset as usize, INTERP);
+    if has_interpreter {
+        write_bytes(
+            &mut out,
+            interp_offset as usize,
+            interp.expect("interpreter presence was counted"),
+        );
     }
 
     // Section data
@@ -1788,11 +1792,13 @@ pub(super) fn emit_shared_library(
     )?;
 
     let extra = shdr::dynamic_headers(&shdr::DynamicSections {
-        interp: if is_exec_dyn {
-            (interp_addr, interp_offset, INTERP.len() as u64)
-        } else {
-            (0, 0, 0)
-        },
+        interp: interp.map_or((0, 0, 0), |bytes| {
+            if has_interpreter {
+                (interp_addr, interp_offset, bytes.len() as u64)
+            } else {
+                (0, 0, 0)
+            }
+        }),
         gnu_hash: (gnu_hash_addr, gnu_hash_offset, gnu_hash_size),
         dynsym: (dynsym_addr, dynsym_offset, dynsym_size),
         dynstr: (dynstr_addr, dynstr_offset, dynstr_size),
