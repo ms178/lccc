@@ -533,18 +533,17 @@ ENCDIFF_SUITE_ENV = (
     "LCCC_REQUIRE_PINNED_ORACLE=1",
 )
 
-# The linker suite's environment pins the GNU as 2.47 binary both explicitly
-# for fixtures where GCC would bypass PATH and first in PATH for direct calls
-# (the runner's distro gas lacks APX/MOVRS coverage), plus fail-closed i386
-# multilib and the kernel relocs tool. GCC does not discover the triplet-
-# prefixed BFD 2.47 in the GAS prefix, so pass it explicitly for the
-# CODE_4_GOTPCRELX comparison that strict mode otherwise skips.
+# The linker suite pins GNU as 2.47 both explicitly for fixtures where GCC
+# would bypass PATH and first in PATH for direct calls (the runner's distro
+# GAS lacks APX/MOVRS coverage), plus fail-closed i386 multilib, the kernel
+# relocs tool, and the full binutils 2.47 BFD oracle. ensure_gas_247.sh is
+# configured with --disable-ld, so BFD comes from the separate binary prefix.
 LINKER_ENV = (
     "LCCC_TEST_ASSEMBLER=$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/as",
-    "PATH=$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin:$PATH",
+    "PATH=$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin:$HOME/.cache/lccc/binutils-2.47/bin:$PATH",
     "LCCC_REQUIRE_I386=1",
     "LCCC_RELOCS_TOOL=$HOME/.cache/lccc-kernel-tools/bin/relocs",
-    "LCCC_BFD_LD=$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/x86_64-linux-gnu-ld.bfd",
+    "LCCC_BFD_LD=$HOME/.cache/lccc/binutils-2.47/bin/ld.bfd",
 )
 
 INVOCATION_CONTRACTS: tuple[InvocationContract, ...] = (
@@ -689,6 +688,20 @@ INVOCATION_CONTRACTS: tuple[InvocationContract, ...] = (
         sides=_BOTH,
         rest_spec=("--self-test",),
         local_gate=("gas-oracle-pair-self-test", "fast"),
+    ),
+    InvocationContract(
+        program="scripts/ensure_binutils_247_binary.sh",
+        name="linker-bfd-oracle",
+        sides=_BOTH,
+        option_spec={"--prefix": ("$HOME/.cache/lccc/binutils-2.47",)},
+        local_gate=("linker-bfd-oracle", "fast"),
+    ),
+    InvocationContract(
+        program="scripts/ensure_binutils_247_binary.sh",
+        name="linker-bfd-oracle-cache-verify",
+        sides=frozenset({"hosted"}),
+        option_spec={"--prefix": ("$HOME/.cache/lccc/binutils-2.47",)},
+        rest_spec=("--verify-only",),
     ),
     InvocationContract(
         program="tests/regression/check_popcount_loop_contract.py",

@@ -2332,6 +2332,12 @@ jobs:
         key: ${{ runner.os }}-kernel-tools-${{ hashFiles('tests/linker/setup_kernel_tools.sh') }}
     - name: Build kernel relocs tool
       run: bash tests/linker/setup_kernel_tools.sh --prefix "$HOME/.cache/lccc-kernel-tools"
+    - name: Cache GNU ld.bfd 2.47 oracle
+      if: ${{ github.job == 'backend-a' }}
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/binutils-2.47
+        key: ${{ runner.os }}-gnu-bfd-2.47-${{ hashFiles('scripts/ensure_binutils_247_binary.sh', 'scripts/restore_agent_toolchain_cache.py', 'engineering/toolchains/agent-cache-lock.json', 'tools/linker/oracle_versions.sh') }}
     # lane-split: 17 of 98 gate steps of the `backend` lane, assigned
     # lane-split: by longest-processing-time over measured cost (594 s of
     # lane-split: 2969 s). The preamble above is byte-identical in every
@@ -2413,22 +2419,60 @@ jobs:
       run: env CCC=target/fastbuild/lccc CCC_I686=target/fastbuild/lccc-i686 CCC_ARM=target/fastbuild/lccc-arm CCC_RISCV=target/fastbuild/lccc-riscv python3 tests/regression/check_param_home_contracts.py
     - name: Fixture assembler selection contracts
       run: python3 tests/linker/test_fixture_assembler.py
-    # ensure_gas_247.sh configures with --disable-ld; its prefix supplies GAS
-    # and objdump, not the triplet-prefixed ld.bfd. Leave LCCC_BFD_LD unset so
-    # the suite discovers the installed GNU ld; gotpcrel_edges separately
-    # probes the conventional pinned BFD cache when it needs a newer oracle.
+    # ensure_gas_247.sh configures with --disable-ld, so its GAS prefix cannot
+    # supply this oracle. The linker-suite step below verifies or restores the
+    # separately cached full binutils 2.47 set and uses its real BFD wrapper.
     - name: Linker test suite (lccc-ld vs GNU ld, x86-64 + i386)
       env:
         LCCC_I386_SCRATCH_ROOT: ${{ runner.temp }}/i386-linker-scratch
         LCCC_REQUIRE_SYMBOL_CROSS: '1'
       run: |
-        LCCC_TEST_ASSEMBLER="$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/as" \
-        PATH="$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin:$PATH" \
-        LCCC_REQUIRE_I386=1 \
-        LCCC_RELOCS_TOOL="$HOME/.cache/lccc-kernel-tools/bin/relocs" \
-          python3 tests/linker/run_linker_tests.py \
-            --lccc target/fastbuild/lccc --strict -v \
-            --json "$RUNNER_TEMP/linker-results.json"
+        set +e
+        bash scripts/ensure_binutils_247_binary.sh --prefix "$HOME/.cache/lccc/binutils-2.47" --verify-only
+        bfd_status=$?
+        if [ "$bfd_status" -ne 0 ]; then
+          bash scripts/ensure_binutils_247_binary.sh --prefix "$HOME/.cache/lccc/binutils-2.47"
+          bfd_status=$?
+        fi
+        if [ "$bfd_status" -eq 0 ]; then
+          LCCC_TEST_ASSEMBLER="$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/as" \
+          PATH="$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin:$HOME/.cache/lccc/binutils-2.47/bin:$PATH" \
+          LCCC_REQUIRE_I386=1 \
+          LCCC_RELOCS_TOOL="$HOME/.cache/lccc-kernel-tools/bin/relocs" \
+          LCCC_BFD_LD="$HOME/.cache/lccc/binutils-2.47/bin/ld.bfd" \
+            python3 tests/linker/run_linker_tests.py \
+              --lccc target/fastbuild/lccc --strict -v \
+              --json "$RUNNER_TEMP/linker-results.json"
+          linker_status=$?
+        else
+          linker_status=$bfd_status
+          echo "::error title=Linker suite diagnostics::GNU BFD 2.47 provisioning failed (exit $bfd_status)"
+        fi
+        LCCC_LINKER_RESULTS="$RUNNER_TEMP/linker-results.json" python3 - <<'PY'
+        import json
+        import os
+        import sys
+
+        path = os.environ["LCCC_LINKER_RESULTS"]
+        try:
+            with open(path, encoding="utf-8") as f:
+                rows = json.load(f)
+        except Exception as exc:
+            message = f"linker test result JSON unavailable: {type(exc).__name__}: {exc}"
+            print("::error title=Linker suite diagnostics::" + message.replace("%", "%25"))
+            sys.exit(0)  # The test command already owns the failure status.
+
+        for row in rows:
+            if row.get("status") in ("FAIL", "WARN", "SKIP"):
+                message = f"{row.get('status')} {row.get('name')}: {row.get('detail') or 'no detail'}"
+                message = message.replace("%", "%25").replace(chr(13), "%0D").replace(chr(10), "%0A")
+                print("::error title=Linker suite case::" + message)
+        PY
+        diagnostics_status=$?
+        if [ "$linker_status" -ne 0 ]; then
+          exit "$linker_status"
+        fi
+        exit "$diagnostics_status"
     needs:
     - build
   backend-b:
@@ -2609,6 +2653,12 @@ jobs:
         key: ${{ runner.os }}-kernel-tools-${{ hashFiles('tests/linker/setup_kernel_tools.sh') }}
     - name: Build kernel relocs tool
       run: bash tests/linker/setup_kernel_tools.sh --prefix "$HOME/.cache/lccc-kernel-tools"
+    - name: Cache GNU ld.bfd 2.47 oracle
+      if: ${{ github.job == 'backend-a' }}
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/binutils-2.47
+        key: ${{ runner.os }}-gnu-bfd-2.47-${{ hashFiles('scripts/ensure_binutils_247_binary.sh', 'scripts/restore_agent_toolchain_cache.py', 'engineering/toolchains/agent-cache-lock.json', 'tools/linker/oracle_versions.sh') }}
     # lane-split: 18 of 98 gate steps of the `backend` lane, assigned
     # lane-split: by longest-processing-time over measured cost (594 s of
     # lane-split: 2969 s). The preamble above is byte-identical in every
@@ -2909,6 +2959,12 @@ jobs:
         key: ${{ runner.os }}-kernel-tools-${{ hashFiles('tests/linker/setup_kernel_tools.sh') }}
     - name: Build kernel relocs tool
       run: bash tests/linker/setup_kernel_tools.sh --prefix "$HOME/.cache/lccc-kernel-tools"
+    - name: Cache GNU ld.bfd 2.47 oracle
+      if: ${{ github.job == 'backend-a' }}
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/binutils-2.47
+        key: ${{ runner.os }}-gnu-bfd-2.47-${{ hashFiles('scripts/ensure_binutils_247_binary.sh', 'scripts/restore_agent_toolchain_cache.py', 'engineering/toolchains/agent-cache-lock.json', 'tools/linker/oracle_versions.sh') }}
     # lane-split: 17 of 98 gate steps of the `backend` lane, assigned
     # lane-split: by longest-processing-time over measured cost (594 s of
     # lane-split: 2969 s). The preamble above is byte-identical in every
@@ -3194,6 +3250,12 @@ jobs:
         key: ${{ runner.os }}-kernel-tools-${{ hashFiles('tests/linker/setup_kernel_tools.sh') }}
     - name: Build kernel relocs tool
       run: bash tests/linker/setup_kernel_tools.sh --prefix "$HOME/.cache/lccc-kernel-tools"
+    - name: Cache GNU ld.bfd 2.47 oracle
+      if: ${{ github.job == 'backend-a' }}
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/binutils-2.47
+        key: ${{ runner.os }}-gnu-bfd-2.47-${{ hashFiles('scripts/ensure_binutils_247_binary.sh', 'scripts/restore_agent_toolchain_cache.py', 'engineering/toolchains/agent-cache-lock.json', 'tools/linker/oracle_versions.sh') }}
     # lane-split: 23 of 98 gate steps of the `backend` lane, assigned
     # lane-split: by longest-processing-time over measured cost (594 s of
     # lane-split: 2969 s). The preamble above is byte-identical in every
@@ -3524,6 +3586,12 @@ jobs:
         key: ${{ runner.os }}-kernel-tools-${{ hashFiles('tests/linker/setup_kernel_tools.sh') }}
     - name: Build kernel relocs tool
       run: bash tests/linker/setup_kernel_tools.sh --prefix "$HOME/.cache/lccc-kernel-tools"
+    - name: Cache GNU ld.bfd 2.47 oracle
+      if: ${{ github.job == 'backend-a' }}
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/lccc/binutils-2.47
+        key: ${{ runner.os }}-gnu-bfd-2.47-${{ hashFiles('scripts/ensure_binutils_247_binary.sh', 'scripts/restore_agent_toolchain_cache.py', 'engineering/toolchains/agent-cache-lock.json', 'tools/linker/oracle_versions.sh') }}
     # lane-split: 23 of 98 gate steps of the `backend` lane, assigned
     # lane-split: by longest-processing-time over measured cost (594 s of
     # lane-split: 2969 s). The preamble above is byte-identical in every
