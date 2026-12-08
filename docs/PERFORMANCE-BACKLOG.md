@@ -288,13 +288,14 @@ Status 2026-10-25 (read from source; no runtime claim):
 Status 2026-12-08 (read from source and measured; see
 [`engineering/SAME-WIDTH-COMPARE-2026-12-08.md`](../engineering/SAME-WIDTH-COMPARE-2026-12-08.md)):
 
-* The `utf8_tgt` byte-width compare is **done in shape**: the compare reads
-  the byte directly (`cmpb $-64,%dil`) and the `movsbl` is gone. The count is
-  unchanged at 6 (gcc-16 6, clang-23 5); the residual +1 is a
-  select-then-`and` shape that is not yet addressed.
-* The same-width strip exposed a latent unsoundness in the optimized VLA
-  analysis (an unsigned predicate on a signed producer). It is fixed and
-  covered by an exhaustive 8-bit sweep.
+* The `utf8_tgt` byte-width compare is **open**. A simplifier rule that strips
+  the same-width cast under a compare was tried twice and rejected: it breaks
+  the same-width signedness census (17 guard casts), the `link_failure` range
+  fact (`path_range_var_minus_one_uintmax.c`), and CI. The `movsbl` remains;
+  the count is 6 against Clang 23.1.7's 5.
+* The optimized VLA analysis had a latent unsoundness (an unsigned predicate on
+  a signed producer). It is fixed and covered by an exhaustive 8-bit sweep;
+  the x86 VLA parity gate is 1,872 checks with 0 mismatches.
 
 ## Callgrind re-baseline after the sibling-call conversion (TODO-9 + TODO-3)
 
