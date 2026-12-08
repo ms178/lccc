@@ -1078,6 +1078,12 @@ gate "empty-aggregate-abi" fast \
 gate "aggregate-call-abi" fast \
     env CCC="$LCCC" bash tests/regression/check_aggregate_call_abi.sh
 
+gate "transparent-union-abi" fast \
+    env CCC="$LCCC" GCC="${GCC16:-gcc-16}" bash tests/regression/check_transparent_union_abi.sh
+
+gate "transparent-union-conversions" fast \
+    python3 tests/regression/check_transparent_union_conversions.py --lccc "$LCCC" --gcc gcc-16
+
 # AUD-VABI-1: a 16-byte vector is ONE %xmm (SSE + SSEUP), not an INTEGER pair,
 # in BOTH directions and through function pointers. Same-compiler agreement
 # cannot show this -- the gate links each side against a GCC-compiled TU.

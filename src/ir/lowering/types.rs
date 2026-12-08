@@ -53,28 +53,29 @@ impl Lowerer {
                 .is_some_and(|ct| ct.is_struct_or_union())
     }
 
-    /// Check if a TypeSpecifier is a transparent union (passed as first member for ABI).
-    pub(super) fn is_transparent_union(&self, ts: &TypeSpecifier) -> bool {
-        let key = match ts {
-            TypeSpecifier::Union(tag, .., _) => tag
-                .as_ref()
-                .map(|t| -> Rc<str> { format!("union.{}", t).into() }),
-            TypeSpecifier::TypedefName(name) => {
-                if let Some(CType::Union(key)) = self.types.typedefs.get(name) {
-                    Some(key.clone())
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
-        if let Some(key) = key {
-            self.types
+    /// Whether a parameter CType is a transparent union whose FIRST member is a
+    /// scalar (integer or pointer). Such a parameter travels as that scalar
+    /// (`transparent_union_arg` converts the argument), and only it is excluded
+    /// from the by-value aggregate path. Keyed on the CType, not the
+    /// TypeSpecifier, because an anonymous union has no tag for the
+    /// TypeSpecifier lookup to find; its layout key is the only handle.
+    ///
+    /// Any other transparent union (first member a struct, union, array or
+    /// vector) is a by-value aggregate, classified by its first member
+    /// (`classify_record`): the psABI passes it exactly as that member.
+    pub(super) fn ctype_is_scalar_transparent_union(&self, ct: &CType) -> bool {
+        match ct {
+            CType::Union(key) => self
+                .types
                 .borrow_struct_layouts()
-                .get(&*key)
-                .is_some_and(|l| l.is_transparent_union)
-        } else {
-            false
+                .get(&**key)
+                .is_some_and(|l| {
+                    l.is_transparent_union
+                        && l.fields
+                            .first()
+                            .is_some_and(|f| f.ty.is_integer() || f.ty.is_pointer_like())
+                }),
+            _ => false,
         }
     }
 

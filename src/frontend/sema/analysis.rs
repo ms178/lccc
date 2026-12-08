@@ -5727,11 +5727,14 @@ impl SemanticAnalyzer {
             // address space (tests/regression/seg_conv/parity_table.tsv).
             let null_arm = self.expr_type_checker().is_null_pointer_constant(then_expr)
                 || self.expr_type_checker().is_null_pointer_constant(else_expr);
-            if both_pointers
-                && !null_arm
-                && pointer_argument_compat(&t, &e) == PtrCompat::Incompatible
-                && pointer_argument_compat(&e, &t) == PtrCompat::Incompatible
-            {
+            let incompatible = {
+                let layouts = self.result.type_context.borrow_struct_layouts();
+                both_pointers
+                    && !null_arm
+                    && pointer_compat_abi(&t, &e, &layouts) == PtrCompat::Incompatible
+                    && pointer_compat_abi(&e, &t, &layouts) == PtrCompat::Incompatible
+            };
+            if incompatible {
                 self.diagnostics.borrow_mut().warning_with_kind(
                     "pointer type mismatch in conditional expression".to_string(),
                     span,
@@ -5991,7 +5994,11 @@ impl SemanticAnalyzer {
                 CType::Pointer(..) | CType::Array(..) | CType::Function(..)
             )
             && !self.is_void_null_pointer_constant(from)
-            && pointer_argument_compat(&from_ty, to) == PtrCompat::Incompatible
+            && pointer_compat_abi(
+                &from_ty,
+                to,
+                &self.result.type_context.borrow_struct_layouts(),
+            ) == PtrCompat::Incompatible
         {
             // All four phrasings measured against gcc-16.2.0.
             let message = match ctx {
@@ -7089,7 +7096,9 @@ dereference it before applying '->' to it?"
         index: usize,
         span: Span,
     ) {
-        if pointer_argument_compat(from, to) != PtrCompat::Incompatible {
+        if pointer_compat_abi(from, to, &self.result.type_context.borrow_struct_layouts())
+            != PtrCompat::Incompatible
+        {
             return;
         }
         let (from_text, to_text) = (from.to_string(), to.to_string());
@@ -7143,15 +7152,7 @@ dereference it before applying '->' to it?"
             let Some(layout) = layouts.get(&**key) else {
                 return;
             };
-            layout.fields.first().is_some_and(|first| {
-                let fp_mode = first.ty.is_floating()
-                    || first.ty.is_complex()
-                    || first.ty.is_decimal()
-                    || first.ty.is_half_float()
-                    || matches!(first.ty, CType::Float128)
-                    || first.ty.is_vector();
-                !fp_mode && first.ty.size_ctx(&*layouts) == layout.size
-            })
+            layout.transparent_union_admits_first_member(&*layouts)
         };
         if !valid {
             self.diagnostics
@@ -7193,7 +7194,11 @@ dereference it before applying '->' to it?"
         };
         let mut marginal = None;
         for member in &layout.fields {
-            if !transparent_member_accepts(&member.ty, arg_ty, null_constant) {
+            if !transparent_member_accepts(
+                &abi_pointer_view(&member.ty, &layouts),
+                &abi_pointer_view(arg_ty, &layouts),
+                null_constant,
+            ) {
                 continue;
             }
             match discarded_pointee_qualifiers(arg_ty, &member.ty) {
@@ -8675,7 +8680,17 @@ dereference it before applying '->' to it?"
         // One implementation, in `type_builder`, shared with the prototype path
         // so a signature cannot depend on whether the body has been seen. See
         // `param_decl_to_ctype` for why the duplication was a live defect.
-        type_builder::param_decl_to_ctype(self, param)
+        let ty = type_builder::param_decl_to_ctype(self, param);
+        // A parameter spelled `union {...} __attribute__((transparent_union))`
+        // makes its own union transparent. An anonymous union has no tag to
+        // look the attribute up by, so the declaration carries it. Marking here
+        // covers the prototype path too: a prototype's union is otherwise
+        // ordinary, and the call ABI then merged its members (SSE with
+        // INTEGER) instead of passing the first member.
+        if param.is_transparent_union {
+            self.mark_transparent_union(&ty, param.span);
+        }
+        ty
     }
 
     /// Convert an AST TypeSpecifier to a CType.
@@ -12377,7 +12392,7 @@ impl type_builder::TypeConvertContext for SemanticAnalyzer {
         let mut resolved = Vec::with_capacity(params.len());
         for p in params {
             self.push_param_overlay_enums(&p.type_spec);
-            let ty = type_builder::param_decl_to_ctype(self, p);
+            let ty = self.param_decl_ctype(p);
             if let Some(name) = &p.name {
                 self.param_overlay
                     .borrow_mut()
@@ -12922,6 +12937,167 @@ fn pointee_of(ty: &CType) -> &CType {
     }
 }
 
+/// The ABI view of a type for pointer compatibility. A parameter of
+/// `transparent_union` type is passed as its first member, and GCC 16.2
+/// accepts a function type that names the union against one that names that
+/// member, in both directions (measured: `void (*)(void *)` from
+/// `void g(union { void *p; })`, and the converse). Only a valid transparent
+/// union is erased (`is_transparent_union` is set when the first member has the
+/// union's size); an ignored attribute keeps the union, and GCC rejects that.
+fn abi_pointer_view(t: &CType, layouts: &FxHashMap<String, RcLayout>) -> CType {
+    match t {
+        CType::Pointer(inner, quals) => {
+            CType::Pointer(Box::new(abi_pointer_view(inner, layouts)), *quals)
+        }
+        CType::Array(inner, len) => CType::Array(Box::new(abi_pointer_view(inner, layouts)), *len),
+        CType::Function(sig) => {
+            let mut erased = sig.clone();
+            for (param, _) in erased.params.iter_mut() {
+                if let Some(first) = transparent_first_member(param, layouts) {
+                    *param = first;
+                }
+            }
+            CType::Function(erased)
+        }
+        _ => t.clone(),
+    }
+}
+
+/// The first member type of a valid `transparent_union` type, the type a
+/// parameter of that union type is passed as.
+fn transparent_first_member(t: &CType, layouts: &FxHashMap<String, RcLayout>) -> Option<CType> {
+    let CType::Union(key) = t else {
+        return None;
+    };
+    let layout = layouts.get(&**key)?;
+    if !layout.is_transparent_union {
+        return None;
+    }
+    layout.fields.first().map(|field| field.ty.clone())
+}
+
+/// [`pointer_argument_compat`] on the ABI view of both types (see
+/// [`abi_pointer_view`]). Every production pointer check goes through here, so
+/// a transparent-union function parameter is judged the way GCC judges it.
+fn pointer_compat_abi(
+    from: &CType,
+    to: &CType,
+    layouts: &FxHashMap<String, RcLayout>,
+) -> PtrCompat {
+    let (from_view, to_view) = paired_abi_views(from, to, layouts);
+    pointer_argument_compat(&from_view, &to_view)
+}
+
+/// The ABI views of `from` and `to`, erased pairwise. A transparent-union
+/// parameter erases to its first member only where the other side's parameter
+/// is NOT a transparent union. GCC 16.2 measured: a plain pointer against a
+/// transparent union is accepted in both directions, but two different
+/// transparent unions (anonymous, or a typedef against an anonymous union) are
+/// rejected, though both erase to `void *`. Erasing each side alone made those
+/// two compare equal.
+fn paired_abi_views(
+    from: &CType,
+    to: &CType,
+    layouts: &FxHashMap<String, RcLayout>,
+) -> (CType, CType) {
+    match (from, to) {
+        (CType::Pointer(fi, fq), CType::Pointer(ti, tq)) => {
+            let (f, t) = paired_abi_views(fi, ti, layouts);
+            (
+                CType::Pointer(Box::new(f), *fq),
+                CType::Pointer(Box::new(t), *tq),
+            )
+        }
+        (CType::Function(fs), CType::Function(ts)) => {
+            let (f, t) = paired_signature_views(fs, ts, layouts);
+            (CType::Function(Box::new(f)), CType::Function(Box::new(t)))
+        }
+        (CType::Function(fs), CType::Pointer(ti, tq)) => match &**ti {
+            CType::Function(ts) => {
+                let (f, t) = paired_signature_views(fs, ts, layouts);
+                (
+                    CType::Function(Box::new(f)),
+                    CType::Pointer(Box::new(CType::Function(Box::new(t))), *tq),
+                )
+            }
+            _ => (
+                abi_pointer_view(from, layouts),
+                abi_pointer_view(to, layouts),
+            ),
+        },
+        (CType::Pointer(fi, fq), CType::Function(ts)) => match &**fi {
+            CType::Function(fs) => {
+                let (f, t) = paired_signature_views(fs, ts, layouts);
+                (
+                    CType::Pointer(Box::new(CType::Function(Box::new(f))), *fq),
+                    CType::Function(Box::new(t)),
+                )
+            }
+            _ => (
+                abi_pointer_view(from, layouts),
+                abi_pointer_view(to, layouts),
+            ),
+        },
+        _ => (
+            abi_pointer_view(from, layouts),
+            abi_pointer_view(to, layouts),
+        ),
+    }
+}
+
+/// The first member as a parameter of a function type, for the function-pointer
+/// identity comparison. GCC 16.2 measured on an array first member
+/// (`union { char c[8]; void *p; }`): a `void (*)(void *)` target is accepted,
+/// while `char *` and `int *` targets are rejected. Comparing the member as
+/// `void *` reproduces exactly that set, so an array member is judged as a
+/// generic object pointer there. A pointer or scalar member keeps its type.
+fn erased_function_member(first: CType) -> CType {
+    match first {
+        CType::Array(..) => CType::Pointer(Box::new(CType::Void), PtrQuals::GENERIC),
+        other => other,
+    }
+}
+
+/// [`paired_abi_views`] for two signatures, parameter by parameter. A
+/// signature with a different parameter count is left unerased on both
+/// sides, so the arity mismatch decides the comparison as before.
+fn paired_signature_views(
+    from: &FunctionType,
+    to: &FunctionType,
+    layouts: &FxHashMap<String, RcLayout>,
+) -> (FunctionType, FunctionType) {
+    let mut f = from.clone();
+    let mut t = to.clone();
+    if f.params.len() != t.params.len() {
+        return (f, t);
+    }
+    for ((fp, _), (tp, _)) in f.params.iter_mut().zip(t.params.iter_mut()) {
+        let f_union = transparent_first_member(fp, layouts).is_some();
+        let t_union = transparent_first_member(tp, layouts).is_some();
+        match (f_union, t_union) {
+            // Both sides name a transparent union: they must be the same type,
+            // so neither erases and the union identity decides.
+            (true, true) => {}
+            (true, false) => {
+                if let Some(first) = transparent_first_member(fp, layouts) {
+                    *fp = erased_function_member(first);
+                }
+            }
+            (false, true) => {
+                if let Some(first) = transparent_first_member(tp, layouts) {
+                    *tp = erased_function_member(first);
+                }
+            }
+            (false, false) => {}
+        }
+        // Nested function-pointer parameters are compared by the same rule.
+        let (fv, tv) = paired_abi_views(fp, tp, layouts);
+        *fp = fv;
+        *tp = tv;
+    }
+    (f, t)
+}
+
 /// The pointer half of C23 6.5.2.2p7 for a single call argument.
 fn pointer_argument_compat(from: &CType, to: &CType) -> PtrCompat {
     match (from, to) {
@@ -13313,6 +13489,233 @@ mod pointer_argument_compat_tests {
     fn ptr(t: CType) -> CType {
         CType::Pointer(Box::new(t), PtrQuals::GENERIC)
     }
+
+    /// A `transparent_union` layout under `key` whose members are `members`,
+    /// built through the same `StructLayout::for_union_with_packing` the
+    /// lowering uses, so its size is the members' real union size.
+    fn transparent_union_layouts(
+        key: &str,
+        members: Vec<CType>,
+    ) -> super::FxHashMap<String, super::RcLayout> {
+        use crate::common::types::{StructField, StructLayout};
+        let fields: Vec<StructField> = members
+            .into_iter()
+            .map(|ty| StructField {
+                use_attrs: Default::default(),
+                declaration_span: crate::common::source::Span::dummy(),
+                own_cvr: None,
+                name: String::new(),
+                ty,
+                bit_width: None,
+                alignment: None,
+                type_align: None,
+                is_packed: false,
+                base_volatile: false,
+                base_const: false,
+                object_volatile: false,
+                object_const: false,
+                counted_by: None,
+                pointer_quals: Vec::new(),
+                written_typedef: None,
+            })
+            .collect();
+        let empty: super::FxHashMap<String, super::RcLayout> = Default::default();
+        let mut layout = StructLayout::for_union_with_packing(&fields, None, None, &empty, false);
+        layout.is_transparent_union = true;
+        let mut map = super::FxHashMap::default();
+        map.insert(key.to_string(), std::rc::Rc::new(layout));
+        map
+    }
+
+    /// `void (*)(<param>)` as a CType function-pointer value.
+    fn fn_ptr_with(param: CType) -> CType {
+        let sig = super::FunctionType {
+            diagnostics: None,
+            calling_convention: crate::common::types::CallingConvention::Default,
+            return_type: CType::Void,
+            params: vec![(param, None)],
+            variadic: false,
+            has_prototype: true,
+        };
+        CType::Pointer(Box::new(CType::Function(Box::new(sig))), PtrQuals::GENERIC)
+    }
+
+    /// A transparent-union-typed parameter `void f(<union>)`, as a function.
+    fn fn_value_with(param: CType) -> CType {
+        CType::Function(Box::new(super::FunctionType {
+            diagnostics: None,
+            calling_convention: crate::common::types::CallingConvention::Default,
+            return_type: CType::Void,
+            params: vec![(param, None)],
+            variadic: false,
+            has_prototype: true,
+        }))
+    }
+
+    #[test]
+    fn anonymous_transparent_union_converts_to_its_pointer_member_type() {
+        // GCC 16.2: `void f(union { void *p; int i; } __attribute__((transparent_union)))`
+        // converts to `void (*)(void *)` (measured, rc 0), and the converse.
+        let u = CType::Union("__anon_union_1".into());
+        let layouts =
+            transparent_union_layouts("__anon_union_1", vec![ptr(CType::Void), CType::Int]);
+        let to = fn_ptr_with(ptr(CType::Void));
+        assert_eq!(
+            super::pointer_compat_abi(&fn_value_with(u.clone()), &to, &layouts),
+            PtrCompat::Compatible
+        );
+        // The converse is a `void (*)(union)` target receiving a `void f(void *)`.
+        assert_eq!(
+            super::pointer_compat_abi(&fn_value_with(ptr(CType::Void)), &fn_ptr_with(u), &layouts),
+            PtrCompat::Compatible
+        );
+    }
+
+    #[test]
+    fn two_distinct_transparent_unions_are_not_identical_once_erased() {
+        // GCC 16.2 rejects a `void (*)(union A)` <- `void f(union B)` conversion
+        // for two different transparent unions of the same shape (measured rc 1).
+        // Erasing both to `void *` must not make them compare equal.
+        let mut layouts =
+            transparent_union_layouts("__anon_union_a", vec![ptr(CType::Void), CType::Int]);
+        layouts.extend(transparent_union_layouts(
+            "__anon_union_b",
+            vec![ptr(CType::Void), CType::Int],
+        ));
+        let a = CType::Union("__anon_union_a".into());
+        let b = CType::Union("__anon_union_b".into());
+        assert_eq!(
+            super::pointer_compat_abi(&fn_value_with(b), &fn_ptr_with(a), &layouts),
+            PtrCompat::Incompatible
+        );
+    }
+
+    #[test]
+    fn array_first_member_compares_as_a_void_pointer() {
+        // Measured on GCC 16.2 for `union { char c[8]; void *p; }`: accepted
+        // against `void (*)(void *)`, rejected against `char *` and `int *`.
+        let u = CType::Union("__anon_union_arr".into());
+        let members = vec![
+            CType::Array(Box::new(CType::Char), Some(8)),
+            ptr(CType::Void),
+        ];
+        let layouts = transparent_union_layouts("__anon_union_arr", members);
+        assert_eq!(
+            super::pointer_compat_abi(
+                &fn_value_with(u.clone()),
+                &fn_ptr_with(ptr(CType::Void)),
+                &layouts
+            ),
+            PtrCompat::Compatible
+        );
+        for rejected in [ptr(CType::Char), ptr(CType::Int)] {
+            assert_eq!(
+                super::pointer_compat_abi(
+                    &fn_value_with(u.clone()),
+                    &fn_ptr_with(rejected),
+                    &layouts
+                ),
+                PtrCompat::Incompatible
+            );
+        }
+    }
+
+    #[test]
+    fn pointer_member_pairs_follow_the_pointer_rule_not_erasure() {
+        // `union { int *p; long l; }` against `void (*)(void *)`: GCC 16.2
+        // rejects (measured). A function-type identity of `int *` and `void *`
+        // is not the argument rule, so the erased pair stays incompatible.
+        let u = CType::Union("__anon_union_ip".into());
+        let layouts =
+            transparent_union_layouts("__anon_union_ip", vec![ptr(CType::Int), CType::Long]);
+        assert_eq!(
+            super::pointer_compat_abi(&fn_value_with(u), &fn_ptr_with(ptr(CType::Void)), &layouts),
+            PtrCompat::Incompatible
+        );
+    }
+    /// `paired_abi_views` on the two views of a call's function types.
+    fn paired_params(
+        from: CType,
+        to: CType,
+        layouts: &super::FxHashMap<String, super::RcLayout>,
+    ) -> (CType, CType) {
+        super::paired_abi_views(&from, &to, layouts)
+    }
+
+    /// A transparent union against a plain pointer: the union side erases to
+    /// its first member, so the two views agree (GCC accepts this pair).
+    #[test]
+    fn paired_views_erase_a_transparent_union_against_a_plain_pointer() {
+        let u = CType::Union("__anon_union_ip".into());
+        let layouts =
+            transparent_union_layouts("__anon_union_ip", vec![ptr(CType::Int), CType::Long]);
+        let (f, t) = paired_params(fn_value_with(u), fn_value_with(ptr(CType::Int)), &layouts);
+        assert_eq!(f, t);
+        assert_eq!(f, fn_value_with(ptr(CType::Int)));
+    }
+
+    /// Two different transparent unions that both erase to `void *` stay apart:
+    /// erasing both would make them compare equal, which GCC rejects.
+    #[test]
+    fn paired_views_keep_two_distinct_transparent_unions_apart() {
+        let a = CType::Union("__anon_union_a".into());
+        let b = CType::Union("__anon_union_b".into());
+        let mut layouts =
+            transparent_union_layouts("__anon_union_a", vec![ptr(CType::Void), CType::Long]);
+        layouts.extend(transparent_union_layouts(
+            "__anon_union_b",
+            vec![ptr(CType::Void), CType::Long],
+        ));
+        let (f, t) = paired_params(fn_value_with(a.clone()), fn_value_with(b.clone()), &layouts);
+        assert_ne!(f, t);
+        assert_eq!(f, fn_value_with(a));
+        assert_eq!(t, fn_value_with(b));
+    }
+
+    /// An ordinary union is not a transparent union, so it does not erase.
+    #[test]
+    fn paired_views_leave_an_ordinary_union_unerased() {
+        let u = CType::Union("__anon_union_ip".into());
+        let mut layouts =
+            transparent_union_layouts("__anon_union_ip", vec![ptr(CType::Int), CType::Long]);
+        if let Some(layout) = layouts.get_mut("__anon_union_ip") {
+            std::rc::Rc::make_mut(layout).is_transparent_union = false;
+        }
+        let (f, _) = paired_params(
+            fn_value_with(u.clone()),
+            fn_value_with(ptr(CType::Int)),
+            &layouts,
+        );
+        assert_eq!(f, fn_value_with(u));
+    }
+
+    /// An array first member erases to `void *` on the union side, so it pairs
+    /// with a `void *` parameter (the measured `char c[8]` rule).
+    #[test]
+    fn paired_views_erase_an_array_first_member_to_void_pointer() {
+        let u = CType::Union("__anon_union_ca".into());
+        let layouts = transparent_union_layouts(
+            "__anon_union_ca",
+            vec![arr(CType::Char, Some(8)), ptr(CType::Void)],
+        );
+        let (f, t) = paired_params(fn_value_with(u), fn_value_with(ptr(CType::Void)), &layouts);
+        assert_eq!(f, t);
+    }
+
+    /// A parameter-count mismatch leaves both signatures unerased, so the arity
+    /// mismatch decides the comparison as before.
+    #[test]
+    fn paired_views_leave_mismatched_arity_unerased() {
+        let u = CType::Union("__anon_union_ip".into());
+        let layouts =
+            transparent_union_layouts("__anon_union_ip", vec![ptr(CType::Int), CType::Long]);
+        let from = sig(CType::Void, vec![u.clone()], false);
+        let to = sig(CType::Void, vec![ptr(CType::Int), CType::Int], false);
+        let (f, t) = paired_params(from.clone(), to.clone(), &layouts);
+        assert_eq!(f, from);
+        assert_eq!(t, to);
+    }
+
     fn segfs(t: CType) -> CType {
         CType::Pointer(Box::new(t), PtrQuals::of(AddressSpace::SegFs))
     }

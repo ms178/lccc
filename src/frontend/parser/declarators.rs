@@ -1294,6 +1294,11 @@ impl Parser {
             self.attrs.set_noreturn(saved_noreturn);
             return None;
         };
+        // The `transparent_union` attribute written on this parameter's own
+        // union spelling. Taken here, before the declarator runs, so it
+        // cannot leak into the next parameter's declaration.
+        let base_transparent_union = self.attrs.parsing_transparent_union();
+        self.attrs.set_transparent_union(false);
         // Wrap the parameter's OWN vector attribute into its base
         // spec, before any pointer/array declarator layers (vector-1.c).
         type_spec = self.apply_param_vector_attr(type_spec);
@@ -1436,6 +1441,10 @@ impl Parser {
             is_const: param_is_const,
             is_volatile: param_is_volatile,
             is_atomic: param_is_atomic,
+            // Only a plain union parameter is transparent. A pointer to the
+            // union (`union {...} __attribute__((transparent_union)) *p`) is an
+            // ordinary pointer to it.
+            is_transparent_union: base_transparent_union && pointer_depth == 0,
             is_restrict: param_is_restrict,
             vla_size_exprs,
             decayed_array: !array_dims.is_empty(),
@@ -1579,6 +1588,7 @@ impl Parser {
                 is_const: false,
                 is_volatile: false,
                 is_atomic: false,
+                is_transparent_union: false,
                 is_restrict: false,
                 vla_size_exprs: Vec::new(),
                 decayed_array: false,

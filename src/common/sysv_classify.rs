@@ -311,7 +311,16 @@ fn classify_record(
     ctx: &dyn StructLayoutProvider,
 ) -> Option<Vec<Class>> {
     let mut classes = vec![Class::NoClass; words];
-    for f in &layout.fields {
+    // A transparent union is passed exactly as its first member (GCC and the
+    // psABI practice; sized equal to that member). Merging every member
+    // instead changed the class: `union { struct { float a, b; } s; void *p; }`
+    // merged SSE with INTEGER to INTEGER, while the first member is SSE.
+    let fields = if layout.is_transparent_union {
+        &layout.fields[..layout.fields.len().min(1)]
+    } else {
+        &layout.fields[..]
+    };
+    for f in fields {
         let field_bits = f.offset * 8 + f.bit_offset.unwrap_or(0) as usize;
         if let Some(width) = f.bit_width {
             if width == 0 {
@@ -515,5 +524,134 @@ mod complex_tests {
             Some(SysvPassing::Memory)
         );
         assert_eq!(classify(&CType::Double, &ctx), None);
+    }
+}
+
+#[cfg(test)]
+mod transparent_union_tests {
+    use super::*;
+    use crate::common::fx_hash::FxHashMap;
+    use crate::common::source::Span;
+    use crate::common::types::{RcLayout, StructField, StructLayout};
+
+    fn member(ty: CType) -> StructField {
+        StructField {
+            use_attrs: Default::default(),
+            declaration_span: Span::dummy(),
+            own_cvr: None,
+            name: String::new(),
+            ty,
+            bit_width: None,
+            alignment: None,
+            type_align: None,
+            is_packed: false,
+            base_volatile: false,
+            base_const: false,
+            object_volatile: false,
+            object_const: false,
+            counted_by: None,
+            pointer_quals: Vec::new(),
+            written_typedef: None,
+        }
+    }
+
+    /// `struct SF { float a, b; }`, the SSE-class first member of the unions below.
+    fn ctx_with_sf() -> FxHashMap<String, RcLayout> {
+        let fields = [member(CType::Float), member(CType::Float)];
+        let empty: FxHashMap<String, RcLayout> = FxHashMap::default();
+        let layout = StructLayout::for_struct_with_packing(&fields, None, None, &empty, false);
+        let mut map = FxHashMap::default();
+        map.insert("struct.SF".to_string(), std::rc::Rc::new(layout));
+        map
+    }
+
+    /// `union U { <members> }` under key `union.U`, transparent or not.
+    fn union_ctx(
+        mut ctx: FxHashMap<String, RcLayout>,
+        members: Vec<CType>,
+        transparent: bool,
+    ) -> FxHashMap<String, RcLayout> {
+        let fields: Vec<StructField> = members.into_iter().map(member).collect();
+        let empty: FxHashMap<String, RcLayout> = FxHashMap::default();
+        let mut layout = StructLayout::for_union_with_packing(&fields, None, None, &empty, false);
+        layout.is_transparent_union = transparent;
+        ctx.insert("union.U".to_string(), std::rc::Rc::new(layout));
+        ctx
+    }
+
+    fn sf() -> CType {
+        CType::Struct("struct.SF".into())
+    }
+
+    fn u() -> CType {
+        CType::Union("union.U".into())
+    }
+
+    /// A transparent union is passed as its first member. A struct of two
+    /// floats is one SSE eightbyte; the `void *` member must not turn it into
+    /// INTEGER (the merge did, and GCC passes the struct's SSE class).
+    #[test]
+    fn transparent_union_classifies_as_its_sse_first_member() {
+        let ctx = union_ctx(
+            ctx_with_sf(),
+            vec![
+                sf(),
+                CType::Pointer(
+                    Box::new(CType::Void),
+                    crate::common::types::PtrQuals::GENERIC,
+                ),
+            ],
+            true,
+        );
+        assert_eq!(
+            classify(&u(), &ctx),
+            Some(SysvPassing::Regs(vec![EightbyteClass::Sse]))
+        );
+        assert_eq!(
+            classify(&sf(), &ctx),
+            Some(SysvPassing::Regs(vec![EightbyteClass::Sse]))
+        );
+    }
+
+    /// The same members as an ordinary union merge: the pointer makes it INTEGER.
+    /// The transparent rule must not leak to ordinary unions.
+    #[test]
+    fn ordinary_union_still_merges_its_members() {
+        let ctx = union_ctx(
+            ctx_with_sf(),
+            vec![
+                sf(),
+                CType::Pointer(
+                    Box::new(CType::Void),
+                    crate::common::types::PtrQuals::GENERIC,
+                ),
+            ],
+            false,
+        );
+        assert_eq!(
+            classify(&u(), &ctx),
+            Some(SysvPassing::Regs(vec![EightbyteClass::Integer]))
+        );
+    }
+
+    /// A transparent union whose first member is a pointer stays INTEGER even
+    /// if a later member would be SSE (such a later member is never read).
+    #[test]
+    fn transparent_union_with_pointer_first_member_is_integer() {
+        let ctx = union_ctx(
+            ctx_with_sf(),
+            vec![
+                CType::Pointer(
+                    Box::new(CType::Void),
+                    crate::common::types::PtrQuals::GENERIC,
+                ),
+                sf(),
+            ],
+            true,
+        );
+        assert_eq!(
+            classify(&u(), &ctx),
+            Some(SysvPassing::Regs(vec![EightbyteClass::Integer]))
+        );
     }
 }

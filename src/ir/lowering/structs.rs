@@ -1,7 +1,7 @@
 use super::lower::Lowerer;
 use crate::common::types::{AddressSpace, CType, IrType, RcLayout, SsoMode, StructLayout};
 use crate::frontend::parser::ast::{
-    BinOp, Declaration, DerivedDeclarator, Expr, StructFieldDecl, TypeSpecifier, UnaryOp,
+    BinOp, Declaration, DerivedDeclarator, Expr, ParamDecl, StructFieldDecl, TypeSpecifier, UnaryOp,
 };
 use crate::ir::reexports::{Instruction, IrConst, Operand, Value};
 use std::rc::Rc;
@@ -769,9 +769,50 @@ impl Lowerer {
             }
         }
         if let Some(key) = found_key {
-            if let Some(layout) = self.types.borrow_struct_layouts_mut().get_mut(&key) {
-                Rc::make_mut(layout).is_transparent_union = true;
+            self.mark_transparent_layout(&key);
+        }
+    }
+
+    /// Mark the union layout under `key` as a transparent union.
+    fn mark_transparent_layout(&mut self, key: &str) {
+        if let Some(layout) = self.types.borrow_struct_layouts_mut().get_mut(key) {
+            Rc::make_mut(layout).is_transparent_union = true;
+        }
+    }
+
+    /// Mark the union layout of every `transparent_union` parameter in the
+    /// translation unit's definitions and declarations (prototypes included).
+    pub(super) fn mark_transparent_declared_params(
+        &mut self,
+        tu: &crate::frontend::parser::ast::TranslationUnit,
+    ) {
+        use crate::frontend::parser::ast::ExternalDecl;
+        for decl in &tu.decls {
+            match decl {
+                ExternalDecl::FunctionDef(func) => self.mark_transparent_params(&func.params),
+                ExternalDecl::Declaration(decl) => {
+                    for declarator in &decl.declarators {
+                        for derived in &declarator.derived {
+                            if let DerivedDeclarator::Function(params, ..) = derived {
+                                self.mark_transparent_params(params);
+                            }
+                        }
+                    }
+                }
+                ExternalDecl::TopLevelAsm(_) | ExternalDecl::StaticAssert(_) => {}
             }
+        }
+    }
+
+    /// Mark the union layout of each `transparent_union` parameter (see
+    /// `ParamDecl::is_transparent_union`). The union is named through the
+    /// parameter's own CType, so an anonymous union is reached as well.
+    pub(super) fn mark_transparent_params(&mut self, params: &[ParamDecl]) {
+        for param in params.iter().filter(|p| p.is_transparent_union) {
+            let CType::Union(key) = self.type_spec_to_ctype(&param.type_spec) else {
+                continue;
+            };
+            self.mark_transparent_layout(&key);
         }
     }
 
