@@ -18,10 +18,10 @@ extern void use(uint64_t);
 extern void other(void);
 extern void use32(uint32_t);
 
-/* LLVM #248370 — `select(and(X==C, Y!=C), Y, X)` is `select(X==C, Y, X)`.
- * The AND is redundant: the conditions are mutually exclusive.  Seen five
- * times in one SELinux initcall.  Desired: two compares and two cmovs, not
- * six. */
+/* LLVM #248370 — `(x == 5 && y != 5) ? y : x` is `(x == 5) ? y : x`:
+ * when x is 5 and y is also 5, both arms have the same value. Seen five
+ * times in one SELinux initcall. Desired: one compare and one cmov instead
+ * of the nested select sequence. */
 uint32_t chain_unfolded(uint32_t x, uint32_t y) {
     int cond_x = x == 5;
     int cond_y = y != 5;
@@ -90,10 +90,13 @@ int parse_wide(uint16_t ch, int prefix) {
     return r > -1 ? prefix + r : -1;
 }
 
-/* Shift-pair canonicalisation.  `(x >> k) << k` is `x & ~(2^k - 1)` for every
- * x; `(x >> 6) << 7` is NOT that shape (the counts differ) and must keep both
- * shifts.  Regression fixture for
- * passes::bit_idioms::mask_interval_tests::lshr_shl_*. */
+/* Shift-pair canonicalisation. `(x >> 6) << 6` clears the low six bits; the
+ * unequal-count case `(x >> 6) << 7` is `(x << 1) & ~127`. The latter is the
+ * measured x86-64 missed-optimization fixture: the adjacent-count fold turns
+ * four instructions into three. The pass keeps the original pair on targets
+ * whose current lowering does not improve. The focused mask-interval tests
+ * cover both forms.
+ */
 unsigned shl_lshr_pair(unsigned x) { return (x >> 6) << 7; }
 unsigned lshr_shl_same(unsigned x) { return (x >> 6) << 6; }
 uint64_t pair64(uint64_t x) { return (x >> 12) << 20; }
