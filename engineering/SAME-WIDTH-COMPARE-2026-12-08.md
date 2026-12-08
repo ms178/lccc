@@ -72,7 +72,7 @@ Evidence:
 * Removed with the rule: `same_width_cast_is_stripped_under_every_predicate`,
   `same_width_cast_strip_keeps_constant_on_the_right`, the amended
   `zero_extensions_answer_signed_comparisons_against_zero` expectation, and
-  `tests/corpus/test_same_width_cmp_shape.py` (it pinned the rejected shape).
+  the corpus test `test_same_width_cmp_shape.py` in the corpus directory (deleted with the rule; it pinned the rejected shape).
 
 ## Validation
 
