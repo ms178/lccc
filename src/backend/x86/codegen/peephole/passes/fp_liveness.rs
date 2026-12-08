@@ -1052,7 +1052,7 @@ fn split_mnemonic(t: &str) -> (&str, &str) {
 /// VEX three-operand ALU forms write the destination from the sources only.
 /// Conversions to a *new* full width (`cvtsd2ss` merges — excluded;
 /// `cvtdq2pd`, `cvttsd2si` to GP — write fully / write no xmm).
-fn is_full_xmm_def(mn: &str, operands: &str) -> bool {
+pub(super) fn is_full_xmm_def(mn: &str, operands: &str) -> bool {
     // Zero idioms: `xorpd %x, %x` / `vxorpd %x, %x, %x` define %x (checked
     // by the caller: sources == destination is a full write, not a read).
     match mn {
@@ -1094,7 +1094,10 @@ fn is_full_xmm_def(mn: &str, operands: &str) -> bool {
         // Packed conversions define the whole destination.
         "cvtdq2pd" | "cvtdq2ps" | "cvtpd2ps" | "cvtps2pd" | "cvttpd2dq" | "cvttps2dq"
         | "cvtpd2dq" | "cvtps2dq" | "vcvtdq2pd" | "vcvtdq2ps" | "vcvtpd2ps" | "vcvtps2pd"
-        | "vcvttpd2dq" | "vcvttps2dq" | "vcvtpd2dq" | "vcvtps2dq" => true,
+        | "vcvttpd2dq" | "vcvttps2dq" | "vcvtpd2dq" | "vcvtps2dq"
+        // VCVTPH2PS writes its whole destination too (a VEX.128 form zeroes
+        // bits 255:128): half→single is a pure source-only definition.
+        | "vcvtph2ps" => true,
         // Scalar int→fp conversions merge into the upper lanes: READ.
         "cvtsi2sd" | "cvtsi2ss" | "cvtsi2sdq" | "cvtsi2ssq" | "cvtsi2sdl" | "cvtsi2ssl"
         | "cvtsd2ss" | "cvtss2sd" | "sqrtsd" | "sqrtss" | "roundsd" | "roundss" | "rcpss"
