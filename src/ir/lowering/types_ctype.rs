@@ -34,6 +34,7 @@ impl Lowerer {
             is_const: false,
             is_volatile: false,
             is_atomic: false,
+            is_transparent_union: false,
             is_restrict: false,
             vla_size_exprs: Vec::new(),
             decayed_array: false,

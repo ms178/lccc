@@ -338,16 +338,18 @@ impl Lowerer {
             // is a two-member aggregate in each psABI
             // (`complex_arg_is_aggregate`; `try_push_complex_param_ir`
             // took the packed ones above).
-            // Transparent unions are passed as their first member (a pointer),
-            // not as a by-value aggregate, so struct_size is None for them.
-            // vector_size keeps its historical aggregate-by-value ABI.
+            // A transparent union with a scalar first member is passed as that
+            // scalar, so its struct_size is None. One with an aggregate first
+            // member is a by-value aggregate of its size, classified by that
+            // member (`classify_record`). vector_size keeps its historical
+            // aggregate-by-value ABI.
             let is_complex_as_struct = self.complex_arg_is_aggregate(&param_ctype, false);
             if self.is_type_struct_or_union(&param.type_spec)
                 || is_complex_as_struct
                 || param_ctype.is_vector()
             {
                 let ir_idx = params.len();
-                let struct_size = if self.is_transparent_union(&param.type_spec) {
+                let struct_size = if self.ctype_is_scalar_transparent_union(&param_ctype) {
                     None
                 } else {
                     Some(self.sizeof_type(&param.type_spec))

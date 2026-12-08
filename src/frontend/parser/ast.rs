@@ -546,6 +546,12 @@ pub struct ParamDecl {
     /// Whether this parameter's base type is `_Atomic` (see
     /// `DeclAttributes::base_atomic`; `is_volatile` is set with it).
     pub is_atomic: bool,
+    /// The parameter's type is a union written with a `transparent_union`
+    /// attribute on that spelling (`void f(union { void *p; } __attribute__
+    /// ((transparent_union)))`). The attribute belongs to the union, so the
+    /// layout the parameter names must carry it even though an anonymous
+    /// union has no tag to find it by later.
+    pub is_transparent_union: bool,
     /// Whether the adjusted pointer parameter is restrict-qualified. Unlike
     /// const, this is an optimization contract: accesses based on distinct
     /// restrict parameters may be proven non-aliasing within the function.
@@ -1567,6 +1573,7 @@ mod declarator_law_tests {
             is_const: false,
             is_volatile: false,
             is_atomic: false,
+            is_transparent_union: false,
             is_restrict: false,
             vla_size_exprs: Vec::new(),
             decayed_array: false,

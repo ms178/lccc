@@ -710,7 +710,10 @@ jobs:
         [ -s "$RUNNER_TEMP/gnu-vector-align-abi.log" ] &&
           python3 scripts/ci_annotate_log.py --title "GNU vector alignment ABI" "$RUNNER_TEMP/gnu-vector-align-abi.log" || true
     - name: Aggregate-call byte boundaries and cross-compiler ABI
-      run: env CCC=target/fastbuild/lccc bash tests/regression/check_aggregate_call_abi.sh
+      run: |
+        env CCC=target/fastbuild/lccc bash tests/regression/check_aggregate_call_abi.sh
+        env CCC=target/fastbuild/lccc GCC=gcc-16 bash tests/regression/check_transparent_union_abi.sh
+        env CCC=target/fastbuild/lccc GCC=gcc-16 python3 tests/regression/check_transparent_union_conversions.py --lccc target/fastbuild/lccc --gcc gcc-16
     - name: Check baseline-SSE2 packed multiply-add codegen
       run: |
         env CCC=target/fastbuild/lccc bash tests/regression/check_sse2_matmul_vectorization.sh

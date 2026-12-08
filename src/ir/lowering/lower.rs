@@ -1272,6 +1272,7 @@ impl Lowerer {
                 }
             }
         }
+        self.mark_transparent_declared_params(tu);
 
         // Analysis also installs record layouts while its scopes are open, and
         // those `Rc`s are not the ones lowering installs.  The table that marks
@@ -1357,12 +1358,16 @@ impl Lowerer {
 
                     // Find the Function derived declarator and count preceding Pointer derivations
                     let mut ptr_count = 0;
+                    // Borrow the parameter list, do not clone it: an anonymous
+                    // union's layout key is the address of its field list, so a
+                    // copy would give the prototype's union a key that no
+                    // transparent-union marking reaches.
                     let mut func_info = None;
                     for d in &declarator.derived {
                         match d {
                             DerivedDeclarator::Pointer(..) => ptr_count += 1,
                             DerivedDeclarator::Function(p, v, _, _) => {
-                                func_info = Some((p.clone(), *v));
+                                func_info = Some((p, *v));
                                 break;
                             }
                             _ => {}
@@ -1373,7 +1378,7 @@ impl Lowerer {
                             &declarator.name,
                             &decl.type_spec,
                             ptr_count,
-                            &params,
+                            params,
                             variadic,
                             decl.is_static(),
                             false,
@@ -2100,13 +2105,15 @@ impl Lowerer {
         // Collect per-parameter struct sizes for by-value struct passing ABI.
         // A complex parameter is a by-value aggregate unless it packs into
         // one scalar (`complex_arg_is_aggregate`).
-        // Transparent unions are excluded — they are passed as their first member.
+        // A transparent union with a scalar first member is excluded: it is
+        // passed as that scalar. One with an aggregate first member is sized
+        // and classified as an aggregate of its size.
         let param_struct_sizes: Vec<Option<usize>> = params
             .iter()
             .map(|p| {
                 let ctype = self.type_spec_to_ctype(&p.type_spec);
                 if self.is_type_struct_or_union(&p.type_spec)
-                    && !self.is_transparent_union(&p.type_spec)
+                    && !self.ctype_is_scalar_transparent_union(&ctype)
                 {
                     Some(self.sizeof_type(&p.type_spec))
                 } else if ctype.is_vector() {

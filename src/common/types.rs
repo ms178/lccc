@@ -480,8 +480,15 @@ fn aapcs64_layout_members(
     if !layout.is_complete {
         return None;
     }
+    // A transparent union is an HFA only as its first member is: the other
+    // members are not read by the call (see `classify_record`).
+    let fields = if layout.is_transparent_union {
+        &layout.fields[..layout.fields.len().min(1)]
+    } else {
+        &layout.fields[..]
+    };
     let mut count = 0usize;
-    for field in &layout.fields {
+    for field in fields {
         match field.bit_width {
             Some(0) => continue,
             Some(_) => return None,
@@ -2339,6 +2346,23 @@ impl StructLayout {
             }
             _ => false,
         }
+    }
+
+    /// Whether this union's first member has the union's size and a non-floating
+    /// type, the test sema uses to warn that `transparent_union` is ignored. It
+    /// does not gate the ABI: lowering marks every transparent union, and a
+    /// `{ struct F3; void * }` union (12 against 16 bytes) that sema warns about
+    /// is still passed as its first member, which is what GCC 16.2 does for it.
+    pub fn transparent_union_admits_first_member(&self, ctx: &dyn StructLayoutProvider) -> bool {
+        self.fields.first().is_some_and(|first| {
+            let fp_mode = first.ty.is_floating()
+                || first.ty.is_complex()
+                || first.ty.is_decimal()
+                || first.ty.is_half_float()
+                || matches!(first.ty, CType::Float128)
+                || first.ty.is_vector();
+            !fp_mode && first.ty.size_ctx(ctx) == self.size
+        })
     }
 
     /// SysV AMD64 argument classes of this record (see `sysv_classify`):
@@ -6462,6 +6486,62 @@ mod fp_aggregate_abi_tests {
             ]),
             None
         );
+    }
+
+    /// A transparent union is an HFA only as its first member is: `union { struct
+    /// { float a, b; } s; void *p; }` is the two-float HFA of `s` (GCC passes it
+    /// in `s0`/`s1`), while an ordinary union with the pointer member is not an HFA.
+    #[test]
+    fn aapcs64_transparent_union_is_its_first_member_hfa() {
+        let member = |ty: CType| StructField {
+            use_attrs: Default::default(),
+            declaration_span: crate::common::source::Span::dummy(),
+            own_cvr: None,
+            name: String::new(),
+            ty,
+            bit_width: None,
+            alignment: None,
+            type_align: None,
+            is_packed: false,
+            base_volatile: false,
+            base_const: false,
+            object_volatile: false,
+            object_const: false,
+            counted_by: None,
+            pointer_quals: Vec::new(),
+            written_typedef: None,
+        };
+        let empty: super::FxHashMap<String, RcLayout> = Default::default();
+        let sf_layout = StructLayout::for_struct_with_packing(
+            &[member(CType::Float), member(CType::Float)],
+            None,
+            None,
+            &empty,
+            false,
+        );
+        let mut ctx: super::FxHashMap<String, RcLayout> = Default::default();
+        ctx.insert("struct.SF".to_string(), std::rc::Rc::new(sf_layout));
+        let pointer = CType::Pointer(
+            Box::new(CType::Void),
+            crate::common::types::PtrQuals::GENERIC,
+        );
+        let members = [member(CType::Struct("struct.SF".into())), member(pointer)];
+        for transparent in [true, false] {
+            let mut layout =
+                StructLayout::for_union_with_packing(&members, None, None, &empty, false);
+            layout.is_transparent_union = transparent;
+            ctx.insert("union.U".to_string(), std::rc::Rc::new(layout));
+            let union = CType::Union("union.U".into());
+            let expected = if transparent {
+                Some(FpAggClass::Hfa {
+                    member_size: 4,
+                    count: 2,
+                })
+            } else {
+                None
+            };
+            assert_eq!(union.aapcs64_fp_agg_class(&ctx), expected);
+        }
     }
 
     #[test]
