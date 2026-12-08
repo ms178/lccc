@@ -573,9 +573,18 @@ mod tests {
             "testl %edi, %edi\nsete %ah\nmovzbl %ah, %eax\nret\n",
             "#APP\ntestl %edi, %edi\nsete %sil\nmovzbl %sil, %eax\nret\n#NO_APP\n",
             "testl %edi, %edi\nsete %sil\nmovzbl %sil, %edx\nret\n",
+            // The producer may not touch the rax family through a high-byte
+            // alias either: the inserted `xorl %eax, %eax` zeroes %ah, and
+            // the producer would then write bits 8..15 of the result
+            // register, which the `movzbl` used to clear.
+            "andb $-13, %ah\nsete %sil\nmovzbl %sil, %eax\nret\n",
         ] {
             assert!(!apply(input).0, "accepted {input}");
         }
+        // The check is on the FAMILY, not on the byte register: %bh belongs
+        // to rbx, which the inserted xor does not touch, so a producer that
+        // writes it is fine.
+        assert!(apply("andb $-13, %bh\nsete %sil\nmovzbl %sil, %eax\nret\n").0);
         let mut store =
             LineStore::new("testl %edi, %edi\nsete %sil\nmovzbl %sil, %eax\nret\n".into());
         let initial: Vec<_> = (0..store.len())
