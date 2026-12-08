@@ -45,6 +45,8 @@ use crate::ir::reexports::{
     Value,
 };
 
+mod return_diamond;
+
 /// Run if-conversion on a single function.
 pub(crate) fn if_convert_function(func: &mut IrFunction) -> usize {
     if super::fp_environment_blocks_reordering(func) {
@@ -2800,30 +2802,42 @@ fn resolves_on_every_entry(ctx: &IfConvCtx<'_>, d: &DiamondInfo) -> bool {
     open && taken.is_some()
 }
 
+/// One planned conversion: a merge-based diamond or triangle, or a return
+/// diamond whose arms each `ret` (see `return_diamond`).
+enum PlannedDiamond {
+    Merge(DiamondInfo),
+    Return(return_diamond::ReturnDiamond),
+}
+
 /// Diamond/triangle conversion proper, split out so the if-combine phase can
 /// rebuild the analysis context before calling it.
 fn if_convert_diamonds(func: &mut IrFunction) -> usize {
     let num_blocks = func.blocks.len();
     let ctx = IfConvCtx::build(func);
 
-    // Collect diamond candidates
-    let mut diamonds: Vec<DiamondInfo> = Vec::new();
+    // Collect diamond candidates, in pred order. A pred is either a merge
+    // diamond/triangle or a return diamond, never both: the two shapes differ
+    // in whether the arms branch to a merge block.
+    let mut planned: Vec<PlannedDiamond> = Vec::new();
 
     for pred_idx in 0..num_blocks {
-        let Some(found) =
+        if let Some(found) =
             detect_diamond(&ctx, pred_idx).or_else(|| detect_triangle(&ctx, pred_idx))
-        else {
-            continue;
-        };
-        if branch_is_decided_on_entry(&func.blocks[pred_idx])
-            && !resolves_on_every_entry(&ctx, &found)
         {
-            continue;
+            if branch_is_decided_on_entry(&func.blocks[pred_idx])
+                && !resolves_on_every_entry(&ctx, &found)
+            {
+                continue;
+            }
+            planned.push(PlannedDiamond::Merge(found));
+        } else if super::return_diamond_enabled() {
+            if let Some(found) = return_diamond::detect_return_diamond(&ctx, pred_idx) {
+                planned.push(PlannedDiamond::Return(found));
+            }
         }
-        diamonds.push(found);
     }
 
-    if diamonds.is_empty() {
+    if planned.is_empty() {
         return 0;
     }
     drop(ctx);
@@ -2834,24 +2848,41 @@ fn if_convert_diamonds(func: &mut IrFunction) -> usize {
     // The touched set is the WHOLE footprint: the pred, the merge, and every
     // block of both arm regions — an arm chain reaches into blocks a
     // single-block view never named, and two planned diamonds can share one.
-    let footprint = |d: &DiamondInfo| -> Vec<usize> {
-        let mut v = Vec::with_capacity(4 + d.true_arm_blocks.len() + d.false_arm_blocks.len());
-        v.push(d.pred_idx);
-        v.push(d.merge_idx);
-        v.extend(d.true_arm_blocks.iter().copied());
-        v.extend(d.false_arm_blocks.iter().copied());
-        v
+    let footprint = |p: &PlannedDiamond| -> Vec<usize> {
+        match p {
+            PlannedDiamond::Merge(d) => {
+                let mut v =
+                    Vec::with_capacity(4 + d.true_arm_blocks.len() + d.false_arm_blocks.len());
+                v.push(d.pred_idx);
+                v.push(d.merge_idx);
+                v.extend(d.true_arm_blocks.iter().copied());
+                v.extend(d.false_arm_blocks.iter().copied());
+                v
+            }
+            PlannedDiamond::Return(r) => {
+                let mut v =
+                    Vec::with_capacity(1 + r.true_arm_blocks.len() + r.false_arm_blocks.len());
+                v.push(r.pred_idx);
+                v.extend(r.true_arm_blocks.iter().copied());
+                v.extend(r.false_arm_blocks.iter().copied());
+                v
+            }
+        }
     };
     let mut converted = 0;
     let mut modified_blocks: crate::common::fx_hash::FxHashSet<usize> =
         crate::common::fx_hash::FxHashSet::default();
-    for diamond in &diamonds {
+    for plan in &planned {
         // Skip if any of the diamond's blocks were already modified
-        let touched = footprint(diamond);
+        let touched = footprint(plan);
         if touched.iter().any(|b| modified_blocks.contains(b)) {
             continue;
         }
-        if apply_diamond(func, diamond) {
+        let applied = match plan {
+            PlannedDiamond::Merge(d) => apply_diamond(func, d),
+            PlannedDiamond::Return(r) => return_diamond::apply_return_diamond(func, r),
+        };
+        if applied {
             modified_blocks.extend(touched);
             converted += 1;
         }

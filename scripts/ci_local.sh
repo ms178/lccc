@@ -3354,6 +3354,10 @@ gate "asm-goto-phi-edge" fast \
 # faults; the OFF leg is a mutation control that must stay branchy.
 gate "cond-load-sink" fast \
     bash tests/regression/check_cond_load_sink.sh
+# Return-diamond if-conversion: admitted/refused shapes, kill-switch mutation,
+# and checksum agreement with GCC 16.2 (engineering/RETURN-DIAMOND-2026-12-06.md).
+gate "return-diamond" fast \
+    bash tests/regression/check_return_diamond.sh
 # SV-03 generated differential matrix: 82 deterministic shapes (8 integer
 # types x 6 guards x 4 pointer spellings + 10 runtime-index shapes), four
 # compiler legs when ICX is installed, -O0/-O2/-O3, and a three-TU final-IR
