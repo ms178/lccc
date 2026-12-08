@@ -608,6 +608,9 @@ pub enum IntrinsicOp {
     VecBroadcastF32x8,
     /// Broadcast scalar f32 to 4 lanes.
     VecBroadcastF32x4,
+    /// `{x, 0, 0, 0}` from a scalar f32 (`_mm_set_ss`): lane 0 is the operand,
+    /// lanes 1..3 are zero. Not a broadcast, so its lanes are not uniform.
+    SetLane0F32x4,
     /// Broadcast scalar f64 to 4 lanes (vbroadcastsd).
     VecBroadcastF64x4,
     /// Broadcast scalar f64 to 2 lanes.
@@ -2752,7 +2755,8 @@ impl IntrinsicOp {
             | AddI32x4 | VecLoadF64x2 | VecLoadI32x4 | VecLoadStrided2I32x4 | VecLoadStrided2CompactI32x4 | VecAddF64x2
             | VecMulF64x2 | VecBroadcastF64x2 | VecAddI32x4 | VecZeroF64x2
             | VecSubF64x2 | VecDivF64x2 | VecSqrtF64x2 | VecRoundF64x2 | VecXorF64x2
-            | VecZeroI32x4 | VecLoadF32x4 | VecAddF32x4 | VecMulF32x4 | VecBroadcastF32x4 | VecZeroF32x4
+            | VecZeroI32x4 | VecLoadF32x4 | VecAddF32x4 | VecMulF32x4 | VecBroadcastF32x4 | SetLane0F32x4
+            | VecZeroF32x4
             | VecSubF32x4 | VecDivF32x4 | VecSqrtF32x4 | VecRoundF32x4 | VecXorF32x4
             | VecMinF32x4 | VecMaxF32x4 | VecCmpF32x4 | VecBlendvF32x4
             | VecMinF64x2 | VecMaxF64x2 | VecCmpF64x2 | VecBlendvF64x2
@@ -2897,6 +2901,9 @@ impl IntrinsicOp {
             | IntrinsicOp::SetEpi64x512
             | IntrinsicOp::Setzero128
             | IntrinsicOp::Setzero256
+            // `{x, 0, 0, 0}` is a function of its scalar operand alone, like the
+            // splat family above.
+            | IntrinsicOp::SetLane0F32x4
             | IntrinsicOp::SetzeroPs128 |
             IntrinsicOp::Pdep32 | IntrinsicOp::Pdep64 |
             IntrinsicOp::Pext32 | IntrinsicOp::Pext64 |
@@ -3448,6 +3455,7 @@ impl IntrinsicOp {
                 | IntrinsicOp::VecMaskedAddI32x8
                 | IntrinsicOp::VecBroadcastF32x8
                 | IntrinsicOp::VecBroadcastF32x4
+                | IntrinsicOp::SetLane0F32x4
                 | IntrinsicOp::VecFmaF64x4
                 | IntrinsicOp::VecFmaF32x8
                 | IntrinsicOp::VecMaddF64x4
@@ -3696,6 +3704,7 @@ mod vector_width_tests {
             IntrinsicOp::CvtSi2Sd64_128,
             IntrinsicOp::Movss128,
             IntrinsicOp::Movsd128,
+            IntrinsicOp::SetLane0F32x4,
             IntrinsicOp::CvtPh2Ps128,
             IntrinsicOp::CvtPs2Ph128,
             IntrinsicOp::CvtPs2Ph256,
@@ -3942,6 +3951,7 @@ mod vector_width_tests {
             "VecBlendvI32x8" => IntrinsicOp::VecBlendvI32x8,
             "VecBlendvF64x4" => IntrinsicOp::VecBlendvF64x4,
             "VecBroadcastF32x4" => IntrinsicOp::VecBroadcastF32x4,
+            "SetLane0F32x4" => IntrinsicOp::SetLane0F32x4,
             "VecBroadcastF32x8" => IntrinsicOp::VecBroadcastF32x8,
             "VecBroadcastF64x2" => IntrinsicOp::VecBroadcastF64x2,
             "VecBroadcastF64x4" => IntrinsicOp::VecBroadcastF64x4,

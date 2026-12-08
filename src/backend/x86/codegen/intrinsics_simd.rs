@@ -917,6 +917,22 @@ impl X86Codegen {
                 if self.emit_simd_scalar(dest, op, args) {
                     return true;
                 }
+                // Value-result `movss`/`movsd` merge (`_mm_set_ss(x)` and
+                // `_mm_move_ss` once `vec_ssa` has dropped the memory result).
+                if let Some(d) = dest {
+                    if matches!(op, Movss128 | Movsd128) {
+                        self.emit_movs_merge_128(d, args, op);
+                        return true;
+                    }
+                }
+                // `{x, 0, 0, 0}` from the scalar lowering (`_mm_set_ss`). A dead
+                // result has no home and nothing to emit.
+                if matches!(op, SetLane0F32x4) {
+                    if let Some(d) = dest {
+                        self.emit_set_lane0_f32x4(d, args);
+                    }
+                    return true;
+                }
                 // Register-result 256-bit FP/FMA/convert ops (after `vec_ssa`
                 // or `vector_temp_promotion` drops `dest_ptr`): emit directly
                 // into `dest`'s YMM/XMM home or protected slot.
@@ -2784,22 +2800,7 @@ impl X86Codegen {
                 self.sse_store_dest(dest_ptr, "xmm0");
             }
             // movss/movsd (a, b): movss %xmm_b, %xmm_a
-            Movss128 | Movsd128 => {
-                let inst = if matches!(op, Movss128) {
-                    "movss"
-                } else {
-                    "movsd"
-                };
-                if !self.avx2_enabled {
-                    self.emit_sse_binary_128(dest_ptr, args, inst);
-                } else {
-                    self.sse_load_arg(&args[1], "xmm1");
-                    self.sse_load_arg(&args[0], "xmm0");
-                    self.state
-                        .emit_fmt(format_args!("    {} %xmm1, %xmm0", inst));
-                    self.sse_store_dest(dest_ptr, "xmm0");
-                }
-            }
+            Movss128 | Movsd128 => self.emit_movs_merge_128(dest_ptr, args, op),
             // cvtsi2ss/cvtsi2sd (a, i): convert i into xmm0 holding a
             CvtSi2Ss128 | CvtSi2Sd128 => {
                 let is_ss = matches!(op, CvtSi2Ss128);
@@ -5834,7 +5835,8 @@ mod f16c_emission_tests {
         let mut cg = X86Codegen::new();
         cg.reg_assignments.insert(0, PhysReg(24)); // ymm6
         cg.reg_assignments.insert(2, PhysReg(25)); // ymm7
-        cg.state.vector_values.extend([0, 2]);
+        cg.reg_assignments.insert(1, PhysReg(26)); // ymm8
+        cg.state.vector_values.extend([0, 1, 2]);
         cg.state.value_use_counts = vec![1; 10];
         cg
     }
@@ -5940,6 +5942,128 @@ mod f16c_emission_tests {
         assert!(cg.state.out.buf.contains("vcvtph2ps %xmm6, %xmm7"));
     }
 
+    /// The value-result `movss` / `movsd` merge is emitted as the three-operand
+    /// VEX form under AVX, and as the two-operand legacy form without it. A
+    /// legacy instruction while the upper YMM state may be dirty costs a
+    /// transition penalty on pre-Skylake cores, so the VEX form is required
+    /// whenever AVX is on. Lines are compared exactly: the legacy text is a
+    /// substring of the VEX text.
+    #[test]
+    fn movs_merge_uses_vex_three_operand_form_under_avx() {
+        let lines = |cg: &X86Codegen| -> Vec<String> {
+            cg.state
+                .out
+                .buf
+                .lines()
+                .map(|l| l.trim().to_string())
+                .collect()
+        };
+        let args = [Operand::Value(Value(0)), Operand::Value(Value(1))];
+
+        let mut avx = register_homes();
+        avx.avx_enabled = true;
+        let handled = avx.emit_simd_op(&Some(Value(2)), &IntrinsicOp::Movss128, &None, &args);
+        assert!(handled, "value-result Movss128 must be handled");
+        let out = lines(&avx);
+        assert!(
+            out.iter().any(|l| l == "vmovss %xmm1, %xmm0, %xmm0"),
+            "{out:?}"
+        );
+        assert!(
+            !out.iter().any(|l| l == "movss %xmm1, %xmm0"),
+            "legacy SSE under AVX: {out:?}"
+        );
+
+        let mut legacy = register_homes();
+        legacy.avx_enabled = false;
+        assert!(legacy.emit_simd_op(&Some(Value(2)), &IntrinsicOp::Movss128, &None, &args));
+        let out = lines(&legacy);
+        assert!(out.iter().any(|l| l == "movss %xmm1, %xmm0"), "{out:?}");
+        assert!(
+            !out.iter().any(|l| l.starts_with('v')),
+            "VEX without AVX: {out:?}"
+        );
+
+        let mut dbl = register_homes();
+        dbl.avx_enabled = true;
+        assert!(dbl.emit_simd_op(&Some(Value(2)), &IntrinsicOp::Movsd128, &None, &args));
+        assert!(
+            lines(&dbl)
+                .iter()
+                .any(|l| l == "vmovsd %xmm1, %xmm0, %xmm0")
+        );
+    }
+
+    /// The memory-result form now shares the helper, so it gets the same VEX
+    /// rule. Before this change it used a legacy `movss` whenever AVX2 was on.
+    #[test]
+    fn movs_merge_memory_result_form_is_vex_under_avx2() {
+        let mut cg = register_homes();
+        cg.avx_enabled = true;
+        cg.avx2_enabled = true;
+        let args = [Operand::Value(Value(0)), Operand::Value(Value(1))];
+        assert!(cg.emit_simd_op(&None, &IntrinsicOp::Movss128, &Some(Value(2)), &args));
+        let out = cg
+            .state
+            .out
+            .buf
+            .lines()
+            .map(|l| l.trim().to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            out.iter().any(|l| l == "vmovss %xmm1, %xmm0, %xmm0"),
+            "{out:?}"
+        );
+        assert!(!out.iter().any(|l| l == "movss %xmm1, %xmm0"), "{out:?}");
+    }
+
+    /// The F32x4 broadcast uses the one-uop register form under AVX2, which the
+    /// peephole can fold with a feeding load. Plain AVX keeps `shufps`, because
+    /// VBROADCASTSS with a register source is an AVX2 encoding.
+    #[test]
+    fn f32x4_broadcast_uses_vbroadcastss_only_under_avx2() {
+        let args = [Operand::Value(Value(0))];
+        let mut avx2 = register_homes();
+        avx2.avx_enabled = true;
+        avx2.avx2_enabled = true;
+        avx2.emit_intrinsic_impl(
+            &Some(Value(2)),
+            &IntrinsicOp::VecBroadcastF32x4,
+            &None,
+            &args,
+        );
+        let out = avx2
+            .state
+            .out
+            .buf
+            .lines()
+            .map(|l| l.trim().to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            out.iter().any(|l| l == "vbroadcastss %xmm0, %xmm0"),
+            "{out:?}"
+        );
+        assert!(!out.iter().any(|l| l.contains("shufps")), "{out:?}");
+
+        let mut avx = register_homes();
+        avx.avx_enabled = true;
+        avx.avx2_enabled = false;
+        avx.emit_intrinsic_impl(
+            &Some(Value(2)),
+            &IntrinsicOp::VecBroadcastF32x4,
+            &None,
+            &args,
+        );
+        let out = avx
+            .state
+            .out
+            .buf
+            .lines()
+            .map(|l| l.trim().to_string())
+            .collect::<Vec<_>>();
+        assert!(!out.iter().any(|l| l.contains("vbroadcastss")), "{out:?}");
+    }
+
     /// The 256-bit F16C ops take the register-result path like their siblings
     /// (`CvtPd2Ps256` narrows the same way). The 128-bit ones do not: they keep
     /// the memory-result form, which is the existing 128-bit convert behaviour.
@@ -5949,5 +6073,64 @@ mod f16c_emission_tests {
         assert!(X86Codegen::is_avx_fp_256_op(&IntrinsicOp::CvtPs2Ph256));
         assert!(!X86Codegen::is_avx_fp_256_op(&IntrinsicOp::CvtPh2Ps128));
         assert!(!X86Codegen::is_avx_fp_256_op(&IntrinsicOp::CvtPs2Ph128));
+    }
+
+    /// Emitted lines of one `emit_simd_op` call, trimmed.
+    fn emitted_lines(cg: &X86Codegen) -> Vec<String> {
+        cg.state
+            .out
+            .buf
+            .lines()
+            .map(|l| l.trim().to_string())
+            .collect()
+    }
+
+    /// `{x, 0, 0, 0}` under AVX: a zero idiom and one three-operand `vmovss`
+    /// merge, with nothing broadcast and nothing spilled to the stack.
+    #[test]
+    fn set_lane0_under_avx_is_a_zero_idiom_and_one_merge() {
+        let mut cg = register_homes();
+        cg.avx_enabled = true;
+        let args = [Operand::Value(Value(0))];
+        assert!(cg.emit_simd_op(&Some(Value(2)), &IntrinsicOp::SetLane0F32x4, &None, &args));
+        let out = emitted_lines(&cg);
+        assert!(
+            out.iter().any(|l| l == "vxorps %xmm1, %xmm1, %xmm1"),
+            "{out:?}"
+        );
+        assert!(
+            out.iter().any(|l| l == "vmovss %xmm0, %xmm1, %xmm1"),
+            "{out:?}"
+        );
+        for bad in ["vshufps", "vbroadcastss", "shufps", "(%rsp)"] {
+            assert!(!out.iter().any(|l| l.contains(bad)), "{bad} in {out:?}");
+        }
+    }
+
+    /// Without AVX the same value uses the two-operand legacy form, and the
+    /// merge is into %xmm1 so the zeroed upper lanes are the destination's own.
+    #[test]
+    fn set_lane0_without_avx_is_the_legacy_two_operand_form() {
+        let mut cg = register_homes();
+        cg.avx_enabled = false;
+        let args = [Operand::Value(Value(0))];
+        assert!(cg.emit_simd_op(&Some(Value(2)), &IntrinsicOp::SetLane0F32x4, &None, &args));
+        let out = emitted_lines(&cg);
+        assert!(out.iter().any(|l| l == "xorps %xmm1, %xmm1"), "{out:?}");
+        assert!(out.iter().any(|l| l == "movss %xmm0, %xmm1"), "{out:?}");
+        assert!(
+            !out.iter().any(|l| l.starts_with('v')),
+            "VEX under no-AVX: {out:?}"
+        );
+    }
+
+    /// A dead result has no home, so the op is handled and emits nothing.
+    #[test]
+    fn set_lane0_with_a_dead_result_emits_nothing() {
+        let mut cg = register_homes();
+        cg.avx_enabled = true;
+        let args = [Operand::Value(Value(0))];
+        assert!(cg.emit_simd_op(&None, &IntrinsicOp::SetLane0F32x4, &None, &args));
+        assert!(cg.state.out.buf.is_empty(), "{:?}", cg.state.out.buf);
     }
 }

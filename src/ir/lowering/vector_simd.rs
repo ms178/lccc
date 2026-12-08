@@ -53,6 +53,7 @@
 //! bit-packed `_Bool` vectors.
 
 use super::lower::Lowerer;
+use crate::backend::Target;
 use crate::common::types::{AddressSpace, CType, IrType, target_vector_lowering_bytes};
 use crate::frontend::parser::ast::{BinOp, Expr, Initializer, InitializerItem};
 use crate::ir::intrinsics::IntrinsicOp;
@@ -1111,6 +1112,56 @@ impl Lowerer {
                 return true;
             }
         }
+        // `{x, 0, ..., 0}` for a float four-lane vector (`_mm_set_ss(x)`, and
+        // the scalar F16C converts built on it). `SetLane0F32x4` takes the
+        // scalar directly: no broadcast of `x`, no zero splat, and no lane-0
+        // merge. The general lowering stores each lane to a stack image and
+        // reloads it whole, a store-forwarding failure on every call. Measured
+        // on this host (Ice Lake-SP), `_cvtss_sh` in a loop, best of 5, ns per
+        // conversion: 9.40 before this op, 0.95 with it, 0.76 for the hand-written
+        // ideal sequence (vxorps + vmovss + vcvtps2ph), 0.78 GCC 16.2, 0.65
+        // Clang 23.1.7. The residual 0.2 ns over the ideal is one dead store of
+        // the compound-literal temporary, kept because DCE keeps allocas in
+        // multi-block functions (see the DCE module notes). Only x86 has the
+        // `SetLane0F32x4` lowering: the i686 backend's SIMD families are
+        // pointer-form only, and other targets would turn the op into a
+        // runtime trap. Those targets keep the general path.
+        if self.target == Target::X86_64 {
+            if let Some((elem_ct, num_elems)) = vector_ct.vector_info() {
+                if shape.elem_ir == IrType::F32 && num_elems == 4 && items.len() <= 4 {
+                    if let Some(first) = items.first().and_then(|it| match &it.init {
+                        Initializer::Expr(e) if it.designators.is_empty() => Some(e),
+                        _ => None,
+                    }) {
+                        if self.eval_const_expr(first).is_none()
+                            && items[1..]
+                                .iter()
+                                .all(|it| it.designators.is_empty() && self.is_zero_lane_item(it))
+                        {
+                            let raw = self.lower_expr(first);
+                            let src_ty = self.value_ir_type(first);
+                            let src_ct = self.get_expr_ctype(first);
+                            let lane = self.convert_assign_value(
+                                raw,
+                                src_ty,
+                                src_ct.as_ref(),
+                                elem_ct,
+                                shape.elem_ir,
+                            );
+                            let merged = self.fresh_value();
+                            self.emit(Instruction::Intrinsic {
+                                dest: Some(merged),
+                                op: IntrinsicOp::SetLane0F32x4,
+                                dest_ptr: None,
+                                args: vec![lane],
+                            });
+                            self.emit_vec_store(&shape, merged, destination);
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
         // Every mentioned lane as a lane-typed constant.
         let mut lanes: Vec<IrConst> = Vec::with_capacity(items.len());
         for item in items {
@@ -1150,6 +1201,24 @@ impl Lowerer {
         let value = self.emit_vec_splat(&shape, Operand::Const(splat));
         self.emit_vec_store(&shape, value, destination);
         true
+    }
+
+    /// True when a list item is a constant whose bit pattern is all zero,
+    /// which is what an omitted or explicit `0` lane holds. `-0.0` is not:
+    /// its sign bit is set, so it must take the general path.
+    fn is_zero_lane_item(&self, item: &InitializerItem) -> bool {
+        let expr = match &item.init {
+            Initializer::Expr(e) => e,
+            Initializer::List(sub) => match Self::unwrap_nested_init_expr(sub) {
+                Some(e) => e,
+                None => return false,
+            },
+        };
+        match self.eval_const_expr(expr) {
+            Some(IrConst::F32(f)) => f.to_bits() == 0,
+            Some(c) => c.to_i64() == Some(0),
+            None => false,
+        }
     }
 
     /// The one source expression every lane of `items` reads, when that is a
