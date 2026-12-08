@@ -1622,6 +1622,70 @@ impl X86Codegen {
         self.sse_store_dest(dest_ptr, "xmm0");
     }
 
+    /// `movss` / `movsd` merge: the result takes its low lane (64 bits for
+    /// `movsd`) from `args[1]` and its upper lanes from `args[0]`. This is
+    /// `_mm_move_ss` / `_mm_move_sd`, and `_mm_set_ss(x)` when `args[0]` is a
+    /// zero register.
+    ///
+    /// The VEX form is three-operand, `vmovss %src, %base, %dst`, so the
+    /// upper lanes come from `%base` and no legacy-SSE instruction runs while
+    /// the upper YMM state may be dirty. The legacy form is two-operand and
+    /// its destination must already hold `args[0]`. Both forms write `d` via
+    /// `sse_store_dest`, which works for a register home and for a slot, so
+    /// one helper serves the memory-result and the value-result emitters.
+    pub(super) fn emit_movs_merge_128(&mut self, d: &Value, args: &[Operand], op: &IntrinsicOp) {
+        assert!(
+            args.len() >= 2,
+            "emit_movs_merge_128: malformed intrinsic {:?} ({} args)",
+            op,
+            args.len()
+        );
+        let inst = if matches!(op, IntrinsicOp::Movsd128) {
+            "movsd"
+        } else {
+            "movss"
+        };
+        // %xmm0 and %xmm1 are scratch and never hold a register-assigned value,
+        // so loading the second source first cannot clobber the first.
+        self.sse_load_arg(&args[1], "xmm1");
+        self.sse_load_arg(&args[0], "xmm0");
+        if self.vex128() {
+            self.state
+                .emit_fmt(format_args!("    v{} %xmm1, %xmm0, %xmm0", inst));
+        } else {
+            self.state
+                .emit_fmt(format_args!("    {} %xmm1, %xmm0", inst));
+        }
+        self.sse_store_dest(d, "xmm0");
+    }
+
+    /// `{x, 0, 0, 0}` (`_mm_set_ss(x)`): lane 0 is the scalar `x`, lanes 1..3
+    /// are zero. The scalar is loaded into %xmm0, the zero is a register idiom
+    /// in %xmm1, and one merge completes the value in %xmm1. The merge takes
+    /// lane 0 from its last source and lanes 1..3 from its middle source, so
+    /// `vmovss %xmm0, %xmm1, %xmm1` keeps the zeroed %xmm1 in lanes 1..3. The
+    /// legacy two-operand `movss %xmm0, %xmm1` writes only lane 0 of %xmm1 and
+    /// keeps its zero upper lanes. Nothing is broadcast, and no lane is copied
+    /// through a stack image.
+    pub(super) fn emit_set_lane0_f32x4(&mut self, d: &Value, args: &[Operand]) {
+        assert!(
+            !args.is_empty(),
+            "emit_set_lane0_f32x4: malformed intrinsic (no scalar operand)"
+        );
+        self.flush_pending_vec_store_impl();
+        self.state.invalidate_vec_peephole();
+        self.emit_fp_operand_to_xmm(&args[0], IrType::F32, "xmm0");
+        if self.vex128() {
+            self.state.emit("    vxorps %xmm1, %xmm1, %xmm1");
+            self.state.emit("    vmovss %xmm0, %xmm1, %xmm1");
+        } else {
+            self.state.emit("    xorps %xmm1, %xmm1");
+            self.state.emit("    movss %xmm0, %xmm1");
+        }
+        self.state.vector_values.insert(d.0);
+        self.sse_store_dest(d, "xmm1");
+    }
+
     pub(super) fn emit_sse_binary_128(
         &mut self,
         dest_ptr: &Value,
@@ -9916,7 +9980,22 @@ impl X86Codegen {
                 self.flush_pending_vec_store_impl();
                 self.state.invalidate_vec_peephole();
                 self.emit_fp_operand_to_xmm(&args[0], IrType::F32, "xmm0");
-                self.state.emit("    shufps $0x00, %xmm0, %xmm0");
+                // Under AVX2 the register form `vbroadcastss %xmm0, %xmm0` is
+                // used instead of `shufps`. Its benefit is the memory source:
+                // a `vmovss` load that feeds it is folded by the peephole
+                // pass (`fold_broadcast_load_into_broadcast`) into one
+                // load-only `vbroadcastss (mem)`, where the shuffle form kept
+                // three instructions (vmovss, vmovaps, vshufps). Measured on
+                // this host (Ice Lake-SP), the register form and `vshufps` have
+                // the same one-cycle dependent latency, so the register form
+                // costs nothing here. AVX1 has only the memory source for
+                // VBROADCASTSS (the register source is AVX2), so plain AVX keeps
+                // the shuffle.
+                if self.avx2_enabled {
+                    self.state.emit("    vbroadcastss %xmm0, %xmm0");
+                } else {
+                    self.state.emit("    shufps $0x00, %xmm0, %xmm0");
+                }
                 if let Some(d) = dest {
                     self.state.vector_values.insert(d.0);
                     self.sse_store_dest(d, "xmm0");
