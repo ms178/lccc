@@ -14,10 +14,15 @@ What this pins, and how:
   negation's own flags), and with ``CCC_PEEPHOLE_SKIP=abs_cmov`` the identity
   itself -- the shift mask and its XOR, no conditional move -- must be there.
   Counting alone is not enough for any of them.
-* **controls** -- `diff_control` (constant 5, not 0), `member_gap` ({0, 2},
-  not consecutive), `two_values` (two different values) and `abs_control` (arms
-  disagreeing on the value) are one token away from a folded shape and must
-  keep their original shape.  `range_crossing_control`, `(x > -8) | (x < 8)`,
+* **controls** -- `diff_control` (constant 5, not 0), `member_sparse` ({0, 3},
+  neither a window nor a bit-mask lattice), `two_values` (two different
+  values) and `abs_control` (arms disagreeing on the value) are one token
+  away from a folded shape and must keep their original shape.
+  `member_gap` ({0, 2}) is pinned separately: it is the complete subset
+  lattice of the mask 2, so the bit-idiom mask fold owns it and it collapses
+  to ONE mask test -- `and $-3; sete`, exactly what GCC 16.2 and Clang
+  23.1.7 emit -- but it is not a window, so it must not become a threshold
+  either.  `range_crossing_control`, `(x > -8) | (x < 8)`,
   was listed with them as "an outside test", but its two halves cover every
   int: it is the constant 1, which GCC 16.2 and Clang 23.1.5 return and the
   comparison-dominance fold now returns too.  It must therefore contain no
@@ -71,7 +76,7 @@ MAGNITUDE_FOLDED = (
     "abs_int_wide",
     "absdiff_short",
 )
-CONTROLS = ("diff_control", "range_union", "member_gap", "two_values", "abs_control")
+CONTROLS = ("diff_control", "range_union", "member_sparse", "two_values", "abs_control")
 
 
 def run(command, env=None):
@@ -182,12 +187,24 @@ def main():
         # ---- controls: one token away, must not fold ----------------------
         if not has_subtraction(body(text, "diff_control")):
             problems.append("diff_control folded although its constant is 5, not 0")
-        for name in ("member_gap", "two_values"):
+        for name in ("member_sparse", "two_values"):
             if len(compares(body(text, name))) < 2:
                 problems.append(
                     f"{name} lost a comparison although it is not one interval: "
                     f"{body(text, name)}"
                 )
+        # `member_gap` ({0, 2}) is the complete subset lattice of the mask 2,
+        # so the bit-idiom mask fold owns it: it must be ONE mask test, the
+        # same shape GCC 16.2 emits (`andl $-3, %edi; sete %al`), and it must
+        # NOT become the {0, 1} threshold.
+        gap = body(text, "member_gap")
+        gap_joined = "\n".join(gap)
+        if len(compares(gap)) > 1:
+            problems.append(f"member_gap kept more than one comparison: {gap}")
+        if not re.search(r"\b(?:and|test)[a-z]*\b", gap_joined):
+            problems.append(f"member_gap is not a mask test: {gap}")
+        if re.search(r"\bset(?:be|b|a|ae)\b", gap_joined):
+            problems.append(f"member_gap became a threshold although {{0, 2}} is not {{0, 1}}: {gap}")
         # `range_union`: not one interval for `interval`, but a disjunction the
         # dominance fold owns.  Both halves are pinned so neither rule can take
         # the shape by accident and neither can regress behind the other.
@@ -262,6 +279,18 @@ def main():
                 problems.append(
                     f"{name}: longer with the passes on than off ({on} vs {off})"
                 )
+        # `member_gap` belongs to the bit-idiom mask fold, so its own pass
+        # must own the win: disabling `bit_idioms` has to lengthen it.
+        disabled_idioms = asm(
+            lccc, SOURCE, env=os.environ | {"CCC_DISABLE_PASSES": "bit_idioms"}
+        )
+        gap_on = len(body(text, "member_gap"))
+        gap_off = len(body(disabled_idioms, "member_gap"))
+        if gap_off <= gap_on:
+            problems.append(
+                f"member_gap: disabling bit_idioms did not lengthen it "
+                f"({gap_on} vs {gap_off})"
+            )
 
         # ---- oracle --------------------------------------------------------
         gcc = args.gcc

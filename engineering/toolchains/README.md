@@ -2,7 +2,7 @@
 
 `cache-lock.json` pins content-addressed Rust and Clang release assets on the
 existing `harness-cache-4` release. `agent-cache-lock.json` pins the immutable
-`harness-cache-4` tag, its commit/tree/CACHE.json hashes and each tool archive.
+`harness-cache-9` tag, its commit/tree/CACHE.json hashes and each tool archive.
 These are restoration inputs, not disposable measurement dumps.
 
 ## One Clang revision and one slice

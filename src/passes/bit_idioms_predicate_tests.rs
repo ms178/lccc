@@ -905,15 +905,15 @@ fn unknown_producers_fail_closed() {
 // `(x == c) | (x == c+1) | ...` over a maximal run of consecutive constants
 // is the single unsigned range test `(unsigned)(x - c) <= k`.
 
-/// Run the range fold against a definition table derived from `code`.
-fn fold_consecutive(code: &[Instruction], fresh: u32) -> Option<(Vec<Instruction>, Instruction)> {
+/// The definition and use tables a fold sees, derived from `code`.
+fn tables_for(code: &[Instruction], fresh: u32) -> (Vec<Option<Instruction>>, Vec<u32>) {
     let max_dest = code
         .iter()
         .filter_map(Instruction::dest)
         .map(|value| value.0)
         .max()
         .unwrap_or(0);
-    let table_len = max_dest.max(fresh.saturating_add(1)) as usize + 1;
+    let table_len = max_dest.max(fresh.saturating_add(3)) as usize + 1;
     let mut defs = vec![None; table_len];
     let mut counted = vec![0u32; table_len];
     for inst in code {
@@ -926,12 +926,20 @@ fn fold_consecutive(code: &[Instruction], fresh: u32) -> Option<(Vec<Instruction
             }
         });
     }
+    (defs, counted)
+}
+
+/// Run the range fold against a definition table derived from `code`.
+fn fold_consecutive(code: &[Instruction], fresh: u32) -> Option<(Vec<Instruction>, Instruction)> {
+    let (defs, counted) = tables_for(code, fresh);
     super::predicate::fold_consecutive_eq_or(
         code.last().unwrap(),
         &defs,
         &counted,
         Value(fresh),
         Value(fresh + 1),
+        Value(fresh + 2),
+        &mut super::predicate::FlattenScratch::default(),
     )
 }
 
@@ -1251,17 +1259,30 @@ fn consecutive_eq_or_partitions_mixed_runs_and_reuses_singletons() {
     // sort to {1,2,10}: {1,2} is a consecutive run (collapses to a range) and
     // {10} is a lone singleton (its comparison is reused). The result is the
     // disjunction of the range result and the reused comparison.
+    //
+    // The comparisons are at U32 while the disjunction's carrier is I32, so
+    // the disjunction itself is built at the comparison's own type and the
+    // `0`/`1` result is re-tagged at the carrier with a value-preserving
+    // cast. Mixing a U32 comparison into an I32 `Or` would be a
+    // type-inconsistent instruction.
     let (code, result) = eq_or_fixture(IrType::U32, IrType::I32, &[10, 1, 2]);
     let (prelude, folded) = fold_consecutive(&code, 20).expect("a run plus a singleton folds");
-    // Prelude: subtraction + range comparison (the singleton comparison is not
-    // re-emitted, so it is absent from the prelude).
-    assert_eq!(prelude.len(), 2, "subtraction + range comparison");
+    // Prelude: subtraction + range comparison + the disjunction at the
+    // comparison's type (the singleton comparison is not re-emitted, so it is
+    // absent from the prelude).
+    assert_eq!(
+        prelude.len(),
+        3,
+        "subtraction + range comparison + the disjunction"
+    );
     assert!(matches!(
         folded,
-        Instruction::BinOp {
-            op: IrBinOp::Or,
+        Instruction::Cast {
+            dest,
+            from_ty: IrType::U32,
+            to_ty: IrType::I32,
             ..
-        }
+        } if dest == result
     ));
     // Exhaustive over the 32-bit edge set: the fold equals the original.
     for &x in &inputs(32) {
@@ -1339,24 +1360,33 @@ fn consecutive_eq_or_mixed_run_keeps_the_range_result_for_same_type_carriers() {
 }
 
 #[test]
-fn consecutive_eq_or_rejects_singleton_with_signedness_mismatch() {
-    // A range run plus a singleton where the comparison type (U32) differs in
-    // signedness from the disjunction carrier (I32) must be declined. The
-    // `[sing]` arm has no cast fallback: mixing a U32 range comparison into an
-    // `Or` at I32 would produce a type-inconsistent instruction. The `[]` arm
-    // (range only) is fine because it inserts a cast; the `[sing]` arm is not.
+fn consecutive_eq_or_folds_a_singleton_across_a_signedness_change() {
+    // A range run plus a singleton whose comparison type (U32) differs in
+    // signedness from the disjunction carrier (I32). Both operands of the
+    // disjunction are `0`/`1` values at the comparison's own type, so the
+    // fold disjoins there and re-tags the `0`/`1` result at the carrier --
+    // the same value-preserving cast the range-only arm applies. Declining
+    // this shape would drop a rewrite that is exact.
     let (code, result) = eq_or_fixture(IrType::U32, IrType::I32, &[10, 1, 2]);
-    let folded = fold_consecutive(&code, 20);
+    let (prelude, folded) = fold_consecutive(&code, 20)
+        .unwrap_or_else(|| panic!("a range plus a singleton must fold across a signedness change"));
     assert!(
-        folded.is_none(),
-        "range+singleton with signedness mismatch must not fold; got {:?}",
-        folded.map(|(_, inst)| inst)
+        matches!(
+            &folded,
+            Instruction::Cast {
+                dest,
+                ..
+            } if dest == &result
+        ),
+        "the carrier's signedness must be restored by a cast"
     );
-    // The original code is still valid and must evaluate correctly — the fold
-    // simply declines, leaving the disjunction intact.
+    let folded_code = folded_stream(&code, &prelude, &folded);
     for &x in &inputs(32) {
-        let v = evaluate(&code, &[x], result);
-        assert!(v == 0 || v == 1, "x={x:#x} must be 0 or 1, got {v}");
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
     }
 }
 
@@ -1571,7 +1601,11 @@ fn consecutive_eq_or_merges_touching_ranges_into_one() {
     let (code, result) = eq_or_fixture(IrType::U32, IrType::U32, &[1, 2, 3]);
     let (prelude, folded) = fold_consecutive(&code, 20)
         .unwrap_or_else(|| panic!("three consecutive constants must fold to one range"));
-    assert_eq!(prelude.len(), 2, "subtraction + range comparison only");
+    assert_eq!(
+        prelude.len(),
+        1,
+        "the subtraction only -- the range comparison IS the result"
+    );
     assert!(matches!(
         &folded,
         Instruction::Cmp {
@@ -1673,31 +1707,15 @@ fn consecutive_eq_or_accepts_u64_high_bit_constants() {
 
 /// Test helper: call `fold_eq_or_mask` on the last instruction of `code`.
 fn fold_mask(code: &[Instruction], fresh: u32) -> Option<(Vec<Instruction>, Instruction)> {
-    let max_dest = code
-        .iter()
-        .filter_map(Instruction::dest)
-        .map(|value| value.0)
-        .max()
-        .unwrap_or(0);
-    let table_len = max_dest.max(fresh.saturating_add(1)) as usize + 1;
-    let mut defs = vec![None; table_len];
-    let mut counted = vec![0u32; table_len];
-    for inst in code {
-        if let Some(dest) = inst.dest() {
-            defs[dest.0 as usize] = Some(inst.clone());
-        }
-        crate::backend::liveness::for_each_operand_in_instruction(inst, |op| {
-            if let Operand::Value(value) = op {
-                counted[value.0 as usize] += 1;
-            }
-        });
-    }
+    let (defs, counted) = tables_for(code, fresh);
     super::predicate::fold_eq_or_mask(
         code.last().unwrap(),
         &defs,
         &counted,
         Value(fresh),
         Value(fresh + 1),
+        Value(fresh + 2),
+        &mut super::predicate::FlattenScratch::default(),
     )
 }
 
@@ -1708,7 +1726,11 @@ fn eq_or_mask_folds_complete_subset_lattice() {
     let (code, result) = eq_or_fixture(IrType::U32, IrType::U32, &[0, 4, 8, 12]);
     let (prelude, folded) = fold_mask(&code, 20)
         .unwrap_or_else(|| panic!("complete subset lattice must fold to a mask test"));
-    assert_eq!(prelude.len(), 2, "and + comparison only");
+    assert_eq!(
+        prelude.len(),
+        1,
+        "the mask only -- the comparison IS the result"
+    );
     assert!(matches!(
         &prelude[0],
         Instruction::BinOp {
@@ -1769,20 +1791,66 @@ fn eq_or_mask_folds_three_bit_lattice() {
 
 #[test]
 fn eq_or_mask_declines_incomplete_lattice() {
-    // `(x == 0) | (x == 4)` — only 2 of the 4 subsets of mask 4. The fold
-    // must decline because the lattice is incomplete.
-    let (code, _) = eq_or_fixture(IrType::U32, IrType::U32, &[0, 4]);
+    // `(x == 0) | (x == 4) | (x == 8)` — three of the FOUR subsets of mask
+    // 12 (bits 2 and 3), whose complete lattice is {0, 4, 8, 12}. The fold
+    // must decline because the lattice is incomplete: the missing member
+    // would make the mask test accept a value the disjunction rejects.
+    let (code, _) = eq_or_fixture(IrType::U32, IrType::U32, &[0, 4, 8]);
     let result = fold_mask(&code, 20);
     assert!(result.is_none(), "incomplete lattice must decline");
 }
 
 #[test]
-fn eq_or_mask_declines_non_subset_constants() {
-    // `(x == 1) | (x == 2)` — constant 1 and 2 are not subsets of a common
-    // mask that also produces a complete lattice. The fold must decline.
-    let (code, _) = eq_or_fixture(IrType::U32, IrType::U32, &[1, 2]);
-    let result = fold_mask(&code, 20);
-    assert!(result.is_none(), "non-subset constants must decline");
+fn eq_or_mask_folds_a_two_element_lattice_of_one_bit() {
+    // `(x == 0) | (x == 4)` — mask 4 has ONE bit set, so its complete
+    // subset lattice has TWO members: {0, 4}. The set IS complete, and the
+    // fold must fire: the mask test `(x & ~4) == 0` accepts exactly {0, 4}.
+    // GCC 16.2 and Clang 23.1.7 both emit that mask for this shape.
+    let (code, result) = eq_or_fixture(IrType::U32, IrType::U32, &[0, 4]);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    assert_eq!(prelude.len(), 1, "and only");
+    assert!(matches!(
+        &prelude[0],
+        Instruction::BinOp {
+            op: IrBinOp::And,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &folded,
+        Instruction::Cmp {
+            op: IrCmpOp::Eq,
+            ..
+        }
+    ));
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for &x in &inputs(32) {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_folds_a_consecutive_pair_with_a_subtraction() {
+    // `(x == 1) | (x == 2)` — the base 1 and the mask 1 share their only
+    // bit, so the set is `1 + subsets(1)` and the test is
+    // `(x - 1) & ~1 == 0`. The fold is exact; in the pass the
+    // consecutive-equality range merge owns this shape first, because it is
+    // one instruction cheaper.
+    let (code, result) = eq_or_fixture(IrType::U32, IrType::U32, &[1, 2]);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    assert_eq!(prelude.len(), 2, "subtraction and mask");
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for &x in &inputs(32) {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
 }
 
 #[test]
@@ -1850,7 +1918,11 @@ fn eq_and_ne_mask_folds_complete_subset_lattice() {
     let (code, result) = ne_and_fixture(IrType::U32, IrType::U32, &[0, 4, 8, 12]);
     let (prelude, folded) =
         fold_mask(&code, 20).unwrap_or_else(|| panic!("And/Ne complete subset lattice must fold"));
-    assert_eq!(prelude.len(), 2, "and + comparison only");
+    assert_eq!(
+        prelude.len(),
+        1,
+        "the mask only -- the comparison IS the result"
+    );
     assert!(matches!(
         &prelude[0],
         Instruction::BinOp {
@@ -1884,10 +1956,43 @@ fn eq_and_ne_mask_folds_complete_subset_lattice() {
 
 #[test]
 fn eq_and_ne_mask_declines_incomplete_lattice() {
-    // `(x != 0) & (x != 4)` — only 2 of the 4 subsets of mask 4. Must decline.
-    let (code, _) = ne_and_fixture(IrType::U32, IrType::U32, &[0, 4]);
+    // `(x != 0) & (x != 4) & (x != 8)` — three of the FOUR subsets of mask
+    // 12, so the lattice is incomplete and the fold must decline. (The
+    // two-member set {0, 4} IS complete — mask 4 has one bit — and is
+    // covered by `eq_and_ne_mask_folds_a_two_element_lattice`.)
+    let (code, _) = ne_and_fixture(IrType::U32, IrType::U32, &[0, 4, 8]);
     let result = fold_mask(&code, 20);
     assert!(result.is_none(), "incomplete And/Ne lattice must decline");
+}
+
+#[test]
+fn eq_and_ne_mask_folds_a_two_element_lattice() {
+    // `(x != 0) & (x != 4)` — the complete subset lattice of mask 4. The
+    // dual of the equality fold: `(x & ~4) != 0`.
+    let (code, result) = ne_and_fixture(IrType::U32, IrType::U32, &[0, 4]);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    assert_eq!(prelude.len(), 1, "and only");
+    assert!(matches!(
+        &folded,
+        Instruction::Cmp {
+            op: IrCmpOp::Ne,
+            ..
+        }
+    ));
+    let mut folded_code: Vec<Instruction> = code
+        .iter()
+        .filter(|i| matches!(i, Instruction::ParamRef { .. } | Instruction::Cmp { .. }))
+        .cloned()
+        .collect();
+    folded_code.extend(prelude.iter().cloned());
+    folded_code.push(folded);
+    for &x in &inputs(32) {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
 }
 
 #[test]
@@ -2015,6 +2120,1011 @@ fn consecutive_eq_or_walks_deep_trees_iteratively_and_fails_closed_at_the_limit(
         fold_consecutive(&code, code.len() as u32).is_none(),
         "oversized equality trees must fail closed"
     );
+}
+
+// ── The subset-lattice mask fold: signed carriers and shifted lattices ─────
+//
+// The mask fold's rewrite is a bitwise zero test, so it does not depend on
+// how the operand's bits are signed: a signed `int` folds exactly like an
+// `unsigned` one, and GCC 16.2 and Clang 23.1.7 emit the same `and`/`test`
+// for both. A lattice that does not contain zero is a SHIFTED lattice, and
+// its test needs one subtraction more.
+
+/// The interesting inputs of a signed domain: zero, the small positives, the
+/// sign boundary and its neighbours, and the top of the range -- all as the
+/// two's-complement patterns the IR carries.
+fn signed_inputs(w: usize) -> Vec<u64> {
+    let mask = if w == 64 { u64::MAX } else { (1u64 << w) - 1 };
+    let sign = 1u64 << (w - 1);
+    let mut inputs = vec![
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        12,
+        13,
+        sign - 1,
+        sign,
+        sign + 1,
+        sign + 12,
+        mask,
+        mask - 1,
+        mask - 12,
+    ];
+    inputs.iter_mut().for_each(|value| *value &= mask);
+    inputs.sort_unstable();
+    inputs.dedup();
+    inputs
+}
+
+/// The exhaustive domain of a narrow unsigned type.
+fn all_inputs(w: usize) -> Vec<u64> {
+    (0..(1u64 << w)).collect()
+}
+
+#[test]
+fn eq_or_mask_folds_a_signed_complete_subset_lattice() {
+    // `(x == 0) | (x == 4) | (x == 8) | (x == 12)` over a signed `int`.
+    let (code, result) = eq_or_fixture(IrType::I32, IrType::I32, &[0, 4, 8, 12]);
+    let (prelude, folded) =
+        fold_mask(&code, 20).unwrap_or_else(|| panic!("a signed lattice must fold"));
+    assert_eq!(prelude.len(), 1, "and only");
+    assert!(matches!(
+        &prelude[0],
+        Instruction::BinOp {
+            op: IrBinOp::And,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &folded,
+        Instruction::Cmp {
+            op: IrCmpOp::Eq,
+            ..
+        }
+    ));
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for &x in &signed_inputs(32) {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_folds_a_signed_two_element_lattice() {
+    // `(x == 0) | (x == 1)` over a signed `int`: mask 1, all its subsets.
+    let (code, result) = eq_or_fixture(IrType::I32, IrType::I32, &[0, 1]);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for &x in &signed_inputs(32) {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_handles_a_signed_narrow_width() {
+    // I8: `(x == 0) | (x == 1)` -- the whole domain, exhaustively.
+    let (code, result) = eq_or_fixture(IrType::I8, IrType::I8, &[0, 1]);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for x in all_inputs(8) {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+/// The narrow lattice whose mask has its HIGH bit set: `(x == 0) | (x == 4)
+/// | (x == 8) | (x == 12)` over an `I8` carrier.
+///
+/// The mask is `~12` = `0xF3`, whose bit 7 is set, so the mask does not fit
+/// in a signed byte: the `I8` spelling of it is `-13`.  That is the case in
+/// which the back end used to spell the mask in the 64-bit form (`andq
+/// $-13`), whose zero flag answers a different question from the byte-wide
+/// test that follows it, and the test could not be deleted.  The mask is
+/// therefore pinned here: the fold must keep the `I8` value `-13` (the same
+/// eight bits as `0xF3`), and the meaning must hold over the whole domain.
+#[test]
+fn eq_or_mask_folds_a_signed_narrow_lattice_whose_mask_has_its_high_bit_set() {
+    let (code, result) = eq_or_fixture(IrType::I8, IrType::I8, &[0, 4, 8, 12]);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    assert_eq!(prelude.len(), 1, "and only");
+    let Instruction::BinOp {
+        op: IrBinOp::And,
+        rhs,
+        ty,
+        ..
+    } = &prelude[0]
+    else {
+        panic!("the fold is a mask test");
+    };
+    assert_eq!(*ty, IrType::I8);
+    // The mask is `~12` in the carrier's own width: `0xF3`, which the
+    // signed byte spells `-13`.
+    assert_eq!(
+        *rhs,
+        Operand::Const(IrConst::I8(-13)),
+        "the mask must stay the carrier's own width"
+    );
+    assert!(matches!(
+        &folded,
+        Instruction::Cmp {
+            op: IrCmpOp::Eq,
+            ..
+        }
+    ));
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for x in all_inputs(8) {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+/// The same lattice over an `U8` carrier: the mask is `0xF3` there, and the
+/// `U8` spelling is the unsigned `243`.  The two carriers must fold to the
+/// same eight bits of mask, or the signed and the unsigned carrier would
+/// disagree about which values are in the set.
+#[test]
+fn eq_or_mask_folds_an_unsigned_narrow_lattice_with_the_same_mask_bits() {
+    let (code, result) = eq_or_fixture(IrType::U8, IrType::U8, &[0, 4, 8, 12]);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    assert_eq!(prelude.len(), 1, "and only");
+    let Instruction::BinOp {
+        op: IrBinOp::And,
+        rhs,
+        ty,
+        ..
+    } = &prelude[0]
+    else {
+        panic!("the fold is a mask test");
+    };
+    assert_eq!(*ty, IrType::U8);
+    assert_eq!(*rhs, Operand::Const(IrConst::I64(243)), "the mask is 0xF3");
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for x in 0..=255u64 {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "U8 x={x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_folds_a_signed_inequality_conjunction() {
+    // The De Morgan dual over a signed `int`:
+    // `(x != 0) & (x != 4) & (x != 8) & (x != 12)` -> `(x & ~12) != 0`.
+    let (code, result) = ne_and_fixture(IrType::I32, IrType::I32, &[0, 4, 8, 12]);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    assert!(matches!(
+        &folded,
+        Instruction::Cmp {
+            op: IrCmpOp::Ne,
+            ..
+        }
+    ));
+    let mut folded_code: Vec<Instruction> = code
+        .iter()
+        .filter(|i| matches!(i, Instruction::ParamRef { .. } | Instruction::Cmp { .. }))
+        .cloned()
+        .collect();
+    folded_code.extend(prelude.iter().cloned());
+    folded_code.push(folded);
+    for &x in &signed_inputs(32) {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_folds_a_shifted_subset_lattice() {
+    // `(x == 5) | (x == 6) | (x == 9) | (x == 10)` -- the constants are a
+    // lattice of mask 5 shifted by the base 5, so the test is
+    // `(x - 5) & ~5 == 0`. GCC 16.2 emits `sub $5; and $-6; sete` for it;
+    // Clang 23.1.7 still emits two range tests and an OR.
+    let (code, result) = eq_or_fixture(IrType::U32, IrType::U32, &[5, 6, 9, 10]);
+    let (prelude, folded) =
+        fold_mask(&code, 20).unwrap_or_else(|| panic!("a shifted lattice must fold"));
+    assert_eq!(prelude.len(), 2, "subtraction and mask");
+    assert!(matches!(
+        &prelude[0],
+        Instruction::BinOp {
+            op: IrBinOp::Sub,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &prelude[1],
+        Instruction::BinOp {
+            op: IrBinOp::And,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &folded,
+        Instruction::Cmp {
+            op: IrCmpOp::Eq,
+            ..
+        }
+    ));
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    // The whole neighbourhood of the base and the mask's own bits, plus the
+    // wrap-around below the base, where the modular subtraction is the guard.
+    for &x in &[
+        0u64,
+        1,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        13,
+        14,
+        15,
+        16,
+        0xFFFF_FFFF,
+    ] {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_folds_a_shifted_lattice_exhaustively_at_u8() {
+    // The same shape at the narrowest width, over every input.
+    let (code, result) = eq_or_fixture(IrType::U8, IrType::U8, &[5, 6, 9, 10]);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for x in all_inputs(8) {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_folds_a_shifted_lattice_in_the_ne_and_form() {
+    // The De Morgan dual of the shifted lattice:
+    // `(x != 5) & (x != 6) & (x != 9) & (x != 10)` -> `(x - 5) & ~5 != 0`.
+    let (code, result) = ne_and_fixture(IrType::U32, IrType::U32, &[5, 6, 9, 10]);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    assert!(matches!(
+        &folded,
+        Instruction::Cmp {
+            op: IrCmpOp::Ne,
+            ..
+        }
+    ));
+    let mut folded_code: Vec<Instruction> = code
+        .iter()
+        .filter(|i| matches!(i, Instruction::ParamRef { .. } | Instruction::Cmp { .. }))
+        .cloned()
+        .collect();
+    folded_code.extend(prelude.iter().cloned());
+    folded_code.push(folded);
+    for &x in &[0u64, 1, 4, 5, 6, 7, 8, 9, 10, 11, 13, 0xFFFF_FFFF] {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_folds_a_two_leaf_lattice_with_a_subtraction() {
+    // `(x == 5) | (x == 6)` -- two leaves, base 5, mask 1. The base shares a
+    // bit with the mask, so the test is `(x - 5) & ~1 == 0`. The fold is
+    // exact; in the pass the consecutive-equality range merge owns this
+    // shape first, because it is one instruction cheaper.
+    let (code, result) = eq_or_fixture(IrType::U32, IrType::U32, &[5, 6]);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    assert_eq!(prelude.len(), 2, "subtraction and mask");
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for &x in &inputs(32) {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_declines_a_shifted_lattice_for_a_signed_carrier() {
+    // The same shifted shape over a signed `int`: the rewrite would need
+    // `x - 5`, which overflows for `x < 5` and is undefined in C.
+    let (code, _) = eq_or_fixture(IrType::I32, IrType::I32, &[5, 6, 9, 10]);
+    assert!(
+        fold_mask(&code, 20).is_none(),
+        "a signed shifted lattice must not fold"
+    );
+}
+
+#[test]
+fn eq_or_mask_folds_a_shifted_lattice_at_u64() {
+    // A shifted lattice at the full 64-bit width: base 1, offsets
+    // {0, 2^62, 2^63, 2^62 + 2^63} -- the subsets of the mask
+    // 0xC000_0000_0000_0000. Every constant stays inside the ring, and the
+    // base shares no bit with the mask, so the test is the cheap one:
+    // `(x & ~mask) == 1`, with no subtraction.
+    let high = 0x8000_0000_0000_0000u64;
+    let mid = 0x4000_0000_0000_0000u64;
+    let constants = [1u64, 1 + mid, 1 + high, 1 + mid + high];
+    let (code, result) = eq_or_fixture(IrType::U64, IrType::U64, &constants);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    assert_eq!(prelude.len(), 1, "the mask alone -- no subtraction");
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    let mut probes = vec![
+        0u64,
+        1,
+        2,
+        mid,
+        mid + 1,
+        high,
+        high + 1,
+        mid + high,
+        mid + high + 1,
+        u64::MAX,
+        u64::MAX - 1,
+        u64::MAX - mid,
+    ];
+    probes.extend_from_slice(&constants);
+    for &x in &probes {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_folds_an_overlapping_base_at_u64() {
+    // The subtracting form at the full 64-bit width: base 2^48, offsets
+    // {0, 2^48, 2^49, 2^48 + 2^49}. The base shares bit 48 with the mask
+    // 0x3000_0000_0000_0000, so the test needs the subtraction:
+    // `(x - 2^48) & ~mask == 0`.
+    //
+    // (An overlapping base and a mask whose TOP bit is set cannot both hold:
+    // the largest constant would leave the ring. That is why the mask here
+    // sits well below the top of the range.)
+    let mid = 0x1000_0000_0000_0000u64;
+    let high = 0x2000_0000_0000_0000u64;
+    let base = mid;
+    let constants = [base, base + mid, base + high, base + mid + high];
+    let (code, result) = eq_or_fixture(IrType::U64, IrType::U64, &constants);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    assert_eq!(prelude.len(), 2, "subtraction and mask");
+    assert!(matches!(
+        &prelude[0],
+        Instruction::BinOp {
+            op: IrBinOp::Sub,
+            ..
+        }
+    ));
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    let mut probes = vec![
+        0u64,
+        1,
+        base - 1,
+        base,
+        base + 1,
+        base + mid,
+        base + high,
+        u64::MAX,
+    ];
+    probes.extend_from_slice(&constants);
+    for &x in &probes {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_folds_an_unshifted_lattice_at_u64_with_the_high_bit() {
+    // The same lattice without a shift: the constants {0, 1, 2^63, 2^63+1}
+    // are the subsets of the mask 0x8000_0000_0000_0001, and they contain
+    // zero, so the fold is the zero-based one -- one AND, no subtraction.
+    let high = 0x8000_0000_0000_0000u64;
+    let constants = [0u64, 1, high, high + 1];
+    let (code, result) = eq_or_fixture(IrType::U64, IrType::U64, &constants);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    assert_eq!(prelude.len(), 1, "the mask alone");
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    let mut probes = vec![0u64, 1, 2, high, high + 1, high - 1, u64::MAX, u64::MAX - 1];
+    probes.extend_from_slice(&constants);
+    for &x in &probes {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+/// The range-leaf tree `(x == 0) | (x <= 3)`, as the interval pass leaves
+/// it: a point leaf and an interval leaf under one `Or`.
+fn point_or_range_tree() -> (Vec<Instruction>, Value) {
+    let code = vec![
+        Instruction::ParamRef {
+            dest: Value(0),
+            param_idx: 0,
+            ty: IrType::U32,
+        },
+        cmp(
+            1,
+            IrCmpOp::Eq,
+            v(0),
+            Operand::Const(IrConst::from_i64(0, IrType::U32)),
+            IrType::U32,
+        ),
+        cmp(
+            2,
+            IrCmpOp::Ule,
+            v(0),
+            Operand::Const(IrConst::from_i64(3, IrType::U32)),
+            IrType::U32,
+        ),
+        Instruction::BinOp {
+            dest: Value(3),
+            op: IrBinOp::Or,
+            lhs: v(1),
+            rhs: v(2),
+            ty: IrType::U32,
+        },
+    ];
+    (code, Value(3))
+}
+
+#[test]
+fn eq_or_mask_expands_a_range_leaf_into_its_points() {
+    // `(x == 0) | (x <= 3)` is the set {0, 1, 2, 3}, and {0, 1, 2, 3} is
+    // the COMPLETE subset lattice of the mask 3.  The interval leaf is
+    // therefore expanded into its points, and the union is a lattice the
+    // mask test owns: `x & ~3 == 0`.
+    //
+    // This is the shape the interval pass leaves behind -- `(x == 0) |
+    // (x <= 3)` is what a range test lowers to when it is or-ed with a
+    // point -- so the mask fold has to see through it rather than decline
+    // on the sight of a range leaf.
+    let (code, result) = point_or_range_tree();
+    let (prelude, folded) =
+        fold_mask(&code, 20).unwrap_or_else(|| panic!("the union is a complete lattice"));
+    assert_eq!(
+        prelude.len(),
+        1,
+        "the mask only -- the comparison IS the result"
+    );
+    assert!(
+        matches!(
+            &prelude[0],
+            Instruction::BinOp {
+                op: IrBinOp::And,
+                rhs: Operand::Const(IrConst::I64(0xffff_fffc)),
+                ..
+            }
+        ),
+        "the mask must be the complement of 3: {:?}",
+        prelude[0]
+    );
+    assert!(
+        matches!(
+            &folded,
+            Instruction::Cmp {
+                op: IrCmpOp::Eq,
+                rhs: Operand::Const(IrConst::I64(0)),
+                ..
+            }
+        ),
+        "the test must be against zero: {:?}",
+        folded
+    );
+    // The whole point of the rewrite: it must AGREE with the tree it
+    // replaces, on every input, not merely have the right shape.
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for &x in &inputs(32) {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_declines_a_range_leaf_whose_union_is_not_a_lattice() {
+    // `(x == 0) | (x <= 2)` is the set {0, 1, 2}, and {0, 1, 2} is NOT a
+    // complete subset lattice -- the mask 3's lattice would also contain 3.
+    // The fold must decline rather than answer a different question.
+    let mut code = point_or_range_tree().0;
+    // The interval's upper bound is the only difference: 2 instead of 3.
+    if let Instruction::Cmp {
+        rhs: Operand::Const(c),
+        ..
+    } = &mut code[2]
+    {
+        *c = IrConst::from_i64(2, IrType::U32);
+    } else {
+        unreachable!("the fixture's second leaf is a comparison");
+    }
+    assert!(
+        fold_mask(&code, 20).is_none(),
+        "an incomplete lattice must not fold"
+    );
+}
+
+#[test]
+fn eq_or_mask_deduplicates_repeated_constants() {
+    // `(x == 0) | (x == 0) | (x == 4) | (x == 8) | (x == 12)` -- the repeat
+    // is the same predicate, so the lattice is still complete.
+    let (code, result) = eq_or_fixture(IrType::U32, IrType::U32, &[0, 0, 4, 8, 12]);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for &x in &inputs(32) {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_folds_through_a_mismatched_carrier_width() {
+    // U32 leaves under a U64 carrier.  The leaf results are `0`/`1`, and a
+    // `0`/`1` is bit-identical at every integer width, so the carrier's
+    // width does not change the answer: the mask test is computed at the
+    // COMPARISON's width -- where the compared constants live -- and its
+    // `0`/`1` is re-tagged at the carrier.
+    //
+    // The old rule declined here on the belief that the `0`/`1` results
+    // "would meet at different widths".  They do not: an integer cast of
+    // `0` or `1` is `0` or `1` at every width, signed or unsigned, so the
+    // carrier is free.  What the carrier may NOT change is the width of
+    // the mask test, and the fold keeps that at the comparison's width.
+    let (code, result) = eq_or_fixture(IrType::U32, IrType::U64, &[0, 4, 8, 12]);
+    let (prelude, folded) =
+        fold_mask(&code, 20).unwrap_or_else(|| panic!("a wider carrier must not block the fold"));
+    // The mask test is at the comparison's width (U32) and the re-tagging
+    // cast is at the carrier's (U64).
+    assert_eq!(prelude.len(), 2, "the mask and the comparison");
+    assert!(
+        matches!(
+            &prelude[0],
+            Instruction::BinOp {
+                op: IrBinOp::And,
+                ty: IrType::U32,
+                rhs: Operand::Const(IrConst::I64(0xffff_fff3)),
+                ..
+            }
+        ),
+        "the mask must be the complement of 12, at the comparison's width: {:?}",
+        prelude[0]
+    );
+    assert!(
+        matches!(
+            &prelude[1],
+            Instruction::Cmp {
+                op: IrCmpOp::Eq,
+                ty: IrType::U32,
+                rhs: Operand::Const(IrConst::I64(0)),
+                ..
+            }
+        ),
+        "the test must be at the comparison's width: {:?}",
+        prelude[1]
+    );
+    assert!(
+        matches!(
+            &folded,
+            Instruction::Cast {
+                from_ty: IrType::U32,
+                to_ty: IrType::U64,
+                ..
+            }
+        ),
+        "the result must be re-tagged at the carrier: {:?}",
+        folded
+    );
+    // And it must agree with the tree it replaces, on every input.
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for &x in &inputs(32) {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_folds_through_a_same_width_cast() {
+    // The leaf's comparison is re-tagged by a same-width cast, which keeps
+    // the `0`/`1` value: the fold must see through it.
+    let ty = IrType::U32;
+    let code = vec![
+        Instruction::ParamRef {
+            dest: Value(0),
+            param_idx: 0,
+            ty,
+        },
+        cmp(
+            1,
+            IrCmpOp::Eq,
+            v(0),
+            Operand::Const(IrConst::from_i64(0, ty)),
+            ty,
+        ),
+        cmp(
+            2,
+            IrCmpOp::Eq,
+            v(0),
+            Operand::Const(IrConst::from_i64(4, ty)),
+            ty,
+        ),
+        cmp(
+            3,
+            IrCmpOp::Eq,
+            v(0),
+            Operand::Const(IrConst::from_i64(8, ty)),
+            ty,
+        ),
+        cmp(
+            4,
+            IrCmpOp::Eq,
+            v(0),
+            Operand::Const(IrConst::from_i64(12, ty)),
+            ty,
+        ),
+        Instruction::Cast {
+            dest: Value(5),
+            src: Operand::Value(Value(1)),
+            from_ty: ty,
+            to_ty: IrType::I32,
+        },
+        Instruction::BinOp {
+            dest: Value(6),
+            op: IrBinOp::Or,
+            lhs: v(5),
+            rhs: v(2),
+            ty,
+        },
+        Instruction::BinOp {
+            dest: Value(7),
+            op: IrBinOp::Or,
+            lhs: v(6),
+            rhs: v(3),
+            ty,
+        },
+        Instruction::BinOp {
+            dest: Value(8),
+            op: IrBinOp::Or,
+            lhs: v(7),
+            rhs: v(4),
+            ty,
+        },
+    ];
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for &x in &inputs(32) {
+        assert_eq!(
+            evaluate(&code, &[x], Value(8)),
+            evaluate(&folded_code, &[x], Value(8)),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_declines_an_incomplete_lattice_of_signed_constants() {
+    // `(x == 0) | (x == 4) | (x == 8)` over a signed `int`: three of the
+    // FOUR subsets of mask 12 (bits 2 and 3), so the lattice is incomplete
+    // and the fold must decline.
+    let (code, _) = eq_or_fixture(IrType::I32, IrType::I32, &[0, 4, 8]);
+    assert!(
+        fold_mask(&code, 20).is_none(),
+        "an incomplete lattice must not fold"
+    );
+}
+
+#[test]
+fn eq_or_mask_declines_a_signed_inequality_of_an_incomplete_lattice() {
+    // The De Morgan dual of an incomplete lattice.
+    let (code, _) = ne_and_fixture(IrType::I32, IrType::I32, &[0, 4, 8]);
+    assert!(
+        fold_mask(&code, 20).is_none(),
+        "an incomplete lattice must not fold"
+    );
+}
+
+#[test]
+fn eq_or_mask_folds_a_signed_two_element_lattice_of_one_bit() {
+    // `(x == 0) | (x == 4)` over a signed `int`: mask 4 has ONE bit, so its
+    // complete lattice has TWO members. The fold is a bitwise test, so the
+    // signedness does not matter: `(x & ~4) == 0`.
+    let (code, result) = eq_or_fixture(IrType::I32, IrType::I32, &[0, 4]);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    assert_eq!(prelude.len(), 1, "and only");
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for &x in &signed_inputs(32) {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_folds_a_disjoint_base_without_a_subtraction() {
+    // `(x == 1) | (x == 3)` -- the base 1 shares no bit with the mask 2, so
+    // the set is `1 | subsets(2)` and the test is `(x & ~2) == 1`: one AND
+    // and one comparison, with no subtraction at all. GCC 16.2 and Clang
+    // 23.1.7 both emit exactly this (`andl $-3; cmpl $1; sete`).
+    let (code, result) = eq_or_fixture(IrType::U32, IrType::U32, &[1, 3]);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    assert_eq!(prelude.len(), 1, "the mask alone -- no subtraction");
+    assert!(matches!(
+        &prelude[0],
+        Instruction::BinOp {
+            op: IrBinOp::And,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &folded,
+        Instruction::Cmp {
+            op: IrCmpOp::Eq,
+            rhs: Operand::Const(c),
+            ..
+        } if const_in_ring(Operand::Const(*c), 32) == Some(1)
+    ));
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for &x in &inputs(32) {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_folds_a_disjoint_base_over_a_signed_carrier() {
+    // The same shape over a signed `int`. The disjoint-base test has no
+    // subtraction, so it introduces no overflow and is valid for a signed
+    // carrier as well.
+    let (code, result) = eq_or_fixture(IrType::I32, IrType::I32, &[1, 3]);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    assert_eq!(prelude.len(), 1, "the mask alone -- no subtraction");
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for &x in &signed_inputs(32) {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+#[test]
+fn eq_or_mask_folds_an_overlapping_base_with_a_subtraction() {
+    // `(x == 3) | (x == 5)` -- the base 3 shares a bit with the mask 2, so
+    // the set is `3 + subsets(2)` and the test is `(x - 3) & ~2 == 0`. The
+    // subtraction is needed, and it wraps for `x < 3`. GCC 16.2 and Clang
+    // 23.1.7 both emit `sub $3; and $-3; sete` for this shape.
+    let (code, result) = eq_or_fixture(IrType::U32, IrType::U32, &[3, 5]);
+    let (prelude, folded) = fold_mask(&code, 20).unwrap_or_else(|| panic!("must fold"));
+    assert_eq!(prelude.len(), 2, "subtraction and mask");
+    assert!(matches!(
+        &prelude[0],
+        Instruction::BinOp {
+            op: IrBinOp::Sub,
+            ..
+        }
+    ));
+    let folded_code = folded_stream(&code, &prelude, &folded);
+    for &x in &inputs(32) {
+        assert_eq!(
+            evaluate(&code, &[x], result),
+            evaluate(&folded_code, &[x], result),
+            "x={x:#x}"
+        );
+    }
+}
+
+// ── Exhaustive verification of the lattice fold ─────────────────────────────
+//
+// The fold recognises a set of constants as a complete subset lattice of a
+// mask and rewrites the disjunction into a mask test. The rewrite has two
+// spellings -- with and without a base subtraction -- and both must agree
+// with the naive disjunction on every input of the operand's domain.
+//
+// The verification below is exhaustive over the eight-bit domain: every mask
+// of up to three bits (so every lattice of up to eight members), every base
+// that keeps the constants inside the ring, and every one of the 256
+// possible operand values, in both polarities.
+
+/// The complete subset lattice of `mask` at eight bits, in ascending order.
+fn u8_lattice(mask: u64) -> Vec<u64> {
+    let mut members = vec![0u64];
+    for bit in 0..8 {
+        if mask >> bit & 1 == 0 {
+            continue;
+        }
+        let half = members.len();
+        for index in 0..half {
+            members.push(members[index] | (1u64 << bit));
+        }
+    }
+    members.sort_unstable();
+    members
+}
+
+/// The fresh value a fold may use for a fixture with `n` constants: the
+/// fixture's own definitions end below `2n`, so the temporaries must start
+/// above them.
+fn fresh_for(n: usize) -> u32 {
+    (2 * n + 8) as u32
+}
+
+#[test]
+fn eq_or_mask_is_exhaustive_over_every_u8_lattice() {
+    for mask in 1u64..=255 {
+        if mask.count_ones() > 3 {
+            continue;
+        }
+        let members = u8_lattice(mask);
+        let fresh = fresh_for(members.len());
+        // The equality disjunction.
+        let (code, result) = eq_or_fixture(IrType::U8, IrType::U8, &members);
+        let (prelude, folded) =
+            fold_mask(&code, fresh).unwrap_or_else(|| panic!("mask {mask:#x} must fold"));
+        let folded_code = folded_stream(&code, &prelude, &folded);
+        for x in all_inputs(8) {
+            assert_eq!(
+                evaluate(&code, &[x], result),
+                evaluate(&folded_code, &[x], result),
+                "mask {mask:#x} x={x}"
+            );
+        }
+        // The De Morgan dual.
+        let (code, result) = ne_and_fixture(IrType::U8, IrType::U8, &members);
+        let (prelude, folded) =
+            fold_mask(&code, fresh).unwrap_or_else(|| panic!("mask {mask:#x} must fold"));
+        let mut folded_code: Vec<Instruction> = code
+            .iter()
+            .filter(|i| matches!(i, Instruction::ParamRef { .. } | Instruction::Cmp { .. }))
+            .cloned()
+            .collect();
+        folded_code.extend(prelude.iter().cloned());
+        folded_code.push(folded);
+        for x in all_inputs(8) {
+            assert_eq!(
+                evaluate(&code, &[x], result),
+                evaluate(&folded_code, &[x], result),
+                "mask {mask:#x} x={x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn eq_or_mask_is_exhaustive_over_every_shifted_u8_lattice() {
+    for mask in 1u64..=255 {
+        if mask.count_ones() > 3 {
+            continue;
+        }
+        let members = u8_lattice(mask);
+        let largest = *members.last().unwrap();
+        // Bases that keep every constant inside the eight-bit ring, with and
+        // without a bit in common with the mask -- the two spellings.
+        for base in [0u64, 1, 2, 3, 5, 8, 17] {
+            if base + largest > 255 {
+                continue;
+            }
+            let constants: Vec<u64> = members.iter().map(|member| member + base).collect();
+            let fresh = fresh_for(constants.len());
+            let (code, result) = eq_or_fixture(IrType::U8, IrType::U8, &constants);
+            let (prelude, folded) = fold_mask(&code, fresh)
+                .unwrap_or_else(|| panic!("mask {mask:#x} base {base} must fold"));
+            let folded_code = folded_stream(&code, &prelude, &folded);
+            for x in all_inputs(8) {
+                assert_eq!(
+                    evaluate(&code, &[x], result),
+                    evaluate(&folded_code, &[x], result),
+                    "mask {mask:#x} base {base} x={x}"
+                );
+            }
+            let (code, result) = ne_and_fixture(IrType::U8, IrType::U8, &constants);
+            let (prelude, folded) = fold_mask(&code, fresh)
+                .unwrap_or_else(|| panic!("mask {mask:#x} base {base} must fold"));
+            let mut folded_code: Vec<Instruction> = code
+                .iter()
+                .filter(|i| matches!(i, Instruction::ParamRef { .. } | Instruction::Cmp { .. }))
+                .cloned()
+                .collect();
+            folded_code.extend(prelude.iter().cloned());
+            folded_code.push(folded);
+            for x in all_inputs(8) {
+                assert_eq!(
+                    evaluate(&code, &[x], result),
+                    evaluate(&folded_code, &[x], result),
+                    "mask {mask:#x} base {base} x={x}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn eq_or_mask_is_exhaustive_over_every_shifted_u8_lattice_of_a_signed_int() {
+    // The same sweep over a signed `int`. The subtracting spelling is
+    // refused there (it would overflow for `x < base`), so the fold must
+    // either use the subtracting-free spelling or decline -- and what it
+    // produces must still agree with the naive disjunction.
+    for mask in 1u64..=255 {
+        if mask.count_ones() > 3 {
+            continue;
+        }
+        let members = u8_lattice(mask);
+        let largest = *members.last().unwrap();
+        for base in [0u64, 1, 2, 3, 5, 8, 17] {
+            if base + largest > 255 {
+                continue;
+            }
+            let constants: Vec<u64> = members.iter().map(|member| member + base).collect();
+            let fresh = fresh_for(constants.len());
+            let (code, result) = eq_or_fixture(IrType::I32, IrType::I32, &constants);
+            let Some((prelude, folded)) = fold_mask(&code, fresh) else {
+                continue;
+            };
+            let folded_code = folded_stream(&code, &prelude, &folded);
+            // Every constant of the sweep, the values around them, and the
+            // sign boundary of the signed domain.
+            let mut probes: Vec<u64> = (0..=260).collect();
+            probes.extend(signed_inputs(32));
+            for &x in &probes {
+                assert_eq!(
+                    evaluate(&code, &[x], result),
+                    evaluate(&folded_code, &[x], result),
+                    "mask {mask:#x} base {base} x={x:#x}"
+                );
+            }
+        }
+    }
 }
 
 fn equal_guard_fixture(ty: IrType, constant: u64) -> Vec<Instruction> {

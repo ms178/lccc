@@ -20,13 +20,14 @@ idempotent: a verified prefix is reused, never re-downloaded.
 Pins (all hashes are content, not version labels):
 
 * Rust 1.100.1, the official ``rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz``
-  distribution, stored as three 90 MiB chunks in ``kelexine/rust-toolchain``
-  at ``toolchains/1.100.1/``.  Reassembled SHA-256:
-  231fcae47ee950621374725b5fc3b5441d2fbda2955ac45dd7dc816d8876cfe7
-  (that repository's own ``rust-1.100.1.tar.xz.sha256``).  The cache-lock
-  release asset ``harness-cache-4/rust-1.100.1-2876…tar.xz`` is the same
-  toolchain but a different archive layout; the blob route is used because
-  release assets are unreachable here.
+  distribution, stored as three chunks in ``kelexine/rust-toolchain`` at
+  ``toolchains/1.100.1/``.  Reassembled SHA-256:
+  cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea
+  (that repository's own ``rust-1.100.1.tar.xz.sha256``, which is also the
+  digest the cache locks pin).  The cache-lock release asset
+  ``harness-cache-4/rust-1.100.1-cf0d…tar.xz`` is the same toolchain but a
+  different archive layout; the blob route is used because release assets are
+  unreachable here.
 * GCC 16.2.0 relocatable prefix from ``ms178/lccc`` tag ``harness-cache-1``,
   blob ``0612f4c9…`` / SHA-256 ``4fa6af4f…`` (the digest pinned by
   ``scripts/ci_install_gcc_oracle.sh``).
@@ -70,11 +71,11 @@ CORPUS = Path(os.environ.get("LCCC_GCC17_ROOT", HOME / ".cache/lccc-gcc17"))
 GCC17_REF = "c94b688a83fc84015c6fab8ab0ff142051598fc8"
 
 RUST_CHUNKS = (
-    ("1ad84bce0cf04d4052c6d4dea5d4813853e31fd1", 94_371_840),
-    ("ae2e402ced123dddf6c5be24e6e42602930ac0b8", 94_371_840),
-    ("73f0ebf43146701307e189bdc300c1f7571da895", 21_772_056),
+    ("eb51924fd9bf85d9fedb16fc26730078eb7ff3d7", 94_371_840),
+    ("fe698392defba3a57ed311a612a4bd215ea13478", 94_371_840),
+    ("2d90eee934c23e3b1b6d95e428c75a4c6d690f5c", 22_439_720),
 )
-RUST_SHA256 = "231fcae47ee950621374725b5fc3b5441d2fbda2955ac45dd7dc816d8876cfe7"
+RUST_SHA256 = "cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea"
 RUST_REPO = "kelexine/rust-toolchain"
 RUST_VERSION = "1.100.1"
 

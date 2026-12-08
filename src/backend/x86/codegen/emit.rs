@@ -5785,6 +5785,7 @@ impl X86Codegen {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_alu_reg_direct(
         &mut self,
         op: IrBinOp,
@@ -5794,6 +5795,7 @@ impl X86Codegen {
         use_32bit: bool,
         is_unsigned: bool,
         dest_value_id: u32,
+        mask_bits: Option<u32>,
     ) {
         if self.try_emit_ndd_alu(
             op,
@@ -5908,6 +5910,26 @@ impl X86Codegen {
                 }
             } else {
                 let mnemonic = alu_mnemonic(op);
+                // A mask narrower than the word it is applied to is applied AT
+                // ITS OWN WIDTH. The 64-bit spelling of an 8-bit mask
+                // (`andq $-13`, the sign-extended form of `0xF3`) leaves the
+                // mask's bits set above the operand's width, so the AND's zero
+                // flag answers "are all 64 bits of the result zero" where the
+                // byte-wide test that follows it answers "are the operand's 8
+                // bits zero" -- two different questions, of which only the
+                // second one is the program's. Spelling the mask in the
+                // operand's own width (`andl $243`) makes the AND's result
+                // have no bit above that width, so the two zero flags agree
+                // and the redundant test can go.
+                //
+                // The mask's own width is the only thing that changes: a mask
+                // is a bit pattern, so `0xF3` and `-13` name the same eight
+                // bits, and the operand's low byte is masked identically
+                // either way.
+                let imm = match (op, mask_bits) {
+                    (IrBinOp::And, Some(bits)) => ((imm as u64) & ((1u64 << bits) - 1)) as i64,
+                    _ => imm,
+                };
                 let nonneg_and = op == IrBinOp::And && imm >= 0 && imm <= i32::MAX as i64;
                 if use_32bit || nonneg_and {
                     self.state.emit_fmt(format_args!(
@@ -6499,6 +6521,15 @@ impl X86Codegen {
             if let Some(imm) = Self::const_as_imm32_typed(rhs, use_32bit) {
                 self.operand_to_rax(lhs);
                 let mnemonic = alu_mnemonic(op);
+                // A mask narrower than the word is applied at its own width,
+                // so that the AND's zero flag answers the question the
+                // narrow test that follows it asks. See
+                // `emit_alu_reg_direct` for the full argument.
+                let imm = match (op, ty) {
+                    (IrBinOp::And, IrType::I8 | IrType::U8) => ((imm as u64) & 0xFF) as i64,
+                    (IrBinOp::And, IrType::I16 | IrType::U16) => ((imm as u64) & 0xFFFF) as i64,
+                    _ => imm,
+                };
                 // The l-form is REQUIRED (not just preferred) when the
                 // immediate only exists as a 32-bit bit pattern
                 // (i32::MAX < imm <= u32::MAX): the q-form sign-extends its

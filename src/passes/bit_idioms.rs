@@ -3548,16 +3548,23 @@ fn queue_consecutive_eq_or(
     use_counts: &mut Vec<u32>,
     next_value_id: &mut u32,
     expansions: &mut Vec<Expansion>,
+    scratch: &mut predicate::FlattenScratch,
 ) -> bool {
     let fresh = Value(*next_value_id);
     let fresh2 = Value(next_value_id.saturating_add(1));
+    // The mask fold may need a third temporary: a shifted lattice spends one
+    // on the base subtraction, and a carrier that differs from the
+    // comparison type spends one on the comparison whose result is re-tagged.
+    let fresh3 = Value(next_value_id.saturating_add(2));
     // Try the consecutive-equality range merge first; it handles arithmetic
     // progressions. If that declines, try the subset-lattice mask fold,
     // which handles combinatorial bit-mask patterns like
     // `(x==0)|(x==4)|(x==8)|(x==12)` -> `(x & ~12) == 0`.
     let Some((prelude, result)) =
-        predicate::fold_consecutive_eq_or(inst, defs, use_counts, fresh, fresh2)
-            .or_else(|| predicate::fold_eq_or_mask(inst, defs, use_counts, fresh, fresh2))
+        predicate::fold_consecutive_eq_or(inst, defs, use_counts, fresh, fresh2, fresh3, scratch)
+            .or_else(|| {
+                predicate::fold_eq_or_mask(inst, defs, use_counts, fresh, fresh2, fresh3, scratch)
+            })
     else {
         return false;
     };
@@ -3570,7 +3577,7 @@ fn queue_consecutive_eq_or(
     // temporaries and register their planned definitions now; this is what
     // lets `(x == 0 || x == 1) || x == 2` merge into one `[0, 2]` range
     // rather than leaving the child `[0, 1]` range and a third comparison.
-    let needed = fresh2.0 as usize + 1;
+    let needed = fresh3.0 as usize + 1;
     defs.resize_with(needed, || None);
     use_counts.resize(needed, 0);
     for p in &prelude {
@@ -3585,7 +3592,10 @@ fn queue_consecutive_eq_or(
         note_instruction_uses(p, use_counts, true);
     }
     defs[dest.0 as usize] = Some(result.clone());
-    *next_value_id = next_value_id.saturating_add(2);
+    // Three temporaries are reserved for every fold: the range merge spends
+    // two, the mask fold up to three. The unused slot is a hole in the
+    // definition table, which every reader treats as "not defined here".
+    *next_value_id = next_value_id.saturating_add(3);
     expansions.push(Expansion {
         block: block_bi,
         index,
@@ -3757,6 +3767,10 @@ pub(crate) fn recognize_function_with_bmi2(
         0
     };
     let mut defs = vec![None; func.max_value_id() as usize + 1];
+    // One reusable scratch for the disjunction flattening walks. The walks
+    // run for every candidate instruction of every block, so their buffers
+    // must not be reallocated per walk.
+    let mut flatten_scratch = predicate::FlattenScratch::default();
     let mut def_counts = vec![0u32; defs.len()];
     // (block index, instruction index) of each value's defining instruction,
     // for in-place rewrites of the PRODUCER while visiting the consumer.
@@ -4197,6 +4211,7 @@ pub(crate) fn recognize_function_with_bmi2(
                     &mut use_counts,
                     &mut next_value_id,
                     &mut expansions,
+                    &mut flatten_scratch,
                 ))
                 || queue_lshr_shl_unequal_pair(
                     block_bi,

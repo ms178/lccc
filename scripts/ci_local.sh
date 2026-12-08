@@ -2577,6 +2577,11 @@ gate "llvm-predicate-relations" fast python3 tests/regression/check_llvm_predica
 # threshold.  Values at -O0..-O3, mechanism, a {0,2} negative control, a
 # disabled-pass attribution leg and the GCC 16.2 length oracle.
 gate "mask-and-interval-folds" fast python3 tests/regression/check_mask_and_interval_folds.py
+# The equality-disjunction lattice fold: the code it emits (a mask test, not
+# a chain of comparisons), its meaning against the GCC 16.2 and Clang 23.1.7
+# oracles over every arm of every shape, the narrow (8-bit) shapes, and the
+# masked-leaf shapes the fold has to read back as the sets they stand for.
+gate "eq-or-mask-codegen" fast python3 tests/regression/check_eq_or_mask_codegen.py
 # Predicate differences and ranges: `(a - b) <op> 0` reads the subtrahends,
 # `(x > 3) & (x < 10)` is one unsigned compare against a wrapped difference,
 # and `x < 0 ? -x : x` is the sign-mask identity.  Values at -O0..-O3, per-fold

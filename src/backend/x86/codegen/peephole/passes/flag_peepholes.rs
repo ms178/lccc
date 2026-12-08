@@ -544,11 +544,28 @@ pub(super) fn is_byteless_comment(t: &str) -> bool {
 /// (the `addq $imm` → `leaq` rewrite in local_patterns miscompiled exactly
 /// this shape).
 pub(super) fn flags_dead_after(store: &LineStore, infos: &[LineInfo], from: usize) -> bool {
+    flags_dead_after_mask(store, infos, from, F_ALL)
+}
+
+/// [`flags_dead_after`] with the set of flags to prove dead chosen by the
+/// caller.
+///
+/// A rewrite that replaces one flag producer with another only has to
+/// account for the flags the two producers DISAGREE on: the rest are equal
+/// by construction, and proving them dead would refuse rewrites that are
+/// exact.  `F_SF` is the usual choice -- `and` and `test` agree on ZF, CF,
+/// OF and PF, and differ only in SF.
+pub(super) fn flags_dead_after_mask(
+    store: &LineStore,
+    infos: &[LineInfo],
+    from: usize,
+    live: u8,
+) -> bool {
     let mut scan = FlagScan {
         edges: FLAG_SCAN_EDGES,
         proven: Vec::new(),
     };
-    flags_dead_from(store, infos, from, F_ALL, &mut scan)
+    flags_dead_from(store, infos, from, live, &mut scan)
 }
 
 /// Per-query state of [`flags_dead_after`]'s branch walk.

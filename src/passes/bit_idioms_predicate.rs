@@ -37,6 +37,8 @@
 
 use super::*;
 
+use crate::common::fx_hash::FxHashSet;
+
 /// The comparison behind an operand, through `Copy` chains only.
 ///
 /// An integer `Cast` is NOT transparent: a cast away from `0`/`1` keeps the
@@ -366,62 +368,299 @@ pub(crate) fn fold_predicate_merge(
     }
 }
 
-/// Flatten one side of an `Or` into unsigned points and ranges over one value.
+/// Reusable buffers for the disjunction/conjunction flattening walks.
 ///
-/// Returns the tested operand `x`, the common unsigned operand type `cty`, and
-/// each leaf's `(result, low, high)`. Besides equality leaves, accept unsigned
-/// `Ule` range predicates (including the `(x - low) <= span` form emitted by
-/// this fold) and same-width integer casts of boolean leaves. That lets a later,
-/// wider OR continue folding after an earlier child was rewritten during the
-/// scan or a simplification removed its zero subtraction (for example,
-/// `(x == 0 || x == 1) || x == 2`).
+/// The walks run for every candidate instruction of every basic block, so
+/// every buffer they allocate is overhead in a hot pass. The pass owns one
+/// scratch and reuses it: `FxHashSet::clear` keeps the table's capacity and
+/// the leaf list is cleared, not dropped, so a steady-state walk allocates
+/// nothing at all.
+#[derive(Default)]
+pub(crate) struct FlattenScratch {
+    /// The explicit worklist of the walk in progress.
+    pending: Vec<Value>,
+    /// The values the walk in progress has already visited.
+    visited: FxHashSet<u32>,
+    /// The leaves the walk in progress collected, as `(result, low, high)`.
+    leaves: Vec<(Value, u64, u64)>,
+    /// The constants of those leaves, as the lattice tests need them.
+    constants: Vec<u64>,
+}
+
+/// The shape one disjunction/conjunction flattening accepts.
+///
+/// One walk serves every fold in this module; the specification says which
+/// connective builds the tree, which operator every leaf comparison must use,
+/// whether unsigned range leaves are accepted, and whether signed comparison
+/// types are accepted.
+#[derive(Clone, Copy)]
+struct FlattenSpec {
+    /// The connective of the tree being walked.
+    tree: IrBinOp,
+    /// The operator every leaf comparison must use.
+    leaf_cmp: IrCmpOp,
+    /// Whether an unsigned `x <= span` leaf (an interval) is accepted.
+    ranges: bool,
+    /// Whether signed comparison types are accepted.
+    signed: bool,
+    /// Whether a mask test may be expanded back into the constants it
+    /// stands for.
+    ///
+    /// The subset-lattice fold emits a mask test, and a mask test *is* a
+    /// lattice: `(x & ~M) == 0` holds exactly for the subsets of `M`. A
+    /// later, wider disjunction must therefore be able to read such a leaf
+    /// back as the set of constants it stands for, or a greedy inner fold
+    /// would hide a larger lattice behind it. The range merge does not
+    /// need this: its own output is already an interval, which the walk
+    /// reads back directly.
+    masks: bool,
+}
+
+impl FlattenSpec {
+    /// The consecutive-equality range merge: `Eq` and unsigned `Ule` leaves
+    /// over an unsigned operand, because its rewrite is the unsigned range
+    /// test `(unsigned)(x - low) <= span`.
+    const RANGE: FlattenSpec = FlattenSpec {
+        tree: IrBinOp::Or,
+        leaf_cmp: IrCmpOp::Eq,
+        ranges: true,
+        signed: false,
+        masks: false,
+    };
+
+    /// The subset-lattice mask fold over an equality disjunction.
+    ///
+    /// Interval leaves are accepted: the range merge's own output is one,
+    /// and a wider disjunction has to be able to read it back. The mask
+    /// fold expands an interval into the points it stands for.
+    const EQ_OR: FlattenSpec = FlattenSpec {
+        tree: IrBinOp::Or,
+        leaf_cmp: IrCmpOp::Eq,
+        ranges: true,
+        signed: true,
+        masks: true,
+    };
+
+    /// The subset-lattice mask fold over an inequality conjunction.
+    const NE_AND: FlattenSpec = FlattenSpec {
+        tree: IrBinOp::And,
+        leaf_cmp: IrCmpOp::Ne,
+        ranges: false,
+        signed: true,
+        masks: true,
+    };
+
+    /// Whether a leaf comparison of this type may be a leaf of this walk.
+    ///
+    /// The unsigned set is the range merge's: its rewrite is an unsigned
+    /// range test, so the operand must be unsigned. The mask fold accepts
+    /// signed operands too, because its rewrite is a bitwise zero test and a
+    /// bitwise test reads the same bits whichever way they are signed.
+    fn accepts_type(self, ty: IrType) -> bool {
+        if self.signed {
+            matches!(
+                ty,
+                IrType::U8
+                    | IrType::U16
+                    | IrType::U32
+                    | IrType::U64
+                    | IrType::I8
+                    | IrType::I16
+                    | IrType::I32
+                    | IrType::I64
+            )
+        } else {
+            matches!(ty, IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64)
+        }
+    }
+}
+
+/// The largest number of constants one mask-test expansion may produce.
+///
+/// The expansion enumerates the subsets of the mask, so it yields
+/// `2^popcount(mask)` constants. A complete lattice that contains such a set
+/// has at least that many members, so a mask with more subsets than the
+/// tree walk admits (`MAX_OR_TREE_NODES`) cannot be part of one: the fold
+/// would decline anyway, and enumerating the subsets would only cost time.
+const MAX_LATTICE_POINTS: u64 = MAX_OR_TREE_NODES as u64;
+
+/// Expand a mask test into the point leaves it stands for.
+///
+/// A leaf of the form `(y & C) == k` accepts exactly the values `k | s`,
+/// where `s` ranges over the subsets of `~C` within the carrier's ring: the
+/// AND keeps the bits inside the mask, and the comparison pins the bits
+/// outside it to `k`. The dual leaf `(y & C) != k` excludes exactly the same
+/// values, which is what a conjunction of `!=` leaves collects.
+///
+/// The subtracting spelling `(y - base) & C == k` stands for the values
+/// `base + k + s`: the subtraction is modular for an unsigned carrier and
+/// overflows a signed one, so only the unsigned spelling is expanded.
+///
+/// On success the point leaves are appended to `leaves` and the tested
+/// operand is returned. On failure nothing is appended and `None` is
+/// returned: the leaf is not a mask test, the pinned bits are not among the
+/// kept ones (the leaf then stands for the empty set), or the mask is too
+/// wide to enumerate.
+fn expand_mask_test(
+    leaf_result: Value,
+    and_dest: Value,
+    k: u64,
+    ty: IrType,
+    defs: &[Option<Instruction>],
+    leaves: &mut Vec<(Value, u64, u64)>,
+) -> Option<Value> {
+    let bits = ty.size() * 8;
+    if !(1..=64).contains(&bits) {
+        return None;
+    }
+    let ring = u64::MAX >> (64 - bits);
+    let Instruction::BinOp {
+        dest,
+        op: IrBinOp::And,
+        lhs: Operand::Value(input),
+        rhs: Operand::Const(keep_const),
+        ty: and_ty,
+    } = defs.get(and_dest.0 as usize).and_then(Option::as_ref)?
+    else {
+        return None;
+    };
+    if *dest != and_dest || *and_ty != ty {
+        return None;
+    }
+    // The AND keeps the bits inside the mask; the bits outside it are the
+    // ones the comparison pins.
+    let keep = const_in_ring(Operand::Const(*keep_const), bits)?;
+    let mask = ring ^ keep;
+    // The pinned bits must be among the kept ones. Otherwise the leaf
+    // accepts nothing, and there is no set of constants to stand for.
+    if k & mask != 0 {
+        return None;
+    }
+    // The operand the leaf tests, and the value its constants are shifted
+    // by: the direct spelling tests `y` and pins `k`; the subtracting
+    // spelling tests `y - base` and pins `k` above the base.
+    let (operand, shift) = match defs.get(input.0 as usize).and_then(Option::as_ref) {
+        Some(Instruction::BinOp {
+            dest: sub_dest,
+            op: IrBinOp::Sub,
+            lhs: Operand::Value(y),
+            rhs: Operand::Const(base_const),
+            ty: sub_ty,
+        }) if *sub_dest == *input && *sub_ty == ty => {
+            // `y - base` wraps for an unsigned carrier and overflows a
+            // signed one, so only the unsigned spelling is expanded.
+            if !matches!(ty, IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64) {
+                return None;
+            }
+            let base = const_in_ring(Operand::Const(*base_const), bits)?;
+            (*y, base.wrapping_add(k) & ring)
+        }
+        _ => (*input, k),
+    };
+    // The subsets of the mask, one constant each. The pinned bits lie
+    // outside the mask, so the shift and the subset never share a bit and
+    // their sum cannot carry out of the ring.
+    let count = 1u64.checked_shl(mask.count_ones())?;
+    if count > MAX_LATTICE_POINTS || leaves.len() + count as usize > MAX_OR_TREE_NODES {
+        return None;
+    }
+    // `(subset - mask) & mask` steps from one subset of the mask to the
+    // next, so the whole set is enumerated in `2^popcount` steps rather
+    // than one step per subset per bit.
+    let mut subset = 0u64;
+    loop {
+        let point = shift.wrapping_add(subset) & ring;
+        leaves.push((leaf_result, point, point));
+        if subset == mask {
+            break;
+        }
+        subset = subset.wrapping_sub(mask) & mask;
+    }
+    Some(operand)
+}
+
+/// Flatten one side of a disjunction/conjunction into leaves over one value.
+///
+/// Returns the tested operand `x` and the common comparison type. Every leaf
+/// is appended to `scratch.leaves` as `(result, low, high)`: `low == high` for
+/// a point leaf, `low < high` for an interval leaf. Besides point leaves, the
+/// walk accepts unsigned `Ule` range predicates (including the
+/// `(x - low) <= span` form this module emits) and same-width integer casts
+/// of boolean leaves. That lets a later, wider OR continue folding after an
+/// earlier child was rewritten during the scan or a simplification removed
+/// its zero subtraction (for example, `(x == 0 || x == 1) || x == 2`).
+///
+/// A mask test is read back as the set of constants it stands for, so a
+/// disjunction whose child was already folded into a mask test still sees
+/// the whole lattice: `(x == 0) | (x == 4) | (x == 8) | (x == 12)` keeps
+/// its four-element lattice even though the inner `(x == 0) | (x == 4)`
+/// was folded into a mask test first.
 ///
 /// Any other comparison, a non-comparison, a different tested operand, or a
 /// signed/non-scalar range declines the whole side. The bounded iterative
 /// walk avoids recursion on long source-level OR chains.
-fn flatten_eq_or(
+fn flatten_tree(
     op: Operand,
     defs: &[Option<Instruction>],
-) -> Option<(Value, IrType, Vec<(Value, u64, u64)>)> {
+    spec: FlattenSpec,
+    scratch: &mut FlattenScratch,
+) -> Option<(Value, IrType)> {
     let Operand::Value(root) = op else {
         return None;
     };
-    let mut pending = vec![root];
-    let mut visited = HashSet::new();
+    scratch.pending.clear();
+    scratch.pending.push(root);
+    scratch.visited.clear();
     let mut common_operand = None;
-    let mut leaves = Vec::new();
 
-    while let Some(value) = pending.pop() {
-        if visited.contains(&value.0) {
+    while let Some(value) = scratch.pending.pop() {
+        if scratch.visited.contains(&value.0) {
             continue;
         }
-        if visited.len() >= MAX_OR_TREE_NODES {
+        if scratch.visited.len() >= MAX_OR_TREE_NODES {
             return None;
         }
         let inst = defs.get(value.0 as usize).and_then(Option::as_ref)?;
-        visited.insert(value.0);
+        scratch.visited.insert(value.0);
         match inst {
             Instruction::Cmp {
                 dest,
-                op: IrCmpOp::Eq,
+                op,
                 lhs: Operand::Value(x),
                 rhs: Operand::Const(c),
                 ty,
-            } if *dest == value
-                && matches!(ty, IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64) =>
-            {
-                // Interpret the constant in the comparison's unsigned ring.
-                // In particular, a U64 value with its high bit set is stored
-                // as a negative I64 carrier but remains a valid U64 constant.
+            } if *dest == value && *op == spec.leaf_cmp && spec.accepts_type(*ty) => {
+                // Interpret the constant in the comparison's ring. In
+                // particular, a U64 value with its high bit set is stored as a
+                // negative I64 carrier but remains a valid U64 constant.
                 let constant = const_in_ring(Operand::Const(*c), ty.size() * 8)?;
-                if let Some((old_x, old_ty)) = common_operand {
-                    if old_x != *x || old_ty != *ty {
-                        return None;
+                // A mask test stands for a whole set of constants, so it is
+                // read back as that set. This is what keeps a greedy inner
+                // fold from hiding a larger lattice: the inner
+                // `(x == 0) | (x == 4)` becomes `(x & ~4) == 0`, and the
+                // outer disjunction still sees the four constants
+                // `{0, 4, 8, 12}` it needs.
+                if spec.masks
+                    && let Some(masked_x) =
+                        expand_mask_test(*dest, *x, constant, *ty, defs, &mut scratch.leaves)
+                {
+                    if let Some((old_x, old_ty)) = common_operand {
+                        if old_x != masked_x || old_ty != *ty {
+                            return None;
+                        }
+                    } else {
+                        common_operand = Some((masked_x, *ty));
                     }
                 } else {
-                    common_operand = Some((*x, *ty));
+                    if let Some((old_x, old_ty)) = common_operand {
+                        if old_x != *x || old_ty != *ty {
+                            return None;
+                        }
+                    } else {
+                        common_operand = Some((*x, *ty));
+                    }
+                    scratch.leaves.push((*dest, constant, constant));
                 }
-                leaves.push((*dest, constant, constant));
             }
             Instruction::Cmp {
                 dest,
@@ -429,7 +668,8 @@ fn flatten_eq_or(
                 lhs: Operand::Value(sub),
                 rhs: Operand::Const(span),
                 ty,
-            } if *dest == value
+            } if spec.ranges
+                && *dest == value
                 && matches!(ty, IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64) =>
             {
                 // Every unsigned `x <= span` is the interval [0, span].
@@ -465,41 +705,40 @@ fn flatten_eq_or(
                 } else {
                     common_operand = Some((x, *ty));
                 }
-                leaves.push((*dest, low, high));
+                scratch.leaves.push((*dest, low, high));
             }
             Instruction::BinOp {
                 dest,
-                op: IrBinOp::Or,
+                op,
                 lhs: Operand::Value(lhs),
                 rhs: Operand::Value(rhs),
                 ty,
-            } if *dest == value && ty.is_integer() => {
+            } if *dest == value && *op == spec.tree && ty.is_integer() => {
                 // The IR is in SSA form, so shared subtrees are harmless and
                 // visited once. The explicit worklist avoids stack growth for
                 // long source-level OR chains.
-                pending.push(*rhs);
-                pending.push(*lhs);
+                scratch.pending.push(*rhs);
+                scratch.pending.push(*lhs);
             }
             Instruction::Cast {
                 dest,
                 src: Operand::Value(src),
                 from_ty,
                 to_ty,
-            } if *dest == value
-                && from_ty.is_integer()
-                && to_ty.is_integer()
-                && from_ty.size() == to_ty.size() =>
-            {
-                // Equality/range results are 0 or 1, so a same-width signed-
-                // versus-unsigned carrier cast preserves the bit pattern.
-                pending.push(*src);
+            } if *dest == value && from_ty.is_integer() && to_ty.is_integer() => {
+                // Equality/range results are 0 or 1, so a cast of a boolean
+                // carrier preserves the bit pattern at every integer width:
+                // the value is 0 or 1 either way. A cast of another width is
+                // followed as well, because the fold that emits one (a
+                // comparison at the operand's width under a wider carrier)
+                // must not hide the comparison from a wider disjunction.
+                scratch.pending.push(*src);
             }
             _ => return None,
         }
     }
 
-    let (x, cty) = common_operand?;
-    Some((x, cty, leaves))
+    common_operand
 }
 
 /// `(x == c) | (x == c+1) | ... | (x == c+k)` collapses to one range test.
@@ -530,6 +769,8 @@ pub(crate) fn fold_consecutive_eq_or(
     _use_counts: &[u32],
     fresh: Value,
     fresh2: Value,
+    fresh3: Value,
+    scratch: &mut FlattenScratch,
 ) -> Option<(Vec<Instruction>, Instruction)> {
     let Instruction::BinOp {
         dest,
@@ -545,15 +786,14 @@ pub(crate) fn fold_consecutive_eq_or(
         return None;
     }
     // Flatten both sides; they must test the same operand at the same type.
-    let (x, cty, mut leaves) = {
-        let (x1, cty1, l1) = flatten_eq_or(*lhs, defs)?;
-        let (x2, cty2, l2) = flatten_eq_or(*rhs, defs)?;
+    scratch.leaves.clear();
+    let (x, cty) = {
+        let (x1, cty1) = flatten_tree(*lhs, defs, FlattenSpec::RANGE, scratch)?;
+        let (x2, cty2) = flatten_tree(*rhs, defs, FlattenSpec::RANGE, scratch)?;
         if x1 != x2 || cty1 != cty2 {
             return None;
         }
-        let mut l = l1;
-        l.extend(l2);
-        (x1, cty1, l)
+        (x1, cty1)
     };
     // The range test is unsigned; the carrier must match the operand width so
     // the `0`/`1` results are bit-identical where they meet.
@@ -563,7 +803,7 @@ pub(crate) fn fold_consecutive_eq_or(
     if cty.size() != ty.size() {
         return None;
     }
-    if leaves.len() < 2 {
+    if scratch.leaves.len() < 2 {
         return None;
     }
 
@@ -571,14 +811,14 @@ pub(crate) fn fold_consecutive_eq_or(
     // intervals form one maximal run; remember that at least one merge took
     // place so a pre-existing range OR an unrelated singleton is not
     // needlessly reconstructed on every pass iteration.
-    leaves.sort_by_key(|leaf| (leaf.1, leaf.2));
-    leaves.dedup_by_key(|leaf| (leaf.1, leaf.2));
-    if leaves.len() < 2 {
+    scratch.leaves.sort_by_key(|leaf| (leaf.1, leaf.2));
+    scratch.leaves.dedup_by_key(|leaf| (leaf.1, leaf.2));
+    if scratch.leaves.len() < 2 {
         return None;
     }
     let mut runs: Vec<(u64, u64, Value)> = Vec::new();
     let mut merged_any = false;
-    for (leaf, low, high) in leaves {
+    for &(leaf, low, high) in &scratch.leaves {
         if let Some(last) = runs.last_mut()
             && (low <= last.1 || last.1.checked_add(1) == Some(low))
         {
@@ -650,106 +890,46 @@ pub(crate) fn fold_consecutive_eq_or(
         }
         // One range run and one singleton: reuse the singleton's comparison
         // and disjoin it with the range result at the original carrier.
-        // The singleton's comparison is emitted at `cty` (unsigned); mixing it
-        // into an `Or` at a different carrier would produce a type-inconsistent
-        // instruction. Unlike the `[]` arm, there is no cast fallback here, so
-        // decline when the signedness (or any other type mismatch) differs.
+        //
+        // The range result and the reused singleton comparison are both `0`/`1`
+        // values at the range's own (unsigned) type, so a carrier of another
+        // signedness is reached by disjoining at the comparison's type and
+        // re-tagging the `0`/`1` result -- the same value-preserving cast the
+        // range-only arm applies. Declining the fold instead would drop a
+        // rewrite that is exact.
         [sing] => {
-            if cty != *ty {
-                return None;
-            }
             let sing_dest = *sing;
-            let or = Instruction::BinOp {
-                dest: *dest,
-                op: IrBinOp::Or,
-                lhs: Operand::Value(fresh2),
-                rhs: Operand::Value(sing_dest),
-                ty: *ty,
-            };
-            Some((vec![sub, range_cmp], or))
+            if cty == *ty {
+                let or = Instruction::BinOp {
+                    dest: *dest,
+                    op: IrBinOp::Or,
+                    lhs: Operand::Value(fresh2),
+                    rhs: Operand::Value(sing_dest),
+                    ty: *ty,
+                };
+                Some((vec![sub, range_cmp], or))
+            } else {
+                // Disjoin at the comparison's own type, then re-tag the `0`/`1`
+                // result at the carrier.
+                let or = Instruction::BinOp {
+                    dest: fresh3,
+                    op: IrBinOp::Or,
+                    lhs: Operand::Value(fresh2),
+                    rhs: Operand::Value(sing_dest),
+                    ty: cty,
+                };
+                let cast = Instruction::Cast {
+                    dest: *dest,
+                    src: Operand::Value(fresh3),
+                    from_ty: cty,
+                    to_ty: *ty,
+                };
+                Some((vec![sub, range_cmp, or], cast))
+            }
         }
         // The guard above caps singletons at one; anything else declines.
         _ => None,
     }
-}
-
-/// Flatten one side of an `And` into inequality leaves over one value.
-///
-/// The mirror of [`flatten_eq_or`]: walks an `And` tree collecting every
-/// `Cmp { op: Ne, lhs: Value(x), rhs: Const(c) }` leaf. All leaves must test
-/// the same operand `x` at the same unsigned scalar type. Same-width integer
-/// casts of boolean leaves are transparent (a `0`/`1` value keeps its
-/// zero-ness through any integer cast). Range predicates are NOT accepted:
-/// a `Ne` test against a non-zero constant has no interval form.
-fn flatten_ne_and(
-    op: Operand,
-    defs: &[Option<Instruction>],
-) -> Option<(Value, IrType, Vec<(Value, u64, u64)>)> {
-    let Operand::Value(root) = op else {
-        return None;
-    };
-    let mut pending = vec![root];
-    let mut visited = HashSet::new();
-    let mut common_operand = None;
-    let mut leaves = Vec::new();
-
-    while let Some(value) = pending.pop() {
-        if visited.contains(&value.0) {
-            continue;
-        }
-        if visited.len() >= MAX_OR_TREE_NODES {
-            return None;
-        }
-        let inst = defs.get(value.0 as usize).and_then(Option::as_ref)?;
-        visited.insert(value.0);
-        match inst {
-            Instruction::Cmp {
-                dest,
-                op: IrCmpOp::Ne,
-                lhs: Operand::Value(x),
-                rhs: Operand::Const(c),
-                ty,
-            } if *dest == value
-                && matches!(ty, IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64) =>
-            {
-                let constant = const_in_ring(Operand::Const(*c), ty.size() * 8)?;
-                if let Some((old_x, old_ty)) = common_operand {
-                    if old_x != *x || old_ty != *ty {
-                        return None;
-                    }
-                } else {
-                    common_operand = Some((*x, *ty));
-                }
-                leaves.push((*dest, constant, constant));
-            }
-            Instruction::BinOp {
-                dest,
-                op: IrBinOp::And,
-                lhs: Operand::Value(lhs),
-                rhs: Operand::Value(rhs),
-                ty,
-            } if *dest == value && ty.is_integer() => {
-                pending.push(*rhs);
-                pending.push(*lhs);
-            }
-            Instruction::Cast {
-                dest,
-                src: Operand::Value(src),
-                from_ty,
-                to_ty,
-            } if *dest == value
-                && from_ty.is_integer()
-                && to_ty.is_integer()
-                && from_ty.size() == to_ty.size() =>
-            {
-                pending.push(*src);
-            }
-            _ => return None,
-        }
-    }
-
-    let (x, cty) = common_operand?;
-    Some((x, cty, leaves))
 }
 
 /// Does the sorted, deduplicated set of constants form the COMPLETE subset
@@ -788,7 +968,7 @@ fn subset_lattice_mask(constants: &[u64]) -> Option<u64> {
 }
 
 /// `(x == c0) | (x == c1) | ... | (x == cn)` where the constants form a
-/// complete subset lattice of mask `M` collapses to `(x & ~M) == 0`.
+/// complete subset lattice of a bit-mask collapses to one mask test.
 ///
 /// This is the multi-point generalization of the consecutive-equality range
 /// merge. The range merge handles constants that are consecutive integers
@@ -803,10 +983,32 @@ fn subset_lattice_mask(constants: &[u64]) -> Option<u64> {
 /// `andl $-13, %edi; sete %al` (GCC) / `testl $-13, %edi; sete %al` (Clang)
 /// — 4 instructions against the 12 the naive disjunction costs.
 ///
-/// The rewrite is restricted to unsigned scalar carriers (same guard as the
-/// range merge: the `~M` constant and the `0`/`1` result are bit-identical
-/// at the operand width). A signed carrier would need the same signedness
-/// cast the range merge's `[]` arm applies.
+/// The rewrite is restricted to integer carriers of at most 64 bits (same
+/// guard as the range merge: the `~M` constant and the `0`/`1` result are
+/// bit-identical at the operand width). Signed carriers are accepted, and
+/// that is the point: the rewrite is a bitwise test, and a bitwise test
+/// reads the same bits whichever way they are signed. GCC 16.2 and Clang
+/// 23.1.7 emit the very same `and`/`test` for a signed `int` operand as for
+/// an `unsigned` one, and so does this fold. A carrier whose signedness
+/// differs from the comparison's is handled by re-tagging the `0`/`1` result
+/// through a value-preserving cast.
+///
+/// A lattice need not contain zero. It is then `base + s` for the subsets
+/// `s` of a mask, and the test has two exact spellings:
+///
+/// * `base & M == 0` — the base's bits are outside the mask, so the set is
+///   `base | subsets(M)` and `(x & ~M) == base` tests membership with one
+///   AND and one comparison. There is no subtraction, so no overflow, and
+///   the form is valid for a signed carrier too. GCC 16.2 and Clang 23.1.7
+///   both emit `andl $-3, %edi; cmpl $1, %edi; sete %al` for
+///   `(x == 1) | (x == 3)`.
+/// * otherwise — the set is `base + subsets(M)` and the test is
+///   `(x - base) & ~M == 0`, one subtraction more. `x - base` wraps for
+///   `x < base`, which is defined for an unsigned carrier and undefined
+///   for a signed one, so this form is unsigned-only. GCC 16.2 emits
+///   `subl $3, %edi; andl $-3, %edi; sete %al` for
+///   `(x == 3) | (x == 5)`, and `subl $5, %edi; andl $-6, %edi; sete %al`
+///   for `(x == 5) | (x == 6) | (x == 9) | (x == 10)`.
 ///
 /// Also handles the De Morgan dual: `(x != c0) & (x != c1) & ...` where the
 /// constants form a complete subset lattice of mask `M` collapses to
@@ -819,17 +1021,19 @@ pub(crate) fn fold_eq_or_mask(
     _use_counts: &[u32],
     fresh: Value,
     fresh2: Value,
+    fresh3: Value,
+    scratch: &mut FlattenScratch,
 ) -> Option<(Vec<Instruction>, Instruction)> {
     // Both polarities share the same structure: a bitwise tree of
     // comparison leaves against one operand. `Or` pairs with `Eq`; `And`
     // pairs with `Ne`.
-    let (tree_op, cmp_op) = match inst {
+    let (spec, cmp_op) = match inst {
         Instruction::BinOp {
             op: IrBinOp::Or, ..
-        } => (IrBinOp::Or, IrCmpOp::Eq),
+        } => (FlattenSpec::EQ_OR, IrCmpOp::Eq),
         Instruction::BinOp {
             op: IrBinOp::And, ..
-        } => (IrBinOp::And, IrCmpOp::Ne),
+        } => (FlattenSpec::NE_AND, IrCmpOp::Ne),
         _ => return None,
     };
     let Instruction::BinOp {
@@ -842,90 +1046,145 @@ pub(crate) fn fold_eq_or_mask(
     else {
         return None;
     };
-    if *op != tree_op || !ty.is_integer() {
+    if *op != spec.tree || !ty.is_integer() {
         return None;
     }
-    // Flatten both sides with the polarity-appropriate walker.
-    let (x, cty, mut leaves) = match tree_op {
-        IrBinOp::Or => {
-            let (x1, cty1, l1) = flatten_eq_or(*lhs, defs)?;
-            let (x2, cty2, l2) = flatten_eq_or(*rhs, defs)?;
-            if x1 != x2 || cty1 != cty2 {
-                return None;
-            }
-            let mut l = l1;
-            l.extend(l2);
-            (x1, cty1, l)
+    // Flatten both sides; they must test the same operand at the same type.
+    scratch.leaves.clear();
+    let (x, cty) = {
+        let (x1, cty1) = flatten_tree(*lhs, defs, spec, scratch)?;
+        let (x2, cty2) = flatten_tree(*rhs, defs, spec, scratch)?;
+        if x1 != x2 || cty1 != cty2 {
+            return None;
         }
-        IrBinOp::And => {
-            let (x1, cty1, l1) = flatten_ne_and(*lhs, defs)?;
-            let (x2, cty2, l2) = flatten_ne_and(*rhs, defs)?;
-            if x1 != x2 || cty1 != cty2 {
-                return None;
-            }
-            let mut l = l1;
-            l.extend(l2);
-            (x1, cty1, l)
-        }
-        _ => return None,
+        (x1, cty1)
     };
-    if !matches!(cty, IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64) {
+    if !spec.accepts_type(cty) {
         return None;
     }
-    if cty.size() != ty.size() {
-        return None;
-    }
-    if leaves.len() < 2 {
+    // The mask test is done at the comparison's width, which is where the
+    // compared constants live, and its `0`/`1` result is re-tagged at the
+    // carrier. A carrier of another width is therefore fine: a `0`/`1`
+    // survives every integer re-tagging, and the re-tagging is what the
+    // cast below does.
+    if scratch.leaves.len() < 2 {
         return None;
     }
 
-    // Sort and deduplicate. The mask fold needs all constants to be
-    // singletons (low == high); a range leaf would mean the constants are
-    // not a pure subset lattice.
-    leaves.sort_by_key(|leaf| (leaf.1, leaf.2));
-    leaves.dedup_by_key(|leaf| (leaf.1, leaf.2));
-    if leaves.len() < 2 {
+    // Sort and deduplicate the leaves.
+    scratch.leaves.sort_by_key(|leaf| (leaf.1, leaf.2));
+    scratch.leaves.dedup_by_key(|leaf| (leaf.1, leaf.2));
+    if scratch.leaves.len() < 2 {
         return None;
     }
-    // Collect the constants and verify they are all singletons.
-    let mut constants = Vec::with_capacity(leaves.len());
-    for &(_, low, high) in &leaves {
-        if low != high {
-            return None; // A range leaf is not a subset-lattice constant.
+    // Collect the constants. An interval leaf is the set of the points it
+    // spans, so it is expanded: the range merge's own output is an
+    // interval, and a wider disjunction has to see through it. The
+    // expansion is bounded, because an interval can be arbitrarily wide.
+    scratch.constants.clear();
+    for &(_, low, high) in &scratch.leaves {
+        if low == high {
+            scratch.constants.push(low);
+            continue;
         }
-        constants.push(low);
+        let width = high - low;
+        if width >= MAX_LATTICE_POINTS {
+            return None;
+        }
+        let count = width as usize + 1;
+        if scratch.constants.len() + count > MAX_OR_TREE_NODES {
+            return None;
+        }
+        scratch.constants.extend(low..=high);
+    }
+    // The expansion can make two leaves overlap, so the constants are
+    // deduplicated before the lattice is tested.
+    scratch.constants.sort_unstable();
+    scratch.constants.dedup();
+    if scratch.constants.len() < 2 {
+        return None;
     }
 
-    let mask = subset_lattice_mask(&constants)?;
+    // The lattice: the constants must be the subsets of some mask, possibly
+    // shifted by a base. The base is forced to be the smallest constant --
+    // a lattice contains its own zero offset, and no other member is
+    // smaller than the base -- and the offsets from it must be exactly the
+    // complete subset lattice of the mask.
+    let base = *scratch.constants.iter().min()?;
+    for offset in scratch.constants.iter_mut() {
+        *offset -= base;
+    }
+    let mask = subset_lattice_mask(&scratch.constants)?;
     let bits = cty.size() * 8;
-    let ring_mask: u64 = u64::MAX >> (64 - bits);
+    let ring_mask = u64::MAX >> (64 - bits);
     let not_mask = ring_mask ^ mask;
 
-    let and_inst = Instruction::BinOp {
-        dest: fresh,
+    // Two exact spellings of the same membership test.
+    //
+    // `base & mask == 0`: the base's bits lie outside the mask, so the set
+    // is `base | subsets(mask)` and `(x & ~mask) == base` tests membership
+    // with one AND and one comparison -- no subtraction, hence no overflow,
+    // hence valid for a signed carrier as well.
+    //
+    // otherwise: the set is `base + subsets(mask)` and the test is
+    // `(x - base) & ~mask == 0`, one subtraction more. `x - base` wraps for
+    // `x < base`, which is defined for an unsigned carrier and undefined
+    // for a signed one, so this form is unsigned-only.
+    let disjoint = base & mask == 0;
+    if !disjoint && !matches!(cty, IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64) {
+        return None;
+    }
+
+    // Allocate the temporaries: the AND needs one, the subtracting form
+    // needs one more, and a carrier that differs from the comparison type
+    // needs one more for the comparison whose result is re-tagged at the
+    // carrier.
+    let (and_dest, cmp_dest) = match (disjoint, cty == *ty) {
+        (true, true) => (fresh, *dest),
+        (true, false) => (fresh, fresh2),
+        (false, true) => (fresh2, *dest),
+        (false, false) => (fresh2, fresh3),
+    };
+    let mut prelude = Vec::with_capacity(3);
+    if !disjoint {
+        // `x - base` is modular: for `x < base` it wraps to a value whose
+        // bits lie outside the mask, so the test is false there.
+        prelude.push(Instruction::BinOp {
+            dest: fresh,
+            op: IrBinOp::Sub,
+            lhs: Operand::Value(x),
+            rhs: Operand::Const(IrConst::from_i64(base as i64, cty)),
+            ty: cty,
+        });
+    }
+    prelude.push(Instruction::BinOp {
+        dest: and_dest,
         op: IrBinOp::And,
-        lhs: Operand::Value(x),
+        lhs: Operand::Value(if disjoint { x } else { fresh }),
         rhs: Operand::Const(IrConst::from_i64(not_mask as i64, cty)),
         ty: cty,
-    };
-    let cmp_dest = if cty == *ty { *dest } else { fresh2 };
+    });
+    // The comparison's right-hand side: the base when the base's bits are
+    // outside the mask, zero when the subtraction already removed it.
+    let cmp_rhs = if disjoint { base } else { 0 };
     let cmp = Instruction::Cmp {
         dest: cmp_dest,
         op: cmp_op,
-        lhs: Operand::Value(fresh),
-        rhs: Operand::Const(IrConst::from_i64(0, cty)),
+        lhs: Operand::Value(and_dest),
+        rhs: Operand::Const(IrConst::from_i64(cmp_rhs as i64, cty)),
         ty: cty,
     };
     if cty == *ty {
-        Some((vec![and_inst], cmp))
+        Some((prelude, cmp))
     } else {
         // Re-tag the `0`/`1` result at the disjunction's carrier.
         let cast = Instruction::Cast {
             dest: *dest,
-            src: Operand::Value(fresh2),
+            src: Operand::Value(cmp_dest),
             from_ty: cty,
             to_ty: *ty,
         };
-        Some((vec![and_inst, cmp], cast))
+        prelude.push(cmp);
+        Some((prelude, cast))
     }
 }
