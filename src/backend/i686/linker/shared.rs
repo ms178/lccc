@@ -749,8 +749,15 @@ pub(super) fn emit_shared_library_32(
         (true, Some(idx)) => {
             let data = &mut output_sections[idx].data;
             let original_size = data.len();
+            let section_size = u64::try_from(original_size)
+                .map_err(|_| ".eh_frame size exceeds addressable memory")?;
+            let reservation_size = linker_common::x86_plt_fde_reservation_size(
+                std::iter::once(data.as_slice()),
+                section_size,
+                false,
+            );
             let reserved_size = original_size
-                .checked_add(linker_common::X86_PLT_EH_FRAME_SIZE)
+                .checked_add(reservation_size)
                 .ok_or(".eh_frame PLT-FDE size overflow")?;
             data.resize(reserved_size, 0);
             Some(original_size)

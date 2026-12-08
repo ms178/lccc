@@ -963,7 +963,11 @@ fn run(args: &[String]) -> Result<(), String> {
                     // accepted-but-not-implemented diagnostics above.
                     || a == "--no-undefined-version"
                 {
-                    if a == "--sort-section" || a == "--sort-section=" {
+                    // GNU ld accepts the explicitly joined empty spelling
+                    // `--sort-section=` (unlike the bare two-argument form).
+                    // Treat it as a supplied value and retain the warning that
+                    // section sorting itself is not implemented.
+                    if a == "--sort-section" {
                         let _ = required_arg(a, args, &mut i, "--sort-section needs a value")?;
                     }
                     // Accepted but NOT implemented.  These change the image

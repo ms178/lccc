@@ -784,9 +784,19 @@ pub(super) fn emit_executable(
             let sec = &mut output_sections[idx];
             let original_size = usize::try_from(sec.mem_size)
                 .map_err(|_| ".eh_frame size exceeds addressable memory")?;
+            let reservation_size = linker_common::x86_plt_fde_reservation_size(
+                sec.inputs.iter().filter_map(|input| {
+                    objects
+                        .get(input.object_idx)
+                        .and_then(|object| object.section_data.get(input.section_idx))
+                        .map(|data| data.as_ref())
+                }),
+                sec.mem_size,
+                true,
+            );
             sec.mem_size = sec
                 .mem_size
-                .checked_add(linker_common::X86_PLT_EH_FRAME_SIZE as u64)
+                .checked_add(reservation_size as u64)
                 .ok_or(".eh_frame PLT-FDE size overflow")?;
             Some(original_size)
         }

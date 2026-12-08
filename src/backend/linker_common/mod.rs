@@ -181,9 +181,10 @@ pub use check::{check_undefined_symbols_elf64, check_undefined_symbols_elf64_ver
 
 // eh_frame.rs
 pub use eh_frame::{
-    EhFramePacking, X86_PLT_EH_FRAME_SIZE, append_x86_plt_fde, apply_cie_redirects,
-    build_eh_frame_hdr, compact_eh_frame, count_eh_frame_fdes, pack_eh_frame_sections,
-    prune_dead_fdes, scan_eh_frame_records, write_eh_frame_hdr,
+    EhFramePacking, X86_PLT_EH_FRAME_SIZE, X86_PLT_FDE_SIZE, append_x86_plt_fde,
+    apply_cie_redirects, build_eh_frame_hdr, compact_eh_frame, count_eh_frame_fdes,
+    pack_eh_frame_sections, prune_dead_fdes, scan_eh_frame_records, write_eh_frame_hdr,
+    x86_plt_fde_reservation_size,
 };
 
 // gc_sections.rs

@@ -3143,10 +3143,27 @@ _start:
         assembled = sh([assembler, "-o", obj, source], cwd=td)
         if assembled.returncode:
             return Result(name, "SKIP", "could not assemble a valid input object")
+        empty_joined_probe = ["--sort-section="]
+        bfd_empty_joined_accepted = None
         for flags in missing:
             for label, linker in (("bfd", bfd), ("lccc", lccc_ld)):
                 output = os.path.join(td, f"out-{label}")
                 linked = sh([linker, "-o", output, obj, *flags], cwd=td)
+                if flags == empty_joined_probe:
+                    # Newer GNU ld accepts an explicitly supplied empty value
+                    # for this ignored option. It is not a missing two-argument
+                    # operand; require LCCC to accept it too, while permitting
+                    # older BFD releases that still reject this spelling.
+                    accepted = linked.returncode == 0
+                    if label == "bfd":
+                        bfd_empty_joined_accepted = accepted
+                        continue
+                    if not accepted:
+                        return Result(name, "FAIL",
+                                      "lccc-ld rejected the explicitly joined empty "
+                                      "--sort-section= value accepted by newer GNU ld versions "
+                                      f"(BFD accepted={bfd_empty_joined_accepted})")
+                    continue
                 if label == "bfd":
                     if linked.returncode == 0:
                         return Result(name, "FAIL",
@@ -3157,7 +3174,11 @@ _start:
                     return Result(name, "FAIL",
                                   f"lccc-ld did not diagnose missing operand {flags!r}: "
                                   f"rc={linked.returncode}, stderr={diagnostic[-240:]!r}")
-    return Result(name, "PASS", f"BFD and lccc-ld reject {len(missing)} missing operands with a valid object")
+    return Result(
+        name, "PASS",
+        f"BFD and lccc-ld reject {len(missing) - 1} missing operands with a valid object; "
+        "lccc-ld accepts empty --sort-section= "
+        f"(BFD accepts it here: {bfd_empty_joined_accepted})")
 
 
 def _generated_plt_unwind_info_test(args, _oracles):
@@ -12977,8 +12998,13 @@ def _reloc_field_range_tests(args, oracles):
             # args.lccc is the *driver*: linker flags go through `-Wl,`
             # (bare `--defsym` is a linker spelling; even GNU gcc rejects it
             # at driver level).  The linked value is what we actually test.
+            # This fixture calls printf, so keep the normal PT_INTERP and
+            # dynamic relocations. The standalone --no-dynamic-linker contract
+            # is tested separately; suppressing the loader here leaves libc's
+            # startup/PLT relocations unresolved and crashes before slot64 is
+            # observed.
             r = sh([args.lccc, f"-Wl,--defsym,far64={big}", "m.o", "w.o",
-                    "-o", "w.bin", "-Wl,--no-dynamic-linker"] , cwd=td)
+                    "-o", "w.bin"], cwd=td)
             if r.returncode != 0:
                 # fall back to lccc-ld with the C runtime pieces it needs
                 r = sh([CC, "-fuse-ld=bfd", "-c", "m.c", "-o", "m2.o"], cwd=td)

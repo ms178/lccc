@@ -64,18 +64,101 @@ pub fn count_eh_frame_fdes(data: &[u8]) -> usize {
     count
 }
 
-/// Bytes reserved for GNU ld's synthetic x86 PLT CIE and FDE.
-pub const X86_PLT_EH_FRAME_SIZE: usize = 60;
+/// Bytes in a generated x86 PLT FDE, including its record header.
+pub const X86_PLT_FDE_SIZE: usize = 36;
+
+/// Maximum reservation for an x86 PLT CIE and FDE when no compatible CIE exists.
+const X86_PLT_CIE_SIZE: usize = 24;
+pub const X86_PLT_EH_FRAME_SIZE: usize = X86_PLT_CIE_SIZE + X86_PLT_FDE_SIZE;
+
+/// Build the canonical `zR` CIE used by the generated x86 PLT FDE.
+fn x86_plt_cie_record(is_64bit: bool) -> Vec<u8> {
+    const CIE_BODY_SIZE: u32 = 20;
+
+    let ra_reg = if is_64bit { 16 } else { 8 };
+    let mut cie = Vec::with_capacity(X86_PLT_CIE_SIZE);
+    cie.extend_from_slice(&CIE_BODY_SIZE.to_le_bytes());
+    cie.extend_from_slice(&0u32.to_le_bytes()); // CIE id
+    cie.push(1); // version
+    cie.extend_from_slice(b"zR\0");
+    cie.push(1); // code alignment factor
+    cie.push(if is_64bit { 0x78 } else { 0x7c }); // data alignment: -8 / -4
+    cie.push(ra_reg); // return-address column
+    cie.push(1); // augmentation-data length
+    cie.push(0x1b); // DW_EH_PE_pcrel | DW_EH_PE_sdata4
+    cie.extend_from_slice(&[
+        0x0c,
+        if is_64bit { 7 } else { 4 }, // DW_CFA_def_cfa: rsp / esp
+        if is_64bit { 8 } else { 4 },
+        0x80 | ra_reg, // DW_CFA_offset: RIP / EIP at CFA minus word size
+        1,
+    ]);
+    cie.resize(X86_PLT_CIE_SIZE, 0); // DW_CFA_nop alignment
+    cie
+}
+
+/// Strip only trailing `DW_CFA_nop`s, which are semantically inert and may
+/// differ with an input CIE's alignment.
+fn trim_cie_nop_padding(mut bytes: &[u8]) -> &[u8] {
+    while bytes.last() == Some(&0) {
+        bytes = &bytes[..bytes.len() - 1];
+    }
+    bytes
+}
+
+/// Whether this ordinary 32-bit-offset CIE is equivalent to our canonical
+/// x86 PLT CIE, modulo trailing alignment nops. An exact augmentation and
+/// initial rule match is required: a `zPLR` personality CIE or one with an
+/// extra `DW_CFA_undefined` rule is not a safe substitute.
+fn is_compatible_x86_plt_cie(data: &[u8], record: &EhFrameRecord, expected: &[u8]) -> bool {
+    if record.is_fde || record.id_size != 4 {
+        return false;
+    }
+    let Some(body_start) = record.start.checked_add(4) else {
+        return false;
+    };
+    let Some(actual_body) = data.get(body_start..record.end) else {
+        return false;
+    };
+    let Some(expected_body) = expected.get(4..) else {
+        return false;
+    };
+    trim_cie_nop_padding(actual_body) == trim_cie_nop_padding(expected_body)
+}
+
+/// Pick a reservation size before final ELF layout. Reuse an input CIE when
+/// its complete augmentation and initial CFA program match the PLT CIE. The
+/// section-size bound ensures the 32-bit `.eh_frame` CIE pointer can reach it;
+/// otherwise reserve room for a private CIE/FDE pair.
+pub fn x86_plt_fde_reservation_size<'a>(
+    eh_frame_inputs: impl IntoIterator<Item = &'a [u8]>,
+    section_size: u64,
+    is_64bit: bool,
+) -> usize {
+    let can_reuse_cie = section_size <= u64::from(u32::MAX) - 4 && {
+        let expected = x86_plt_cie_record(is_64bit);
+        eh_frame_inputs.into_iter().any(|data| {
+            let records = scan_eh_frame_records(data);
+            records
+                .iter()
+                .any(|record| is_compatible_x86_plt_cie(data, record, &expected))
+        })
+    };
+    if can_reuse_cie {
+        X86_PLT_FDE_SIZE
+    } else {
+        X86_PLT_EH_FRAME_SIZE
+    }
+}
 
 /// Insert GNU ld-compatible unwind metadata for an x86 PLT into a reserved
-/// tail of the merged `.eh_frame` buffer.
+/// tail of the merged `.eh_frame` buffer. A compatible existing CIE is reused;
+/// otherwise the helper writes its own self-contained `zR` CIE.
 ///
-/// `original_size` is the section size before the caller reserved
-/// [`X86_PLT_EH_FRAME_SIZE`] bytes. The CIE/FDE are inserted after the last
-/// complete input record and before any trailing terminator/padding, so a
-/// linear `.eh_frame` walk can still reach both the input FDEs and the PLT
-/// FDE. The CIE is deliberately self-contained; it does not depend on an
-/// input object's choice of CIE augmentation or return-address register.
+/// `original_size` is the section size before the caller reserved the size
+/// returned by [`x86_plt_fde_reservation_size`]. The FDE (and a fallback CIE)
+/// is inserted after the last complete input record and before any trailing
+/// terminator/padding, so a linear `.eh_frame` walk can still reach every FDE.
 pub fn append_x86_plt_fde(
     eh_frame: &mut [u8],
     original_size: usize,
@@ -84,12 +167,9 @@ pub fn append_x86_plt_fde(
     plt_size: u64,
     is_64bit: bool,
 ) -> Result<(), String> {
-    const CIE_SIZE: usize = 24;
-    const FDE_SIZE: usize = 36;
-    const CIE_BODY_SIZE: u32 = 20;
     const FDE_BODY_SIZE: u32 = 32;
 
-    if original_size > eh_frame.len() || eh_frame.len() - original_size < X86_PLT_EH_FRAME_SIZE {
+    if original_size > eh_frame.len() {
         return Err("internal error: .eh_frame has no reserved space for the PLT FDE".into());
     }
     if plt_size == 0 || plt_size > u64::from(u32::MAX) {
@@ -102,39 +182,47 @@ pub fn append_x86_plt_fde(
         return Err("internal error: cannot add a PLT FDE without input .eh_frame records".into());
     };
     let insert = last.end;
+    let expected_cie = x86_plt_cie_record(is_64bit);
+    let reusable_cie = records.iter().find(|record| {
+        if !is_compatible_x86_plt_cie(&eh_frame[..original_size], record, &expected_cie) {
+            return false;
+        }
+        insert
+            .checked_add(4)
+            .and_then(|field| field.checked_sub(record.start))
+            .and_then(|offset| u32::try_from(offset).ok())
+            .is_some()
+    });
+    let reservation_size = if reusable_cie.is_some() {
+        X86_PLT_FDE_SIZE
+    } else {
+        X86_PLT_EH_FRAME_SIZE
+    };
+    if eh_frame.len() - original_size < reservation_size {
+        return Err("internal error: .eh_frame has no reserved space for the PLT FDE".into());
+    }
     let reserved_end = insert
-        .checked_add(X86_PLT_EH_FRAME_SIZE)
+        .checked_add(reservation_size)
         .ok_or(".eh_frame PLT-FDE offset overflow")?;
     if reserved_end > eh_frame.len() {
         return Err("internal error: .eh_frame PLT-FDE reservation is too small".into());
     }
 
-    let mut generated = Vec::with_capacity(X86_PLT_EH_FRAME_SIZE);
-    // A zR CIE using pcrel/sdata4 FDE addresses, with the normal x86
-    // return-address rule and initial CFA state.
-    generated.extend_from_slice(&CIE_BODY_SIZE.to_le_bytes());
-    generated.extend_from_slice(&0u32.to_le_bytes()); // CIE id
-    generated.push(1); // version
-    generated.extend_from_slice(b"zR\0");
-    generated.push(1); // code alignment factor
-    generated.push(if is_64bit { 0x78 } else { 0x7c }); // data alignment: -8 / -4
-    let ra_reg = if is_64bit { 16 } else { 8 };
-    generated.push(ra_reg); // return-address column
-    generated.push(1); // augmentation-data length
-    generated.push(0x1b); // DW_EH_PE_pcrel | DW_EH_PE_sdata4
-    generated.extend_from_slice(&[
-        0x0c,
-        if is_64bit { 7 } else { 4 }, // DW_CFA_def_cfa: rsp / esp
-        if is_64bit { 8 } else { 4 },
-        0x80 | ra_reg, // DW_CFA_offset: RIP / EIP at CFA minus word size
-        1,
-    ]);
-    generated.resize(CIE_SIZE, 0); // DW_CFA_nop alignment
-
+    let mut generated = Vec::with_capacity(reservation_size);
+    let cie_start = if let Some(cie) = reusable_cie {
+        cie.start
+    } else {
+        generated.extend_from_slice(&expected_cie);
+        insert
+    };
     let fde_start = generated.len();
     generated.extend_from_slice(&FDE_BODY_SIZE.to_le_bytes());
-    let cie_pointer =
-        u32::try_from(fde_start + 4).map_err(|_| "internal error: x86 PLT CIE pointer overflow")?;
+    let cie_pointer = insert
+        .checked_add(fde_start)
+        .and_then(|field| field.checked_add(4))
+        .and_then(|field| field.checked_sub(cie_start))
+        .and_then(|offset| u32::try_from(offset).ok())
+        .ok_or("internal error: x86 PLT CIE pointer overflow")?;
     generated.extend_from_slice(&cie_pointer.to_le_bytes()); // field-relative pointer to CIE
     let iloc_offset = fde_start + 8;
     let place = i128::from(eh_frame_vaddr)
@@ -158,7 +246,7 @@ pub fn append_x86_plt_fde(
             0x3b, 0x2a, 0x32, 0x24, 0x22,
         ]);
     }
-    if generated.len() != X86_PLT_EH_FRAME_SIZE || fde_start + FDE_SIZE != generated.len() {
+    if generated.len() != reservation_size || fde_start + X86_PLT_FDE_SIZE != generated.len() {
         return Err("internal error: malformed generated x86 PLT FDE size".into());
     }
 
@@ -1423,7 +1511,13 @@ mod tests {
             let mut data = synth_eh_frame(1, PCREL_SDATA4);
             data.extend_from_slice(&0u32.to_le_bytes()); // input terminator
             let original_size = data.len();
-            data.resize(original_size + X86_PLT_EH_FRAME_SIZE, 0);
+            let reservation = x86_plt_fde_reservation_size(
+                std::iter::once(data.as_slice()),
+                original_size as u64,
+                is_64bit,
+            );
+            assert_eq!(reservation, X86_PLT_EH_FRAME_SIZE);
+            data.resize(original_size + reservation, 0);
 
             append_x86_plt_fde(&mut data, original_size, 0x2000, 0x1000, 0x30, is_64bit).unwrap();
 
@@ -1437,6 +1531,48 @@ mod tests {
             );
             let hdr = build_eh_frame_hdr(&data, 0x2000, 0x3000, is_64bit);
             assert_eq!(u32::from_le_bytes(hdr[8..12].try_into().unwrap()), 2);
+        }
+    }
+
+    #[test]
+    fn generated_x86_plt_fde_reuses_a_compatible_cie() {
+        for is_64bit in [true, false] {
+            // Real assemblers align CIE records to eight bytes. Extend the
+            // canonical CIE with harmless nops to ensure matching is semantic
+            // and does not depend on its exact padded record length.
+            let mut data = x86_plt_cie_record(is_64bit);
+            data.resize(data.len() + 4, 0);
+            data[..4].copy_from_slice(&24u32.to_le_bytes());
+            data.extend_from_slice(&0u32.to_le_bytes()); // input terminator
+            let original_size = data.len();
+            let reservation = x86_plt_fde_reservation_size(
+                std::iter::once(data.as_slice()),
+                original_size as u64,
+                is_64bit,
+            );
+            assert_eq!(reservation, X86_PLT_FDE_SIZE);
+            data.resize(original_size + reservation, 0);
+
+            append_x86_plt_fde(&mut data, original_size, 0x2000, 0x1000, 0x30, is_64bit).unwrap();
+
+            let records = scan_eh_frame_records(&data);
+            assert_eq!(records.len(), 2, "keep one CIE and append one FDE");
+            assert!(!records[0].is_fde);
+            assert!(records[1].is_fde);
+            assert_eq!(fde_cie_index(&data, &records, 1), Some(0));
+            assert_eq!(count_eh_frame_fdes(&data), 1);
+            assert!(
+                parse_eh_frame_fdes(&data, 0x2000, is_64bit)
+                    .iter()
+                    .any(|fde| fde.initial_location == 0x1000)
+            );
+            assert_eq!(
+                u32::from_le_bytes(data[data.len() - 4..].try_into().unwrap()),
+                0,
+                "the input terminator remains after the FDE"
+            );
+            let hdr = build_eh_frame_hdr(&data, 0x2000, 0x3000, is_64bit);
+            assert_eq!(u32::from_le_bytes(hdr[8..12].try_into().unwrap()), 1);
         }
     }
 
