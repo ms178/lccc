@@ -1376,3 +1376,113 @@ fn consecutive_eq_or_walks_deep_trees_iteratively_and_fails_closed_at_the_limit(
         "oversized equality trees must fail closed"
     );
 }
+
+fn equal_guard_fixture(ty: IrType, constant: u64) -> Vec<Instruction> {
+    let c = Operand::Const(IrConst::from_i64(constant as i64, ty));
+    vec![
+        Instruction::ParamRef {
+            dest: Value(0),
+            param_idx: 0,
+            ty,
+        },
+        Instruction::ParamRef {
+            dest: Value(1),
+            param_idx: 1,
+            ty,
+        },
+        cmp(2, IrCmpOp::Eq, v(0), c, ty),
+        cmp(3, IrCmpOp::Ne, v(1), c, ty),
+        sel(4, v(3), v(1), v(0), ty),
+        sel(5, v(2), v(4), v(0), ty),
+    ]
+}
+
+fn fold_equal_guard_last(code: &[Instruction]) -> Option<Instruction> {
+    let mut defs = vec![None; 6];
+    for inst in code {
+        if let Some(dest) = inst.dest() {
+            defs[dest.0 as usize] = Some(inst.clone());
+        }
+    }
+    super::fold_redundant_equal_guard_select(code.last()?, &defs)
+}
+
+#[test]
+fn redundant_equal_guard_select_matches_exhaustive_narrow_values_and_wide_edges() {
+    for ty in types() {
+        let bits = ty.size() * 8;
+        let mask = if bits == 64 {
+            u64::MAX
+        } else {
+            (1u64 << bits) - 1
+        };
+        let values = inputs(bits);
+        let constants = if bits == 8 {
+            vec![0, 1, 5, 0x7f, 0x80, 0xff]
+        } else {
+            vec![0, 1, 5, 1u64 << (bits - 1), mask]
+        };
+        for constant in constants {
+            let code = equal_guard_fixture(ty, constant);
+            let folded = fold_equal_guard_last(&code).expect("equality guard must fold");
+            assert!(expect_shape(
+                Some(folded.clone()),
+                sel(5, v(2), v(1), v(0), ty)
+            ));
+            let mut folded_code = code[..code.len() - 1].to_vec();
+            folded_code.push(folded);
+            for &x in &values {
+                for &y in &values {
+                    assert_eq!(
+                        evaluate(&code, &[x, y], Value(5)),
+                        evaluate(&folded_code, &[x, y], Value(5)),
+                        "{ty:?} c={constant:#x} x={x:#x} y={y:#x}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn redundant_equal_guard_select_declines_nonmembers() {
+    let mut code = equal_guard_fixture(IrType::U32, 5);
+    code[2] = cmp(
+        2,
+        IrCmpOp::Ne,
+        v(0),
+        Operand::Const(IrConst::from_i64(5, IrType::U32)),
+        IrType::U32,
+    );
+    assert!(fold_equal_guard_last(&code).is_none());
+
+    let mut code = equal_guard_fixture(IrType::U32, 5);
+    code[3] = cmp(
+        3,
+        IrCmpOp::Eq,
+        v(1),
+        Operand::Const(IrConst::from_i64(5, IrType::U32)),
+        IrType::U32,
+    );
+    assert!(fold_equal_guard_last(&code).is_none());
+
+    let mut code = equal_guard_fixture(IrType::U32, 5);
+    code[3] = cmp(
+        3,
+        IrCmpOp::Ne,
+        v(1),
+        Operand::Const(IrConst::from_i64(6, IrType::U32)),
+        IrType::U32,
+    );
+    assert!(fold_equal_guard_last(&code).is_none());
+
+    let mut code = equal_guard_fixture(IrType::U32, 5);
+    code[4] = sel(
+        4,
+        v(3),
+        v(1),
+        Operand::Const(IrConst::from_i64(0, IrType::U32)),
+        IrType::U32,
+    );
+    assert!(fold_equal_guard_last(&code).is_none());
+}

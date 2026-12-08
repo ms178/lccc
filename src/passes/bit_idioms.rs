@@ -1553,6 +1553,61 @@ fn fold_same_condition_select(
     })
 }
 
+/// Remove a nested equality guard when the two selected values coincide at
+/// the guard's boundary:
+///
+/// `select(x == c, select(y != c, y, x), x)` -> `select(x == c, y, x)`.
+///
+/// When the outer guard is true, the inner select returns `y`: it chooses `y`
+/// directly if `y != c`, and if `y == c`, then `x == c` makes both arms equal.
+/// When the outer guard is false, both forms return `x`. The comparisons,
+/// constants, and select carriers must all have the same integer type, so
+/// equality in the guards proves equality of the selected values without
+/// relying on casts or signed ranges.
+fn fold_redundant_equal_guard_select(
+    inst: &Instruction,
+    defs: &[Option<Instruction>],
+) -> Option<Instruction> {
+    let Instruction::Select {
+        dest,
+        cond,
+        true_val,
+        false_val,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !ty.is_integer() {
+        return None;
+    }
+    let (inner_cond, inner_true, inner_false, inner_ty) = select(*true_val, defs)?;
+    if inner_ty != *ty || !same_value(inner_false, *false_val, defs) {
+        return None;
+    }
+    let (outer_op, outer_value, outer_constant, outer_cmp_ty) = cmp_against_constant(*cond, defs)?;
+    if outer_op != IrCmpOp::Eq || outer_cmp_ty != *ty || !same_value(outer_value, *false_val, defs)
+    {
+        return None;
+    }
+    let (inner_op, inner_value, inner_constant, inner_cmp_ty) =
+        cmp_against_constant(inner_cond, defs)?;
+    if inner_op != IrCmpOp::Ne
+        || inner_cmp_ty != outer_cmp_ty
+        || inner_constant != outer_constant
+        || !same_value(inner_value, inner_true, defs)
+    {
+        return None;
+    }
+    Some(Instruction::Select {
+        dest: *dest,
+        cond: *cond,
+        true_val: inner_true,
+        false_val: *false_val,
+        ty: *ty,
+    })
+}
+
 /// LLVM #233753: negation is a bijection of the fixed-width integer ring,
 /// so select(c, -x, x) is zero exactly when x is zero, independently of c.
 /// Only Eq/Ne and identical 32/64-bit integer types are admitted. Copies are
@@ -3627,6 +3682,7 @@ fn fold_scalar_predicate_idiom(
         .then(|| predicate::fold_predicate_select(inst, defs, use_counts))
         .flatten()
         .or_else(|| fold_same_condition_select(inst, defs))
+        .or_else(|| fold_redundant_equal_guard_select(inst, defs))
         .or_else(|| fold_select_self_submask(inst, defs))
         .or_else(|| fold_select_identical_arms(inst, defs))
         .or_else(|| fold_sign_choice_zero(inst, defs))

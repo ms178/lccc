@@ -18,10 +18,10 @@ extern void use(uint64_t);
 extern void other(void);
 extern void use32(uint32_t);
 
-/* LLVM #248370 — `select(and(X==C, Y!=C), Y, X)` is `select(X==C, Y, X)`.
- * The AND is redundant: the conditions are mutually exclusive.  Seen five
- * times in one SELinux initcall.  Desired: two compares and two cmovs, not
- * six. */
+/* LLVM #248370 — `(x == 5 && y != 5) ? y : x` is `(x == 5) ? y : x`:
+ * when x is 5 and y is also 5, both arms have the same value. Seen five
+ * times in one SELinux initcall. Desired: one compare and one cmov instead
+ * of the nested select sequence. */
 uint32_t chain_unfolded(uint32_t x, uint32_t y) {
     int cond_x = x == 5;
     int cond_y = y != 5;
