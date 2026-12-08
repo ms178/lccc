@@ -198,13 +198,24 @@ if [ -x "$ARM" ]; then
     if has "$a" dirty_sel 'x4'; then bad "AArch64 dirty_sel: the X view of an int argument was read"; fi
     n=$(count "$a" dirty_sel)
     [ "$n" -le 3 ] || bad "AArch64 dirty_sel: $n instructions (cmp/csel/ret expected)"
-    has "$a" dirty_br '^cbz w4, ' || bad "AArch64 dirty_br: branch on an int argument reads x4"
+    # The return-diamond pass (engineering/RETURN-DIAMOND-2026-12-06.md) turns
+    # `if (k) return a - c; return b * d;` into a select: the arms are
+    # computed and `csel` picks one. The contract is the same as for the
+    # branch it replaces: the int argument `k` is tested in its W view and its
+    # X view is never read.
+    has "$a" dirty_br '^cmp w4, #0$' || bad "AArch64 dirty_br: int argument not tested in its W view"
+    has "$a" dirty_br '^csel w0, ' || bad "AArch64 dirty_br: diamond not selected (csel expected)"
+    if has "$a" dirty_br 'x4'; then bad "AArch64 dirty_br: the X view of an int argument was read"; fi
     if has "$a" dirty_br '^mov w4, w4$'; then bad "AArch64 dirty_br: unobservable zero-extension kept"; fi
     has "$a" live_k '^mov w(19|2[0-8]), w2$' || bad "AArch64 live_k: int argument pre-stored with a 64-bit move"
     if has "$a" live_k '^mov x(19|2[0-8]), x2$'; then bad "AArch64 live_k: 64-bit copy of an int argument"; fi
     has "$a" live_k '^cmp w(19|2[0-8]), #0' || bad "AArch64 live_k: callee-saved condition not tested in its W view"
-    if has "$a" ret_branch '^cbn?z x'; then bad "AArch64 ret_branch: int result tested in its X view"; fi
-    has "$a" ret_branch '^cbn?z w[0-9]+, ' || bad "AArch64 ret_branch: int result not tested in its W view"
+    # `if (ext_int()) return 1; return 2;` is one `csinc` on the W view of the
+    # result: `cmp w0, #0; csinc w0, w1, wzr, eq` (Clang's shape). Tested in
+    # the X view it would read the bits AAPCS64 leaves unspecified.
+    if has "$a" ret_branch '^cbn?z x|^cmp x0, '; then bad "AArch64 ret_branch: int result tested in its X view"; fi
+    has "$a" ret_branch '^cmp w0, #0$' || bad "AArch64 ret_branch: int result not tested in its W view"
+    has "$a" ret_branch '^csinc w0, w1, wzr, eq$' || bad "AArch64 ret_branch: constant arms not one csinc"
     has "$a" bool_sel '#0xff' || bad "AArch64 bool_sel: _Bool argument tested without masking its byte"
     if has "$a" bool_sel '^cmp x'; then bad "AArch64 bool_sel: _Bool tested in its X view"; fi
     grep -Eq '^[[:space:]]*\.cfi_offset x(19|2[0-8]), -[0-9]+' "$a" ||

@@ -110,6 +110,69 @@ if grep -Eq '^[[:space:]]*set[abglenopsz][[:space:]]' <<<"$func"; then
 fi
 echo "PASS x86-64 direct condition-code branches (no setcc, no stack bool reload)"
 
+# ── Codegen: the merge-form diamond must not turn the flag into a select ─────
+# `if (err) r = 1; else r = 0;` joins at one block, so it is the merge
+# converter's shape, not the return converter's. Both converters refuse a
+# branch that reads an asm goto's `@cc` output: converting it stores the flag
+# to the output object and reloads it (`sete 0(%rsp); cmpb $0, 0(%rsp);
+# cmovne`), where the fused `jcc` costs nothing extra.
+cat >"$tmp/merge_flag.c" <<'EOF'
+__attribute__((noinline)) static int asm_cc_output_merge(unsigned x)
+{
+    _Bool err;
+    int r;
+    asm goto("testl %1, %1; jz %l[label]"
+             : "=@ccz"(err)
+             : "r"(x)
+             : "cc"
+             : label);
+    if (err)
+        r = 1;
+    else
+        r = 0;
+    return r + 7;
+label:
+    return 9;
+}
+int asm_cc_output_merge_entry(unsigned x) { return asm_cc_output_merge(x); }
+EOF
+"$CCC" -m64 -O2 -S "$tmp/merge_flag.c" -o "$tmp/merge_flag.s"
+mfunc=$(sed -n '/^asm_cc_output_merge:/,/^\.size asm_cc_output_merge,/p' "$tmp/merge_flag.s")
+[[ -n $mfunc ]] || { echo "FAIL: asm_cc_output_merge missing from -O2 output" >&2; exit 1; }
+if grep -Eq '^[[:space:]]*(set[a-z]+|cmov[a-z]+)[[:space:]]' <<<"$mfunc"; then
+    echo "FAIL: merge-form asm-goto flag branch was converted to a select" >&2
+    echo "$mfunc" >&2
+    exit 1
+fi
+grep -Eq '^[[:space:]]*j[a-z]+[[:space:]]' <<<"$mfunc" \
+    || { echo "FAIL: merge-form asm-goto flag branch emitted no conditional jump" >&2; echo "$mfunc" >&2; exit 1; }
+echo "PASS x86-64 merge-form flag branch stays a conditional jump"
+
+# Negative control: the same merge shape on a plain load has no asm-goto flag,
+# so it must still convert (no conditional jump). This keeps the refusal keyed
+# to the `@cc` consumer rather than to every diamond.
+cat >"$tmp/plain_merge.c" <<'EOF'
+__attribute__((noinline)) static int plain_merge(unsigned x, int *p)
+{
+    int r;
+    if (*p)
+        r = 1;
+    else
+        r = 0;
+    return r + (int)x + 7;
+}
+int plain_merge_entry(unsigned x, int *p) { return plain_merge(x, p); }
+EOF
+"$CCC" -m64 -O2 -S "$tmp/plain_merge.c" -o "$tmp/plain_merge.s"
+pfunc=$(sed -n '/^plain_merge:/,/^\.size plain_merge,/p' "$tmp/plain_merge.s")
+[[ -n $pfunc ]] || { echo "FAIL: plain_merge missing from -O2 output" >&2; exit 1; }
+if grep -Eq '^[[:space:]]*j[a-z]+[[:space:]]' <<<"$pfunc"; then
+    echo "FAIL: plain-load merge diamond (no asm goto) was not if-converted" >&2
+    echo "$pfunc" >&2
+    exit 1
+fi
+echo "PASS control: plain-load merge diamond still converts (no conditional jump)"
+
 # ── Codegen: an output read behind the asm goto stays in its register ────────
 # `asm goto(... : "=q"(x) ...); *dst = x;` -- __get_user()'s shape -- reads `x`
 # from the register the template wrote.  An asm goto ends its block, and a

@@ -31,6 +31,8 @@
 0.25	python3 tests/regression/check_loop_carried_homes.py --lccc target/fastbuild/lccc
 0.25	bash tests/regression/check_gvn_xsign_load_cse.sh
 0.3	bash tests/regression/check_cond_load_sink.sh
+0.8	CCC=target/fastbuild/lccc GCC16=gcc-16 bash tests/regression/check_return_diamond.sh
+0.05	bash tests/regression/check_return_diamond.sh --self-test
 16.63	python3 tests/regression/check_cond_load_sink_matrix.py --cases 82 \ --lccc target/fastbuild/lccc --gcc gcc-16 --clang "$CLANG" \ --json target/cond-load-sink-matrix.json
 0.25	python3 tests/regression/check_cond_load_sink_matrix.py --self-test
 0.25	python3 scripts/edg_corpus_mine.py selftest

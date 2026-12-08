@@ -220,6 +220,16 @@ pub(crate) fn debug_agg_byval() -> bool {
     *ENABLED
 }
 
+/// `CCC_NO_RETURN_DIAMOND` — A/B kill switch for return-diamond if-conversion
+/// (`if_convert/return_diamond.rs`: `if (c) return a; return b;` to one select
+/// and one `ret`).  Resolved once here, with the other pipeline knobs, so the
+/// per-function pass body reads no environment.
+pub(crate) fn return_diamond_enabled() -> bool {
+    static ENABLED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("CCC_NO_RETURN_DIAMOND").is_none());
+    *ENABLED
+}
+
 /// `CCC_NO_COND_LOAD_SINK` — A/B kill switch for SV-03 conditional-load
 /// sinking.  Resolved ONCE here, beside the other pipeline-owned knobs: an
 /// `env::var` inside `if_convert.rs` would be counted by the env-read ratchet

@@ -21,8 +21,8 @@ use crate::common::fx_hash::{FxHashMap, FxHashSet};
 use crate::common::source::{SourceManager, Span};
 use crate::common::types::{AddressSpace, IrType};
 use crate::ir::reexports::{
-    BasicBlock, CallInfo, GlobalInit, Instruction, IrBinOp, IrCmpOp, IrConst, IrFunction, IrModule,
-    Operand, Terminator, Value,
+    BasicBlock, BlockId, CallInfo, GlobalInit, Instruction, IrBinOp, IrCmpOp, IrConst, IrFunction,
+    IrModule, Operand, Terminator, Value,
 };
 use std::collections::hash_map::Entry;
 use std::sync::OnceLock;
@@ -105,8 +105,14 @@ fn asm_cc_output_suffix(
 /// instruction per output object.
 fn collect_asm_goto_cc_branch_values(
     func: &IrFunction,
-) -> (FxHashMap<u32, String>, FxHashSet<u32>) {
-    let nothing = || (FxHashMap::default(), FxHashSet::default());
+) -> (FxHashMap<u32, String>, FxHashSet<u32>, FxHashSet<BlockId>) {
+    let nothing = || {
+        (
+            FxHashMap::default(),
+            FxHashSet::default(),
+            FxHashSet::default(),
+        )
+    };
     if func.blocks.is_empty() {
         return nothing();
     }
@@ -169,9 +175,11 @@ fn collect_asm_goto_cc_branch_values(
     let (preds, _) = crate::ir::analysis::build_cfg(func, &label_to_idx);
     let mut fallthrough_fusions: FxHashMap<u32, String> = FxHashMap::default();
     let mut certified_dests: FxHashSet<u32> = FxHashSet::default();
-    let mut label_fusions: Vec<(u32, &'static str, u32)> = Vec::new();
-    let mut target_edges: Vec<(usize, crate::ir::reexports::BlockId, u32, &'static str)> =
-        Vec::new();
+    // Blocks whose CondBranch the backend fuses, keyed by the block label:
+    // the fall-through block of an asm goto, or the label target.
+    let mut fused_blocks: FxHashSet<BlockId> = FxHashSet::default();
+    let mut label_fusions: Vec<(u32, &'static str, u32, BlockId)> = Vec::new();
+    let mut target_edges: Vec<(usize, BlockId, u32, &'static str)> = Vec::new();
 
     for (source_idx, block) in func.blocks.iter().enumerate() {
         for (inst_idx, inst) in block.instructions.iter().enumerate() {
@@ -242,6 +250,7 @@ fn collect_asm_goto_cc_branch_values(
                 {
                     fallthrough_fusions.insert(dest.0, jcc.to_string());
                     certified_dests.insert(dest.0);
+                    fused_blocks.insert(fall_block.label);
                 }
             }
         }
@@ -286,7 +295,7 @@ fn collect_asm_goto_cc_branch_values(
                 && *branch_value == *dest
                 && use_counts.get(&dest.0) == Some(&1)
             {
-                label_fusions.push((dest.0, cc, output_ptr));
+                label_fusions.push((dest.0, cc, output_ptr, target_block.label));
                 certified_dests.insert(dest.0);
             }
         }
@@ -366,12 +375,26 @@ fn collect_asm_goto_cc_branch_values(
     // unnecessary instead of merely true today, so teaching
     // `store_output_from_reg` a flag-writing fixup cannot silently break it.
     let mut result = fallthrough_fusions;
-    for (dest, cc, output_ptr) in label_fusions {
+    for (dest, cc, output_ptr, label) in label_fusions {
         if elidable_output_ptrs.contains(&output_ptr) {
             result.insert(dest, cc.to_string());
+            fused_blocks.insert(label);
         }
     }
-    (result, elidable_output_ptrs)
+    (result, elidable_output_ptrs, fused_blocks)
+}
+
+/// The blocks whose conditional branch the x86-64 backend fuses with an asm
+/// goto's own flags (`@cc` output), by block label.
+///
+/// This is the backend's certification, not a looser approximation of it: the
+/// same analysis decides the fusion at emission, so a pass that must not
+/// convert such a branch (a select would store the flag through the output
+/// object and reload it) asks this function rather than re-deriving the shape.
+/// Only the x86-64 backend fuses these branches (`supports_asm_cc_branch_fusion`),
+/// so other targets get an empty set and keep their conversions.
+pub(crate) fn asm_goto_fused_branch_blocks(func: &IrFunction) -> FxHashSet<BlockId> {
+    collect_asm_goto_cc_branch_values(func).2
 }
 
 /// Per-site sibling-call shape (TODO-3 / §5b): the block's LAST
@@ -6766,7 +6789,7 @@ fn generate_function_body(
 
     cg.state().reset_for_function();
     if cg.supports_asm_cc_branch_fusion() {
-        let (branch_values, output_ptrs) = collect_asm_goto_cc_branch_values(func);
+        let (branch_values, output_ptrs, _) = collect_asm_goto_cc_branch_values(func);
         cg.state().asm_cc_branch_values = branch_values;
         cg.state().asm_cc_branch_output_ptrs = output_ptrs;
     }

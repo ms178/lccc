@@ -400,20 +400,65 @@ def long_options(ap):
 _OWN_OPTIONS=long_options(build_parser())
 
 
+def _names_option(token,canonical):
+    """Whether `token` names the parser option `canonical`, under argparse's
+    own rules: an exact spelling or an unambiguous prefix of a long option
+    (`allow_abbrev` is on by default). A bare `--` names nothing."""
+    name=token.split('=',1)[0]
+    return len(name)>2 and name.startswith('--') and canonical.startswith(name)
+
+
+def _reads_as_option(token,ap):
+    """Whether argparse reads `token` as an option string rather than as the
+    value of the option before it. A dash-leading token is an option unless it
+    is a lone `-`, contains a space (a multi-word optimization string such as
+    `-O2 -fwrapv`), or is a negative-number literal (argparse's
+    `_negative_number_matcher`, since no option of this parser looks like one).
+    A token that is one of this parser's own options is always an option."""
+    if not token.startswith('-') or token=='-' or ' ' in token:
+        return False
+    if re.fullmatch(r'-\d+|-\d*\.\d+',token):
+        return False
+    return True
+
+
+def _is_own_token(token,ap):
+    """Whether `token` is an option of this parser, spelled exactly or as an
+    argparse abbreviation, or the bare separator. Such a token is never the
+    legacy option string."""
+    if token=='--' or token.split('=',1)[0] in ap._option_string_actions:
+        return True
+    return any(_names_option(token,own) for own in _OWN_OPTIONS)
+
+
 def main(argv=None):
     argv=list(sys.argv[1:] if argv is None else argv)
     ap=build_parser()
     # Preserve the original third positional quoted option-string, including
     # a single '-O2' (argparse would mistake that positional for an option).
-    # Anything spelling one of this parser's own long options is left alone:
-    # rewriting `mine ref --out-root X` into `--opt=--out-root` would hide the
-    # missing required `--opt` behind a bogus value instead of reporting it.
+    # Only a dash-leading token that is not one of this parser's options is
+    # the legacy string. Anything else in that slot is left to argparse:
+    #   * `mine ref --heav fib` must not turn `--heav` into `--opt=--heav`
+    #     (an abbreviation of a real flag, not an option string);
+    #   * `mine ref -- fib` must not become `--opt=--`, which crashed
+    #     `shlex.split` on a list; the separator reports the missing `--opt`;
+    #   * `mine ref fib` must not make the benchmark name the optimization
+    #     string and silently drop it from the run.
     # An explicit --opt anywhere before the separator makes the third token
     # a benchmark, not legacy flags. Consuming it used to silently select the
     # entire default/heavy corpus instead of the requested bounded workload.
     options = argv[:argv.index('--')] if '--' in argv else argv
-    explicit_opt = any(arg == '--opt' or arg.startswith('--opt=') for arg in options)
-    if not explicit_opt and len(argv)>=3 and argv[2].split('=',1)[0] not in _OWN_OPTIONS:
+    explicit_opt = any(_names_option(arg,'--opt') for arg in options)
+    # argparse rejects `--opt -O2` as "expected one argument", because a
+    # dash-leading value reads as an option. The attached spelling is the only
+    # one that carries such a value; say so rather than leave the generic error.
+    # A following token that is one of this parser's own options is a missing
+    # value, not an optimization string, and keeps argparse's message.
+    for i,tok in enumerate(options[:-1]):
+        if _names_option(tok,'--opt') and '=' not in tok and _reads_as_option(options[i+1],ap) and not _is_own_token(options[i+1],ap):
+            ap.error("--opt takes a dash-leading value only attached: write --opt=-O2, not --opt -O2")
+    if (not explicit_opt and len(argv)>=3 and argv[2].startswith('-')
+            and not _is_own_token(argv[2],ap)):
         argv=argv[:2]+['--opt='+argv[2]]+argv[3:]
     # parse_INTERMIXED_args, not parse_args.  The rewrite above puts an optional
     # in front of the `bench` positional, and plain parse_args consumes
