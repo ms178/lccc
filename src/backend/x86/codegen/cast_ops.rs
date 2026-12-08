@@ -2005,6 +2005,7 @@ mod zext_home_policy_tests {
 #[cfg(test)]
 mod signed_to_float_accumulator_tests {
     use super::*;
+    use crate::backend::state::StackSlot;
 
     /// The source `v1` is parked in %rax, as `emit_load_operand` leaves it
     /// before the generic cast runs. The `X86Codegen` constructor arms the
@@ -2107,6 +2108,7 @@ mod signed_to_float_accumulator_tests {
                 let mut cg = parked_source(from);
                 let dest = Value(2);
                 cg.value_types.insert(2, to);
+                cg.state.value_locations.insert(2, StackSlot(-16));
                 cg.try_emit_scalar_fp_cast(&dest, &Operand::Value(Value(1)), from, to);
                 assert!(
                     !cg.state.acc_has_verified(1, false),
