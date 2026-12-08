@@ -137,9 +137,9 @@ impl Facts<'_> {
     fn constrain(&mut self, value: Value, op: IrCmpOp, k: i128, ty: IrType) {
         // Mixed-width IR consumers can observe only the low bits. A bound
         // on those bits is not a bound on the full-width producer.
-        if self.value_type(value).is_none_or(|t| t.size() != ty.size()) {
+        let Some(value_ty) = self.value_type(value).filter(|t| t.size() == ty.size()) else {
             return;
-        }
+        };
         let Some(mut r) = self.range(Operand::Value(value), 16, &mut 256) else {
             return;
         };
@@ -153,22 +153,27 @@ impl Facts<'_> {
         if matches!(
             op,
             IrCmpOp::Slt | IrCmpOp::Sle | IrCmpOp::Sgt | IrCmpOp::Sge
-        ) && self
-            .value_type(value)
-            .is_some_and(|t| t.is_unsigned() && r.1 > (1i128 << (t.size() * 8 - 1)) - 1)
+        ) && value_ty.is_unsigned()
+            && r.1 > (1i128 << (value_ty.size() * 8 - 1)) - 1
         {
             return;
         }
-        // Signed bit patterns cannot be ordered as unsigned numeric values.
-        // An unsigned upper bound below the sign bit DOES prove nonnegativity.
-        if unsigned && !ty.is_unsigned() {
+        // An unsigned predicate reads its operand's bit pattern as an unsigned
+        // number. The interval `r` is that number only when the operand cannot
+        // hold a negative value, so a signed compare type OR a signed producer
+        // needs the nonnegative-part rule: a negative producer value has a
+        // large unsigned reading, so `Ule k` with k >= 0 keeps exactly `[0, k]`
+        // and no other unsigned bound is provable from the interval alone. The
+        // producer test matters after same-width casts are stripped: the
+        // compare then reads a signed producer under an unsigned predicate.
+        if unsigned && (!ty.is_unsigned() || value_ty.is_signed()) {
             if k < 0 || !matches!(op, IrCmpOp::Ult | IrCmpOp::Ule) {
                 return;
             }
-            let Some(d) = domain(ty) else {
+            let (Some(producer), Some(compare)) = (domain(value_ty), domain(ty)) else {
                 return;
             };
-            if k > d.1 {
+            if k > producer.1 || (!ty.is_unsigned() && k > compare.1) {
                 return;
             }
             r.0 = r.0.max(0);
@@ -479,6 +484,85 @@ mod tests {
         let mut f = facts(&instructions);
         f.constrain(Value(0), IrCmpOp::Slt, 16, IrType::I32);
         assert_eq!(bounds(&f, 0), (0, u32::MAX as i128));
+    }
+    #[test]
+    fn unsigned_guard_on_signed_producer_keeps_its_nonnegative_part() {
+        // `if ((unsigned)n > 16) return;` with `int n`: the strip compares the
+        // signed parameter under an unsigned predicate. The fall-through edge
+        // is `Ule 16`, which holds exactly for n in [0, 16]: a negative `n`
+        // has a large unsigned reading and is refused by the guard.
+        let instructions = [parameter(IrType::I32)];
+        let mut f = facts(&instructions);
+        f.constrain(Value(0), IrCmpOp::Ule, 16, IrType::U32);
+        assert_eq!(bounds(&f, 0), (0, 16));
+        // The taken edge `Ugt 16` names the large unsigned readings, which
+        // include negative producer values: no interval is provable from it.
+        let instructions = [parameter(IrType::I32)];
+        let mut f = facts(&instructions);
+        f.constrain(Value(0), IrCmpOp::Ugt, 16, IrType::U32);
+        assert_eq!(bounds(&f, 0), (i32::MIN as i128, i32::MAX as i128));
+    }
+    #[test]
+    fn constrained_bounds_contain_every_satisfying_byte_for_every_reading() {
+        // Exhaustive over 8-bit producers, compare types and predicates. For
+        // every producer value whose bit pattern satisfies the predicate, the
+        // derived interval (numeric in the producer's own type) contains it.
+        // This is the soundness property the VLA bound relies on, checked over
+        // the same-width pairings that the simplifier strips.
+        const TYPES: [IrType; 2] = [IrType::U8, IrType::I8];
+        const OPS: [IrCmpOp; 10] = [
+            IrCmpOp::Eq,
+            IrCmpOp::Ne,
+            IrCmpOp::Slt,
+            IrCmpOp::Sle,
+            IrCmpOp::Sgt,
+            IrCmpOp::Sge,
+            IrCmpOp::Ult,
+            IrCmpOp::Ule,
+            IrCmpOp::Ugt,
+            IrCmpOp::Uge,
+        ];
+        fn holds(op: IrCmpOp, a: u8, k: u8) -> bool {
+            match op {
+                IrCmpOp::Eq => a == k,
+                IrCmpOp::Ne => a != k,
+                IrCmpOp::Slt => (a as i8) < (k as i8),
+                IrCmpOp::Sle => (a as i8) <= (k as i8),
+                IrCmpOp::Sgt => (a as i8) > (k as i8),
+                IrCmpOp::Sge => (a as i8) >= (k as i8),
+                IrCmpOp::Ult => a < k,
+                IrCmpOp::Ule => a <= k,
+                IrCmpOp::Ugt => a > k,
+                IrCmpOp::Uge => a >= k,
+            }
+        }
+        for producer in TYPES {
+            for compare in TYPES {
+                let cdom = domain(compare).unwrap();
+                for op in OPS {
+                    for k in cdom.0..=cdom.1 {
+                        let instructions = [parameter(producer)];
+                        let mut f = facts(&instructions);
+                        f.constrain(Value(0), op, k, compare);
+                        let (lo, hi) = bounds(&f, 0);
+                        for bits in 0..=255u8 {
+                            if !holds(op, bits, k as u8) {
+                                continue;
+                            }
+                            let numeric = if producer.is_signed() {
+                                i128::from(bits as i8)
+                            } else {
+                                i128::from(bits)
+                            };
+                            assert!(
+                                lo <= numeric && numeric <= hi,
+                                "{producer:?} {op:?} {k} as {compare:?}: {numeric} outside {lo}..={hi}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
     #[test]
     fn mask_remainder_and_analysis_budgets() {

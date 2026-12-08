@@ -285,6 +285,17 @@ Status 2026-10-25 (read from source; no runtime claim):
   `src/backend/regalloc.rs`; none is a peephole, and the document's "what this
   rules out" section explains why more peephole copies cannot substitute.
 
+Status 2026-12-08 (read from source and measured; see
+[`engineering/SAME-WIDTH-COMPARE-2026-12-08.md`](../engineering/SAME-WIDTH-COMPARE-2026-12-08.md)):
+
+* The `utf8_tgt` byte-width compare is **done in shape**: the compare reads
+  the byte directly (`cmpb $-64,%dil`) and the `movsbl` is gone. The count is
+  unchanged at 6 (gcc-16 6, clang-23 5); the residual +1 is a
+  select-then-`and` shape that is not yet addressed.
+* The same-width strip exposed a latent unsoundness in the optimized VLA
+  analysis (an unsigned predicate on a signed producer). It is fixed and
+  covered by an exhaustive 8-bit sweep.
+
 ## Callgrind re-baseline after the sibling-call conversion (TODO-9 + TODO-3)
 
 `scripts/callgrind_ab.py`, simulated Ir (not wall-clock), correctness-gated on
