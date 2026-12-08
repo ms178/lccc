@@ -3605,6 +3605,52 @@ fn queue_consecutive_eq_or(
     true
 }
 
+/// Whether one of the queued folds takes the instruction at `index`.
+///
+/// The range merge and the mask fold share the comparison's operand, the
+/// definition table and the flattening scratch; the shift-pair fold needs
+/// the table but not the scratch.  Keeping the choice in one place keeps the
+/// scan loop in [`recognize_function_with_bmi2`] about the scan.
+///
+/// The order is the order of specificity: the comparison folds are tried
+/// first, because a comparison has no shift in it, and the shift-pair fold
+/// declines anything that is not a shift pair.
+#[allow(clippy::too_many_arguments)]
+fn queue_predicate_folds(
+    block_bi: usize,
+    index: usize,
+    inst: &Instruction,
+    predicate_disabled: bool,
+    enable_unequal_shift_pair: bool,
+    defs: &mut Vec<Option<Instruction>>,
+    use_counts: &mut Vec<u32>,
+    next_value_id: &mut u32,
+    expansions: &mut Vec<Expansion>,
+    scratch: &mut predicate::FlattenScratch,
+) -> bool {
+    (!predicate_disabled
+        && queue_consecutive_eq_or(
+            block_bi,
+            index,
+            inst,
+            defs,
+            use_counts,
+            next_value_id,
+            expansions,
+            scratch,
+        ))
+        || queue_lshr_shl_unequal_pair(
+            block_bi,
+            index,
+            inst,
+            enable_unequal_shift_pair,
+            defs,
+            use_counts,
+            next_value_id,
+            expansions,
+        )
+}
+
 /// Queue the unequal-count logical-right/left-shift fold. The doubled value
 /// needs a fresh ID, so it follows the same deferred-splice protocol as the
 /// other one-to-many idioms: publish the planned definitions and exact use
@@ -4202,28 +4248,18 @@ pub(crate) fn recognize_function_with_bmi2(
             // `(x == c) | (x == c+1) | ...` over a consecutive run collapses
             // to one unsigned range test. It needs its own subtraction and
             // comparison, so it is spliced in after the scan like the merge.
-            if (!predicate_disabled
-                && queue_consecutive_eq_or(
-                    block_bi,
-                    index,
-                    &block.instructions[index],
-                    &mut defs,
-                    &mut use_counts,
-                    &mut next_value_id,
-                    &mut expansions,
-                    &mut flatten_scratch,
-                ))
-                || queue_lshr_shl_unequal_pair(
-                    block_bi,
-                    index,
-                    &block.instructions[index],
-                    enable_unequal_shift_pair,
-                    &mut defs,
-                    &mut use_counts,
-                    &mut next_value_id,
-                    &mut expansions,
-                )
-            {
+            if queue_predicate_folds(
+                block_bi,
+                index,
+                &block.instructions[index],
+                predicate_disabled,
+                enable_unequal_shift_pair,
+                &mut defs,
+                &mut use_counts,
+                &mut next_value_id,
+                &mut expansions,
+                &mut flatten_scratch,
+            ) {
                 changes += 1;
                 index += 1;
                 continue;

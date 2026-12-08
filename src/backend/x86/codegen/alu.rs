@@ -1891,17 +1891,6 @@ impl X86Codegen {
         }
         let use_32bit = ty == IrType::I32 || ty == IrType::U32;
         let is_unsigned = ty.is_unsigned();
-        // The width of a mask applied to a narrow operand. The machine
-        // applies the mask at the operand's width, not at the word's: an
-        // 8-bit mask spelled in the 64-bit form would leave its bits set
-        // above the operand's width, and the AND's zero flag would then
-        // answer a different question from the narrow test that follows
-        // it. See `emit_alu_reg_direct`.
-        let mask_bits = match ty {
-            IrType::I8 | IrType::U8 => Some(8),
-            IrType::I16 | IrType::U16 => Some(16),
-            _ => None,
-        };
 
         // Same-block div/rem pair fusion (compute_i686_divrem_pairs with the
         // X86_64 target). The TAIL of a pair emits nothing — its result was
@@ -1990,7 +1979,7 @@ impl X86Codegen {
                     use_32bit,
                     is_unsigned,
                     dest.0,
-                    mask_bits,
+                    ty,
                 );
                 return;
             }
