@@ -134,8 +134,13 @@ pub(super) fn flags_defined_mask(t: &str) -> u8 {
         "add" | "sub" | "cmp" | "neg" => F_ALL,
         // AND/OR/XOR/TEST clear CF and OF, define PF/ZF/SF, leave AF undefined.
         "and" | "or" | "xor" | "test" => F_CF | F_PF | F_ZF | F_SF | F_OF,
-        // INC/DEC preserve CF.
-        "inc" | "dec" => F_ALL & !F_CF,
+        // INC/DEC preserve CF and leave AF undefined.  The SDM is explicit:
+        // "CF is unaffected; OF, SF, ZF and PF are set according to the
+        // result; AF is undefined."  So the defined set is ZF, SF, PF and
+        // OF -- the kill model below counts AF as written, because an
+        // undefined flag is just as unusable as a redefined one, but a
+        // reader must not be told that INC/DEC pins AF down.
+        "inc" | "dec" => F_ALL & !(F_CF | F_AF),
         // The BT family defines CF only.  OF, SF, AF and PF are undefined
         // after it, and ZF is not defined by it either: Intel's SDM says the
         // family leaves ZF unaffected, AMD's manual says undefined, so no
@@ -3750,8 +3755,20 @@ mod tests {
     ///   across a bit test, so no rewrite removes a `subl` in front of a
     ///   `btl` whose ZF a later `je` reads -- right on Intel, and on AMD
     ///   no worse than the program already was.
+    /// The defined-flag oracle must be exact, because a rewrite that moves a
+    /// producer past a flag-setting instruction relies on it: it may only
+    /// read a flag the producer actually pins down.
+    ///
+    /// Two families need the care:
+    ///
+    /// * The BT family defines CF only.  A rewrite may not read a ZF as
+    ///   produced by a bit test -- on AMD there is no such value to read.
+    /// * INC/DEC define ZF, SF, PF and OF, PRESERVE CF and leave AF
+    ///   undefined.  AF is not in the defined set, even though the kill
+    ///   model counts it as written: an undefined flag is unusable, and a
+    ///   reader must not be told the instruction pins it down.
     #[test]
-    fn the_bt_family_defines_cf_and_does_not_kill_zf() {
+    fn the_defined_flag_oracle_is_exact() {
         for op in [
             "btl $3, %edi",
             "btsq %rax, %rbx",
@@ -3772,6 +3789,38 @@ mod tests {
                 super::flags_written_mask(op) & super::F_CF,
                 0,
                 "{op} must kill CF"
+            );
+        }
+        for op in ["incl %edi", "decl %edi"] {
+            assert_eq!(
+                super::flags_defined_mask(op),
+                super::F_ZF | super::F_SF | super::F_PF | super::F_OF,
+                "{op} must define ZF, SF, PF and OF -- and not AF, which the                  architecture leaves undefined, and not CF, which it preserves"
+            );
+            // The kill model still counts AF: an undefined flag is unusable
+            // exactly like a redefined one.
+            assert_ne!(
+                super::flags_written_mask(op) & super::F_AF,
+                0,
+                "{op} must kill AF"
+            );
+            assert_eq!(
+                super::flags_written_mask(op) & super::F_CF,
+                0,
+                "{op} must not kill the preserved CF"
+            );
+        }
+        // The logical family leaves AF undefined too.
+        for op in [
+            "andl %esi, %edi",
+            "orl %esi, %edi",
+            "xorl %esi, %edi",
+            "testl %edi, %edi",
+        ] {
+            assert_eq!(
+                super::flags_defined_mask(op) & super::F_AF,
+                0,
+                "{op} must not claim to define AF"
             );
         }
     }
