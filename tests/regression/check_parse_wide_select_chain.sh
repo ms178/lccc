@@ -34,10 +34,12 @@ if [[ ${LCCC_REQUIRE_ICX:-0} == 1 && -z $ICX ]]; then
 fi
 if [[ -n $ICX ]]; then
     command -v "$ICX" >/dev/null || { echo "parse_wide gate: ICX not found: $ICX" >&2; exit 1; }
-    "$ICX" --version | grep -q '2026\.2' || {
-        echo "parse_wide gate: expected ICX 2026.2, got: $($ICX --version | head -1)" >&2
+    icx_version=$("$ICX" --version)
+    if [[ $icx_version != *2026.2* ]]; then
+        icx_first_line=${icx_version%%$'\n'*}
+        echo "parse_wide gate: expected ICX 2026.2, got: $icx_first_line" >&2
         exit 1
-    }
+    fi
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/lccc-parse-wide.XXXXXX")

@@ -1962,14 +1962,17 @@ fn fold_terminator(
     }
 }
 
-pub fn run_function_with_symbols(func: &mut IrFunction, defined_syms: &FxHashSet<String>) -> usize {
-    // These local Select folds need neither CFG facts nor block count.  Run
-    // them before the straight-line early return as well as before the main
-    // dominance walk; `parse_wide` is a single-block example.  The implied
-    // comparison fold runs first so the add rewrite can follow its Copy back
-    // to the same condition.
+/// Apply the local Select folds before the CFG-based CVP walk.  These need
+/// neither block count nor dominance facts; the implied comparison runs first
+/// so the add rewrite can follow its Copy back to the guard condition.
+fn fold_local_selects(func: &mut IrFunction) -> usize {
     let mut changes = fold_implied_select_comparisons(func);
     changes += fold_same_condition_select_adds(func);
+    changes
+}
+
+pub fn run_function_with_symbols(func: &mut IrFunction, defined_syms: &FxHashSet<String>) -> usize {
+    let mut changes = fold_local_selects(func);
     // Straight-line functions have no predicates to propagate, but the
     // definition-based zero-guard proof below needs no CFG at all: run it first
     // so single-block leaves get the branch-free count lowering too.
