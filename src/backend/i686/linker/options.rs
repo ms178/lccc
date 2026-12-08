@@ -97,6 +97,12 @@ pub(super) struct LinkOptions {
     pub strip_debug: bool,
     /// `-s`/`--strip-all`: also omit `.symtab`/`.strtab`.
     pub strip_all: bool,
+    /// `-x` / `--discard-all`: omit local rows but retain the symbol table.
+    pub discard_all: bool,
+    /// `-X` / `--discard-locals`: omit assembler temporary labels.
+    pub discard_temporary: bool,
+    /// `--no-ld-generated-unwind-info`: omit the synthetic PLT FDE.
+    pub no_ld_generated_unwind_info: bool,
 }
 
 impl LinkOptions {
@@ -381,6 +387,9 @@ pub(super) fn check_capabilities(
         properties,
         strip_debug: args.strip_debug || args.strip_all,
         strip_all: args.strip_all,
+        discard_all: args.discard_all,
+        discard_temporary: args.discard_temporary,
+        no_ld_generated_unwind_info: args.no_ld_generated_unwind_info,
     })
 }
 

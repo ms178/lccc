@@ -229,6 +229,9 @@ pub(super) fn emit_shared_library(
     // once section addresses and the linker-provided symbols are final, so the
     // shared path and the executable path agree (see `link::evaluate_pending_defsyms`).
     pending_defsyms: &super::link::PendingDefsyms,
+    discard_all: bool,
+    discard_temporary: bool,
+    no_ld_generated_unwind_info: bool,
     layout_opts: &super::types::EmitLayoutOpts,
 ) -> Result<(), String> {
     let base_addr: u64 = layout_opts.image_base.unwrap_or(0);
@@ -1453,7 +1456,7 @@ pub(super) fn emit_shared_library(
     // through `dl_iterate_phdr` -> PT_GNU_EH_FRAME.  Without it a C++
     // exception thrown through this library reaches std::terminate and
     // backtrace() stops at its first frame.  Same sizing as `emit_exec`.
-    let eh_frame_fde_count: usize = output_sections
+    let input_eh_frame_fde_count: usize = output_sections
         .iter()
         .filter(|s| s.name == ".eh_frame" && s.mem_size > 0)
         .flat_map(|s| s.inputs.iter())
@@ -1463,6 +1466,36 @@ pub(super) fn emit_shared_library(
             )
         })
         .sum();
+    let eh_frame_idx = output_sections.iter().position(|s| s.name == ".eh_frame");
+    let generate_plt_fde = !no_ld_generated_unwind_info
+        && plt_size > 0
+        && input_eh_frame_fde_count > 0
+        && eh_frame_idx.is_some();
+    let eh_frame_original_size = match (generate_plt_fde, eh_frame_idx) {
+        (true, Some(idx)) => {
+            let sec = &mut output_sections[idx];
+            let original_size = usize::try_from(sec.mem_size)
+                .map_err(|_| ".eh_frame size exceeds addressable memory")?;
+            let reservation_size = linker_common::x86_plt_fde_reservation_size(
+                sec.inputs.iter().filter_map(|input| {
+                    objects
+                        .get(input.object_idx)
+                        .and_then(|object| object.section_data.get(input.section_idx))
+                        .map(|data| data.as_ref())
+                }),
+                sec.mem_size,
+                true,
+            );
+            sec.mem_size = sec
+                .mem_size
+                .checked_add(reservation_size as u64)
+                .ok_or(".eh_frame PLT-FDE size overflow")?;
+            Some(original_size)
+        }
+        _ => None,
+    };
+    let generate_plt_fde = eh_frame_original_size.is_some();
+    let eh_frame_fde_count = input_eh_frame_fde_count + if generate_plt_fde { 1 } else { 0 };
     let eh_frame_hdr_size: u64 = if eh_frame_fde_count > 0 {
         (12 + 8 * eh_frame_fde_count) as u64
     } else {
@@ -1897,6 +1930,18 @@ pub(super) fn emit_shared_library(
             if e <= data.len() && !sd.is_empty() {
                 data[s..e].copy_from_slice(sd);
             }
+        }
+        if sec.name == ".eh_frame"
+            && let Some(original_size) = eh_frame_original_size
+        {
+            linker_common::append_x86_plt_fde(
+                &mut data,
+                original_size,
+                sec.addr,
+                plt_addr,
+                plt_size,
+                true,
+            )?;
         }
         sec.data = data;
     }
@@ -3741,6 +3786,9 @@ pub(super) fn emit_shared_library(
         .flat_map(|(obj_idx, obj)| {
             obj.symbols.iter().filter_map(move |sym| {
                 if sym.is_local()
+                    && !discard_all
+                    && !(discard_temporary
+                        && crate::backend::linker_common::symtab::is_temporary_local(&sym.name))
                     && !sym.name.is_empty()
                     && sym.shndx != SHN_UNDEF
                     && sym.shndx != SHN_ABS
@@ -3808,6 +3856,12 @@ pub(super) fn emit_shared_library(
         } else {
             (STB_LOCAL << 4) | (sym.info & 0xf)
         };
+        if (info >> 4) == STB_LOCAL
+            && (discard_all
+                || (discard_temporary && linker_common::symtab::is_temporary_local(name)))
+        {
+            continue;
+        }
         let mut entry = [0u8; 24];
         entry[0..4].copy_from_slice(&name_off.to_le_bytes());
         entry[4] = info;

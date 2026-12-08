@@ -34,6 +34,8 @@ pub(super) fn emit_shared_library(
     rpath: Option<&(i64, String)>,
     pending_defsyms: &[(String, String, usize)],
     strip_all: bool,
+    discard_all: bool,
+    discard_temporary: bool,
 ) -> Result<(), String> {
     let base_addr: u64 = 0;
     // Binding constraints come from the gABI-merged visibility on each
@@ -360,12 +362,8 @@ pub(super) fn emit_shared_library(
             && s.flags & SHF_WRITE == 0
             && s.sh_type != SHT_NOBITS
     });
-    // An ET_DYN that defines _start is an executable shared object (a "main"
-    // .so): a dynamic loader can only run it as a program when it carries a
-    // PT_INTERP segment, exactly like a PIE. Plain .so files never define
-    // _start, so this never affects regular shared libraries.
-    let is_exec_dyn = globals.contains_key("_start");
-    const INTERP: &[u8] = b"/lib/ld-linux-aarch64.so.1\0";
+    // A `-shared` output never has PT_INTERP, even when an input defines
+    // `_start` or the user passes `--dynamic-linker` (GNU ld and LLD behavior).
 
     // PHDR, LOAD R, LOAD RX, [LOAD R(rodata)], LOAD RW, DYNAMIC, GNU_STACK, [TLS]
     let mut phdr_count: u64 = 7; // base: PHDR + LOAD R + LOAD RX + LOAD RW + DYNAMIC + GNU_STACK + GNU_RELRO
@@ -373,9 +371,6 @@ pub(super) fn emit_shared_library(
         phdr_count += 1;
     }
     if has_tls_sections {
-        phdr_count += 1;
-    }
-    if is_exec_dyn {
         phdr_count += 1;
     }
     if EhFrameHdr::wanted(output_sections) {
@@ -396,18 +391,6 @@ pub(super) fn emit_shared_library(
     let dynstr_offset = offset;
     let dynstr_addr = base_addr + offset;
     offset += dynstr_size;
-
-    // .interp (executable ET_DYN only), appended to the RO segment.
-    let interp_offset: u64;
-    let interp_addr: u64;
-    if is_exec_dyn {
-        interp_offset = offset;
-        interp_addr = base_addr + offset;
-        offset += INTERP.len() as u64;
-    } else {
-        interp_offset = 0;
-        interp_addr = 0;
-    }
 
     // Text segment
     offset = (offset + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
@@ -873,29 +856,11 @@ pub(super) fn emit_shared_library(
         8,
     );
     ph += 56;
-    let ro_seg_end = if is_exec_dyn {
-        interp_offset + INTERP.len() as u64
-    } else {
-        dynstr_offset + dynstr_size
-    };
+    let ro_seg_end = dynstr_offset + dynstr_size;
     wphdr(
         &mut out, ph, PT_LOAD, PF_R, 0, base_addr, ro_seg_end, ro_seg_end, PAGE_SIZE,
     );
     ph += 56;
-    if is_exec_dyn {
-        wphdr(
-            &mut out,
-            ph,
-            PT_INTERP,
-            PF_R,
-            interp_offset,
-            interp_addr,
-            INTERP.len() as u64,
-            INTERP.len() as u64,
-            1,
-        );
-        ph += 56;
-    }
     if text_total_size > 0 {
         wphdr(
             &mut out,
@@ -1132,11 +1097,6 @@ pub(super) fn emit_shared_library(
 
     // .dynstr
     write_bytes(&mut out, dynstr_offset as usize, dynstr.as_bytes());
-
-    // .interp (executable ET_DYN only)
-    if is_exec_dyn {
-        write_bytes(&mut out, interp_offset as usize, INTERP);
-    }
 
     // Section data
     for sec in output_sections.iter() {
@@ -1788,11 +1748,7 @@ pub(super) fn emit_shared_library(
     )?;
 
     let extra = shdr::dynamic_headers(&shdr::DynamicSections {
-        interp: if is_exec_dyn {
-            (interp_addr, interp_offset, INTERP.len() as u64)
-        } else {
-            (0, 0, 0)
-        },
+        interp: (0, 0, 0),
         gnu_hash: (gnu_hash_addr, gnu_hash_offset, gnu_hash_size),
         dynsym: (dynsym_addr, dynsym_offset, dynsym_size),
         dynstr: (dynstr_addr, dynstr_offset, dynstr_size),
@@ -1824,6 +1780,8 @@ pub(super) fn emit_shared_library(
             section_map,
             output_sections,
             &headers,
+            discard_all,
+            discard_temporary,
         )
     });
     shdr::append_section_headers(&mut out, &headers, syms.as_deref())?;

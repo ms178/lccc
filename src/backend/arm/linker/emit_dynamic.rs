@@ -8,7 +8,7 @@ use crate::common::fx_hash::FxHashMap;
 
 use super::elf::*;
 use super::tls_got::R_AARCH64_TLS_TPREL64;
-use super::types::{BASE_ADDR, EhFrameHdr, GlobalSymbol, INTERP, PAGE_SIZE, init_fini_entries};
+use super::types::{BASE_ADDR, EhFrameHdr, GlobalSymbol, PAGE_SIZE, init_fini_entries};
 use super::{debug, reloc};
 use crate::backend::linker_common;
 use crate::backend::linker_common::shdr;
@@ -30,6 +30,9 @@ pub(super) fn emit_dynamic_executable(
     rpath: Option<&(i64, String)>,
     pending_defsyms: &[(String, String, usize)],
     strip_all: bool,
+    discard_all: bool,
+    discard_temporary: bool,
+    interp: Option<&[u8]>,
 ) -> Result<(), String> {
     let mut dynstr = DynStrTab::new();
     for lib in needed_sonames {
@@ -198,17 +201,22 @@ pub(super) fn emit_dynamic_executable(
     let has_tls_sections = output_sections
         .iter()
         .any(|s| s.flags & SHF_TLS != 0 && s.flags & SHF_ALLOC != 0);
-    // phdrs: PHDR, INTERP, LOAD(ro), LOAD(text), LOAD(rodata), LOAD(rw), DYNAMIC, GNU_STACK,
+    // phdrs: PHDR, [INTERP], LOAD(ro), LOAD(text), LOAD(rodata), LOAD(rw), DYNAMIC, GNU_STACK,
     // GNU_RELRO, [GNU_EH_FRAME], [TLS]
-    let phdr_count: u64 =
-        9 + u64::from(EhFrameHdr::wanted(output_sections)) + u64::from(has_tls_sections);
+    let has_interpreter = interp.is_some();
+    let phdr_count: u64 = 8
+        + u64::from(has_interpreter)
+        + u64::from(EhFrameHdr::wanted(output_sections))
+        + u64::from(has_tls_sections);
     let phdr_total_size = phdr_count * 56;
 
     // === Layout ===
     let mut offset = 64 + phdr_total_size;
     let interp_offset = offset;
     let interp_addr = BASE_ADDR + offset;
-    offset += INTERP.len() as u64;
+    if let Some(interp) = interp {
+        offset += interp.len() as u64;
+    }
 
     offset = (offset + 7) & !7;
     let gnu_hash_offset = offset;
@@ -594,18 +602,20 @@ pub(super) fn emit_dynamic_executable(
         8,
     );
     ph += 56;
-    wphdr(
-        &mut out,
-        ph,
-        PT_INTERP,
-        PF_R,
-        interp_offset,
-        interp_addr,
-        INTERP.len() as u64,
-        INTERP.len() as u64,
-        1,
-    );
-    ph += 56;
+    if let Some(interp) = interp {
+        wphdr(
+            &mut out,
+            ph,
+            PT_INTERP,
+            PF_R,
+            interp_offset,
+            interp_addr,
+            interp.len() as u64,
+            interp.len() as u64,
+            1,
+        );
+        ph += 56;
+    }
     let ro_seg_end = rela_plt_offset + rela_plt_size;
     wphdr(
         &mut out, ph, PT_LOAD, PF_R, 0, BASE_ADDR, ro_seg_end, ro_seg_end, PAGE_SIZE,
@@ -740,8 +750,11 @@ pub(super) fn emit_dynamic_executable(
         );
     }
 
-    // .interp
-    write_bytes(&mut out, interp_offset as usize, INTERP);
+    // .interp is independently optional; --no-dynamic-linker still retains
+    // the dynamic tables and their program header.
+    if let Some(interp) = interp {
+        write_bytes(&mut out, interp_offset as usize, interp);
+    }
 
     // .gnu.hash
     let gh = gnu_hash_offset as usize;
@@ -1296,7 +1309,9 @@ pub(super) fn emit_dynamic_executable(
     )?;
 
     let extra = shdr::dynamic_headers(&shdr::DynamicSections {
-        interp: (interp_addr, interp_offset, INTERP.len() as u64),
+        interp: interp.map_or((0, 0, 0), |bytes| {
+            (interp_addr, interp_offset, bytes.len() as u64)
+        }),
         gnu_hash: (gnu_hash_addr, gnu_hash_offset, gnu_hash_size),
         dynsym: (dynsym_addr, dynsym_offset, dynsym_size),
         dynstr: (dynstr_addr, dynstr_offset, dynstr_size),
@@ -1328,6 +1343,8 @@ pub(super) fn emit_dynamic_executable(
             section_map,
             output_sections,
             &headers,
+            discard_all,
+            discard_temporary,
         )
     });
     shdr::append_section_headers(&mut out, &headers, syms.as_deref())?;

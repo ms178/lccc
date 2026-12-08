@@ -15,8 +15,9 @@
 //! * A local symbol is kept when it names something a reader can find: a
 //!   function, object, TLS object or untyped label. `STT_SECTION` and
 //!   `STT_FILE` locals are structural and are not copied as symbols;
-//!   assembler temporaries (`.L*`) and mapping symbols (`$x`, `$d`,
-//!   `$xrv64...`) are architecture bookkeeping, not program names.
+//!   assembler temporaries (`.L*`) follow GNU ld's `-X`/`--discard-none`
+//!   policy, and mapping symbols (`$x`, `$d`, `$xrv64...`) are architecture
+//!   bookkeeping, not program names.
 //! * A global is kept when this link defines it and does not import it. An
 //!   import (dynamic, PLT, copy-relocated) has no address in this image;
 //!   a `.symtab` entry for one would name a location the file does not own.
@@ -29,18 +30,28 @@
 //! symbols in an executable or shared object, where it is the symbol's offset
 //! in the TLS template ([`symtab_value`]).
 
-use crate::backend::elf::{STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_TLS};
+use crate::backend::elf::{STB_GLOBAL, STB_LOCAL, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_TLS};
 use crate::backend::linker_common::shdr::{
     SectionLookup, ShdrSpec, SymSection, SymtabEntry, symtab_value, tls_base,
 };
 
+/// Whether a local symbol name is an assembler/linker temporary label.
+///
+/// On the ELF targets supported here, GAS temporary labels use the `.L`
+/// prefix. Mapping symbols (the `$` names below) are a separate structural
+/// convention and are never exported to `.symtab` by this helper.
+pub fn is_temporary_local(name: &str) -> bool {
+    name.starts_with(".L")
+}
+
 /// Whether a local symbol of an input object belongs in `.symtab`.
 ///
-/// `sym_type` is the low nibble of `st_info`; `name` is the symbol's name.
-pub fn include_local(name: &str, sym_type: u8) -> bool {
+/// `sym_type` is the low nibble of `st_info`; `discard_temporary` is true
+/// when GNU ld's `-X`/`--discard-locals` policy was selected.
+pub fn include_local(name: &str, sym_type: u8, discard_temporary: bool) -> bool {
     matches!(sym_type, STT_NOTYPE | STT_OBJECT | STT_FUNC | STT_TLS)
         && !name.is_empty()
-        && !name.starts_with(".L")
+        && !(discard_temporary && is_temporary_local(name))
         && !name.starts_with('$')
 }
 
@@ -65,16 +76,27 @@ pub struct SymtabBuilder<'a> {
     /// per section rather than once per symbol.
     named: Vec<Option<SymSection>>,
     entries: Vec<SymtabEntry>,
+    discard_all_locals: bool,
+    discard_temporary_locals: bool,
 }
 
 impl<'a> SymtabBuilder<'a> {
     /// Index `headers`, which must be final (as `order_headers` returns them).
-    pub fn new(headers: &'a [ShdrSpec]) -> Self {
+    /// `discard_all_locals` implements GNU ld's `-x`; `discard_temporary_locals`
+    /// implements `-X`/`--discard-locals` when explicitly requested. Both apply
+    /// only to `.symtab`, not the dynamic symbol table.
+    pub fn new(
+        headers: &'a [ShdrSpec],
+        discard_all_locals: bool,
+        discard_temporary_locals: bool,
+    ) -> Self {
         Self {
             tls_base: tls_base(headers),
             named: vec![None; headers.len()],
             lookup: SectionLookup::new(headers),
             entries: Vec::new(),
+            discard_all_locals,
+            discard_temporary_locals,
         }
     }
 
@@ -83,6 +105,12 @@ impl<'a> SymtabBuilder<'a> {
     /// value, and the section is resolved by name for a `__start_`/`__stop_`
     /// delimiter and by address otherwise.
     pub fn push(&mut self, name: &str, info: u8, other: u8, value: u64, size: u64) {
+        if info >> 4 == STB_LOCAL
+            && (self.discard_all_locals
+                || (self.discard_temporary_locals && is_temporary_local(name)))
+        {
+            return;
+        }
         let tls = info & 0xf == STT_TLS;
         let section = self.section(name, value, tls);
         self.entries.push(SymtabEntry {
@@ -98,6 +126,12 @@ impl<'a> SymtabBuilder<'a> {
     /// Push a symbol that is absolute: an `SHN_ABS` definition, or one whose
     /// section this link dropped.
     pub fn push_absolute(&mut self, name: &str, info: u8, other: u8, value: u64, size: u64) {
+        if info >> 4 == STB_LOCAL
+            && (self.discard_all_locals
+                || (self.discard_temporary_locals && is_temporary_local(name)))
+        {
+            return;
+        }
         let tls = info & 0xf == STT_TLS;
         self.entries.push(SymtabEntry {
             name: name.to_string(),
@@ -136,19 +170,22 @@ mod tests {
     #[test]
     fn local_symbol_policy_matches_bfd() {
         // Program names a reader can find.
-        assert!(include_local("main", STT_FUNC));
-        assert!(include_local("counter", STT_OBJECT));
-        assert!(include_local("tls_var", STT_TLS));
+        assert!(include_local("main", STT_FUNC, true));
+        assert!(include_local("counter", STT_OBJECT, true));
+        assert!(include_local("tls_var", STT_TLS, true));
         // Untyped assembler labels are real symbols: bfd keeps them, and this
         // is exactly the case the two backend copies disagreed on.
-        assert!(include_local("asm_label", STT_NOTYPE));
+        assert!(include_local("asm_label", STT_NOTYPE, true));
+        // Temporary locals are removed by the default -X policy but restored
+        // by --discard-none.
+        assert!(!include_local(".Ltmp0", STT_NOTYPE, true));
+        assert!(include_local(".Ltmp0", STT_NOTYPE, false));
         // Structural and architectural bookkeeping.
-        assert!(!include_local("", STT_FUNC));
-        assert!(!include_local(".Ltmp0", STT_NOTYPE));
-        assert!(!include_local("$x", STT_NOTYPE));
-        assert!(!include_local("$xrv64i2p1", STT_NOTYPE));
-        assert!(!include_local("file.c", 4)); // STT_FILE
-        assert!(!include_local(".text", 3)); // STT_SECTION
+        assert!(!include_local("", STT_FUNC, false));
+        assert!(!include_local("$x", STT_NOTYPE, false));
+        assert!(!include_local("$xrv64i2p1", STT_NOTYPE, false));
+        assert!(!include_local("file.c", 4, false)); // STT_FILE
+        assert!(!include_local(".text", 3, false)); // STT_SECTION
     }
 
     #[test]
@@ -162,13 +199,37 @@ mod tests {
     }
 
     #[test]
+    fn discard_all_locals_keeps_global_entries() {
+        let headers = vec![header(".text", SHF_ALLOC, 0x1000, 0x100)];
+        let mut builder = SymtabBuilder::new(&headers, true, true);
+        builder.push("local_func", (STB_LOCAL << 4) | STT_FUNC, 0, 0x1010, 4);
+        builder.push_absolute("local_abs", (STB_LOCAL << 4) | STT_NOTYPE, 0, 7, 0);
+        builder.push("global_func", (STB_GLOBAL << 4) | STT_FUNC, 0, 0x1020, 4);
+        let entries = builder.finish();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "global_func");
+    }
+
+    #[test]
+    fn discard_none_retains_temporary_locals() {
+        let headers = vec![header(".text", SHF_ALLOC, 0x1000, 0x100)];
+        let mut default = SymtabBuilder::new(&headers, false, true);
+        default.push(".Ltmp0", (STB_LOCAL << 4) | STT_NOTYPE, 0, 0x1010, 0);
+        assert!(default.finish().is_empty());
+
+        let mut keep_all = SymtabBuilder::new(&headers, false, false);
+        keep_all.push(".Ltmp0", (STB_LOCAL << 4) | STT_NOTYPE, 0, 0x1010, 0);
+        assert_eq!(keep_all.finish()[0].name, ".Ltmp0");
+    }
+
+    #[test]
     fn builder_resolves_sections_and_tls_offsets() {
         let headers = vec![
             header(".text", SHF_ALLOC, 0x1000, 0x100),
             header(".tdata", SHF_ALLOC | SHF_WRITE | SHF_TLS, 0x2000, 0x10),
             header(".data", SHF_ALLOC | SHF_WRITE, 0x3000, 0x20),
         ];
-        let mut builder = SymtabBuilder::new(&headers);
+        let mut builder = SymtabBuilder::new(&headers, false, false);
         builder.push("main", 0x12, 0, 0x1010, 8);
         builder.push("tls_var", 0x16, 0, 0x2008, 4); // STB_GLOBAL | STT_TLS
         builder.push("counter", 0x11, 0, 0x3010, 4);
@@ -192,7 +253,7 @@ mod tests {
             header(".text", SHF_ALLOC, 0x1000, 0x100),
             header(".empty", SHF_ALLOC, 0x1100, 0),
         ];
-        let mut builder = SymtabBuilder::new(&headers);
+        let mut builder = SymtabBuilder::new(&headers, false, false);
         builder.push("__start_empty", 0x11, 0, 0x1100, 0);
         let entries = builder.finish();
         assert_eq!(entries[0].section, SymSection::Named(".empty".into()));
@@ -201,7 +262,7 @@ mod tests {
     #[test]
     fn an_address_outside_the_image_is_absolute() {
         let headers = vec![header(".text", SHF_ALLOC, 0x1000, 0x100)];
-        let mut builder = SymtabBuilder::new(&headers);
+        let mut builder = SymtabBuilder::new(&headers, false, false);
         builder.push("outside", 0x11, 0, 0x9000, 0);
         let entries = builder.finish();
         assert_eq!(entries[0].section, SymSection::Abs);

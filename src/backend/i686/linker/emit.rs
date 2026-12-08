@@ -38,7 +38,7 @@ pub(super) fn emit_executable(
     dso_refs: &FxHashSet<String>,
     output_path: &str,
     pending_defsyms: &super::link::PendingDefsyms,
-    interp: &[u8],
+    interp: Option<&[u8]>,
 ) -> Result<(), String> {
     let num_ifunc = ifunc_symbols.len() + local_ifuncs.len();
 
@@ -453,8 +453,9 @@ pub(super) fn emit_executable(
     // has no RELRO-protected dynamic data (and its IRELATIVE slots must stay
     // writable until the startup code has applied them).
     let use_relro = !is_static && opts.relro;
+    let has_interpreter = !is_static && interp.is_some();
     let mut num_phdrs: u32 = 1; // PHDR
-    if !is_static {
+    if has_interpreter {
         num_phdrs += 1;
     } // INTERP
     num_phdrs += 4; // LOAD x4 (headers, text, rodata, data)
@@ -468,9 +469,40 @@ pub(super) fn emit_executable(
     // {p_vaddr 0, p_memsz 0} without FDEs; libgcc's dl_iterate_phdr
     // unwinder dereferences p_vaddr + load bias of the PT_GNU_EH_FRAME of
     // any object whose PT_LOAD holds the pc, i.e. address 0 there.
-    let eh_frame_fde_count = section_name_to_idx.get(".eh_frame").map_or(0, |&i| {
+    let eh_frame_idx_for_fde = section_name_to_idx.get(".eh_frame").copied();
+    let input_eh_frame_fde_count = eh_frame_idx_for_fde.map_or(0, |i| {
         crate::backend::linker_common::count_eh_frame_fdes(&output_sections[i].data)
     });
+    let generate_plt_fde = !opts.no_ld_generated_unwind_info
+        && !is_static
+        && num_plt > 0
+        && input_eh_frame_fde_count > 0
+        && eh_frame_idx_for_fde.is_some();
+    let eh_frame_original_size = match (generate_plt_fde, eh_frame_idx_for_fde) {
+        (true, Some(idx)) => {
+            let data = &mut output_sections[idx].data;
+            let original_size = data.len();
+            let section_size = u64::try_from(original_size)
+                .map_err(|_| ".eh_frame size exceeds addressable memory")?;
+            let reservation_size = linker_common::x86_plt_fde_reservation_size(
+                std::iter::once(data.as_slice()),
+                section_size,
+                false,
+            );
+            let reserved_size = original_size
+                .checked_add(reservation_size)
+                .ok_or(".eh_frame PLT-FDE size overflow")?;
+            data.resize(reserved_size, 0);
+            Some(original_size)
+        }
+        _ => None,
+    };
+    let eh_frame_fde_count = input_eh_frame_fde_count
+        + if eh_frame_original_size.is_some() {
+            1
+        } else {
+            0
+        };
     if eh_frame_fde_count > 0 {
         num_phdrs += 1; // GNU_EH_FRAME
     }
@@ -489,8 +521,9 @@ pub(super) fn emit_executable(
 
     let phdrs_total_size = num_phdrs * phdr_size;
 
-    // NUL-terminated PT_INTERP payload chosen by the caller (`link_builtin`).
-    let interp_data = interp.to_vec();
+    // NUL-terminated PT_INTERP payload chosen by the caller (`link_builtin`);
+    // `None` suppresses only the interpreter, not the dynamic sections.
+    let interp_data = interp.unwrap_or(&[]);
 
     // Section layout tracking
     let mut file_offset: u32 = ehdr_size;
@@ -505,7 +538,7 @@ pub(super) fn emit_executable(
     let interp_offset = file_offset;
     let interp_vaddr = vaddr;
     let interp_size = interp_data.len() as u32;
-    if !is_static {
+    if has_interpreter {
         file_offset += interp_size;
         vaddr += interp_size;
     }
@@ -741,6 +774,17 @@ pub(super) fn emit_executable(
         output_sections[idx].file_offset = file_offset;
         file_offset += output_sections[idx].data.len() as u32;
         vaddr += output_sections[idx].data.len() as u32;
+    }
+    if let (Some(idx), Some(original_size)) = (eh_frame_sec_idx, eh_frame_original_size) {
+        let sec = &mut output_sections[idx];
+        linker_common::append_x86_plt_fde(
+            &mut sec.data,
+            original_size,
+            u64::from(sec.addr),
+            u64::from(plt_vaddr),
+            u64::from(plt_total_size),
+            false,
+        )?;
     }
 
     // Build .eh_frame_hdr: count FDEs and reserve space after .eh_frame
@@ -1326,7 +1370,7 @@ pub(super) fn emit_executable(
     let mut shdrs: Vec<Shdr32> = Shdr32::standard_all(&[
         (
             StdSection::Interp,
-            !is_static,
+            has_interpreter,
             interp_vaddr,
             interp_offset,
             interp_size,
@@ -1465,6 +1509,8 @@ pub(super) fn emit_executable(
             section_name_to_idx,
             &shdrs,
             tls_addr,
+            opts.discard_all,
+            opts.discard_temporary,
         )
     });
     let file_end = symbols
@@ -1573,7 +1619,7 @@ pub(super) fn emit_executable(
         PF_R,
         4,
     );
-    if !is_static {
+    if has_interpreter {
         write_ph(
             &mut output,
             &mut phdr_pos,
@@ -1730,8 +1776,10 @@ pub(super) fn emit_executable(
         }
     };
 
+    if has_interpreter {
+        write_data(&mut output, interp_offset, interp_data);
+    }
     if !is_static {
-        write_data(&mut output, interp_offset, &interp_data);
         if want_gnu_hash {
             write_data(&mut output, gnu_hash_offset, &gnu_hash_data);
         }

@@ -120,7 +120,7 @@ impl<'a> ExecExports<'a> {
 
 pub(super) fn emit_executable(
     objects: &[ElfObject],
-    interp: &[u8],
+    interp: Option<&[u8]>,
     globals: &mut FxHashMap<String, GlobalSymbol>,
     output_sections: &mut [OutputSection],
     section_map: &FxHashMap<(usize, usize), (usize, u64)>,
@@ -190,6 +190,9 @@ pub(super) fn emit_executable(
     // `R_X86_64_RELATIVE`.
     is_pie: bool,
     strip_all: bool,
+    discard_all: bool,
+    discard_temporary: bool,
+    no_ld_generated_unwind_info: bool,
     // Local IFUNCs as `(object, symbol index)`.  They get IPLT slots numbered
     // after the global ones, so every IPLT/GOT/IRELATIVE table stays a single
     // index space.
@@ -205,6 +208,7 @@ pub(super) fn emit_executable(
     preemptible_tls: &crate::common::fx_hash::FxHashSet<String>,
     layout_opts: &super::types::EmitLayoutOpts,
 ) -> Result<(), String> {
+    let interp = if is_static { None } else { interp };
     let page_size = layout_opts.page_size.max(PAGE_SIZE);
     let ld_time = std::env::var("LCCC_LD_TIME").is_ok();
     // Without DF_1_PIE an ET_DYN is treated as a shared object: ld.so would
@@ -760,7 +764,7 @@ pub(super) fn emit_executable(
         .any(|s| s.flags & SHF_TLS != 0 && s.flags & SHF_ALLOC != 0);
     // .eh_frame_hdr + PT_GNU_EH_FRAME: required for libgcc/libunwind binary-
     // search unwinding (C++ exceptions, backtrace()) instead of linear scans.
-    let eh_frame_fde_count: usize = output_sections
+    let input_eh_frame_fde_count: usize = output_sections
         .iter()
         .filter(|s| s.name == ".eh_frame" && s.mem_size > 0)
         .flat_map(|s| s.inputs.iter())
@@ -770,19 +774,50 @@ pub(super) fn emit_executable(
             )
         })
         .sum();
+    let eh_frame_idx = output_sections.iter().position(|s| s.name == ".eh_frame");
+    let generate_plt_fde = !no_ld_generated_unwind_info
+        && plt_size > 0
+        && input_eh_frame_fde_count > 0
+        && eh_frame_idx.is_some();
+    let eh_frame_original_size = match (generate_plt_fde, eh_frame_idx) {
+        (true, Some(idx)) => {
+            let sec = &mut output_sections[idx];
+            let original_size = usize::try_from(sec.mem_size)
+                .map_err(|_| ".eh_frame size exceeds addressable memory")?;
+            let reservation_size = linker_common::x86_plt_fde_reservation_size(
+                sec.inputs.iter().filter_map(|input| {
+                    objects
+                        .get(input.object_idx)
+                        .and_then(|object| object.section_data.get(input.section_idx))
+                        .map(|data| data.as_ref())
+                }),
+                sec.mem_size,
+                true,
+            );
+            sec.mem_size = sec
+                .mem_size
+                .checked_add(reservation_size as u64)
+                .ok_or(".eh_frame PLT-FDE size overflow")?;
+            Some(original_size)
+        }
+        _ => None,
+    };
+    let generate_plt_fde = eh_frame_original_size.is_some();
+    let eh_frame_fde_count = input_eh_frame_fde_count + if generate_plt_fde { 1 } else { 0 };
     let eh_frame_hdr_size: u64 = if eh_frame_fde_count > 0 {
         (12 + 8 * eh_frame_fde_count) as u64
     } else {
         0
     };
     // Static: PHDR, LOAD(ro), LOAD(text), LOAD(rodata), LOAD(rw), GNU_STACK, [TLS]
-    // Dynamic: PHDR, INTERP, LOAD(ro), LOAD(text), LOAD(rodata), LOAD(rw), DYNAMIC, GNU_STACK, [TLS]
+    // Dynamic: PHDR, [INTERP], LOAD(ro), LOAD(text), LOAD(rodata), LOAD(rw), DYNAMIC, GNU_STACK, [TLS]
+    let has_interpreter = interp.is_some();
     let mut phdr_count: u64 = if is_static {
         if has_tls_sections { 7 } else { 6 }
     } else if has_tls_sections {
-        9
+        8 + has_interpreter as u64
     } else {
-        8
+        7 + has_interpreter as u64
     };
     if eh_frame_hdr_size > 0 {
         phdr_count += 1;
@@ -907,7 +942,7 @@ pub(super) fn emit_executable(
     let mut offset = 64 + phdr_total_size;
     let interp_offset = offset;
     let interp_addr = vaddr!(offset);
-    if !is_static {
+    if let Some(interp) = interp {
         offset += interp.len() as u64;
     }
 
@@ -1359,6 +1394,18 @@ pub(super) fn emit_executable(
                 data[s..e].copy_from_slice(sd);
             }
         }
+        if sec.name == ".eh_frame"
+            && let Some(original_size) = eh_frame_original_size
+        {
+            linker_common::append_x86_plt_fde(
+                &mut data,
+                original_size,
+                sec.addr,
+                plt_addr,
+                plt_size,
+                true,
+            )?;
+        }
         sec.data = data;
     }
 
@@ -1654,8 +1701,10 @@ pub(super) fn emit_executable(
         // cross-references did not.  Assigning the index where the header is
         // counted makes that class of bug unrepresentable.
         let mut h = 1usize; // [0] = NULL
-        if !is_static {
+        if has_interpreter {
             h += 1; // .interp
+        }
+        if !is_static {
             if want_gnu_hash {
                 h += 1; // .gnu.hash
             }
@@ -1803,6 +1852,9 @@ pub(super) fn emit_executable(
                 .filter(move |sym| {
                     emit_symtab
                         && sym.is_local()
+                        && !discard_all
+                        && !(discard_temporary
+                            && linker_common::symtab::is_temporary_local(&sym.name))
                         && !sym.name.is_empty()
                         && sym.shndx != SHN_UNDEF
                         && (sym.shndx == SHN_ABS
@@ -1923,6 +1975,12 @@ pub(super) fn emit_executable(
         .and_then(|i| out_sec_to_hdr.get(&i))
         .copied();
     for (name, gsym) in &sym_names {
+        if (gsym.info >> 4) == STB_LOCAL
+            && (discard_all
+                || (discard_temporary && linker_common::symtab::is_temporary_local(name)))
+        {
+            continue;
+        }
         let off = push_strtab_name(&mut symtab_names, name.as_bytes());
         let shndx: u16 = if gsym.absolute {
             SHN_ABS
@@ -2029,7 +2087,7 @@ pub(super) fn emit_executable(
         8,
     );
     ph += 56;
-    if !is_static {
+    if let Some(interp) = interp {
         wphdr(
             &mut out,
             ph,
@@ -2271,8 +2329,11 @@ pub(super) fn emit_executable(
 
     // Dynamic linking sections (skipped for static executables)
     if !is_static {
-        // .interp
-        write_bytes(&mut out, interp_offset as usize, interp);
+        // .interp is independent of the dynamic tables: --no-dynamic-linker
+        // suppresses only the loader path, not PT_DYNAMIC or relocations.
+        if let Some(interp) = interp {
+            write_bytes(&mut out, interp_offset as usize, interp);
+        }
 
         // .gnu.hash - proper hash table so dynamic linker can find copy-reloc
         // symbols.  Gated on `want_gnu_hash`: at zero size it aliases
@@ -3819,20 +3880,22 @@ pub(super) fn emit_executable(
     write_shdr(&mut out, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     // Dynamic linking section headers (skipped for static executables)
     if !is_static {
-        // .interp
-        write_shdr(
-            &mut out,
-            get_shname(".interp"),
-            SHT_PROGBITS,
-            SHF_ALLOC,
-            interp_addr,
-            interp_offset,
-            interp.len() as u64,
-            0,
-            0,
-            1,
-            0,
-        );
+        // .interp is absent when --no-dynamic-linker was selected.
+        if let Some(interp) = interp {
+            write_shdr(
+                &mut out,
+                get_shname(".interp"),
+                SHT_PROGBITS,
+                SHF_ALLOC,
+                interp_addr,
+                interp_offset,
+                interp.len() as u64,
+                0,
+                0,
+                1,
+                0,
+            );
+        }
         // .gnu.hash
         if want_gnu_hash {
             write_shdr(

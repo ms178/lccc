@@ -209,11 +209,13 @@ pub(super) fn symtab(
     section_map: &SectionMap,
     output_sections: &[OutputSection],
     headers: &[ShdrSpec],
+    discard_all: bool,
+    discard_temporary: bool,
 ) -> Vec<SymtabEntry> {
-    let mut builder = SymtabBuilder::new(headers);
+    let mut builder = SymtabBuilder::new(headers, discard_all, discard_temporary);
     for (obj_idx, obj) in objects.iter().enumerate() {
         for sym in &obj.symbols {
-            if !sym.is_local() || !include_local(&sym.name, sym.sym_type()) {
+            if !sym.is_local() || !include_local(&sym.name, sym.sym_type(), discard_temporary) {
                 continue;
             }
             // A local absolute symbol (`-Ttext`-style label) is defined in no

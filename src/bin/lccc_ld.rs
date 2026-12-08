@@ -21,11 +21,14 @@
 use lccc::backend::linker_common::binary_input::{self, InputFormat};
 
 /// Expand `@file` response-file arguments (GNU ld convention).
-/// Each `@path` argument is replaced by the file's contents split on
+/// Each `@path` argument is replaced in-place by the file's contents split on
 /// whitespace (respecting simple single/double quoting and backslash
-/// escapes). Non-`@` arguments pass through unchanged. If the file
-/// cannot be read, the original `@path` string is preserved so the
-/// downstream parser reports it as a missing input (matching GNU ld).
+/// escapes). Inserted arguments are rescanned, so response files can include
+/// other response files; relative paths are resolved from the process working
+/// directory, like GNU ld. Missing/unreadable files are preserved as `@path`
+/// for the downstream input diagnostic. BFD caps expansion at 2,000 response
+/// file arguments to stop cycles; match that limit rather than recursing on the
+/// Rust stack.
 ///
 /// The kernel's `cmd_ld_multi_m` (scripts/Makefile.build) invokes the
 /// linker as `$(LD) $(ld_flags) -r -o $@ @$<` where `$<` is a `.mod`
@@ -33,22 +36,38 @@ use lccc::backend::linker_common::binary_input::{self, InputFormat};
 /// expansion lccc-ld tried to open a file literally named
 /// `@arch/.../foo.mod` and failed with ENOENT, breaking every
 /// multi-object module link.
-fn expand_response_files(args: &[String]) -> Vec<String> {
-    let mut result = Vec::new();
-    for arg in args {
-        if let Some(path) = arg.strip_prefix('@') {
-            if let Ok(contents) = std::fs::read_to_string(path) {
-                for token in split_response_file(&contents) {
-                    result.push(token);
-                }
-            } else {
-                result.push(arg.clone());
-            }
+const MAX_RESPONSE_FILES: usize = 2_000;
+
+fn expand_response_files(args: &[String]) -> Result<Vec<String>, String> {
+    let mut result = args.to_vec();
+    let mut index = 0;
+    let mut expanded_files = 0;
+    while index < result.len() {
+        let Some(path) = result[index].strip_prefix('@') else {
+            index += 1;
+            continue;
+        };
+        expanded_files += 1;
+        if expanded_files >= MAX_RESPONSE_FILES {
+            return Err("too many @-files encountered".into());
+        }
+        let path = path.to_string();
+        if std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
+            return Err("@-file refers to a directory".into());
+        }
+        if let Ok(contents) = std::fs::read_to_string(&path) {
+            let tokens = split_response_file(&contents);
+            result.splice(index..=index, tokens);
+            // Process the inserted arguments before advancing, including any
+            // nested @-files. An empty file removes this slot and leaves the
+            // next original argument at `index`.
         } else {
-            result.push(arg.clone());
+            // GNU ld leaves a missing response-file token in argv; its normal
+            // input handling then reports it as a missing file.
+            index += 1;
         }
     }
-    result
+    Ok(result)
 }
 
 /// Split response-file contents into tokens, handling simple quoting.
@@ -58,25 +77,40 @@ fn split_response_file(contents: &str) -> Vec<String> {
     let mut in_single = false;
     let mut in_double = false;
     let mut escape = false;
+    let mut token_started = false;
     for ch in contents.chars() {
         if escape {
             current.push(ch);
+            token_started = true;
             escape = false;
             continue;
         }
         match ch {
-            '\\' if !in_single => escape = true,
-            '\'' if !in_double => in_single = !in_single,
-            '"' if !in_single => in_double = !in_double,
+            '\\' if !in_single => {
+                escape = true;
+                token_started = true;
+            }
+            '\'' if !in_double => {
+                in_single = !in_single;
+                token_started = true;
+            }
+            '"' if !in_single => {
+                in_double = !in_double;
+                token_started = true;
+            }
             c if c.is_whitespace() && !in_single && !in_double => {
-                if !current.is_empty() {
+                if token_started {
                     tokens.push(std::mem::take(&mut current));
+                    token_started = false;
                 }
             }
-            c => current.push(c),
+            c => {
+                current.push(c);
+                token_started = true;
+            }
         }
     }
-    if !current.is_empty() {
+    if token_started {
         tokens.push(current);
     }
     tokens
@@ -84,7 +118,13 @@ fn split_response_file(contents: &str) -> Vec<String> {
 
 fn main() {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<String> = expand_response_files(&raw_args);
+    let args: Vec<String> = match expand_response_files(&raw_args) {
+        Ok(args) => args,
+        Err(error) => {
+            lccc::cli::stderr_line(format_args!("lccc-ld: error: {error}"));
+            std::process::exit(1);
+        }
+    };
     if let Some(root) = sysroot_arg(&args) {
         // Publish `--sysroot` without mutating the process environment: glibc's
         // `setenv` may reallocate the `environ` array another thread is walking
@@ -189,6 +229,30 @@ fn two_arg<'a>(a: &'a str, args: &'a [String], i: &mut usize) -> String {
     }
     *i += 1;
     args.get(*i).cloned().unwrap_or_default()
+}
+
+/// Take a required `--option VALUE` / `--option=VALUE` operand.
+///
+/// Unlike `two_arg`, which deliberately supports options with an optional
+/// value, this helper rejects both an absent operand and an explicit empty
+/// value before the parser can silently turn the option into a no-op.
+fn required_arg(
+    a: &str,
+    args: &[String],
+    i: &mut usize,
+    diagnostic: &str,
+) -> Result<String, String> {
+    let value = if let Some((_, value)) = a.split_once('=') {
+        value.to_string()
+    } else {
+        *i += 1;
+        args.get(*i).cloned().unwrap_or_default()
+    };
+    if value.is_empty() {
+        Err(diagnostic.to_string())
+    } else {
+        Ok(value)
+    }
 }
 
 /// Handle one `-z KEYWORD`, shared by the space form (`-z relro`, a match
@@ -417,21 +481,21 @@ fn run(args: &[String]) -> Result<(), String> {
         let a = args[i].as_str();
         match a {
             "-o" => {
-                i += 1;
-                output = args.get(i).cloned().ok_or("-o needs an argument")?;
+                output = required_arg(a, args, &mut i, "-o needs an argument")?;
             }
             // Emulation selects both the input parser and output ELF
             // class/architecture.  GNU ld takes it separate or attached:
             // gcc passes `-m elf_x86_64`, the AArch64 and RISC-V cross
             // drivers `-maarch64linux` / `-melf64lriscv`.
             "-m" => {
-                i += 1;
-                let name = args.get(i).ok_or("-m needs an argument")?;
-                emulation = parse_emulation(name)?;
+                let name = required_arg(a, args, &mut i, "-m needs an argument")?;
+                emulation = parse_emulation(&name)?;
             }
             a if a.starts_with("-m") && a.len() > 2 => emulation = parse_emulation(&a[2..])?,
             // Read before anything runs (`sysroot_arg`).
-            "--sysroot" => i += 1,
+            "--sysroot" => {
+                let _ = required_arg(a, args, &mut i, "--sysroot needs an argument")?;
+            }
             a if a.starts_with("--sysroot=") => {}
             // Every emulation above is little-endian.
             "-EL" => {}
@@ -461,8 +525,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 passthrough.push("--print-memory-usage".to_string());
             }
             "-T" | "--script" => {
-                i += 1;
-                script_path = Some(args.get(i).cloned().ok_or("-T needs an argument")?);
+                script_path = Some(required_arg(a, args, &mut i, "-T needs an argument")?);
             }
             "-r" | "--relocatable" | "-i" => relocatable = true,
             // --emit-relocs: keep the applied relocations in the output.
@@ -526,7 +589,9 @@ fn run(args: &[String]) -> Result<(), String> {
                 passthrough.push(format!("-Wl,{a}"));
             }
             "-shared" | "-Bshareable" => shared = true,
-            "--no-dynamic-linker" | "--no-ld-generated-unwind-info" => {}
+            "--no-dynamic-linker"
+            | "--ld-generated-unwind-info"
+            | "--no-ld-generated-unwind-info" => passthrough.push(a.to_string()),
             // --whole-archive is POSITIONAL: it applies to the archives that
             // follow it.  The local flag covers positional inputs; the shared
             // argument parser needs the flag too, because `-l` libraries are
@@ -545,11 +610,12 @@ fn run(args: &[String]) -> Result<(), String> {
                 // Builtin archive loading already iterates to a fixpoint
                 // (global group semantics), which subsumes group regions.
             }
-            // Forwarded like `-s` below: the built-in emitters read it out
-            // of `parse_linker_args`.
-            // All defined local symbols are retained by default. Unlike -s,
-            // this policy does not suppress the regular symbol table.
-            "--discard-none" => passthrough.push(a.to_string()),
+            // These ordered options control only `.symtab`: `-x` drops every
+            // local, `-X` drops temporary labels, and `--discard-none` keeps
+            // them. Keep all spellings for the shared parser and emitters.
+            "-x" | "--discard-all" | "-X" | "--discard-locals" | "--discard-none" => {
+                passthrough.push(a.to_string())
+            }
             "--strip-debug" | "-S" => {
                 strip_debug = true;
                 passthrough.push("--strip-debug".to_string());
@@ -579,11 +645,9 @@ fn run(args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
             "-e" | "--entry" => {
-                i += 1;
-                entry_override = args.get(i).cloned();
-                if let Some(e) = &entry_override {
-                    passthrough.push(format!("--entry={}", e));
-                }
+                let entry = required_arg(a, args, &mut i, "--entry needs a symbol")?;
+                entry_override = Some(entry.clone());
+                passthrough.push(format!("--entry={entry}"));
             }
             // GNU ld spells "write the map to stdout" as --print-map / -M.
             // These were previously swallowed by the ignore list, so the user
@@ -592,10 +656,8 @@ fn run(args: &[String]) -> Result<(), String> {
             "-Map" => {
                 // Two-argument form: `-Map FILE`. Re-spell as the joined form
                 // so the shared parser handles both identically.
-                i += 1;
-                if let Some(v) = args.get(i) {
-                    passthrough.push(format!("-Map={}", v));
-                }
+                let path = required_arg(a, args, &mut i, "-Map needs a file path")?;
+                passthrough.push(format!("-Map={path}"));
             }
             a if a.starts_with("--dynamic-linker=") || a.starts_with("-dynamic-linker=") => {
                 // Preserve a caller-selected interpreter all the way to the
@@ -609,18 +671,13 @@ fn run(args: &[String]) -> Result<(), String> {
                 passthrough.push(format!("--dynamic-linker={p}"));
             }
             "--dynamic-linker" | "-dynamic-linker" | "-I" => {
-                i += 1;
-                let p = args.get(i).ok_or("--dynamic-linker needs an argument")?;
-                if p.is_empty() {
-                    return Err("--dynamic-linker needs a non-empty path".into());
-                }
-                passthrough.push(format!("--dynamic-linker={p}"));
+                let path =
+                    required_arg(a, args, &mut i, "--dynamic-linker needs a non-empty path")?;
+                passthrough.push(format!("--dynamic-linker={path}"));
             }
             "-z" => {
-                i += 1;
-                if let Some(kw) = args.get(i) {
-                    handle_z_keyword(kw, &mut passthrough);
-                }
+                let kw = required_arg(a, args, &mut i, "-z needs a keyword")?;
+                handle_z_keyword(&kw, &mut passthrough);
             }
             "-static" => {
                 is_static = true;
@@ -706,9 +763,7 @@ fn run(args: &[String]) -> Result<(), String> {
             "--eh-frame-hdr"
             | "--fix-cortex-a53-843419"
             | "--no-copy-dt-needed-entries"
-            | "--allow-shlib-undefined"
-            | "-X"
-            | "-x" => {}
+            | "--allow-shlib-undefined" => {}
             _ => {
                 if let Some(word) = binary_input::format_switch(a) {
                     let word = match word {
@@ -722,27 +777,34 @@ fn run(args: &[String]) -> Result<(), String> {
                     };
                     input_format = binary_input::parse_input_format(&word)?;
                 } else if let Some(v) = a.strip_prefix("--script=") {
+                    if v.is_empty() {
+                        return Err("--script needs a file path".into());
+                    }
                     script_path = Some(v.to_string());
                 } else if let Some(v) = a.strip_prefix("-T") {
                     if !v.is_empty() {
                         script_path = Some(v.to_string());
                     }
                 } else if let Some(v) = a.strip_prefix("--entry=") {
+                    if v.is_empty() {
+                        return Err("--entry needs a symbol".into());
+                    }
                     entry_override = Some(v.to_string());
                     passthrough.push(a.to_string());
-                } else if a.starts_with("-Map=") {
+                } else if let Some(path) = a.strip_prefix("-Map=") {
                     // Forwarded verbatim; parse_linker_args understands it and
                     // emit_exec writes the map after address assignment.
+                    if path.is_empty() {
+                        return Err("-Map needs a file path".into());
+                    }
                     passthrough.push(a.to_string());
                 } else if a.starts_with("--dynamic-linker=") {
                     // handled above for the two-arg form; same policy here
                 } else if a.starts_with("-L") {
                     // -Ldir or -L dir
                     if a == "-L" {
-                        i += 1;
-                        if let Some(d) = args.get(i) {
-                            passthrough.push(format!("-L{}", d));
-                        }
+                        let dir = required_arg(a, args, &mut i, "-L needs a directory")?;
+                        passthrough.push(format!("-L{dir}"));
                     } else {
                         passthrough.push(a.to_string());
                     }
@@ -754,10 +816,8 @@ fn run(args: &[String]) -> Result<(), String> {
                         ));
                     }
                     if a == "-l" {
-                        i += 1;
-                        if let Some(l) = args.get(i) {
-                            passthrough.push(format!("-l{}", l));
-                        }
+                        let lib = required_arg(a, args, &mut i, "-l needs a library name")?;
+                        passthrough.push(format!("-l{lib}"));
                     } else {
                         passthrough.push(a.to_string());
                     }
@@ -766,10 +826,8 @@ fn run(args: &[String]) -> Result<(), String> {
                     // joined form was handled, so `ld --wrap foo` fell through
                     // to the unknown-option warning and the link then failed on
                     // the undefined __wrap_foo.
-                    let val = two_arg(a, args, &mut i);
-                    if !val.is_empty() {
-                        passthrough.push(format!("-Wl,--wrap={}", val));
-                    }
+                    let val = required_arg(a, args, &mut i, "--wrap needs a symbol")?;
+                    passthrough.push(format!("-Wl,--wrap={val}"));
                 } else if a.starts_with("--defsym") {
                     // GNU ld accepts --defsym=SYM=EXPR and --defsym SYM=EXPR.
                     // `two_arg` normalises both; the local `defsyms` copy feeds
@@ -800,15 +858,12 @@ fn run(args: &[String]) -> Result<(), String> {
                     passthrough.push(format!("-Wl,--icf={}", mode));
                 } else if let Some(rest) = a.strip_prefix("-u") {
                     let sym = if rest.is_empty() {
-                        i += 1;
-                        args.get(i).cloned().unwrap_or_default()
+                        required_arg(a, args, &mut i, "-u needs a symbol")?
                     } else {
                         rest.to_string()
                     };
-                    if !sym.is_empty() {
-                        undefined_symbols.push(sym.clone());
-                        passthrough.push(format!("-Wl,-u,{}", sym));
-                    }
+                    undefined_symbols.push(sym.clone());
+                    passthrough.push(format!("-Wl,-u,{sym}"));
                 } else if a.starts_with("-rpath-link") || a.starts_with("--rpath-link") {
                     // Search path for the DT_NEEDED dependencies of input
                     // shared objects.  lccc-ld never loads indirect
@@ -816,25 +871,19 @@ fn run(args: &[String]) -> Result<(), String> {
                     // shared-object undefined check), so it cannot change
                     // the output; consume the value so it is not mistaken
                     // for an input file.
-                    let _ = two_arg(a, args, &mut i);
+                    let _ = required_arg(a, args, &mut i, "-rpath-link needs a directory")?;
                 } else if let Some(rest) = a.strip_prefix("-rpath=") {
-                    passthrough.push(format!("-Wl,-rpath={}", rest));
+                    if rest.is_empty() {
+                        return Err("-rpath needs a directory".into());
+                    }
+                    passthrough.push(format!("-Wl,-rpath={rest}"));
                 } else if a == "-rpath" {
-                    i += 1;
-                    if let Some(p) = args.get(i) {
-                        passthrough.push(format!("-Wl,-rpath={}", p));
-                    }
+                    let path = required_arg(a, args, &mut i, "-rpath needs a directory")?;
+                    passthrough.push(format!("-Wl,-rpath={path}"));
                 } else if a.starts_with("-soname") || a.starts_with("--soname") {
-                    let val = if let Some(eq) = a.split_once('=') {
-                        eq.1.to_string()
-                    } else {
-                        i += 1;
-                        args.get(i).cloned().unwrap_or_default()
-                    };
-                    if !val.is_empty() {
-                        soname = Some(val.clone());
-                        passthrough.push(format!("-Wl,-soname,{}", val));
-                    }
+                    let val = required_arg(a, args, &mut i, "-soname needs a name")?;
+                    soname = Some(val.clone());
+                    passthrough.push(format!("-Wl,-soname,{val}"));
                 } else if a.starts_with("--build-id") {
                     let style_opt = a.split_once('=').map(|(_, v)| v);
                     build_id_style = lccc::linker_entry::BuildIdStyle::parse(true, style_opt)?;
@@ -844,25 +893,16 @@ fn run(args: &[String]) -> Result<(), String> {
                         "-Wl,--build-id".to_string()
                     });
                 } else if a.starts_with("--dynamic-list") {
-                    let val = two_arg(a, args, &mut i);
-                    if val.is_empty() {
-                        return Err("--dynamic-list needs a file path".into());
-                    }
+                    let val = required_arg(a, args, &mut i, "--dynamic-list needs a file path")?;
                     passthrough.push(format!("-Wl,--dynamic-list={val}"));
                 } else if a.starts_with("--image-base") {
-                    let val = two_arg(a, args, &mut i);
-                    if val.is_empty() {
-                        return Err("--image-base needs an address".into());
-                    }
+                    let val = required_arg(a, args, &mut i, "--image-base needs an address")?;
                     passthrough.push(format!("-Wl,--image-base={val}"));
                 } else if a.starts_with("--pack-dyn-relocs") {
-                    let val = two_arg(a, args, &mut i);
-                    if val.is_empty() {
-                        return Err("--pack-dyn-relocs needs a value".into());
-                    }
+                    let val = required_arg(a, args, &mut i, "--pack-dyn-relocs needs a value")?;
                     passthrough.push(format!("-Wl,--pack-dyn-relocs={val}"));
                 } else if a.starts_with("--oformat") {
-                    let val = two_arg(a, args, &mut i);
+                    let val = required_arg(a, args, &mut i, "--oformat needs a format")?;
                     match val.as_str() {
                         "binary" => {
                             oformat_binary = true;
@@ -878,25 +918,11 @@ fn run(args: &[String]) -> Result<(), String> {
                 } else if a.starts_with("--exclude-libs") {
                     // Forward to the shared pipeline, normalising the
                     // two-argument form to the joined one.
-                    let val = if let Some((_, v)) = a.split_once('=') {
-                        v.to_string()
-                    } else {
-                        i += 1;
-                        args.get(i).cloned().unwrap_or_default()
-                    };
-                    if !val.is_empty() {
-                        passthrough.push(format!("-Wl,--exclude-libs={}", val));
-                    }
+                    let val = required_arg(a, args, &mut i, "--exclude-libs needs a list")?;
+                    passthrough.push(format!("-Wl,--exclude-libs={val}"));
                 } else if a.starts_with("--version-script") {
-                    let val = if let Some(eq) = a.split_once('=') {
-                        eq.1.to_string()
-                    } else {
-                        i += 1;
-                        args.get(i).cloned().unwrap_or_default()
-                    };
-                    if !val.is_empty() {
-                        passthrough.push(format!("-Wl,--version-script={}", val));
-                    }
+                    let val = required_arg(a, args, &mut i, "--version-script needs a file path")?;
+                    passthrough.push(format!("-Wl,--version-script={val}"));
                 } else if a.starts_with("--hash-style") || a.starts_with("-hash-style") {
                     // Implemented: `gnu`, `sysv` and `both` all produce the
                     // matching `.gnu.hash` / `.hash` sections and DT tags.
@@ -905,16 +931,8 @@ fn run(args: &[String]) -> Result<(), String> {
                     // Forwarded so `parse_linker_args` sees it; this used to be
                     // swallowed with a "not implemented" warning, which made
                     // `--hash-style` a no-op no matter what the emitter could do.
-                    if let Some((_, v)) = a.split_once('=') {
-                        if !v.is_empty() {
-                            passthrough.push(format!("--hash-style={v}"));
-                        }
-                    } else {
-                        i += 1;
-                        if let Some(v) = args.get(i) {
-                            passthrough.push(format!("--hash-style={v}"));
-                        }
-                    }
+                    let value = required_arg(a, args, &mut i, "--hash-style needs a value")?;
+                    passthrough.push(format!("--hash-style={value}"));
                 } else if let Some(kw) = a.strip_prefix("-z") {
                     // Joined form `-z<kw>`: GNU ld accepts it exactly like
                     // `-z <kw>`, so it funnels through the same handler as
@@ -945,6 +963,13 @@ fn run(args: &[String]) -> Result<(), String> {
                     // accepted-but-not-implemented diagnostics above.
                     || a == "--no-undefined-version"
                 {
+                    // GNU ld accepts the explicitly joined empty spelling
+                    // `--sort-section=` (unlike the bare two-argument form).
+                    // Treat it as a supplied value and retain the warning that
+                    // section sorting itself is not implemented.
+                    if a == "--sort-section" {
+                        let _ = required_arg(a, args, &mut i, "--sort-section needs a value")?;
+                    }
                     // Accepted but NOT implemented.  These change the image
                     // (or a diagnostic the user asked for), so ignoring them
                     // silently is worse than saying so: the caller believes it
@@ -1348,7 +1373,57 @@ fn run(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::handle_z_keyword;
+    use super::{expand_response_files, handle_z_keyword};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn response_test_dir() -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "lccc-ld-response-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn nested_response_files_expand_in_place_and_keep_quoted_tokens() {
+        let dir = response_test_dir();
+        let inner = dir.join("inner.rsp");
+        let outer = dir.join("outer.rsp");
+        std::fs::write(&inner, "'' 'two words' \"\" tail\n").unwrap();
+        std::fs::write(&outer, format!("before @{} after\n", inner.display())).unwrap();
+        let actual =
+            expand_response_files(&[format!("@{}", outer.display()), "last".into()]).unwrap();
+        assert_eq!(
+            actual,
+            ["before", "", "two words", "", "tail", "after", "last"]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn response_file_cycles_fail_at_the_bfd_expansion_limit() {
+        let dir = response_test_dir();
+        let cycle = dir.join("cycle.rsp");
+        std::fs::write(&cycle, format!("@{}\n", cycle.display())).unwrap();
+        let error = expand_response_files(&[format!("@{}", cycle.display())]).unwrap_err();
+        assert_eq!(error, "too many @-files encountered");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_response_file_is_left_for_input_diagnostics() {
+        let dir = response_test_dir();
+        let missing = format!("@{}", dir.join("missing.rsp").display());
+        assert_eq!(
+            expand_response_files(std::slice::from_ref(&missing)).unwrap(),
+            [missing]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// Space and joined `-z` spellings share one forwarding path; the shared
     /// linker-argument parser owns validation and page-size resolution.

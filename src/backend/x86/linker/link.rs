@@ -374,7 +374,9 @@ pub fn link_builtin(
     }
 
     phase!("load-inputs");
-    // Before the field moves below partially move `parsed_args`.
+    // Resolve the chosen/default ABI interpreter before the field moves below
+    // partially move `parsed_args`; `None` represents --no-dynamic-linker.
+    let interpreter = parsed_args.requested_interpreter(INTERP)?;
     let requested_dyn_flags = parsed_args.requested_dyn_flags();
     let layout_opts = super::types::EmitLayoutOpts {
         page_size: parsed_args.resolved_page_size(super::types::PAGE_SIZE)?,
@@ -978,21 +980,6 @@ pub fn link_builtin(
     let local_ifuncs = collect_local_ifuncs(&objects, &dead_sections);
 
     phase!("ifunc");
-    // Emit executable.  The target ABI interpreter is the default, but a
-    // caller may select a staging/sysroot loader with GNU ld's
-    // --dynamic-linker spelling.  Materialise a NUL-terminated copy once so
-    // layout, PT_INTERP, and .interp cannot disagree about its length.
-    let interpreter = if let Some(path) = parsed_args.dynamic_linker.as_deref() {
-        if path.as_bytes().contains(&0) || path.is_empty() {
-            return Err("invalid --dynamic-linker path".into());
-        }
-        let mut bytes = path.as_bytes().to_vec();
-        bytes.push(0);
-        bytes
-    } else {
-        INTERP.to_vec()
-    };
-
     report_exec_stack_inputs(
         &objects,
         linker_common::stack_note::ExecstackOptions {
@@ -1006,7 +993,7 @@ pub fn link_builtin(
     // Emit executable
     let r = emit_executable(
         &objects,
-        &interpreter,
+        interpreter.as_deref(),
         &mut globals,
         &mut output_sections,
         &section_map,
@@ -1036,6 +1023,9 @@ pub fn link_builtin(
         parsed_args.version_script.as_deref(),
         is_pie,
         parsed_args.strip_all,
+        parsed_args.discard_all,
+        parsed_args.discard_temporary,
+        parsed_args.no_ld_generated_unwind_info,
         &local_ifuncs,
         parsed_args.hash_style,
         &pending_defsyms,
@@ -1463,6 +1453,9 @@ pub fn link_shared(
         &exclude_libs,
         parsed.map_path.as_deref(),
         &pending_defsyms,
+        parsed.discard_all,
+        parsed.discard_temporary,
+        parsed.no_ld_generated_unwind_info,
         &layout_opts,
     )
 }

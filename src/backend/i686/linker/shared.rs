@@ -738,9 +738,38 @@ pub(super) fn emit_shared_library_32(
     // The merged GNU property note, covered by PT_GNU_PROPERTY too.
     let property_note = super::sections::property_note_extent(inputs, section_map, note_sec_idx);
     let eh_frame_sec_idx = section_name_to_idx.get(".eh_frame").copied();
-    let fde_count = eh_frame_sec_idx.map_or(0, |i| {
+    let input_fde_count = eh_frame_sec_idx.map_or(0, |i| {
         linker_common::count_eh_frame_fdes(&output_sections[i].data)
     });
+    let generate_plt_fde = !opts.no_ld_generated_unwind_info
+        && !plt_names.is_empty()
+        && input_fde_count > 0
+        && eh_frame_sec_idx.is_some();
+    let eh_frame_original_size = match (generate_plt_fde, eh_frame_sec_idx) {
+        (true, Some(idx)) => {
+            let data = &mut output_sections[idx].data;
+            let original_size = data.len();
+            let section_size = u64::try_from(original_size)
+                .map_err(|_| ".eh_frame size exceeds addressable memory")?;
+            let reservation_size = linker_common::x86_plt_fde_reservation_size(
+                std::iter::once(data.as_slice()),
+                section_size,
+                false,
+            );
+            let reserved_size = original_size
+                .checked_add(reservation_size)
+                .ok_or(".eh_frame PLT-FDE size overflow")?;
+            data.resize(reserved_size, 0);
+            Some(original_size)
+        }
+        _ => None,
+    };
+    let fde_count = input_fde_count
+        + if eh_frame_original_size.is_some() {
+            1
+        } else {
+            0
+        };
     let eh_frame_hdr_size = if fde_count > 0 {
         (12 + 8 * fde_count) as u32
     } else {
@@ -942,6 +971,17 @@ pub(super) fn emit_shared_library_32(
         &mut vaddr,
         4,
     );
+    if let (Some(idx), Some(original_size)) = (eh_frame_sec_idx, eh_frame_original_size) {
+        let sec = &mut output_sections[idx];
+        linker_common::append_x86_plt_fde(
+            &mut sec.data,
+            original_size,
+            u64::from(sec.addr),
+            u64::from(plt_vaddr),
+            u64::from(plt_total_size),
+            false,
+        )?;
+    }
     file_offset = align_up(file_offset, 4);
     vaddr = align_up(vaddr, 4);
     let eh_frame_hdr_offset = file_offset;
@@ -1659,6 +1699,8 @@ pub(super) fn emit_shared_library_32(
             section_name_to_idx,
             &shdrs,
             tls_addr,
+            opts.discard_all,
+            opts.discard_temporary,
         )
     });
     let file_end = symbols

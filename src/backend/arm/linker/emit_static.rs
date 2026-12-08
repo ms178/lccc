@@ -22,6 +22,8 @@ pub(super) fn emit_executable(
     output_path: &str,
     pending_defsyms: &[(String, String, usize)],
     strip_all: bool,
+    discard_all: bool,
+    discard_temporary: bool,
 ) -> Result<(), String> {
     if std::env::var("LINKER_DEBUG").is_ok() {
         lccc::cli::stderr_line(format_args!("output sections:"));
@@ -900,6 +902,8 @@ pub(super) fn emit_executable(
             section_map,
             output_sections,
             &headers,
+            discard_all,
+            discard_temporary,
         )
     });
     shdr::append_section_headers(&mut out, &headers, syms.as_deref())?;
