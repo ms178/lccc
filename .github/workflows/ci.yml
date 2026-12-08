@@ -2430,6 +2430,31 @@ jobs:
           python3 tests/linker/run_linker_tests.py \
             --lccc target/fastbuild/lccc --strict -v \
             --json "$RUNNER_TEMP/linker-results.json"
+    - name: Surface linker test failures in Checks
+      if: always()
+      env:
+        LCCC_LINKER_RESULTS: ${{ runner.temp }}/linker-results.json
+      run: |
+        python3 - <<'PY'
+        import json
+        import os
+        import sys
+
+        path = os.environ["LCCC_LINKER_RESULTS"]
+        try:
+            with open(path, encoding="utf-8") as f:
+                rows = json.load(f)
+        except Exception as exc:
+            message = f"linker test result JSON unavailable: {type(exc).__name__}: {exc}"
+            print("::error title=Linker suite diagnostics::" + message.replace("%", "%25"))
+            sys.exit(0)  # The test step already owns the failure status.
+
+        for row in rows:
+            if row.get("status") in ("FAIL", "WARN", "SKIP"):
+                message = f"{row.get('status')} {row.get('name')}: {row.get('detail') or 'no detail'}"
+                message = message.replace("%", "%25").replace(chr(13), "%0D").replace(chr(10), "%0A")
+                print("::error title=Linker suite case::" + message)
+        PY
     needs:
     - build
   backend-b:

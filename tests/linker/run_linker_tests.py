@@ -14319,7 +14319,17 @@ def main():
     for e in registry:
         if not e.selected(args):
             continue
-        out = e.runner()
+        try:
+            out = e.runner()
+        except Exception as exc:
+            # A subprocess timeout or an unexpected harness exception must not
+            # escape before the result JSON and GitHub annotation are written.
+            # Name the registered group as well as the exception so CI can
+            # report the failure even when raw runner logs are unavailable.
+            group = ", ".join(e.names)
+            name = e.names[0] if e.names else "linker_harness"
+            out = Result(name, "FAIL",
+                         f"test runner raised {type(exc).__name__}: {exc}; group: {group}")
         out = out if isinstance(out, list) else [out]
         # A declared test its runner silently did not report (an optional
         # tool was missing, a reference link failed) did not run: that is a
