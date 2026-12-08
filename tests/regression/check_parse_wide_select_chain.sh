@@ -1,20 +1,25 @@
 #!/usr/bin/env bash
-# Regression gate for the reduced ICU parseDate select chain.
+# Regression gate for reduced parser sentinel/select chains.
 #
-# The local CVP rewrite proves that the U16 modular range guard and the wide
-# subtraction describe the same nonnegative value, folds the redundant
-# `r > -1`, then removes the false-arm select from an add whose result is only
-# observed on the matching true edge.  This gate pins both the generated shape
-# and exhaustive runtime parity; -fwrapv makes the signed prefix addition's
+# CVP proves the modular U16 and U32 range guards describe the same
+# nonnegative value as their wider subtraction, folds the redundant `r > -1`,
+# then removes the false-arm select from an add whose result is observed only
+# on the matching true edge. This gate pins generated shape and runtime parity
+# against independent compilers; it exhausts U16, covers U32 wrap boundaries
+# plus deterministic random samples, and uses -fwrapv to make signed-prefix
 # wrap behavior explicit at INT_MIN/INT_MAX.
 set -euo pipefail
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 CCC=${CCC:-$root/target/fastbuild/lccc}
+CCC_I686=${CCC_I686:-}
+CCC_ARM=${CCC_ARM:-}
+CCC_RISCV=${CCC_RISCV:-}
 GCC=${GCC:-gcc-16}
 CLANG=${CLANG:-clang-23}
 ICX=${ICX:-}
 SRC=$root/tests/regression/parse_wide_select_chain.c
+CROSS_SRC=$root/tests/regression/parse_wide_u32_shape.c
 FLAGS_FILE=$root/tests/regression/parse_wide_select_chain.flags
 read -r -a FLAGS < "$FLAGS_FILE"
 [[ ${#FLAGS[@]} -gt 0 ]] || { echo "parse_wide gate: no flags in $FLAGS_FILE" >&2; exit 1; }
@@ -40,6 +45,17 @@ if [[ -n $ICX ]]; then
         echo "parse_wide gate: expected ICX 2026.2, got: $icx_first_line" >&2
         exit 1
     fi
+fi
+
+cross_names=(i686 arm riscv)
+cross_compilers=("$CCC_I686" "$CCC_ARM" "$CCC_RISCV")
+if [[ ${LCCC_REQUIRE_CROSS_TARGETS:-0} == 1 ]]; then
+    for i in "${!cross_names[@]}"; do
+        [[ -n ${cross_compilers[i]} && -x ${cross_compilers[i]} ]] || {
+            echo "parse_wide gate: required ${cross_names[i]} compiler is missing: ${cross_compilers[i]}" >&2
+            exit 1
+        }
+    done
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/lccc-parse-wide.XXXXXX")
@@ -118,6 +134,21 @@ if sentinel_cmp.search("\n".join(enabled_wide)):
 if not sentinel_cmp.search("\n".join(disabled_wide)):
     raise SystemExit("parse_wide gate: CVP-off control did not retain the sentinel comparison")
 
+# The U32 case exercises the generic rule without an intermediate
+# zero-extension: `delta` itself is the unsigned comparison operand, while
+# the selected value is computed in I64.
+enabled_u32 = body(sys.argv[1], "parse_wide_u32")
+disabled_u32 = body(sys.argv[2], "parse_wide_u32")
+if len(enabled_u32) >= len(disabled_u32):
+    raise SystemExit(
+        "parse_wide_u32 gate: expected shorter code with CVP "
+        f"({len(enabled_u32)} vs {len(disabled_u32)} instructions)"
+    )
+if sentinel_cmp.search("\n".join(enabled_u32)):
+    raise SystemExit("parse_wide_u32 gate: redundant sentinel comparison survived")
+if not sentinel_cmp.search("\n".join(disabled_u32)):
+    raise SystemExit("parse_wide_u32 gate: CVP-off control lost the sentinel comparison")
+
 # The second function isolates `select(c, x + select(c, a, b), other)` so its
 # improvement cannot be attributed to the implied-comparison fold above.
 enabled_add = body(sys.argv[1], "same_condition_select_add")
@@ -132,10 +163,71 @@ print(
     f"{len(disabled_wide)}; redundant sentinel compare removed"
 )
 print(
+    f"parse_wide_u32 shape: CVP {len(enabled_u32)} instructions, "
+    f"CVP-off {len(disabled_u32)}; redundant sentinel compare removed"
+)
+print(
     f"same-condition select/add shape: CVP {len(enabled_add)} instructions, "
     f"CVP-off {len(disabled_add)}; inner select removed"
 )
 PY
+
+for i in "${!cross_names[@]}"; do
+    target=${cross_names[i]}
+    compiler=${cross_compilers[i]}
+    [[ -n $compiler ]] || continue
+    if [[ ! -x $compiler && $compiler != /* ]]; then
+        compiler=$root/$compiler
+    fi
+    [[ -x $compiler ]] || {
+        echo "parse_wide gate: ${target} compiler is not executable: $compiler" >&2
+        exit 1
+    }
+    "$compiler" -O2 -S "$CROSS_SRC" -o "$work/$target-enabled.s"
+    env CCC_DISABLE_PASSES=cvp "$compiler" -O2 -S "$CROSS_SRC" \
+        -o "$work/$target-disabled.s"
+    python3 - "$target" "$work/$target-enabled.s" "$work/$target-disabled.s" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+
+def body(path: str) -> list[str]:
+    lines = Path(path).read_text().splitlines()
+    label = re.compile(r"^parse_wide_u32_shape:")
+    size = re.compile(r"^\s*\.size\s+parse_wide_u32_shape\b")
+    inside = False
+    out: list[str] = []
+    for line in lines:
+        if label.match(line):
+            inside = True
+            continue
+        if inside and size.match(line):
+            break
+        if not inside:
+            continue
+        text = line.split("#", 1)[0].strip()
+        if not text or text.startswith(".") or text.endswith(":"):
+            continue
+        out.append(text)
+    if not out:
+        raise SystemExit(f"{path}: parse_wide_u32_shape body missing")
+    return out
+
+
+enabled = body(sys.argv[2])
+disabled = body(sys.argv[3])
+if len(enabled) >= len(disabled):
+    raise SystemExit(
+        f"{sys.argv[1]} parse_wide_u32_shape: CVP did not shorten code "
+        f"({len(enabled)} vs {len(disabled)} instructions)"
+    )
+print(
+    f"{sys.argv[1]} parse_wide_u32_shape: CVP {len(enabled)} instructions, "
+    f"CVP-off {len(disabled)}"
+)
+PY
+done
 
 printf 'parse_wide parity: PASS (GCC 16.2.0, Clang 23.1.7, LCCC enabled and CVP-off'
 if [[ -n $ICX ]]; then
