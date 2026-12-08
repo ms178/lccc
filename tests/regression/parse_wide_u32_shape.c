@@ -10,3 +10,14 @@ __attribute__((noinline, used)) i64 parse_wide_u32_shape(u32 ch, i64 prefix) {
     i64 selected = delta < 10u ? wide : -1;
     return selected > -1 ? prefix + selected : -1;
 }
+
+int main(void) {
+    const i64 min = (-9223372036854775807LL - 1LL);
+    if (parse_wide_u32_shape(0u, min) != -1) return 1;
+    if (parse_wide_u32_shape(47u, min) != -1) return 2;
+    if (parse_wide_u32_shape(48u, min) != min) return 3;
+    if (parse_wide_u32_shape(57u, 0) != 9) return 4;
+    if (parse_wide_u32_shape(58u, 0) != -1) return 5;
+    if (parse_wide_u32_shape(4294967295u, 0) != -1) return 6;
+    return 0;
+}
