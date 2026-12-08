@@ -4631,8 +4631,26 @@ fn cmp_against_const(
 /// The rewrite in `simplify_cmp` and the reader census in
 /// [`casts_dying_under_narrowing`] both decide through this one predicate.
 fn narrow_cast_cmp(op: IrCmpOp, c: i64, cast: &CastDef, ty: IrType) -> Option<(IrConst, IrType)> {
+    if cast.to_ty != ty || !cast.from_ty.is_integer() || !ty.is_integer() {
+        return None;
+    }
+    if cast.from_ty.size() == ty.size() {
+        // A same-width cast between DIFFERENT integer types (signedness only) is
+        // a pure reinterpretation of the source's bits. The compare already reads
+        // those bits at `ty`, so `Cmp(op, ty, cast(x), C)` is `Cmp(op, ty, x, C)`
+        // for every predicate, with no order or range condition. An identity
+        // "cast" is not this case: it is a copy, owned by copy propagation, and
+        // the zero-extension census expects it to stay as it is.
+        if cast.from_ty == ty {
+            return None;
+        }
+        // A loop's `(signed char)c < 0` is this shape: the `movsbl` that
+        // defined the byte's signed home was overhead for a compare that reads
+        // only the byte's low bits (ab_loop: 20 -> 17 instructions, GCC 21).
+        return Some((int_const_of_type(ty, c)?, ty));
+    }
     let narrow_ty = cast.from_ty;
-    if cast.to_ty != ty || !narrow_ty.is_integer() || narrow_ty.size() >= ty.size() {
+    if narrow_ty.size() >= ty.size() {
         return None;
     }
     let bits = narrow_ty.size() * 8;
@@ -13732,8 +13750,22 @@ mod exact_product_half_tests {
                 IrCmpOp::Slt,
                 Want::Narrow(IrCmpOp::Slt, IrType::I8),
             ),
-            // A same-width cast keeps the sign bit: no constant, no narrowing.
-            (IrType::U32, IrType::I32, IrCmpOp::Slt, Want::Unchanged),
+            // A same-width cast is a reinterpretation of the same bits, and the
+            // compare still reads them at `I32`: `Cmp(Slt, I32, x, 0)`. (This case
+            // used to pin `Unchanged`; the rule now narrows same-width casts too.)
+            (
+                IrType::U32,
+                IrType::I32,
+                IrCmpOp::Slt,
+                Want::Narrow(IrCmpOp::Slt, IrType::I32),
+            ),
+            // The `utf8_tgt` shape: a byte compared as a signed byte.
+            (
+                IrType::U8,
+                IrType::I8,
+                IrCmpOp::Slt,
+                Want::Narrow(IrCmpOp::Slt, IrType::I8),
+            ),
             // Without an extension there is nothing to prove about the signed
             // question at the operand's own width.
             (IrType::U8, IrType::U8, IrCmpOp::Slt, Want::Unchanged),
