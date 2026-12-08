@@ -43,6 +43,19 @@ range fact, for one removed sign extension. Rejected.
 The `utf8_tgt` gap therefore remains: `movsbl` is present and the count is 6
 against Clang's 5. The gap is documented, not claimed closed.
 
+Status recheck (2026-12-06, HEAD `9d8c40c3a`): the count is still 6, the
+assembly is `movsbl %dil,%esi; andl $63,%edi; cmpb $-64,%sil; movl $0,%eax;
+cmovl`. The compare reads the copy in `%sil` because `andl` overwrites `%edi`
+first. Two constraints for any backend route:
+
+* A compare that reads the source byte directly must keep the source live until
+  that compare. Otherwise it reads the masked value. The register allocator
+  currently treats `%edi` as dead after the `andl`, so this is a liveness change,
+  not a peephole.
+* Replacing `movsbl` with a 32-bit copy keeps the instruction count at 6 by
+  construction. It changes only the extension, not the count, so it does not
+  close the gap.
+
 ## The VLA guard fix (kept)
 
 `src/driver/vla_diagnostics.rs` judged an unsigned predicate by the compare's

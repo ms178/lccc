@@ -277,6 +277,20 @@ including signed extrema under explicit `-fwrapv`. The CVP unit-test module
 
 On x86-64-v3, the U16 `parse_wide` body fell from 11 instructions with CVP
 disabled to 9 with the folds; GCC 16.2.0 emits 7 and Clang 23.1.7 emits 10.
+
+Residual gap (checked 2026-12-06 at HEAD `9d8c40c3a`, `-O2`): LCCC still emits
+9 instructions against GCC's 7. The redundant sentinel compare is gone (one
+`cmovl` remains), so the open part is two codegen differences:
+
+* `prefix + (w - 48)` is computed as a subtract and then an add, with an extra
+  `movzwl %di` copy. GCC folds the constant into one `leal -48(%rdi,%rsi)`.
+  This is add-chain constant reassociation, an IR-level fold.
+* The `uint16_t` compare widens its operand with `movzwl %dx` before `cmpl $10`.
+  GCC compares `%dx` directly with `cmpw $10`. This is the same narrow-width
+  class as the `utf8_tgt` copy (see `SAME-WIDTH-COMPARE-2026-12-08.md`).
+
+Both stay open. Neither is a one-line change, and each needs its own census and
+four-ISA evidence.
 The generalized U32→I64 witness fell from 11 to 8 LCCC instructions; GCC emits
 7 and Clang emits 10. For a freestanding U32 witness, the same CVP-on/CVP-off
 instruction counts are 41/51 on i686, 7/9 on AArch64, and 11/16 on RISC-V.

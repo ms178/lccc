@@ -773,8 +773,20 @@ impl Lowerer {
         }
     }
 
-    /// Mark the union layout under `key` as a transparent union.
+    /// Mark the union layout under `key` as a transparent union, if GCC keeps
+    /// the attribute on it: the first member must have the union's machine
+    /// mode. Sema applies the same test before it warns, so the ABI here agrees
+    /// with the diagnostic.
     fn mark_transparent_layout(&mut self, key: &str) {
+        let admitted = {
+            let layouts = self.types.borrow_struct_layouts();
+            layouts
+                .get(key)
+                .is_some_and(|layout| layout.transparent_union_admits_first_member(&*layouts))
+        };
+        if !admitted {
+            return;
+        }
         if let Some(layout) = self.types.borrow_struct_layouts_mut().get_mut(key) {
             Rc::make_mut(layout).is_transparent_union = true;
         }

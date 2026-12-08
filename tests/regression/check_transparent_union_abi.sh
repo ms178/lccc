@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# Cross-compiler ABI for GCC `transparent_union` parameters with an aggregate
-# first member. A transparent union is passed exactly as its first member, so
-# its eightbyte classes come from that member alone: `union { struct { float a,
-# b; } s; void *p; }` is one SSE eightbyte, not the INTEGER a merge of all
-# members gives. The fixture (transparent_union_abi_cases.c) is built once as
-# the caller and once as the callee; the gate links each caller against each
-# callee across the three compiler pairs (lccc:lccc, lccc:gcc, gcc:lccc), plus
-# gcc:gcc as the oracle that proves the fixture itself is valid.
+# Cross-compiler ABI for GCC `transparent_union` parameters. Two fixtures:
+#
+# * transparent_union_abi_cases.c: shapes GCC keeps transparent. A transparent
+#   union is passed exactly as its first member, so its eightbyte classes come
+#   from that member alone: `union { struct { float a, b; } s; void *p; }` is one
+#   SSE eightbyte, not the INTEGER a merge of all members gives.
+# * transparent_union_rejected_abi_cases.c: shapes GCC REJECTS (it warns and
+#   passes an ordinary union). lccc must drop the attribute there too, or its
+#   double-first union is passed in SSE where GCC passes INTEGER.
+#
+# Each fixture is built once as the caller and once as the callee; the gate links
+# each caller against each callee across the four compiler pairs (gcc:gcc is the
+# oracle that proves the fixture itself is valid).
 #
 # Host capability is decided the same way as check_aggregate_call_abi.sh: -m32
 # runs only where the host can execute i386 binaries, and an unmeasured leg is
@@ -22,7 +27,12 @@ command -v "$GCC" >/dev/null
 command -v timeout >/dev/null
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-SRC=$ROOT/tests/regression/transparent_union_abi_cases.c
+# name and extra flags. "-" means none. The rejected fixture compiles with -w:
+# GCC's "cannot be made transparent" warning is the outcome it tests.
+FIXTURES=(
+    "transparent_union_abi_cases.c -"
+    "transparent_union_rejected_abi_cases.c -w"
+)
 printf 'int main(void) { return 0; }\n' >"$WORK/preflight.c"
 
 source "$ROOT/tests/regression/i386_exec.sh"
@@ -31,7 +41,7 @@ i386_cap=$(i386_capability "$GCC")
 
 OPTS=(-O0 -O1 -O2 -O3 -Os)
 PAIRS=(gcc:gcc lccc:lccc lccc:gcc gcc:lccc)
-PER_MODE=$(( ${#OPTS[@]} * ${#PAIRS[@]} ))
+PER_MODE=$(( ${#OPTS[@]} * ${#PAIRS[@]} * ${#FIXTURES[@]} ))
 count=0
 unmeasured=0
 for bits in -m64 -m32; do
@@ -57,28 +67,35 @@ for bits in -m64 -m32; do
     fi
     run_legs=0
     [[ $mode_cap == run ]] && run_legs=1
-    for opt in "${OPTS[@]}"; do
-        for key in gcc lccc; do
-            cc=$GCC; [[ $key != lccc ]] || cc=$CCC
-            timeout "$TIMEOUT" "$cc" "$bits" "$opt" -std=gnu17 -DCALLER_ONLY -c "$SRC" -o "$WORK/$key-caller.o"
-            timeout "$TIMEOUT" "$cc" "$bits" "$opt" -std=gnu17 -DCALLEE_ONLY -c "$SRC" -o "$WORK/$key-callee.o"
+    for entry in "${FIXTURES[@]}"; do
+        name=${entry%% *}
+        flags=${entry#* }
+        SRC=$ROOT/tests/regression/$name
+        extra=()
+        [[ $flags == - ]] || extra=("$flags")
+        for opt in "${OPTS[@]}"; do
+            for key in gcc lccc; do
+                cc=$GCC; [[ $key != lccc ]] || cc=$CCC
+                timeout "$TIMEOUT" "$cc" "$bits" "$opt" ${extra[@]+"${extra[@]}"} -std=gnu17 -DCALLER_ONLY -c "$SRC" -o "$WORK/$key-caller.o"
+                timeout "$TIMEOUT" "$cc" "$bits" "$opt" ${extra[@]+"${extra[@]}"} -std=gnu17 -DCALLEE_ONLY -c "$SRC" -o "$WORK/$key-callee.o"
+            done
+            for pair in "${PAIRS[@]}"; do
+                caller=${pair%:*}; callee=${pair#*:}
+                timeout "$TIMEOUT" "$GCC" "$bits" "$WORK/$caller-caller.o" "$WORK/$callee-callee.o" -o "$WORK/mixed"
+                if [[ $run_legs == 0 ]]; then
+                    # The mixed link is still an assertion; the value is what this
+                    # host cannot judge.
+                    unmeasured=$((unmeasured + 1))
+                    continue
+                fi
+                if ! timeout "$TIMEOUT" "$WORK/mixed"; then
+                    echo "FAIL $bits $name $opt caller=$caller callee=$callee" >&2
+                    exit 1
+                fi
+                count=$((count + 1))
+            done
+            [[ $run_legs == 1 ]] && printf 'PASS %s %s %s (gcc:gcc oracle, lccc:lccc, lccc:gcc, gcc:lccc)\n' "$bits" "$name" "$opt"
         done
-        for pair in "${PAIRS[@]}"; do
-            caller=${pair%:*}; callee=${pair#*:}
-            timeout "$TIMEOUT" "$GCC" "$bits" "$WORK/$caller-caller.o" "$WORK/$callee-callee.o" -o "$WORK/mixed"
-            if [[ $run_legs == 0 ]]; then
-                # The mixed link is still an assertion; the value is what this
-                # host cannot judge.
-                unmeasured=$((unmeasured + 1))
-                continue
-            fi
-            if ! timeout "$TIMEOUT" "$WORK/mixed"; then
-                echo "FAIL $bits $opt caller=$caller callee=$callee" >&2
-                exit 1
-            fi
-            count=$((count + 1))
-        done
-        [[ $run_legs == 1 ]] && printf 'PASS %s %s (gcc:gcc oracle, lccc:lccc, lccc:gcc, gcc:lccc)\n' "$bits" "$opt"
     done
     if [[ $run_legs == 0 ]]; then
         printf '%s %s: mixed pairs linked, %d executions unmeasurable (host cannot run 32-bit binaries)\n' \
