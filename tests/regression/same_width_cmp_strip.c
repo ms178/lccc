@@ -1,12 +1,16 @@
-/* Same-width integer reinterpretation under a compare.
+/* Same-width integer reinterpretation under a compare: a correctness oracle.
  *
- * `(int8_t)b < -64` compares the byte's own bits (cmpb), with no movsbl whose
- * only reader is the compare. The rewrite must keep every predicate's answer
- * on every bit pattern, with the constant on either side of the operator, and
- * when the cast is ALSO read elsewhere (so it stays live). The checksum covers
- * all 256 byte values, the 16-bit and 64-bit same-width cases, and both
- * orientations of the operator. GCC 16.2 and Clang 23.1.7 must print the same
- * checksum at -O0 and -O2. */
+ * `(int8_t)b < -64` on a byte `b` compares the same bits whichever signedness
+ * the compare reads. This fixture pins every predicate's answer on every bit
+ * pattern, with the constant on either side of the operator, and when the cast
+ * is ALSO read elsewhere (so it stays live). The checksum covers all 256 byte
+ * values, the 16-bit and 64-bit same-width cases, and both orientations of the
+ * operator. GCC 16.2 and Clang 23.1.7 must print the same checksum at -O0 and
+ * -O2, and lccc must match them.
+ *
+ * It does NOT assert a code shape: a same-width cast may be deleted only when
+ * the sign bit is provably clear (scripts/check_same_width_cast_range.py), so a
+ * compare of an unproven byte keeps its movsbl. */
 #include <stdint.h>
 #include <stdio.h>
 
