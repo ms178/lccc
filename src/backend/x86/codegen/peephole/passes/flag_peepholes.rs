@@ -3795,7 +3795,7 @@ mod tests {
             assert_eq!(
                 super::flags_defined_mask(op),
                 super::F_ZF | super::F_SF | super::F_PF | super::F_OF,
-                "{op} must define ZF, SF, PF and OF -- and not AF, which the                  architecture leaves undefined, and not CF, which it preserves"
+                "{op} must define ZF, SF, PF and OF -- and not AF, which the architecture leaves undefined, and not CF, which it preserves"
             );
             // The kill model still counts AF: an undefined flag is unusable
             // exactly like a redefined one.
