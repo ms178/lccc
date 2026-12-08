@@ -1,9 +1,9 @@
-/* Select emission with a register-resident true
- * value must emit `cmovcc %src, %dest` directly — no dead
- * `movq %src, %rcx` staging copy per select. Semantics checked across a
- * range incl. the aliasing case (true value in the same register as dest
- * would be, forcing the rcx path). */
-static int pick(int x) {
+/* A register-resident true value should feed `cmovcc` directly, without a
+ * redundant `movq %src, %rcx` staging copy. The runtime fixture checks the
+ * result over a range; the assembly contract is pinned by
+ * check_select_direct_cmov.sh. */
+/* Keep the select out of main so the checker can inspect this operation alone. */
+__attribute__((noinline)) static int pick(int x) {
     /* true value (x-100) computed before the select, cond uses x */
     int d = x - 100;
     return d > 0 ? d : 0;      /* max(x-100, 0) */

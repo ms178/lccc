@@ -3852,6 +3852,7 @@ jobs:
         # scripts/ci_local.sh (parity-checked).
         bash tests/regression/check_bit_select_fold.sh
         bash tests/regression/check_select_from_compare.sh
+        bash tests/regression/check_select_direct_cmov.sh
         # Constant-folded addresses must use the same emission-order gate.
         bash tests/regression/check_late_const_gep.sh
         bash tests/regression/check_vectorize_round_maps.sh
@@ -5369,6 +5370,10 @@ jobs:
         "$binary" --version | tee intel-evidence/version.txt
         "$binary" -E -dM -x c /dev/null > intel-evidence/macros.txt
         sha256sum "$binary" > intel-evidence/binary.sha256
+    - name: parseDate U16 select chain against authenticated ICX
+      run: |
+        ICX="$LCCC_ICX_BIN" LCCC_REQUIRE_ICX=1 GCC="$GCC16" CLANG="$CLANG" \
+          bash tests/regression/check_parse_wide_select_chain.sh
     - name: Affine loop proof on all targets and the exact three requested oracles
       run: |
         set -euo pipefail

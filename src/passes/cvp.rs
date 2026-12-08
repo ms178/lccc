@@ -74,6 +74,13 @@
 //! * `Switch` cases excluded by facts about the selector itself are removed.
 //!   Phi incomings survive as long as another case, the default, or asm goto
 //!   can still reach the same target from the switch's block.
+//! * A comparison of a sentinel `Select` can reuse its condition when a narrow
+//!   modular range check proves the true arm satisfies the comparison and the
+//!   false-arm constant does not.  This covers the reduced ICU `parseDate`
+//!   spelling without treating truncation as a general range fact.
+//! * An add consumed only by a `Select` can use the matching inner select's
+//!   true arm directly, since the add's false-edge result is unobserved.  This
+//!   rewrite abstains in functions with explicit trap or UBSan IR.
 //!
 //! The pass never invents values, never widens a type, and is idempotent.
 //! Pass name for `CCC_DISABLE_PASSES`: `"cvp"`.
@@ -1144,6 +1151,345 @@ fn decide_pred(stack: &[Fact], p: Pred) -> Option<bool> {
     }
 }
 
+/// Follow only value-preserving `Copy`s.  This is deliberately separate from
+/// the entry-fact copy table: callers here run before or after CVP's main walk,
+/// and must observe the current instruction stream after an in-place fold.
+fn current_copy_root(
+    func: &IrFunction,
+    defs: &FxHashMap<Value, (usize, usize)>,
+    mut value: Value,
+) -> Option<Value> {
+    for _ in 0..16 {
+        let &(bi, ii) = defs.get(&value)?;
+        match &func.blocks[bi].instructions[ii] {
+            Instruction::Copy {
+                src: Operand::Value(next),
+                ..
+            } if *next != value => value = *next,
+            _ => return Some(value),
+        }
+    }
+    None
+}
+
+/// Prove the range of the wide spelling `zext(ch) - C` when a predicate says
+/// that `zext((uint16_t)(ch - C))` lies in `[0, hi]`.
+///
+/// This is an exact modular-to-mathematical bridge only when adding the
+/// predicate's largest accepted delta back to `C` stays inside the U16 ring.
+/// Then `ch` is in `[C, C + hi]`, no U16 wrap occurred, and the wide
+/// subtraction is exactly the nonnegative delta. A wrapped interval, a
+/// sign-extension, mismatched bases/constants, or any other arithmetic shape
+/// declines; no source-language no-overflow assumption is inferred.
+fn wide_sub_range_from_u16_delta(
+    func: &IrFunction,
+    defs: &FxHashMap<Value, (usize, usize)>,
+    tested: Pred,
+    result: Operand,
+    result_ty: IrType,
+) -> Option<Set> {
+    if tested.bits != 32 || result_ty != IrType::I32 {
+        return None;
+    }
+    let &(test_b, test_i) = defs.get(&tested.value)?;
+    let Instruction::Cast {
+        src: Operand::Value(delta),
+        from_ty: IrType::U16,
+        to_ty: IrType::I32,
+        ..
+    } = &func.blocks[test_b].instructions[test_i]
+    else {
+        return None;
+    };
+    let &(delta_b, delta_i) = defs.get(delta)?;
+    let Instruction::BinOp {
+        op: IrBinOp::Sub,
+        lhs: Operand::Value(base),
+        rhs: Operand::Const(narrow_c),
+        ty: IrType::U16,
+        ..
+    } = &func.blocks[delta_b].instructions[delta_i]
+    else {
+        return None;
+    };
+    let offset = narrow_c.to_i128()?;
+    if !(0..=umax(16)).contains(&offset) {
+        return None;
+    }
+
+    // The widened U16 operand can also be compared with a signed predicate:
+    // its actual domain is still [0, 65535], so intersect that domain with the
+    // predicate's truth set before deriving `hi`.
+    let u16_domain = vec![(0, umax(16))];
+    let accepted = intersect(&truth_set(tested.op, tested.c, tested.bits), &u16_domain);
+    let &[(0, hi)] = accepted.as_slice() else {
+        return None;
+    };
+    if offset.checked_add(hi).is_none_or(|last| last > umax(16)) {
+        return None;
+    }
+
+    let Operand::Value(result) = result else {
+        return None;
+    };
+    let &(result_b, result_i) = defs.get(&result)?;
+    let Instruction::BinOp {
+        op: IrBinOp::Sub,
+        lhs: Operand::Value(wide_base),
+        rhs: Operand::Const(wide_c),
+        ty: IrType::I32,
+        ..
+    } = &func.blocks[result_b].instructions[result_i]
+    else {
+        return None;
+    };
+    if wide_c.to_i128()? != offset {
+        return None;
+    }
+    let &(cast_b, cast_i) = defs.get(wide_base)?;
+    let Instruction::Cast {
+        src: Operand::Value(wide_base),
+        from_ty: IrType::U16,
+        to_ty: IrType::I32,
+        ..
+    } = &func.blocks[cast_b].instructions[cast_i]
+    else {
+        return None;
+    };
+    if *wide_base != *base {
+        return None;
+    }
+    Some(vec![(0, hi)])
+}
+
+/// Return the `Select` condition when a comparison of its selected result is
+/// exactly that condition.  The reduced `parse_wide` shape is:
+///
+/// ```text
+/// delta = (uint16_t)(ch - 48)
+/// c = zext(delta) < 10
+/// r = select(c, (int)ch - 48, -1)
+/// c2 = r > -1
+/// ```
+/// On `c`, the U16 difference is in [0, 9], which also proves the wide
+/// subtraction is nonnegative; on `!c`, `r` is exactly -1.  The result is
+/// therefore `c`, without needing to materialize a second compare.  Both the
+/// true-arm interval and the false-arm constant are checked in the comparison's
+/// actual width and signedness.
+fn implied_select_comparison_condition(
+    func: &IrFunction,
+    defs: &FxHashMap<Value, (usize, usize)>,
+    compare: Pred,
+) -> Option<Operand> {
+    let &(select_b, select_i) = defs.get(&compare.value)?;
+    let Instruction::Select {
+        cond: Operand::Value(cond),
+        true_val,
+        false_val: Operand::Const(false_const),
+        ty: select_ty,
+        ..
+    } = &func.blocks[select_b].instructions[select_i]
+    else {
+        return None;
+    };
+    if bits_of(*select_ty)? != compare.bits {
+        return None;
+    }
+
+    // A comparison result is a canonical 0/1 integer; copying it through the
+    // select condition is therefore the exact truth value, not just an
+    // arbitrary nonzero integer with a different bit pattern.
+    let cond_root = current_copy_root(func, defs, *cond)?;
+    let &(cond_b, cond_i) = defs.get(&cond_root)?;
+    let Instruction::Cmp {
+        op,
+        lhs,
+        rhs,
+        ty: cond_ty,
+        ..
+    } = &func.blocks[cond_b].instructions[cond_i]
+    else {
+        return None;
+    };
+    let tested = canonical_pred(*op, lhs, rhs, *cond_ty)?;
+    let true_range = wide_sub_range_from_u16_delta(func, defs, tested, *true_val, *select_ty)?;
+
+    let false_value = to_unsigned(false_const.to_i128()?, compare.bits);
+    let compare_truth = truth_set(compare.op, compare.c, compare.bits);
+    if compare_truth
+        .iter()
+        .any(|&(lo, hi)| lo <= false_value && false_value <= hi)
+        || !is_subset(&true_range, &compare_truth)
+    {
+        return None;
+    }
+    Some(Operand::Value(*cond))
+}
+
+/// Fold `Cmp(Select(c, a, b), k)` to `Copy(c)` when the comparison is proved
+/// true for every `a` selected by `c`, and false for the constant `b`.  The
+/// local range proof is intentionally narrow and fail-closed; all other
+/// comparison/select shapes remain for the ordinary CVP and simplify rules.
+fn fold_implied_select_comparisons(func: &mut IrFunction) -> usize {
+    let defs: FxHashMap<Value, (usize, usize)> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(bi, block)| {
+            block
+                .instructions
+                .iter()
+                .enumerate()
+                .filter_map(move |(ii, inst)| inst.dest().map(|v| (v, (bi, ii))))
+        })
+        .collect();
+    let mut rewrites = Vec::new();
+    for (bi, block) in func.blocks.iter().enumerate() {
+        for (ii, inst) in block.instructions.iter().enumerate() {
+            let Instruction::Cmp {
+                dest,
+                op,
+                lhs,
+                rhs,
+                ty,
+            } = inst
+            else {
+                continue;
+            };
+            let Some(compare) = canonical_pred(*op, lhs, rhs, *ty) else {
+                continue;
+            };
+            if let Some(cond) = implied_select_comparison_condition(func, &defs, compare) {
+                rewrites.push((bi, ii, *dest, cond));
+            }
+        }
+    }
+    for (bi, ii, dest, cond) in &rewrites {
+        func.blocks[*bi].instructions[*ii] = Instruction::Copy {
+            dest: *dest,
+            src: *cond,
+        };
+    }
+    rewrites.len()
+}
+
+/// When a `Select` chooses an integer add only under the same condition that
+/// selects one of the add's operands, the other operand of that inner select
+/// is dead on the only path where the add's result is observed:
+///
+/// `select(c, x + select(c, a, b), other) == select(c, x + a, other)`.
+///
+/// The add must be the outer select's sole user and all three operations must
+/// be same-block integer operations. This changes no observable value on the
+/// false edge, where the outer select returns `other`; it neither moves nor
+/// duplicates arithmetic. A function with explicit trap/sanitizer IR declines
+/// so a cold overflow observer can never be altered.
+fn fold_same_condition_select_adds(func: &mut IrFunction) -> usize {
+    if func.blocks.iter().any(|block| {
+        matches!(block.terminator, Terminator::Trap)
+            || block.instructions.iter().any(|inst| {
+                matches!(inst, Instruction::Call { func, .. } if func.starts_with("__ubsan_handle_"))
+            })
+    }) {
+        return 0;
+    }
+
+    let mut defs: FxHashMap<Value, (usize, usize)> = FxHashMap::default();
+    let mut uses: FxHashMap<Value, usize> = FxHashMap::default();
+    for (bi, block) in func.blocks.iter().enumerate() {
+        for (ii, inst) in block.instructions.iter().enumerate() {
+            if let Some(dest) = inst.dest() {
+                defs.insert(dest, (bi, ii));
+            }
+            inst.for_each_used_value(|id| *uses.entry(Value(id)).or_default() += 1);
+        }
+        block
+            .terminator
+            .for_each_used_value(|id| *uses.entry(Value(id)).or_default() += 1);
+    }
+
+    let mut rewrites: Vec<(usize, usize, bool, Operand)> = Vec::new();
+    for (outer_b, block) in func.blocks.iter().enumerate() {
+        for (outer_i, inst) in block.instructions.iter().enumerate() {
+            let Instruction::Select {
+                cond: Operand::Value(outer_cond),
+                true_val: Operand::Value(sum),
+                ty: outer_ty,
+                ..
+            } = inst
+            else {
+                continue;
+            };
+            if uses.get(sum).copied() != Some(1) {
+                continue;
+            }
+            let outer_root = current_copy_root(func, &defs, *outer_cond);
+            let Some((sum_b, sum_i)) = defs.get(sum).copied() else {
+                continue;
+            };
+            if sum_b != outer_b || sum_i >= outer_i {
+                continue;
+            }
+            let Instruction::BinOp {
+                op: IrBinOp::Add,
+                lhs,
+                rhs,
+                ty: add_ty,
+                ..
+            } = &func.blocks[sum_b].instructions[sum_i]
+            else {
+                continue;
+            };
+            if !add_ty.is_integer() || add_ty != outer_ty {
+                continue;
+            }
+
+            for (is_rhs, operand) in [(false, lhs), (true, rhs)] {
+                let Operand::Value(inner_value) = operand else {
+                    continue;
+                };
+                let Some((inner_b, inner_i)) = defs.get(inner_value).copied() else {
+                    continue;
+                };
+                if inner_b != outer_b || inner_i >= sum_i {
+                    continue;
+                }
+                let Instruction::Select {
+                    cond: Operand::Value(inner_cond),
+                    true_val,
+                    ty: inner_ty,
+                    ..
+                } = &func.blocks[inner_b].instructions[inner_i]
+                else {
+                    continue;
+                };
+                if inner_ty != add_ty {
+                    continue;
+                }
+                let (Some(outer_root), Some(inner_root)) =
+                    (outer_root, current_copy_root(func, &defs, *inner_cond))
+                else {
+                    continue;
+                };
+                if outer_root == inner_root {
+                    rewrites.push((sum_b, sum_i, is_rhs, *true_val));
+                }
+            }
+        }
+    }
+
+    for (bi, ii, is_rhs, replacement) in &rewrites {
+        if let Instruction::BinOp { lhs, rhs, .. } = &mut func.blocks[*bi].instructions[*ii] {
+            if *is_rhs {
+                *rhs = *replacement;
+            } else {
+                *lhs = *replacement;
+            }
+        }
+    }
+    rewrites.len()
+}
+
 /// Decide the truth of a boolean operand under the active facts.
 ///
 /// `cond` values defined by a `Copy` are looked through recursively (depth
@@ -1616,11 +1962,21 @@ fn fold_terminator(
     }
 }
 
+/// Apply the local Select folds before the CFG-based CVP walk.  These need
+/// neither block count nor dominance facts; the implied comparison runs first
+/// so the add rewrite can follow its Copy back to the guard condition.
+fn fold_local_selects(func: &mut IrFunction) -> usize {
+    let mut changes = fold_implied_select_comparisons(func);
+    changes += fold_same_condition_select_adds(func);
+    changes
+}
+
 pub fn run_function_with_symbols(func: &mut IrFunction, defined_syms: &FxHashSet<String>) -> usize {
+    let mut changes = fold_local_selects(func);
     // Straight-line functions have no predicates to propagate, but the
     // definition-based zero-guard proof below needs no CFG at all: run it first
     // so single-block leaves get the branch-free count lowering too.
-    let mut changes = promote_guarded_counts(func);
+    changes += promote_guarded_counts(func);
     let n = func.blocks.len();
     if n < 2 {
         return changes;
@@ -3922,9 +4278,345 @@ mod tests {
     // The C frontend compares an *extended* copy of a value and uses the
     // narrow original afterwards.  Every case below is that shape.
 
+    /// The single-block `Select` chain left in the final IR of `parse_wide`.
+    /// IDs mirror `tests/llvm-missed-optimizations/cases.c` after front-end
+    /// lowering: `d = (uint16_t)(ch - 48)`, `ok = zext(d) < 10`, then the
+    /// sentinel select and its redundant `r > -1` test.
+    fn parse_wide_select_shape() -> IrFunction {
+        let mut f = IrFunction::new(
+            "parse_wide_select_shape".to_string(),
+            IrType::I32,
+            Vec::new(),
+            false,
+        );
+        f.blocks = vec![mk(
+            0,
+            vec![
+                Instruction::ParamRef {
+                    dest: Value(2),
+                    param_idx: 0,
+                    ty: IrType::U16,
+                },
+                Instruction::ParamRef {
+                    dest: Value(3),
+                    param_idx: 1,
+                    ty: IrType::I32,
+                },
+                Instruction::BinOp {
+                    dest: Value(9),
+                    op: IrBinOp::Sub,
+                    lhs: Operand::Value(Value(2)),
+                    rhs: Operand::Const(IrConst::I64(48)),
+                    ty: IrType::U16,
+                },
+                Instruction::Cast {
+                    dest: Value(12),
+                    src: Operand::Value(Value(2)),
+                    from_ty: IrType::U16,
+                    to_ty: IrType::I32,
+                },
+                Instruction::BinOp {
+                    dest: Value(16),
+                    op: IrBinOp::Sub,
+                    lhs: Operand::Value(Value(12)),
+                    rhs: Operand::Const(IrConst::I32(48)),
+                    ty: IrType::I32,
+                },
+                Instruction::Cast {
+                    dest: Value(19),
+                    src: Operand::Value(Value(9)),
+                    from_ty: IrType::U16,
+                    to_ty: IrType::I32,
+                },
+                Instruction::Cmp {
+                    dest: Value(21),
+                    op: IrCmpOp::Slt,
+                    lhs: Operand::Value(Value(19)),
+                    rhs: Operand::Const(IrConst::I32(10)),
+                    ty: IrType::I32,
+                },
+                Instruction::Select {
+                    dest: Value(38),
+                    cond: Operand::Value(Value(21)),
+                    true_val: Operand::Value(Value(16)),
+                    false_val: Operand::Const(IrConst::I64(-1)),
+                    ty: IrType::I32,
+                },
+                Instruction::Cmp {
+                    dest: Value(32),
+                    op: IrCmpOp::Sgt,
+                    lhs: Operand::Value(Value(38)),
+                    rhs: Operand::Const(IrConst::I32(-1)),
+                    ty: IrType::I32,
+                },
+                Instruction::BinOp {
+                    dest: Value(35),
+                    op: IrBinOp::Add,
+                    lhs: Operand::Value(Value(3)),
+                    rhs: Operand::Value(Value(38)),
+                    ty: IrType::I32,
+                },
+                Instruction::Select {
+                    dest: Value(39),
+                    cond: Operand::Value(Value(32)),
+                    true_val: Operand::Value(Value(35)),
+                    false_val: Operand::Const(IrConst::I64(-1)),
+                    ty: IrType::I32,
+                },
+            ],
+            Terminator::Return(Some(Operand::Value(Value(39)))),
+        )];
+        f.next_value_id = 40;
+        f
+    }
+
+    #[test]
+    fn parse_wide_select_chain_reuses_guard_and_add_arm() {
+        let mut f = parse_wide_select_shape();
+        assert_eq!(run_function(&mut f), 2);
+        assert!(matches!(
+            f.blocks[0]
+                .instructions
+                .iter()
+                .find(|inst| inst.dest() == Some(Value(32))),
+            Some(Instruction::Copy {
+                src: Operand::Value(Value(21)),
+                ..
+            })
+        ));
+        assert!(matches!(
+            f.blocks[0]
+                .instructions
+                .iter()
+                .find(|inst| inst.dest() == Some(Value(35))),
+            Some(Instruction::BinOp {
+                rhs: Operand::Value(Value(16)),
+                ..
+            })
+        ));
+        assert_eq!(
+            run_function(&mut f),
+            0,
+            "the local folds must be idempotent"
+        );
+    }
+
+    #[test]
+    fn parse_wide_select_fold_is_exhaustive_over_the_u16_domain() {
+        // The range proof is specifically intended to bridge modular U16
+        // subtraction to a non-wrapping I32 subtraction. Check every `ch`,
+        // including both wrap boundaries, with signed-add boundary prefixes.
+        let prefixes = [
+            i32::MIN,
+            i32::MIN + 1,
+            -49,
+            -1,
+            0,
+            1,
+            i32::MAX - 9,
+            i32::MAX,
+        ];
+        for raw in 0..=u16::MAX {
+            let ch = raw;
+            let d = ch.wrapping_sub(48);
+            let ok = (d as i32) < 10;
+            let wide = (ch as i32).wrapping_sub(48);
+            let sentinel = if ok { wide } else { -1 };
+            let old_condition = sentinel > -1;
+            for prefix in prefixes {
+                let old_sum = prefix.wrapping_add(sentinel);
+                let old_result = if old_condition { old_sum } else { -1 };
+                let folded_sum = prefix.wrapping_add(wide);
+                let folded_result = if ok { folded_sum } else { -1 };
+                assert_eq!(
+                    old_result, folded_result,
+                    "mismatch for ch={ch}, prefix={prefix}, delta={d}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parse_wide_wrapping_interval_declines_the_fold() {
+        let mut f = parse_wide_select_shape();
+        // This still looks like `base - C`, but C + 9 crosses the U16 ring.
+        // For ch in 0..=3 the modular delta is 6..=9 while the wide arm is
+        // negative, so equating the condition with `r > -1` would be wrong.
+        for inst in &mut f.blocks[0].instructions {
+            match inst {
+                Instruction::BinOp {
+                    dest: Value(9),
+                    rhs,
+                    ..
+                } => {
+                    *rhs = Operand::Const(IrConst::I64(65_530));
+                }
+                Instruction::BinOp {
+                    dest: Value(16),
+                    rhs,
+                    ..
+                } => {
+                    *rhs = Operand::Const(IrConst::I32(65_530));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(fold_implied_select_comparisons(&mut f), 0);
+        assert!(matches!(
+            f.blocks[0]
+                .instructions
+                .iter()
+                .find(|inst| inst.dest() == Some(Value(32))),
+            Some(Instruction::Cmp { .. })
+        ));
+    }
+
+    #[test]
+    fn parse_wide_select_comparison_refuses_false_arm_in_truth_set() {
+        let mut f = parse_wide_select_shape();
+        let select = f.blocks[0]
+            .instructions
+            .iter_mut()
+            .find(|inst| inst.dest() == Some(Value(38)))
+            .expect("sentinel select");
+        let Instruction::Select { false_val, .. } = select else {
+            panic!("expected sentinel select")
+        };
+        *false_val = Operand::Const(IrConst::I32(0));
+        assert_eq!(fold_implied_select_comparisons(&mut f), 0);
+        assert!(matches!(
+            f.blocks[0]
+                .instructions
+                .iter()
+                .find(|inst| inst.dest() == Some(Value(32))),
+            Some(Instruction::Cmp { .. })
+        ));
+    }
+
+    #[test]
+    fn parse_wide_select_comparison_refuses_true_range_not_subset() {
+        let mut f = parse_wide_select_shape();
+        let compare = f.blocks[0]
+            .instructions
+            .iter_mut()
+            .find(|inst| inst.dest() == Some(Value(32)))
+            .expect("sentinel comparison");
+        let Instruction::Cmp { op, rhs, .. } = compare else {
+            panic!("expected sentinel comparison")
+        };
+        *op = IrCmpOp::Eq;
+        *rhs = Operand::Const(IrConst::I32(0));
+        assert_eq!(fold_implied_select_comparisons(&mut f), 0);
+        assert!(matches!(
+            f.blocks[0]
+                .instructions
+                .iter()
+                .find(|inst| inst.dest() == Some(Value(32))),
+            Some(Instruction::Cmp { .. })
+        ));
+    }
+
+    #[test]
+    fn same_condition_select_add_requires_identical_conditions_and_single_use() {
+        // Before the implied-comparison fold, `r > -1` and `ok` are distinct
+        // SSA values. The add rewrite must not guess that the conditions are
+        // equivalent; the pipeline's first fold establishes the relationship.
+        let mut different_conditions = parse_wide_select_shape();
+        let inner_select = different_conditions.blocks[0]
+            .instructions
+            .iter_mut()
+            .find(|inst| inst.dest() == Some(Value(38)))
+            .expect("inner select");
+        let Instruction::Select { cond, .. } = inner_select else {
+            panic!("expected inner select")
+        };
+        *cond = Operand::Value(Value(40));
+        let select_pos = different_conditions.blocks[0]
+            .instructions
+            .iter()
+            .position(|inst| inst.dest() == Some(Value(38)))
+            .expect("inner select index");
+        different_conditions.blocks[0].instructions.insert(
+            select_pos,
+            Instruction::Cmp {
+                dest: Value(40),
+                op: IrCmpOp::Eq,
+                lhs: Operand::Value(Value(3)),
+                rhs: Operand::Const(IrConst::I32(0)),
+                ty: IrType::I32,
+            },
+        );
+        different_conditions.next_value_id = 41;
+        assert_eq!(
+            fold_same_condition_select_adds(&mut different_conditions),
+            0
+        );
+
+        // Once the guard comparison has been folded, a second live use of the
+        // add result makes its false-edge value observable, so the rewrite must
+        // still abstain.
+        let mut shared_sum = parse_wide_select_shape();
+        assert_eq!(fold_implied_select_comparisons(&mut shared_sum), 1);
+        shared_sum.blocks[0].terminator = Terminator::Return(Some(Operand::Value(Value(35))));
+        assert_eq!(fold_same_condition_select_adds(&mut shared_sum), 0);
+        assert!(matches!(
+            shared_sum.blocks[0]
+                .instructions
+                .iter()
+                .find(|inst| inst.dest() == Some(Value(35))),
+            Some(Instruction::BinOp {
+                rhs: Operand::Value(Value(38)),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn parse_wide_add_fold_refuses_explicit_trap_functions() {
+        let mut f = parse_wide_select_shape();
+        f.blocks.push(mk(1, vec![], Terminator::Trap));
+        // The pure boolean comparison is still redundant, but changing the
+        // add's dead false-edge operand is forbidden when overflow is observed.
+        assert_eq!(fold_implied_select_comparisons(&mut f), 1);
+        assert_eq!(fold_same_condition_select_adds(&mut f), 0);
+        assert!(matches!(
+            f.blocks[0]
+                .instructions
+                .iter()
+                .find(|inst| inst.dest() == Some(Value(35))),
+            Some(Instruction::BinOp {
+                rhs: Operand::Value(Value(38)),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn parse_wide_add_fold_refuses_ubsan_functions() {
+        let mut f = parse_wide_select_shape();
+        f.blocks[0].instructions.push(Instruction::Call {
+            func: "__ubsan_handle_add_overflow".into(),
+            info: CallInfo {
+                return_type: IrType::Void,
+                ..Default::default()
+            },
+        });
+        assert_eq!(fold_same_condition_select_adds(&mut f), 0);
+        assert!(matches!(
+            f.blocks[0]
+                .instructions
+                .iter()
+                .find(|inst| inst.dest() == Some(Value(35))),
+            Some(Instruction::BinOp {
+                rhs: Operand::Value(Value(38)),
+                ..
+            })
+        ));
+    }
+
     /// `f(ch) { d = (uint16_t)(ch - 48); if (d < 10) { if (v > -1) ... } }`
     /// trimmed to the two compares and the casts between them — the exact IR
-    /// of `parse_wide` in tests/llvm-missed-optimizations/cases.c.
+    /// of the earlier cast-fact regression shape.
     fn parse_wide_shape(compare_extended: IrCmpOp, threshold: i64) -> IrFunction {
         let u16_10 = Instruction::Cmp {
             dest: Value(21),

@@ -235,7 +235,7 @@
     "backend-contracts-a": {
       "group": "backend-contracts",
       "mode": "shell",
-      "predicted_gate_seconds": 560.26,
+      "predicted_gate_seconds": 560.51,
       "shards": 2,
       "step": "Verify remaining fast local contracts (shard a of 2)",
       "steps": [
@@ -302,6 +302,10 @@
         {
           "measured_s": 0.94,
           "name": "bash tests/regression/check_select_from_compare.sh"
+        },
+        {
+          "measured_s": 0.25,
+          "name": "bash tests/regression/check_select_direct_cmov.sh"
         },
         {
           "measured_s": 1.14,
