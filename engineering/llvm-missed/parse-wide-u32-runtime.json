@@ -1,0 +1,459 @@
+{
+  "affinity": "taskset -c 0",
+  "calls_per_sample": 120000000,
+  "checksums": {
+    "u32-ascii-mixed": "000001aeadc0bcc0",
+    "u32-prefix-boundary": "000000000f32fdc0",
+    "u32-random": "fffffffff8d8f200"
+  },
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.60GHz",
+  "flags": [
+    "-O2",
+    "-march=x86-64-v3",
+    "-fwrapv",
+    "-I<GCC 16.2.0 include directory>"
+  ],
+  "gcc_version": "16.2.0",
+  "input_modes": {
+    "u32-ascii-mixed": 0,
+    "u32-prefix-boundary": 2,
+    "u32-random": 1
+  },
+  "lccc_sha256": "ef4b6f3e71a3ec42791679aa1c120dcabfca08d7939d7a5a469e90d8b5725237",
+  "lccc_version": "16.2.0",
+  "os": "Linux-6.1.158+-x86_64-with-glibc2.36",
+  "paired_repetitions_per_input_mode": 30,
+  "random_seed": 20261208,
+  "raw_paired_timings_ns": {
+    "u32-ascii-mixed": [
+      {
+        "cvp-off": 215864030,
+        "cvp-on": 180812538
+      },
+      {
+        "cvp-off": 193982157,
+        "cvp-on": 173803606
+      },
+      {
+        "cvp-off": 190757486,
+        "cvp-on": 170828901
+      },
+      {
+        "cvp-off": 196669104,
+        "cvp-on": 171708430
+      },
+      {
+        "cvp-off": 208048912,
+        "cvp-on": 169803088
+      },
+      {
+        "cvp-off": 186269198,
+        "cvp-on": 185164298
+      },
+      {
+        "cvp-off": 192110269,
+        "cvp-on": 172428365
+      },
+      {
+        "cvp-off": 185595359,
+        "cvp-on": 170252284
+      },
+      {
+        "cvp-off": 186756158,
+        "cvp-on": 167503779
+      },
+      {
+        "cvp-off": 188060981,
+        "cvp-on": 172892421
+      },
+      {
+        "cvp-off": 213361458,
+        "cvp-on": 170772483
+      },
+      {
+        "cvp-off": 195306816,
+        "cvp-on": 172716477
+      },
+      {
+        "cvp-off": 187519529,
+        "cvp-on": 169022216
+      },
+      {
+        "cvp-off": 188387523,
+        "cvp-on": 173568563
+      },
+      {
+        "cvp-off": 190615130,
+        "cvp-on": 171940112
+      },
+      {
+        "cvp-off": 189473085,
+        "cvp-on": 205200483
+      },
+      {
+        "cvp-off": 186922005,
+        "cvp-on": 168486961
+      },
+      {
+        "cvp-off": 187615049,
+        "cvp-on": 180484970
+      },
+      {
+        "cvp-off": 190559552,
+        "cvp-on": 170012044
+      },
+      {
+        "cvp-off": 244348643,
+        "cvp-on": 183742881
+      },
+      {
+        "cvp-off": 201769449,
+        "cvp-on": 190273534
+      },
+      {
+        "cvp-off": 200777192,
+        "cvp-on": 186906061
+      },
+      {
+        "cvp-off": 193034573,
+        "cvp-on": 173312608
+      },
+      {
+        "cvp-off": 188952626,
+        "cvp-on": 170265994
+      },
+      {
+        "cvp-off": 186457411,
+        "cvp-on": 170535083
+      },
+      {
+        "cvp-off": 189098772,
+        "cvp-on": 170621228
+      },
+      {
+        "cvp-off": 186919358,
+        "cvp-on": 170404268
+      },
+      {
+        "cvp-off": 192810018,
+        "cvp-on": 173297904
+      },
+      {
+        "cvp-off": 187832678,
+        "cvp-on": 202122015
+      },
+      {
+        "cvp-off": 194382619,
+        "cvp-on": 169272311
+      }
+    ],
+    "u32-prefix-boundary": [
+      {
+        "cvp-off": 259450246,
+        "cvp-on": 186562835
+      },
+      {
+        "cvp-off": 225518004,
+        "cvp-on": 177063028
+      },
+      {
+        "cvp-off": 206833858,
+        "cvp-on": 194911647
+      },
+      {
+        "cvp-off": 188469240,
+        "cvp-on": 192754234
+      },
+      {
+        "cvp-off": 186803605,
+        "cvp-on": 169161298
+      },
+      {
+        "cvp-off": 186371174,
+        "cvp-on": 171818091
+      },
+      {
+        "cvp-off": 186972052,
+        "cvp-on": 173313222
+      },
+      {
+        "cvp-off": 186872530,
+        "cvp-on": 168365775
+      },
+      {
+        "cvp-off": 185564297,
+        "cvp-on": 170765734
+      },
+      {
+        "cvp-off": 226363924,
+        "cvp-on": 171049502
+      },
+      {
+        "cvp-off": 186631897,
+        "cvp-on": 168355231
+      },
+      {
+        "cvp-off": 199454054,
+        "cvp-on": 223604096
+      },
+      {
+        "cvp-off": 260795188,
+        "cvp-on": 275105709
+      },
+      {
+        "cvp-off": 235389296,
+        "cvp-on": 201838292
+      },
+      {
+        "cvp-off": 215034270,
+        "cvp-on": 178452428
+      },
+      {
+        "cvp-off": 196017151,
+        "cvp-on": 167755244
+      },
+      {
+        "cvp-off": 197805702,
+        "cvp-on": 169361076
+      },
+      {
+        "cvp-off": 187834604,
+        "cvp-on": 169778267
+      },
+      {
+        "cvp-off": 203492588,
+        "cvp-on": 182853315
+      },
+      {
+        "cvp-off": 197414297,
+        "cvp-on": 234826842
+      },
+      {
+        "cvp-off": 204355014,
+        "cvp-on": 172098164
+      },
+      {
+        "cvp-off": 195820797,
+        "cvp-on": 177044965
+      },
+      {
+        "cvp-off": 194036946,
+        "cvp-on": 175101513
+      },
+      {
+        "cvp-off": 190093404,
+        "cvp-on": 175858272
+      },
+      {
+        "cvp-off": 187819921,
+        "cvp-on": 181318413
+      },
+      {
+        "cvp-off": 191719935,
+        "cvp-on": 180935219
+      },
+      {
+        "cvp-off": 189098836,
+        "cvp-on": 199283978
+      },
+      {
+        "cvp-off": 186827064,
+        "cvp-on": 175312942
+      },
+      {
+        "cvp-off": 185631355,
+        "cvp-on": 172506986
+      },
+      {
+        "cvp-off": 185638653,
+        "cvp-on": 167532513
+      }
+    ],
+    "u32-random": [
+      {
+        "cvp-off": 187041390,
+        "cvp-on": 175604634
+      },
+      {
+        "cvp-off": 192158247,
+        "cvp-on": 182840492
+      },
+      {
+        "cvp-off": 194175910,
+        "cvp-on": 171277412
+      },
+      {
+        "cvp-off": 189581304,
+        "cvp-on": 171493067
+      },
+      {
+        "cvp-off": 192681302,
+        "cvp-on": 169466581
+      },
+      {
+        "cvp-off": 189161751,
+        "cvp-on": 170473447
+      },
+      {
+        "cvp-off": 189179645,
+        "cvp-on": 171894479
+      },
+      {
+        "cvp-off": 190393020,
+        "cvp-on": 170282167
+      },
+      {
+        "cvp-off": 187669811,
+        "cvp-on": 169641617
+      },
+      {
+        "cvp-off": 186521100,
+        "cvp-on": 168086902
+      },
+      {
+        "cvp-off": 186127527,
+        "cvp-on": 168402484
+      },
+      {
+        "cvp-off": 186160575,
+        "cvp-on": 168044283
+      },
+      {
+        "cvp-off": 185798139,
+        "cvp-on": 168407410
+      },
+      {
+        "cvp-off": 186230700,
+        "cvp-on": 167599115
+      },
+      {
+        "cvp-off": 187885755,
+        "cvp-on": 168367010
+      },
+      {
+        "cvp-off": 211629482,
+        "cvp-on": 168303088
+      },
+      {
+        "cvp-off": 194328216,
+        "cvp-on": 168553356
+      },
+      {
+        "cvp-off": 194925818,
+        "cvp-on": 167557428
+      },
+      {
+        "cvp-off": 185892691,
+        "cvp-on": 168179691
+      },
+      {
+        "cvp-off": 185660268,
+        "cvp-on": 168083680
+      },
+      {
+        "cvp-off": 185772573,
+        "cvp-on": 168735017
+      },
+      {
+        "cvp-off": 187160444,
+        "cvp-on": 168555962
+      },
+      {
+        "cvp-off": 186119325,
+        "cvp-on": 168197003
+      },
+      {
+        "cvp-off": 189118698,
+        "cvp-on": 172094562
+      },
+      {
+        "cvp-off": 189741513,
+        "cvp-on": 171096371
+      },
+      {
+        "cvp-off": 190197697,
+        "cvp-on": 176007104
+      },
+      {
+        "cvp-off": 189695686,
+        "cvp-on": 177681739
+      },
+      {
+        "cvp-off": 187639176,
+        "cvp-on": 175242426
+      },
+      {
+        "cvp-off": 191091657,
+        "cvp-on": 170074172
+      },
+      {
+        "cvp-off": 186597852,
+        "cvp-on": 172172286
+      }
+    ]
+  },
+  "scope": "synthetic parse_wide microbenchmark; not an application-wide runtime claim",
+  "source_file": "parse-wide-u32-bench.c",
+  "source_sha256": "bfae022cd7abda071c4d6aeff3d70f943d90d857936ba5620fe079b69944f1cf",
+  "summary": {
+    "u32-ascii-mixed": {
+      "checksum": "000001aeadc0bcc0",
+      "cvp_off_median_ns": 190587341.0,
+      "cvp_off_range_ns": [
+        185595359,
+        244348643
+      ],
+      "cvp_on_median_ns": 172184238.5,
+      "cvp_on_range_ns": [
+        167503779,
+        205200483
+      ],
+      "paired_on_over_off_median_ratio": 0.9012310401997761,
+      "paired_ratio_bootstrap_95pct": [
+        0.8964444804231024,
+        0.9131259977308122
+      ],
+      "pairs_on_slower": 2
+    },
+    "u32-prefix-boundary": {
+      "checksum": "000000000f32fdc0",
+      "cvp_off_median_ns": 192878440.5,
+      "cvp_off_range_ns": [
+        185564297,
+        260795188
+      ],
+      "cvp_on_median_ns": 175585607.0,
+      "cvp_on_range_ns": [
+        167532513,
+        275105709
+      ],
+      "paired_on_over_off_median_ratio": 0.9048370987217742,
+      "paired_ratio_bootstrap_95pct": [
+        0.9015184683982187,
+        0.9281229796982078
+      ],
+      "pairs_on_slower": 5
+    },
+    "u32-random": {
+      "checksum": "fffffffff8d8f200",
+      "cvp_off_median_ns": 188502226.5,
+      "cvp_off_range_ns": [
+        185660268,
+        211629482
+      ],
+      "cvp_on_median_ns": 169554099.0,
+      "cvp_on_range_ns": [
+        167557428,
+        182840492
+      ],
+      "paired_on_over_off_median_ratio": 0.9038209194725848,
+      "paired_ratio_bootstrap_95pct": [
+        0.9008821878610598,
+        0.9058645863389785
+      ],
+      "pairs_on_slower": 0
+    }
+  },
+  "warmup_calls_per_candidate_mode": 12000000,
+  "workload": "u32"
+}

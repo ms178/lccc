@@ -3048,11 +3048,12 @@ gate "select-from-compare" fast \
 gate "select-direct-cmov" fast \
     env CCC=target/fastbuild/lccc bash tests/regression/check_select_direct_cmov.sh
 
-# ICU parseDate's U16 range guard makes the following sentinel comparison
-# redundant. Compare the full U16 input domain and signed-prefix boundaries
-# against pinned GCC/Clang; CVP-off is the causal codegen control.
+# Unsigned U16/U32 modular guards make their wider sentinel comparisons
+# redundant; pin code-shape gains on host, i686, AArch64 and RISC-V.
 gate "parse-wide-select-chain" fast \
-    env CCC=target/fastbuild/lccc GCC="${GCC16:-gcc-16}" CLANG="${CLANG:-clang-23}" \
+    env CCC=target/fastbuild/lccc CCC_I686=target/fastbuild/lccc-i686 \
+        CCC_ARM=target/fastbuild/lccc-arm CCC_RISCV=target/fastbuild/lccc-riscv \
+        LCCC_REQUIRE_CROSS_TARGETS=1 GCC="${GCC16:-gcc-16}" CLANG="${CLANG:-clang-23}" \
         bash tests/regression/check_parse_wide_select_chain.sh
 
 gate "sparse-mask-updates" fast \

@@ -1172,60 +1172,89 @@ fn current_copy_root(
     None
 }
 
-/// Prove the range of the wide spelling `zext(ch) - C` when a predicate says
-/// that `zext((uint16_t)(ch - C))` lies in `[0, hi]`.
+/// Prove the range of the wider spelling `wide(base) - C` when a predicate
+/// says that the unsigned narrow subtraction `base - C` lies in `[0, hi]`.
+/// The condition may compare the narrow result directly or after a
+/// zero-extension; the selected result may use any wider signed or unsigned
+/// integer type supported by `bits_of`.
 ///
 /// This is an exact modular-to-mathematical bridge only when adding the
-/// predicate's largest accepted delta back to `C` stays inside the U16 ring.
-/// Then `ch` is in `[C, C + hi]`, no U16 wrap occurred, and the wide
-/// subtraction is exactly the nonnegative delta. A wrapped interval, a
-/// sign-extension, mismatched bases/constants, or any other arithmetic shape
-/// declines; no source-language no-overflow assumption is inferred.
-fn wide_sub_range_from_u16_delta(
+/// predicate's largest accepted delta back to `C` stays inside the narrow
+/// unsigned ring. Then `base` is in `[C, C + hi]`, no narrow wrap occurred,
+/// and the wider subtraction is exactly the nonnegative delta. A wrapped or
+/// disjoint interval, a sign-extension, mismatched bases/constants, or any
+/// other arithmetic shape declines; no source-language no-overflow
+/// assumption is inferred.
+fn wide_sub_range_from_unsigned_delta(
     func: &IrFunction,
     defs: &FxHashMap<Value, (usize, usize)>,
     tested: Pred,
     result: Operand,
     result_ty: IrType,
 ) -> Option<Set> {
-    if tested.bits != 32 || result_ty != IrType::I32 {
+    if !result_ty.is_integer() {
         return None;
     }
+    let result_bits = bits_of(result_ty)?;
     let &(test_b, test_i) = defs.get(&tested.value)?;
-    let Instruction::Cast {
-        src: Operand::Value(delta),
-        from_ty: IrType::U16,
-        to_ty: IrType::I32,
-        ..
-    } = &func.blocks[test_b].instructions[test_i]
-    else {
-        return None;
+    let (delta, narrow_ty) = match &func.blocks[test_b].instructions[test_i] {
+        Instruction::Cast {
+            src: Operand::Value(delta),
+            from_ty,
+            to_ty,
+            ..
+        } => {
+            let narrow_bits = bits_of(*from_ty)?;
+            if !from_ty.is_unsigned()
+                || !to_ty.is_integer()
+                || bits_of(*to_ty)? != tested.bits
+                || tested.bits <= narrow_bits
+            {
+                return None;
+            }
+            (*delta, *from_ty)
+        }
+        Instruction::BinOp {
+            op: IrBinOp::Sub,
+            ty,
+            ..
+        } if ty.is_unsigned() && bits_of(*ty)? == tested.bits => (tested.value, *ty),
+        _ => return None,
     };
-    let &(delta_b, delta_i) = defs.get(delta)?;
+    let narrow_bits = bits_of(narrow_ty)?;
+    if !narrow_ty.is_unsigned() || result_bits <= narrow_bits {
+        return None;
+    }
+
+    let &(delta_b, delta_i) = defs.get(&delta)?;
     let Instruction::BinOp {
         op: IrBinOp::Sub,
         lhs: Operand::Value(base),
         rhs: Operand::Const(narrow_c),
-        ty: IrType::U16,
+        ty: delta_ty,
         ..
     } = &func.blocks[delta_b].instructions[delta_i]
     else {
         return None;
     };
+    if *delta_ty != narrow_ty {
+        return None;
+    }
     let offset = narrow_c.to_i128()?;
-    if !(0..=umax(16)).contains(&offset) {
+    let narrow_max = umax(narrow_bits);
+    if !(0..=narrow_max).contains(&offset) {
         return None;
     }
 
-    // The widened U16 operand can also be compared with a signed predicate:
-    // its actual domain is still [0, 65535], so intersect that domain with the
-    // predicate's truth set before deriving `hi`.
-    let u16_domain = vec![(0, umax(16))];
-    let accepted = intersect(&truth_set(tested.op, tested.c, tested.bits), &u16_domain);
+    // A signed comparison of a zero-extended value is also valid: intersect
+    // its exact bit-pattern truth set with the unsigned narrow domain before
+    // deriving `hi`. For a direct narrow comparison the two domains coincide.
+    let narrow_domain = vec![(0, narrow_max)];
+    let accepted = intersect(&truth_set(tested.op, tested.c, tested.bits), &narrow_domain);
     let &[(0, hi)] = accepted.as_slice() else {
         return None;
     };
-    if offset.checked_add(hi).is_none_or(|last| last > umax(16)) {
+    if offset.checked_add(hi).is_none_or(|last| last > narrow_max) {
         return None;
     }
 
@@ -1237,26 +1266,26 @@ fn wide_sub_range_from_u16_delta(
         op: IrBinOp::Sub,
         lhs: Operand::Value(wide_base),
         rhs: Operand::Const(wide_c),
-        ty: IrType::I32,
+        ty: actual_result_ty,
         ..
     } = &func.blocks[result_b].instructions[result_i]
     else {
         return None;
     };
-    if wide_c.to_i128()? != offset {
+    if *actual_result_ty != result_ty || wide_c.to_i128()? != offset {
         return None;
     }
     let &(cast_b, cast_i) = defs.get(wide_base)?;
     let Instruction::Cast {
         src: Operand::Value(wide_base),
-        from_ty: IrType::U16,
-        to_ty: IrType::I32,
+        from_ty,
+        to_ty,
         ..
     } = &func.blocks[cast_b].instructions[cast_i]
     else {
         return None;
     };
-    if *wide_base != *base {
+    if *from_ty != narrow_ty || *to_ty != result_ty || *wide_base != *base {
         return None;
     }
     Some(vec![(0, hi)])
@@ -1312,7 +1341,7 @@ fn implied_select_comparison_condition(
         return None;
     };
     let tested = canonical_pred(*op, lhs, rhs, *cond_ty)?;
-    let true_range = wide_sub_range_from_u16_delta(func, defs, tested, *true_val, *select_ty)?;
+    let true_range = wide_sub_range_from_unsigned_delta(func, defs, tested, *true_val, *select_ty)?;
 
     let false_value = to_unsigned(false_const.to_i128()?, compare.bits);
     let compare_truth = truth_set(compare.op, compare.c, compare.bits);
@@ -4370,6 +4399,116 @@ mod tests {
         f
     }
 
+    /// Widened parser-sentinel shape using a selectable unsigned delta width.
+    /// `cast_test` matches frontends that compare a zero-extended delta with a
+    /// signed constant; otherwise the predicate directly tests the narrow
+    /// unsigned subtraction.
+    fn unsigned_delta_wide_select_shape(
+        narrow_ty: IrType,
+        wide_ty: IrType,
+        cast_test: bool,
+        offset: i64,
+    ) -> IrFunction {
+        assert!(narrow_ty.is_unsigned() && wide_ty.is_integer());
+        let test_ty = if cast_test { wide_ty } else { narrow_ty };
+        let test_value = if cast_test { Value(19) } else { Value(9) };
+        let test_op = if cast_test {
+            IrCmpOp::Slt
+        } else {
+            IrCmpOp::Ult
+        };
+        let mut instructions = vec![
+            Instruction::ParamRef {
+                dest: Value(2),
+                param_idx: 0,
+                ty: narrow_ty,
+            },
+            Instruction::ParamRef {
+                dest: Value(3),
+                param_idx: 1,
+                ty: wide_ty,
+            },
+            Instruction::BinOp {
+                dest: Value(9),
+                op: IrBinOp::Sub,
+                lhs: Operand::Value(Value(2)),
+                rhs: Operand::Const(IrConst::I64(offset)),
+                ty: narrow_ty,
+            },
+            Instruction::Cast {
+                dest: Value(12),
+                src: Operand::Value(Value(2)),
+                from_ty: narrow_ty,
+                to_ty: wide_ty,
+            },
+            Instruction::BinOp {
+                dest: Value(16),
+                op: IrBinOp::Sub,
+                lhs: Operand::Value(Value(12)),
+                rhs: Operand::Const(IrConst::I64(offset)),
+                ty: wide_ty,
+            },
+        ];
+        if cast_test {
+            instructions.push(Instruction::Cast {
+                dest: Value(19),
+                src: Operand::Value(Value(9)),
+                from_ty: narrow_ty,
+                to_ty: wide_ty,
+            });
+        }
+        instructions.extend([
+            Instruction::Cmp {
+                dest: Value(21),
+                op: test_op,
+                lhs: Operand::Value(test_value),
+                rhs: Operand::Const(IrConst::I64(10)),
+                ty: test_ty,
+            },
+            Instruction::Select {
+                dest: Value(38),
+                cond: Operand::Value(Value(21)),
+                true_val: Operand::Value(Value(16)),
+                false_val: Operand::Const(IrConst::I64(-1)),
+                ty: wide_ty,
+            },
+            Instruction::Cmp {
+                dest: Value(32),
+                op: IrCmpOp::Sgt,
+                lhs: Operand::Value(Value(38)),
+                rhs: Operand::Const(IrConst::I64(-1)),
+                ty: wide_ty,
+            },
+            Instruction::BinOp {
+                dest: Value(35),
+                op: IrBinOp::Add,
+                lhs: Operand::Value(Value(3)),
+                rhs: Operand::Value(Value(38)),
+                ty: wide_ty,
+            },
+            Instruction::Select {
+                dest: Value(39),
+                cond: Operand::Value(Value(32)),
+                true_val: Operand::Value(Value(35)),
+                false_val: Operand::Const(IrConst::I64(-1)),
+                ty: wide_ty,
+            },
+        ]);
+        let mut f = IrFunction::new(
+            "unsigned_delta_wide_select_shape".into(),
+            wide_ty,
+            Vec::new(),
+            false,
+        );
+        f.blocks = vec![mk(
+            0,
+            instructions,
+            Terminator::Return(Some(Operand::Value(Value(39)))),
+        )];
+        f.next_value_id = 40;
+        f
+    }
+
     #[test]
     fn parse_wide_select_chain_reuses_guard_and_add_arm() {
         let mut f = parse_wide_select_shape();
@@ -4399,6 +4538,100 @@ mod tests {
             0,
             "the local folds must be idempotent"
         );
+    }
+
+    #[test]
+    fn widened_unsigned_delta_fold_handles_u8_and_u32_predicates() {
+        for (narrow_ty, wide_ty, cast_test) in [
+            (IrType::U8, IrType::I16, true),
+            (IrType::U32, IrType::I64, false),
+            (IrType::U32, IrType::I64, true),
+        ] {
+            let mut f = unsigned_delta_wide_select_shape(narrow_ty, wide_ty, cast_test, 48);
+            assert_eq!(
+                fold_implied_select_comparisons(&mut f),
+                1,
+                "expected a safe fold for {narrow_ty:?} -> {wide_ty:?}, cast_test={cast_test}"
+            );
+            assert!(matches!(
+                f.blocks[0]
+                    .instructions
+                    .iter()
+                    .find(|inst| inst.dest() == Some(Value(32))),
+                Some(Instruction::Copy {
+                    src: Operand::Value(Value(21)),
+                    ..
+                })
+            ));
+            assert_eq!(fold_implied_select_comparisons(&mut f), 0);
+        }
+    }
+
+    #[test]
+    fn widened_unsigned_delta_fold_fails_closed_on_wrap_domain_and_shape() {
+        let mut wraps =
+            unsigned_delta_wide_select_shape(IrType::U32, IrType::I64, false, u32::MAX as i64 - 4);
+        assert_eq!(fold_implied_select_comparisons(&mut wraps), 0);
+
+        let mut signed_test = unsigned_delta_wide_select_shape(IrType::U32, IrType::I64, false, 48);
+        let test = signed_test.blocks[0]
+            .instructions
+            .iter_mut()
+            .find(|inst| inst.dest() == Some(Value(21)))
+            .expect("delta comparison");
+        let Instruction::Cmp { op, .. } = test else {
+            panic!("expected delta comparison")
+        };
+        *op = IrCmpOp::Slt;
+        assert_eq!(fold_implied_select_comparisons(&mut signed_test), 0);
+
+        let mut nonzero_start =
+            unsigned_delta_wide_select_shape(IrType::U32, IrType::I64, false, 48);
+        let test = nonzero_start.blocks[0]
+            .instructions
+            .iter_mut()
+            .find(|inst| inst.dest() == Some(Value(21)))
+            .expect("delta comparison");
+        let Instruction::Cmp { op, rhs, .. } = test else {
+            panic!("expected delta comparison")
+        };
+        *op = IrCmpOp::Ugt;
+        *rhs = Operand::Const(IrConst::I64(0));
+        assert_eq!(fold_implied_select_comparisons(&mut nonzero_start), 0);
+
+        let mut mismatched_constant =
+            unsigned_delta_wide_select_shape(IrType::U32, IrType::I64, false, 48);
+        let wide_sub = mismatched_constant.blocks[0]
+            .instructions
+            .iter_mut()
+            .find(|inst| inst.dest() == Some(Value(16)))
+            .expect("wide subtraction");
+        let Instruction::BinOp { rhs, .. } = wide_sub else {
+            panic!("expected wide subtraction")
+        };
+        *rhs = Operand::Const(IrConst::I64(49));
+        assert_eq!(fold_implied_select_comparisons(&mut mismatched_constant), 0);
+
+        let mut mismatched_base =
+            unsigned_delta_wide_select_shape(IrType::U32, IrType::I64, false, 48);
+        mismatched_base.blocks[0].instructions.insert(
+            2,
+            Instruction::ParamRef {
+                dest: Value(4),
+                param_idx: 2,
+                ty: IrType::U32,
+            },
+        );
+        let wide_base = mismatched_base.blocks[0]
+            .instructions
+            .iter_mut()
+            .find(|inst| inst.dest() == Some(Value(12)))
+            .expect("wide base conversion");
+        let Instruction::Cast { src, .. } = wide_base else {
+            panic!("expected wide base conversion")
+        };
+        *src = Operand::Value(Value(4));
+        assert_eq!(fold_implied_select_comparisons(&mut mismatched_base), 0);
     }
 
     #[test]

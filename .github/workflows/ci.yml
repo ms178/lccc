@@ -5370,9 +5370,11 @@ jobs:
         "$binary" --version | tee intel-evidence/version.txt
         "$binary" -E -dM -x c /dev/null > intel-evidence/macros.txt
         sha256sum "$binary" > intel-evidence/binary.sha256
-    - name: parseDate U16 select chain against authenticated ICX
+    - name: Unsigned range/sentinel folds on host and supported backends
       run: |
-        ICX="$LCCC_ICX_BIN" LCCC_REQUIRE_ICX=1 GCC="$GCC16" CLANG="$CLANG" \
+        ICX="$LCCC_ICX_BIN" LCCC_REQUIRE_ICX=1 LCCC_REQUIRE_CROSS_TARGETS=1 \
+          CCC_I686=target/fastbuild/lccc-i686 CCC_ARM=target/fastbuild/lccc-arm \
+          CCC_RISCV=target/fastbuild/lccc-riscv GCC="$GCC16" CLANG="$CLANG" \
           bash tests/regression/check_parse_wide_select_chain.sh
     - name: Affine loop proof on all targets and the exact three requested oracles
       run: |

@@ -19,7 +19,7 @@
     "prefix-boundary": 2,
     "u16-random": 1
   },
-  "lccc_sha256": "d91449902180d02544730b5e7fa95970f78ee92f3ef542e7b5d6cc41efe749e3",
+  "lccc_sha256": "ef4b6f3e71a3ec42791679aa1c120dcabfca08d7939d7a5a469e90d8b5725237",
   "lccc_version": "16.2.0",
   "os": "Linux-6.1.158+-x86_64-with-glibc2.36",
   "paired_repetitions_per_input_mode": 30,
@@ -27,431 +27,433 @@
   "raw_paired_timings_ns": {
     "ascii-mixed": [
       {
-        "cvp-off": 200283969,
-        "cvp-on": 182427408
+        "cvp-off": 207642519,
+        "cvp-on": 171785065
       },
       {
-        "cvp-off": 254240546,
-        "cvp-on": 168636308
+        "cvp-off": 186268818,
+        "cvp-on": 169768998
       },
       {
-        "cvp-off": 200700744,
-        "cvp-on": 182908062
+        "cvp-off": 193752193,
+        "cvp-on": 174334958
       },
       {
-        "cvp-off": 184760745,
-        "cvp-on": 179797854
+        "cvp-off": 182191172,
+        "cvp-on": 167086099
       },
       {
-        "cvp-off": 182302449,
-        "cvp-on": 166716626
+        "cvp-off": 181586600,
+        "cvp-on": 166420055
       },
       {
-        "cvp-off": 183452762,
-        "cvp-on": 168051170
+        "cvp-off": 181490386,
+        "cvp-on": 166387627
       },
       {
-        "cvp-off": 203412147,
-        "cvp-on": 187630596
+        "cvp-off": 183093473,
+        "cvp-on": 175151228
       },
       {
-        "cvp-off": 191304731,
-        "cvp-on": 189107542
+        "cvp-off": 187963195,
+        "cvp-on": 171239920
       },
       {
-        "cvp-off": 207651994,
-        "cvp-on": 217423417
+        "cvp-off": 187041239,
+        "cvp-on": 171777572
       },
       {
-        "cvp-off": 264419118,
-        "cvp-on": 215941714
+        "cvp-off": 202185614,
+        "cvp-on": 175543839
       },
       {
-        "cvp-off": 217223097,
-        "cvp-on": 191459477
+        "cvp-off": 191431285,
+        "cvp-on": 182120466
       },
       {
-        "cvp-off": 196295085,
-        "cvp-on": 172588348
+        "cvp-off": 192538325,
+        "cvp-on": 167962049
       },
       {
-        "cvp-off": 183049974,
-        "cvp-on": 173127424
+        "cvp-off": 182301107,
+        "cvp-on": 197386430
       },
       {
-        "cvp-off": 188950919,
-        "cvp-on": 173566855
+        "cvp-off": 182222504,
+        "cvp-on": 166447966
       },
       {
-        "cvp-off": 187038892,
-        "cvp-on": 180643681
+        "cvp-off": 204453079,
+        "cvp-on": 169528913
       },
       {
-        "cvp-off": 193736867,
-        "cvp-on": 175883645
+        "cvp-off": 185361563,
+        "cvp-on": 167228900
       },
       {
-        "cvp-off": 185125802,
-        "cvp-on": 173060964
+        "cvp-off": 185544457,
+        "cvp-on": 169583111
       },
       {
-        "cvp-off": 190619603,
-        "cvp-on": 168326641
+        "cvp-off": 182169194,
+        "cvp-on": 172162077
       },
       {
-        "cvp-off": 191130175,
-        "cvp-on": 173193376
+        "cvp-off": 183268274,
+        "cvp-on": 168028549
       },
       {
-        "cvp-off": 224464797,
-        "cvp-on": 191135214
+        "cvp-off": 182680686,
+        "cvp-on": 167206171
       },
       {
-        "cvp-off": 186619298,
-        "cvp-on": 172270801
+        "cvp-off": 186362993,
+        "cvp-on": 168201039
       },
       {
-        "cvp-off": 185062509,
-        "cvp-on": 179828416
+        "cvp-off": 199611210,
+        "cvp-on": 167821507
       },
       {
-        "cvp-off": 184199290,
-        "cvp-on": 168999024
+        "cvp-off": 182135664,
+        "cvp-on": 179542106
       },
       {
-        "cvp-off": 185534959,
-        "cvp-on": 171656914
+        "cvp-off": 246506832,
+        "cvp-on": 174904295
       },
       {
-        "cvp-off": 182959435,
-        "cvp-on": 168968078
+        "cvp-off": 205744735,
+        "cvp-on": 171185864
       },
       {
-        "cvp-off": 190963186,
-        "cvp-on": 177060543
+        "cvp-off": 181721355,
+        "cvp-on": 166112076
       },
       {
-        "cvp-off": 188416600,
-        "cvp-on": 167666836
+        "cvp-off": 183246302,
+        "cvp-on": 168247476
       },
       {
-        "cvp-off": 197398154,
-        "cvp-on": 169888602
+        "cvp-off": 181666927,
+        "cvp-on": 166337178
       },
       {
-        "cvp-off": 187890113,
-        "cvp-on": 168009330
+        "cvp-off": 182339802,
+        "cvp-on": 167534473
       },
       {
-        "cvp-off": 185133758,
-        "cvp-on": 166885961
+        "cvp-off": 183352515,
+        "cvp-on": 173357246
       }
     ],
     "prefix-boundary": [
       {
-        "cvp-off": 187793164,
-        "cvp-on": 180578717
+        "cvp-off": 182381038,
+        "cvp-on": 167904671
       },
       {
-        "cvp-off": 184280280,
-        "cvp-on": 202921997
+        "cvp-off": 182063199,
+        "cvp-on": 166723923
       },
       {
-        "cvp-off": 191268835,
-        "cvp-on": 174968147
+        "cvp-off": 182191260,
+        "cvp-on": 167889084
       },
       {
-        "cvp-off": 182973870,
-        "cvp-on": 171943265
+        "cvp-off": 181842312,
+        "cvp-on": 166587809
       },
       {
-        "cvp-off": 189124292,
-        "cvp-on": 191718913
+        "cvp-off": 182096618,
+        "cvp-on": 167401117
       },
       {
-        "cvp-off": 207077611,
-        "cvp-on": 168185884
+        "cvp-off": 182618851,
+        "cvp-on": 166619046
       },
       {
-        "cvp-off": 214727574,
-        "cvp-on": 212601203
+        "cvp-off": 182873791,
+        "cvp-on": 167388758
       },
       {
-        "cvp-off": 183057257,
-        "cvp-on": 188900149
+        "cvp-off": 181351789,
+        "cvp-on": 166953613
       },
       {
-        "cvp-off": 182500712,
-        "cvp-on": 166480803
+        "cvp-off": 181236984,
+        "cvp-on": 166241006
       },
       {
-        "cvp-off": 191081214,
-        "cvp-on": 166758909
+        "cvp-off": 181636138,
+        "cvp-on": 165871411
       },
       {
-        "cvp-off": 184785513,
-        "cvp-on": 166281048
+        "cvp-off": 181615923,
+        "cvp-on": 166593920
       },
       {
-        "cvp-off": 185384878,
-        "cvp-on": 167590217
+        "cvp-off": 181740494,
+        "cvp-on": 167310376
       },
       {
-        "cvp-off": 181729453,
-        "cvp-on": 167649199
+        "cvp-off": 182046362,
+        "cvp-on": 166513164
       },
       {
-        "cvp-off": 185506660,
-        "cvp-on": 169254380
+        "cvp-off": 183622105,
+        "cvp-on": 170331569
       },
       {
-        "cvp-off": 183315429,
-        "cvp-on": 168435207
+        "cvp-off": 182421464,
+        "cvp-on": 167534526
       },
       {
-        "cvp-off": 182646910,
-        "cvp-on": 167668235
+        "cvp-off": 181759138,
+        "cvp-on": 169458998
       },
       {
-        "cvp-off": 181648075,
-        "cvp-on": 167107601
+        "cvp-off": 184510729,
+        "cvp-on": 167159579
       },
       {
-        "cvp-off": 181460881,
-        "cvp-on": 166381577
+        "cvp-off": 186092799,
+        "cvp-on": 169574621
       },
       {
-        "cvp-off": 181617334,
-        "cvp-on": 166909626
+        "cvp-off": 181686676,
+        "cvp-on": 172471493
       },
       {
-        "cvp-off": 181769884,
-        "cvp-on": 166109524
+        "cvp-off": 181711026,
+        "cvp-on": 168014083
       },
       {
-        "cvp-off": 193629938,
-        "cvp-on": 166299000
+        "cvp-off": 181885305,
+        "cvp-on": 169002543
       },
       {
-        "cvp-off": 191678660,
-        "cvp-on": 167338667
+        "cvp-off": 186362871,
+        "cvp-on": 168617053
       },
       {
-        "cvp-off": 181441626,
-        "cvp-on": 166304563
+        "cvp-off": 182007661,
+        "cvp-on": 175869306
       },
       {
-        "cvp-off": 186093254,
-        "cvp-on": 166311608
+        "cvp-off": 182820901,
+        "cvp-on": 167242735
       },
       {
-        "cvp-off": 181521208,
-        "cvp-on": 166402730
+        "cvp-off": 184450599,
+        "cvp-on": 171898001
       },
       {
-        "cvp-off": 186826935,
-        "cvp-on": 166684032
+        "cvp-off": 182828485,
+        "cvp-on": 168332535
       },
       {
-        "cvp-off": 182588819,
-        "cvp-on": 167155756
+        "cvp-off": 182661837,
+        "cvp-on": 168394577
       },
       {
-        "cvp-off": 183351792,
-        "cvp-on": 167533200
+        "cvp-off": 182487865,
+        "cvp-on": 173145211
       },
       {
-        "cvp-off": 187564682,
-        "cvp-on": 181775148
+        "cvp-off": 181586909,
+        "cvp-on": 175113482
       },
       {
-        "cvp-off": 192814078,
-        "cvp-on": 167043035
+        "cvp-off": 182449689,
+        "cvp-on": 172282178
       }
     ],
     "u16-random": [
       {
-        "cvp-off": 188966319,
-        "cvp-on": 171990174
+        "cvp-off": 182026579,
+        "cvp-on": 166701818
       },
       {
-        "cvp-off": 181869682,
-        "cvp-on": 166888872
+        "cvp-off": 181647817,
+        "cvp-on": 166530411
       },
       {
-        "cvp-off": 182145889,
-        "cvp-on": 167219260
+        "cvp-off": 181433236,
+        "cvp-on": 165700077
       },
       {
-        "cvp-off": 185116246,
-        "cvp-on": 170292582
+        "cvp-off": 182022600,
+        "cvp-on": 166461176
       },
       {
-        "cvp-off": 185358258,
-        "cvp-on": 170424821
+        "cvp-off": 183502232,
+        "cvp-on": 166065057
       },
       {
-        "cvp-off": 183322434,
-        "cvp-on": 171204868
+        "cvp-off": 182112650,
+        "cvp-on": 168189880
       },
       {
-        "cvp-off": 183057895,
-        "cvp-on": 174266116
+        "cvp-off": 182116756,
+        "cvp-on": 167236418
       },
       {
-        "cvp-off": 186620412,
-        "cvp-on": 171602679
+        "cvp-off": 181368869,
+        "cvp-on": 166930613
       },
       {
-        "cvp-off": 183554912,
-        "cvp-on": 168755519
+        "cvp-off": 181300682,
+        "cvp-on": 165909590
       },
       {
-        "cvp-off": 182335960,
-        "cvp-on": 169092390
+        "cvp-off": 181869494,
+        "cvp-on": 167032905
       },
       {
-        "cvp-off": 203509112,
-        "cvp-on": 184135862
+        "cvp-off": 181683487,
+        "cvp-on": 167173801
       },
       {
-        "cvp-off": 187478983,
-        "cvp-on": 190994309
+        "cvp-off": 182839193,
+        "cvp-on": 166952698
       },
       {
-        "cvp-off": 234244866,
-        "cvp-on": 174370765
+        "cvp-off": 182714455,
+        "cvp-on": 167835464
       },
       {
-        "cvp-off": 195458408,
-        "cvp-on": 170727132
+        "cvp-off": 181521176,
+        "cvp-on": 168752648
       },
       {
-        "cvp-off": 201198676,
-        "cvp-on": 170733528
+        "cvp-off": 181496083,
+        "cvp-on": 166647417
       },
       {
-        "cvp-off": 184173702,
-        "cvp-on": 174047531
+        "cvp-off": 184253362,
+        "cvp-on": 173041937
       },
       {
-        "cvp-off": 183492879,
-        "cvp-on": 174046525
+        "cvp-off": 181653055,
+        "cvp-on": 166052967
       },
       {
-        "cvp-off": 189470450,
-        "cvp-on": 168345454
+        "cvp-off": 182098706,
+        "cvp-on": 180217334
       },
       {
-        "cvp-off": 182239735,
-        "cvp-on": 166826100
+        "cvp-off": 182233252,
+        "cvp-on": 167853398
       },
       {
-        "cvp-off": 181824689,
-        "cvp-on": 166445495
+        "cvp-off": 217595738,
+        "cvp-on": 174312679
       },
       {
-        "cvp-off": 181942336,
-        "cvp-on": 166366372
+        "cvp-off": 215510566,
+        "cvp-on": 194119926
       },
       {
-        "cvp-off": 182449606,
-        "cvp-on": 166633539
+        "cvp-off": 199451938,
+        "cvp-on": 176532059
       },
       {
-        "cvp-off": 182631398,
-        "cvp-on": 167369287
+        "cvp-off": 183278579,
+        "cvp-on": 168949980
       },
       {
-        "cvp-off": 182558992,
-        "cvp-on": 168886827
+        "cvp-off": 182735187,
+        "cvp-on": 165917771
       },
       {
-        "cvp-off": 182191612,
-        "cvp-on": 165997472
+        "cvp-off": 183494884,
+        "cvp-on": 167693753
       },
       {
-        "cvp-off": 183278026,
-        "cvp-on": 166824486
+        "cvp-off": 196863324,
+        "cvp-on": 167178816
       },
       {
-        "cvp-off": 188449532,
-        "cvp-on": 167078322
+        "cvp-off": 181755267,
+        "cvp-on": 167287136
       },
       {
-        "cvp-off": 184736743,
-        "cvp-on": 169310823
+        "cvp-off": 181753173,
+        "cvp-on": 169417207
       },
       {
-        "cvp-off": 181859279,
-        "cvp-on": 173938687
+        "cvp-off": 181802573,
+        "cvp-on": 167382413
       },
       {
-        "cvp-off": 185221812,
-        "cvp-on": 187189704
+        "cvp-off": 182525945,
+        "cvp-on": 167502556
       }
     ]
   },
   "scope": "synthetic parse_wide microbenchmark; not an application-wide runtime claim",
+  "source_file": "parse-wide-bench.c",
   "source_sha256": "fd62fcd92038cfdf3f3da8e9645329a39af88fd7a8b0698a1c9d9481443a6780",
   "summary": {
     "ascii-mixed": {
       "checksum": "04eadb4eadc0bcc0",
-      "cvp_off_median_ns": 189785261.0,
+      "cvp_off_median_ns": 184357039.0,
       "cvp_off_range_ns": [
-        182302449,
-        264419118
+        181490386,
+        246506832
       ],
-      "cvp_on_median_ns": 173160400.0,
+      "cvp_on_median_ns": 169556012.0,
       "cvp_on_range_ns": [
-        166716626,
-        217423417
+        166112076,
+        197386430
       ],
-      "paired_on_over_off_median_ratio": 0.9152758457188829,
+      "paired_on_over_off_median_ratio": 0.9146976121971503,
       "paired_ratio_bootstrap_95pct": [
-        0.903794270850961,
-        0.9233205434483636
+        0.9067871339283899,
+        0.9169684487251577
       ],
       "pairs_on_slower": 1
     },
     "prefix-boundary": {
       "checksum": "04ead9a00f32fdc0",
-      "cvp_off_median_ns": 184532896.5,
+      "cvp_off_median_ns": 182143939.0,
       "cvp_off_range_ns": [
-        181441626,
-        214727574
+        181236984,
+        186362871
       ],
-      "cvp_on_median_ns": 167435933.5,
+      "cvp_on_median_ns": 167896877.5,
       "cvp_on_range_ns": [
-        166109524,
-        212601203
+        165871411,
+        175869306
       ],
-      "paired_on_over_off_median_ratio": 0.9160248896636232,
+      "paired_on_over_off_median_ratio": 0.9206033997597753,
       "paired_ratio_bootstrap_95pct": [
-        0.9123048976845294,
-        0.9189226868694549
+        0.9166844972947659,
+        0.9232574430379681
       ],
-      "pairs_on_slower": 3
+      "pairs_on_slower": 0
     },
     "u16-random": {
       "checksum": "07270dfff8d8f200",
-      "cvp_off_median_ns": 183523895.5,
+      "cvp_off_median_ns": 182105678.0,
       "cvp_off_range_ns": [
-        181824689,
-        234244866
+        181300682,
+        217595738
       ],
-      "cvp_on_median_ns": 169801702.5,
+      "cvp_on_median_ns": 167261777.0,
       "cvp_on_range_ns": [
-        165997472,
-        190994309
+        165700077,
+        194119926
       ],
-      "paired_on_over_off_median_ratio": 0.9170633504263661,
+      "paired_on_over_off_median_ratio": 0.9179395819992489,
       "paired_ratio_bootstrap_95pct": [
-        0.9133126820783598,
-        0.9197251611533572
+        0.9143149038570445,
+        0.9202652142031728
       ],
-      "pairs_on_slower": 2
+      "pairs_on_slower": 0
     }
   },
-  "warmup_calls_per_candidate_mode": 12000000
+  "warmup_calls_per_candidate_mode": 12000000,
+  "workload": "u16"
 }
