@@ -80,6 +80,8 @@ pub fn emit_executable(
     interp: Option<&[u8]>,
     debug_sections: &mut debug::DebugSections,
     keep_symtab: bool,
+    discard_all: bool,
+    discard_temporary: bool,
     output_path: &str,
     z_relro: bool,
     eh_frame: &EhFrameLayout,
@@ -1559,7 +1561,8 @@ pub fn emit_executable(
             }
         }
     }
-    let symtab = keep_symtab.then(|| debug::symtab(&syms, &headers));
+    let symtab =
+        keep_symtab.then(|| debug::symtab(&syms, &headers, discard_all, discard_temporary));
     shdr::append_section_headers(&mut elf, &headers, symtab.as_deref())?;
 
     // The build id hashes the finished image, as GNU ld's does.

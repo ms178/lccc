@@ -1023,6 +1023,9 @@ pub fn link_builtin(
         parsed_args.version_script.as_deref(),
         is_pie,
         parsed_args.strip_all,
+        parsed_args.discard_all,
+        parsed_args.discard_temporary,
+        parsed_args.no_ld_generated_unwind_info,
         &local_ifuncs,
         parsed_args.hash_style,
         &pending_defsyms,
@@ -1450,6 +1453,9 @@ pub fn link_shared(
         &exclude_libs,
         parsed.map_path.as_deref(),
         &pending_defsyms,
+        parsed.discard_all,
+        parsed.discard_temporary,
+        parsed.no_ld_generated_unwind_info,
         &layout_opts,
     )
 }

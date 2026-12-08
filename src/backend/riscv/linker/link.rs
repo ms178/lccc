@@ -55,6 +55,8 @@ pub fn link_builtin(
         parsed_args.requested_interpreter(super::emit_exec::INTERP)?
     };
     let (strip_all, strip_debug) = (parsed_args.strip_all, parsed_args.strip_debug);
+    let discard_all = parsed_args.discard_all;
+    let discard_temporary = parsed_args.discard_temporary;
     let build_id = parsed_args.resolved_build_id_style()?;
     let defsym_defs = parsed_args.defsym_defs;
 
@@ -212,6 +214,8 @@ pub fn link_builtin(
         rpath: rpath.as_ref(),
         strip_all,
         strip_debug,
+        discard_all,
+        discard_temporary,
         output_path,
         z_relro: parsed_args.z_relro,
         eh_frame: &eh_frame,
@@ -403,6 +407,8 @@ struct ExecLink<'a> {
     rpath: Option<&'a (i64, String)>,
     strip_all: bool,
     strip_debug: bool,
+    discard_all: bool,
+    discard_temporary: bool,
     output_path: &'a str,
     z_relro: bool,
     eh_frame: &'a linker_common::eh_frame_gnu::EhFrameLayout,
@@ -431,6 +437,8 @@ fn link_objects(
         rpath,
         strip_all,
         strip_debug,
+        discard_all,
+        discard_temporary,
         output_path,
         z_relro,
         eh_frame,
@@ -565,6 +573,8 @@ fn link_objects(
         interpreter,
         &mut debug_sections,
         !strip_all,
+        discard_all,
+        discard_temporary,
         output_path,
         z_relro,
         eh_frame,
@@ -608,6 +618,8 @@ pub fn link_shared(
     let allow_multiple_definition = parsed_args.allow_multiple_definition();
     let build_id = parsed_args.resolved_build_id_style()?;
     let (strip_all, strip_debug) = (parsed_args.strip_all, parsed_args.strip_debug);
+    let discard_all = parsed_args.discard_all;
+    let discard_temporary = parsed_args.discard_temporary;
     let rpath = linker_common::rpath_dyn_entry(&parsed_args);
 
     let mut all_inputs: Vec<String> = Vec::new();
@@ -724,6 +736,8 @@ pub fn link_shared(
         rpath: rpath.as_ref(),
         strip_all,
         strip_debug,
+        discard_all,
+        discard_temporary,
         output_path,
         eh_frame: &eh_frame,
         merge_aliases: &merge_aliases,
@@ -753,6 +767,8 @@ struct SharedLink<'a> {
     rpath: Option<&'a (i64, String)>,
     strip_all: bool,
     strip_debug: bool,
+    discard_all: bool,
+    discard_temporary: bool,
     output_path: &'a str,
     eh_frame: &'a linker_common::eh_frame_gnu::EhFrameLayout,
     /// Merged `SHF_MERGE` members and their representatives
@@ -834,6 +850,8 @@ fn link_shared_objects(
         link.rpath,
         &mut debug_sections,
         !link.strip_all,
+        link.discard_all,
+        link.discard_temporary,
         link.output_path,
         link.eh_frame,
         link.build_id,

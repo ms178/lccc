@@ -469,9 +469,33 @@ pub(super) fn emit_executable(
     // {p_vaddr 0, p_memsz 0} without FDEs; libgcc's dl_iterate_phdr
     // unwinder dereferences p_vaddr + load bias of the PT_GNU_EH_FRAME of
     // any object whose PT_LOAD holds the pc, i.e. address 0 there.
-    let eh_frame_fde_count = section_name_to_idx.get(".eh_frame").map_or(0, |&i| {
+    let eh_frame_idx_for_fde = section_name_to_idx.get(".eh_frame").copied();
+    let input_eh_frame_fde_count = eh_frame_idx_for_fde.map_or(0, |i| {
         crate::backend::linker_common::count_eh_frame_fdes(&output_sections[i].data)
     });
+    let generate_plt_fde = !opts.no_ld_generated_unwind_info
+        && !is_static
+        && num_plt > 0
+        && input_eh_frame_fde_count > 0
+        && eh_frame_idx_for_fde.is_some();
+    let eh_frame_original_size = match (generate_plt_fde, eh_frame_idx_for_fde) {
+        (true, Some(idx)) => {
+            let data = &mut output_sections[idx].data;
+            let original_size = data.len();
+            let reserved_size = original_size
+                .checked_add(linker_common::X86_PLT_EH_FRAME_SIZE)
+                .ok_or(".eh_frame PLT-FDE size overflow")?;
+            data.resize(reserved_size, 0);
+            Some(original_size)
+        }
+        _ => None,
+    };
+    let eh_frame_fde_count = input_eh_frame_fde_count
+        + if eh_frame_original_size.is_some() {
+            1
+        } else {
+            0
+        };
     if eh_frame_fde_count > 0 {
         num_phdrs += 1; // GNU_EH_FRAME
     }
@@ -743,6 +767,17 @@ pub(super) fn emit_executable(
         output_sections[idx].file_offset = file_offset;
         file_offset += output_sections[idx].data.len() as u32;
         vaddr += output_sections[idx].data.len() as u32;
+    }
+    if let (Some(idx), Some(original_size)) = (eh_frame_sec_idx, eh_frame_original_size) {
+        let sec = &mut output_sections[idx];
+        linker_common::append_x86_plt_fde(
+            &mut sec.data,
+            original_size,
+            u64::from(sec.addr),
+            u64::from(plt_vaddr),
+            u64::from(plt_total_size),
+            false,
+        )?;
     }
 
     // Build .eh_frame_hdr: count FDEs and reserve space after .eh_frame
@@ -1467,6 +1502,8 @@ pub(super) fn emit_executable(
             section_name_to_idx,
             &shdrs,
             tls_addr,
+            opts.discard_all,
+            opts.discard_temporary,
         )
     });
     let file_end = symbols

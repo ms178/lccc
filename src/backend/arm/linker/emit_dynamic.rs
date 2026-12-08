@@ -30,6 +30,8 @@ pub(super) fn emit_dynamic_executable(
     rpath: Option<&(i64, String)>,
     pending_defsyms: &[(String, String, usize)],
     strip_all: bool,
+    discard_all: bool,
+    discard_temporary: bool,
     interp: Option<&[u8]>,
 ) -> Result<(), String> {
     let mut dynstr = DynStrTab::new();
@@ -1341,6 +1343,8 @@ pub(super) fn emit_dynamic_executable(
             section_map,
             output_sections,
             &headers,
+            discard_all,
+            discard_temporary,
         )
     });
     shdr::append_section_headers(&mut out, &headers, syms.as_deref())?;

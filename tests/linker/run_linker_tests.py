@@ -2675,6 +2675,63 @@ VERSION {
 """
 
 
+def _nested_response_file_test(args, _oracles):
+    """Nested GNU ld response files preserve cwd-relative paths and quoting."""
+    name = "nested_response_file"
+    lccc_ld = os.path.abspath(os.path.join(os.path.dirname(args.lccc), "lccc-ld"))
+    bfd = shutil.which("ld.bfd")
+    if bfd is None:
+        candidate = shutil.which("ld")
+        if candidate and b"GNU ld" in sh([candidate, "--version"]).stdout:
+            bfd = candidate
+    assembler = shutil.which("as")
+    if not os.path.exists(lccc_ld):
+        return Result(name, "SKIP", "no lccc-ld")
+    if not bfd or not assembler:
+        return Result(name, "SKIP", "needs GNU ld and as")
+
+    source_text = """.globl _start
+.type _start,@function
+_start:
+    mov $60, %rax
+    xor %rdi, %rdi
+    syscall
+.section .note.GNU-stack,"",@progbits
+"""
+    with tempfile.TemporaryDirectory(prefix=f"lnk.{name}.") as td:
+        source = os.path.join(td, "start.s")
+        obj = os.path.join(td, "start object.o")
+        response_dir = os.path.join(td, "rsp")
+        os.mkdir(response_dir)
+        outer = os.path.join(response_dir, "outer.rsp")
+        inner = os.path.join(td, "inner.rsp")
+        with open(source, "w") as f:
+            f.write(source_text)
+        assembled = sh([assembler, "-o", obj, source], cwd=td)
+        if assembled.returncode:
+            return Result(name, "SKIP", "could not assemble the x86-64 fixture")
+        with open(inner, "w") as f:
+            f.write("-e _start 'start object.o'\n")
+        with open(outer, "w") as f:
+            f.write("-o 'output executable' @inner.rsp\n")
+
+        for label, linker in (("bfd", bfd), ("lccc", lccc_ld)):
+            linked = sh([linker, "@rsp/outer.rsp"], cwd=td)
+            if linked.returncode:
+                return Result(name, "FAIL",
+                              f"{label} nested response link failed: "
+                              f"{linked.stderr.decode(errors='replace')[-300:]}")
+            output = os.path.join(td, "output executable")
+            if not os.path.isfile(output):
+                return Result(name, "FAIL", f"{label} did not honor the quoted output path")
+            executed = sh([output], cwd=td)
+            if executed.returncode:
+                return Result(name, "FAIL",
+                              f"{label} response-linked executable exited {executed.returncode}: "
+                              f"{executed.stderr.decode(errors='replace')[-200:]}")
+    return Result(name, "PASS", "BFD and lccc-ld link and run the nested, quoted fixture")
+
+
 def _no_dynamic_linker_test(args, oracles):
     """--no-dynamic-linker omits only PT_INTERP and `.interp`.
 
@@ -2944,29 +3001,41 @@ _start:
                             return Result(name, "FAIL",
                                           f"{suffix}: .interp payload is {payload!r}")
                 # AArch64's ET_DYN emitter has a separate program-header and
-                # section-header path from its ET_EXEC emitter; pin the same
-                # no-interpreter/dynamic-table invariant there as well.
-                shared_output = os.path.join(td, "aarch64-shared-no-interpreter.lccc")
-                result = sh([lccc_ld, "-m", "aarch64linux", "-shared",
-                             "--no-dynamic-linker", "-o", shared_output, start_obj], cwd=td)
-                if result.returncode:
-                    return Result(name, "FAIL",
-                                  "lccc AArch64 shared no-interpreter link failed: "
-                                  f"{result.stderr.decode(errors='replace')[-350:]}")
-                with open(shared_output, "rb") as f:
-                    data = f.read()
-                phdrs = _elf_bytes_phdrs(data)
-                sections = _elf_bytes_shdrs(data)
-                if phdrs is None:
-                    return Result(name, "FAIL", "shared no-interpreter: invalid AArch64 ELF output")
-                if any(p[0] == _PT_INTERP for p in phdrs) or \
-                        any(s[0] == ".interp" for s in sections):
-                    return Result(name, "FAIL",
-                                  "shared no-interpreter: PT_INTERP/.interp was not omitted")
-                if not any(p[0] == _PT_DYNAMIC for p in phdrs) or \
-                        not any(s[0] == ".dynamic" for s in sections):
-                    return Result(name, "FAIL",
-                                  "shared no-interpreter: PT_DYNAMIC/.dynamic was lost")
+                # section-header path from its ET_EXEC emitter. Shared objects
+                # must never have PT_INTERP/.interp, even with `_start` or an
+                # explicit --dynamic-linker; `PT_DYNAMIC` remains required.
+                shared_cases = [
+                    ("default", []),
+                    ("dynamic-linker", ["--dynamic-linker=/fixture/ld.so"]),
+                    ("no-dynamic-linker", ["--no-dynamic-linker"]),
+                    ("dynamic-linker-last", ["--no-dynamic-linker",
+                                              "--dynamic-linker=/fixture/ld.so"]),
+                    ("no-dynamic-linker-last", ["--dynamic-linker=/fixture/ld.so",
+                                                 "--no-dynamic-linker"]),
+                ]
+                for suffix, flags in shared_cases:
+                    shared_output = os.path.join(td, f"aarch64-shared-{suffix}.lccc")
+                    result = sh([lccc_ld, "-m", "aarch64linux", "-shared", *flags,
+                                 "-o", shared_output, start_obj], cwd=td)
+                    if result.returncode:
+                        return Result(name, "FAIL",
+                                      f"lccc AArch64 shared {suffix} link failed: "
+                                      f"{result.stderr.decode(errors='replace')[-350:]}")
+                    with open(shared_output, "rb") as f:
+                        data = f.read()
+                    phdrs = _elf_bytes_phdrs(data)
+                    sections = _elf_bytes_shdrs(data)
+                    if phdrs is None:
+                        return Result(name, "FAIL",
+                                      f"shared {suffix}: invalid AArch64 ELF output")
+                    if any(p[0] == _PT_INTERP for p in phdrs) or \
+                            any(s[0] == ".interp" for s in sections):
+                        return Result(name, "FAIL",
+                                      f"shared {suffix}: PT_INTERP/.interp must be absent")
+                    if not any(p[0] == _PT_DYNAMIC for p in phdrs) or \
+                            not any(s[0] == ".dynamic" for s in sections):
+                        return Result(name, "FAIL",
+                                      f"shared {suffix}: PT_DYNAMIC/.dynamic was lost")
                 cross_note += " and AArch64"
                 rv_dep_src = os.path.join(td, "riscv-dep.s")
                 rv_dep_obj = os.path.join(td, "riscv-dep.o")
@@ -3027,6 +3096,414 @@ _start:
                 cross_note += " (AArch64 smoke skipped: Clang target unavailable)"
         else:
             cross_note += " (AArch64 smoke skipped: Clang/LLD unavailable)"
+    return Result(name, "PASS", cross_note)
+
+
+def _missing_ld_option_values_test(args, oracles):
+    """Required lccc-ld option operands fail before a valid input can mask them.
+
+    Put the missing-value switch LAST, after a real object and a valid output
+    path. This distinguishes an option-argument diagnostic from the generic
+    "no input files" error that made the earlier bare-option probe
+    inconclusive. BFD is checked with the same invocations as a CLI oracle.
+    """
+    name = "missing_ld_option_values"
+    lccc_ld = os.path.abspath(os.path.join(os.path.dirname(args.lccc), "lccc-ld"))
+    bfd = shutil.which("ld.bfd") or shutil.which("ld")
+    assembler = shutil.which("as")
+    if not os.path.exists(lccc_ld):
+        return Result(name, "SKIP", "no lccc-ld")
+    if not bfd or not assembler:
+        return Result(name, "SKIP", "needs GNU ld and as")
+
+    missing = [
+        ["-o"], ["-m"], ["--sysroot"], ["-T"], ["--script"],
+        ["-e"], ["--entry"], ["-Map"], ["--dynamic-linker"],
+        ["-dynamic-linker"], ["-I"], ["-z"], ["-L"], ["-l"],
+        ["--wrap"], ["--defsym"], ["-u"], ["-rpath-link"],
+        ["--rpath-link"], ["-rpath"], ["-soname"], ["--soname"],
+        ["--dynamic-list"], ["--image-base"], ["--pack-dyn-relocs"],
+        ["--oformat"], ["--exclude-libs"], ["--version-script"],
+        ["--hash-style"], ["-hash-style"], ["--orphan-handling"],
+        ["-b"], ["--format"], ["--sort-section"],
+        ["--script="], ["--dynamic-list="], ["--pack-dyn-relocs="],
+        ["--oformat="], ["--version-script="], ["--hash-style="],
+        ["--orphan-handling="], ["--sort-section="],
+    ]
+    with tempfile.TemporaryDirectory(prefix=f"lnk.{name}.") as td:
+        source = os.path.join(td, "start.s")
+        obj = os.path.join(td, "start.o")
+        with open(source, "w") as f:
+            f.write(""".globl _start
+.type _start,@function
+_start:
+    ret
+.section .note.GNU-stack,"",@progbits
+""")
+        assembled = sh([assembler, "-o", obj, source], cwd=td)
+        if assembled.returncode:
+            return Result(name, "SKIP", "could not assemble a valid input object")
+        for flags in missing:
+            for label, linker in (("bfd", bfd), ("lccc", lccc_ld)):
+                output = os.path.join(td, f"out-{label}")
+                linked = sh([linker, "-o", output, obj, *flags], cwd=td)
+                if label == "bfd":
+                    if linked.returncode == 0:
+                        return Result(name, "FAIL",
+                                      f"BFD accepted missing operand {flags!r}")
+                    continue
+                diagnostic = linked.stderr.decode(errors="replace")
+                if linked.returncode == 0 or "lccc-ld: error:" not in diagnostic:
+                    return Result(name, "FAIL",
+                                  f"lccc-ld did not diagnose missing operand {flags!r}: "
+                                  f"rc={linked.returncode}, stderr={diagnostic[-240:]!r}")
+    return Result(name, "PASS", f"BFD and lccc-ld reject {len(missing)} missing operands with a valid object")
+
+
+def _generated_plt_unwind_info_test(args, _oracles):
+    """GNU ld's generated x86 PLT FDE is default-on and gated by input CFI."""
+    name = "generated_plt_unwind_info"
+    lccc_ld = os.path.abspath(os.path.join(os.path.dirname(args.lccc), "lccc-ld"))
+    bfd = shutil.which("ld.bfd") or shutil.which("ld")
+    assembler = shutil.which("as")
+    readelf = shutil.which("readelf")
+    if not os.path.exists(lccc_ld):
+        return Result(name, "SKIP", "no lccc-ld")
+    if not bfd or not assembler or not readelf:
+        return Result(name, "SKIP", "needs GNU ld, as, and readelf")
+    help_text = sh([bfd, "--help"]).stdout.decode(errors="replace")
+    if "--ld-generated-unwind-info" not in help_text:
+        return Result(name, "SKIP", "GNU ld has no --ld-generated-unwind-info option")
+
+    cfi_source = """.text
+.globl _start
+.type _start,@function
+_start:
+.cfi_startproc
+    call external_fn@PLT
+    call external2@PLT
+    ret
+.cfi_endproc
+.size _start, .-_start
+.section .note.GNU-stack,"",@progbits
+"""
+    no_cfi_source = """.text
+.globl _start
+.type _start,@function
+_start:
+    call external_fn@PLT
+    call external2@PLT
+    ret
+.size _start, .-_start
+.section .note.GNU-stack,"",@progbits
+"""
+    callee_source = """.text
+.globl external_fn
+.type external_fn,@function
+external_fn:
+    ret
+.size external_fn, .-external_fn
+.globl external2
+.type external2,@function
+external2:
+    ret
+.size external2, .-external2
+.section .note.GNU-stack,"",@progbits
+"""
+    option_cases = [
+        ("default", [], True),
+        ("explicit-enabled", ["--ld-generated-unwind-info"], True),
+        ("disabled", ["--no-ld-generated-unwind-info"], False),
+        ("enabled-last", ["--no-ld-generated-unwind-info",
+                          "--ld-generated-unwind-info"], True),
+        ("disabled-last", ["--ld-generated-unwind-info",
+                            "--no-ld-generated-unwind-info"], False),
+    ]
+
+    def inspect(path):
+        sections = sh([readelf, "-W", "-S", path])
+        frames = sh([readelf, "-wf", path])
+        if sections.returncode or frames.returncode:
+            return None, "readelf could not inspect the linked image"
+        text = sections.stdout.decode(errors="replace")
+        m = re.search(
+            r"\[\s*\d+\]\s+\.plt\s+\S+\s+([0-9a-fA-F]+)\s+"
+            r"[0-9a-fA-F]+\s+([0-9a-fA-F]+)", text)
+        if not m:
+            return None, "output has no .plt section"
+        plt_start, plt_size = (int(v, 16) for v in m.groups())
+        frame_lines = frames.stdout.decode(errors="replace").splitlines()
+        fdes = []
+        for index, line in enumerate(frame_lines):
+            match = re.search(
+                r"FDE cie=.*?pc=([0-9a-fA-F]+)\.\.([0-9a-fA-F]+)", line)
+            if not match:
+                continue
+            instructions = []
+            cursor = index + 1
+            while cursor < len(frame_lines) and frame_lines[cursor].startswith(" "):
+                instructions.append(frame_lines[cursor].strip())
+                cursor += 1
+            start, end = (int(value, 16) for value in match.groups())
+            fdes.append((start, end, tuple(instructions)))
+        return (plt_start, plt_size, fdes), None
+
+    with tempfile.TemporaryDirectory(prefix=f"lnk.{name}.") as td:
+        notes = []
+        for bits, emulation, as_flags in ((64, None, []), (32, "elf_i386", ["--32"])):
+            if emulation and emulation not in help_text:
+                notes.append("i386 skipped (BFD has no elf_i386 emulation)")
+                continue
+            objects = {}
+            for variant, source_text in (("cfi", cfi_source), ("no-cfi", no_cfi_source),
+                                         ("callee", callee_source)):
+                source = os.path.join(td, f"{variant}-{bits}.s")
+                obj = os.path.join(td, f"{variant}-{bits}.o")
+                with open(source, "w") as f:
+                    f.write(source_text)
+                assembled = sh([assembler, *as_flags, "-o", obj, source], cwd=td)
+                if assembled.returncode:
+                    return Result(name, "SKIP", f"could not assemble the {bits}-bit fixture")
+                objects[variant] = obj
+
+            callee_so = os.path.join(td, f"libcallee-{bits}.so")
+            bfd_callee = [bfd]
+            if emulation:
+                bfd_callee += ["-m", emulation]
+            bfd_callee += ["-shared", "-o", callee_so, objects["callee"]]
+            linked = sh(bfd_callee, cwd=td)
+            if linked.returncode:
+                return Result(name, "SKIP",
+                              f"BFD could not build the {bits}-bit callee DSO: "
+                              f"{linked.stderr.decode(errors='replace')[-200:]}")
+
+            for kind in ("exec", "shared"):
+                for variant in ("cfi", "no-cfi"):
+                    for suffix, flags, expect_plt_fde in option_cases:
+                        expected_fdes = (2 if expect_plt_fde else 1) if variant == "cfi" else 0
+                        plt_cfi = {}
+                        for label, linker in (("bfd", bfd), ("lccc", lccc_ld)):
+                            output = os.path.join(
+                                td, f"{bits}-{kind}-{variant}-{suffix}-{label}.out")
+                            command = [linker]
+                            if emulation:
+                                command += ["-m", emulation]
+                            if kind == "shared":
+                                command.append("-shared")
+                            else:
+                                command += ["-e", "_start"]
+                            command += [*flags, "-o", output, objects[variant]]
+                            if kind == "exec":
+                                command.append(callee_so)
+                            result = sh(command, cwd=td)
+                            if result.returncode:
+                                return Result(name, "FAIL",
+                                              f"{label} {bits}-bit {kind}/{variant}/{suffix} "
+                                              f"link failed: {result.stderr.decode(errors='replace')[-300:]}")
+                            image, error = inspect(output)
+                            if error:
+                                return Result(name, "FAIL", f"{label}: {error}")
+                            plt_start, plt_size, fdes = image
+                            if len(fdes) != expected_fdes:
+                                return Result(name, "FAIL",
+                                              f"{label} {bits}-bit {kind}/{variant}/{suffix}: "
+                                              f"found {len(fdes)} FDEs, expected {expected_fdes}: {fdes}")
+                            covers_plt = [instructions for lo, hi, instructions in fdes
+                                          if lo == plt_start and hi == plt_start + plt_size]
+                            should_have_plt_fde = variant == "cfi" and expect_plt_fde
+                            if bool(covers_plt) != should_have_plt_fde:
+                                return Result(name, "FAIL",
+                                              f"{label} {bits}-bit {kind}/{variant}/{suffix}: "
+                                              f"PLT range [{plt_start:#x}, {plt_start + plt_size:#x}) "
+                                              f"has generated FDE={bool(covers_plt)}, FDEs={fdes}")
+                            if should_have_plt_fde:
+                                if len(covers_plt) != 1 or not covers_plt[0]:
+                                    return Result(name, "FAIL",
+                                                  f"{label} generated an incomplete FDE for one PLT: "
+                                                  f"{covers_plt!r}")
+                                plt_cfi[label] = tuple(
+                                    re.sub(r" to [0-9a-fA-F]+$", "", insn)
+                                    for insn in covers_plt[0]
+                                )
+                        if plt_cfi and plt_cfi["bfd"] != plt_cfi["lccc"]:
+                            return Result(name, "FAIL",
+                                          f"{bits}-bit {kind}/{suffix} PLT CFI differs from BFD: "
+                                          f"BFD={plt_cfi['bfd']!r}, LCCC={plt_cfi['lccc']!r}")
+            notes.append(f"{bits}-bit exec/shared")
+    return Result(name, "PASS", ", ".join(notes))
+
+
+def _discard_local_symbols_test(args, oracles):
+    """`-x`, `-X`, `--discard-none`, and aliases control only `.symtab` locals.
+
+    The x86 fixtures keep an explicit `.L` symbol in the input object (`as -L`)
+    so the temporary-local policy is observable. Compare executable and shared
+    output against BFD for x86-64/i386, then exercise the local-discard switch
+    on the AArch64 and RISC-V emitters where this runner has a Clang assembler.
+    """
+    name = "discard_local_symbols"
+    lccc_ld = os.path.abspath(os.path.join(os.path.dirname(args.lccc), "lccc-ld"))
+    bfd = shutil.which("ld.bfd") or shutil.which("ld")
+    assembler = shutil.which("as")
+    readelf = shutil.which("readelf")
+    if not os.path.exists(lccc_ld):
+        return Result(name, "SKIP", "no lccc-ld")
+    if not bfd or not assembler or not readelf:
+        return Result(name, "SKIP", "needs GNU ld, as, and readelf")
+
+    cases = [
+        ("default", [], (True, True)),
+        ("short-x", ["-x"], (False, False)),
+        ("long-discard-all", ["--discard-all"], (False, False)),
+        ("short-X", ["-X"], (True, False)),
+        ("long-discard-locals", ["--discard-locals"], (True, False)),
+        ("discard-none", ["--discard-none"], (True, True)),
+        ("discard-none-last", ["-x", "--discard-none"], (True, True)),
+        ("discard-all-last", ["--discard-none", "-x"], (False, False)),
+        ("discard-locals-last", ["-x", "-X"], (True, False)),
+    ]
+    x86_source = """.text
+.globl _start
+.type _start,@function
+_start:
+    call local_func
+    call .Ltmp0
+    ret
+.size _start, .-_start
+.type local_func,@function
+local_func:
+    ret
+.size local_func, .-local_func
+.type .Ltmp0,@function
+.Ltmp0:
+    ret
+.size .Ltmp0, .-.Ltmp0
+.section .note.GNU-stack,\"\",@progbits
+"""
+
+    def local_symbols(output):
+        sections = sh([readelf, "-W", "-S", output])
+        symbols = sh([readelf, "-W", "-s", output])
+        if sections.returncode or symbols.returncode:
+            return None, "readelf could not inspect output"
+        text = symbols.stdout.decode(errors="replace")
+        names = {
+            line.split()[-1]
+            for line in text.splitlines()
+            if re.match(r"^\s*\d+:\s", line) and len(line.split()) >= 8
+        }
+        return (".symtab" in sections.stdout.decode(errors="replace"),
+                "local_func" in names, ".Ltmp0" in names), None
+
+    def exercise_x86(td, label, obj, emulation=None):
+        for kind in ("exec", "shared"):
+            for suffix, flags, expected in cases:
+                states = {}
+                for linker_name, linker in (("bfd", bfd), ("lccc", lccc_ld)):
+                    output = os.path.join(td, f"{label}-{kind}-{suffix}-{linker_name}")
+                    command = [linker]
+                    if emulation:
+                        command += ["-m", emulation]
+                    if kind == "shared":
+                        command.append("-shared")
+                    command += [*flags, "-o", output, obj]
+                    linked = sh(command, cwd=td)
+                    if linked.returncode:
+                        return f"{linker_name} {label} {kind}/{suffix} link failed: " \
+                               f"{linked.stderr.decode(errors='replace')[-300:]}"
+                    state, error = local_symbols(output)
+                    if error:
+                        return f"{linker_name} {label} {kind}/{suffix}: {error}"
+                    if state[0] is not True:
+                        return f"{linker_name} {label} {kind}/{suffix}: -x removed .symtab"
+                    if state[1:] != expected:
+                        return (f"{linker_name} {label} {kind}/{suffix}: local symbol state "
+                                f"{state[1:]}, expected {expected}")
+                    states[linker_name] = state
+                if states["bfd"] != states["lccc"]:
+                    return f"{label} {kind}/{suffix} differs from BFD: {states}"
+        return None
+
+    with tempfile.TemporaryDirectory(prefix=f"lnk.{name}.") as td:
+        source = os.path.join(td, "locals.s")
+        with open(source, "w") as f:
+            f.write(x86_source)
+        obj64 = os.path.join(td, "locals64.o")
+        assembled = sh([assembler, "--keep-locals", "-o", obj64, source], cwd=td)
+        if assembled.returncode:
+            return Result(name, "SKIP", "assembler cannot keep explicit local labels")
+        error = exercise_x86(td, "x86-64", obj64)
+        if error:
+            return Result(name, "FAIL", error)
+
+        obj32 = os.path.join(td, "locals32.o")
+        assembled = sh([assembler, "--32", "--keep-locals", "-o", obj32, source], cwd=td)
+        if assembled.returncode == 0:
+            error = exercise_x86(td, "i386", obj32, "elf_i386")
+            if error:
+                return Result(name, "FAIL", error)
+            cross_note = "x86-64 and i386"
+        else:
+            cross_note = "x86-64 (i386 assembler unavailable)"
+
+        clang = shutil.which("clang")
+        if clang:
+            cross_targets = [
+                ("AArch64", "aarch64-linux-gnu", "aarch64linux", """.text
+.globl _start
+.type _start,%function
+_start:
+    bl local_func
+    ret
+.type local_func,%function
+local_func:
+    ret
+.size local_func, .-local_func
+"""),
+                ("RISC-V", "riscv64-linux-gnu", "elf64lriscv", """.text
+.globl _start
+.type _start,@function
+_start:
+    call local_func
+    ret
+.type local_func,@function
+local_func:
+    ret
+.size local_func, .-local_func
+"""),
+            ]
+            for arch, target, emulation, contents in cross_targets:
+                source = os.path.join(td, f"{arch}.s")
+                obj = os.path.join(td, f"{arch}.o")
+                with open(source, "w") as f:
+                    f.write(contents)
+                assembled = sh([clang, f"--target={target}", "-c", "-o", obj, source], cwd=td)
+                if assembled.returncode:
+                    cross_note += f" ({arch} assembler unavailable)"
+                    continue
+                for suffix, flags, keep_local in (
+                    ("default", [], True),
+                    ("discard-all", ["-x"], False),
+                    ("discard-none-last", ["-x", "--discard-none"], True),
+                    ("discard-all-last", ["--discard-none", "-x"], False),
+                ):
+                    output = os.path.join(td, f"{arch}-{suffix}.lccc")
+                    linked = sh([lccc_ld, "-m", emulation, "-static", *flags,
+                                 "-o", output, obj], cwd=td)
+                    if linked.returncode:
+                        return Result(name, "FAIL",
+                                      f"lccc {arch}/{suffix} link failed: "
+                                      f"{linked.stderr.decode(errors='replace')[-300:]}")
+                    state, error = local_symbols(output)
+                    if error or state is None:
+                        return Result(name, "FAIL", f"{arch}/{suffix}: {error}")
+                    if not state[0] or state[1] != keep_local:
+                        return Result(name, "FAIL",
+                                      f"{arch}/{suffix}: symbol state {state}, "
+                                      f"expected .symtab and local_func={keep_local}")
+                cross_note += f" and {arch}"
+        else:
+            cross_note += " (AArch64/RISC-V smoke skipped: Clang unavailable)"
     return Result(name, "PASS", cross_note)
 
 
@@ -13512,7 +13989,14 @@ def _registry(args, oracles):
         one("as_needed_positional_dt_needed", _as_needed_positional_test, "driver"),
         one("script_as_needed_input", _script_as_needed_input_test, "script", "driver"),
         one("bstatic_positional_search", _bstatic_positional_test, "driver"),
+        one("nested_response_file", _nested_response_file_test, "driver", "options"),
         one("no_dynamic_linker", _no_dynamic_linker_test, "driver", "dynamic", "options"),
+        one("missing_ld_option_values", _missing_ld_option_values_test,
+            "driver", "options", "diagnostics"),
+        one("generated_plt_unwind_info", _generated_plt_unwind_info_test,
+            "dynamic", "ehframe", "options"),
+        one("discard_local_symbols", _discard_local_symbols_test,
+            "options", "symbols", "symtab"),
         one("print_map_to_stdout", _print_map_test, "map"),
         one("version_script_multiple_nodes", _multi_version_node_test, "exports"),
         one("comdat_group_dedup", _comdat_dedup_test, "sections"),

@@ -88,6 +88,8 @@ pub fn emit_shared_library(
     rpath: Option<&(i64, String)>,
     debug_sections: &mut debug::DebugSections,
     keep_symtab: bool,
+    discard_all: bool,
+    discard_temporary: bool,
     output_path: &str,
     eh_frame: &EhFrameLayout,
     build_id: &BuildIdStyle,
@@ -1454,7 +1456,8 @@ pub fn emit_shared_library(
         }
     }
 
-    let symtab = keep_symtab.then(|| debug::symtab(&syms, &headers));
+    let symtab =
+        keep_symtab.then(|| debug::symtab(&syms, &headers, discard_all, discard_temporary));
     shdr::append_section_headers(&mut elf, &headers, symtab.as_deref())?;
 
     // Update PT_RISCV_ATTRIBUTES phdr if present

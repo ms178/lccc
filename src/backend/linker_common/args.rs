@@ -85,6 +85,9 @@ pub struct LinkerArgs {
     /// (`--no-dynamic-linker`).  A later `--dynamic-linker` re-enables the
     /// interpreter, matching GNU ld's command-line ordering.
     pub no_dynamic_linker: bool,
+    /// `--no-ld-generated-unwind-info`: omit the synthetic x86 PLT FDE.
+    /// GNU ld generates it by default; the positive spelling clears this.
+    pub no_ld_generated_unwind_info: bool,
     /// `-soname=NAME`: DT_SONAME recorded in a shared library.
     pub soname: Option<String>,
     /// `--build-id[=STYLE]`: emit `.note.gnu.build-id`.
@@ -120,6 +123,14 @@ pub struct LinkerArgs {
     /// `-S` / `--strip-debug`: omit the debug sections, keep the symbol
     /// table (GNU ld). `--strip-all` implies it.
     pub strip_debug: bool,
+    /// `-x` / `--discard-all`: keep `.symtab`, but discard every local symbol.
+    ///
+    /// Mutually reset by `-X` / `--discard-locals` and `--discard-none`; the
+    /// last discard option on the command line wins.
+    pub discard_all: bool,
+    /// `-X` / `--discard-locals` removes temporary local labels; the default
+    /// and `--discard-none` preserve them. `-x` takes precedence while active.
+    pub discard_temporary: bool,
     /// `--hash-style=gnu|sysv|both`.  `Gnu` is the default everywhere that
     /// matters on x86-64; `both` is still requested by builds targeting
     /// pre-2.23 glibc, which has no `DT_GNU_HASH` support.
@@ -667,10 +678,18 @@ fn apply_plain_flag(result: &mut LinkerArgs, tok: &str) -> bool {
         // Exact match only, so `-soname`/`-shared` are not shadowed.
         "-s" | "--strip-all" => result.strip_all = true,
         "-S" | "--strip-debug" => result.strip_debug = true,
-        // Explicit default: retain local symbols. Strip-all is independent,
-        // and still removes the regular table, as with GNU ld.
-        "--discard-none" => {}
+        "-x" | "--discard-all" => result.discard_all = true,
+        "-X" | "--discard-locals" => {
+            result.discard_all = false;
+            result.discard_temporary = true;
+        }
+        "--discard-none" => {
+            result.discard_all = false;
+            result.discard_temporary = false;
+        }
         "-t" | "--trace" => result.trace_files = true,
+        "--ld-generated-unwind-info" => result.no_ld_generated_unwind_info = false,
+        "--no-ld-generated-unwind-info" => result.no_ld_generated_unwind_info = true,
         "--fatal-warnings" => result.fatal_warnings = true,
         "--no-fatal-warnings" => result.fatal_warnings = false,
         "--print-memory-usage" => result.print_memory_usage = true,
@@ -1370,8 +1389,20 @@ pub fn parse_linker_args(user_args: &[String]) -> LinkerArgs {
             let mut j = 0;
             while j < parts.len() {
                 let part = parts[j];
-                if part == "--no-dynamic-linker" {
+                if part == "-x" || part == "--discard-all" {
+                    result.discard_all = true;
+                } else if part == "-X" || part == "--discard-locals" {
+                    result.discard_all = false;
+                    result.discard_temporary = true;
+                } else if part == "--discard-none" {
+                    result.discard_all = false;
+                    result.discard_temporary = false;
+                } else if part == "--no-dynamic-linker" {
                     result.no_dynamic_linker = true;
+                } else if part == "--ld-generated-unwind-info" {
+                    result.no_ld_generated_unwind_info = false;
+                } else if part == "--no-ld-generated-unwind-info" {
+                    result.no_ld_generated_unwind_info = true;
                 } else if part == "--export-dynamic" || part == "-export-dynamic" || part == "-E" {
                     result.export_dynamic = true;
                 } else if let Some(v) = part.strip_prefix("--dynamic-linker=") {
@@ -1793,6 +1824,85 @@ mod map_arg_tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn generated_unwind_info_option_is_ordered_across_driver_spellings() {
+        assert!(!parse_linker_args(&args(&[])).no_ld_generated_unwind_info);
+        for argv in [
+            vec!["--no-ld-generated-unwind-info"],
+            vec!["-Wl,--no-ld-generated-unwind-info"],
+        ] {
+            assert!(
+                parse_linker_args(&args(&argv)).no_ld_generated_unwind_info,
+                "argv={argv:?}"
+            );
+        }
+        for argv in [
+            vec![
+                "--no-ld-generated-unwind-info",
+                "--ld-generated-unwind-info",
+            ],
+            vec!["-Wl,--no-ld-generated-unwind-info,--ld-generated-unwind-info"],
+        ] {
+            assert!(
+                !parse_linker_args(&args(&argv)).no_ld_generated_unwind_info,
+                "argv={argv:?}"
+            );
+        }
+        for argv in [
+            vec![
+                "--ld-generated-unwind-info",
+                "--no-ld-generated-unwind-info",
+            ],
+            vec!["-Wl,--ld-generated-unwind-info,--no-ld-generated-unwind-info"],
+        ] {
+            assert!(
+                parse_linker_args(&args(&argv)).no_ld_generated_unwind_info,
+                "argv={argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn discard_local_symbols_are_ordered_across_driver_spellings() {
+        for argv in [
+            vec!["-x"],
+            vec!["--discard-all"],
+            vec!["-Wl,-x"],
+            vec!["-Wl,--discard-all"],
+        ] {
+            let parsed = parse_linker_args(&args(&argv));
+            assert!(parsed.discard_all, "argv={argv:?}");
+        }
+        for argv in [
+            vec!["-x", "-X"],
+            vec!["-x", "--discard-locals"],
+            vec!["-Wl,-x,-X"],
+            vec!["-Wl,-x,--discard-locals"],
+        ] {
+            let parsed = parse_linker_args(&args(&argv));
+            assert!(!parsed.discard_all, "argv={argv:?}");
+            assert!(parsed.discard_temporary, "argv={argv:?}");
+        }
+        for argv in [
+            vec!["-x", "--discard-none"],
+            vec!["-Wl,-x,--discard-none"],
+            vec!["--discard-none"],
+        ] {
+            let parsed = parse_linker_args(&args(&argv));
+            assert!(!parsed.discard_all, "argv={argv:?}");
+            assert!(!parsed.discard_temporary, "argv={argv:?}");
+        }
+        for argv in [
+            vec!["-X", "-x"],
+            vec!["--discard-none", "--discard-all"],
+            vec!["-Wl,--discard-none,-x"],
+        ] {
+            let parsed = parse_linker_args(&args(&argv));
+            assert!(parsed.discard_all, "argv={argv:?}");
+        }
+        assert!(!parse_linker_args(&args(&[])).discard_temporary);
     }
 
     #[test]

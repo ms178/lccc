@@ -64,6 +64,111 @@ pub fn count_eh_frame_fdes(data: &[u8]) -> usize {
     count
 }
 
+/// Bytes reserved for GNU ld's synthetic x86 PLT CIE and FDE.
+pub const X86_PLT_EH_FRAME_SIZE: usize = 60;
+
+/// Insert GNU ld-compatible unwind metadata for an x86 PLT into a reserved
+/// tail of the merged `.eh_frame` buffer.
+///
+/// `original_size` is the section size before the caller reserved
+/// [`X86_PLT_EH_FRAME_SIZE`] bytes. The CIE/FDE are inserted after the last
+/// complete input record and before any trailing terminator/padding, so a
+/// linear `.eh_frame` walk can still reach both the input FDEs and the PLT
+/// FDE. The CIE is deliberately self-contained; it does not depend on an
+/// input object's choice of CIE augmentation or return-address register.
+pub fn append_x86_plt_fde(
+    eh_frame: &mut [u8],
+    original_size: usize,
+    eh_frame_vaddr: u64,
+    plt_vaddr: u64,
+    plt_size: u64,
+    is_64bit: bool,
+) -> Result<(), String> {
+    const CIE_SIZE: usize = 24;
+    const FDE_SIZE: usize = 36;
+    const CIE_BODY_SIZE: u32 = 20;
+    const FDE_BODY_SIZE: u32 = 32;
+
+    if original_size > eh_frame.len() || eh_frame.len() - original_size < X86_PLT_EH_FRAME_SIZE {
+        return Err("internal error: .eh_frame has no reserved space for the PLT FDE".into());
+    }
+    if plt_size == 0 || plt_size > u64::from(u32::MAX) {
+        return Err(format!(
+            "x86 PLT size {plt_size:#x} cannot be described by an FDE"
+        ));
+    }
+    let records = scan_eh_frame_records(&eh_frame[..original_size]);
+    let Some(last) = records.last() else {
+        return Err("internal error: cannot add a PLT FDE without input .eh_frame records".into());
+    };
+    let insert = last.end;
+    let reserved_end = insert
+        .checked_add(X86_PLT_EH_FRAME_SIZE)
+        .ok_or(".eh_frame PLT-FDE offset overflow")?;
+    if reserved_end > eh_frame.len() {
+        return Err("internal error: .eh_frame PLT-FDE reservation is too small".into());
+    }
+
+    let mut generated = Vec::with_capacity(X86_PLT_EH_FRAME_SIZE);
+    // A zR CIE using pcrel/sdata4 FDE addresses, with the normal x86
+    // return-address rule and initial CFA state.
+    generated.extend_from_slice(&CIE_BODY_SIZE.to_le_bytes());
+    generated.extend_from_slice(&0u32.to_le_bytes()); // CIE id
+    generated.push(1); // version
+    generated.extend_from_slice(b"zR\0");
+    generated.push(1); // code alignment factor
+    generated.push(if is_64bit { 0x78 } else { 0x7c }); // data alignment: -8 / -4
+    let ra_reg = if is_64bit { 16 } else { 8 };
+    generated.push(ra_reg); // return-address column
+    generated.push(1); // augmentation-data length
+    generated.push(0x1b); // DW_EH_PE_pcrel | DW_EH_PE_sdata4
+    generated.extend_from_slice(&[
+        0x0c,
+        if is_64bit { 7 } else { 4 }, // DW_CFA_def_cfa: rsp / esp
+        if is_64bit { 8 } else { 4 },
+        0x80 | ra_reg, // DW_CFA_offset: RIP / EIP at CFA minus word size
+        1,
+    ]);
+    generated.resize(CIE_SIZE, 0); // DW_CFA_nop alignment
+
+    let fde_start = generated.len();
+    generated.extend_from_slice(&FDE_BODY_SIZE.to_le_bytes());
+    let cie_pointer =
+        u32::try_from(fde_start + 4).map_err(|_| "internal error: x86 PLT CIE pointer overflow")?;
+    generated.extend_from_slice(&cie_pointer.to_le_bytes()); // field-relative pointer to CIE
+    let iloc_offset = fde_start + 8;
+    let place = i128::from(eh_frame_vaddr)
+        + i128::try_from(insert).map_err(|_| ".eh_frame offset exceeds i128")?
+        + i128::try_from(iloc_offset).map_err(|_| ".eh_frame FDE offset exceeds i128")?;
+    let displacement = i32::try_from(i128::from(plt_vaddr) - place)
+        .map_err(|_| "x86 PLT is outside the .eh_frame PC-relative FDE range")?;
+    generated.extend_from_slice(&displacement.to_le_bytes());
+    generated.extend_from_slice(&(plt_size as u32).to_le_bytes());
+    generated.push(0); // no FDE augmentation data
+    if is_64bit {
+        // PLT0 pushes two GOT words before the resolver call. Describe those
+        // stack transitions, then the resolver's variable stack alignment.
+        generated.extend_from_slice(&[
+            0x0e, 0x10, 0x46, 0x0e, 0x18, 0x4a, 0x0f, 0x0b, 0x77, 0x08, 0x80, 0x00, 0x3f, 0x1a,
+            0x3b, 0x2a, 0x33, 0x24, 0x22,
+        ]);
+    } else {
+        generated.extend_from_slice(&[
+            0x0e, 0x08, 0x46, 0x0e, 0x0c, 0x4a, 0x0f, 0x0b, 0x74, 0x04, 0x78, 0x00, 0x3f, 0x1a,
+            0x3b, 0x2a, 0x32, 0x24, 0x22,
+        ]);
+    }
+    if generated.len() != X86_PLT_EH_FRAME_SIZE || fde_start + FDE_SIZE != generated.len() {
+        return Err("internal error: malformed generated x86 PLT FDE size".into());
+    }
+
+    // Shift the original tail (usually crtend's zero terminator) over the
+    // reserved bytes, then put the synthetic records in the newly opened gap.
+    eh_frame.copy_within(insert..original_size, reserved_end);
+    eh_frame[insert..reserved_end].copy_from_slice(&generated);
+    Ok(())
+}
+
 /// Build .eh_frame_hdr data from the merged .eh_frame section.
 ///
 /// `eh_frame_data`: the merged .eh_frame section bytes
@@ -1311,6 +1416,29 @@ mod tests {
 
     const PCREL_SDATA4: u8 = 0x1b;
     const ABS_UDATA8: u8 = 0x04;
+
+    #[test]
+    fn generated_x86_plt_fde_precedes_the_terminator_and_indexes_the_plt() {
+        for is_64bit in [true, false] {
+            let mut data = synth_eh_frame(1, PCREL_SDATA4);
+            data.extend_from_slice(&0u32.to_le_bytes()); // input terminator
+            let original_size = data.len();
+            data.resize(original_size + X86_PLT_EH_FRAME_SIZE, 0);
+
+            append_x86_plt_fde(&mut data, original_size, 0x2000, 0x1000, 0x30, is_64bit).unwrap();
+
+            assert_eq!(count_eh_frame_fdes(&data), 2);
+            let fdes = parse_eh_frame_fdes(&data, 0x2000, is_64bit);
+            assert!(fdes.iter().any(|fde| fde.initial_location == 0x1000));
+            assert_eq!(
+                u32::from_le_bytes(data[data.len() - 4..].try_into().unwrap()),
+                0,
+                "the original terminator remains at the end"
+            );
+            let hdr = build_eh_frame_hdr(&data, 0x2000, 0x3000, is_64bit);
+            assert_eq!(u32::from_le_bytes(hdr[8..12].try_into().unwrap()), 2);
+        }
+    }
 
     /// Two CIEs with *different* FDE encodings, each followed by its own FDEs.
     /// This is what a real link looks like after merging .eh_frame from several

@@ -9,6 +9,7 @@
 
 use super::shdr::{self, Shdr32};
 use super::types::*;
+use crate::backend::linker_common::symtab::is_temporary_local;
 use crate::common::fx_hash::FxHashMap;
 
 /// A serialised symbol table: `Elf32_Sym` entries and their string table.
@@ -31,6 +32,8 @@ pub(super) fn build(
     section_name_to_idx: &FxHashMap<String, usize>,
     shdrs: &[Shdr32],
     tls_addr: u32,
+    discard_all: bool,
+    discard_temporary: bool,
 ) -> SymbolTable {
     let out_hdr = shdr::output_index_map(shdrs);
     let mut symtab = vec![0u8; 16];
@@ -60,7 +63,9 @@ pub(super) fn build(
             .symbols
             .iter()
             .filter(|s| {
-                s.binding == STB_LOCAL
+                !discard_all
+                    && s.binding == STB_LOCAL
+                    && !(discard_temporary && is_temporary_local(&s.name))
                     && !s.name.is_empty()
                     && s.sym_type != STT_SECTION
                     && !matches!(s.section_index, SHN_UNDEF | SHN_COMMON)

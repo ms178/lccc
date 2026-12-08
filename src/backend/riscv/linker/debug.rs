@@ -458,11 +458,18 @@ pub(super) fn write_debug_sections(
 /// bfd leaves it undefined. The previous filter approximated that with
 /// "weak and value 0 and no section", which also discarded a legitimate
 /// zero-valued weak definition (`-Ttext=0` freestanding links).
-pub(super) fn symtab(syms: &Symbols, headers: &[ShdrSpec]) -> Vec<SymtabEntry> {
-    let mut builder = SymtabBuilder::new(headers);
+pub(super) fn symtab(
+    syms: &Symbols,
+    headers: &[ShdrSpec],
+    discard_all: bool,
+    discard_temporary: bool,
+) -> Vec<SymtabEntry> {
+    let mut builder = SymtabBuilder::new(headers, discard_all, discard_temporary);
     for (obj_idx, (_, obj)) in syms.input_objs.iter().enumerate() {
         for (sym_idx, sym) in obj.symbols.iter().enumerate() {
-            if sym.binding() != STB_LOCAL || !include_local(&sym.name, sym.sym_type()) {
+            if sym.binding() != STB_LOCAL
+                || !include_local(&sym.name, sym.sym_type(), discard_temporary)
+            {
                 continue;
             }
             // A local absolute symbol belongs to no section; its value is

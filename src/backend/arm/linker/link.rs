@@ -448,6 +448,8 @@ pub fn link_builtin(
             rpath.as_ref(),
             &pending_defsyms,
             parsed_common.strip_all,
+            parsed_common.discard_all,
+            parsed_common.discard_temporary,
             interpreter.as_deref(),
         )
     } else {
@@ -460,6 +462,8 @@ pub fn link_builtin(
             output_path,
             &pending_defsyms,
             parsed_common.strip_all,
+            parsed_common.discard_all,
+            parsed_common.discard_temporary,
         )
     }
 }
@@ -498,7 +502,8 @@ pub fn link_shared(
         objects.enable_warn_common();
     }
     let rpath = linker_common::rpath_dyn_entry(&parsed_args);
-    let interpreter = parsed_args.requested_interpreter(INTERP)?;
+    // GNU ld and LLD never put PT_INTERP in a `-shared` output, even if it
+    // defines `_start` or receives `--dynamic-linker`.
     let soname = parsed_args.soname.clone();
     let defsym_defs = parsed_args.defsym_defs.clone();
 
@@ -650,7 +655,8 @@ pub fn link_shared(
         rpath.as_ref(),
         &pending_defsyms,
         parsed_args.strip_all,
-        interpreter.as_deref(),
+        parsed_args.discard_all,
+        parsed_args.discard_temporary,
     )
 }
 
