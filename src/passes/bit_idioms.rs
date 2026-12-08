@@ -4127,7 +4127,7 @@ pub(crate) fn recognize_function_with_bmi2(
             // `(x == c) | (x == c+1) | ...` over a consecutive run collapses
             // to one unsigned range test. It needs its own subtraction and
             // comparison, so it is spliced in after the scan like the merge.
-            if !predicate_disabled
+            if (!predicate_disabled
                 && queue_consecutive_eq_or(
                     block_bi,
                     index,
@@ -4136,23 +4136,18 @@ pub(crate) fn recognize_function_with_bmi2(
                     &mut use_counts,
                     &mut next_value_id,
                     &mut expansions,
+                ))
+                || queue_lshr_shl_unequal_pair(
+                    block_bi,
+                    index,
+                    &block.instructions[index],
+                    enable_unequal_shift_pair,
+                    &mut defs,
+                    &mut use_counts,
+                    &mut next_value_id,
+                    &mut expansions,
                 )
             {
-                changes += 1;
-                index += 1;
-                continue;
-            }
-
-            if queue_lshr_shl_unequal_pair(
-                block_bi,
-                index,
-                &block.instructions[index],
-                enable_unequal_shift_pair,
-                &mut defs,
-                &mut use_counts,
-                &mut next_value_id,
-                &mut expansions,
-            ) {
                 changes += 1;
                 index += 1;
                 continue;
