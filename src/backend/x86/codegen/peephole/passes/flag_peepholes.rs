@@ -96,6 +96,47 @@ pub(super) fn flags_written_mask(t: &str) -> u8 {
     }
 }
 
+/// The flags an instruction *defines*: writes with a value the architecture
+/// specifies, so a later reader observes a defined result.
+///
+/// This is strictly narrower than [`flags_written_mask`], which is a kill
+/// model -- it reports flags that are replaced OR made undefined.  The two
+/// differ exactly where a rewrite that changes the incoming flags would
+/// break:
+///
+/// * An *undefined* flag (AF after `and`; OF after a shift) has no specified
+///   value, so it is absent here.  The kill model counts it as written,
+///   because an undefined flag is just as unusable as a redefined one.
+/// * A *preserved* flag (CF after `inc`/`dec`; ZF after `bt`) keeps the value
+///   it had before the instruction.  The kill model leaves it alone for the
+///   same reason, but a rewrite that changes the incoming flags destroys
+///   it: the reader would see the new value rather than the preserved one.
+///
+/// A consumer of the flags may therefore rely on `flags_defined_mask` alone:
+/// every flag it names has a value the architecture pins down.
+pub(super) fn flags_defined_mask(t: &str) -> u8 {
+    let base = t.strip_prefix('v').unwrap_or(t);
+    let mnem = base.split_whitespace().next().unwrap_or(base);
+    let stem = mnem.strip_suffix(['b', 'w', 'l', 'q']).unwrap_or(mnem);
+    match stem {
+        // ADD/SUB/CMP/NEG define CF, PF, AF, ZF, SF and OF.
+        "add" | "sub" | "cmp" | "neg" => F_ALL,
+        // AND/OR/XOR/TEST clear CF and OF, define PF/ZF/SF, leave AF undefined.
+        "and" | "or" | "xor" | "test" => F_CF | F_PF | F_ZF | F_SF | F_OF,
+        // INC/DEC preserve CF.
+        "inc" | "dec" => F_ALL & !F_CF,
+        // The BT family defines CF only; ZF is preserved, the rest undefined.
+        "bt" | "bts" | "btr" | "btc" => F_CF,
+        // The shift and rotate families are deliberately ABSENT, and not
+        // because their flags are undefined: their flag effect depends on
+        // the count operand.  A count of zero leaves every flag alone, and a
+        // variable count may be zero, so the mnemonic alone does not say
+        // which flags the instruction defines.  A caller that knows the
+        // count can ask for the effect of that count instead.
+        _ => 0,
+    }
+}
+
 /// Mnemonic prefixes that never touch EFLAGS.
 const FLAG_NEUTRAL_PREFIXES: &[crate::backend::peephole_common::LPfx] = &[
     crate::backend::peephole_common::LPfx::new("movl "),
@@ -622,7 +663,10 @@ const FLAG_SCAN_TARGET_WINDOW: usize = 256;
 
 /// The flags a condition code reads (`e` -> ZF, `be` -> CF|ZF, `l` -> SF|OF,
 /// ...), or `None` for a spelling that is not a condition code.
-fn cc_read_mask(cc: &str) -> Option<u8> {
+///
+/// The spelling is normalized first, so the aliases (`z`/`nz`, `c`/`nc`) and
+/// their inverses all resolve to the same mask.
+pub(super) fn cc_read_mask(cc: &str) -> Option<u8> {
     Some(match canonical_cc(cc)? {
         "e" | "ne" => F_ZF,
         "b" | "ae" => F_CF,

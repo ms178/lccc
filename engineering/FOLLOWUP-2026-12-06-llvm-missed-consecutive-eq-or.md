@@ -121,13 +121,16 @@ a window around zero, the 32-bit extremes, and the 16-bit boundaries of the
 expanding leaf, and pins the shape of each masked-leaf form.
 
 **Known gaps (pre-existing, NOT introduced by this patch, NOT fixed here).**
-`(x & 0xF0) != 0x03` is always TRUE, and LCCC's known-bits simplification
-drops the always-FALSE `==` form but not the always-TRUE `!=` form, so the
-dual of the impossible leaf keeps nine instructions against GCC's four.
-The SEMANTICS are right (the differential passes); this is a missed
-optimization in a different pass (`simplify`/known-bits), and it is left
-alone rather than folded into a predicate-fold patch. The dual of the
-*satisfiable* masked leaf is behind the oracle for the same reason — the
+The always-TRUE masked leaf `(x & 0xF0) != 0x03` IS dropped by LCCC's
+known-bits simplification — it does not appear in the body — so what keeps
+the dual of the impossible leaf at nine instructions against GCC's four is
+the three consecutive `!=` point comparisons that remain: `(x != 0) &
+(x != 1) & (x != 2)` is the threshold `x > 2`, and LCCC combines only the
+first two into `x > 1`, keeping `x != 2` beside it. The SEMANTICS are right
+(the differential passes); this is a missed optimization in a different pass
+(`simplify`/known-bits), and it is left alone rather than folded into a
+predicate-fold patch. The dual of the
+*satisfiable* masked leaf is behind the oracle for a different reason — the
 masked leaf's set is too wide to enumerate, so it stays a predicate over
 the masked value and the fold declines — and additionally there is no dual
 fold for three `!=` leaves over consecutive points: fourteen instructions
@@ -137,6 +140,37 @@ Both shapes are pinned by the corpus contract with BOUNDS (9 and 14), so a
 regression fails the gate while closing the gap does not: the bound only
 says the body may not grow. When the gap is closed, the bound is tightened
 to the oracle's count.
+
+**Terminal boolean behind the mask fold (`return_bool`).** The fold's own
+mask test is an ALU instruction whose zero flag IS the answer, and the
+terminal boolean behind it had the shape `andl $-13,%edi ; sete %sil ;
+movzbl %sil,%eax` — one instruction and one register more than GCC 16.2's
+`xorl %eax,%eax ; andl $-13,%edi ; sete %al`. The late `return_bool` peephole
+already turns `cmp/test; setcc; movzx; ret` into that xor form, but it
+recognised only a compare as the flag producer, so the mask test was left
+alone. It now recognises an ALU producer too, which brings the fold's
+output to GCC's spelling exactly (`lat0`..`lat3` and `dual0` of
+`/tmp/latbench.c` are now byte-identical to GCC 16.2's).
+
+The rewrite MOVES the producer one slot later, past the inserted
+`xorl %eax, %eax` — and that xor DOES set the flags, which the old
+comment claimed it did not. So the producer has to define every flag the
+`setcc` reads; a flag it merely preserves (or leaves undefined) would
+otherwise be read as the xor's value instead of the value it had when the
+`setcc` ran. `flag_peepholes::flags_defined_mask` is the new shared model
+for that question, and it is strictly narrower than the existing kill model
+`flags_written_mask`: an undefined flag (AF after `and`) and a preserved one
+(CF after `inc`/`dec`, ZF after `bt`) are both absent from it. The shift and
+rotate families are absent altogether, because their flag effect depends on
+the count operand — a count of zero leaves every flag alone — and the
+mnemonic alone does not say which flags they define.
+
+This also tightens the OLD behaviour: `bt` was accepted as a producer for
+every condition, including `sete`/`setne`, whose ZF `bt` does not define.
+Under the reading that `bt` preserves ZF, that rewrite changed the value of
+the comparison; under the reading that `bt` leaves ZF undefined, it pinned a
+value the original program left unspecified. A carry condition (`setb`,
+`setae`) still folds, because CF is exactly what `bt` defines.
 
 ### 1. `minus_shift` fold (completed earlier this session, hardened now)
 

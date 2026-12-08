@@ -130,9 +130,11 @@ static NOINLINE int masked_leaf_expands16(unsigned short x) { return ((x & 0xFF0
  * predicate over the masked value, so the dual fold declines here too. */
 static NOINLINE int dual_masked_leaf(unsigned x) { return (x != 0) & (x != 1) & (x != 2) & ((x & 0xF0) != 0x30); }
 /* The dual of the impossible leaf: `x & 0xF0 != 0x03` is always TRUE, so the
- * conjunction is the plain "x is not one of the three points".  LCCC's
- * known-bits simplification drops the always-FALSE `==` form but not the
- * always-TRUE `!=` form, so the shape stays behind the oracle's; the
+ * conjunction is the plain "x is not one of the three points", which the
+ * oracle emits as the single threshold test `x > 2`.  LCCC's known-bits
+ * simplification DOES drop the always-TRUE masked leaf -- it is gone from
+ * the body -- but it does not collapse the three consecutive `!=` point
+ * comparisons into that one threshold, so two comparisons survive.  The
  * semantics are right.  See KNOWN_SHAPE_GAPS below. */
 static NOINLINE int dual_masked_leaf_impossible(unsigned x) { return (x != 0) & (x != 1) & (x != 2) & ((x & 0xF0) != 0x03); }
 /* The De Morgan dual of the expanding masked leaf: `(x & 0xFE00) != 0`. */
@@ -246,11 +248,14 @@ REFUSED = {
 # and the bound still holds, while a REGRESSION makes it longer and the
 # bound fails.  The counts are the oracle's, for the record.
 #
-# `dual_masked_leaf_impossible` is the always-TRUE `!=` gap: `(x & 0xF0) !=
-# 0x03` is always true, and LCCC's known-bits simplification drops the
-# always-FALSE `==` form but not the always-TRUE `!=` form, so the three
-# point comparisons survive instead of collapsing to the threshold test the
-# oracle emits.  LCCC: 9 instructions, GCC 16.2: 4.  The SEMANTICS are
+# `dual_masked_leaf_impossible` is the consecutive-`!=` gap: the always-TRUE
+# masked leaf `(x & 0xF0) != 0x03` IS dropped by LCCC's known-bits
+# simplification -- it does not appear in the body -- so what is left is the
+# conjunction of three consecutive `!=` point comparisons, `(x != 0) &
+# (x != 1) & (x != 2)`, which is the threshold `x > 2`.  LCCC combines the
+# first two into `x > 1` and keeps `x != 2` beside it, so the body carries
+# two comparisons where the oracle emits one.
+# LCCC: 9 instructions, GCC 16.2: 4.  The SEMANTICS are
 # right -- the differential above is what proves it.
 #
 # `dual_masked_leaf` is the dual of the satisfiable masked leaf: the same
