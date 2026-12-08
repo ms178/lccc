@@ -276,9 +276,9 @@ paired local microbenchmark receipt is
 [`benchmark_parse_wide.py`](benchmark_parse_wide.py) from
 [`parse-wide-bench.c`](parse-wide-bench.c). With 30 randomized pairs of
 120-million-call samples per input mode pinned to CPU 0, the CVP-on/CVP-off
-median ratios were 0.915 (ASCII-mixed), 0.919 (random U16), and 0.922
-(prefix-boundary); their paired-bootstrap 95% intervals were 0.908–0.920,
-0.914–0.926, and 0.908–0.928 respectively, all below 1. This is a synthetic
+median ratios were 0.921 (ASCII-mixed), 0.943 (random U16), and 0.940
+(prefix-boundary); their paired-bootstrap 95% intervals were 0.906–0.941,
+0.916–0.983, and 0.886–0.969 respectively, all below 1. This is a synthetic
 microbenchmark result, not an application-wide speed claim. ICX
 2026.2 was not measured locally: the authenticated provisioner ended with a
 TLS/SSL EOF. The hosted ICX oracle lane now runs the focused correctness gate;
