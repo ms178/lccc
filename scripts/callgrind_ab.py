@@ -408,6 +408,20 @@ def _names_option(token,canonical):
     return len(name)>2 and name.startswith('--') and canonical.startswith(name)
 
 
+def _reads_as_option(token,ap):
+    """Whether argparse reads `token` as an option string rather than as the
+    value of the option before it. A dash-leading token is an option unless it
+    is a lone `-`, contains a space (a multi-word optimization string such as
+    `-O2 -fwrapv`), or is a negative-number literal (argparse's
+    `_negative_number_matcher`, since no option of this parser looks like one).
+    A token that is one of this parser's own options is always an option."""
+    if not token.startswith('-') or token=='-' or ' ' in token:
+        return False
+    if re.fullmatch(r'-\d+|-\d*\.\d+',token):
+        return False
+    return True
+
+
 def _is_own_token(token,ap):
     """Whether `token` is an option of this parser, spelled exactly or as an
     argparse abbreviation, or the bare separator. Such a token is never the
@@ -435,6 +449,14 @@ def main(argv=None):
     # entire default/heavy corpus instead of the requested bounded workload.
     options = argv[:argv.index('--')] if '--' in argv else argv
     explicit_opt = any(_names_option(arg,'--opt') for arg in options)
+    # argparse rejects `--opt -O2` as "expected one argument", because a
+    # dash-leading value reads as an option. The attached spelling is the only
+    # one that carries such a value; say so rather than leave the generic error.
+    # A following token that is one of this parser's own options is a missing
+    # value, not an optimization string, and keeps argparse's message.
+    for i,tok in enumerate(options[:-1]):
+        if _names_option(tok,'--opt') and '=' not in tok and _reads_as_option(options[i+1],ap) and not _is_own_token(options[i+1],ap):
+            ap.error("--opt takes a dash-leading value only attached: write --opt=-O2, not --opt -O2")
     if (not explicit_opt and len(argv)>=3 and argv[2].startswith('-')
             and not _is_own_token(argv[2],ap)):
         argv=argv[:2]+['--opt='+argv[2]]+argv[3:]

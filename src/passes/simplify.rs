@@ -4652,6 +4652,24 @@ fn narrow_cast_cmp(op: IrCmpOp, c: i64, cast: &CastDef, ty: IrType) -> Option<(I
     Some((int_const_of_type(narrow_ty, c)?, narrow_ty))
 }
 
+/// A same-width integer cast is a reinterpretation: `(int8_t)byte` keeps every
+/// bit of `byte`, so `Cmp(op, cast(x), C, W)` and `Cmp(op, x, C, W)` read the
+/// same W-bit pattern and give the same answer under every predicate -- signed,
+/// unsigned, and `Eq`/`Ne` alike. The compare keeps its width and constant, so
+/// no constant needs converting. A 128-bit compare keeps the existing path.
+///
+/// Stripping the cast is what lets the backend emit `cmpb $-64, %dil` for
+/// `(signed char)byte < -64` instead of a `movsbl` whose only reader is the
+/// compare (the `utf8_tgt` residual in `tests/llvm-missed-optimizations`).
+fn same_width_reinterpret(cast: &CastDef, ty: IrType) -> bool {
+    cast.to_ty == ty
+        && cast.from_ty != cast.to_ty
+        && cast.from_ty.is_integer()
+        && ty.is_integer()
+        && cast.from_ty.size() == ty.size()
+        && ty.size() <= 8
+}
+
 /// The closed interval of numbers a `Cmp` operand can hold, when something
 /// narrower than "any bit pattern of the compare width" pins it down: the
 /// source type of a widening cast, or the compare width's own domain.
@@ -4941,6 +4959,7 @@ fn casts_dying_under_narrowing(
             // a lie about why the cast stays live.
             let narrows = cast_of(v).zip(c.to_i64()).is_some_and(|(cast, c)| {
                 narrow_cast_cmp(op, c, cast, *ty).is_some()
+                    || same_width_reinterpret(cast, *ty)
                     || (!simplify_skip("cmprange")
                         && cross_domain_sign_test(op, *ty, Some(cast), c).is_some())
             });
@@ -5369,6 +5388,22 @@ fn simplify_cmp(
             lhs: cdef.src,
             rhs: Operand::Const(narrowed_const),
             ty: narrow_ty,
+        });
+    }
+
+    // Same-width reinterpretation: strip the cast, keep the compare's width.
+    // `effective_op` is already oriented for (value, constant), so the
+    // constant stays on the right and no swap is needed.
+    if cast_dies
+        && let Some(Some(cdef)) = cast_defs.get(val.0 as usize)
+        && same_width_reinterpret(cdef, ty)
+    {
+        return Some(Instruction::Cmp {
+            dest,
+            op: effective_op,
+            lhs: cdef.src,
+            rhs: Operand::Const(*cval),
+            ty,
         });
     }
 
@@ -10611,6 +10646,124 @@ mod tests {
         ));
     }
 
+    /// A byte-to-signed-byte reinterpretation feeding a compare of width 1.
+    fn same_width_byte_defs(from: IrType, to: IrType) -> Vec<Option<CastDef>> {
+        let mut defs = vec![None; 8];
+        defs[1] = Some(CastDef {
+            src: Operand::Value(Value(5)),
+            from_ty: from,
+            to_ty: to,
+        });
+        defs
+    }
+
+    #[test]
+    fn same_width_cast_is_stripped_under_every_predicate() {
+        // `Cmp(op, (int8_t)b, C, I8)` and `Cmp(op, b, C, I8)` read the same
+        // eight bits, so every predicate -- signed, unsigned, equality -- keeps
+        // its answer and the cast's only reader moves to the byte itself.
+        let defs = same_width_byte_defs(IrType::U8, IrType::I8);
+        for op in [
+            IrCmpOp::Eq,
+            IrCmpOp::Ne,
+            IrCmpOp::Slt,
+            IrCmpOp::Sle,
+            IrCmpOp::Sgt,
+            IrCmpOp::Sge,
+            IrCmpOp::Ult,
+            IrCmpOp::Ule,
+            IrCmpOp::Ugt,
+            IrCmpOp::Uge,
+        ] {
+            let inst = Instruction::Cmp {
+                dest: Value(7),
+                op,
+                lhs: Operand::Value(Value(1)),
+                rhs: Operand::Const(IrConst::I8(-64)),
+                ty: IrType::I8,
+            };
+            let got = try_simplify(&inst, &defs, &[], &[], &[], &[], &[])
+                .unwrap_or_else(|| panic!("{op:?}: cast not stripped"));
+            match got {
+                Instruction::Cmp {
+                    op: got_op,
+                    lhs: Operand::Value(Value(5)),
+                    rhs: Operand::Const(IrConst::I8(-64)),
+                    ty: IrType::I8,
+                    ..
+                } if got_op == op => {}
+                other => panic!("{op:?}: unexpected rewrite {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn same_width_cast_strip_keeps_constant_on_the_right() {
+        // `-64 > (int8_t)b` is `(int8_t)b < -64`: the canonical orientation the
+        // rewrite emits, with the swapped operator.
+        let defs = same_width_byte_defs(IrType::U8, IrType::I8);
+        let inst = Instruction::Cmp {
+            dest: Value(7),
+            op: IrCmpOp::Sgt,
+            lhs: Operand::Const(IrConst::I8(-64)),
+            rhs: Operand::Value(Value(1)),
+            ty: IrType::I8,
+        };
+        let got = try_simplify(&inst, &defs, &[], &[], &[], &[], &[])
+            .expect("constant-left compare strips the cast too");
+        assert!(matches!(
+            got,
+            Instruction::Cmp {
+                op: IrCmpOp::Slt,
+                lhs: Operand::Value(Value(5)),
+                rhs: Operand::Const(IrConst::I8(-64)),
+                ty: IrType::I8,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn same_width_reinterpret_predicate_is_exact() {
+        let cast = |from, to| CastDef {
+            src: Operand::Value(Value(5)),
+            from_ty: from,
+            to_ty: to,
+        };
+        // Same width, integer, compared at that width: stripped.
+        assert!(same_width_reinterpret(
+            &cast(IrType::U8, IrType::I8),
+            IrType::I8
+        ));
+        assert!(same_width_reinterpret(
+            &cast(IrType::I64, IrType::U64),
+            IrType::U64
+        ));
+        // Widening or narrowing is the narrowing rule's job, not this one.
+        assert!(!same_width_reinterpret(
+            &cast(IrType::U8, IrType::I32),
+            IrType::I32
+        ));
+        assert!(!same_width_reinterpret(
+            &cast(IrType::I64, IrType::I32),
+            IrType::I32
+        ));
+        // Identity casts are copies, and a 128-bit compare keeps its own path.
+        assert!(!same_width_reinterpret(
+            &cast(IrType::I8, IrType::I8),
+            IrType::I8
+        ));
+        assert!(!same_width_reinterpret(
+            &cast(IrType::I128, IrType::U128),
+            IrType::U128
+        ));
+        // The compare must read the cast's destination type.
+        assert!(!same_width_reinterpret(
+            &cast(IrType::U8, IrType::I8),
+            IrType::U8
+        ));
+    }
+
     #[test]
     fn test_cmp_self_eq() {
         // Cmp(Eq, x, x) => 1 (always true)
@@ -13798,13 +13951,20 @@ mod exact_product_half_tests {
                     }
                     other => panic!("expected a narrow compare, got {other:?}"),
                 },
+                // Unchanged in meaning: the same signed compare of the same
+                // bits at the same width. The operand is the cast itself, or
+                // its source once a same-width cast is stripped (a bit-identical
+                // reinterpretation, see `same_width_reinterpret`).
                 Want::Unchanged => assert!(
                     matches!(
                         inst,
                         Instruction::Cmp {
-                            lhs: Operand::Value(Value(1)),
+                            op: got_op,
+                            lhs: Operand::Value(Value(0 | 1)),
+                            rhs: Operand::Const(c),
+                            ty,
                             ..
-                        }
+                        } if *got_op == op && *ty == to_ty && c.to_i64() == Some(0)
                     ),
                     "{from_ty:?} {to_ty:?} {op:?} folded: {inst:?}"
                 ),

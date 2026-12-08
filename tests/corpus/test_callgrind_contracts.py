@@ -393,6 +393,31 @@ class ArgumentVectorContract(unittest.TestCase):
         self.assertEqual(doc['opt_tokens'],['-O2','-march=x86-64-v3'])
         self.assertEqual(sorted(doc['results']),['fib','nbody'])
 
+    def test_dash_leading_opt_value_must_be_attached(self):
+        # `--opt -O2` used to fail with argparse's "expected one argument",
+        # which reads as a missing value and sends the user to the usage text.
+        # The attached spelling carries the value; the separated one is refused
+        # with the spelling that works.
+        with mock.patch.object(sys,'argv',['callgrind_ab.py']), \
+                mock.patch('sys.stderr',new_callable=io.StringIO) as err, \
+                self.assertRaises(SystemExit) as caught:
+            cg.main(['mock-mine','mock-ref','--opt','-O2','fib'])
+        self.assertEqual(caught.exception.code,2)
+        self.assertIn('write --opt=-O2',err.getvalue())
+        doc=self.manifest_for(['mock-mine','mock-ref','--opt=-O2','fib'])
+        self.assertEqual(doc['opt'],'-O2')
+        self.assertEqual(sorted(doc['results']),['fib'])
+
+    def test_separated_opt_before_another_option_keeps_argparse_message(self):
+        # The next token is one of the parser's own options, so the value is
+        # missing rather than dash-leading; the hint must not claim otherwise.
+        with mock.patch.object(sys,'argv',['callgrind_ab.py']), \
+                mock.patch('sys.stderr',new_callable=io.StringIO) as err, \
+                self.assertRaises(SystemExit) as caught:
+            cg.main(['mock-mine','mock-ref','--opt','--out-root','x','fib'])
+        self.assertEqual(caught.exception.code,2)
+        self.assertNotIn('write --opt=-O2',err.getvalue())
+
     def test_vendor_libm_linkage_is_matched_and_visible(self):
         for argv in (['gcc-a','clang-b','-O2','fib'],
                      ['gcc-a','clang-b','-O2 -lm','fib']):
