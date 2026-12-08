@@ -14,6 +14,16 @@ __attribute__((noinline)) int parse_wide(uint16_t ch, int prefix) {
     return r > -1 ? prefix + r : -1;
 }
 
+/* The same modular-guard/sentinel shape at U32 width. CVP must prove the
+ * direct U32 subtraction predicate and relate it to the I64 spelling without
+ * assuming that subtraction cannot wrap. */
+__attribute__((noinline)) int64_t parse_wide_u32(uint32_t ch, int64_t prefix) {
+    uint32_t d = ch - UINT32_C(48);
+    int64_t w = (int64_t)ch - INT64_C(48);
+    int64_t r = d < UINT32_C(10) ? w : -1;
+    return r > -1 ? prefix + r : -1;
+}
+
 /* Isolated witness for the same-condition select/add fold. The inner arm is
  * selected only when c is true, exactly when the outer select observes sum. */
 __attribute__((noinline)) int same_condition_select_add(
@@ -34,6 +44,29 @@ int main(void) {
             checksum = checksum * UINT64_C(0x100000001b3)
                 + (uint32_t)parse_wide((uint16_t)raw, prefixes[i]);
         }
+    }
+
+    static const uint32_t u32_edges[] = {
+        0, 1, 47, 48, 49, 56, 57, 58,
+        UINT32_MAX - 9, UINT32_MAX - 1, UINT32_MAX,
+    };
+    static const int64_t wide_prefixes[] = {
+        INT64_MIN, INT64_MIN + 1, -49, -1, 0, 1, INT64_MAX - 9, INT64_MAX,
+    };
+    for (unsigned ch = 0; ch < sizeof u32_edges / sizeof u32_edges[0]; ++ch) {
+        for (unsigned i = 0; i < sizeof wide_prefixes / sizeof wide_prefixes[0]; ++i) {
+            checksum = checksum * UINT64_C(0x100000001b3)
+                + (uint64_t)parse_wide_u32(u32_edges[ch], wide_prefixes[i]);
+        }
+    }
+    uint32_t state = UINT32_C(0x6d2b79f5);
+    for (unsigned i = 0; i < 100000; ++i) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        int64_t prefix = (int64_t)(int32_t)(state ^ (state >> 16));
+        checksum = checksum * UINT64_C(0x100000001b3)
+            + (uint64_t)parse_wide_u32(state, prefix);
     }
 
     static const int values[] = {

@@ -119,7 +119,7 @@ fixtures, not declared irrelevant because its reproducer is C++.
    reads, global mutable policy and speculative pass infrastructure.
 6. Check SSA, warnings-denied fastbuild, all-target units/Clippy, native correctness,
    mechanism/disabled controls, code size and relevant corpus/debug/ABI gates.
-   Compare only exact GCC 16.2, Clang 23.1.3 and ICX 2026.2 when available. Runtime
+   Compare only exact GCC 16.2.0, Clang 23.1.7 and ICX 2026.2 when available. Runtime
    measurements need isolated, paired samples; fewer instructions alone is not a
    universal speed claim.
 7. Publish a limited-coverage ledger entry, exact evidence/provenance and unresolved
@@ -235,16 +235,21 @@ wrong code. Paired SSE2 microkernels improve over frozen main, but the amplified
 deep-mask case and unchanged-code shared control still trail GCC; this is not a
 claim of universal runtime supremacy.
 
-## U16 range guard and sentinel select (LLVM #249185; reduced scope only)
+## Unsigned narrow-delta range guards and sentinel selects (LLVM #249185; reduced scopes only)
 
 The reduced ICU `parseDate` witness in `tests/llvm-missed-optimizations/cases.c`
 uses `d = (uint16_t)(ch - 48)`, tests `d < 10`, selects the wide `ch - 48` or
-`-1`, then redundantly tests the selected value against `-1`. CVP recognizes
-only the exact integer/cast/arithmetic chain needed to prove the true-arm range:
-the signed or unsigned predicate is intersected with the zero-extended U16
-domain, and `C + hi` must stay within the U16 ring. A wrapped interval,
-sign-extension, mismatched base/constant, or comparison whose true/false arms
-do not satisfy the proof is left intact.
+`-1`, then redundantly tests the selected value against `-1`. The range proof is
+generalized to unsigned narrow subtractions whose condition compares either the
+narrow result directly or its zero-extension, with a wider signed or unsigned
+selected result. For the U16 witness, the signed/unsigned predicate is
+intersected with the zero-extended U16 domain; the new U32 witness directly
+tests its modular U32 subtraction. In both cases the true set must be exactly
+`[0, hi]`, `C + hi` must stay inside the narrow unsigned ring, and the wider
+subtraction must use the same zero-extended base and constant. Wrapped or
+disjoint intervals, sign-extension, mismatched bases/constants, unsupported
+widths, and comparisons whose true/false arms do not satisfy the proof are
+left intact.
 
 Once that comparison becomes a copy of the range guard, a same-block add can
 use the matching inner select's true arm directly only when the add's result has
@@ -254,35 +259,49 @@ boolean comparison fold itself only replaces an exact 0/1 comparison with its
 condition; it does not move the arithmetic.
 
 Focused coverage is in `src/passes/cvp.rs` and
-`tests/regression/check_parse_wide_select_chain.sh`: the U16 formula is checked
-for all 65,536 `ch` values with eight signed-prefix boundaries, the executable
-checksum is compared across LCCC CVP-on/CVP-off, GCC 16.2.0 and Clang 23.1.7,
-and the assembly control requires the sentinel comparison to disappear.
-Negative wrapped-offset, false-arm-in-truth-set and true-range-not-subset cases,
-plus explicit Trap/UBSan refusals, pin the proof boundary. The same-condition
-add fold also refuses mismatched conditions and a second live add use. The
-fixture isolates this generic fold and checks 4,802 combinations of `_Bool`,
-addend, both inner arms and the outer fallback, including signed extrema under
-explicit `-fwrapv`. The CVP unit-test module (57 tests) and warnings-denied
-fastbuild build passed locally.
+`tests/regression/check_parse_wide_select_chain.sh`: IR tests cover U8→I16 and
+U32→I64 with both direct unsigned and zero-extended signed predicates, and
+reject wrapped offsets and signed-domain predicates. The runtime gate exhausts
+all 65,536 U16 inputs with eight signed-prefix boundaries, and checks the U32
+wrap boundaries plus 100,000 deterministic xorshift inputs; checksums match
+across LCCC CVP-on/CVP-off, GCC 16.2.0 and Clang 23.1.7. A GDB 18.1 spot check
+on the optimized debug binary confirms the U32 boundary transition (`ch=47`,
+`prefix=INT64_MIN` returns -1; `ch=48` returns `INT64_MIN`). The assembly control
+requires each redundant sentinel comparison to disappear. Negative
+false-arm-in-truth-set and true-range-not-subset cases, plus explicit Trap/UBSan
+refusals, pin the proof boundary. The same-condition add fold also refuses
+mismatched conditions and a second live add use. Its isolated fixture checks
+4,802 combinations of `_Bool`, addend, both inner arms and the outer fallback,
+including signed extrema under explicit `-fwrapv`. The CVP unit-test module
+(59 tests) and warnings-denied fastbuild build passed locally.
 
-On x86-64-v3, the reduced `parse_wide` body fell from 11 instructions with CVP
+On x86-64-v3, the U16 `parse_wide` body fell from 11 instructions with CVP
 disabled to 9 with the folds; GCC 16.2.0 emits 7 and Clang 23.1.7 emits 10.
-In the isolated generic witness, CVP reduced the body from 7 instructions to 5,
-confirming the same-condition fold's independent code-shape benefit on this
-target. The recorded local toolchain is LCCC 16.2.0 and GCC 16.2.0. The
-paired local microbenchmark receipt is
-[`parse-wide-runtime.json`](parse-wide-runtime.json), generated by
-[`benchmark_parse_wide.py`](benchmark_parse_wide.py) from
-[`parse-wide-bench.c`](parse-wide-bench.c) with the post-rebase LCCC binary
-(SHA-256 recorded in the receipt). With 30 randomized pairs of 120-million-call
-samples per input mode pinned to CPU 0, the CVP-on/CVP-off median ratios were
-0.915 (ASCII-mixed), 0.917 (random U16), and 0.916 (prefix-boundary); their
-paired-bootstrap 95% intervals were 0.904–0.923, 0.913–0.920, and 0.912–0.919
-respectively, all below 1. This is a synthetic microbenchmark result, not an
-application-wide speed claim. ICX 2026.2 was not measured locally: the
-authenticated provisioner ended with a TLS/SSL EOF. The hosted ICX oracle lane
-runs the focused correctness gate; no ICX runtime result is claimed here.
+The generalized U32→I64 witness fell from 11 to 8 LCCC instructions; GCC emits
+7 and Clang emits 10. For a freestanding U32 witness, the same CVP-on/CVP-off
+instruction counts are 41/51 on i686, 7/9 on AArch64, and 11/16 on RISC-V.
+The per-target regression compiles both pass modes and requires a smaller body;
+these are code-shape checks, not runtime claims for those targets. In the
+isolated generic witness, CVP reduced the body from 7 instructions to 5,
+confirming the same-condition fold's independent code-shape benefit on x86-64.
+The recorded local toolchains are LCCC 16.2.0, GCC 16.2.0 and Clang 23.1.7.
+
+The paired local microbenchmarks use [`benchmark_parse_wide.py`](benchmark_parse_wide.py)
+with [`parse-wide-bench.c`](parse-wide-bench.c) (U16) and
+[`parse-wide-u32-bench.c`](parse-wide-u32-bench.c) (U32). The raw receipts are
+[`parse-wide-runtime.json`](parse-wide-runtime.json) and
+[`parse-wide-u32-runtime.json`](parse-wide-u32-runtime.json); both record the
+LCCC binary/source hashes and 30 randomized pairs of 120-million-call samples
+per mode, pinned to CPU 0 on an Intel Xeon-class host. The U16 CVP-on/CVP-off
+median ratios (paired-bootstrap 95% intervals) were 0.915 (0.907–0.917) for
+ASCII-mixed, 0.918 (0.914–0.920) for random U16, and 0.921 (0.917–0.923) for
+prefix-boundary. The U32 ratios were 0.901 (0.896–0.913) for ASCII-mixed,
+0.904 (0.901–0.928) for prefix-boundary, and 0.904 (0.901–0.906) for
+random U32. All six intervals are below 1 in these paired synthetic
+microbenchmarks; they are not application-wide speed claims. ICX 2026.2 was not
+measured locally: the authenticated provisioner ended with a TLS/SSL EOF. The
+hosted ICX oracle lane runs the focused correctness gate; no ICX runtime result
+is claimed here.
 
 This is one reduced mechanism for the upstream report, not closure of the full
 issue. The report post-dates the checked-in inventory snapshot; it is not added
