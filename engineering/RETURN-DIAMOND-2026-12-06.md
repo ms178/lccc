@@ -155,7 +155,6 @@ the full arm on every call.
   (`/tmp/f16/merge.c`, `/tmp/f16/lccc_new3`), so it is not caused by this pass.
   It is a select-lowering issue for a narrow cast feeding a compare, and it is
   deferred to its own change with a regression.
-- **`parse_wide` (+4 instructions).** The redundant `r > -1` after `d < 10` needs
-  a range-implication fold in `interval_compare.rs` and `range_check.rs`. That
-  fold depends on the modular-range lemma `ok ⇒ v ≥ 0`, which is not yet
-  proven. Deferred.
+- **`parse_wide` (superseded).** The redundant `r > -1` after `d < 10` was
+  removed by the CVP folds in `llvm-missed/README.md`. The residual gap (9
+  instructions against GCC's 7) is recorded there, with its two causes.

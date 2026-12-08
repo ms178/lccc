@@ -40,7 +40,10 @@ Keep the IR cast. Change codegen only: a same-width cast whose result is read
 only by compares at its own width (`Cmp` at the cast's target type) takes its
 operand from the source's home, at that width. The compare never reads the
 upper bits, so the canonical extension of the cast result is never observed.
-The IR census still sees the cast. This is a backend-liveness change and needs
+The IR census still sees the cast. The source register must stay live until
+that compare: in `utf8_tgt`, `andl $63,%edi` overwrites the source before the
+compare, so the route needs a liveness check across the `and` (see
+`SAME-WIDTH-COMPARE-2026-12-08.md`). This is a backend-liveness change and needs
 its own census and four-ISA evidence before it lands.
 
 ## Regression coverage kept

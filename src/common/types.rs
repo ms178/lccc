@@ -2348,21 +2348,60 @@ impl StructLayout {
         }
     }
 
-    /// Whether this union's first member has the union's size and a non-floating
-    /// type, the test sema uses to warn that `transparent_union` is ignored. It
-    /// does not gate the ABI: lowering marks every transparent union, and a
-    /// `{ struct F3; void * }` union (12 against 16 bytes) that sema warns about
-    /// is still passed as its first member, which is what GCC 16.2 does for it.
+    /// Whether GCC keeps `transparent_union` on this union: its first member
+    /// must have the union's machine mode. Sema warns with this test and
+    /// lowering marks with it, so both sides agree on the ABI.
+    ///
+    /// The mode model is fitted to GCC 16.2 verdicts (see
+    /// `engineering/TRANSPARENT-UNION-2026-12-06.md`). A union whose members
+    /// share one mode has it; otherwise it is BLKmode when a member is, and the
+    /// integer mode of its size when none is. The size test this replaces
+    /// accepted `union { double d; long l; }`, which GCC rejects, and so passed
+    /// its double member in SSE where GCC passes an ordinary union in INTEGER.
     pub fn transparent_union_admits_first_member(&self, ctx: &dyn StructLayoutProvider) -> bool {
-        self.fields.first().is_some_and(|first| {
-            let fp_mode = first.ty.is_floating()
-                || first.ty.is_complex()
-                || first.ty.is_decimal()
-                || first.ty.is_half_float()
-                || matches!(first.ty, CType::Float128)
-                || first.ty.is_vector();
-            !fp_mode && first.ty.size_ctx(ctx) == self.size
-        })
+        let Some(first) = self.fields.first() else {
+            return false;
+        };
+        if first.ty.size_ctx(ctx) == 0 {
+            return false;
+        }
+        let first_mode = first.ty.machine_mode(ctx);
+        first_mode != MachineMode::Other && first_mode == self.union_machine_mode(ctx)
+    }
+
+    /// GCC's machine mode of this union, for the transparent-union rule.
+    fn union_machine_mode(&self, ctx: &dyn StructLayoutProvider) -> MachineMode {
+        let modes: Vec<MachineMode> = self.fields.iter().map(|f| f.ty.machine_mode(ctx)).collect();
+        let Some(&head) = modes.first() else {
+            return MachineMode::Other;
+        };
+        if modes.iter().all(|&m| m == head) {
+            head
+        } else if modes.contains(&MachineMode::Block) {
+            MachineMode::Block
+        } else {
+            integer_mode_for_size(self.size)
+        }
+    }
+
+    /// GCC's machine mode of this struct or union, for the transparent-union rule.
+    /// A struct whose only non-empty member is a whole-size member takes that
+    /// member's mode; otherwise it has the integer mode of its size.
+    fn record_machine_mode(&self, ctx: &dyn StructLayoutProvider) -> MachineMode {
+        if self.is_union {
+            return self.union_machine_mode(ctx);
+        }
+        let members: Vec<&StructFieldLayout> = self
+            .fields
+            .iter()
+            .filter(|f| f.ty.size_ctx(ctx) > 0)
+            .collect();
+        if let [only] = members.as_slice() {
+            if only.bit_width.is_none() && only.ty.size_ctx(ctx) == self.size {
+                return only.ty.machine_mode(ctx);
+            }
+        }
+        integer_mode_for_size(self.size)
     }
 
     /// SysV AMD64 argument classes of this record (see `sysv_classify`):
@@ -5247,6 +5286,65 @@ impl IrType {
     }
 }
 
+/// GCC's machine mode of a type, reduced to what the transparent-union rule
+/// compares (see `StructLayout::transparent_union_admits_first_member`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MachineMode {
+    /// An integer or pointer mode of this byte size (QI, HI, SI, DI, TI).
+    Int(usize),
+    /// A binary floating mode of this byte size (SF, DF).
+    Float(usize),
+    /// BLKmode: an aggregate or array without a machine integer mode.
+    Block,
+    /// Any other mode (x87, complex, vector, decimal, void, function). It is
+    /// never the mode of a transparent union's first member.
+    Other,
+}
+
+/// The integer mode GCC gives a whole object of `size` bytes, or BLKmode.
+fn integer_mode_for_size(size: usize) -> MachineMode {
+    match size {
+        1 | 2 | 4 | 8 | 16 => MachineMode::Int(size),
+        _ => MachineMode::Block,
+    }
+}
+
+impl CType {
+    /// GCC's machine mode of this type, for the transparent-union rule.
+    fn machine_mode(&self, ctx: &dyn StructLayoutProvider) -> MachineMode {
+        match self {
+            CType::Float => MachineMode::Float(4),
+            CType::Double => MachineMode::Float(8),
+            CType::Bool
+            | CType::Char
+            | CType::SChar
+            | CType::UChar
+            | CType::PlainUChar
+            | CType::Short
+            | CType::UShort
+            | CType::Int
+            | CType::UInt
+            | CType::Long
+            | CType::ULong
+            | CType::LongLong
+            | CType::ULongLong
+            | CType::Int128
+            | CType::UInt128
+            | CType::Pointer(..)
+            | CType::NullPtr
+            | CType::Enum(..) => MachineMode::Int(self.size_ctx(ctx)),
+            CType::Struct(key) | CType::Union(key) => ctx
+                .get_struct_layout(key)
+                .map_or(MachineMode::Other, |layout| layout.record_machine_mode(ctx)),
+            // GCC gives an array the integer mode of its size: `char[8]` is
+            // DImode, so `union { void *p; char c[8]; }` keeps its attribute
+            // (measured on GCC 16.2), while `char[3]` is BLKmode.
+            CType::Array(..) => integer_mode_for_size(self.size_ctx(ctx)),
+            _ => MachineMode::Other,
+        }
+    }
+}
+
 #[cfg(test)]
 mod cast_nop_tests {
     use super::IrType;
@@ -6486,6 +6584,85 @@ mod fp_aggregate_abi_tests {
             ]),
             None
         );
+    }
+
+    /// The transparent-union rule against the GCC 16.2 verdicts measured on
+    /// twelve probe unions and one conversion-checker union (`s1.c`). Accepted
+    /// shapes keep the attribute; rejected ones lose it (GCC warns
+    /// "union cannot be made transparent" and passes an ordinary union).
+    #[test]
+    fn transparent_union_mode_rule_matches_gcc_verdicts() {
+        let member = |ty: CType| StructField {
+            use_attrs: Default::default(),
+            declaration_span: crate::common::source::Span::dummy(),
+            own_cvr: None,
+            name: String::new(),
+            ty,
+            bit_width: None,
+            alignment: None,
+            type_align: None,
+            is_packed: false,
+            base_volatile: false,
+            base_const: false,
+            object_volatile: false,
+            object_const: false,
+            counted_by: None,
+            pointer_quals: Vec::new(),
+            written_typedef: None,
+        };
+        let empty: super::FxHashMap<String, RcLayout> = Default::default();
+        let mut ctx: super::FxHashMap<String, RcLayout> = Default::default();
+        let char_array = |n: usize| CType::Array(Box::new(CType::Char), Some(n));
+        let structs: [(&str, Vec<CType>); 8] = [
+            ("struct.F3", vec![CType::Float, CType::Float, CType::Float]),
+            ("struct.II", vec![CType::Int, CType::Int]),
+            ("struct.SF", vec![CType::Float, CType::Float]),
+            ("struct.QQ", vec![char_array(3)]),
+            ("struct.BX", vec![char_array(8)]),
+            ("struct.L", vec![CType::Long]),
+            ("struct.I4", vec![CType::Int]),
+            ("struct.D1", vec![CType::Double]),
+        ];
+        for (key, tys) in structs {
+            let fields: Vec<StructField> = tys.into_iter().map(member).collect();
+            let layout = StructLayout::for_struct_with_packing(&fields, None, None, &empty, false);
+            ctx.insert(key.to_string(), std::rc::Rc::new(layout));
+        }
+        let pointer = || {
+            CType::Pointer(
+                Box::new(CType::Void),
+                crate::common::types::PtrQuals::GENERIC,
+            )
+        };
+        let st = |key: &str| CType::Struct(key.into());
+        let cases: [(&str, Vec<CType>, bool); 13] = [
+            ("{F3; void*}", vec![st("struct.F3"), pointer()], true),
+            (
+                "{II; void*; char[16]}",
+                vec![st("struct.II"), pointer(), char_array(16)],
+                false,
+            ),
+            ("{float; int}", vec![CType::Float, CType::Int], false),
+            ("{SF; void*}", vec![st("struct.SF"), pointer()], true),
+            ("{char; int}", vec![CType::Char, CType::Int], false),
+            ("{L; void*}", vec![st("struct.L"), pointer()], true),
+            ("{BX; void*}", vec![st("struct.BX"), pointer()], true),
+            ("{QQ; int}", vec![st("struct.QQ"), CType::Int], true),
+            ("{double; long}", vec![CType::Double, CType::Long], false),
+            ("{D1; long}", vec![st("struct.D1"), CType::Long], false),
+            ("{I4; float}", vec![st("struct.I4"), CType::Float], true),
+            ("{II; L}", vec![st("struct.II"), st("struct.L")], true),
+            ("{void*; char[8]}", vec![pointer(), char_array(8)], true),
+        ];
+        for (name, tys, expected) in cases {
+            let fields: Vec<StructField> = tys.into_iter().map(member).collect();
+            let layout = StructLayout::for_union_with_packing(&fields, None, None, &ctx, false);
+            assert_eq!(
+                layout.transparent_union_admits_first_member(&ctx),
+                expected,
+                "transparent-union verdict for {name}"
+            );
+        }
     }
 
     /// A transparent union is an HFA only as its first member is: `union { struct
