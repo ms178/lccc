@@ -89,10 +89,70 @@ pub(super) fn flags_written_mask(t: &str) -> u8 {
             "inc" | "dec" => F_ALL & !F_CF,
             "mul" | "imul" | "div" | "idiv" | "bsf" | "bsr" | "lzcnt" | "tzcnt" | "andn"
             | "blsi" | "blsmsk" | "blsr" | "bzhi" | "bextr" => F_ALL,
-            // BT family leaves ZF unchanged; the other non-CF flags are undefined.
+            // The BT family writes CF; OF, SF, AF and PF are undefined after
+            // it.  ZF is the one flag the two vendors disagree about: Intel's
+            // SDM says the BT family leaves ZF unaffected, AMD's manual says
+            // it is undefined.  This mask is a KILL model, so the question it
+            // has to answer is "may a flag still be treated as live past this
+            // instruction", and the portable answer is the conservative one:
+            // ZF is NOT in the mask, so a ZF producer is never removed on the
+            // strength of a bit test.  Killing ZF here would let a `subl`
+            // become a flag-free `leal` in front of a `btl` whose ZF a later
+            // `je` reads -- right on Intel, undefined on AMD.  Keeping ZF
+            // live is right on both.
             "bt" | "bts" | "btr" | "btc" => F_ALL & !F_ZF,
             _ => 0,
         },
+    }
+}
+
+/// The flags an instruction *defines*: writes with a value the architecture
+/// specifies, so a later reader observes a defined result.
+///
+/// This is strictly narrower than [`flags_written_mask`], which is a kill
+/// model -- it reports flags that are replaced OR made undefined.  The two
+/// differ exactly where a rewrite that changes the incoming flags would
+/// break:
+///
+/// * An *undefined* flag (AF after `and`; OF after a shift) has no specified
+///   value, so it is absent here.  The kill model counts it as written,
+///   because an undefined flag is just as unusable as a redefined one.
+/// * A *preserved* flag (CF after `inc`/`dec`; ZF after `bt` on the Intel
+///   reading only -- see [`flags_written_mask`]) keeps the value it had
+///   before the instruction.  The kill model leaves it alone for the same
+///   reason, but a rewrite that changes the incoming flags destroys it:
+///   the reader would see the new value rather than the preserved one.
+///
+/// A consumer of the flags may therefore rely on `flags_defined_mask` alone:
+/// every flag it names has a value the architecture pins down.
+pub(super) fn flags_defined_mask(t: &str) -> u8 {
+    let base = t.strip_prefix('v').unwrap_or(t);
+    let mnem = base.split_whitespace().next().unwrap_or(base);
+    let stem = mnem.strip_suffix(['b', 'w', 'l', 'q']).unwrap_or(mnem);
+    match stem {
+        // ADD/SUB/CMP/NEG define CF, PF, AF, ZF, SF and OF.
+        "add" | "sub" | "cmp" | "neg" => F_ALL,
+        // AND/OR/XOR/TEST clear CF and OF, define PF/ZF/SF, leave AF undefined.
+        "and" | "or" | "xor" | "test" => F_CF | F_PF | F_ZF | F_SF | F_OF,
+        // INC/DEC preserve CF and leave AF undefined.  The SDM is explicit:
+        // "CF is unaffected; OF, SF, ZF and PF are set according to the
+        // result; AF is undefined."  So the defined set is ZF, SF, PF and
+        // OF -- the kill model below counts AF as written, because an
+        // undefined flag is just as unusable as a redefined one, but a
+        // reader must not be told that INC/DEC pins AF down.
+        "inc" | "dec" => F_ALL & !(F_CF | F_AF),
+        // The BT family defines CF only.  OF, SF, AF and PF are undefined
+        // after it, and ZF is not defined by it either: Intel's SDM says the
+        // family leaves ZF unaffected, AMD's manual says undefined, so no
+        // rewrite may read a ZF as produced by a bit test.
+        "bt" | "bts" | "btr" | "btc" => F_CF,
+        // The shift and rotate families are deliberately ABSENT, and not
+        // because their flags are undefined: their flag effect depends on
+        // the count operand.  A count of zero leaves every flag alone, and a
+        // variable count may be zero, so the mnemonic alone does not say
+        // which flags the instruction defines.  A caller that knows the
+        // count can ask for the effect of that count instead.
+        _ => 0,
     }
 }
 
@@ -544,11 +604,28 @@ pub(super) fn is_byteless_comment(t: &str) -> bool {
 /// (the `addq $imm` → `leaq` rewrite in local_patterns miscompiled exactly
 /// this shape).
 pub(super) fn flags_dead_after(store: &LineStore, infos: &[LineInfo], from: usize) -> bool {
+    flags_dead_after_mask(store, infos, from, F_ALL)
+}
+
+/// [`flags_dead_after`] with the set of flags to prove dead chosen by the
+/// caller.
+///
+/// A rewrite that replaces one flag producer with another only has to
+/// account for the flags the two producers DISAGREE on: the rest are equal
+/// by construction, and proving them dead would refuse rewrites that are
+/// exact.  `F_SF` is the usual choice -- `and` and `test` agree on ZF, CF,
+/// OF and PF, and differ only in SF.
+pub(super) fn flags_dead_after_mask(
+    store: &LineStore,
+    infos: &[LineInfo],
+    from: usize,
+    live: u8,
+) -> bool {
     let mut scan = FlagScan {
         edges: FLAG_SCAN_EDGES,
         proven: Vec::new(),
     };
-    flags_dead_from(store, infos, from, F_ALL, &mut scan)
+    flags_dead_from(store, infos, from, live, &mut scan)
 }
 
 /// Per-query state of [`flags_dead_after`]'s branch walk.
@@ -605,7 +682,10 @@ const FLAG_SCAN_TARGET_WINDOW: usize = 256;
 
 /// The flags a condition code reads (`e` -> ZF, `be` -> CF|ZF, `l` -> SF|OF,
 /// ...), or `None` for a spelling that is not a condition code.
-fn cc_read_mask(cc: &str) -> Option<u8> {
+///
+/// The spelling is normalized first, so the aliases (`z`/`nz`, `c`/`nc`) and
+/// their inverses all resolve to the same mask.
+pub(super) fn cc_read_mask(cc: &str) -> Option<u8> {
     Some(match canonical_cc(cc)? {
         "e" | "ne" => F_ZF,
         "b" | "ae" => F_CF,
@@ -641,7 +721,7 @@ fn forward_jump_target(store: &LineStore, infos: &[LineInfo], n: usize, t: &str)
 /// * a `jcc` whose condition reads none of the `live` flags passes them on to
 ///   BOTH successors, so the scan checks the taken edge (forward targets only)
 ///   and then continues down the fall-through.  This is the shape a partial
-///   writer creates: in `subl $1,%r; btl %r,%x; jnc .L` the `btl` redefines
+///   writer creates: in `subl $1,%r; btl %r,%x; jnc .L` the `btl` kills
 ///   every flag but ZF, the `jnc` reads only CF, and the `subl`'s ZF is dead
 ///   on both edges, so the `subl` may become a flag-free `leal`;
 /// * a `jmp` to a forward label continues there;
@@ -3664,6 +3744,87 @@ mod tests {
         }
     }
 
+    /// The BT family's ZF is the one flag the two vendors disagree about:
+    /// Intel's SDM says the family leaves ZF unaffected, AMD's manual says
+    /// it is undefined.  Two rules follow, and they pull in opposite
+    /// directions on purpose:
+    ///
+    /// * The family DEFINES CF only.  A rewrite may not read a ZF as
+    ///   produced by a bit test, because on AMD there is no such value.
+    /// * The family does not KILL ZF.  A ZF producer therefore stays live
+    ///   across a bit test, so no rewrite removes a `subl` in front of a
+    ///   `btl` whose ZF a later `je` reads -- right on Intel, and on AMD
+    ///   no worse than the program already was.
+    /// The defined-flag oracle must be exact, because a rewrite that moves a
+    /// producer past a flag-setting instruction relies on it: it may only
+    /// read a flag the producer actually pins down.
+    ///
+    /// Two families need the care:
+    ///
+    /// * The BT family defines CF only.  A rewrite may not read a ZF as
+    ///   produced by a bit test -- on AMD there is no such value to read.
+    /// * INC/DEC define ZF, SF, PF and OF, PRESERVE CF and leave AF
+    ///   undefined.  AF is not in the defined set, even though the kill
+    ///   model counts it as written: an undefined flag is unusable, and a
+    ///   reader must not be told the instruction pins it down.
+    #[test]
+    fn the_defined_flag_oracle_is_exact() {
+        for op in [
+            "btl $3, %edi",
+            "btsq %rax, %rbx",
+            "btrl $1, %edx",
+            "btcl $2, %ecx",
+        ] {
+            assert_eq!(
+                super::flags_defined_mask(op),
+                super::F_CF,
+                "{op} must define CF and nothing else"
+            );
+            assert_eq!(
+                super::flags_written_mask(op) & super::F_ZF,
+                0,
+                "{op} must not kill ZF"
+            );
+            assert_ne!(
+                super::flags_written_mask(op) & super::F_CF,
+                0,
+                "{op} must kill CF"
+            );
+        }
+        for op in ["incl %edi", "decl %edi"] {
+            assert_eq!(
+                super::flags_defined_mask(op),
+                super::F_ZF | super::F_SF | super::F_PF | super::F_OF,
+                "{op} must define ZF, SF, PF and OF -- and not AF, which the architecture leaves undefined, and not CF, which it preserves"
+            );
+            // The kill model still counts AF: an undefined flag is unusable
+            // exactly like a redefined one.
+            assert_ne!(
+                super::flags_written_mask(op) & super::F_AF,
+                0,
+                "{op} must kill AF"
+            );
+            assert_eq!(
+                super::flags_written_mask(op) & super::F_CF,
+                0,
+                "{op} must not kill the preserved CF"
+            );
+        }
+        // The logical family leaves AF undefined too.
+        for op in [
+            "andl %esi, %edi",
+            "orl %esi, %edi",
+            "xorl %esi, %edi",
+            "testl %edi, %edi",
+        ] {
+            assert_eq!(
+                super::flags_defined_mask(op) & super::F_AF,
+                0,
+                "{op} must not claim to define AF"
+            );
+        }
+    }
+
     #[test]
     fn complete_flag_writes_and_return_end_lifetime() {
         for tail in [
@@ -3692,7 +3853,7 @@ mod tests {
         super::flags_dead_after(&store, &infos, 1)
     }
 
-    /// The SQLite/libxml `x & (1 << (i - 1))` branch: the `btl` redefines every
+    /// The SQLite/libxml `x & (1 << (i - 1))` branch: the `btl` kills every
     /// flag but ZF and the `jnc` reads only CF, so the `subl`'s surviving ZF
     /// must be proved dead on BOTH edges -- the taken edge returns and the
     /// fall-through leaves through a marked sibling call.
@@ -3713,7 +3874,8 @@ mod tests {
     #[test]
     fn a_followed_edge_that_reaches_a_reader_of_a_live_flag_keeps_the_flags_live() {
         for tail in [
-            // ZF survives `btl` and reaches the taken edge's `sete`.
+            // ZF is still live after the `btl` and reaches the taken edge's
+            // `sete`.
             "    btl %r11d, %edi\n    jnc .LBB2\n    ret\n.LBB2:\n    sete %al\n    ret\n",
             // ...or the fall-through's `jne`.
             "    btl %r11d, %edi\n    jnc .LBB2\n    jne .LBB2\n    ret\n.LBB2:\n    ret\n",
@@ -3721,7 +3883,7 @@ mod tests {
             "    btl %r11d, %edi\n    jmp .LBB2\n    ret\n.LBB2:\n    cmovel %esi, %eax\n    ret\n",
             // The `jnc` itself reads the `subl`'s CF.
             "    jnc .LBB2\n    ret\n.LBB2:\n    ret\n",
-            // `ja` reads CF and ZF; ZF is still the `subl`'s.
+            // `ja` reads CF and ZF, and ZF is still live after the `btl`.
             "    btl %r11d, %edi\n    ja .LBB2\n    ret\n.LBB2:\n    ret\n",
             // A backward target is never followed: the answer is "live".
             ".LBB0:\n    btl %r11d, %edi\n    jnc .LBB0\n    ret\n",
@@ -3748,7 +3910,7 @@ mod tests {
             assert!(sub_flags_dead_before(tail), "{tail}");
         }
         for tail in [
-            // `setbe`/`cmova` read ZF, which `btl` leaves to the `subl`.
+            // `setbe`/`cmova` read ZF, which is still live after the `btl`.
             "    btl %r11d, %edi\n    setbe %al\n    ret\n",
             "    btl %r11d, %edi\n    cmoval %esi, %eax\n    ret\n",
             // `adcx` redefines CF alone: the `subl`'s ZF reaches the `sete`.

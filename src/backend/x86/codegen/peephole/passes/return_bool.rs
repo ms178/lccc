@@ -5,12 +5,22 @@
 //! directly. This removes the extension and often two REX prefixes without
 //! changing function alignment. The comparison must not read any rax alias.
 //!
+//! The producer need not be a compare: the lattice fold's own mask test --
+//! `andl $mask, %edi`, whose zero flag IS the answer -- is an ALU operation
+//! and the terminal boolean behind it has exactly the same shape.  Because
+//! the rewrite moves the producer one slot later, past the inserted
+//! `xorl %eax, %eax`, and that xor DOES set the flags, the producer must
+//! define every flag the `setcc` reads; otherwise the `setcc` would read the
+//! xor's value where it used to read the value the producer preserved.
+//! See [`super::flag_peepholes::flags_defined_mask`].
+//!
 //! The rewrite drops the write of `tmp8`, so `tmp8` must be dead at `ret`.
 //! That holds for every caller-saved non-return family, but `%rdx` carries
 //! the high half of `__int128` and two-INTEGER-eightbyte returns: `%dl` is
 //! admitted only when the enclosing function's prologue publishes
 //! `# LCCC_RET_RDX 0` (absent or legible-live markers fail closed).
 use super::super::types::*;
+use super::flag_peepholes::{cc_read_mask, flags_defined_mask};
 use super::liveness::FileLiveness;
 
 pub(super) fn run(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
@@ -43,22 +53,20 @@ pub(super) fn run(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
         let Some((op, args)) = cmp.split_once(char::is_whitespace) else {
             continue;
         };
-        // `bt` only reads its operands and writes CF, exactly like a
-        // compare: the same terminal boolean shape follows it.
-        if !matches!(
-            op,
-            "cmpb"
-                | "cmpw"
-                | "cmpl"
-                | "cmpq"
-                | "testb"
-                | "testw"
-                | "testl"
-                | "testq"
-                | "btl"
-                | "btq"
-        ) || args.contains(['(', ')', '\n', '#'])
-        {
+        // The flag producer.  A compare is the common one, but the lattice
+        // fold's own mask test -- `andl $243, %edi`, whose zero flag IS the
+        // answer -- is an ALU operation, and the terminal boolean behind it
+        // is exactly the same shape.
+        //
+        // What the rewrite needs of the producer is that it does not READ a
+        // rax alias (the inserted `xorl %eax, %eax` would change its input)
+        // and that it has no memory operand (a memory operand could alias
+        // rax).  The flags are the third requirement: the producer moves one
+        // slot later, past the inserted xor, and that xor DOES set the
+        // flags.  The producer therefore has to define every flag the
+        // `setcc` reads -- see the check against `defined` below.
+        let defined = flags_defined_mask(op);
+        if defined == 0 || args.contains(['(', ')', '\n', '#']) {
             continue;
         }
         let b = next_non_debug(store, infos, a + 1, infos.len());
@@ -69,6 +77,16 @@ pub(super) fn run(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
         }
         let set = infos[b].trimmed(store.get(b));
         let Some(cc) = parse_setcc(set) else { continue };
+        // The producer has to define every flag this condition reads: the
+        // inserted xor sets them all, and a flag the producer does not
+        // define would be read as the xor's value instead of the value it
+        // had when the `setcc` ran in the original order.
+        let Some(read) = cc_read_mask(cc) else {
+            continue;
+        };
+        if read & !defined != 0 {
+            continue;
+        }
         let Some((_, byte)) = set.split_once(char::is_whitespace) else {
             continue;
         };
@@ -426,6 +444,101 @@ mod tests {
         let changed = run(&mut store, &mut infos);
         (changed, store.build_result(|i| infos[i].is_nop()))
     }
+    /// The lattice fold's own mask test is an ALU producer, and its zero
+    /// flag IS the answer: the terminal boolean behind it has the same
+    /// shape as the one behind a compare.
+    #[test]
+    fn mask_test_producer_reaches_the_xor_form() {
+        let (changed, out) = apply(
+            ".cfi_startproc\n    andl $-13, %edi\n    sete %sil\n    movzbl %sil, %eax\n    ret\n.cfi_endproc\n",
+        );
+        assert!(changed, "{out}");
+        assert!(out.contains("xorl %eax, %eax"), "{out}");
+        assert!(out.contains("andl $-13, %edi"), "{out}");
+        assert!(out.contains("sete %al"), "{out}");
+        assert!(!out.contains("movzb"), "{out}");
+    }
+    /// The producer must define every flag the condition reads.  `bt` defines
+    /// CF only, so it can carry a carry condition but never a zero
+    /// condition: ZF is not something `bt` pins down.
+    #[test]
+    fn producer_must_define_every_flag_the_condition_reads() {
+        // `bt` reads no rax alias and has no memory operand, yet ZF is not
+        // defined by it, so `sete`/`setne` must not be rewritten -- and
+        // neither may a condition that reads CF *and* ZF.
+        for cc in ["e", "ne", "z", "nz", "be", "a"] {
+            let body = format!("btl $3, %edi\nset{cc} %sil\nmovzbl %sil, %eax\nret\n");
+            assert!(!apply(&body).0, "accepted bt + set{cc}");
+        }
+        // A carry condition is fine: CF is exactly what `bt` defines.
+        for cc in ["b", "ae", "c", "nc"] {
+            let body = format!("btl $3, %edi\nset{cc} %sil\nmovzbl %sil, %eax\nret\n");
+            let (changed, out) = apply(&body);
+            assert!(changed, "{out}");
+            assert!(out.contains("btl $3, %edi"), "{out}");
+            assert!(out.contains(&format!("set{cc} %al")), "{out}");
+        }
+    }
+    /// `inc`/`dec` preserve CF, `not` defines no flag at all, and the shift
+    /// and rotate families depend on their count operand -- a count of zero
+    /// leaves every flag alone -- so none of them can answer a condition
+    /// the mnemonic alone does not describe.  Each is rejected for exactly
+    /// the conditions it cannot answer, and accepted for the ones it can.
+    #[test]
+    fn preserved_and_undefined_flags_gate_the_rewrite() {
+        const ALL: &[&str] = &[
+            "e", "ne", "l", "le", "g", "ge", "b", "be", "a", "ae", "o", "no", "s", "ns", "p", "np",
+        ];
+        for (op, accepted, rejected) in [
+            (
+                "incl %edi",
+                &["e", "ne", "s", "ns"][..],
+                &["b", "be", "a", "ae", "c", "nc"][..],
+            ),
+            (
+                "decl %edi",
+                &["e", "ne", "s", "ns"][..],
+                &["b", "be", "a", "ae", "c", "nc"][..],
+            ),
+            ("notl %edi", &[][..], ALL),
+            ("shll $2, %edi", &[][..], ALL),
+            ("shll %cl, %edi", &[][..], ALL),
+            ("roll %edi", &[][..], ALL),
+            ("rorl %edi", &[][..], ALL),
+        ] {
+            for cc in accepted {
+                let body = format!("{op}\nset{cc} %sil\nmovzbl %sil, %eax\nret\n");
+                assert!(apply(&body).0, "rejected {op} + set{cc}");
+            }
+            for cc in rejected {
+                let body = format!("{op}\nset{cc} %sil\nmovzbl %sil, %eax\nret\n");
+                assert!(!apply(&body).0, "accepted {op} + set{cc}");
+            }
+        }
+    }
+    /// `and`/`or`/`xor`/`test` clear CF and OF, `add`/`sub`/`cmp`/`neg`
+    /// define every arithmetic flag: both answer every condition.
+    #[test]
+    fn logic_and_arithmetic_producers_answer_every_condition() {
+        for op in [
+            "andl $-13, %edi",
+            "orl $-13, %edi",
+            "xorl $-13, %edi",
+            "testl %edi, %edi",
+            "addl %esi, %edi",
+            "subl %esi, %edi",
+            "cmpl %esi, %edi",
+            "negl %edi",
+        ] {
+            for cc in [
+                "e", "ne", "l", "le", "g", "ge", "b", "be", "a", "ae", "o", "no", "s", "ns", "p",
+                "np",
+            ] {
+                let body = format!("{op}\nset{cc} %sil\nmovzbl %sil, %eax\nret\n");
+                assert!(apply(&body).0, "rejected {op} + set{cc}");
+            }
+        }
+    }
     #[test]
     fn all_conditions_widths_and_caller_saved_bytes() {
         for op in ["testl %edi, %edi", "cmpq %r9, %r10", "cmpb $3, %dil"] {
@@ -460,9 +573,18 @@ mod tests {
             "testl %edi, %edi\nsete %ah\nmovzbl %ah, %eax\nret\n",
             "#APP\ntestl %edi, %edi\nsete %sil\nmovzbl %sil, %eax\nret\n#NO_APP\n",
             "testl %edi, %edi\nsete %sil\nmovzbl %sil, %edx\nret\n",
+            // The producer may not touch the rax family through a high-byte
+            // alias either: the inserted `xorl %eax, %eax` zeroes %ah, and
+            // the producer would then write bits 8..15 of the result
+            // register, which the `movzbl` used to clear.
+            "andb $-13, %ah\nsete %sil\nmovzbl %sil, %eax\nret\n",
         ] {
             assert!(!apply(input).0, "accepted {input}");
         }
+        // The check is on the FAMILY, not on the byte register: %bh belongs
+        // to rbx, which the inserted xor does not touch, so a producer that
+        // writes it is fine.
+        assert!(apply("andb $-13, %bh\nsete %sil\nmovzbl %sil, %eax\nret\n").0);
         let mut store =
             LineStore::new("testl %edi, %edi\nsete %sil\nmovzbl %sil, %eax\nret\n".into());
         let initial: Vec<_> = (0..store.len())

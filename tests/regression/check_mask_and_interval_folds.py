@@ -8,12 +8,19 @@ What this pins, and how:
 * **mechanism** -- at ``-O2`` the shift pair must be gone: the mask shapes
   carry the AND immediate and no longer carry a shift by the same amount, and
   the membership shapes lose the ``cmov``/second ``test`` that a select tree
-  emits.  Counting alone is not enough, so the *negative control* is
-  `memb_control` (``x == 0 | x == 2``): it is a one-constant change away from
-  the member shape and must keep both comparisons, which fails if the matcher
-  ever widens to constants it does not own.
+  emits.  Counting alone is not enough, so the *negative controls* are
+  `memb_control` (``x == 0 | x == 2``) and `memb_sparse` (``x == 0 | x == 3``).
+  The first is a one-constant change away from the member shape: it is the
+  complete subset lattice of the mask 2, so the bit-idiom mask fold owns it
+  and it collapses to ONE mask test (``and $-3; sete``), exactly as GCC
+  16.2 spells it -- but it is not the ``{0, 1}`` window, so it must not
+  become a threshold.  The second is neither a window nor a lattice and must
+  keep BOTH comparisons, which fails if the matcher ever widens to
+  constants it does not own.
 * **attribution** -- with ``CCC_DISABLE_PASSES=bit_idioms`` the same functions
-  must get longer, so the win is the pass's and not another pass's.
+  must get longer, so the win is the pass's and not another pass's.  The
+  negative control is the other way round: it has no win to own, so the
+  passes must leave it alone -- disabling them must not make it shorter.
 * **oracle** -- with GCC 16.2 present, every folded function must be no longer
   than GCC's, which is the comparison the campaign asks for.  The leg is
   skipped with an explicit note when no 16.x oracle is installed.
@@ -76,6 +83,11 @@ def asm(cc, path, env=None, extra=()):
     return run([cc, "-O2", "-S", "-o", "-", path, *extra], env=env).decode()
 
 
+def compares_of(lines):
+    """The compare/test instructions in a function body."""
+    return [line for line in lines if re.match(r"^(cmp|test)", line)]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lccc", default=os.environ.get("CCC", ROOT / "target/fastbuild/lccc"))
@@ -126,12 +138,29 @@ def main():
             if not re.search(r"set(be|b|a|ae)\b", joined):
                 problems.append(f"{name}: no unsigned threshold test: {joined}")
 
-        # Negative control: the {0, 2} set is NOT the {0, 1} set.
+        # Negative control: the {0, 2} set is NOT the {0, 1} set, so it must
+        # not become the {0, 1} threshold.  It IS the complete subset
+        # lattice of the mask 2, so the bit-idiom mask fold owns it and it
+        # collapses to ONE mask test -- `and $-3; sete`, exactly what GCC
+        # 16.2 emits.  The contract pins that shape: a mask, not a
+        # threshold.
         control = "\n".join(body(text, "memb_control"))
         if "setbe" in control:
             problems.append(f"memb_control folded although {{0, 2}} is not {{0, 1}}: {control}")
-        if len(body(text, "memb_control")) < 3:
-            problems.append(f"memb_control lost its second comparison: {control}")
+        if not re.search(r"\b(?:and|test)[a-z]*\b", control):
+            problems.append(f"memb_control is not a mask test: {control}")
+        if len(compares_of(body(text, "memb_control"))) > 1:
+            problems.append(f"memb_control kept more than one comparison: {control}")
+
+        # The sharper negative control: {0, 3} is neither a window nor the
+        # complete subset lattice of any mask, so it must keep BOTH
+        # comparisons.  It fails if the matcher ever widens to constants it
+        # does not own.
+        sparse = body(text, "memb_sparse")
+        if len(compares_of(sparse)) < 2:
+            problems.append(f"memb_sparse lost its second comparison: {sparse}")
+        if re.search(r"\bset(?:be|b|a|ae)\b", "\n".join(sparse)):
+            problems.append(f"memb_sparse became a threshold: {sparse}")
 
         # ---- attribution: the pass owns the win ---------------------------
         # The membership shapes are shared with the `interval` pass, which also
@@ -144,12 +173,31 @@ def main():
             SOURCE,
             env=os.environ | {"CCC_DISABLE_PASSES": "bit_idioms,interval"},
         )
-        for name in list(folded) + ["memb_or", "memb_and"]:
+        for name in list(folded) + [
+            "memb_or",
+            "memb_and",
+            "memb_control",
+        ]:
             on = len(body(text, name))
             source = disabled_both if name.startswith("memb") else disabled
             off = len(body(source, name))
             if off <= on:
                 problems.append(f"{name}: disabling bit_idioms did not lengthen it ({on} vs {off})")
+
+        # The negative control is the other way round: there is no win for
+        # the fold to own, so the fold must leave it alone.  Disabling the
+        # fold's passes must not make it SHORTER -- if the matcher ever
+        # widened to {0, 3}, the folded body would be the shorter one and
+        # this would fail.  It is the sharper half of the negative control:
+        # `memb_control` is a lattice the fold owns, so its length is the
+        # fold's win; `memb_sparse` is not, so its length must be the
+        # fold's INACTION.
+        sparse_on = len(body(text, "memb_sparse"))
+        sparse_off = len(body(disabled_both, "memb_sparse"))
+        if sparse_off < sparse_on:
+            problems.append(
+                f"memb_sparse got shorter without the fold ({sparse_on} vs {sparse_off})"
+            )
 
         # ---- oracle ------------------------------------------------------
         gcc = args.gcc

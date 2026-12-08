@@ -28,9 +28,9 @@
       "version": "23.1.7"
     },
     "rust": {
-      "sha256": "2876570cf5dd56b3d101aa3321126d2bcb30a3e8c3b692b4c4d45f10cd95d190",
-      "url": "https://github.com/ms178/lccc/releases/download/harness-cache-4/rust-1.99.1-2876570cf5dd56b3d101aa3321126d2bcb30a3e8c3b692b4c4d45f10cd95d190.tar.xz",
-      "version": "1.99.1"
+      "sha256": "cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea",
+      "url": "https://github.com/ms178/lccc/releases/download/harness-cache-4/rust-1.100.1-cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea.tar.xz",
+      "version": "1.100.1"
     }
   }
 }

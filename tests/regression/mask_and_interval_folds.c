@@ -20,8 +20,14 @@ __attribute__((noinline)) static uint64_t shl_lshr64_41(uint64_t x) { return (x 
 __attribute__((noinline)) static int memb_or(uint32_t x) { return (x == 0u) | (x == 1u); }
 __attribute__((noinline)) static int memb_or_rev(uint32_t x) { return (x == 1u) | (x == 0u); }
 __attribute__((noinline)) static int memb_and(uint32_t x) { return (x != 0u) & (x != 1u); }
-/* A non-member that must NOT fold: the set is {0, 2}. */
+/* A non-member that must NOT become the {0, 1} threshold: the set is {0, 2},
+ * which is the complete subset lattice of the mask 2, so the bit-idiom mask
+ * fold owns it and it collapses to ONE mask test (`and $-3; sete`), exactly
+ * as GCC 16.2 spells it. */
 __attribute__((noinline)) static int memb_control(uint32_t x) { return (x == 0u) | (x == 2u); }
+/* Neither a window nor a bit-mask lattice: {0, 3} must keep BOTH
+ * comparisons. */
+__attribute__((noinline)) static int memb_sparse(uint32_t x) { return (x == 0u) | (x == 3u); }
 
 int main(void) {
     static const uint32_t probes[] = {
@@ -49,6 +55,7 @@ int main(void) {
         if (memb_or_rev(vx) != ((x == 0u) | (x == 1u))) bad++;
         if (memb_and(vx) != ((x != 0u) & (x != 1u))) bad++;
         if (memb_control(vx) != ((x == 0u) | (x == 2u))) bad++;
+        if (memb_sparse(vx) != ((x == 0u) | (x == 3u))) bad++;
     }
     for (unsigned i = 0; i < sizeof probes64 / sizeof *probes64; i++) {
         uint64_t y = probes64[i];
@@ -70,6 +77,7 @@ int main(void) {
         if (memb_or(vx) != ((x == 0u) | (x == 1u))) bad++;
         if (memb_and(vx) != ((x != 0u) & (x != 1u))) bad++;
         if (memb_control(vx) != ((x == 0u) | (x == 2u))) bad++;
+        if (memb_sparse(vx) != ((x == 0u) | (x == 3u))) bad++;
     }
     if (bad) {
         printf("maskfold: %llu mismatches\n", (unsigned long long)bad);

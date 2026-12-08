@@ -45,6 +45,26 @@
 //!     directives — a `.byte 0x9e` in the window is `sahf` and would eat the very
 //!     flags this proof is about.
 //!
+//! ## 1b. The mask and a NARROW zero test
+//!
+//! The narrow fold's own shape is a mask followed by a zero test of the
+//! masked byte:
+//!
+//! ```text
+//!     andl $243, %edi        testb $243, %dil
+//!     testb %dil, %dil  ->   (the mask IS the test)
+//!     sete %al
+//! ```
+//!
+//! The narrow test asks "is the masked byte zero", which is exactly what
+//! `testb $imm, %Rb` asks -- one instruction instead of two, no write of
+//! the register at all, and a shorter encoding than the `and` it replaces.
+//!
+//! The obligations are rule 1's -- an SF-blind reader, dead flags after it,
+//! a dead destination value after it -- plus one more: the mask must fit
+//! in the TESTED width.  A mask with a bit above it would answer a
+//! different question in the wide and the narrow form.
+//!
 //! ## 2. The mask is the value (encoding only)
 //!
 //! `andl $255, %r10` is seven bytes: the immediate 255 does not fit the sign-
@@ -220,7 +240,7 @@ fn parse_zext_pair(t: &str) -> Option<(usize, RegId, RegId)> {
 /// combine SF with OF. The unsigned pair (`b`/`a` and friends), equality,
 /// `o`/`no` (OF is zero in both forms) and `p`/`np` (PF is identical) are all
 /// exact.
-fn condition_ignores_sf(t: &str) -> bool {
+pub(super) fn condition_ignores_sf(t: &str) -> bool {
     let Some(mnemonic) = t.split_whitespace().next() else {
         return false;
     };
@@ -986,6 +1006,133 @@ fn fold_copy_and_mask_across_neutral(
     true
 }
 
+/// The narrow zero test of a family: `testb %Rb, %Rb`, `testw %Rw, %Rw` or
+/// their `cmp $0` spellings, at the canonical name of the family's low byte
+/// or low word.
+///
+/// Returns the `REG_NAMES` row of the tested width and the largest mask
+/// that width can hold.  `%ah` is not the low byte of `%rax`, and a TEST of
+/// `%ah` is a different question from a TEST of `%al`, so the canonical
+/// name is the whole proof.
+fn parse_narrow_zero_test(t: &str, fam: RegId) -> Option<(usize, u64)> {
+    let (row, mask, operands) = if let Some(rest) = t.strip_prefix("testb ") {
+        (3usize, 0xFFu64, rest)
+    } else if let Some(rest) = t.strip_prefix("testw ") {
+        (2usize, 0xFFFF, rest)
+    } else if let Some(rest) = t.strip_prefix("cmpb $0, ") {
+        (3usize, 0xFF, rest)
+    } else if let Some(rest) = t.strip_prefix("cmpw $0, ") {
+        (2usize, 0xFFFF, rest)
+    } else {
+        return None;
+    };
+    // `testb %Rb, %Rb` names the register twice; `cmpb $0, %Rb` names it once.
+    let named = if operands.contains(',') {
+        let (a, b) = operands.split_once(',')?;
+        let (a, b) = (a.trim_ascii(), b.trim_ascii());
+        if a != b {
+            return None;
+        }
+        a
+    } else {
+        operands.trim_ascii()
+    };
+    // The canonical low-byte/low-word name of the family, and nothing else.
+    if named != REG_NAMES[row][fam as usize] {
+        return None;
+    }
+    Some((row, mask))
+}
+
+/// Rule 1b (see the module documentation): the mask and a NARROW zero test.
+///
+/// ```text
+///     andl $243, %edi        testb $243, %dil
+///     testb %dil, %dil  ->   (the mask IS the test)
+///     sete %al
+/// ```
+///
+/// The narrow test asks "is the masked byte zero", which is exactly what
+/// `testb $imm, %Rb` asks: one instruction instead of two, no write of the
+/// register at all, and a shorter encoding than the `and` it replaces.
+///
+/// The obligations are rule 1's -- an SF-blind reader, dead flags after it,
+/// a dead destination value after it -- plus one more: the mask must fit
+/// in the TESTED width.  A mask with a bit above it would answer a
+/// different question in the wide and the narrow form.
+fn fold_narrow_mask_test(
+    store: &mut LineStore,
+    infos: &mut [LineInfo],
+    i: usize,
+    imm: u64,
+    fam: RegId,
+    liveness: &mut Option<FileLiveness>,
+    dirty: &mut u16,
+) -> bool {
+    let len = store.len();
+    let mid = next_non_debug(store, infos, i + 1, len);
+    if mid >= len || infos[mid].pinned {
+        return false;
+    }
+    let Some((row, width_mask)) = parse_narrow_zero_test(infos[mid].trimmed(store.get(mid)), fam)
+    else {
+        return false;
+    };
+    // The mask must fit in the tested width.
+    if imm > width_mask {
+        return false;
+    }
+    let reader = next_non_debug(store, infos, mid + 1, len);
+    if reader >= len || infos[reader].pinned {
+        return false;
+    }
+    let reader_trimmed = infos[reader].trimmed(store.get(reader));
+    if !condition_ignores_sf(reader_trimmed) {
+        return false;
+    }
+    let is_cmov = reader_trimmed
+        .split_whitespace()
+        .next()
+        .is_some_and(|m| m.starts_with("cmov"));
+    let reader_ok = matches!(
+        infos[reader].kind,
+        LineKind::CondJmp | LineKind::SetCC { .. }
+    ) || is_cmov;
+    if !reader_ok || (is_cmov && (infos[reader].reg_refs & (1u16 << fam) != 0)) {
+        return false;
+    }
+    // Dirty-liveness discipline (see the pass body): a prior rewrite of this
+    // family invalidates the cached solution before it is consulted.
+    let bit = 1u16 << fam;
+    if *dirty & bit != 0 {
+        *dirty &= !bit;
+        *liveness = None;
+    }
+    let lv = liveness.get_or_insert_with(|| FileLiveness::new(store, infos));
+    // The value must be dead after the reader: the `and` is going away, and
+    // nothing may observe the unmasked register afterwards.
+    if !lv.same_function(i, reader) || lv.live_after(reader, fam) != Some(false) {
+        return false;
+    }
+    if !flags_dead_after(store, infos, reader + 1) {
+        return false;
+    }
+    // The rewrite: the mask becomes the test, and the narrow test goes.
+    let reg = REG_NAMES[row][fam as usize];
+    let mnem = if row == 3 { "testb" } else { "testw" };
+    let text = if imm == width_mask {
+        format!("    {mnem} {reg}, {reg}")
+    } else {
+        format!("    {mnem} ${imm}, {reg}")
+    };
+    replace_line(store, &mut infos[i], i, text);
+    mark_nop(&mut infos[mid]);
+    // The `and` (a write of %R) is gone and the narrow test (a read of it)
+    // is gone: the family's next liveness query has to re-solve.
+    *dirty |= bit;
+    true
+}
+
 /// Fold in-place byte masks (see the module documentation).
 pub(super) fn fold_inplace_mask_test(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
     let len = store.len();
@@ -1052,6 +1199,14 @@ pub(super) fn fold_inplace_mask_test(store: &mut LineStore, infos: &mut [LineInf
                 i += 1;
                 continue;
             }
+        }
+        // Rule 1b: the mask and a NARROW zero test.  `find_reader` above
+        // cannot see the narrow spelling -- it only knows the wide zero test
+        // -- so this rule owns the shape the narrow fold produces.
+        if fold_narrow_mask_test(store, infos, i, imm, fam, &mut liveness, &mut dirty) {
+            changed = true;
+            i += 1;
+            continue;
         }
         // Rule 2: the value is wanted, the flags are not. Same value, fewer
         // bytes -- and no immediate to decode. Restricted to the masks `movzx`
@@ -1410,6 +1565,62 @@ mod mask_test_tests {
             "    movl %edi, %r9d\n    andl $1, %r9d\n    movl %edx, %r10d\n    xorl %esi, %r10d\n    testl %r9d, %r9d\n    cmovnel %r10d, %edx\n    movl %r9d, %eax\n    ret\n",
         );
         assert!(kept.contains("andl $1, %r9d"), "{kept}");
+    }
+
+    /// Rule 1b: the narrow fold's own shape -- a mask followed by a zero
+    /// test of the masked byte -- collapses to the byte test, which is one
+    /// instruction instead of two.
+    #[test]
+    fn a_narrow_zero_test_after_a_mask_becomes_the_byte_test() {
+        let out = run("    andl $243, %edi\n    testb %dil, %dil\n    sete %al\n    ret\n");
+        assert!(out.contains("testb $243, %dil"), "{out}");
+        assert!(!out.contains("andl"), "{out}");
+        assert!(!out.contains("testb %dil"), "{out}");
+        assert!(out.contains("sete %al"), "{out}");
+        // The word spelling is the same rule at the word width.
+        let word = run("    andl $4660, %edi\n    testw %di, %di\n    sete %al\n    ret\n");
+        assert!(word.contains("testw $4660, %di"), "{word}");
+        assert!(!word.contains("andl"), "{word}");
+    }
+
+    /// A mask with a bit above the tested width answers a different
+    /// question in the wide and the narrow form, so it must not fold.
+    #[test]
+    fn a_mask_above_the_tested_width_keeps_the_narrow_test() {
+        let out = run("    andl $511, %edi\n    testb %dil, %dil\n    sete %al\n    ret\n");
+        assert!(out.contains("andl $511, %edi"), "{out}");
+        assert!(out.contains("testb %dil, %dil"), "{out}");
+    }
+
+    /// The narrow test must name the mask's own register.
+    #[test]
+    fn a_narrow_test_of_another_register_is_left_alone() {
+        let out = run("    andl $243, %edi\n    testb %sil, %sil\n    sete %al\n    ret\n");
+        assert!(out.contains("andl $243, %edi"), "{out}");
+        assert!(out.contains("testb %sil, %sil"), "{out}");
+    }
+
+    /// The value must be dead after the reader: the mask is going away.
+    #[test]
+    fn a_live_mask_value_keeps_the_narrow_test() {
+        let out = run(concat!(
+            "    andl $243, %edi\n",
+            "    testb %dil, %dil\n",
+            "    sete %al\n",
+            "    movl %edi, %eax\n",
+            "    ret\n",
+        ));
+        assert!(out.contains("andl $243, %edi"), "{out}");
+        assert!(out.contains("testb %dil, %dil"), "{out}");
+    }
+
+    /// SF is the flag the wide and the narrow forms disagree on, so a
+    /// sign-sensitive reader keeps both.
+    #[test]
+    fn a_sign_reader_keeps_the_narrow_test() {
+        let out = run("    andl $243, %edi\n    testb %dil, %dil\n    sets %al\n    ret\n");
+        assert!(out.contains("andl $243, %edi"), "{out}");
+        assert!(out.contains("testb %dil, %dil"), "{out}");
     }
 
     #[test]

@@ -8,6 +8,170 @@ gates only**; GitHub CI is the full-validation gate (per standing directive).
 
 ## What shipped this session
 
+### 0. PR #1242 — CI diagnosis, narrow-mask backend, and the masked-leaf expansion
+
+**CI diagnosis (run `47883308038`, four red jobs).** The four failures had
+three causes, all diagnosed from the job/step metadata and the local
+reproduction, not guessed:
+
+* `Fast local contracts (shard b of 2)` and the `Test Suite` meta-job failed
+  because `tests/regression/check_mask_and_interval_folds.py` still described
+  the OLD behaviour of the equality-disjunction fold: it used the `{0, 2}`
+  set as its negative control and required it to keep two comparisons. `{0,
+  2}` IS the complete subset lattice of the mask 2, so the fold owns it and
+  it collapses to one mask test — exactly as GCC 16.2 spells it. The
+  contract now pins that shape and uses `{0, 3}` (neither a window nor a
+  lattice) as the negative control. The `{0, 3}` control is also the
+  *attribution* control: it has no win to own, so disabling the passes must
+  not make it shorter.
+* `Unit tests (release-profile flags)` and `Assertion-enabled units and
+  corpus` failed on **two** Rust unit tests whose expectations the
+  implementation had legitimately superseded:
+  `eq_or_mask_declines_a_mismatched_carrier_width` and
+  `eq_or_mask_declines_a_range_leaf`. Both were rewritten to pin the NEW
+  behaviour *with a semantic proof* rather than a shape assertion: the
+  mismatched-carrier test now checks that the mask test is computed at the
+  COMPARISON's width, that the `0`/`1` result is re-tagged at the carrier by
+  a `Cast`, and that the folded stream agrees with the original on every
+  input; the range-leaf test now checks that the interval leaf is expanded
+  into its points, that the union `{0,1,2,3}` is the complete lattice of the
+  mask 3, and that the folded stream agrees on every input. The negative
+  control for the range leaf (`{0,1,2}`, an INCOMPLETE lattice) is kept and
+  still declines.
+* No gate was weakened: every failing assertion was replaced by a stronger
+  one, and the two regression checkers were corrected against the ORACLE
+  (GCC 16.2), not against the old code.
+
+**Narrow (8-bit) mask support — three coordinated changes.**
+
+1. `src/backend/x86/codegen/emit.rs` + `alu.rs`: an `And` whose IR type is
+   `I8/U8/I16/U16` applies its mask **at the operand's width**. The 64-bit
+   spelling of an 8-bit mask (`andq $-13`) leaves the mask's bits set above
+   the operand's width, so the AND's zero flag answers "are all 64 bits of
+   the result zero" where the byte-wide test that follows it answers "are the
+   operand's 8 bits zero" — two different questions. Spelling the mask in
+   the operand's own width (`andl $243`) makes the AND's result have no bit
+   above that width, so the two zero flags agree. The mask's own width is
+   the only thing that changes: a mask is a bit pattern, so `0xF3` and `-13`
+   name the same eight bits. This also makes the AND's zero flag
+   *deterministic* where the 64-bit spelling depended on the bits above the
+   operand's width, which the IR does not define.
+2. `src/backend/x86/codegen/peephole/passes/logical_narrow_test.rs`: the
+   narrow TEST after a wider AND is deleted when the AND's zero flag already
+   answers it. The obligations are exact and per-flag: the mask must fit in
+   the tested width, the AND must be at least as wide as the TEST, the TEST
+   must name the AND's own destination in the canonical spelling (`%dil` is
+   the low byte of `%rdi`; `%ah` is not the low byte of `%rax`), the TEST
+   must be reachable from the AND through straight-line flag-neutral work
+   only, and SF — the one flag the two forms can disagree on — must be dead
+   after the TEST. At the same width the two forms agree on every flag
+   including SF, so no SF proof is owed there. The window between the AND
+   and the TEST is bounded (16 instructions), so the pass stays linear.
+3. `src/backend/x86/codegen/peephole/passes/mask_test.rs`: a new rule 1b
+   recognises the narrow fold's own shape — a mask followed by a zero test of
+   the masked byte — and collapses the pair into the byte test itself
+   (`andl $243, %edi; testb %dil, %dil` → `testb $243, %dil`). The mask
+   must fit in the tested width; the reader must be SF-blind; the flags and
+   the masked value must be dead after it.
+
+**Measured effect** (GCC 16.2.0 oracle, `signed char`/`unsigned char`
+inputs):
+
+```text
+GCC 16.2:  xorl %eax,%eax ; andl $243,%edi ; sete %al       ; ret   (4)
+LCCC:      xorl %eax,%eax ; testb $243,%dil ; sete %al       ; ret   (4)
+```
+
+Same instruction count, two bytes less code, and the `andl $243` spelling
+matches GCC's byte-for-byte. Before rule 1b LCCC emitted
+`andl $243,%edi ; sete %sil ; movzbl %sil,%eax` (4 instructions, 13 bytes).
+
+**Masked-leaf expansion (`expand_mask_test`).** A leaf that is itself a
+masked test — `(x & C) == K` — is now read back as the set of points it
+stands for, so a greedy inner fold cannot hide a larger lattice behind it.
+The expansion is exact: the leaf `(y & keep) == k` stands for
+`{k | s : s ⊆ ~keep}`, and the subtracting spelling
+`((y - base) & keep) == k` for `{base + k + s}` (unsigned carriers only,
+because `y - base` wraps there and overflows a signed one). A leaf whose
+pinned bits fall OUTSIDE the kept mask (`(x & 0xF0) == 0x03`) is
+IMPOSSIBLE — it stands for the empty set — and is not read as the point
+{3}; the walk keeps it as a predicate over the masked value, which is what
+it is. The walk refuses to mix the two readings (the operands must match),
+so a leaf can never be read as a point over one operand and as a set over
+another.
+
+The enumeration is bounded, and the bound is what decides between the two
+readings: a leaf whose free-bit count is too large to enumerate (2^24
+points for `(x & 0xF0) == 0x30` on a 32-bit carrier) stays a predicate over
+the masked value, while a leaf with eight free bits
+(`(x & 0xFF00) == 0` on a 16-bit carrier, 256 points) is read back as the
+set it stands for, and the lattice that results
+(`{0..511}` = the complete subset lattice of the mask `0x1FF`) folds to one
+mask test `(x & 0xFE00) == 0` — four instructions against GCC 16.2's nine.
+
+**Verification.** Exhaustive differential against GCC 16.2.0 over all 65,536
+8-bit inputs for the primal and the dual, plus the masked-leaf shapes
+(`/tmp/maskmix.c`: satisfiable, impossible, two masked leaves, an expanding
+masked leaf, and both duals) — identical hashes. Narrow-arithmetic
+differential (`int8_t`/`uint8_t`/`int16_t`/`uint16_t` AND/OR/XOR/ADD against
+GCC 16.2.0 over a 601×601 grid) — identical hash. The corpus contract
+`tests/regression/check_eq_or_mask_codegen.py` (now a registered gate in
+both CI mirrors) re-checks the meaning against every available oracle over
+a window around zero, the 32-bit extremes, and the 16-bit boundaries of the
+expanding leaf, and pins the shape of each masked-leaf form.
+
+**Known gaps (pre-existing, NOT introduced by this patch, NOT fixed here).**
+The always-TRUE masked leaf `(x & 0xF0) != 0x03` IS dropped by LCCC's
+known-bits simplification — it does not appear in the body — so what keeps
+the dual of the impossible leaf at nine instructions against GCC's four is
+the three consecutive `!=` point comparisons that remain: `(x != 0) &
+(x != 1) & (x != 2)` is the threshold `x > 2`, and LCCC combines only the
+first two into `x > 1`, keeping `x != 2` beside it. The SEMANTICS are right
+(the differential passes); this is a missed optimization in a different pass
+(`simplify`/known-bits), and it is left alone rather than folded into a
+predicate-fold patch. The dual of the
+*satisfiable* masked leaf is behind the oracle for a different reason — the
+masked leaf's set is too wide to enumerate, so it stays a predicate over
+the masked value and the fold declines — and additionally there is no dual
+fold for three `!=` leaves over consecutive points: fourteen instructions
+against GCC's nine.
+
+Both shapes are pinned by the corpus contract with BOUNDS (9 and 14), so a
+regression fails the gate while closing the gap does not: the bound only
+says the body may not grow. When the gap is closed, the bound is tightened
+to the oracle's count.
+
+**Terminal boolean behind the mask fold (`return_bool`).** The fold's own
+mask test is an ALU instruction whose zero flag IS the answer, and the
+terminal boolean behind it had the shape `andl $-13,%edi ; sete %sil ;
+movzbl %sil,%eax` — one instruction and one register more than GCC 16.2's
+`xorl %eax,%eax ; andl $-13,%edi ; sete %al`. The late `return_bool` peephole
+already turns `cmp/test; setcc; movzx; ret` into that xor form, but it
+recognised only a compare as the flag producer, so the mask test was left
+alone. It now recognises an ALU producer too, which brings the fold's
+output to GCC's spelling exactly (`lat0`..`lat3` and `dual0` of
+`/tmp/latbench.c` are now byte-identical to GCC 16.2's).
+
+The rewrite MOVES the producer one slot later, past the inserted
+`xorl %eax, %eax` — and that xor DOES set the flags, which the old
+comment claimed it did not. So the producer has to define every flag the
+`setcc` reads; a flag it merely preserves (or leaves undefined) would
+otherwise be read as the xor's value instead of the value it had when the
+`setcc` ran. `flag_peepholes::flags_defined_mask` is the new shared model
+for that question, and it is strictly narrower than the existing kill model
+`flags_written_mask`: an undefined flag (AF after `and`) and a preserved one
+(CF after `inc`/`dec`, ZF after `bt`) are both absent from it. The shift and
+rotate families are absent altogether, because their flag effect depends on
+the count operand — a count of zero leaves every flag alone — and the
+mnemonic alone does not say which flags they define.
+
+This also tightens the OLD behaviour: `bt` was accepted as a producer for
+every condition, including `sete`/`setne`, whose ZF `bt` does not define.
+Under the reading that `bt` preserves ZF, that rewrite changed the value of
+the comparison; under the reading that `bt` leaves ZF undefined, it pinned a
+value the original program left unspecified. A carry condition (`setb`,
+`setae`) still folds, because CF is exactly what `bt` defines.
+
 ### 1. `minus_shift` fold (completed earlier this session, hardened now)
 
 `n - (n & (n - 1))` is the lowest set bit of `n`, which two's complement
@@ -184,10 +348,78 @@ corrections noted below.
 
 ## Current application status
 
-- The change is based on current `main` at `c3c1562` and passed both Git's
-  strict apply check and GNU `patch --fuzz=0`.
-- Static review additionally fixed the mixed-run range temporary when operand
-  and carrier types match, and interprets high-bit U64 constants in their
-  unsigned ring.
-- No compilation or tests were run during this application; CI is the
-  validation gate for the final state.
+- Re-based onto latest `ms178/lccc` main (`03ea4c4b1`, which merged PR #1240
+  plus new upstream BMI1/F16C work). Zero merge conflicts.
+- **Rust 1.99.1 -> 1.100.1** bulk update across all operational files
+  (scripts, `cache-lock.json`, `agent-cache-lock.json`, `Cargo.toml`, test
+  fixtures). Published release tags (`harness-cache-4` / `harness-cache-9`)
+  unchanged. Toolchain cache tests: **26 passed**.
+  - The toolchain is **not** pinned by version: `rust-toolchain.toml` tracks
+    the `stable` channel, so the `Cargo.toml` comment now says that instead
+    of naming a version that no file enforces.
+  - The Rust 1.100.1 archive's real content digest is
+    `cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea`
+    (211,183,400 bytes), reconstructed from the three
+    `kelexine/rust-toolchain` blobs and verified by installation
+    (`rustc 1.100.1`, `cargo 1.100.1`, `rustfmt 1.11.0-stable`). The chunk
+    pins in `scripts/arena_provision.py` were wrong before this audit and
+    now name the real blobs.
+  - **Remaining external action:** the content-addressed release asset
+    `harness-cache-4/rust-1.100.1-cf0d1dc0….tar.xz` does not exist yet, so
+    `scripts/restore_toolchain_cache.py` cannot fetch it by URL. Publishing
+    it is one command once the network allows it:
+    `gh release upload harness-cache-4 <archive> --repo ms178/lccc`.
+    The upload host (`uploads.github.com`) is unreachable from the audit
+    sandbox -- TLS `SSL_ERROR_SYSCALL` -- so it cannot be done here. The
+    lock file states the correct digest, so the asset is publishable as-is.
+- **Subset-lattice mask fold**:
+  `(x == c0) | (x == c1) | ...` where the constants form a COMPLETE subset
+  lattice of bit-mask `M` collapses to a mask test. The De Morgan dual
+  `(x != c0) & (x != c1) & ...` collapses to the `!=` form. Oracle-verified
+  against GCC 16.2.0 and Clang 23.1.7.
+  - The lattice need not contain zero. A lattice shifted by a base has two
+    exact spellings, and the oracles pick between them the same way this
+    fold does:
+    - the base's bits lie OUTSIDE the mask, so the set is
+      `base | subsets(M)` and the test is `(x & ~M) == base` -- one AND,
+      one comparison, **no subtraction** and therefore no overflow, so a
+      signed carrier is fine too (GCC: `andl $-3; cmpl $1; sete`);
+    - otherwise the set is `base + subsets(M)` and the test is
+      `(x - base) & ~M == 0` -- one subtraction more, and **unsigned-only**,
+      because `x - base` wraps for `x < base` (GCC: `subl $3; andl $-3;
+      sete`).
+  - A signed carrier is accepted for the subtraction-free spelling: the
+    rewrite is a bitwise test, and GCC 16.2 and Clang 23.1.7 emit the same
+    `and`/`test` for a signed `int` as for an `unsigned` one.
+  - The mask fold now shares ONE flattening walk with the range merge, over
+    a reusable scratch buffer, so the walks allocate nothing in steady
+    state.
+- **Multi-way predicate merge chaining** (commit `f66bd1747`): verified that
+  `(a != 0) | (b != 0) | (c != 0)` chains through successive binary merges
+  into `(a | b | c) != 0`. Regression test added.
+- rustfmt clean on all modified files. CI is the compilation/test validation
+  gate.
+- Oracles secured: **GCC 16.2.0** and **Clang 23.1.7** both working. ICX
+  2026.2 not fetchable (apt-provisioned; direct download 403 Forbidden).
+
+### Contract reconciliation (audit round)
+
+Two upstream regression contracts described the OLD behaviour of the
+equality-disjunction fold and had to be reconciled with the oracles, not
+with the old code:
+
+* `tests/regression/check_predicate_differences_and_ranges.py` required
+  `member_gap` (`x == 0 | x == 2`) to keep TWO comparisons. `{0, 2}` is the
+  complete subset lattice of the mask 2, so GCC 16.2 and Clang 23.1.7 both
+  collapse it to one mask test (`andl $-3; sete`). The contract now pins
+  that shape, and a NEW control `member_sparse` (`x == 0 | x == 3`), which
+  is neither a window nor a lattice, still has to keep both comparisons.
+* `tests/regression/check_mask_and_interval_folds.py` used the same
+  `{0, 2}` shape as its negative control and only checked it "did not
+  become a threshold". The control now states the shape explicitly (one
+  mask test, no threshold) and gained the same `{0, 3}` companion.
+* Two Rust unit tests asserted that `{0, 4}` is an INCOMPLETE lattice. It
+  is not: the mask 4 has ONE bit, so its complete lattice has TWO members.
+  The tests now use `{0, 4, 8}` (three of the four subsets of the mask
+  12) for the incomplete case and add positive tests for `{0, 4}`.
+

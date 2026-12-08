@@ -39,6 +39,7 @@ in the tree is called a batch:
 | matcher (`bit_idioms.rs`) | `fold_unit_interval_test` | `(x == 0) \| (x == 1)` → `x <=u 1` |
 | matcher (`bit_idioms_compare_dominance.rs`) | `fold_compare_dominance` | `(x != 0) & (x > 4)` → `x > 4`; a join of two comparisons of one value is its stronger (or weaker) operand |
 | matcher (`bit_idioms_bit_select.rs`) | `fold_bit_select` | `x \| 1 << n` → `BitSet`, `x & ~(1 << n)` → `BitClear`, `x ^ 1 << n` → `BitToggle`, `(x & 1 << n) != 0` → `BitTest`, and `(x ^ m) ^ m` → `x` |
+| matcher (`bit_idioms_predicate.rs`) | `fold_eq_or_mask` | a disjunction of equality tests whose constants are the subsets of one mask → one mask test; a leaf that is itself a masked test is read back as the set of points it stands for |
 | matcher (`bit_idioms.rs`) | `fold_lowest_set_bit` | `1 << Ctz(~x)` → `(x + 1) & ~x`, plus the exact `~x == 0` arm |
 | rule (`simplify.rs`) | `zeroneg` | `0 - x` → `Neg x` (the modular negate, canonically spelled) |
 | rule (`simplify.rs`) | `negcast` | `(i32)(-(i64)(i32)v)` → `-(i32)v` (a truncation distributes over a negate) |
@@ -46,6 +47,7 @@ in the tree is called a batch:
 | tests (`bit_idioms_mask_interval_tests.rs`) | — | production-matcher tests for the two matchers |
 | gate (`check_predicate_differences_and_ranges.py`) | `predicate-differences-and-ranges` | the three passes |
 | gate (`check_mask_and_interval_folds.py`) | `mask-and-interval-folds` | the two matchers |
+| gate (`check_eq_or_mask_codegen.py`) | `eq-or-mask-codegen` | the equality-disjunction lattice fold, its masked leaves and their duals |
 | gate (`check_lowest_set_bit_fold.sh`) | `lowest-set-bit-fold` | the lowest-set-bit matcher and `zeroneg` |
 | gate (`check_narrow_negate_fold.sh`) | `narrow-negate-fold` | `zeroneg`, `negcast` and `notcast`, with the untouched widths pinned as controls |
 | gate (`check_compare_dominance_fold.sh`) | `compare-dominance-fold` | `fold_compare_dominance`, both directions, with the two non-dominant shapes pinned as controls |
@@ -1291,6 +1293,7 @@ accident.
 | `check_narrow_negate_fold.sh` | PASS — `negcast`/`notcast` ownership, `zeroneg` shapes, widening/float controls, the untouched widths pinned exactly, `-O0`…`-O3` + all three switches + GCC agree on a 65,536-row checksum |
 | `Interval::width` unit tests | crossing window `[-7, 7]` = 15, inverted `[-5, -9]` = 0, `[7, 7]` = 1, unsigned wrapping window (`u32` and `u64`) refused, brute-force sweeps at every signed width |
 | `check_mask_and_interval_folds.py` | PASS (0.6 s) |
+| `check_eq_or_mask_codegen.py` | PASS (9 checks, 1.1 s) — the meaning against every available oracle over a window around zero, the 32-bit extremes and the 16-bit boundaries of the expanding masked leaf; the shape of every folded and masked-leaf form; the two refusals (the signed subtracting form, the unreadable masked leaf); the oracle parity; and the two known shape gaps pinned with bounds |
 | Exhaustive matcher tests | 8/16-bit rings brute-forced for interval and membership; 32/64-bit boundary sweeps; refusal tables |
 | Corpus A/B, 3,016 `tests/**/*.c` | **27 files shorter, 0 longer, net −147 instructions** with the three passes on versus off |
 | `three_way_boolean_compare.c` (`-O2`) | PASS — every predicate over 8 widths, both operand orders and both signedness classes against a branch-written reference whose value is forced through a `volatile`, on the extrema, 40,000 seeded pairs and a ±128 × ±128 sweep, plus the refusal shapes (mixed classes, different pairs, a zero-extending carrier, NaN); `VALIDATION OK` under LCCC, GCC 16.2 and Clang 23.1.4, `VALIDATION FAILED (231000)` when the `<=` mapping is mutated to `>=`, and `VALIDATION FAILED (30450)` when the cast peel is made unconditional |

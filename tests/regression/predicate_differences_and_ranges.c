@@ -43,7 +43,14 @@ __attribute__((noinline)) static int range_crossing_bitand(int x) { return (x > 
 /* Controls: a union that is not an interval, a membership with a gap, and two
  * predicates on different values.  None of them is one unsigned compare. */
 __attribute__((noinline)) static int range_union(int x) { return (x > 3) | (x > 10); }
+/* {0, 2} IS the complete subset lattice of the mask 2, so the bit-idiom
+ * fold owns it and it collapses to one mask test (`and $-3; sete`), exactly
+ * as GCC 16.2 spells it.  It is not a window, so it must not become a
+ * threshold either. */
 __attribute__((noinline)) static int member_gap(unsigned x) { return (x == 0u) | (x == 2u); }
+/* {0, 3} is neither a window nor the complete subset lattice of any mask,
+ * so it must keep BOTH comparisons. */
+__attribute__((noinline)) static int member_sparse(unsigned x) { return (x == 0u) | (x == 3u); }
 __attribute__((noinline)) static int two_values(int a, int b) { return (a > 3) & (b < 10); }
 /* Not a window: the two halves cover every int, so the join is the constant 1
    (GCC 16.2 and Clang 23.1.5 return it, and so does LCCC's comparison-dominance
@@ -114,6 +121,7 @@ int main(void) {
         if (abs_select(vi) != (x < 0 ? -x : x)) bad++;
         if (abs_select64((long long)x) != (x < 0 ? -(long long)x : (long long)x)) bad++;
         if (member_gap((unsigned)x) != (((unsigned)x == 0u) | ((unsigned)x == 2u))) bad++;
+        if (member_sparse((unsigned)x) != (((unsigned)x == 0u) | ((unsigned)x == 3u))) bad++;
         if (range_crossing(vi) != (x > -8 && x < 8)) bad++;
         if (range_crossing_bitand(vi) != ((x > -8) & (x < 8))) bad++;
         if (range_crossing_control(vi) != ((x > -8) | (x < 8))) bad++;
@@ -127,6 +135,7 @@ int main(void) {
         if (member_short(vu) != (x == 0u || x == 1u)) bad++;
         if (member_bitand(vu) != ((x != 0u) & (x != 1u))) bad++;
         if (member_gap(vu) != ((x == 0u) | (x == 2u))) bad++;
+        if (member_sparse(vu) != ((x == 0u) | (x == 3u))) bad++;
     }
 
     /* Every 16-bit and 8-bit value through the narrow magnitudes, the
@@ -186,6 +195,7 @@ int main(void) {
         if (range_crossing_bitand(vi) != ((a > -8) & (a < 8))) bad++;
         if (range_crossing_control(vi) != ((a > -8) | (a < 8))) bad++;
         if (member_gap(vu) != ((ua == 0u) | (ua == 2u))) bad++;
+        if (member_sparse(vu) != ((ua == 0u) | (ua == 3u))) bad++;
     }
 
     if (bad) {

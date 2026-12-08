@@ -1971,7 +1971,16 @@ impl X86Codegen {
                     | IrBinOp::Mul
             );
             if is_simple_alu {
-                self.emit_alu_reg_direct(op, lhs, rhs, dest_phys, use_32bit, is_unsigned, dest.0);
+                self.emit_alu_reg_direct(
+                    op,
+                    lhs,
+                    rhs,
+                    dest_phys,
+                    use_32bit,
+                    is_unsigned,
+                    dest.0,
+                    ty,
+                );
                 return;
             }
             if matches!(op, IrBinOp::Shl | IrBinOp::AShr | IrBinOp::LShr) {

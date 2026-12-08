@@ -24,7 +24,7 @@ if not hasattr(tarfile, 'data_filter'):
 import tempfile
 
 LOCK = Path(__file__).resolve().parent.parent / 'engineering/toolchains/cache-lock.json'
-VERSIONS = {'rust': '1.99.1', 'clang': '23.1.7'}
+VERSIONS = {'rust': '1.100.1', 'clang': '23.1.7'}
 
 
 def validate(entry, name):

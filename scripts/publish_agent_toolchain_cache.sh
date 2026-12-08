@@ -74,13 +74,13 @@ log "materialising Arm A64 ISA XML 2026-09 from harness-cache-2"
 blob harness-cache-2 ISA_A64_xml_A_profile-2026-09_md.tar.gz "$FILES/ISA_A64_xml_A_profile-2026-09_md.tar.gz"
 verify "$FILES/ISA_A64_xml_A_profile-2026-09_md.tar.gz" 62917cba0da668deb6c28005231f4b94d1044cd52dbe4a4729fcc26d1642d827
 
-log "downloading the locked Rust 1.99.1 release asset"
+log "downloading the locked Rust 1.100.1 release asset"
 RUST_SHA=$(python3 -c 'import json;print(json.load(open("engineering/toolchains/cache-lock.json"))["tools"]["rust"]["sha256"])')
-gh release download harness-cache-4 --repo "$REPO" --pattern 'rust-1.99.1-*.tar.xz' --dir "$SRC" --clobber
-rust_asset=$(find "$SRC" -maxdepth 1 -name 'rust-1.99.1-*.tar.xz' -print -quit)
+gh release download harness-cache-4 --repo "$REPO" --pattern 'rust-1.100.1-*.tar.xz' --dir "$SRC" --clobber
+rust_asset=$(find "$SRC" -maxdepth 1 -name 'rust-1.100.1-*.tar.xz' -print -quit)
 [ -n "$rust_asset" ] || die "locked Rust release asset not downloaded"
 verify "$rust_asset" "$RUST_SHA"
-cp "$rust_asset" "$FILES/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+cp "$rust_asset" "$FILES/rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz"
 
 log "downloading mold 3.0.0 from its pinned upstream release"
 MOLD_SHA=$(sed -n 's/^SHA256=\([0-9a-f]\{64\}\)$/\1/p' scripts/ci_install_mold_oracle.sh)
@@ -269,7 +269,7 @@ mkdir -p "$EXTRACT/tools"
 tar -xf "$FILES/gcc-16.2.0-bookworm-x86_64.tar.xz" -C "$EXTRACT/tools"
 tar -xf "$FILES/clang-$CLANG_VERSION-linux-x64.tar.xz" -C "$EXTRACT/tools"
 tar -xf "$FILES/gdb-$GDB_VERSION-linux-x64.tar.xz" -C "$EXTRACT/tools"
-tar -xf "$FILES/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz" -C "$EXTRACT/tools"
+tar -xf "$FILES/rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz" -C "$EXTRACT/tools"
 tar -xf "$FILES/mold-3.0.0-x86_64-linux.tar.gz" -C "$EXTRACT/tools"
 tar -xf "$FILES/binutils-2.47-x86_64-linux.tar.xz" -C "$EXTRACT/tools"
 GCC_BIN=$(find "$EXTRACT/tools" -type f -name gcc-16 -perm -111 | head -1)
@@ -332,7 +332,7 @@ for name,ver,fn in [
  ('arm-a64-xml','2026-09','ISA_A64_xml_A_profile-2026-09_md.tar.gz'),
  ('clang',clang_version,f'clang-{clang_version}-linux-x64.tar.xz'),
  ('gdb',gdb_version,f'gdb-{gdb_version}-linux-x64.tar.xz'),
- ('rust','1.99.1','rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz'),
+ ('rust','1.100.1','rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz'),
  ('mold','3.0.0','mold-3.0.0-x86_64-linux.tar.gz'),
  ('binutils','2.47','binutils-2.47-x86_64-linux.tar.xz'),
  ('qemu',qemu_version,f'qemu-user-{qemu_version}-x86_64.tar.xz'),
