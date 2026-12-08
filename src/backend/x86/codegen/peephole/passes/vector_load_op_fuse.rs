@@ -113,7 +113,7 @@
 //! Switchable with `CCC_PEEPHOLE_SKIP=vector_load_fuse`.
 
 use super::super::types::*;
-use super::fp_liveness::{FpLiveness, has_implicit_vector_effects_line};
+use super::fp_liveness::{FpLiveness, has_implicit_vector_effects_line, is_full_xmm_def};
 use super::load_op_fuse::{
     accesses_memory, is_plain_memory_operand, is_window_kind, may_write_families,
     memory_operand_families, next_insn,
@@ -282,6 +282,17 @@ fn fold_needs_aligned_load(mnemonic: &str) -> bool {
     !mnemonic.starts_with('v')
 }
 
+/// Mnemonic bases whose READ WIDTH is set by the destination, not the source.
+///
+/// `VCVTPH2PS` reads 16 bytes of source (eight halves) into a `%ymm`
+/// destination, but only 8 bytes (four halves) into an `%xmm` destination.  The
+/// uniform rule ([`uniform_width_bytes`]) would call both the temporary's full
+/// width, so folding a 16-byte `vmovdqu` into the xmm form would change the
+/// access from 16 bytes to 8.  This pass keeps the retired load's exact access
+/// width (see the module's soundness argument), so such a base folds only into a
+/// `%ymm` destination ([`try_fold`]).  Sorted.
+const DST_WIDTH_BASES: &[&str] = &["cvtph2ps"];
+
 /// Mnemonic bases (a leading `v` is stripped) whose two-operand form
 /// `OP src, dst` and whose VEX form `vOP src2, src1, dst` accept `r/m` in the
 /// leading source slots.  Sorted for `binary_search`.
@@ -302,6 +313,7 @@ const FOLDABLE_BASES: &[&str] = &[
     "cvtdq2ps",
     "cvtpd2dq",
     "cvtpd2ps",
+    "cvtph2ps",
     "cvtps2dq",
     "cvtps2pd",
     "cvttpd2dq",
@@ -861,17 +873,28 @@ pub(super) fn fuse_vector_load_into_op(store: &mut LineStore, infos: &mut [LineI
         }
         // `%xmmT` must die at the consumer: the load's definition disappears,
         // and with it (for a VEX load) the zeroing of the architectural upper
-        // regions.
-        let oracle = fp.get_or_insert_with(|| FpLiveness::new(store, infos));
-        if oracle.xmm_live_after(j, t_num) != Some(false) {
-            i += 1;
-            continue;
-        }
-        if load_text.trim_ascii_start().starts_with('v')
-            && !oracle.upper_regions_dead_after(j, t_num)
-        {
-            i += 1;
-            continue;
+        // regions.  The family-level oracle answers "is this family read after
+        // the consumer", which is the wrong question when the consumer itself
+        // redefines the family in full (`vcvtph2ps %xmm0, %ymm0`): the later
+        // read is of the CONSUMER's result, and the loaded value and its upper
+        // zeroing were overwritten at `j` without any read (the folded slot was
+        // the only one).  Such a consumer kills the temporary by construction.
+        let consumer_kills_temp =
+            is_full_xmm_def(cons_mnemonic.unwrap_or(""), cons_operands(&cons))
+                && consumer_dst_index(&cons) == Some(t_num)
+                && sole_source_family_read(&cons, t_num);
+        if !consumer_kills_temp {
+            let oracle = fp.get_or_insert_with(|| FpLiveness::new(store, infos));
+            if oracle.xmm_live_after(j, t_num) != Some(false) {
+                i += 1;
+                continue;
+            }
+            if load_text.trim_ascii_start().starts_with('v')
+                && !oracle.upper_regions_dead_after(j, t_num)
+            {
+                i += 1;
+                continue;
+            }
         }
         mark_nop(&mut infos[i]);
         replace_line(store, &mut infos[j], j, new_line);
@@ -879,6 +902,38 @@ pub(super) fn fuse_vector_load_into_op(store: &mut LineStore, infos: &mut [LineI
         i = j + 1;
     }
     changed
+}
+
+/// The operand text of an instruction line, after its mnemonic.
+fn cons_operands(line: &str) -> &str {
+    line.split_once(char::is_whitespace)
+        .map_or("", |(_, ops)| ops.trim_ascii())
+}
+
+/// Whether the temporary's register family is read by exactly one source
+/// operand of `line`.  That operand is the folded slot (`try_fold` proves it
+/// names the temporary's text), so a `true` answer means the consumer reads
+/// nothing else of the family.  The kill argument in [`fuse_vector_load_into_op`]
+/// depends on this: a second source in the family, such as a VEX `vvvv` operand,
+/// would read the loaded value the fold deletes.
+fn sole_source_family_read(line: &str, t_num: u32) -> bool {
+    let ops = cons_operands(line);
+    let Some(sources) = ops.rsplit_once(',').map(|(src, _)| src) else {
+        return false;
+    };
+    sources
+        .split(',')
+        .filter(|op| vec_reg_index(op.trim_ascii()) == Some(t_num))
+        .count()
+        == 1
+}
+
+/// The register index of the trailing (destination) operand, or `None` when
+/// it is not a vector register.
+fn consumer_dst_index(line: &str) -> Option<u32> {
+    let ops = cons_operands(line);
+    let dst = ops.rsplit(',').next()?.trim_ascii();
+    vec_reg_index(dst)
 }
 
 /// Build the fused consumer text, or `None` when the consumer cannot take the
@@ -907,6 +962,13 @@ fn try_fold(cons: &str, mem: &str, t_reg: &str) -> Option<String> {
     // register form read.  A destination that is not a vector register names
     // no width at all and is declined.
     if vec_reg_class(t_reg)? > vec_reg_class(dst).unwrap_or(0) {
+        return None;
+    }
+    // A destination-width base reads the temporary's full width only into a
+    // 256-bit destination; into a narrower one it reads less, so the folded
+    // access would differ in width from the retired load.
+    let base = mnemonic.strip_prefix('v').unwrap_or(mnemonic);
+    if DST_WIDTH_BASES.binary_search(&base).is_ok() && vec_reg_class(dst) != Some(2) {
         return None;
     }
     let slot = spans[..last]
@@ -1192,6 +1254,55 @@ mod tests {
         assert_unchanged(&format!(
             "    vmovdqu (%rax), %xmm1\n    vcvtps2pd %xmm1, %xmm2\n    vmovupd %xmm2, (%rdi)\n{tail}"
         ));
+    }
+
+    #[test]
+    fn folds_vcvtph2ps_into_a_ymm_destination() {
+        // `_mm256_cvtph_ps(_mm_loadu_si128(p))`: the 128-bit load is exactly the
+        // 16 bytes the ymm form reads, so GCC 16.2 and Clang 23.1.7 emit the
+        // single instruction `vcvtph2ps (%rdi), %ymm0`.
+        let out = body_of(
+            "    vmovdqu (%rdi), %xmm0\n    vcvtph2ps %xmm0, %ymm0\n    vmovdqu %ymm0, (%rsi)\n    ret",
+        );
+        assert!(out.contains("vcvtph2ps (%rdi), %ymm0"), "{out}");
+        assert!(!out.contains("vmovdqu (%rdi), %xmm0"), "{out}");
+    }
+
+    #[test]
+    fn refuses_vcvtph2ps_into_an_xmm_destination() {
+        // `_mm_cvtph_ps` reads only the low 64 bits of its source; folding the
+        // 16-byte load into the xmm form would shrink the access to 8 bytes.
+        assert_unchanged(
+            "    vmovdqu (%rdi), %xmm0\n    vcvtph2ps %xmm0, %xmm1\n    vmovdqu %xmm1, (%rsi)\n    ret",
+        );
+    }
+
+    #[test]
+    fn refuses_vcvtph2ps_when_the_temporary_stays_live() {
+        assert_unchanged(
+            "    vmovdqu (%rdi), %xmm0\n    vcvtph2ps %xmm0, %ymm1\n    vmovdqu %xmm0, (%rsi)\n    vmovdqu %ymm1, (%rdx)\n    ret",
+        );
+    }
+
+    #[test]
+    fn refuses_vcvtph2ps_across_a_store_to_the_loaded_address() {
+        // `v = load(p); *p = y; return cvtph(v)`: the convert must see the value
+        // loaded BEFORE the store, which a folded read at the consumer would not.
+        assert_unchanged(
+            "    vmovdqu (%rdi), %xmm0\n    vmovdqu %xmm2, (%rdi)\n    vcvtph2ps %xmm0, %ymm0\n    vmovdqu %ymm0, (%rsi)\n    ret",
+        );
+    }
+
+    #[test]
+    fn refuses_a_kill_when_the_consumer_also_reads_the_temporary_family() {
+        // The VEX `vvvv` operand `%ymm0` shares the temporary's family, so the
+        // consumer reads the LOADED value through it.  A full definition of
+        // `%ymm0` does not make that read dead: folding would hand `vvvv` the
+        // stale register.  (This shape is not a legal encoding; the pass must
+        // refuse it on the text alone.)
+        assert_unchanged(
+            "    vmovdqu (%rdi), %xmm0\n    vaddps %xmm0, %ymm0, %ymm0\n    vmovdqu %ymm0, (%rsi)\n    ret",
+        );
     }
 
     #[test]
