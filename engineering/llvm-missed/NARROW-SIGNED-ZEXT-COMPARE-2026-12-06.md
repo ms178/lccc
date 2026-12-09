@@ -61,11 +61,24 @@ built before this edit, with a larger sample count, so it is not comparable.
 
 The matrix's own compile time was also a finding. One `main()` with about 400
 loop nests took 27 s at `-O0` and 40 s at `-O2`, while the same checks split
-into one helper per function took 4 s and 6.6 s. The run time is 0.02 s. With
-every pass disabled (`CCC_DISABLE_PASSES=all`) the unsplit file still took
-16 s, so the superlinear cost is outside the optimizer. `-fsyntax-only` takes
-0.15 s. `CCC_TIME_PEEPHOLE` accounts for only about 0.3 s. The cost is in
-lowering or backend stages, not yet located. Open: see the note below.
+into one helper per function took 4 s and 6.6 s. The run time is 0.02 s.
+
+Root cause, located and fixed (see the compile-time entry in the commit
+history): the backward liveness solvers in the peephole pass iterated in
+reverse textual order with a 64-round cap. At `-O0` a branch often targets an
+earlier block, so a fact moved one block per round against the text. The
+`main()` hit the cap, its liveness came back unknown, and 1026 of 1200 span
+refreshes then fell back. Both solvers now visit nodes in postorder through
+one shared helper. Separately, LICM asked O(depth) dominance questions per
+candidate; `analysis::DomTree` answers them in O(1). The unsplit 378-step
+`main()` now compiles in 4.3 s at `-O0` (was 10.9 s) and 16.0 s at `-O2` (was
+21.8 s), with 0 mismatches. The `-O2` assembly is byte-identical; the `-O0`
+assembly differs only in register choice and removes 204 lines, because the
+solver now converges on `main`.
+
+The matrix stays split in the committed test for its readability. The
+remaining `-O2` cost is spread across inlining, the peephole pass and
+`dominates_idom` callers in other passes (an O(depth) walk, not yet converted).
 
 Final matrix at this tree (fastbuild, zero warnings): lccc `-O0`..`-O3` 0
 mismatches, clang-23 `-O2` 0, GCC 16.2 `-O0` and `-O2` 0.
@@ -78,6 +91,22 @@ same-width signed cast emitted, but the result is still six instructions, the
 same count as before: the select now reads a real `movzbl` of the zero
 extension, because the old `and` consumed the byte in place and the extension
 disappeared by accident. The rule was reverted. It is not a gain on its own.
+
+## Re-audit of the two open rows (this change)
+
+Both were re-checked against the code before any edit was made.
+
+- `parse_wide`: lccc emits `movzwl %di,%r8d; subl $48,%r8d; addl %r8d,%esi`.
+  `lower_binop` allows the three-operand LEA only when `size == S64`
+  (`lea_size` keeps S32 for narrow ops, but the add path does not use it), and
+  `Sub` is lowered by the generic two-address ALU routine with no fold hook.
+  A fold needs (a) a 32-bit three-operand LEA, (b) the `sub` folded into the
+  displacement, and (c) proof that the `sub` result has exactly one reader
+  that is the add. That is cross-instruction isel work, expected to save one
+  instruction. Left open rather than patched in a peephole.
+- `utf8_tgt`: the rejected pattern rule confirms the gap is a demanded-bits
+  fact (the select's consumer masks to a width no wider than the zero
+  extension's source). Still open; a backend analysis.
 
 ## Still open
 
@@ -92,9 +121,9 @@ disappeared by accident. The rule was reverted. It is not a gain on its own.
   `isel.rs` `lower_binop` allows the three-operand LEA only for 64-bit adds, so
   a 32-bit form is needed, and it must be proven adjacent to its single user.
   Open.
-- Compile-time superlinearity in lccc for one large function with many loop
-  nests (see the matrix note above). Located only as outside the optimizer
-  and outside the front end. Open; the regression file avoids it by splitting
-  `main()`.
+- Compile-time superlinearity for one large function with many loop nests:
+  root cause fixed (postorder backward liveness, O(1) LICM dominance; see the
+  matrix note above). Closed for the matrix; the other `dominates_idom`
+  callers are a follow-up.
 - `cvtph2ps` loop and `expat_xml_scan` runtime gaps: unchanged by this work.
   See the earlier records. Open.

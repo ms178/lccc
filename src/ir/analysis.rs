@@ -388,6 +388,104 @@ pub fn dominates_idom(idom: &[usize], a: usize, b: usize) -> bool {
     false
 }
 
+/// Constant-time dominance over an immediate-dominator array.
+///
+/// [`dominates_idom`] walks the idom chain of `b`: O(depth) per query. A chain
+/// of sequential branches (a `main` of 378 compare-and-count `if`s) is hundreds
+/// deep, and a pass that asks O(blocks) questions per loop then goes quadratic.
+/// This numbers the reachable part of the dominator tree once, by DFS
+/// enter/leave times, after which a query is two comparisons.
+///
+/// The answers are exactly those of [`dominates_idom`] for every pair of
+/// indices, including unreachable blocks (no relation but the reflexive one)
+/// and out-of-range indices (`false`); the randomized test checks that against
+/// the chain walk. `idom[0]` must be `0`, as for [`dominates_idom`].
+#[derive(Debug, Clone)]
+pub struct DomTree {
+    /// DFS time at which each block is entered; `UNREACHED` if the entry
+    /// does not reach it.
+    enter: Vec<u32>,
+    /// DFS time at which each block is left (`enter < leave`, nested).
+    leave: Vec<u32>,
+}
+
+const DOM_UNREACHED: u32 = u32::MAX;
+
+impl DomTree {
+    /// Number the dominator tree of `idom` (`idom.len()` blocks).
+    pub fn new(idom: &[usize]) -> Self {
+        let n = idom.len();
+        let mut enter = vec![DOM_UNREACHED; n];
+        let mut leave = vec![DOM_UNREACHED; n];
+        if n == 0 {
+            return Self { enter, leave };
+        }
+        debug_assert_eq!(idom[0], 0, "the entry must be its own dominator");
+        // Children of every block in one compressed array: `kids[first[p]..
+        // first[p + 1]]`. Each block has one parent, so the walk below
+        // visits every block at most once even if `idom` were cyclic away
+        // from the entry.
+        let mut first = vec![0u32; n + 1];
+        for (b, &p) in idom.iter().enumerate().skip(1) {
+            if p < n && p != b {
+                first[p + 1] += 1;
+            }
+        }
+        for p in 0..n {
+            first[p + 1] += first[p];
+        }
+        let mut fill = first.clone();
+        let mut kids = vec![0u32; first[n] as usize];
+        for (b, &p) in idom.iter().enumerate().skip(1) {
+            if p < n && p != b {
+                kids[fill[p] as usize] = b as u32;
+                fill[p] += 1;
+            }
+        }
+        let mut clock = 0u32;
+        enter[0] = clock;
+        clock += 1;
+        // (block, next child position) for each block on the DFS path.
+        let mut path: Vec<(u32, u32)> = vec![(0, first[0])];
+        while let Some(&(v, next)) = path.last() {
+            let v = v as usize;
+            if next < first[v + 1] {
+                if let Some(top) = path.last_mut() {
+                    top.1 += 1;
+                }
+                let c = kids[next as usize] as usize;
+                enter[c] = clock;
+                clock += 1;
+                path.push((c as u32, first[c]));
+            } else {
+                leave[v] = clock;
+                clock += 1;
+                path.pop();
+            }
+        }
+        Self { enter, leave }
+    }
+
+    /// Whether block `a` dominates block `b` (reflexively).
+    #[inline]
+    pub fn dominates(&self, a: usize, b: usize) -> bool {
+        let n = self.enter.len();
+        if a >= n || b >= n {
+            return false;
+        }
+        if a == b {
+            return true;
+        }
+        let (ea, eb) = (self.enter[a], self.enter[b]);
+        if ea == DOM_UNREACHED || eb == DOM_UNREACHED {
+            return false;
+        }
+        // The DFS intervals nest, so `a` is an ancestor of `b` exactly when
+        // `b`'s interval lies inside `a`'s.
+        ea < eb && self.leave[b] < self.leave[a]
+    }
+}
+
 /// Immediate dominators are unique, so the result is identical; the CHK
 /// version is kept as the test oracle.
 pub fn compute_dominators(num_blocks: usize, preds: &FlatAdj, succs: &FlatAdj) -> Vec<usize> {
@@ -1013,6 +1111,141 @@ mod dominates_idom_tests {
         // A self-referential idom entry is malformed; the walk must terminate
         // and answer false rather than spin.
         assert!(!dominates_idom(&[0, 0, 2], 1, 2));
+    }
+}
+
+#[cfg(test)]
+mod dom_tree_tests {
+    use super::{DomTree, dominates_idom};
+
+    /// Deterministic xorshift, so the randomized checks reproduce exactly.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    /// Every block whose idom chain is well formed must reach the entry, which
+    /// is the only way `compute_dominators` produces a table. On such tables
+    /// the numbering must agree with the chain walk on every pair.
+    fn assert_agrees(idom: &[usize]) {
+        let tree = DomTree::new(idom);
+        let n = idom.len();
+        for a in 0..n + 2 {
+            for b in 0..n + 2 {
+                assert_eq!(
+                    tree.dominates(a, b),
+                    dominates_idom(idom, a, b),
+                    "idom {idom:?}: dominates({a}, {b})"
+                );
+            }
+        }
+    }
+
+    /// True when every block of `idom` reaches the entry through its idom
+    /// chain, i.e. the table is a dominator tree of a reachable graph.
+    fn all_reach_entry(idom: &[usize]) -> bool {
+        (0..idom.len()).all(|b| {
+            let mut cur = b;
+            for _ in 0..=idom.len() {
+                if cur == 0 {
+                    return true;
+                }
+                match idom.get(cur) {
+                    Some(&next) if next != cur && next < idom.len() => cur = next,
+                    _ => return false,
+                }
+            }
+            false
+        })
+    }
+
+    /// Random dominator-shaped tables with the entry as root: trees of every
+    /// shape, including deep and branching ones. Tables with a block whose
+    /// chain does not reach the entry are skipped (see the regression below).
+    #[test]
+    fn random_trees_agree_with_the_chain_walk() {
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let mut checked = 0;
+        for _ in 0..4000 {
+            let n = 1 + rng.below(18);
+            let mut idom = vec![0usize; n];
+            // Each block hangs from an earlier block, so the table is a tree.
+            for (b, slot) in idom.iter_mut().enumerate().skip(1) {
+                *slot = rng.below(b);
+            }
+            if all_reach_entry(&idom) {
+                assert_agrees(&idom);
+                checked += 1;
+            }
+        }
+        assert!(checked > 3000, "the generator should yield trees");
+    }
+
+    /// Malformed input: block 1's idom chain runs 1 -> 7 -> 2 -> ..., and
+    /// block 2 is unreachable from the entry, so no real CFG produces it. The
+    /// chain walk reads block 2 as a dominator of block 1; the numbering
+    /// reports no relation, because neither block is reachable from the
+    /// entry. The documented contract is the second answer.
+    #[test]
+    fn unreachable_blocks_have_no_relation() {
+        let idom = [
+            0usize,
+            7,
+            usize::MAX,
+            14,
+            3,
+            14,
+            13,
+            2,
+            9,
+            7,
+            3,
+            7,
+            13,
+            13,
+            14,
+        ];
+        let tree = DomTree::new(&idom);
+        assert!(!tree.dominates(2, 1));
+        assert!(!tree.dominates(1, 2));
+        assert!(
+            !tree.dominates(0, 1),
+            "block 1 is unreachable, so nothing dominates it"
+        );
+    }
+
+    /// The shape that motivated the numbering: a long chain with a sibling
+    /// subtree per link. Checked on the full pair set, so a broken interval
+    /// shows as a mismatch rather than a slow test.
+    #[test]
+    fn deep_chains_agree() {
+        let depth = 300;
+        let mut idom = vec![0usize; depth];
+        for b in 2..depth {
+            idom[b] = b - 1;
+        }
+        idom[1] = 0;
+        assert_agrees(&idom);
+        let tree = DomTree::new(&idom);
+        assert!(tree.dominates(0, depth - 1));
+        assert!(tree.dominates(depth / 2, depth - 1));
+        assert!(!tree.dominates(depth - 1, depth / 2));
+    }
+
+    /// Empty tables and a lone entry.
+    #[test]
+    fn degenerate_tables() {
+        assert_agrees(&[]);
+        assert_agrees(&[0]);
+        assert!(DomTree::new(&[0]).dominates(0, 0));
     }
 }
 

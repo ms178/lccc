@@ -99,6 +99,7 @@ pub(super) fn take_refresh_count() -> usize {
 
 use super::super::types::*;
 use super::helpers::is_rsp_shift_line;
+use super::liveness::{PostorderScratch, backward_postorder};
 use crate::backend::peephole_common::{LineStore, last_top_level_comma};
 
 /// Per-line liveness facts for one function.  `live_out[n]` is the fact
@@ -2172,6 +2173,49 @@ pub(super) fn upper_vector_access_line(t: &str) -> (u32, u32) {
 /// `Vec<usize>` per line was the single largest allocation site in this
 /// pass (DHAT: 938k blocks / 106 MB per profiling TU).
 type EdgeList = crate::common::inline_vec::InlineVec<usize, 2>;
+
+/// Position of the exit: a successor past the last node. The solver reads the
+/// function's return registers there, never any node's facts.
+const EXIT_POS: usize = usize::MAX;
+
+/// Resolve every successor edge to a position in the solver's node list.
+///
+/// `line_pos[k - start]` is the position of line `k` in `lines`, or
+/// `usize::MAX` when line `k` is not a node (a skipped directive or nop). A
+/// successor on such a line stands for the next node after it, and past the
+/// last node it stands for the exit. The result is `(range, pos)`: the edges
+/// of node `p` are `pos[range[p].0 .. range[p].1]`.
+///
+/// Resolution is one backward sweep, O(lines + edges). Scanning forward from
+/// each unresolved target was O(run length) per edge, so a long run of skipped
+/// directives with jumps into it went quadratic.
+fn resolve_successor_positions(
+    line_pos: &[usize],
+    start: usize,
+    succs: &[EdgeList],
+) -> (Vec<(usize, usize)>, Vec<usize>) {
+    let n_lines = line_pos.len();
+    // `next_real[k]` is the position of the first node at line `start + k`
+    // or later; `next_real[n_lines]` is the exit (a successor may name the
+    // line just past the span).
+    let mut next_real = vec![EXIT_POS; n_lines + 1];
+    for k in (0..n_lines).rev() {
+        next_real[k] = match line_pos[k] {
+            usize::MAX => next_real[k + 1],
+            p => p,
+        };
+    }
+    let mut succ_range: Vec<(usize, usize)> = Vec::with_capacity(succs.len());
+    let mut succ_pos: Vec<usize> = Vec::with_capacity(succs.len() + succs.len() / 2);
+    for edges in succs {
+        let first = succ_pos.len();
+        for &s in edges.iter() {
+            succ_pos.push(next_real[s - start]);
+        }
+        succ_range.push((first, succ_pos.len()));
+    }
+    (succ_range, succ_pos)
+}
 /// Frame-slot operands touched by one line; x86 AT&T syntax has at most
 /// one memory operand per instruction in this corpus, 4 slots fail safe.
 type SlotOps = crate::common::inline_vec::InlineVec<(usize, bool), 4>;
@@ -2858,6 +2902,14 @@ fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> F
     for (pos, &n) in lines.iter().enumerate() {
         line_pos[idx_of(n)] = pos;
     }
+    // Successor positions, resolved once rather than once per round (see
+    // `resolve_successor_positions`). `exit_live` is what a successor that
+    // falls off the span reads.
+    let exit_live = ret_reads | upper_regions(ret_reads);
+    let (succ_range, succ_pos) = resolve_successor_positions(&line_pos, start, &succs);
+    // Every line of `lines` is a node; the exit entries are not.
+    let mut post = PostorderScratch::default();
+    backward_postorder(lines.len(), 0, |_| true, &succ_range, &succ_pos, &mut post);
     let mut live_in = vec![0u128; lines.len()];
     let mut live_out = vec![0u128; lines.len()];
     let mut changed = true;
@@ -2865,30 +2917,11 @@ fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> F
     while changed && rounds < 64 {
         changed = false;
         rounds += 1;
-        for pos in (0..lines.len()).rev() {
+        for &pos in post.order.iter() {
             let mut out = 0u128;
-            for &s in succs[pos].iter() {
-                // A successor line index may be a label (in `lines`) — map it.
-                let sp = line_pos[idx_of(s)];
-                if sp == usize::MAX {
-                    // Target is a nop'd/directive line: walk to the next real one.
-                    let mut k = s;
-                    let mut found = None;
-                    while k < end {
-                        let p = line_pos[idx_of(k)];
-                        if p != usize::MAX {
-                            found = Some(p);
-                            break;
-                        }
-                        k += 1;
-                    }
-                    match found {
-                        Some(p) => out |= live_in[p],
-                        None => out |= ret_reads | upper_regions(ret_reads),
-                    }
-                } else {
-                    out |= live_in[sp];
-                }
+            let (first, past) = succ_range[pos];
+            for &p in &succ_pos[first..past] {
+                out |= if p == EXIT_POS { exit_live } else { live_in[p] };
             }
             // An instruction without a successor that is no `ret` fell off
             // the end of the function text.  Compiled code never executes
@@ -4985,5 +5018,67 @@ mod narrowing_conversion_redteam {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod successor_resolution_tests {
+    use super::{EXIT_POS, EdgeList, resolve_successor_positions};
+
+    fn edges(targets: &[usize]) -> EdgeList {
+        let mut e = EdgeList::new();
+        for &t in targets {
+            e.push(t);
+        }
+        e
+    }
+
+    /// Lines 10..16. Nodes sit on lines 10, 13 and 15; lines 11, 12 and 14 are
+    /// skipped directives, and line 16 is the line past the span.
+    #[test]
+    fn a_target_on_a_skipped_line_resolves_to_the_next_node() {
+        let start = 10;
+        let line_pos = [0, usize::MAX, usize::MAX, 1, usize::MAX, 2];
+        let succs = vec![
+            edges(&[11, 12]),
+            edges(&[14]),
+            edges(&[15]),
+            edges(&[16]),
+            edges(&[10]),
+        ];
+        let (range, pos) = resolve_successor_positions(&line_pos, start, &succs);
+        let of = |p: usize| &pos[range[p].0..range[p].1];
+        assert_eq!(of(0), &[1, 1]);
+        assert_eq!(of(1), &[2]);
+        assert_eq!(of(2), &[2]);
+        assert_eq!(of(3), &[EXIT_POS], "the line past the span is the exit");
+        assert_eq!(of(4), &[0], "a node's own line resolves to itself");
+    }
+
+    #[test]
+    fn a_target_past_the_last_node_is_the_exit() {
+        let start = 0;
+        let line_pos = [0, usize::MAX, usize::MAX];
+        let succs = vec![edges(&[1]), edges(&[2])];
+        let (range, pos) = resolve_successor_positions(&line_pos, start, &succs);
+        assert_eq!(&pos[range[0].0..range[0].1], &[EXIT_POS]);
+        assert_eq!(&pos[range[1].0..range[1].1], &[EXIT_POS]);
+    }
+
+    /// The case that was quadratic: 100 000 nodes all jump into one run of
+    /// 100 000 skipped directives. Forward scanning per edge would make about
+    /// 10^10 steps; the backward sweep makes one pass over the lines.
+    #[test]
+    fn long_directive_runs_resolve_in_linear_time() {
+        let run = 100_000;
+        let nodes = 100_000;
+        let mut line_pos = Vec::with_capacity(run + 1 + nodes);
+        line_pos.push(0);
+        line_pos.extend(std::iter::repeat_n(usize::MAX, run));
+        line_pos.push(1);
+        let succs: Vec<EdgeList> = (0..nodes).map(|_| edges(&[1])).collect();
+        let (range, pos) = resolve_successor_positions(&line_pos, 0, &succs);
+        assert_eq!(range.len(), nodes);
+        assert!(pos.iter().all(|&p| p == 1));
     }
 }
