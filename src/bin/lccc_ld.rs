@@ -716,8 +716,12 @@ fn run(args: &[String]) -> Result<(), String> {
                 let path = required_arg_allow_empty(a, args, &mut i)?;
                 passthrough.push(format!("--dynamic-linker={path}"));
             }
-            "-z" => {
-                let kw = required_arg(a, args, &mut i, "-z needs a keyword")?;
+            a if a == "-z" || a.starts_with("-z,") => {
+                let kw = if a == "-z" {
+                    required_arg(a, args, &mut i, "-z needs a keyword")?
+                } else {
+                    a.strip_prefix("-z,").unwrap().to_string()
+                };
                 handle_z_keyword(&kw, &mut passthrough);
             }
             "-static" => {
