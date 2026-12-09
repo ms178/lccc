@@ -229,8 +229,8 @@ pub(super) const CONTRACTS: &[Contract] = &[
     },
     Contract {
         spelling: "-static-pie",
-        class: Class::Refused,
-        rationale: "Static PIE link layout requires special crt objects and is not supported by the driver.",
+        class: Class::Implemented,
+        rationale: "Static PIE emits rcrt1.o + crtbeginT.o/crtend.o with -static -pie --no-dynamic-linker -z text (MB-04).",
         probe_id: None,
     },
     Contract {
@@ -386,7 +386,7 @@ mod tests {
         // The five rows corrected by the GP-22 executable-ledger audit.  A
         // classification that contradicts observable behaviour is a lie in
         // the trust ledger, so it is pinned here as well as in the gate.
-        for flag in ["-ftest-coverage", "-fprofile-arcs", "-static-pie"] {
+        for flag in ["-ftest-coverage", "-fprofile-arcs"] {
             assert_eq!(lookup(flag).unwrap().class, Class::Refused, "{flag}");
         }
         for flag in ["-Ofast", "-Og"] {
