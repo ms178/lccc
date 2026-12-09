@@ -5635,7 +5635,10 @@ mod postorder_tests {
                 if q == EXIT || pos[q] == usize::MAX {
                     continue;
                 }
-                assert!(pos[q] < pos[p], "successor {q} of {p} is ordered after it: {order:?}");
+                assert!(
+                    pos[q] < pos[p],
+                    "successor {q} of {p} is ordered after it: {order:?}"
+                );
             }
         }
     }
@@ -5729,7 +5732,17 @@ mod postorder_tests {
             let kill: Vec<u64> = (0..n).map(|_| rng.next() & rng.next()).collect();
             let (values, passes) = solve(&order, &adj, &uses, &kill, 0x5a5a);
             assert!(passes <= 2, "DAG took {passes} passes");
-            assert_eq!(values, solve(&(0..n).rev().collect::<Vec<_>>(), &adj, &uses, &kill, 0x5a5a).0);
+            assert_eq!(
+                values,
+                solve(
+                    &(0..n).rev().collect::<Vec<_>>(),
+                    &adj,
+                    &uses,
+                    &kill,
+                    0x5a5a
+                )
+                .0
+            );
         }
     }
 
@@ -5775,7 +5788,11 @@ mod postorder_tests {
             let mut adj = vec![Vec::new(); n];
             for edges in adj.iter_mut() {
                 for _ in 0..rng.below(4) {
-                    edges.push(if rng.below(8) == 0 { EXIT } else { rng.below(n) });
+                    edges.push(if rng.below(8) == 0 {
+                        EXIT
+                    } else {
+                        rng.below(n)
+                    });
                 }
             }
             let valid = |p: usize| p < n;

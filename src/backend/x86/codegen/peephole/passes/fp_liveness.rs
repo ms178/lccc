@@ -5039,7 +5039,13 @@ mod successor_resolution_tests {
     fn a_target_on_a_skipped_line_resolves_to_the_next_node() {
         let start = 10;
         let line_pos = [0, usize::MAX, usize::MAX, 1, usize::MAX, 2];
-        let succs = vec![edges(&[11, 12]), edges(&[14]), edges(&[15]), edges(&[16]), edges(&[10])];
+        let succs = vec![
+            edges(&[11, 12]),
+            edges(&[14]),
+            edges(&[15]),
+            edges(&[16]),
+            edges(&[10]),
+        ];
         let (range, pos) = resolve_successor_positions(&line_pos, start, &succs);
         let of = |p: usize| &pos[range[p].0..range[p].1];
         assert_eq!(of(0), &[1, 1]);
