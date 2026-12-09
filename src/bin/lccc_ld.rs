@@ -636,7 +636,9 @@ fn run(args: &[String]) -> Result<(), String> {
                 passthrough.push(a.to_string());
             }
             "--ld-generated-unwind-info"
-            | "--no-ld-generated-unwind-info" => passthrough.push(a.to_string()),
+            | "--no-ld-generated-unwind-info" => {
+                passthrough.push(a.to_string())
+            }
             // --whole-archive is POSITIONAL: it applies to the archives that
             // follow it.  The local flag covers positional inputs; the shared
             // argument parser needs the flag too, because `-l` libraries are
