@@ -4740,12 +4740,19 @@ fn cmp_against_const(
 
 /// `Cmp(op, cast(x: T -> W), C)` at width W as `Cmp(op, x, C')` at T, when the
 /// extension preserves the comparison's order and C fits in T:
-///   - unsigned T (zero-extend): Ult/Ule/Ugt/Uge + Eq/Ne, C in [0, 2^n);
+///   - unsigned T (zero-extend): Ult/Ule/Ugt/Uge and the signed Slt/Sle/Sgt/Sge
+///     (the extension is non-negative, and C >= 0, so both orders agree), + Eq/Ne,
+///     C in [0, 2^n);
 ///   - signed   T (sign-extend): Slt/Sle/Sgt/Sge + Eq/Ne, C in signed range.
 ///
 /// The rewrite in `simplify_cmp` and the reader census in
 /// [`casts_dying_under_narrowing`] both decide through this one predicate.
-fn narrow_cast_cmp(op: IrCmpOp, c: i64, cast: &CastDef, ty: IrType) -> Option<(IrConst, IrType)> {
+fn narrow_cast_cmp(
+    op: IrCmpOp,
+    c: i64,
+    cast: &CastDef,
+    ty: IrType,
+) -> Option<(IrCmpOp, IrConst, IrType)> {
     let narrow_ty = cast.from_ty;
     if cast.to_ty != ty || !narrow_ty.is_integer() || narrow_ty.size() >= ty.size() {
         return None;
@@ -4759,12 +4766,36 @@ fn narrow_cast_cmp(op: IrCmpOp, c: i64, cast: &CastDef, ty: IrType) -> Option<(I
     let order_ok = match op {
         IrCmpOp::Eq | IrCmpOp::Ne => true,
         IrCmpOp::Ult | IrCmpOp::Ule | IrCmpOp::Ugt | IrCmpOp::Uge => narrow_ty.is_unsigned(),
-        IrCmpOp::Slt | IrCmpOp::Sle | IrCmpOp::Sgt | IrCmpOp::Sge => narrow_ty.is_signed(),
+        // A zero-extended value is non-negative and C is in [0, 2^n), so the
+        // signed order of the extension is the unsigned order of the source.
+        IrCmpOp::Slt | IrCmpOp::Sle | IrCmpOp::Sgt | IrCmpOp::Sge => {
+            narrow_ty.is_signed() || narrow_ty.is_unsigned()
+        }
     };
     if !(fits && order_ok) {
         return None;
     }
-    Some((int_const_of_type(narrow_ty, c)?, narrow_ty))
+    // The predicate that reads the narrow operand: a signed predicate on a
+    // zero-extended source is the unsigned predicate on that source.
+    let narrow_op = if narrow_ty.is_unsigned() {
+        match op {
+            IrCmpOp::Slt => IrCmpOp::Ult,
+            IrCmpOp::Sle => IrCmpOp::Ule,
+            IrCmpOp::Sgt => IrCmpOp::Ugt,
+            IrCmpOp::Sge => IrCmpOp::Uge,
+            other => other,
+        }
+    } else {
+        op
+    };
+    // Against zero the unsigned orders are equalities: `x <= 0` is `x == 0`
+    // and `x > 0` is `x != 0`, the canonical forms the range answer gives.
+    let narrow_op = match (narrow_op, c) {
+        (IrCmpOp::Ule, 0) => IrCmpOp::Eq,
+        (IrCmpOp::Ugt, 0) => IrCmpOp::Ne,
+        _ => narrow_op,
+    };
+    Some((narrow_op, int_const_of_type(narrow_ty, c)?, narrow_ty))
 }
 
 /// The closed interval of numbers a `Cmp` operand can hold, when something
@@ -5475,12 +5506,12 @@ fn simplify_cmp(
     if let Some(const_i64) = const_i64
         && cast_dies
         && let Some(Some(cdef)) = cast_defs.get(val.0 as usize)
-        && let Some((narrowed_const, narrow_ty)) =
+        && let Some((narrow_op, narrowed_const, narrow_ty)) =
             narrow_cast_cmp(effective_op, const_i64, cdef, ty)
     {
         return Some(Instruction::Cmp {
             dest,
-            op: effective_op,
+            op: narrow_op,
             lhs: cdef.src,
             rhs: Operand::Const(narrowed_const),
             ty: narrow_ty,
@@ -8884,6 +8915,22 @@ mod tests {
                 ty: IrType::I8,
             }
         ));
+    }
+
+    #[test]
+    fn zero_extended_signed_compare_narrows_to_unsigned_source() {
+        // `(int)u16 < 10` is `u16 < 10`: the zero-extension is non-negative.
+        let cast = CastDef {
+            src: Operand::Value(Value(0)),
+            from_ty: IrType::U16,
+            to_ty: IrType::I32,
+        };
+        let (op, k, t) = narrow_cast_cmp(IrCmpOp::Slt, 10, &cast, IrType::I32)
+            .expect("the signed compare narrows");
+        assert_eq!((op, k.to_i64(), t), (IrCmpOp::Ult, Some(10), IrType::U16));
+        assert!(narrow_cast_cmp(IrCmpOp::Sge, 10, &cast, IrType::I32).is_some());
+        // A constant outside the source range keeps the signed compare.
+        assert!(narrow_cast_cmp(IrCmpOp::Slt, 70000, &cast, IrType::I32).is_none());
     }
 
     #[test]
@@ -15891,7 +15938,7 @@ mod cast_narrowing_census_tests {
     fn one_compare_that_cannot_narrow_keeps_the_others_wide() {
         for blocker in [
             cmp(11, IrCmpOp::Ult, 300, IrType::U32), // 300 does not fit in u8
-            cmp(11, IrCmpOp::Slt, 5, IrType::U32),   // signed order on a zero-extension
+            cmp(11, IrCmpOp::Slt, -5, IrType::U32), // a negative bound is outside the zero-extension
         ] {
             let mut body = vec![cmp(10, IrCmpOp::Ult, 0x80, IrType::U32), blocker];
             body.extend(or_all(&[10, 11]));
