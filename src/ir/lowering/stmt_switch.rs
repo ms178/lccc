@@ -10,7 +10,9 @@ use super::lower::Lowerer;
 use crate::common::source::Span;
 use crate::common::types::{AddressSpace, IrType};
 use crate::frontend::parser::ast::{Expr, Label, Stmt};
-use crate::ir::reexports::{BlockId, Instruction, IrCmpOp, IrConst, Operand, Terminator, Value};
+use crate::ir::reexports::{
+    BasicBlock, BlockId, Instruction, IrCmpOp, IrConst, Operand, Terminator, Value,
+};
 
 impl Lowerer {
     pub(super) fn lower_switch_stmt(&mut self, expr: &Expr, body: &Stmt) {
@@ -147,10 +149,25 @@ impl Lowerer {
     /// NEXT case's label block, so their terminators never match a `break`
     /// body and the shapes stay distinct.
     fn dedup_switch_case_targets(&self, cases: Vec<(i128, BlockId)>) -> Vec<(i128, BlockId)> {
+        // Resolve labels by the block's own `label` field, NEVER by vec
+        // position: `BlockId` values and `blocks[]` indices drift apart (the
+        // lowering allocates labels ahead of block creation), and a
+        // position-indexed lookup fingerprints the wrong block two entries
+        // down the line and merges cases that return different values
+        // (switch_lut_packed_bench: case 15 folded into case 11's body).
+        let by_label: std::collections::HashMap<u32, &BasicBlock> = self
+            .func()
+            .blocks
+            .iter()
+            .map(|b| (b.label.0, b))
+            .collect();
         let mut first_of: std::collections::HashMap<String, BlockId> = Default::default();
         let mut merged: Vec<(i128, BlockId)> = Vec::with_capacity(cases.len());
         for (value, label) in cases {
-            let shared = match self.switch_case_body_fingerprint(label) {
+            let shared = match by_label
+                .get(&label.0)
+                .map(|blk| switch_case_body_fingerprint(blk))
+            {
                 Some(fp) => match first_of.get(&fp) {
                     Some(&first) => Some(first),
                     None => {
@@ -163,62 +180,6 @@ impl Lowerer {
             merged.push((value, shared.unwrap_or(label)));
         }
         merged
-    }
-
-    /// Canonical fingerprint of a single-block case body, or `None` when the
-    /// block is empty.  Destinations the block itself defines are numbered by
-    /// first appearance; every other value keeps its absolute identity, so
-    /// two bodies match only if they compute the same thing from the same
-    /// outer values.  The terminator is part of the fingerprint, so `break`,
-    /// `return`, `goto` and fallthrough ends each merge only with their own
-    /// shape (a fallthrough body ends at the NEXT case's block and therefore
-    /// never matches a `break` body anyway).
-    fn switch_case_body_fingerprint(&self, block: BlockId) -> Option<String> {
-        let blk = self.func().blocks.get(block.0 as usize)?;
-        let mut own: std::collections::HashSet<u32> = Default::default();
-        for inst in &blk.instructions {
-            if let Some(d) = inst.dest() {
-                own.insert(d.0);
-            }
-        }
-        let mut ren: std::collections::HashMap<u32, u32> = Default::default();
-        let norm = |s: &str, ren: &mut std::collections::HashMap<u32, u32>| {
-            let mut out = String::with_capacity(s.len());
-            let bytes = s.as_bytes();
-            let mut i = 0usize;
-            while i < bytes.len() {
-                if s[i..].starts_with("Value(") {
-                    let start = i + 6;
-                    let mut end = start;
-                    while end < bytes.len() && bytes[end].is_ascii_digit() {
-                        end += 1;
-                    }
-                    if end < bytes.len() && bytes[end] == b')' && end > start {
-                        let id: u32 = s[start..end].parse().unwrap_or(u32::MAX);
-                        if own.contains(&id) {
-                            let n = ren.len() as u32;
-                            let c = *ren.entry(id).or_insert(n);
-                            out.push_str(&format!("Value({c})"));
-                        } else {
-                            out.push_str(&s[i..=end]);
-                        }
-                        i = end + 1;
-                        continue;
-                    }
-                }
-                let ch_len = s[i..].chars().next().map_or(1, char::len_utf8);
-                out.push_str(&s[i..i + ch_len]);
-                i += ch_len;
-            }
-            out
-        };
-        let mut fp = String::new();
-        for inst in &blk.instructions {
-            fp.push_str(&norm(&format!("{inst:?}"), &mut ren));
-            fp.push('\n');
-        }
-        fp.push_str(&norm(&format!("{:?}", blk.terminator), &mut ren));
-        Some(fp)
     }
 
     /// Emit the dispatch chain for a switch statement. For compile-time constant
@@ -647,5 +608,165 @@ impl Lowerer {
         }
         self.terminate(Terminator::Branch(label));
         self.start_block(label);
+    }
+}
+
+/// Canonical fingerprint of a single-block case body, shared by the
+/// case-dedup above.  Destinations the block itself defines print as
+/// `#o{k}` numbered by first appearance; every other value prints as
+/// `#x{id}` with its absolute identity.  The disjoint namespaces are
+/// load-bearing: printing both as `Value(n)` would read the same for
+/// "outer value 2" and "the third own destination", and two bodies could
+/// then fingerprint equal while computing different things (pinned by
+/// `switch_case_body_fingerprint_tests::an_outer_value_is_never_read_as_a_renamed_destination`).
+/// The terminator is part of the fingerprint with its target block IDs
+/// intact, so `break`, `return`, `goto` and fallthrough ends each match only
+/// their own shape: a fallthrough body ends at the NEXT case's block and
+/// never matches a `break` body.
+fn switch_case_body_fingerprint(blk: &BasicBlock) -> String {
+    let mut own: std::collections::HashSet<u32> = Default::default();
+    for inst in &blk.instructions {
+        if let Some(d) = inst.dest() {
+            own.insert(d.0);
+        }
+    }
+    let mut ren: std::collections::HashMap<u32, u32> = Default::default();
+    let norm = |s: &str, ren: &mut std::collections::HashMap<u32, u32>| {
+        let mut out = String::with_capacity(s.len());
+        let bytes = s.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if s[i..].starts_with("Value(") {
+                let start = i + 6;
+                let mut end = start;
+                while end < bytes.len() && bytes[end].is_ascii_digit() {
+                    end += 1;
+                }
+                if end < bytes.len() && bytes[end] == b')' && end > start {
+                    let id: u32 = s[start..end].parse().unwrap_or(u32::MAX);
+                    if own.contains(&id) {
+                        let n = ren.len() as u32;
+                        let c = *ren.entry(id).or_insert(n);
+                        out.push_str(&format!("#o{c}"));
+                    } else {
+                        out.push_str(&format!("#x{id}"));
+                    }
+                    i = end + 1;
+                    continue;
+                }
+            }
+            let ch_len = s[i..].chars().next().map_or(1, char::len_utf8);
+            out.push_str(&s[i..i + ch_len]);
+            i += ch_len;
+        }
+        out
+    };
+    let mut fp = String::new();
+    for inst in &blk.instructions {
+        fp.push_str(&norm(&format!("{inst:?}"), &mut ren));
+        fp.push('\n');
+    }
+    fp.push_str(&norm(&format!("{:?}", blk.terminator), &mut ren));
+    fp
+}
+
+#[cfg(test)]
+mod switch_case_body_fingerprint_tests {
+    use super::*;
+
+    fn copy(dest: u32, src: u32) -> Instruction {
+        Instruction::Copy {
+            dest: Value(dest),
+            src: Operand::Value(Value(src)),
+        }
+    }
+
+    fn body(instructions: Vec<Instruction>, terminator: Terminator) -> BasicBlock {
+        BasicBlock {
+            label: BlockId(0),
+            instructions,
+            terminator,
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }
+    }
+
+    /// The positive case the dedup exists for: two case bodies computing the
+    /// same thing from the same outer values, with fresh destinations.
+    #[test]
+    fn isomorphic_bodies_with_the_same_outer_values_match() {
+        let a = body(
+            vec![copy(0, 5), copy(1, 0)],
+            Terminator::Return(Some(Operand::Value(Value(1)))),
+        );
+        let b = body(
+            vec![copy(7, 5), copy(8, 7)],
+            Terminator::Return(Some(Operand::Value(Value(8)))),
+        );
+        assert_eq!(
+            switch_case_body_fingerprint(&a),
+            switch_case_body_fingerprint(&b)
+        );
+    }
+
+    /// The adversarial pair a plain `Value(n)` renaming would merge: block A's
+    /// third destination canonically numbers to 2 while its last source is the
+    /// OUTER value 2; block B's third destination also numbers to 2 and its
+    /// last source is that OWN destination (a self-copy).  Identical text,
+    /// different computations -- the disjoint `#o`/`#x` namespaces keep them
+    /// apart.
+    #[test]
+    fn an_outer_value_is_never_read_as_a_renamed_destination() {
+        let a = body(
+            vec![copy(0, 5), copy(1, 5), copy(3, 2)],
+            Terminator::Return(Some(Operand::Value(Value(3)))),
+        );
+        let b = body(
+            vec![copy(7, 5), copy(8, 5), copy(9, 9)],
+            Terminator::Return(Some(Operand::Value(Value(9)))),
+        );
+        assert_ne!(
+            switch_case_body_fingerprint(&a),
+            switch_case_body_fingerprint(&b),
+            "an outer Value(2) must not fingerprint like a renamed own dest"
+        );
+    }
+
+    /// Terminators pin the exit shape: different continuation blocks never
+    /// merge (fallthrough vs break), and a constant difference is visible.
+    #[test]
+    fn exit_shape_and_constants_are_part_of_the_fingerprint() {
+        let insts = || vec![copy(0, 5)];
+        let a = body(insts(), Terminator::Branch(BlockId(2)));
+        let b = body(insts(), Terminator::Branch(BlockId(3)));
+        assert_ne!(switch_case_body_fingerprint(&a), switch_case_body_fingerprint(&b));
+        let c = body(
+            vec![Instruction::Copy {
+                dest: Value(0),
+                src: Operand::Const(IrConst::I64(0)),
+            }],
+            Terminator::Return(None),
+        );
+        let d = body(
+            vec![Instruction::Copy {
+                dest: Value(0),
+                src: Operand::Const(IrConst::I64(1)),
+            }],
+            Terminator::Return(None),
+        );
+        assert_ne!(switch_case_body_fingerprint(&c), switch_case_body_fingerprint(&d));
+    }
+
+    /// The shared block itself is entered from several case values; an empty
+    /// body (fallthrough-only case) still fingerprints as its bare terminator,
+    /// and two empty bodies at the same end merge.
+    #[test]
+    fn bare_terminator_bodies_fingerprint_stably() {
+        let a = body(Vec::new(), Terminator::Branch(BlockId(6)));
+        let b = body(Vec::new(), Terminator::Branch(BlockId(6)));
+        assert_eq!(
+            switch_case_body_fingerprint(&a),
+            switch_case_body_fingerprint(&b)
+        );
     }
 }
