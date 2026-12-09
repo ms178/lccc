@@ -137,9 +137,9 @@ fn immediate_bits(mnemonic: &str) -> Option<u32> {
         "cmpps128" | "cmppd128" | "vcmpps256" | "vcmppd256" | "vcmpps512" | "vcmppd512" => Some(5),
         // The byte the instruction encodes.
         "dppd128" | "dpps128" | "insertps128" | "vblendps256" | "vdpps256" | "vpalignr512"
-        | "vpblendd128" | "vpblendd256" | "vpclmulqdq512" | "vperm2f128" | "vperm2f128ps"
-        | "vperm2f128pd" | "vpermilpd256" | "vpermilps128" | "vpermilps256" | "vpshufd512"
-        | "vpshufhw512" | "vpshuflw512" => Some(8),
+        | "valignq512" | "valignd512" | "vpblendd128" | "vpblendd256" | "vpclmulqdq512"
+        | "vperm2f128" | "vperm2f128ps" | "vperm2f128pd" | "vpermilpd256" | "vpermilps128"
+        | "vpermilps256" | "vpshufd512" | "vpshufhw512" | "vpshuflw512" => Some(8),
         _ => None,
     }
 }
@@ -347,6 +347,8 @@ pub(crate) fn lccc_simd_lookup(
         "vpshuflw512" => ui(Vec512, Pshuflw512),
         "vpshufhw512" => ui(Vec512, Pshufhw512),
         "vpalignr512" => t(Vec512, Palignr512),
+        "valignq512" => t(Vec512, Valignq512),
+        "valignd512" => t(Vec512, Valignd512),
         "vpclmulqdq512" => t(Vec512, Vpclmulqdq512),
         // ---- sign/zero extension (unary, LL from dest) ----
         "vpmovzxbw512" => u(Vec512, Pmovzxbw512),
@@ -2497,6 +2499,8 @@ mod immediate_diagnostic_tests {
                     "vblendps256",
                     "vdpps256",
                     "vpalignr512",
+                    "valignq512",
+                    "valignd512",
                     "vpblendd128",
                     "vpblendd256",
                     "vpclmulqdq512",
@@ -2616,6 +2620,8 @@ mod immediate_diagnostic_tests {
             "vpshuflw512",
             "vpternlogd512",
             "vpalignr512",
+            "valignq512",
+            "valignd512",
             "vcmpps512",
             "cmpps128",
             "vpsllvd512",
@@ -2665,6 +2671,8 @@ mod immediate_diagnostic_tests {
             "vpblendd256",
             "cmpps128",
             "vpalignr512",
+            "valignq512",
+            "valignd512",
             "vpslld512",
         ] {
             assert!(!immediate_is_low_byte(mnemonic), "{mnemonic}");

@@ -154,7 +154,7 @@ pub(crate) fn signature(op: IntrinsicOp) -> Option<Signature> {
         | AddPs512 | SubPs512 | MulPs512 | DivPs512 | MinPs512 | MaxPs512 | AddPd512 | SubPd512
         | MulPd512 | DivPd512 | MinPd512 | MaxPd512
         // `emit_evex_3src_imm_512`: (a, b, immediate).
-        | Palignr512 | Vpclmulqdq512 => row(true, 0b011),
+        | Palignr512 | Vpclmulqdq512 | Valignq512 | Valignd512 => row(true, 0b011),
         // `emit_evex_unary_512`: (a).
         Pabsb512 | Pabsw512 | Pabsd512 | Pabsq512 | Popcntb512 | Popcntw512 | Popcntd512
         | Popcntq512 | SqrtPs512 | SqrtPd512 | CvtEp32_2Ps512 | CvtPs2Ep32_512 | CvttPs2Ep32_512
@@ -304,6 +304,8 @@ pub(crate) fn signature_ops() -> Vec<IntrinsicOp> {
         MinPd512,
         MaxPd512,
         Palignr512,
+        Valignq512,
+        Valignd512,
         Vpclmulqdq512,
         Pabsb512,
         Pabsw512,
