@@ -1802,7 +1802,20 @@ impl X86Tune {
     #[inline]
     pub fn memcpy_strategy(&self, size: usize, vector_bytes: usize) -> CopyStrategy {
         let vb = vector_bytes.max(1);
-        if size <= 8 * vb {
+        // Straight-line boundary is a vector-STORE COUNT of 16, not 8.
+        // Measured on the host (rdtsc, L1-resident struct-loop regime, 200
+        // copies/sample, min of 15): straight-line 16-byte pairs versus the
+        // counted-loop shapes versus `rep movsb`, ticks per 200 copies -
+        //   size 208: unroll 1792 | loop(2-pair) 2514 | loop(8-pair) 1792 |
+        //             repmovsb 5268;  256: 2210/3242/2212/5078;
+        //   384: 3136/3756/3030/5230;  512: 3354/4158/3328/7676.
+        // Unrolling wins or ties through 16 stores (256 B at 16-byte moves);
+        // past that the 8-pair counted loop is equal or better and keeps the
+        // call site small.  Wider vectors amortise the same way per store, so
+        // the boundary is expressed in stores (16 * vb bytes).  `rep movsb`
+        // only wins at >= 2048 (4096: 21056/30654/20278/12316), which is why
+        // the glibc ERMS/FSRM threshold below is unchanged.
+        if size <= 16 * vb {
             return CopyStrategy::InlineUnrolled;
         }
         let threshold = self.rep_movsb_threshold_for(vb);
@@ -2135,6 +2148,33 @@ pub fn resolve(march: Option<&str>, mtune: Option<&str>) -> X86Tune {
         #[cfg(target_arch = "x86_64")]
         {
             t.cache = X86Cpu::detect_host_cache(t.cache);
+            // Memory-feature overlay, same philosophy as the cache overlay:
+            // family/model rows cannot name every core (cloud hypervisors
+            // mask leaf 1 to an unknown signature - this host reports
+            // "Intel(R) Xeon(R) Processor" with an unmapped model and
+            // resolves to `Generic`), but leaf 7 feature bits are
+            // architectural.  ERMS/FSRM only decide how fast `rep movsb`
+            // is - the instruction is baseline x86-64, so consulting the
+            // real host under `-mtune=native` cannot introduce an ISA
+            // requirement the portable default does not have.  Thresholds
+            // are glibc's: flat 2112 with FSRM, the 32-byte-vector figure
+            // 8192 without (scaled per vector width by
+            // `rep_movsb_threshold_for`), 2048 for `rep stosb`.
+            let f7 = X86Cpu::cpuid_count(7, 0);
+            let erms = f7.ebx & (1 << 9) != 0;
+            let fsrm = f7.edx & (1 << 4) != 0;
+            if erms != t.erms || fsrm != t.fsrm {
+                t.erms = erms;
+                t.fsrm = fsrm;
+                t.rep_movsb_threshold = if fsrm {
+                    2112
+                } else if erms {
+                    8192
+                } else {
+                    0
+                };
+                t.rep_stosb_threshold = if erms { 2048 } else { 0 };
+            }
         }
     }
     t
@@ -2471,12 +2511,15 @@ mod tests {
         use X86Cpu::*;
         let rpl = RaptorLake.tune();
         assert_eq!(rpl.memcpy_strategy(256, 32), CopyStrategy::InlineUnrolled);
+        assert_eq!(rpl.memcpy_strategy(512, 32), CopyStrategy::InlineUnrolled);
+        assert_eq!(rpl.memcpy_strategy(513, 32), CopyStrategy::InlineLoop);
         assert_eq!(rpl.memcpy_strategy(1024, 32), CopyStrategy::InlineLoop);
         assert_eq!(rpl.memcpy_strategy(2111, 32), CopyStrategy::InlineLoop);
         assert_eq!(rpl.memcpy_strategy(2112, 32), CopyStrategy::RepMovsb);
         assert_eq!(rpl.memcpy_strategy(4096, 32), CopyStrategy::RepMovsb);
         assert_eq!(rpl.memcpy_strategy(128, 16), CopyStrategy::InlineUnrolled);
-        assert_eq!(rpl.memcpy_strategy(129, 16), CopyStrategy::InlineLoop);
+        assert_eq!(rpl.memcpy_strategy(256, 16), CopyStrategy::InlineUnrolled);
+        assert_eq!(rpl.memcpy_strategy(257, 16), CopyStrategy::InlineLoop);
         // Struct copies never libcall; calls do above L3/4.
         assert_eq!(rpl.memcpy_strategy(64 << 20, 32), CopyStrategy::RepMovsb);
         assert_eq!(
@@ -2507,6 +2550,42 @@ mod tests {
             Znver4.tune().memcpy_strategy(2112, 32),
             CopyStrategy::RepMovsb
         );
+    }
+
+    /// The 16-store straight-line boundary is a measured crossover, not a
+    /// guess: rdtsc shootout on the host (L1-resident struct-loop regime,
+    /// 200 copies/sample, min of 15) of straight-line 16-byte pairs vs the
+    /// 2-pair and 8-pair counted loops vs `rep movsb`, ticks per 200 copies:
+    ///
+    /// ```text
+    ///   size  unroll16  loop2pair  loop8pair  repmovsb
+    ///    208      1792       2514       1792      5268
+    ///    256      2210       3242       2212      5078
+    ///    384      3136       3756       3030      5230
+    ///    512      3354       4158       3328      7676
+    ///   1024      5122       8438       5792      8440
+    ///   2048      9986      20364      10242      9666
+    ///   4096     21056      30654      20278     12316
+    /// ```
+    ///
+    /// Straight-line wins or ties through 16 stores; the 8-pair loop takes
+    /// over above (equal or better than straight-line at 384/512 while
+    /// keeping call sites small); `rep movsb` only wins at >= 2048, exactly
+    /// glibc's ERMS/FSRM band.  The old 2-pair loop never won anywhere and
+    /// the old 8-store straight-line cutoff (8 * vb) left 129..256 B copies
+    /// like the 208 B `ParticleGroup` on that worst-in-class path (measured
+    /// 2514 vs 1792 ticks, a 1.40x gap that showed up as lccc losing the
+    /// tests/benchmark struct-copy workload to GCC).
+    #[test]
+    fn memcpy_unroll_cutoff_is_the_measured_sixteen_store_boundary() {
+        use X86Cpu::*;
+        for cpu in [RaptorLake, Skylake, Haswell, Znver3, Znver4, SandyBridge] {
+            let t = cpu.tune();
+            for vb in [16usize, 32] {
+                assert_eq!(t.memcpy_strategy(16 * vb, vb), CopyStrategy::InlineUnrolled);
+                assert_eq!(t.memcpy_strategy(16 * vb + 1, vb), CopyStrategy::InlineLoop);
+            }
+        }
     }
 
     #[test]

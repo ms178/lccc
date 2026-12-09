@@ -4015,6 +4015,13 @@ jobs:
         # and with the controls that make both checks fail (the pass off)
         # and that forbid any fused instruction (-ffp-contract=off, no FMA3).
         python3 tests/regression/check_fma_recurrence_product.py --lccc target/fastbuild/lccc
+        # Constant-size memcpy expansion must follow the measured strategy
+        # policy (X86Tune::memcpy_strategy): 208 B straight-line movdqu
+        # pairs (no counted loop, no rep movsb), 300 B on the 8-pair loop,
+        # 4 KiB as rep movsb.  Self-test first so the scan cannot pass
+        # vacuously.  Mirrored in scripts/ci_local.sh (parity-checked).
+        python3 tests/regression/check_memcpy_midsize_unroll.py --self-test
+        python3 tests/regression/check_memcpy_midsize_unroll.py --lccc target/fastbuild/lccc
         # Mask and interval folds: shift-pair masks and {0,1} membership, with a
         # {0,2} negative control and a disabled-pass attribution leg.
         python3 tests/regression/check_mask_and_interval_folds.py

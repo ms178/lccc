@@ -115,6 +115,12 @@ impl Lowerer {
             .map(|f| f.expr_type)
             .unwrap_or(IrType::I32);
         let fallback = default_label.unwrap_or(end_label);
+        // Case bodies that are interchangeable share one block: the dispatch
+        // table then points several case values at the same target (Clang's
+        // shape for the 128-case alignment switch, whose cases differ only in
+        // a canonicalised immediate).  Fallthrough chains are never merged
+        // (see `switch_case_body_fingerprint`).
+        let cases = self.dedup_switch_case_targets(cases);
         self.start_block(dispatch_label);
         self.emit_switch_dispatch(
             &val,
@@ -125,6 +131,94 @@ impl Lowerer {
             expr_type,
         );
         self.start_block(end_label);
+    }
+
+    /// Redirect case values to shared body blocks where the bodies are
+    /// interchangeable, preserving order and multiplicity of the case list.
+    ///
+    /// Two case targets merge when their fingerprints match: identical
+    /// instructions and terminator modulo a renaming of the block's OWN
+    /// destinations, with every outside value referenced at the same
+    /// identity.  Alpha-equal bodies are interchangeable at ANY entry (the
+    /// ICF argument): a dispatch hit and a fallthrough/`goto` into either
+    /// copy observe the same computation from the same outside state and
+    /// leave the same way, and per-entry allocas in the body re-use one slot
+    /// across non-overlapping C lifetimes.  Fallthrough bodies end at the
+    /// NEXT case's label block, so their terminators never match a `break`
+    /// body and the shapes stay distinct.
+    fn dedup_switch_case_targets(&self, cases: Vec<(i128, BlockId)>) -> Vec<(i128, BlockId)> {
+        let mut first_of: std::collections::HashMap<String, BlockId> = Default::default();
+        let mut merged: Vec<(i128, BlockId)> = Vec::with_capacity(cases.len());
+        for (value, label) in cases {
+            let shared = match self.switch_case_body_fingerprint(label) {
+                Some(fp) => match first_of.get(&fp) {
+                    Some(&first) => Some(first),
+                    None => {
+                        first_of.insert(fp, label);
+                        None
+                    }
+                },
+                None => None,
+            };
+            merged.push((value, shared.unwrap_or(label)));
+        }
+        merged
+    }
+
+    /// Canonical fingerprint of a single-block case body, or `None` when the
+    /// block is empty.  Destinations the block itself defines are numbered by
+    /// first appearance; every other value keeps its absolute identity, so
+    /// two bodies match only if they compute the same thing from the same
+    /// outer values.  The terminator is part of the fingerprint, so `break`,
+    /// `return`, `goto` and fallthrough ends each merge only with their own
+    /// shape (a fallthrough body ends at the NEXT case's block and therefore
+    /// never matches a `break` body anyway).
+    fn switch_case_body_fingerprint(&self, block: BlockId) -> Option<String> {
+        let blk = self.func().blocks.get(block.0 as usize)?;
+        let mut own: std::collections::HashSet<u32> = Default::default();
+        for inst in &blk.instructions {
+            if let Some(d) = inst.dest() {
+                own.insert(d.0);
+            }
+        }
+        let mut ren: std::collections::HashMap<u32, u32> = Default::default();
+        let norm = |s: &str, ren: &mut std::collections::HashMap<u32, u32>| {
+            let mut out = String::with_capacity(s.len());
+            let bytes = s.as_bytes();
+            let mut i = 0usize;
+            while i < bytes.len() {
+                if s[i..].starts_with("Value(") {
+                    let start = i + 6;
+                    let mut end = start;
+                    while end < bytes.len() && bytes[end].is_ascii_digit() {
+                        end += 1;
+                    }
+                    if end < bytes.len() && bytes[end] == b')' && end > start {
+                        let id: u32 = s[start..end].parse().unwrap_or(u32::MAX);
+                        if own.contains(&id) {
+                            let n = ren.len() as u32;
+                            let c = *ren.entry(id).or_insert(n);
+                            out.push_str(&format!("Value({c})"));
+                        } else {
+                            out.push_str(&s[i..=end]);
+                        }
+                        i = end + 1;
+                        continue;
+                    }
+                }
+                let ch_len = s[i..].chars().next().map_or(1, char::len_utf8);
+                out.push_str(&s[i..i + ch_len]);
+                i += ch_len;
+            }
+            out
+        };
+        let mut fp = String::new();
+        for inst in &blk.instructions {
+            fp.push_str(&norm(&format!("{inst:?}"), &mut ren));
+            fp.push('\n');
+        }
+        fp.push_str(&norm(&format!("{:?}", blk.terminator), &mut ren));
+        Some(fp)
     }
 
     /// Emit the dispatch chain for a switch statement. For compile-time constant

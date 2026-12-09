@@ -208,11 +208,29 @@ fn immediate_is_low_byte(mnemonic: &str) -> bool {
 }
 
 /// `op` as the instruction encodes it: the low byte of a constant where
-/// `immediate_is_low_byte`, `op` itself otherwise.
+/// `immediate_is_low_byte`, `op` itself otherwise.  VALIGNQ/VALIGND are
+/// canonicalised to the bits the instruction COUNTS (3/4): SDM Vol. 2B has
+/// `imm8[2:0]`/`imm8[3:0]` as the shift count and the upper bits are
+/// ignored, and runtime comparison against GCC 16.2 across all 256
+/// immediates (tests/regression/pr1238_align_blend.c, plus the epi32
+/// key-immediate oracle) confirms identical values.  Masking is therefore
+/// semantics-preserving, and it gives switch cases that differ only in the
+/// ignored bits byte-identical bodies so they can share one tail - the
+/// 128-case alignment switch becomes 8 distinct `valignq` results the way
+/// Clang folds it, instead of 128 copies of near-identical code.
 fn low_byte_immediate(mnemonic: &str, op: Operand) -> Operand {
+    let mask = if immediate_is_low_byte(mnemonic) {
+        Some(0xffi64)
+    } else {
+        match mnemonic {
+            "valignq512" => Some(0x7),
+            "valignd512" => Some(0xf),
+            _ => None,
+        }
+    };
     match &op {
-        Operand::Const(constant) if immediate_is_low_byte(mnemonic) => match constant.to_i64() {
-            Some(value) => Operand::Const(IrConst::I64(value & 0xff)),
+        Operand::Const(constant) => match mask.and_then(|m| constant.to_i64().map(|v| v & m)) {
+            Some(value) => Operand::Const(IrConst::I64(value)),
             None => op,
         },
         _ => op,
@@ -2671,8 +2689,6 @@ mod immediate_diagnostic_tests {
             "vpblendd256",
             "cmpps128",
             "vpalignr512",
-            "valignq512",
-            "valignd512",
             "vpslld512",
         ] {
             assert!(!immediate_is_low_byte(mnemonic), "{mnemonic}");
@@ -2682,6 +2698,30 @@ mod immediate_diagnostic_tests {
                 "{mnemonic}"
             );
         }
+        // VALIGNQ/VALIGND canonicalise to the bits the instruction counts
+        // (SDM imm8[2:0]/imm8[3:0]; runtime-verified against GCC 16.2 across
+        // all 256 immediates by pr1238_align_blend).  256 and 263 share the
+        // counted bits with 0 and 7.
+        assert_eq!(
+            low_byte_immediate("valignq512", Operand::Const(C::I32(256))),
+            Operand::Const(C::I64(0)),
+            "valignq512 256"
+        );
+        assert_eq!(
+            low_byte_immediate("valignq512", Operand::Const(C::I32(263))),
+            Operand::Const(C::I64(7)),
+            "valignq512 263"
+        );
+        assert_eq!(
+            low_byte_immediate("valignd512", Operand::Const(C::I32(256))),
+            Operand::Const(C::I64(0)),
+            "valignd512 256"
+        );
+        assert_eq!(
+            low_byte_immediate("valignd512", Operand::Const(C::I32(271))),
+            Operand::Const(C::I64(15)),
+            "valignd512 271"
+        );
         // A count of the running program is no constant to cut.
         assert_eq!(
             low_byte_immediate("shufps128", Operand::Value(Value(3))),
