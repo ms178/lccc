@@ -66,10 +66,17 @@ jobs:
         python3 tests/linker/check_linker_trust.py
         python3 tests/linker/check_lccc_ld_contract.py --oracle
 
+    - name: Verify lccc-ld binary exists
+      run: |
+        ls -la target/fastbuild/lccc-ld
+        file target/fastbuild/lccc-ld
+        target/fastbuild/lccc-ld --version 2>&1 | head -3
+
     - name: Run lccc-ld contract test against built lccc-ld
       run: |
+        set -x
         python3 tests/linker/check_lccc_ld_contract.py \
-          --lccc-ld target/fastbuild/lccc-ld
+          --lccc-ld target/fastbuild/lccc-ld 2>&1
 
     - name: Snapshot ms178-1.patch on success
       if: success()
