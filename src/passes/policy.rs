@@ -1,5 +1,7 @@
 //! Instruction-local FP legality classification shared by optimizer passes.
+use crate::common::half_float::half_bits_is_signaling_nan;
 use crate::common::types::IrType;
+use crate::ir::intrinsics::IntrinsicOp;
 use crate::ir::reexports::{Instruction, IrConst, IrFunction, IrUnaryOp, Operand};
 
 /// Conservatively classify operations that may observe or affect FP state.
@@ -50,6 +52,18 @@ pub(super) fn local_fold_is_fenv_safe(inst: &Instruction) -> bool {
         | Instruction::Cmp { ty, .. } => ty.is_integer(),
         Instruction::Cast { from_ty, to_ty, .. } => !from_ty.is_float() && !to_ty.is_float(),
         Instruction::GetElementPtr { .. } => true,
+        // `_Float16` -> `float` of a literal raises no flag unless the input is a
+        // signaling NaN (FE_INVALID). A non-SNaN literal folds under a strict FP
+        // environment too; the fold is then exact and unobservable.
+        Instruction::Intrinsic {
+            op: IntrinsicOp::F16ToF32,
+            args,
+            ..
+        } => match args.as_slice() {
+            [Operand::Const(c)] => crate::common::const_eval::half_bits_of(c)
+                .is_some_and(|bits| !half_bits_is_signaling_nan(bits)),
+            _ => false,
+        },
         _ => false,
     }
 }

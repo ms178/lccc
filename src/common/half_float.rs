@@ -7,6 +7,14 @@
 //! matching GCC 16.2 (`libgcc` / MPFR) bit-for-bit including quiet-NaN bit
 //! propagation.
 
+/// True when a binary16 pattern is a signaling NaN: exponent all ones, a
+/// nonzero fraction, and the quiet bit (bit 9) clear. Widening such a value
+/// raises FE_INVALID; any other half pattern widens without a flag.
+#[inline]
+pub(crate) fn half_bits_is_signaling_nan(bits: u16) -> bool {
+    (bits & 0x7c00) == 0x7c00 && (bits & 0x03ff) != 0 && (bits & 0x0200) == 0
+}
+
 /// Widen an IEEE-754 binary16 (`_Float16`) 16-bit pattern to `f32` (lossless,
 /// quieting any signaling NaN bit to match `__extendhfsf2` / `vcvtph2ps`).
 #[inline]
@@ -353,6 +361,52 @@ mod tests {
             } else {
                 assert_eq!(back, bits, "exact roundtrip failed for {bits:#06x} ({f})");
             }
+        }
+    }
+
+    /// The constant-folding reference must equal the instruction it stands in
+    /// for. A folded `_cvtsh_ss(c)` is `f16_bits_to_f32(c)`; the runtime form is
+    /// `vcvtph2ps`. Every pattern, bit for bit (NaN payload, sign, quiet bit).
+    /// Skipped on hosts without F16C; the oracle is then the C reference in
+    /// `tests/regression/f16c_cvtsh_ss_all_inputs.c`.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn f16_bits_to_f32_matches_vcvtph2ps_on_all_65536_patterns() {
+        use std::arch::x86_64::{_mm_cvtph_ps, _mm_cvtsi32_si128, _mm_cvtss_f32};
+        if !std::arch::is_x86_feature_detected!("f16c") {
+            return;
+        }
+        #[target_feature(enable = "f16c,sse2")]
+        unsafe fn hw_widen(bits: u16) -> f32 {
+            _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(bits as i32)))
+        }
+        let mut mismatches = Vec::new();
+        for bits in 0u16..=u16::MAX {
+            // SAFETY: the feature check above guarantees F16C on this host.
+            let hw = unsafe { hw_widen(bits) };
+            let sw = f16_bits_to_f32(bits);
+            if hw.to_bits() != sw.to_bits() {
+                mismatches.push((bits, hw.to_bits(), sw.to_bits()));
+            }
+        }
+        assert!(
+            mismatches.is_empty(),
+            "folded reference disagrees with VCVTPH2PS on {} patterns, first {:?}",
+            mismatches.len(),
+            mismatches.first()
+        );
+    }
+
+    /// The predicate agrees with the definition, on every pattern: an SNaN is
+    /// exponent all ones, fraction nonzero, quiet bit (bit 9) clear.
+    #[test]
+    fn half_signaling_nan_predicate_matches_definition_on_all_patterns() {
+        for bits in 0u16..=u16::MAX {
+            let exp = (bits >> 10) & 0x1f;
+            let mant = bits & 0x03ff;
+            let quiet = bits & 0x0200 != 0;
+            let want = exp == 0x1f && mant != 0 && !quiet;
+            assert_eq!(half_bits_is_signaling_nan(bits), want, "{bits:#06x}");
         }
     }
 

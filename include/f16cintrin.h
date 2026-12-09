@@ -22,12 +22,31 @@
 /* _cvtsh_ss: the low 16 bits widened to one float by VCVTPH2PS. The widening
  * is exact for every input except NaN, which is quieted with its sign kept and
  * raises Invalid when unmasked (Intel SDM, VCVTPH2PS, Table 14-9). A denormal
- * half yields the correct normal float; MXCSR.DAZ does not apply. */
+ * half yields the correct normal float; MXCSR.DAZ does not apply.
+ *
+ * Without -mf16c the body is the vector form, whose _mm_cvtph_ps builtin
+ * diagnoses the missing extension at the use site, as GCC 16.2 does. A
+ * header-level _Static_assert would fire for every intrinsic user instead.
+ *
+ * With -mf16c the 16-bit pattern is bit-cast to `_Float16` and widened. The
+ * bit cast is a value operation, so no stack slot is involved: a literal folds
+ * to a constant at -O1 and above, and a runtime input lowers to the scalar
+ * F16ToF32 intrinsic whose result stays in an XMM register. (A memcpy or union
+ * bit cast goes through memory, which -O1 does not promote; that form folded
+ * at -O2 only.) */
+#ifdef __F16C__
+static __inline__ __attribute__((__always_inline__, __artificial__)) float
+_cvtsh_ss(unsigned short __S)
+{
+    return (float)__builtin_bit_cast(_Float16, __S);
+}
+#else
 static __inline__ __attribute__((__always_inline__, __artificial__)) float
 _cvtsh_ss(unsigned short __S)
 {
     return _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128((int)__S)));
 }
+#endif
 
 /* _cvtss_sh: one float rounded to binary16 by VCVTPS2PH. The immediate selects
  * the rounding: imm8[2] = 0 uses imm8[1:0] (00 nearest-even, 01 down, 10 up,

@@ -126,6 +126,100 @@ if [ -n "$REFERENCE" ]; then
     fi
 fi
 
+# 5. A literal _cvtsh_ss is folded: no vcvtph2ps in the literal functions, at
+#    -O1 and -O2, while the runtime control keeps its single conversion. The
+#    fixture also checks every value against hand-written bit patterns.
+FOLD_SRC="$ROOT/tests/regression/f16c_literal_widen_fold.c"
+for O in -O1 -O2; do
+    asm="$WORK/fold$O.s"
+    if ! "$CC" "$O" -mf16c -S -o "$asm" "$FOLD_SRC" 2>"$WORK/fold$O.log"; then
+        echo "  FAIL $O: the fold fixture does not compile" >&2
+        fail=1
+        continue
+    fi
+    for fn in lit_one lit_min_denormal lit_neg_zero lit_quiet_nan lit_snan_quieted; do
+        if ! grep -q "^$fn:" "$asm"; then
+            echo "  FAIL $O: $fn is not emitted, so its fold cannot be checked" >&2
+            fail=1
+            continue
+        fi
+        n=$(awk "/^$fn:/,/\\.size $fn,/" "$asm" | grep -c vcvtph2ps || true)
+        if [ "$n" -ne 0 ]; then
+            echo "  FAIL $O: $fn still converts at runtime ($n vcvtph2ps)" >&2
+            fail=1
+        fi
+    done
+    if ! grep -q "^runtime_widen:" "$asm"; then
+        echo "  FAIL $O: runtime_widen is not emitted" >&2
+        fail=1
+        continue
+    fi
+    n=$(awk "/^runtime_widen:/,/\\.size runtime_widen,/" "$asm" | grep -c vcvtph2ps || true)
+    if [ "$n" -ne 1 ]; then
+        echo "  FAIL $O: runtime_widen has $n vcvtph2ps, expected 1" >&2
+        fail=1
+    else
+        echo "  ok  $O: literal widens fold to constants, runtime widen keeps vcvtph2ps"
+    fi
+done
+fold_bin="$WORK/fold_bin"
+if "$CC" -O2 -mf16c -o "$fold_bin" "$FOLD_SRC" && "$fold_bin" > "$WORK/fold_bin.txt"; then
+    echo "  ok  literal fold fixture: $(tail -1 "$WORK/fold_bin.txt")"
+else
+    echo "  FAIL literal fold fixture: $(cat "$WORK/fold_bin.txt" 2>/dev/null)" >&2
+    fail=1
+fi
+
+# 6. The fold is target-independent. The AArch64 and RISC-V sibling binaries,
+#    built with the same fastbuild, fold a literal half widen to the exact
+#    constant 0x3f800000. AArch64 keeps one fcvt for the runtime widen.
+TGT_SRC="$ROOT/tests/regression/f16_literal_widen_targets.c"
+SIB="$(dirname "$CC")"
+for tgt in arm riscv; do
+    bin="$SIB/lccc-$tgt"
+    if [ ! -x "$bin" ]; then
+        echo "  FAIL $tgt: sibling binary '$bin' is missing" >&2
+        fail=1
+        continue
+    fi
+    asm="$WORK/tgt-$tgt.s"
+    if ! "$bin" -O2 -S -o "$asm" "$TGT_SRC" 2>"$WORK/tgt-$tgt.log"; then
+        echo "  FAIL $tgt: the target fixture does not compile" >&2
+        fail=1
+        continue
+    fi
+    if ! grep -q "^lit_one:" "$asm" || ! grep -q "^rt_widen:" "$asm"; then
+        echo "  FAIL $tgt: lit_one or rt_widen is not emitted" >&2
+        fail=1
+        continue
+    fi
+    lit=$(awk '/^lit_one:/,/\.size lit_one,/' "$asm")
+    if grep -q "fcvt" <<<"$lit"; then
+        echo "  FAIL $tgt: literal widen still converts at runtime" >&2
+        fail=1
+    fi
+    case "$tgt" in
+        arm)
+            if ! grep -q "movz x0, #16256, lsl #16" <<<"$lit"; then
+                echo "  FAIL arm: literal widen does not fold to 0x3f800000" >&2
+                fail=1
+            fi
+            n=$(awk '/^rt_widen:/,/\.size rt_widen,/' "$asm" | grep -c "fcvt s0, h0" || true)
+            if [ "$n" -ne 1 ]; then
+                echo "  FAIL arm: runtime widen has $n fcvt, expected 1" >&2
+                fail=1
+            fi
+            ;;
+        riscv)
+            if ! grep -q "li t0, 1065353216" <<<"$lit"; then
+                echo "  FAIL riscv: literal widen does not fold to 0x3f800000" >&2
+                fail=1
+            fi
+            ;;
+    esac
+    echo "  ok  $tgt: literal half widen folds to 0x3f800000"
+done
+
 if [ "$fail" -ne 0 ]; then
     echo "check_f16c_mxcsr_rounding: FAIL" >&2
     exit 1
