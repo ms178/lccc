@@ -4367,14 +4367,19 @@ impl X86Codegen {
             } else {
                 (self.xmm_move(false), "%xmm0", "%xmm1")
             };
-            // Up to eight vector stores (Clang `MaxStoresPerMemcpy`, GCC
-            // `move_by_pieces`) are cheaper straight-line than as a 2–4
-            // iteration counted loop: no %rcx/pointer increments, no taken
-            // branches, and every load/store pair is independent so the
+            // Up to sixteen vector stores straight-line (measured crossover,
+            // see `X86Tune::memcpy_strategy`): no %rcx/pointer increments, no
+            // taken branches, and every load/store pair is independent so the
             // OoO core streams them.  Alternate the two scratch registers so
             // consecutive pairs never serialise on one register.
+            //
+            // Counted loops unroll 8 vector PAIRS per iteration.  The old
+            // 2-pair loop was the worst strategy at every size measured
+            // (208 B: 2514 ticks vs 1792 for straight-line / 8-pair loop);
+            // 8 pairs amortise the %rcx/pointer/branch overhead while staying
+            // compact (20-insn body).
             let unrolled = strategy == CopyStrategy::InlineUnrolled;
-            let chunk = if unrolled { vb } else { 2 * vb };
+            let chunk = if unrolled { vb } else { 8 * vb };
             let full_chunks = size / chunk;
             let remainder = size % chunk;
 
@@ -4388,20 +4393,21 @@ impl X86Codegen {
                         .emit_fmt(format_args!("    {} {}, {}(%rdi)", mv, reg, off));
                 }
             } else if full_chunks > 0 {
-                // Counted loop: two vector moves (2 × vb bytes) per iteration.
+                // Counted loop: eight vector pairs (8 × vb bytes) per
+                // iteration, scratches alternating r0/r1.
                 self.state
                     .out
                     .emit_instr_imm_reg("    movq", full_chunks as i64, "rcx");
                 let loop_label = format!(".Lmcpy_loop_{}", self.state.next_label_id());
                 self.state.emit_fmt(format_args!("{}:", loop_label));
-                self.state
-                    .emit_fmt(format_args!("    {} (%rsi), {}", mv, r0));
-                self.state
-                    .emit_fmt(format_args!("    {} {}, (%rdi)", mv, r0));
-                self.state
-                    .emit_fmt(format_args!("    {} {}(%rsi), {}", mv, vb, r1));
-                self.state
-                    .emit_fmt(format_args!("    {} {}, {}(%rdi)", mv, r1, vb));
+                for i in 0..8 {
+                    let reg = if i % 2 == 0 { r0 } else { r1 };
+                    let off = i * vb;
+                    self.state
+                        .emit_fmt(format_args!("    {} {}(%rsi), {}", mv, off, reg));
+                    self.state
+                        .emit_fmt(format_args!("    {} {}, {}(%rdi)", mv, reg, off));
+                }
                 self.state
                     .emit_fmt(format_args!("    addq ${}, %rsi", chunk));
                 self.state

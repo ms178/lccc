@@ -9,8 +9,8 @@
  *
  * The alignr intrinsics need a compile-time immediate (GCC requires one), so
  * every immediate in 0..255 gets its own small function with a constant. The
- * functions are not one big switch on purpose: lccc -O2 miscompiles large
- * switches over these intrinsics (see tests/regression/known-bugs/), and this
+ * functions are not one big switch on purpose: align_switch_128.c separately
+ * covers the large-switch optimizer interaction, and this
  * test is about valign semantics. The file compiles unchanged under lccc and
  * GCC 16.
  */

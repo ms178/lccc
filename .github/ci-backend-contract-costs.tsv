@@ -266,3 +266,5 @@
 33.64	python3 tests/regression/check_bounded_memory.py --lccc target/fastbuild/lccc --gcc gcc-16 --clang "${CLANG:-clang-23}" --cross
 0.88	python3 tests/regression/check_eq_or_mask_codegen.py
 0.53	python3 tests/regression/check_terminal_boolean_rewrite.py
+0.28	python3 tests/regression/check_memcpy_midsize_unroll.py --self-test
+0.12	python3 tests/regression/check_memcpy_midsize_unroll.py --lccc target/fastbuild/lccc

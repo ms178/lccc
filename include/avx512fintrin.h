@@ -1942,57 +1942,9 @@ _mm512_mask_blend_epi64(__mmask8 __k, __m512i __a, __m512i __w)
     return (__m512i)((__w & __m) | (__a & ~__m));
 }
 
-/* VALIGND zmm: the 16 dwords of __a:__b (__a is the high half) shifted right
- * by n = imm & 15 dwords. Element i is __b[i+n] while i+n < 16, else
- * __a[i+n-16]. Both sources are permuted by the same index vector (indices
- * wrap modulo 16). Lanes with i+n >= 16 take the __a permute. Those lanes are
- * the ones where 15 - pos is negative, so the sign bit of that difference,
- * widened to all-ones, is the select mask; this keeps the select in vector
- * registers instead of expanding a k-mask through memory. */
-static __inline__ __m512i __attribute__((__always_inline__))
-__lccc_imm_mm512_alignr_epi32(__m512i __a, __m512i __b, int __imm)
-{
-    static const int __iota[16] = {0, 1, 2, 3, 4, 5, 6, 7,
-                                   8, 9, 10, 11, 12, 13, 14, 15};
-    const __m512i __pos = _mm512_add_epi32(_mm512_loadu_si512(__iota),
-                                           _mm512_set1_epi32(__imm & 15));
-    const __m512i __idx = _mm512_and_si512(__pos, _mm512_set1_epi32(15));
-    const __m512i __m = _mm512_sub_epi32(
-        _mm512_setzero_si512(),
-        _mm512_srli_epi32(_mm512_sub_epi32(_mm512_set1_epi32(15), __pos), 31));
-    __m512i __pb = _mm512_permutexvar_epi32(__idx, __b);
-    __m512i __pa = _mm512_permutexvar_epi32(__idx, __a);
-    return _mm512_or_si512(_mm512_and_si512(__pa, __m),
-                           _mm512_andnot_si512(__m, __pb));
-}
-
-/* _mm512_alignr_epi32: the immediate is an integer constant of 0..255 at the
- * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
-#define _mm512_alignr_epi32(__a, __b, __imm) \
-    __lccc_imm_mm512_alignr_epi32((__a), (__b), __builtin_lccc_imm8((__imm)))
-
-/* VALIGNQ zmm: the same construction over 8 qwords, n = imm & 7. Lanes with
- * i+n >= 8 are the ones where 7 - pos is negative. */
-static __inline__ __m512i __attribute__((__always_inline__))
-__lccc_imm_mm512_alignr_epi64(__m512i __a, __m512i __b, int __imm)
-{
-    static const long long __iota[8] = {0, 1, 2, 3, 4, 5, 6, 7};
-    const __m512i __pos = _mm512_add_epi64(_mm512_loadu_si512(__iota),
-                                           _mm512_set1_epi64(__imm & 7));
-    const __m512i __idx = _mm512_and_si512(__pos, _mm512_set1_epi64(7));
-    const __m512i __m = _mm512_sub_epi64(
-        _mm512_setzero_si512(),
-        _mm512_srli_epi64(_mm512_sub_epi64(_mm512_set1_epi64(7), __pos), 63));
-    __m512i __pb = _mm512_permutexvar_epi64(__idx, __b);
-    __m512i __pa = _mm512_permutexvar_epi64(__idx, __a);
-    return _mm512_or_si512(_mm512_and_si512(__pa, __m),
-                           _mm512_andnot_si512(__m, __pb));
-}
-
-/* _mm512_alignr_epi64: the immediate is an integer constant of 0..255 at the
- * call, checked there as GCC 16.2 checks it; the body takes it as a constant. */
-#define _mm512_alignr_epi64(__a, __b, __imm) \
-    __lccc_imm_mm512_alignr_epi64((__a), (__b), __builtin_lccc_imm8((__imm)))
+/* _mm512_alignr_epi32/64 are generated in lcccsimd.h (TRI_IMM512 table of
+ * scripts/gen_lcccsimd.py): one AVX-512F `valignd/valignq`, imm8 counts low
+ * four/three bits like GCC 16.2. */
 
 /* _mm512_mask_add_epi32: merge add result with __src under mask __k */
 static __inline__ __m512i __attribute__((__always_inline__))

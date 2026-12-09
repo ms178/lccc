@@ -1352,6 +1352,16 @@ impl X86Codegen {
                 self.emit_evex_3src_imm_512(dptr, args, "vpalignr");
                 true
             }
+            // AVX-512F, unlike vpalignr (BW): the qword/dword rotate behind
+            // `_mm512_alignr_epi64`/`_mm512_alignr_epi32`.
+            Valignq512 => {
+                self.emit_evex_3src_imm_512(dptr, args, "valignq");
+                true
+            }
+            Valignd512 => {
+                self.emit_evex_3src_imm_512(dptr, args, "valignd");
+                true
+            }
             // ---- 3-source with immediate ----
             TernaryLogic512 => {
                 self.emit_evex_ternary_512(dptr, args, "vpternlogd");

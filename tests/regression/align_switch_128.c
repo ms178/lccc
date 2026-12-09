@@ -1,23 +1,11 @@
-/* KNOWN BUG (lccc backend, -O2): miscompile in a large function.
+/* Regression for -O2 AVX-512 alignment switches with many constant cases.
  *
- * One switch with 128 cases, each returning _mm512_alignr_epi64(a, b, i),
- * returns wrong values for a contiguous run of immediates. Measured on the
- * tree that adds the align/blend header change: imm 51..69 return the same
- * stale word (4683770281062760458) in lane 0, and the program prints bad=19.
- * With the previous header, imm=81 returned zeros and the program printed
- * bad=1. GCC 16.2 prints bad=0. lccc -O0 and -O1 print bad=0.
- * Splitting the switch into 32-case or per-immediate functions removes the
- * failure, so the trigger is function size and the shape of the generated
- * code, not one immediate. The case-81 block (previous header) stored a zmm
- * register that nothing on that path defined, then jumped to a tail shared
- * with other cases, which points at register or spill handling across merged
- * control flow.
- *
- * Not part of the gate: this file lives in known-bugs/, outside the
- * non-recursive tests/regression/*.c glob. Reproduce with:
- *   lccc -mavx512f -O2 align_switch_128.c && ./a.out
- * A correct build prints "bad=0". Remove this note only after a fixed compiler
- * prints bad=0 at -O2.
+ * Each branch exercises a distinct _mm512_alignr_epi64 immediate; main checks
+ * all 128 outputs against the intrinsic's lane semantics. The original failure
+ * was triggered by the aggregate-copy chain exposed by the large switch and
+ * became a wrong-value result in the shared optimized control flow. Keep this
+ * fixture in the root regression corpus so both its LCCC result and GCC oracle
+ * output are checked automatically.
  */
 #include <immintrin.h>
 #include <stdio.h>
@@ -160,6 +148,15 @@ static int pick(int imm, long long *got) {
     return 0;
 }
 int main(void) {
+    /* valignq is AVX-512F. The run phase needs the feature on the host;
+     * a host without it reports a skip while the compile phase still
+     * validates codegen everywhere (same convention as pr1238_align_blend).
+     */
+    __builtin_cpu_init();
+    if (!__builtin_cpu_supports("avx512f")) {
+        printf("SKIP host lacks AVX-512F\n");
+        return 0;
+    }
     for (int i = 0; i < 8; i++) { a[i] = 1000000LL + i; b[i] = -2000000LL - i; }
     int bad = 0;
     for (int imm = 0; imm < 128; imm++) {

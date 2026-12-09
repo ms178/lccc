@@ -140,6 +140,11 @@ TRI_IMM512 = [
     ("ternarylogic_epi32", "vpternlogd512"),
     ("ternarylogic_epi64", "vpternlogq512"),
     ("alignr_epi8", "vpalignr512"),
+    # `_mm512_alignr_epi32/64` (AVX-512F `valignd/valignq`, imm8 counts low
+    # 4/3 bits like GCC) used to be emulated in avx512fintrin.h; they are
+    # ordinary leading-immediate three-source ops now.
+    ("alignr_epi32", "valignd512"),
+    ("alignr_epi64", "valignq512"),
     ("clmulepi64_epi128", "vpclmulqdq512"),
 ]
 EXTRACT512 = [

@@ -1850,6 +1850,13 @@ gate "avx-nontemporal-vex-selftest" fast python3 tests/regression/check_avx_nont
     --self-test
 gate "avx-nontemporal-vex" fast python3 tests/regression/check_avx_nontemporal_vex.py \
     --lccc target/fastbuild/lccc
+# Constant-size memcpy strategy shapes (measured crossover, see
+# X86Tune::memcpy_strategy): straight-line / 8-pair loop / rep movsb.
+gate "memcpy-midsize-unroll-selftest" fast \
+    python3 tests/regression/check_memcpy_midsize_unroll.py --self-test
+gate "memcpy-midsize-unroll" fast \
+    python3 tests/regression/check_memcpy_midsize_unroll.py \
+    --lccc target/fastbuild/lccc
 
 # CCC_VALIDATE_SSA is what CI sets; without it the corpus does not verify SSA
 # form after every pass and a malformed-IR bug can hide behind a correct

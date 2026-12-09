@@ -1889,6 +1889,15 @@ pub enum IntrinsicOp {
     Psrlqi512,
     Psraqi512,
     Palignr512,
+    /// AVX-512F `VALIGNQ zmm, zmm, zmm/m512, imm8`: concatenate the packed
+    /// qwords of the first operand (high) and second operand (low), shift the
+    /// 1024-bit result right by `imm8[2:0]` qwords. This is the one-instruction
+    /// form behind `_mm512_alignr_epi64`; unlike `vpalignr` (AVX-512BW) it is
+    /// in the AVX-512F baseline.
+    Valignq512,
+    /// AVX-512F `VALIGND zmm, zmm, zmm/m512, imm8`: the dword-granular form
+    /// behind `_mm512_alignr_epi32` (shift count `imm8[3:0]`).
+    Valignd512,
     Pmovzxbw512,
     Pmovzxbd512,
     Pmovzxbq512,
