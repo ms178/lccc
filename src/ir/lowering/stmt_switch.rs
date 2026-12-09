@@ -155,12 +155,8 @@ impl Lowerer {
         // position-indexed lookup fingerprints the wrong block two entries
         // down the line and merges cases that return different values
         // (switch_lut_packed_bench: case 15 folded into case 11's body).
-        let by_label: std::collections::HashMap<u32, &BasicBlock> = self
-            .func()
-            .blocks
-            .iter()
-            .map(|b| (b.label.0, b))
-            .collect();
+        let by_label: std::collections::HashMap<u32, &BasicBlock> =
+            self.func().blocks.iter().map(|b| (b.label.0, b)).collect();
         let mut first_of: std::collections::HashMap<String, BlockId> = Default::default();
         let mut merged: Vec<(i128, BlockId)> = Vec::with_capacity(cases.len());
         for (value, label) in cases {
@@ -739,7 +735,10 @@ mod switch_case_body_fingerprint_tests {
         let insts = || vec![copy(0, 5)];
         let a = body(insts(), Terminator::Branch(BlockId(2)));
         let b = body(insts(), Terminator::Branch(BlockId(3)));
-        assert_ne!(switch_case_body_fingerprint(&a), switch_case_body_fingerprint(&b));
+        assert_ne!(
+            switch_case_body_fingerprint(&a),
+            switch_case_body_fingerprint(&b)
+        );
         let c = body(
             vec![Instruction::Copy {
                 dest: Value(0),
@@ -754,7 +753,10 @@ mod switch_case_body_fingerprint_tests {
             }],
             Terminator::Return(None),
         );
-        assert_ne!(switch_case_body_fingerprint(&c), switch_case_body_fingerprint(&d));
+        assert_ne!(
+            switch_case_body_fingerprint(&c),
+            switch_case_body_fingerprint(&d)
+        );
     }
 
     /// The shared block itself is entered from several case values; an empty
