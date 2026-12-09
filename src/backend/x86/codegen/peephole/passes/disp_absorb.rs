@@ -237,23 +237,48 @@ fn split_base_mem_operand<'a>(
 
 /// `%fam` is dead once control passes `from`: either the in-block scan
 /// proves a full overwrite before any read, or the next real line is `ret`
-/// and the family is caller-saved (the returning function cannot observe
-/// its own caller-saved registers past `ret`).
+/// and the `ret` does not read the family (see [`dead_at_ret`]).
 fn family_dead_after(store: &LineStore, infos: &[LineInfo], from: usize, fam: RegId) -> bool {
     let mut n = from;
     while n < store.len() && (infos[n].is_steppable() || infos[n].is_nop()) {
         n += 1;
     }
-    if n < store.len() && infos[n].kind == LineKind::Ret && callersaved(fam) {
+    if n < store.len() && infos[n].kind == LineKind::Ret && dead_at_ret(store, infos, n, fam) {
         return true;
     }
     dead_in_block_after(store, infos, from, fam)
 }
 
+/// Whether the `ret` at line `ret_at` leaves `fam` dead. A caller-saved
+/// family is dead there unless the function's prologue marker says its `ret`
+/// reads it: `# LCCC_RET_RAX 1` for `%rax`, `# LCCC_RET_RDX 1` for `%rdx`
+/// (the markers `liveness.rs` consumes; `prologue.rs` publishes them). A
+/// missing or illegible marker keeps the family live, the conservative
+/// answer, so `ret` alone is never taken as proof of deadness.
+///
 /// SysV caller-saved GP families, in REG_NAMES order: rax(0), rcx(1),
 /// rdx(2), rsi(6), rdi(7), r8–r11(8–11).
-fn callersaved(fam: RegId) -> bool {
-    matches!(fam, 0 | 1 | 2 | 6 | 7 | 8 | 9 | 10 | 11)
+fn dead_at_ret(store: &LineStore, infos: &[LineInfo], ret_at: usize, fam: RegId) -> bool {
+    let marker = match fam {
+        1 | 6 | 7 | 8 | 9 | 10 | 11 => return true,
+        0 => "# LCCC_RET_RAX ",
+        2 => "# LCCC_RET_RDX ",
+        _ => return false,
+    };
+    // Scan back to the function entry for the marker; the prologue emits it
+    // before the body, so the nearest `.cfi_startproc` bounds the search.
+    let mut n = ret_at;
+    while n > 0 {
+        n -= 1;
+        let t = infos[n].trimmed(store.get(n));
+        if t == ".cfi_startproc" {
+            break;
+        }
+        if let Some(m) = t.strip_prefix(marker) {
+            return m.trim_ascii() == "0";
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -340,11 +365,9 @@ mod tests {
 
     #[test]
     fn a_store_consumer_folds() {
-        let out = run_pass(&frame(concat!(
-            "    addq $24, %rdx\n",
-            "    movq %rax, (%rdx)\n",
-            "    ret\n",
-        )));
+        let out = run_pass(&format!(
+            "f:\n.cfi_startproc\n    # LCCC_RET_RDX 0\n    addq $24, %rdx\n    movq %rax, (%rdx)\n    ret\n.cfi_endproc\n"
+        ));
         assert!(out.contains("movq %rax, 24(%rdx)"), "{out}");
     }
 
@@ -432,6 +455,38 @@ mod tests {
             "    ret\n",
         )));
         assert!(out.contains("addq $16, %rsp"), "{out}");
+    }
+
+    /// `ret` reads the integer return registers. A return register is dead at
+    /// `ret` only when the prologue marker says the function does not return
+    /// through it; here `%rax` is the return value, so the fold must decline.
+    #[test]
+    fn a_return_register_base_before_ret_declines() {
+        let body = "    addq $4, %rax\n    movl $5, (%rax)\n    ret\n";
+        let out = run_pass(&format!(
+            "f:\n.cfi_startproc\n    # LCCC_RET_RAX 1\n    # LCCC_RET_RDX 0\n{body}.cfi_endproc\n"
+        ));
+        assert!(out.contains("addq $4, %rax"), "{out}");
+        assert!(out.contains("movl $5, (%rax)"), "{out}");
+    }
+
+    /// A marker that says the `ret` does not read `%rdx` lets the fold proceed,
+    /// because `%rdx` is then dead at `ret` like any other caller-saved family.
+    #[test]
+    fn a_return_register_base_folds_when_marked_unread() {
+        let body = "    addq $4, %rdx\n    movl $5, (%rdx)\n    ret\n";
+        let out = run_pass(&format!(
+            "f:\n.cfi_startproc\n    # LCCC_RET_RAX 1\n    # LCCC_RET_RDX 0\n{body}.cfi_endproc\n"
+        ));
+        assert!(out.contains("movl $5, 4(%rdx)"), "{out}");
+    }
+
+    /// No marker is the conservative answer: `ret` alone is not proof that a
+    /// return register is dead.
+    #[test]
+    fn a_return_register_base_without_marker_declines() {
+        let out = run_pass(&frame("    addq $4, %rdx\n    movl $5, (%rdx)\n    ret\n"));
+        assert!(out.contains("addq $4, %rdx"), "{out}");
     }
 
     #[test]
