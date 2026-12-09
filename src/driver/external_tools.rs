@@ -471,8 +471,9 @@ impl Driver {
                     | "--no-pic-executable"
             )
         });
-        let default_pie_disabled =
-            std::env::var("LCCC_DEFAULT_PIE").map(|v| v == "0").unwrap_or(false);
+        let default_pie_disabled = std::env::var("LCCC_DEFAULT_PIE")
+            .map(|v| v == "0")
+            .unwrap_or(false);
         if !self.shared_lib
             && !self.relocatable
             && !self.static_link
