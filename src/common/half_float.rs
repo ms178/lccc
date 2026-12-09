@@ -7,6 +7,14 @@
 //! matching GCC 16.2 (`libgcc` / MPFR) bit-for-bit including quiet-NaN bit
 //! propagation.
 
+/// True when a binary16 pattern is a signaling NaN: exponent all ones, a
+/// nonzero fraction, and the quiet bit (bit 9) clear. Widening such a value
+/// raises FE_INVALID; any other half pattern widens without a flag.
+#[inline]
+pub(crate) fn half_bits_is_signaling_nan(bits: u16) -> bool {
+    (bits & 0x7c00) == 0x7c00 && (bits & 0x03ff) != 0 && (bits & 0x0200) == 0
+}
+
 /// Widen an IEEE-754 binary16 (`_Float16`) 16-bit pattern to `f32` (lossless,
 /// quieting any signaling NaN bit to match `__extendhfsf2` / `vcvtph2ps`).
 #[inline]
@@ -387,6 +395,19 @@ mod tests {
             mismatches.len(),
             mismatches.first()
         );
+    }
+
+    /// The predicate agrees with the definition, on every pattern: an SNaN is
+    /// exponent all ones, fraction nonzero, quiet bit (bit 9) clear.
+    #[test]
+    fn half_signaling_nan_predicate_matches_definition_on_all_patterns() {
+        for bits in 0u16..=u16::MAX {
+            let exp = (bits >> 10) & 0x1f;
+            let mant = bits & 0x03ff;
+            let quiet = bits & 0x0200 != 0;
+            let want = exp == 0x1f && mant != 0 && !quiet;
+            assert_eq!(half_bits_is_signaling_nan(bits), want, "{bits:#06x}");
+        }
     }
 
     #[test]

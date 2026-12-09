@@ -28,17 +28,17 @@
  * diagnoses the missing extension at the use site, as GCC 16.2 does. A
  * header-level _Static_assert would fire for every intrinsic user instead.
  *
- * With -mf16c the value is widened through `_Float16`, not through a 128-bit
- * vector. The cast lowers to the scalar F16ToF32 intrinsic, so the result
- * stays in an XMM register; the vector round trip through _mm_cvtss_f32 cost a
- * store, a GPR move and a reload per element. */
+ * With -mf16c the 16-bit pattern is bit-cast to `_Float16` and widened. The
+ * bit cast is a value operation, so no stack slot is involved: a literal folds
+ * to a constant at -O1 and above, and a runtime input lowers to the scalar
+ * F16ToF32 intrinsic whose result stays in an XMM register. (A memcpy or union
+ * bit cast goes through memory, which -O1 does not promote; that form folded
+ * at -O2 only.) */
 #ifdef __F16C__
 static __inline__ __attribute__((__always_inline__, __artificial__)) float
 _cvtsh_ss(unsigned short __S)
 {
-    _Float16 __h;
-    __builtin_memcpy(&__h, &__S, sizeof __h);
-    return (float)__h;
+    return (float)__builtin_bit_cast(_Float16, __S);
 }
 #else
 static __inline__ __attribute__((__always_inline__, __artificial__)) float

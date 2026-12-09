@@ -5,7 +5,9 @@
 //! redundant computation and enables further optimizations (DCE, etc.).
 
 use crate::common::fx_hash::FxHashMap;
+use crate::common::half_float as hf;
 use crate::common::types::IrType;
+use crate::ir::intrinsics::IntrinsicOp;
 use crate::ir::reexports::{
     GlobalInit, Instruction, IrBinOp, IrCmpOp, IrConst, IrFunction, IrModule, IrUnaryOp, Operand,
     Value,
@@ -444,6 +446,25 @@ fn try_fold_with_map(
             Some(Instruction::Copy {
                 dest: *dest,
                 src: Operand::Const(result),
+            })
+        }
+        // `_Float16` -> `float` of a constant. The conversion is exact, so the
+        // result is the binary32 image of the half pattern (NaN payload and sign
+        // kept, a signaling input quieted). Strict-FP legality is decided by
+        // `policy::local_fold_is_fenv_safe`, which sees only literal operands.
+        Instruction::Intrinsic {
+            dest: Some(dest),
+            op: IntrinsicOp::F16ToF32,
+            dest_ptr: None,
+            args,
+        } => {
+            let [arg] = args.as_slice() else {
+                return None;
+            };
+            let bits = crate::common::const_eval::half_bits_of(&resolve_const(arg, const_map)?)?;
+            Some(Instruction::Copy {
+                dest: *dest,
+                src: Operand::Const(IrConst::F32(hf::f16_bits_to_f32(bits))),
             })
         }
         Instruction::UnaryOp { dest, op, src, ty } => {
@@ -2301,5 +2322,78 @@ mod conversion_fold_tests {
                 Some(IrConst::I128(-5))
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod f16_widen_fold_tests {
+    use super::*;
+    use crate::common::half_float::f16_bits_to_f32;
+    use crate::ir::reexports::{BasicBlock, BlockId, IrFunction, Terminator};
+
+    fn widen(arg: Operand) -> Instruction {
+        Instruction::Intrinsic {
+            dest: Some(Value(1)),
+            op: IntrinsicOp::F16ToF32,
+            dest_ptr: None,
+            args: vec![arg],
+        }
+    }
+
+    /// A literal half folds to the exact binary32 image of its pattern, for every
+    /// pattern, including NaN payloads and signed zeros.
+    #[test]
+    fn literal_f16_widen_folds_to_exact_f32_on_all_patterns() {
+        for bits in 0u16..=u16::MAX {
+            let got = try_fold(&widen(Operand::Const(IrConst::I16(bits as i16))));
+            match got {
+                Some(Instruction::Copy {
+                    src: Operand::Const(IrConst::F32(f)),
+                    ..
+                }) => assert_eq!(f.to_bits(), f16_bits_to_f32(bits).to_bits(), "{bits:#06x}"),
+                other => panic!("{bits:#06x} did not fold: {other:?}"),
+            }
+        }
+    }
+
+    /// Under strict FP the fold is admitted only for a literal that is not an
+    /// SNaN: widening an SNaN raises FE_INVALID, which the fold would drop.
+    #[test]
+    fn strict_fp_admits_f16_widen_fold_only_for_non_snan_literals() {
+        let quiet = widen(Operand::Const(IrConst::I16(0x3c00)));
+        let snan = widen(Operand::Const(IrConst::I16(0x7d01)));
+        let value = widen(Operand::Value(Value(7)));
+        assert!(crate::passes::policy::local_fold_is_fenv_safe(&quiet));
+        assert!(!crate::passes::policy::local_fold_is_fenv_safe(&snan));
+        assert!(!crate::passes::policy::local_fold_is_fenv_safe(&value));
+    }
+
+    /// A widen whose operand is a Copy of a constant resolves through the const
+    /// map, which is how `_cvtsh_ss` reaches the folder after copy propagation.
+    #[test]
+    fn f16_widen_of_a_copied_constant_resolves_through_the_const_map() {
+        let mut f = IrFunction::new("w".into(), IrType::F32, vec![], false);
+        f.blocks.push(BasicBlock {
+            label: BlockId(0),
+            instructions: vec![
+                Instruction::Copy {
+                    dest: Value(5),
+                    src: Operand::Const(IrConst::I16(0x3c00)),
+                },
+                widen(Operand::Value(Value(5))),
+            ],
+            terminator: Terminator::Return(Some(Operand::Value(Value(1)))),
+            source_spans: vec![],
+            source_inline_ids: Vec::new(),
+        });
+        let folded = fold_function(&mut f);
+        assert!(folded >= 1);
+        assert!(matches!(
+            f.blocks[0].instructions[1],
+            Instruction::Copy {
+                src: Operand::Const(IrConst::F32(v)),
+                ..
+            } if v == 1.0
+        ));
     }
 }
