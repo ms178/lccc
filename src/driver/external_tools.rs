@@ -463,8 +463,12 @@ impl Driver {
         let pie_explicit = self.linker_ordered_items.iter().any(|a| {
             matches!(
                 a.as_str(),
-                "-pie" | "--pie" | "--pic-executable"
-                    | "-no-pie" | "--no-pie" | "--no-pic-executable"
+                "-pie"
+                    | "--pie"
+                    | "--pic-executable"
+                    | "-no-pie"
+                    | "--no-pie"
+                    | "--no-pic-executable"
             )
         });
         let default_pie_disabled =

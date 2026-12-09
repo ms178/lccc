@@ -1404,7 +1404,8 @@ fn link_builtin_native(
             // Static-PIE: only crt1.o -> rcrt1.o; crtbeginT.o/crtend.o
             // already are the static variants and must not become
             // crtbeginS.o/crtendS.o.
-            setup.crt_before = setup.crt_before.iter()
+            setup.crt_before = setup.crt_before
+                .iter()
                 .filter_map(|p| {
                     if let Some(d) = p.strip_suffix("/crt1.o") {
                         Some(format!("{d}/rcrt1.o"))
