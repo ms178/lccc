@@ -218,6 +218,24 @@ justified `BenignNoop`. Unsupported GC/reporting combinations must remain
 explicitly refused until a real sweep exists; fabricated reports are not an
 implementation.
 
+**Additional audit evidence (R/S, 2026-12-07).** The standalone driver now
+recursively expands nested `@file` arguments using GNU-style quoting, preserves
+argv order, and bounds recursive expansion; `nested_response_files` passes in
+strict mode against BFD 2.47 and lccc-ld. Required values are validated for the
+established option set plus `-plugin`, `-plugin-opt`, `--sort-section`, and
+`--section-ordering-file`; `missing_linker_option_arguments` passes strictly.
+The `--icf` parser now requires a mode and no longer accepts prefix lookalikes
+(`icf_argument_validation`). Source review of `extract_flat_binary_from_elf`
+found unchecked table/address arithmetic that could turn a wrapped section-table
+offset into an empty image or panic while copying an overflowing section; checked
+table, span, allocation, and copy bounds now reject those inputs, covered by two
+unit tests. The focused flat-binary comparison to `objcopy` passes, and an
+80-attempt grammar-aware linker fuzz run
+(7 link modes, 18 mutation classes) found no panic, signal, hang, or malformed
+successful output. This is partial audit evidence, not closure of MB-02: the
+BFD/LLD/mold option-union inventory and the rest of the backend audit remain
+open.
+
 **Why.** Without that inventory, additional semantic, ABI, and diagnostic
 options can still be silently swallowed. Arch's default LDFLAGS include
 `-Wl,-z,pack-relative-relocs` and `-Wl,-O1 --sort-common`; RELR is now covered,
@@ -239,6 +257,11 @@ python3 tests/linker/run_linker_tests.py --lccc target/fastbuild/lccc --filter c
 python3 tests/linker/run_linker_tests.py --lccc target/fastbuild/lccc --filter emit_relocs_warns_when_unimplemented --strict
 python3 tests/linker/run_linker_tests.py --lccc target/fastbuild/lccc --filter exec_stack --strict
 python3 tests/linker/run_linker_tests.py --lccc target/fastbuild/lccc --filter oformat --strict
+python3 tests/linker/run_linker_tests.py --lccc target/fastbuild/lccc --filter nested_response_files --strict
+python3 tests/linker/run_linker_tests.py --lccc target/fastbuild/lccc --filter missing_linker_option_arguments --strict
+python3 tests/linker/run_linker_tests.py --lccc target/fastbuild/lccc --filter icf_argument_validation --strict
+python3 tests/linker/run_linker_tests.py --lccc target/fastbuild/lccc --filter binary_output_matches_objcopy --strict
+cargo test --profile fastbuild --locked --offline -j 1 --lib backend::linker_common::write::flat_binary_tests
 ```
 
 **Plan.**

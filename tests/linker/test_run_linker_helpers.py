@@ -33,6 +33,33 @@ class ShellWrapperTests(unittest.TestCase):
                 HARNESS.sh(["true"], cwd=missing)
 
 
+class BfdOracleResolutionTests(unittest.TestCase):
+    def test_executable_configured_linker_takes_precedence(self):
+        with tempfile.TemporaryDirectory() as td:
+            configured = pathlib.Path(td) / "ld.bfd"
+            configured.write_text(
+                "#!/bin/sh" + chr(10) + "exit 0" + chr(10), encoding="utf-8"
+            )
+            configured.chmod(0o755)
+            with patch.dict(os.environ, {"LCCC_BFD_LD": str(configured)}):
+                with patch.object(
+                    HARNESS.shutil,
+                    "which",
+                    side_effect=AssertionError("unexpected PATH lookup"),
+                ):
+                    self.assertEqual(HARNESS._bfd_ld_oracle(), str(configured))
+
+    def test_stale_configured_path_falls_back_to_installed_ld_bfd(self):
+        with patch.dict(os.environ, {"LCCC_BFD_LD": "/missing/pinned/ld.bfd"}):
+            with patch.object(
+                HARNESS.shutil,
+                "which",
+                side_effect=lambda name: "/usr/bin/ld.bfd" if name == "ld.bfd" else None,
+            ) as which:
+                self.assertEqual(HARNESS._bfd_ld_oracle(), "/usr/bin/ld.bfd")
+                which.assert_called_once_with("ld.bfd")
+
+
 class FixtureLibraryEnvironmentTests(unittest.TestCase):
     def test_fixture_precedes_inherited_modern_runtime_paths(self):
         with patch.dict(os.environ, {"LD_LIBRARY_PATH": "/gcc/lib32:/gcc/lib64", "KEEP": "yes"}, clear=True):

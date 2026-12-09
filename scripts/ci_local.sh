@@ -4265,14 +4265,16 @@ if [ -x target/fastbuild/lccc-ld ]; then
             --vendor-cc "gcc=${GCC16:-gcc-16}" --vendor-cc "clang=${CLANG:-clang-23}"
     gate "linker-harness-selftest" fast \
         python3 tests/linker/test_run_linker_helpers.py
-    # GCC -fuse-ld=bfd does not discover the triplet-prefixed BFD 2.47 in the
-    # GAS prefix; gotpcrel_edges needs it as an explicit newer-linker fallback.
+    gate "linker-bfd-oracle" fast \
+        bash scripts/ensure_binutils_247_binary.sh --prefix "$HOME/.cache/lccc/binutils-2.47"
+    # The GAS 2.47 prefix is configured with --disable-ld. Use the separately
+    # provisioned full binutils 2.47 BFD oracle, not a guessed linker in GAS.
     gate "linker-suite" fast env \
         LCCC_TEST_ASSEMBLER="$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/as" \
-        PATH="$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin:$PATH" \
+        PATH="$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin:$HOME/.cache/lccc/binutils-2.47/bin:$PATH" \
         LCCC_REQUIRE_I386=1 \
         LCCC_RELOCS_TOOL="$HOME/.cache/lccc-kernel-tools/bin/relocs" \
-        LCCC_BFD_LD="$HOME/.cache/gas-2.47-x86_64-linux-gnu/bin/x86_64-linux-gnu-ld.bfd" \
+        LCCC_BFD_LD="$HOME/.cache/lccc/binutils-2.47/bin/ld.bfd" \
         python3 tests/linker/run_linker_tests.py --lccc target/fastbuild/lccc --strict
 else
     echo "SKIP  linker fuzz + linker suite (target/fastbuild/lccc-ld not built)"

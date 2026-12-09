@@ -220,6 +220,19 @@ def sh(cmd, cwd=None, timeout=60, env=None):
         raise RuntimeError(f"{what} not found: {missing!r} ({exc}); "
                            "install/create it or skip this suite explicitly") from exc
 
+
+def _bfd_ld_oracle():
+    """Choose an installed GNU ld, ignoring stale configured paths.
+
+    CI may set LCCC_BFD_LD to a pinned tool under an optional cache prefix. A
+    non-empty but absent path must not mask the working ld.bfd/ld on PATH.
+    """
+    configured = os.environ.get("LCCC_BFD_LD")
+    if configured and os.path.isfile(configured) and os.access(configured, os.X_OK):
+        return configured
+    return shutil.which("ld.bfd") or shutil.which("ld")
+
+
 # ============================================================================
 # 1. SYMBOL RESOLUTION
 # ============================================================================
@@ -2679,11 +2692,7 @@ def _nested_response_file_test(args, _oracles):
     """Nested GNU ld response files preserve cwd-relative paths and quoting."""
     name = "nested_response_file"
     lccc_ld = os.path.abspath(os.path.join(os.path.dirname(args.lccc), "lccc-ld"))
-    bfd = shutil.which("ld.bfd")
-    if bfd is None:
-        candidate = shutil.which("ld")
-        if candidate and b"GNU ld" in sh([candidate, "--version"]).stdout:
-            bfd = candidate
+    bfd = _bfd_ld_oracle()
     assembler = shutil.which("as")
     if not os.path.exists(lccc_ld):
         return Result(name, "SKIP", "no lccc-ld")
@@ -2733,24 +2742,28 @@ _start:
 
 
 def _no_dynamic_linker_test(args, oracles):
-    """--no-dynamic-linker omits only PT_INTERP and `.interp`.
+    """Omitting PT_INTERP leaves a dynamic image and respects option ordering.
 
-    A no-libc-reference `_start` lets the no-interpreter image run directly,
-    while `-lc` keeps PT_DYNAMIC and dynamic section headers in the link. Check
-    GNU ld and lccc-ld for the no-interpreter case and for both option orders;
-    the last explicit `--dynamic-linker`/`--no-dynamic-linker` wins.
+    A locally built dependency keeps PT_DYNAMIC/.dynamic present without
+    requiring a distribution-specific libc path. The same fixture checks that
+    an explicit empty --dynamic-linker creates a NUL-only PT_INTERP, unlike
+    --no-dynamic-linker.
     """
     name = "no_dynamic_linker"
     lccc_ld = os.path.abspath(os.path.join(os.path.dirname(args.lccc), "lccc-ld"))
-    bfd = shutil.which("ld.bfd") or shutil.which("ld")
+    bfd = _bfd_ld_oracle()
+    assembler = shutil.which("as")
     if not os.path.exists(lccc_ld):
         return Result(name, "SKIP", "no lccc-ld")
-    if not bfd:
-        return Result(name, "SKIP", "no GNU ld")
+    if not bfd or not assembler:
+        return Result(name, "SKIP", "needs GNU ld and as")
 
     with tempfile.TemporaryDirectory(prefix=f"lnk.{name}.") as td:
         source = os.path.join(td, "start.s")
         obj = os.path.join(td, "start.o")
+        dep_source = os.path.join(td, "dep.s")
+        dep_obj = os.path.join(td, "dep.o")
+        dep_so = os.path.join(td, "libfixture.so")
         with open(source, "w") as f:
             f.write(""".globl _start
 .type _start,@function
@@ -2760,21 +2773,49 @@ _start:
     syscall
 .section .note.GNU-stack,\"\",@progbits
 """)
-        assembled = sh(["as", "-o", obj, source], cwd=td)
+        with open(dep_source, "w") as f:
+            f.write(""".text
+.globl fixture_dep
+.type fixture_dep,@function
+fixture_dep:
+    ret
+.section .note.GNU-stack,\"\",@progbits
+""")
+        assembled = sh([assembler, "-o", obj, source], cwd=td)
         if assembled.returncode:
             return Result(name, "SKIP", "could not assemble the x86-64 fixture")
+        dep_assembled = sh([assembler, "-o", dep_obj, dep_source], cwd=td)
+        if dep_assembled.returncode:
+            return Result(name, "SKIP", "could not assemble the local dependency")
+        dep_linked = sh([bfd, "-shared", "-soname", "libfixture.so", "-o", dep_so,
+                         dep_obj], cwd=td)
+        if dep_linked.returncode:
+            return Result(name, "FAIL",
+                          "could not build the local dependency: "
+                          f"{dep_linked.stderr.decode(errors='replace')[-300:]}")
 
         cases = [
-            ("no-interpreter", ["--no-dynamic-linker"], False),
+            ("no-interpreter", ["--no-dynamic-linker"], None),
             ("interpreter-reenabled", ["--no-dynamic-linker",
-                                        "--dynamic-linker=/fixture/ld.so"], True),
+                                        "--dynamic-linker=/fixture/ld.so"],
+             b"/fixture/ld.so\0"),
             ("interpreter-disabled-last", ["--dynamic-linker=/fixture/ld.so",
-                                           "--no-dynamic-linker"], False),
+                                           "--no-dynamic-linker"], None),
+            ("empty-interpreter", ["--dynamic-linker="], b"\0"),
+            ("empty-interpreter-separated", ["--dynamic-linker", ""], b"\0"),
+            ("empty-interpreter-reenabled", ["--no-dynamic-linker",
+                                              "--dynamic-linker="], b"\0"),
+            ("empty-interpreter-separated-reenabled",
+             ["--no-dynamic-linker", "--dynamic-linker", ""], b"\0"),
+            ("empty-interpreter-disabled-last", ["--dynamic-linker=",
+                                                 "--no-dynamic-linker"], None),
+            ("empty-interpreter-separated-disabled-last",
+             ["--dynamic-linker", "", "--no-dynamic-linker"], None),
         ]
 
         def link(linker, output, flags):
             return sh([linker, "-o", output, "-e", "_start",
-                       "-L/usr/lib/x86_64-linux-gnu", *flags, obj, "-lc"], cwd=td)
+                       *flags, obj, dep_so], cwd=td)
 
         def inspect(path):
             with open(path, "rb") as f:
@@ -2787,7 +2828,8 @@ _start:
             payload = data[interp[4]:interp[4] + interp[5]] if interp else None
             return (phdrs, sections, payload), None
 
-        for suffix, flags, expect_interp in cases:
+        for suffix, flags, expected_payload in cases:
+            expect_interp = expected_payload is not None
             outputs = {}
             for label, linker in (("bfd", bfd), ("lccc", lccc_ld)):
                 output = os.path.join(td, f"{suffix}.{label}")
@@ -2812,9 +2854,10 @@ _start:
                 if not has_dynamic_phdr or not has_dynamic_section:
                     return Result(name, "FAIL",
                                   f"{label} {suffix}: PT_DYNAMIC/.dynamic was lost")
-                if expect_interp and payload != b"/fixture/ld.so\0":
+                if expect_interp and payload != expected_payload:
                     return Result(name, "FAIL",
-                                  f"{label} {suffix}: .interp payload is {payload!r}")
+                                  f"{label} {suffix}: .interp payload is {payload!r}; "
+                                  f"expected {expected_payload!r}")
 
             # The BFD and LCCC images must agree on the two headers whose
             # presence this option is supposed to control/preserve.
@@ -2836,7 +2879,7 @@ _start:
         cross_note = "x86-64"
 
         # Exercise the i386 ELF32 emitter through the host binutils emulation.
-        as_cmd = shutil.which("as")
+        as_cmd = assembler
         readelf_cmd = shutil.which("readelf")
         supported_emulations = sh([bfd, "-V"], cwd=td) if bfd else None
         if as_cmd and readelf_cmd and supported_emulations and \
@@ -13867,6 +13910,150 @@ def _standalone_ld_flags_test(args, oracles):
     return results
 
 
+def _nested_response_files_test(args, _oracles):
+    """GNU ld expands nested @files in place, as libiberty/argv.c specifies."""
+    name = "nested_response_files"
+    lccc_ld = os.path.join(os.path.dirname(args.lccc), "lccc-ld")
+    if not os.path.exists(lccc_ld):
+        return Result(name, "SKIP", "lccc-ld not built")
+    bfd_ld = _bfd_ld_oracle()
+    if not bfd_ld:
+        return Result(name, "SKIP", "GNU ld oracle not found")
+
+    td = tempfile.mkdtemp(prefix="lnk.response.")
+    try:
+        _write(td, "entry.s", textwrap.dedent(r"""
+            .text
+            .globl _start
+            .type _start,@function
+        _start:
+            mov $60, %eax
+            xor %edi, %edi
+            syscall
+            .size _start, .-_start
+            .section .note.GNU-stack,"",@progbits
+        """))
+        assembled = sh([CC, "-c", "entry.s", "-o", "entry object.o"], cwd=td)
+        if assembled.returncode:
+            return Result(name, "FAIL", "fixture assembly failed: "
+                          + assembled.stderr.decode(errors="replace")[:300])
+
+        _write(td, "inner.rsp", '"entry object.o"\n')
+        for who, linker in (("bfd", bfd_ld), ("lccc", lccc_ld)):
+            rsp = f"{who}.rsp"
+            output = f"{who} output"
+            _write(td, rsp, f'@inner.rsp -static -e _start -o "{output}"\n')
+            linked = sh([linker, f"@{rsp}"], cwd=td)
+            if linked.returncode:
+                return Result(name, "FAIL",
+                              f"{who} nested response-file link failed: "
+                              + linked.stderr.decode(errors="replace")[:400])
+            image = os.path.join(td, output)
+            if not os.path.isfile(image):
+                return Result(name, "FAIL", f"{who} did not create {output!r}")
+            ran = sh([image], cwd=td)
+            if ran.returncode != 0:
+                return Result(name, "FAIL", f"{who} image exited {ran.returncode}: "
+                              + ran.stderr.decode(errors="replace")[:200])
+        return Result(name, "PASS")
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def _icf_argument_validation_test(args, _oracles):
+    """The supported --icf option needs a mode and rejects prefix lookalikes."""
+    name = "icf_argument_validation"
+    lccc_ld = os.path.join(os.path.dirname(args.lccc), "lccc-ld")
+    if not os.path.exists(lccc_ld):
+        return Result(name, "SKIP", "lccc-ld not built")
+
+    td = tempfile.mkdtemp(prefix="lnk.icf-arguments.")
+    try:
+        _write(td, "entry.s", textwrap.dedent(r"""
+            .text
+            .globl _start
+            .type _start,@function
+        _start:
+            mov $60, %eax
+            xor %edi, %edi
+            syscall
+            .size _start, .-_start
+            .section .note.GNU-stack,"",@progbits
+        """))
+        assembled = sh([CC, "-c", "entry.s", "-o", "entry.o"], cwd=td)
+        if assembled.returncode:
+            return Result(name, "FAIL", "fixture assembly failed: "
+                          + assembled.stderr.decode(errors="replace")[:300])
+
+        base = ["entry.o", "-static", "-e", "_start", "-o", "out"]
+        missing = sh([lccc_ld, *base, "--icf"], cwd=td)
+        if missing.returncode == 0:
+            return Result(name, "FAIL", "--icf without a mode was accepted")
+        missing_err = missing.stderr.decode(errors="replace")
+        if "--icf needs an argument" not in missing_err:
+            return Result(name, "FAIL", "--icf did not report a missing mode: "
+                          + missing_err[:300])
+
+        typo = sh([lccc_ld, *base, "--fatal-warnings", "--icfx"], cwd=td)
+        if typo.returncode == 0:
+            return Result(name, "FAIL", "--icfx was mistaken for --icf")
+        return Result(name, "PASS")
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def _missing_linker_arguments_test(args, _oracles):
+    """A required option value must not be silently discarded by lccc-ld."""
+    name = "missing_linker_option_arguments"
+    lccc_ld = os.path.join(os.path.dirname(args.lccc), "lccc-ld")
+    if not os.path.exists(lccc_ld):
+        return Result(name, "SKIP", "lccc-ld not built")
+    bfd_ld = _bfd_ld_oracle()
+    if not bfd_ld:
+        return Result(name, "SKIP", "GNU ld oracle not found")
+
+    # GNU ld 2.47 rejects each bare option below with a non-zero status. The
+    # old lccc-ld argument loop silently dropped several and emitted an image.
+    required = (
+        "--entry", "--wrap", "-rpath", "-soname", "-Map", "--version-script",
+        "-L", "-l", "-z", "--sysroot", "-u", "--exclude-libs", "--hash-style",
+        "-plugin", "-plugin-opt", "--sort-section", "--section-ordering-file",
+    )
+    td = tempfile.mkdtemp(prefix="lnk.missing-option.")
+    try:
+        _write(td, "entry.s", textwrap.dedent(r"""
+            .text
+            .globl _start
+            .type _start,@function
+        _start:
+            mov $60, %eax
+            xor %edi, %edi
+            syscall
+            .size _start, .-_start
+            .section .note.GNU-stack,"",@progbits
+        """))
+        assembled = sh([CC, "-c", "entry.s", "-o", "entry.o"], cwd=td)
+        if assembled.returncode:
+            return Result(name, "FAIL", "fixture assembly failed: "
+                          + assembled.stderr.decode(errors="replace")[:300])
+
+        problems = []
+        for index, option in enumerate(required):
+            base = ["entry.o", "-static", "-e", "_start"]
+            ref = sh([bfd_ld, *base, "-o", f"bfd-{index}", option], cwd=td)
+            if ref.returncode == 0:
+                problems.append(f"GNU ld unexpectedly accepted missing value for {option}")
+            ours = sh([lccc_ld, *base, "-o", f"lccc-{index}", option], cwd=td)
+            if ours.returncode == 0:
+                problems.append(f"lccc-ld accepted missing value for {option}")
+            elif "needs" not in ours.stderr.decode(errors="replace"):
+                problems.append(f"{option}: lccc-ld failed without a missing-argument "
+                                f"diagnostic: {ours.stderr.decode(errors='replace')[:180]!r}")
+        return Result(name, "FAIL" if problems else "PASS", "; ".join(problems)[:800])
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def _i686_debug_gotoff_test(args, oracles):
     name = "i686_debug_gotoff"
     ld = os.path.join(os.path.dirname(args.lccc), "lccc-ld")
@@ -14089,6 +14276,11 @@ def _registry(args, oracles):
         group(("lccc_ld_default_search_path_x86_64", "lccc_ld_default_search_path_i386",
                "lccc_ld_new_dtags_x86_64", "lccc_ld_new_dtags_i386"),
               _standalone_ld_flags_test, "dynamic", "i386"),
+        one("nested_response_files", _nested_response_files_test, "driver", "inputs"),
+        one("missing_linker_option_arguments", _missing_linker_arguments_test,
+            "driver", "options", "diagnostics"),
+        one("icf_argument_validation", _icf_argument_validation_test,
+            "driver", "options", "diagnostics"),
         group(("pltoff_library_variable_exec", "pltoff_library_variable_shared",
                "pie_absolute32_refused", "driver_pie_startfiles",
                "as_needed_dropped_library_exports_nothing"),
@@ -14168,7 +14360,17 @@ def main():
     for e in registry:
         if not e.selected(args):
             continue
-        out = e.runner()
+        try:
+            out = e.runner()
+        except Exception as exc:
+            # A subprocess timeout or an unexpected harness exception must not
+            # escape before the result JSON and GitHub annotation are written.
+            # Name the registered group as well as the exception so CI can
+            # report the failure even when raw runner logs are unavailable.
+            group = ", ".join(e.names)
+            name = e.names[0] if e.names else "linker_harness"
+            out = Result(name, "FAIL",
+                         f"test runner raised {type(exc).__name__}: {exc}; group: {group}")
         out = out if isinstance(out, list) else [out]
         # A declared test its runner silently did not report (an optional
         # tool was missing, a reference link failed) did not run: that is a
