@@ -1062,6 +1062,23 @@ fn run_function(func: &mut IrFunction) -> usize {
             if n_dest != 1 || n_src == 0 || (n_dest + n_src) != u.len() {
                 continue;
             }
+            // This invocation builds every rewrite against the same
+            // pre-plan instruction stream. If this writer's source is itself
+            // written by a memcpy, another candidate can remove that source
+            // writer in the same plan. Rewiring to the intermediate alloca
+            // would then strand the reader on bytes nobody wrote:
+            //
+            //     memcpy(b, a); memcpy(c, b); memcpy(d, c)
+            //
+            // can otherwise plan `c <- a` and `d <- b`, then remove both
+            // `a -> b` and `b -> c`. Defer this edge until the next SROA
+            // iteration has rebuilt its snapshot; it can then see `c <- a`
+            // and safely forward `d` to `a`. Resolve GEP/copy aliases here
+            // because the writer counts are keyed by allocation root.
+            let (w_src_root, _) = resolve(&s.gep, w_src);
+            if memcpy_writer_count.get(&w_src_root).copied().unwrap_or(0) != 0 {
+                continue;
+            }
             // Rewire every reader's src to the writer's src.
             //
             // SOUNDNESS: reading from the writer's source instead of from the
@@ -2505,5 +2522,89 @@ mod member_copy_writer_tests {
             panic!("forwarded load reads through a new GEP: {insts:?}");
         };
         assert_eq!(base.0, 0, "forwarded to s: {insts:?}");
+    }
+
+    fn copy_chain_function() -> IrFunction {
+        let param = crate::ir::reexports::IrParam {
+            ty: IrType::Ptr,
+            noalias: false,
+            struct_size: None,
+            struct_align: None,
+            param_align: None,
+            struct_eightbyte_classes: Vec::new(),
+            is_f128_sse: false,
+            fp_agg_class: None,
+        };
+        let mut f = IrFunction::new("copy_chain".into(), IrType::Void, vec![param], false);
+        f.next_value_id = 10;
+        let mut instructions = (0..5).map(|v| alloca(v, 16)).collect::<Vec<_>>();
+        instructions.push(Instruction::ParamRef {
+            dest: Value(5),
+            param_idx: 0,
+            ty: IrType::Ptr,
+        });
+        for (dest, src) in [(1, 0), (2, 1), (3, 2), (4, 3), (5, 4)] {
+            instructions.push(Instruction::Memcpy {
+                dest: Value(dest),
+                src: Value(src),
+                size: 16,
+            });
+        }
+        f.blocks.push(BasicBlock {
+            label: BlockId(0),
+            instructions,
+            terminator: Terminator::Return(None),
+            source_spans: vec![],
+            source_inline_ids: Vec::new(),
+        });
+        f
+    }
+
+    fn memcpy_pairs(func: &IrFunction) -> Vec<(u32, u32)> {
+        func.blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .filter_map(|inst| match inst {
+                Instruction::Memcpy { dest, src, .. } => Some((dest.0, src.0)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A plan must not collapse dependent copy buffers from the same
+    /// pre-plan snapshot:
+    ///
+    ///     memcpy(b, a); memcpy(c, b); memcpy(d, c);
+    ///     memcpy(e, d); memcpy(out, e)
+    ///
+    /// Removing the intermediate writers while rewiring the later readers
+    /// could leave `out` reading an uninitialized alloca. The next analysis
+    /// iteration can safely collapse one newly exposed edge at a time.
+    #[test]
+    fn dependent_copy_buffers_are_reanalyzed_before_collapse() {
+        let mut f = copy_chain_function();
+
+        assert!(run_function(&mut f) > 0);
+        assert_eq!(
+            memcpy_pairs(&f),
+            vec![(2, 0), (3, 2), (4, 3), (5, 4)],
+            "first plan may collapse b but must not strand later copies on it: {:?}",
+            f.blocks[0].instructions
+        );
+
+        assert!(run_function(&mut f) > 0);
+        assert_eq!(
+            memcpy_pairs(&f),
+            vec![(3, 0), (4, 3), (5, 4)],
+            "the next plan should safely collapse c"
+        );
+
+        assert!(run_function(&mut f) > 0);
+        assert_eq!(
+            memcpy_pairs(&f),
+            vec![(4, 0), (5, 4)],
+            "repeated analysis should preserve the copy-chain optimization"
+        );
+        assert_eq!(run_function(&mut f), 0);
     }
 }
