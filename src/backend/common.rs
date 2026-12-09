@@ -1404,16 +1404,14 @@ fn link_builtin_native(
             // Static-PIE: only crt1.o -> rcrt1.o; crtbeginT.o/crtend.o
             // already are the static variants and must not become
             // crtbeginS.o/crtendS.o.
-            let crt_before: Vec<String> = setup.crt_before
-                .iter()
-                .filter_map(|p| {
-                    if let Some(d) = p.strip_suffix("/crt1.o") {
-                        Some(format!("{d}/rcrt1.o"))
-                    } else {
-                        Some(p.clone())
-                    }
-                })
-                .collect();
+            let mut crt_before = Vec::new();
+            for p in &setup.crt_before {
+                if let Some(d) = p.strip_suffix("/crt1.o") {
+                    crt_before.push(format!("{d}/rcrt1.o"));
+                } else {
+                    crt_before.push(p.clone());
+                }
+            }
             setup.crt_before = crt_before;
         } else {
             setup.crt_before = pic_crt_objects(&setup.crt_before, Some("Scrt1.o"));
