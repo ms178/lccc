@@ -3150,6 +3150,103 @@ mod tests {
         assert!(got.windows(2).all(|pair| pair[0].offset <= pair[1].offset));
     }
 
+    /// Differential fuzzing of the relocation remap. Both the sorted single-pass
+    /// walk and the indexed unsorted path must equal the definitional reference
+    /// (map each offset through the record table, drop pruned sites, then
+    /// stable-sort) for random relocation sets that mix record boundaries,
+    /// duplicates, malformed gaps, and wide or out-of-section offsets. Each
+    /// relocation carries a unique `sym_idx`, so any tie-order change is visible.
+    #[test]
+    fn remap_relocations_random_differential_matches_reference() {
+        use crate::backend::linker_common::Elf64Rela;
+
+        let mut data = synth_eh_frame(3, PCREL_SDATA4);
+        let original_records = scan_eh_frame_records(&data);
+        let gap_start = original_records[2].end;
+        data.splice(gap_start..gap_start, 0u32.to_le_bytes());
+        let records = scan_eh_frame_records(&data);
+        let mut prune = vec![false; records.len()];
+        prune[2] = true;
+        let compacted = compact_eh_frame(&data, &records, &prune);
+
+        let len = data.len() as u64;
+        let mut pool = vec![0, 1, 7, 8, len - 1, len, len + 1, u64::MAX, u64::MAX - 1];
+        for r in &records {
+            for bound in [r.start, r.end] {
+                let bound = bound as u64;
+                pool.extend([bound.saturating_sub(1), bound, bound + 1]);
+            }
+            if let Some(iloc) = r.iloc_offset {
+                let iloc = iloc as u64;
+                pool.extend([iloc.saturating_sub(1), iloc, iloc + 1]);
+            }
+        }
+
+        let reference = |input: &[Elf64Rela]| -> Vec<Elf64Rela> {
+            let mut out: Vec<_> = input
+                .iter()
+                .filter_map(|r| {
+                    let mut copy = r.clone();
+                    if let Ok(offset) = usize::try_from(r.offset) {
+                        let mapped = compacted.map_offset(offset)?;
+                        copy.offset = mapped as u64;
+                    }
+                    Some(copy)
+                })
+                .collect();
+            out.sort_by_key(|r| r.offset);
+            out
+        };
+        let fields = |relocs: &[Elf64Rela]| {
+            relocs
+                .iter()
+                .map(|r| (r.offset, r.sym_idx, r.rela_type, r.addend))
+                .collect::<Vec<_>>()
+        };
+
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for case in 0..4096u32 {
+            let count = (next() % 40) as usize;
+            let mut relocs: Vec<Elf64Rela> = (0..count)
+                .map(|i| {
+                    let base = if next() % 4 == 0 {
+                        next()
+                    } else {
+                        pool[(next() % pool.len() as u64) as usize]
+                    };
+                    Elf64Rela {
+                        offset: base.wrapping_add(next() % 3),
+                        sym_idx: i as u32 + 1,
+                        rela_type: 2,
+                        addend: next() as i64,
+                    }
+                })
+                .collect();
+            if case % 2 == 0 {
+                relocs.sort_by_key(|r| r.offset);
+            }
+            let is_sorted = relocs.windows(2).all(|p| p[0].offset <= p[1].offset);
+            let index = EhFrameRelocIndex::new(&relocs);
+            assert_eq!(
+                index.by_offset.is_none(),
+                is_sorted,
+                "case {case}: the sorted fast path must be taken exactly for sorted input"
+            );
+            let got = compacted.remap_relocations(&index);
+            assert_eq!(
+                fields(&got),
+                fields(&reference(&relocs)),
+                "case {case}: remap diverged from the reference"
+            );
+        }
+    }
+
     #[test]
     fn cie_digest_collisions_still_compare_full_keys() {
         use crate::common::fx_hash::FxHashMap;
