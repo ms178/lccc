@@ -1393,10 +1393,18 @@ fn link_builtin_native(
     let mut setup = resolve_builtin_link_setup(arch, user_args, is_nostdlib, is_static);
     add_arch_extra_libs(&mut setup, arch.elf_machine, is_static);
     // `-pie` (the last of `-pie`/`-no-pie` wins, as for the linker) takes
-    // gcc's PIE startfiles on both x86-64 and i686.
+    // gcc's PIE startfiles on both x86-64 and i686.  Dynamic PIE uses
+    // Scrt1.o; static-PIE uses rcrt1.o (glibc's static-pie start object).
+    // crtbeginT.o was already selected for static links in
+    // resolve_builtin_link_setup.
     let is_pie = linker_pie_effective(user_args);
-    if matches!(arch.elf_machine, EM_X86_64 | EM_386) && is_pie && !is_static {
-        setup.crt_before = pic_crt_objects(&setup.crt_before, Some("Scrt1.o"));
+    if matches!(arch.elf_machine, EM_X86_64 | EM_386) && is_pie {
+        let start = if is_static {
+            Some("rcrt1.o")
+        } else {
+            Some("Scrt1.o")
+        };
+        setup.crt_before = pic_crt_objects(&setup.crt_before, start);
         setup.crt_after = pic_crt_objects(&setup.crt_after, None);
     }
     let refs = setup.as_refs();

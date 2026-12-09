@@ -452,6 +452,48 @@ impl Driver {
         for path in &self.linker_paths {
             args.push(format!("-L{}", path));
         }
+        // Default PIE: when linking an executable (not -shared, -r, -static,
+        // -nostdlib) and neither -pie nor -no-pie was explicitly requested,
+        // add -pie by default.  This matches GCC/Clang behaviour on Debian and
+        // Arch, where PIE is the default for executables (ASLR).  The env var
+        // LCCC_DEFAULT_PIE=0 opts out for bootstrap scripts.  The last of
+        // -pie/-no-pie in linker_ordered_items wins (linker_pie_effective
+        // iterates backwards), so an explicit user request always takes
+        // precedence over this default.
+        let pie_explicit = self.linker_ordered_items.iter().any(|a| {
+            a == "-pie" || a == "--pie" || a == "--pic-executable" ||
+            a == "-no-pie" || a == "--no-pie" || a == "--no-pic-executable"
+        });
+        if !self.shared_lib && !self.relocatable && !self.static_link
+            && !self.nostdlib && !pie_explicit
+        {
+            if std::env::var("LCCC_DEFAULT_PIE").map(|v| v == "0")
+                .unwrap_or(false)
+            {
+                // explicit opt-out: no default PIE
+            } else {
+                args.push("-pie".to_string());
+            }
+        }
+        // Default --build-id=sha1: Debian's gcc passes --build-id on every
+        // link.  Without .note.gnu.build-id, debuginfod, perf, coredumps and
+        // eu-unstrip cannot symbolise binaries after the fact.  The linker
+        // already implements sha1/md5/uuid/0xHEX/tree/fast/none
+        // (build_id.rs); an explicit --build-id=... in linker_ordered_items
+        // (appended below) overrides this default.
+        let build_id_explicit = self.linker_ordered_items.iter().any(|a| {
+            a == "--build-id"
+                || a == "--build-id=none"
+                || a == "--build-id=0"
+                || a.starts_with("--build-id=")
+                || a == "-Wl,--build-id"
+                || a == "-Wl,--build-id=none"
+                || a == "-Wl,--build-id=0"
+                || a.starts_with("-Wl,--build-id=")
+        });
+        if !build_id_explicit {
+            args.push("--build-id=sha1".to_string());
+        }
         // Emit objects, -l flags, and -Wl, flags in their original command-line order.
         args.extend_from_slice(&self.linker_ordered_items);
         args

@@ -4496,12 +4496,22 @@ profile-guided optimisation, or an oracle-compiler build for coverage"
                 // Linker flags
                 "-static" => self.static_link = true,
                 // Static-PIE is a link-layout request (special crt objects
-                // plus PIE output): tolerating it silently produced a
-                // binary that means something other than what was asked
-                // (measured: accepted-and-inert). It joins the documented
-                // refusal class like `-flto` (GP-22 option-effect ledger).
+                // plus PIE output): static link with ET_DYN output, no
+                // PT_INTERP, R_X86_64_RELATIVE for absolute data pointers,
+                // R_X86_64_IRELATIVE in .rela.iplt via __rela_iplt_start/end,
+                // and _DYNAMIC/_GLOBAL_OFFSET_TABLE_ defined as glibc's
+                // _dl_relocate_static_pie expects.  rcrt1.o replaces crt1.o
+                // in backend::common::link_builtin_native when
+                // is_static && is_pie; crtbeginT.o is already selected for
+                // static links.  -z text fails the link on text-segment
+                // relocations (PIE safety).  Honest implementation replaces
+                // the former silent-acceptance-or-hard-error.
                 "-static-pie" => {
-                    return Err("-static-pie is not supported by the LCCC driver".to_string());
+                    self.static_link = true;
+                    self.linker_ordered_items.push("-pie".to_string());
+                    self.linker_ordered_items
+                        .push("--no-dynamic-linker".to_string());
+                    self.linker_ordered_items.push("-Wl,-z,text".to_string());
                 }
                 "-shared" => self.shared_lib = true,
                 "-r" | "-relocatable" => self.relocatable = true,
