@@ -65,6 +65,11 @@ pub(crate) fn licm_with_analysis(
 
     let mut total_hoisted = 0;
 
+    // One numbering of the dominator tree serves every loop of this function:
+    // each candidate asks several dominance questions, and a chain walk per
+    // question is O(depth) on the long branch chains that generated code has.
+    let dom = analysis::DomTree::new(&cfg.idom);
+
     // Process loops from innermost to outermost (smaller loops first).
     let mut sorted_loops = loops;
     sorted_loops.sort_by_key(|l| l.body.len());
@@ -74,7 +79,7 @@ pub(crate) fn licm_with_analysis(
             func,
             natural_loop,
             &cfg.preds,
-            &cfg.idom,
+            &dom,
             &alloca_info,
             safe_globals,
         );
@@ -1343,7 +1348,7 @@ fn loop_first_iter_reaches_block(
     header: usize,
     target_block: usize,
     loop_body: &FxHashSet<usize>,
-    _idom: &[usize],
+    _dom: &analysis::DomTree,
 ) -> bool {
     if target_block == header {
         return true;
@@ -1464,19 +1469,8 @@ fn loop_first_iter_reaches_block(
     false
 }
 
-fn dominates_block(idom: &[usize], a: usize, mut b: usize) -> bool {
-    if a == b {
-        return true;
-    }
-    let mut guard = 0usize;
-    while b < idom.len() && idom[b] != b && guard <= idom.len() {
-        b = idom[b];
-        if a == b {
-            return true;
-        }
-        guard += 1;
-    }
-    false
+fn dominates_block(dom: &analysis::DomTree, a: usize, b: usize) -> bool {
+    dom.dominates(a, b)
 }
 
 /// True when every execution of `preheader` is guaranteed to branch into
@@ -1488,7 +1482,7 @@ fn preheader_always_enters_header(
     preheader: usize,
     header: usize,
     preds: &analysis::FlatAdj,
-    idom: &[usize],
+    dom: &analysis::DomTree,
 ) -> bool {
     let header_label = func.blocks[header].label;
     match &func.blocks[preheader].terminator {
@@ -1511,7 +1505,7 @@ fn preheader_always_enters_header(
             }
             let mut const_vals: FxHashMap<u32, IrConst> = FxHashMap::default();
             for (bi, b) in func.blocks.iter().enumerate() {
-                if !dominates_block(idom, bi, preheader) {
+                if !dominates_block(dom, bi, preheader) {
                     continue;
                 }
                 for inst in &b.instructions {
@@ -1621,7 +1615,7 @@ fn hoist_loop_invariants(
         func,
         natural_loop,
         preds,
-        idom,
+        &analysis::DomTree::new(idom),
         alloca_info,
         &SpeculationSafeGlobals::default(),
     )
@@ -1806,7 +1800,7 @@ fn hoist_loop_invariants_with(
     func: &mut IrFunction,
     natural_loop: &NaturalLoop,
     preds: &analysis::FlatAdj,
-    idom: &[usize],
+    dom: &analysis::DomTree,
     alloca_info: &AllocaAnalysis,
     safe_globals: &SpeculationSafeGlobals,
 ) -> usize {
@@ -1844,7 +1838,7 @@ fn hoist_loop_invariants_with(
     // results, params, GEP chains — anything that can fault) requires the
     // dedicated shape.
     let preheader_is_dedicated =
-        preheader_always_enters_header(func, preheader, header, preds, idom);
+        preheader_always_enters_header(func, preheader, header, preds, dom);
 
     // Build the set of Value IDs defined inside the loop.
     // InlineAsm outputs are included: after mem2reg promotion, InlineAsm output
@@ -2115,7 +2109,7 @@ fn hoist_loop_invariants_with(
                                 header,
                                 block_idx,
                                 &natural_loop.body,
-                                idom,
+                                dom,
                             ))
                 } else if let Instruction::Load {
                     ptr, ty, volatile, ..
@@ -2168,7 +2162,7 @@ fn hoist_loop_invariants_with(
                     } else if !(natural_loop
                         .body
                         .iter()
-                        .all(|&b| dominates_block(idom, block_idx, b)))
+                        .all(|&b| dominates_block(dom, block_idx, b)))
                         && !safe_addresses.get(&ptr.0).is_some_and(|&(_, size, off)| {
                             // The whole access lies inside the object.
                             off >= 0
@@ -2253,7 +2247,7 @@ fn hoist_loop_invariants_with(
                             let runs_on_entry = natural_loop
                                 .body
                                 .iter()
-                                .all(|&b| dominates_block(idom, block_idx, b))
+                                .all(|&b| dominates_block(dom, block_idx, b))
                                 || (preheader_is_dedicated
                                     && loop_first_iter_reaches_block(
                                         func,
@@ -2261,7 +2255,7 @@ fn hoist_loop_invariants_with(
                                         header,
                                         block_idx,
                                         &natural_loop.body,
-                                        idom,
+                                        dom,
                                     ));
                             // A C library function that is defined for every
                             // argument (`fabs`, `sqrt`, ...) needs no more:
@@ -2293,7 +2287,7 @@ fn hoist_loop_invariants_with(
                                     header,
                                     block_idx,
                                     &natural_loop.body,
-                                    idom,
+                                    dom,
                                 )
                         }
                     } else {
@@ -2317,7 +2311,7 @@ fn hoist_loop_invariants_with(
                     let must_execute = natural_loop
                         .body
                         .iter()
-                        .all(|&b| dominates_block(idom, block_idx, b));
+                        .all(|&b| dominates_block(dom, block_idx, b));
                     let bounded_base = match (base, index) {
                         (Operand::Value(ptr), Operand::Const(idx_c)) => {
                             let off_add = idx_c.to_i64().and_then(|c| c.checked_add(disp));

@@ -99,6 +99,7 @@ pub(super) fn take_refresh_count() -> usize {
 
 use super::super::types::*;
 use super::helpers::is_rsp_shift_line;
+use super::liveness::{PostorderScratch, backward_postorder};
 use crate::backend::peephole_common::{LineStore, last_top_level_comma};
 
 /// Per-line liveness facts for one function.  `live_out[n]` is the fact
@@ -2858,6 +2859,31 @@ fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> F
     for (pos, &n) in lines.iter().enumerate() {
         line_pos[idx_of(n)] = pos;
     }
+    // Successor positions, resolved once rather than once per round. A
+    // successor line index may be a label or directive that is not in
+    // `lines`: it stands for the next real line, and when none is left it
+    // stands for the exit, which reads `exit_live`.
+    const EXIT: usize = usize::MAX;
+    let exit_live = ret_reads | upper_regions(ret_reads);
+    let mut succ_range: Vec<(usize, usize)> = Vec::with_capacity(lines.len());
+    let mut succ_pos: Vec<usize> = Vec::with_capacity(lines.len() + lines.len() / 2);
+    for edges in succs.iter() {
+        let first = succ_pos.len();
+        for &s in edges.iter() {
+            let resolved = match line_pos[idx_of(s)] {
+                usize::MAX => (s..end)
+                    .map(|k| line_pos[idx_of(k)])
+                    .find(|&p| p != usize::MAX)
+                    .unwrap_or(EXIT),
+                p => p,
+            };
+            succ_pos.push(resolved);
+        }
+        succ_range.push((first, succ_pos.len()));
+    }
+    // Every line of `lines` is a node; the exit entries are not.
+    let mut post = PostorderScratch::default();
+    backward_postorder(lines.len(), 0, |_| true, &succ_range, &succ_pos, &mut post);
     let mut live_in = vec![0u128; lines.len()];
     let mut live_out = vec![0u128; lines.len()];
     let mut changed = true;
@@ -2865,30 +2891,11 @@ fn analyse(store: &LineStore, infos: &[LineInfo], start: usize, end: usize) -> F
     while changed && rounds < 64 {
         changed = false;
         rounds += 1;
-        for pos in (0..lines.len()).rev() {
+        for &pos in post.order.iter() {
             let mut out = 0u128;
-            for &s in succs[pos].iter() {
-                // A successor line index may be a label (in `lines`) — map it.
-                let sp = line_pos[idx_of(s)];
-                if sp == usize::MAX {
-                    // Target is a nop'd/directive line: walk to the next real one.
-                    let mut k = s;
-                    let mut found = None;
-                    while k < end {
-                        let p = line_pos[idx_of(k)];
-                        if p != usize::MAX {
-                            found = Some(p);
-                            break;
-                        }
-                        k += 1;
-                    }
-                    match found {
-                        Some(p) => out |= live_in[p],
-                        None => out |= ret_reads | upper_regions(ret_reads),
-                    }
-                } else {
-                    out |= live_in[sp];
-                }
+            let (first, past) = succ_range[pos];
+            for &p in &succ_pos[first..past] {
+                out |= if p == EXIT { exit_live } else { live_in[p] };
             }
             // An instruction without a successor that is no `ret` fell off
             // the end of the function text.  Compiled code never executes

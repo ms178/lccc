@@ -465,6 +465,70 @@ struct SolveScratch {
     succ_flat: Vec<usize>,
     live_in: Vec<u16>,
     live_out: Vec<u16>,
+    post: PostorderScratch,
+}
+
+/// Working memory of [`backward_postorder`]; reused across solves.
+#[derive(Default)]
+pub(super) struct PostorderScratch {
+    /// The output: valid node positions, each after the successors first
+    /// reached through it.
+    pub(super) order: Vec<usize>,
+    stack: Vec<(usize, usize)>,
+    seen: Vec<bool>,
+}
+
+/// Visiting order for a BACKWARD dataflow problem: a depth-first postorder
+/// over the flow graph, roots taken in position order.
+///
+/// The solver iterates until no set changes, so its result does not depend
+/// on the order; its SPEED does. Textual order is a bad order for backward
+/// problems: `-O0` lays blocks out as they were emitted, and a branch often
+/// targets an EARLIER block (1028 backward jumps in one 27k-line `main`), so a
+/// fact moves one block per round against the text and the solve needed more
+/// rounds than its cap. Postorder lists every successor before its
+/// predecessors: an acyclic graph then settles in one changing round,
+/// whatever the layout, and a loop costs one round per level of nesting.
+///
+/// Node `p` is in the graph when `valid(p)`; `ranges[p]` is its successor
+/// run in `flat`, whose entries are line indices offset by `base` (an entry
+/// outside `0..count` after the offset is not a node, e.g. the exit).
+pub(super) fn backward_postorder(
+    count: usize,
+    base: usize,
+    valid: impl Fn(usize) -> bool,
+    ranges: &[(usize, usize)],
+    flat: &[usize],
+    scratch: &mut PostorderScratch,
+) {
+    let PostorderScratch { order, stack, seen } = scratch;
+    order.clear();
+    stack.clear();
+    seen.clear();
+    seen.resize(count, false);
+    for root in 0..count {
+        if seen[root] || !valid(root) {
+            continue;
+        }
+        seen[root] = true;
+        stack.push((root, ranges[root].0));
+        while let Some(top) = stack.last_mut() {
+            let (p, k) = *top;
+            if k < ranges[p].1 {
+                top.1 += 1;
+                let Some(q) = flat[k].checked_sub(base).filter(|&q| q < count) else {
+                    continue;
+                };
+                if !seen[q] && valid(q) {
+                    seen[q] = true;
+                    stack.push((q, ranges[q].0));
+                }
+            } else {
+                stack.pop();
+                order.push(p);
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -477,6 +541,11 @@ thread_local! {
                 succ_flat: Vec::new(),
                 live_in: Vec::new(),
                 live_out: Vec::new(),
+                post: PostorderScratch {
+                    order: Vec::new(),
+                    stack: Vec::new(),
+                    seen: Vec::new(),
+                },
             })
         };
 }
@@ -2024,6 +2093,7 @@ impl FileLiveness {
             succ_flat,
             live_in,
             live_out,
+            post,
         } = scratch;
         effects.clear();
         effects.resize(fn_len, None);
@@ -2130,13 +2200,21 @@ impl FileLiveness {
         live_in.resize(fn_len, 0);
         live_out.clear();
         live_out.resize(fn_len, 0);
+        backward_postorder(
+            fn_len,
+            start,
+            |rel| effects[rel].is_some(),
+            succ_range,
+            succ_flat,
+            post,
+        );
         let mut changed = true;
         let mut rounds = 0;
         while changed && rounds < 64 {
             changed = false;
             rounds += 1;
-            for &n in lines.iter().rev() {
-                let rel = n - start;
+            for &rel in post.order.iter() {
+                let n = start + rel;
                 let Some(eff) = effects[rel] else { continue };
                 let (first, past) = succ_range[rel];
                 let mut out = 0u16;
