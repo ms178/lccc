@@ -170,6 +170,56 @@ else
     fail=1
 fi
 
+# 6. The fold is target-independent. The AArch64 and RISC-V sibling binaries,
+#    built with the same fastbuild, fold a literal half widen to the exact
+#    constant 0x3f800000. AArch64 keeps one fcvt for the runtime widen.
+TGT_SRC="$ROOT/tests/regression/f16_literal_widen_targets.c"
+SIB="$(dirname "$CC")"
+for tgt in arm riscv; do
+    bin="$SIB/lccc-$tgt"
+    if [ ! -x "$bin" ]; then
+        echo "  FAIL $tgt: sibling binary '$bin' is missing" >&2
+        fail=1
+        continue
+    fi
+    asm="$WORK/tgt-$tgt.s"
+    if ! "$bin" -O2 -S -o "$asm" "$TGT_SRC" 2>"$WORK/tgt-$tgt.log"; then
+        echo "  FAIL $tgt: the target fixture does not compile" >&2
+        fail=1
+        continue
+    fi
+    if ! grep -q "^lit_one:" "$asm" || ! grep -q "^rt_widen:" "$asm"; then
+        echo "  FAIL $tgt: lit_one or rt_widen is not emitted" >&2
+        fail=1
+        continue
+    fi
+    lit=$(awk '/^lit_one:/,/\.size lit_one,/' "$asm")
+    if echo "$lit" | grep -q "fcvt"; then
+        echo "  FAIL $tgt: literal widen still converts at runtime" >&2
+        fail=1
+    fi
+    case "$tgt" in
+        arm)
+            if ! echo "$lit" | grep -q "movz x0, #16256, lsl #16"; then
+                echo "  FAIL arm: literal widen does not fold to 0x3f800000" >&2
+                fail=1
+            fi
+            n=$(awk '/^rt_widen:/,/\.size rt_widen,/' "$asm" | grep -c "fcvt s0, h0" || true)
+            if [ "$n" -ne 1 ]; then
+                echo "  FAIL arm: runtime widen has $n fcvt, expected 1" >&2
+                fail=1
+            fi
+            ;;
+        riscv)
+            if ! echo "$lit" | grep -q "li t0, 1065353216"; then
+                echo "  FAIL riscv: literal widen does not fold to 0x3f800000" >&2
+                fail=1
+            fi
+            ;;
+    esac
+    echo "  ok  $tgt: literal half widen folds to 0x3f800000"
+done
+
 if [ "$fail" -ne 0 ]; then
     echo "check_f16c_mxcsr_rounding: FAIL" >&2
     exit 1
