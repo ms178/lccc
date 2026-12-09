@@ -3418,6 +3418,100 @@ mod tests {
         }
     }
 
+    /// Differential check of the `.eh_frame_hdr` builder. The header is decoded
+    /// from raw bytes and compared against an independent decode of the same
+    /// section, over mixed encodings (pcrel sdata4, absolute udata8/udata4),
+    /// malformed CIEs, and both header placements (below and above the section).
+    /// Checked:
+    ///   * header fields are exact: version, encodings, eh_frame_ptr, count;
+    ///   * the table is sorted ascending and its initial locations equal the
+    ///     reference decode, pair for pair;
+    ///   * every table fde_address names the FDE that decodes to that location.
+    #[test]
+    fn eh_frame_hdr_table_matches_independent_reference() {
+        for n in [0usize, 1, 2, 7, 64, 200] {
+            for base in [0x40_0000u64, 0x7fff_0000] {
+                for malformed in [usize::MAX, if n > 0 { n / 2 } else { usize::MAX }] {
+                    let (data, expected) = synth_many_cie_eh_frame(n, base, malformed);
+                    let far = base + data.len() as u64 + 0x100;
+                    for hdr_vaddr in [base - 0x2000, far] {
+                        let ctx = format!(
+                            "n={n} base={base:#x} malformed={malformed} hdr={hdr_vaddr:#x}"
+                        );
+                        let hdr = build_eh_frame_hdr(&data, base, hdr_vaddr, true);
+                        assert!(hdr.len() >= 12, "{ctx}: header missing");
+
+                        // Reference: decode every FDE whose CIE parses, independently
+                        // of the builder's `parse_eh_frame_fdes`.
+                        let mut reference: Vec<(u64, u64)> = scan_eh_frame_records(&data)
+                            .iter()
+                            .filter(|r| r.is_fde)
+                            .filter_map(|r| {
+                                let cie = r.id_offset - read_u32_le(&data, r.id_offset) as usize;
+                                let encoding = parse_cie_fde_encoding(&data, cie, true)?;
+                                let iloc = r.iloc_offset?;
+                                let loc = match encoding {
+                                    PCREL_SDATA4 => {
+                                        let raw = i32::from_le_bytes(
+                                            data[iloc..iloc + 4].try_into().unwrap(),
+                                        );
+                                        (i128::from(base) + iloc as i128 + i128::from(raw)) as u64
+                                    }
+                                    ABS_UDATA8 => {
+                                        u64::from_le_bytes(data[iloc..iloc + 8].try_into().unwrap())
+                                    }
+                                    ABS_UDATA4 => u64::from(u32::from_le_bytes(
+                                        data[iloc..iloc + 4].try_into().unwrap(),
+                                    )),
+                                    _ => return None,
+                                };
+                                Some((loc, base + r.start as u64))
+                            })
+                            .collect();
+                        reference.sort_unstable();
+                        let want_locs: Vec<u64> = reference.iter().map(|&(loc, _)| loc).collect();
+                        assert_eq!(
+                            want_locs, expected,
+                            "{ctx}: reference disagrees with the generator"
+                        );
+
+                        // Header fields.
+                        assert_eq!(hdr[..4], [1, 0x1b, 0x03, 0x3b], "{ctx}: encodings");
+                        let ptr = i64::from(i32::from_le_bytes(hdr[4..8].try_into().unwrap()));
+                        assert_eq!(
+                            (hdr_vaddr as i128 + 4 + i128::from(ptr)) as u64,
+                            base,
+                            "{ctx}: eh_frame_ptr"
+                        );
+                        let count = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
+                        assert_eq!(count, reference.len(), "{ctx}: fde_count");
+                        assert_eq!(hdr.len(), 12 + 8 * count, "{ctx}: header size");
+
+                        // Table: pair-for-pair, sorted.
+                        let table: Vec<(u64, u64)> = hdr[12..]
+                            .chunks_exact(8)
+                            .map(|e| {
+                                let loc = i128::from(hdr_vaddr)
+                                    + i128::from(i32::from_le_bytes(e[..4].try_into().unwrap()));
+                                let fde = i128::from(hdr_vaddr)
+                                    + i128::from(i32::from_le_bytes(e[4..].try_into().unwrap()));
+                                (
+                                    u64::try_from(loc).expect("loc in range"),
+                                    u64::try_from(fde).expect("fde in range"),
+                                )
+                            })
+                            .collect();
+                        assert!(
+                            table.windows(2).all(|w| w[0].0 < w[1].0),
+                            "{ctx}: table not strictly sorted"
+                        );
+                        assert_eq!(table, reference, "{ctx}: table differs from the reference");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn cie_digest_collisions_still_compare_full_keys() {
         use crate::common::fx_hash::FxHashMap;
