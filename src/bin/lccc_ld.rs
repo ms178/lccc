@@ -635,8 +635,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 no_dynamic_linker = true;
                 passthrough.push(a.to_string());
             }
-            "--ld-generated-unwind-info"
-            | "--no-ld-generated-unwind-info" => {
+            "--ld-generated-unwind-info" | "--no-ld-generated-unwind-info" => {
                 passthrough.push(a.to_string())
             }
             // --whole-archive is POSITIONAL: it applies to the archives that
