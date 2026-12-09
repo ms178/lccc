@@ -720,7 +720,8 @@ fn run(args: &[String]) -> Result<(), String> {
                 let kw = if a == "-z" {
                     required_arg(a, args, &mut i, "-z needs a keyword")?
                 } else {
-                    a.strip_prefix("-z,").unwrap().to_string()
+                    // Match arm guarantees a.starts_with("-z,"), so a[2..] is the keyword.
+                    a[2..].to_string()
                 };
                 handle_z_keyword(&kw, &mut passthrough);
             }

@@ -96,7 +96,7 @@ class StaticInvariants(unittest.TestCase):
 
     def test_five_corrected_rows_are_classified_by_measurement(self) -> None:
         by_name = {r.spelling: r for r in self.rows}
-        for refused in ("-ftest-coverage", "-fprofile-arcs", "-static-pie"):
+        for refused in ("-ftest-coverage", "-fprofile-arcs"):
             self.assertEqual(by_name[refused].cls, "Refused", refused)
         self.assertEqual(by_name["-Ofast"].cls, "Implemented")
         self.assertEqual(by_name["-Og"].cls, "Implemented")

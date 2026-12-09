@@ -3,7 +3,7 @@
   "fns_over_300": 232,
   "fns_over_500": 96,
   "ignored_tests": 10,
-  "knob_literals": 578,
+  "knob_literals": 579,
   "knob_names": [
     "CCC_AGGREGATE_SPLIT",
     "CCC_AGG_BYVAL_DEBUG",
@@ -516,6 +516,7 @@
     "LCCC_DEBUG_VECTORIZE",
     "LCCC_DEBUG_VEC_ADLER",
     "LCCC_DEBUG_WS_REG",
+    "LCCC_DEFAULT_PIE",
     "LCCC_DUMP_IR",
     "LCCC_DUMP_IR_PROMOTE",
     "LCCC_DUMP_PRECG",
