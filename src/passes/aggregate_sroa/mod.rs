@@ -100,7 +100,14 @@ pub(crate) fn run(module: &mut IrModule) -> usize {
         }
         let mut fn_changes = lower_scalar_memcpy(f);
         total += fn_changes;
-        for _ in 0..6 {
+        // SROA's copy-chain collapse retires one forwarding link per
+        // invocation (a plan may not rewrite against a source buffer that the
+        // same application is collapsing), so a function with a long copy
+        // chain needs one iteration per link. Each iteration that reports a
+        // change strictly retires at least one memcpy, so the loop converges;
+        // the bound only caps adversarial cross-transform oscillation and the
+        // amount of re-analysis done on very deep chains.
+        for _ in 0..32 {
             let n = run_function(f);
             if n == 0 {
                 break;
@@ -1035,8 +1042,19 @@ fn run_function(func: &mut IrFunction) -> usize {
 
     // ── 2. Collapse copy-buffer allocas ────────────────────────────────────
     {
+        // One validated collapse: every memcpy reader of `root` is rewired to
+        // `w_src`, then the root's writer and alloca are dropped. Candidates
+        // are first all validated against the pre-plan stream; the apply step
+        // afterwards resolves interference between them.
+        struct CopyCollapse {
+            root: u32,
+            writer: (usize, usize),
+            w_src: u32,
+            readers: Vec<(usize, usize)>,
+        }
         let nonvolatile_allocas = super::copy_prop::unique_nonvolatile_allocas(func);
         let uses = pointer_uses(func, &s.gep);
+        let mut planned: Vec<CopyCollapse> = Vec::new();
         for (&r, &(mb, mi, w_src, w_size)) in &memcpy_writer {
             if memcpy_writer_count.get(&r).copied().unwrap_or(0) != 1 {
                 continue;
@@ -1063,22 +1081,20 @@ fn run_function(func: &mut IrFunction) -> usize {
                 continue;
             }
             // This invocation builds every rewrite against the same
-            // pre-plan instruction stream. If this writer's source is itself
-            // written by a memcpy, another candidate can remove that source
-            // writer in the same plan. Rewiring to the intermediate alloca
-            // would then strand the reader on bytes nobody wrote:
+            // pre-plan instruction stream. If another candidate removes the
+            // writer of THIS writer's source in the same plan, rewiring to
+            // that intermediate alloca would strand the reader on bytes
+            // nobody wrote:
             //
             //     memcpy(b, a); memcpy(c, b); memcpy(d, c)
             //
             // can otherwise plan `c <- a` and `d <- b`, then remove both
-            // `a -> b` and `b -> c`. Defer this edge until the next SROA
-            // iteration has rebuilt its snapshot; it can then see `c <- a`
-            // and safely forward `d` to `a`. Resolve GEP/copy aliases here
-            // because the writer counts are keyed by allocation root.
-            let (w_src_root, _) = resolve(&s.gep, w_src);
-            if memcpy_writer_count.get(&w_src_root).copied().unwrap_or(0) != 0 {
-                continue;
-            }
+            // `a -> b` and `b -> c`. Interference is decided AFTER every
+            // candidate has been evaluated (see the apply step below), so a
+            // source buffer that merely carries a memcpy writer it will KEEP
+            // — a member copy `t.in = n`, a second whole copy, a writer this
+            // pass cannot prove collapsible — does not block forwarding.
+            //
             // Rewire every reader's src to the writer's src.
             //
             // SOUNDNESS: reading from the writer's source instead of from the
@@ -1095,15 +1111,39 @@ fn run_function(func: &mut IrFunction) -> usize {
             //     (no dominance information is available in this pass, and a
             //     cross-block reader may be reached without the writer), and
             //   * neither the buffer nor the source may be written in between.
-            let mut rewired = 0;
             let mut unsafe_reader = false;
             let mut pending: Vec<(usize, usize)> = Vec::new();
+            // The window between the writer and a reader must not write
+            // either buffer. A write through `pr` may reach `x` only if it
+            // names `x`'s object or neither pointer resolves to a private
+            // alloca: distinct allocas are always disjoint objects, and a
+            // private alloca is reachable only through its own value chain.
+            // That is the same proof Transform 1 applies per forwarding
+            // source; everything not classified here (calls, atomics,
+            // intrinsics with a destination) conservatively dirties.
+            let priv_root = |root: u32| {
+                s.alloca_size.contains_key(&root) && !any_escape(&s.escapes, &s.gep, root)
+            };
+            let may_touch = |pr: u32, x: u32| pr == x || !(priv_root(pr) || priv_root(x));
             for (bi, block) in func.blocks.iter().enumerate() {
                 for (ii, inst) in block.instructions.iter().enumerate() {
                     if let Instruction::Memcpy { dest, src, size } = inst {
                         let (sr, soff) = resolve(&s.gep, src.0);
-                        if sr != r || soff != Some(0) {
+                        if sr != r {
                             continue;
+                        }
+                        // A reader at a non-zero or runtime offset cannot be
+                        // rewired to the writer's source without rewriting its
+                        // address arithmetic, and removing the writer would
+                        // strand it on uninitialized storage. Every such
+                        // reader is reachable only through a GEP/Copy chain,
+                        // whose base counts as an Other use and already
+                        // excludes the root from candidacy — aborting here is
+                        // unreachable defense-in-depth should that invariant
+                        // ever change.
+                        if soff != Some(0) {
+                            unsafe_reader = true;
+                            break;
                         }
                         // The replacement copy must have the same extent and
                         // must not introduce overlap: only distinct direct
@@ -1121,13 +1161,28 @@ fn run_function(func: &mut IrFunction) -> usize {
                         }
                         // Different pointer values may denote the same bytes.
                         // A store through q can clobber p, just like a call or
-                        // an atomic; a root-identity check alone is not proof.
+                        // an atomic; a root-identity check alone is not proof,
+                        // so every write is tested with `may_touch` against
+                        // both buffers.
                         let dirty = block.instructions[(mi + 1)..ii].iter().any(|other| {
-                            other.may_write_memory()
-                                || matches!(
-                                    other,
-                                    Instruction::Fence { .. } | Instruction::AtomicLoad { .. }
-                                )
+                            if matches!(
+                                other,
+                                Instruction::Fence { .. } | Instruction::AtomicLoad { .. }
+                            ) {
+                                return true;
+                            }
+                            let writer_ptr = match other {
+                                Instruction::Store { ptr, .. } => Some(ptr.0),
+                                Instruction::Memcpy { dest, .. } => Some(dest.0),
+                                _ => None,
+                            };
+                            match writer_ptr {
+                                Some(p) => {
+                                    let (pr, _) = resolve(&s.gep, p);
+                                    may_touch(pr, r) || may_touch(pr, w_src)
+                                }
+                                None => other.may_write_memory(),
+                            }
                         });
                         if dirty {
                             unsafe_reader = true;
@@ -1142,21 +1197,38 @@ fn run_function(func: &mut IrFunction) -> usize {
             }
             // All-or-nothing: a single unprovable reader leaves the buffer
             // alone, otherwise the copy would be deleted while that reader
-            // still needs it.
-            if unsafe_reader {
+            // still needs it. `pointer_uses` counts exactly the memcpys whose
+            // source resolves to this root, so a complete rewrite set is the
+            // same set the scan visits; a mismatch refuses the transform.
+            if unsafe_reader || pending.len() != n_src {
                 continue;
             }
-            for (bi, ii) in pending {
-                plan.memcpy_src.push((bi, ii, w_src));
-                rewired += 1;
+            planned.push(CopyCollapse {
+                root: r,
+                writer: (mb, mi),
+                w_src,
+                readers: pending,
+            });
+        }
+        // Apply the plans whose source buffer is not itself being collapsed
+        // this round. `planned` holds every candidate that fully validated
+        // against the pre-plan stream; only their writers can disappear
+        // together with this application, and a reader rewired onto one of
+        // those buffers would observe uninitialized storage. The deferred
+        // edge is retried next SROA iteration against a fresh snapshot.
+        let collapsing: FxHashSet<u32> = planned.iter().map(|p| p.root).collect();
+        for p in planned {
+            if collapsing.contains(&p.w_src) {
+                continue;
+            }
+            for &(bi, ii) in &p.readers {
+                plan.memcpy_src.push((bi, ii, p.w_src));
                 changed += 1;
             }
-            if rewired > 0 {
-                // The writer is now the only user of r; drop it.
-                plan.remove.push((mb, mi));
-                plan.drop_allocas.insert(r);
-                changed += 1;
-            }
+            // The writer is now the only user of r; drop it.
+            plan.remove.push(p.writer);
+            plan.drop_allocas.insert(p.root);
+            changed += 1;
         }
     }
 
@@ -2604,6 +2676,134 @@ mod member_copy_writer_tests {
             memcpy_pairs(&f),
             vec![(4, 0), (5, 4)],
             "repeated analysis should preserve the copy-chain optimization"
+        );
+        assert_eq!(run_function(&mut f), 0);
+    }
+
+    fn copy(dest: u32, src: u32, size: usize) -> Instruction {
+        Instruction::Memcpy {
+            dest: Value(dest),
+            src: Value(src),
+            size,
+        }
+    }
+
+    /// A function with `params` pointer parameters. Terminal copies into a
+    /// parameter keep the buffers live for Transform 2 while byval's
+    /// coalescing (which renames plain alloca pairs and would delete the
+    /// fixture's dead tail copies) refuses parameter destinations.
+    fn pfunc(instructions: Vec<Instruction>, params: u32) -> IrFunction {
+        let param = crate::ir::reexports::IrParam {
+            ty: IrType::Ptr,
+            noalias: false,
+            struct_size: None,
+            struct_align: None,
+            param_align: None,
+            struct_eightbyte_classes: Vec::new(),
+            is_f128_sse: false,
+            fp_agg_class: None,
+        };
+        let mut f = IrFunction::new(
+            "t".into(),
+            IrType::Void,
+            (0..params).map(|_| param.clone()).collect(),
+            false,
+        );
+        f.next_value_id = 100;
+        f.blocks.push(BasicBlock {
+            label: BlockId(0),
+            instructions,
+            terminator: Terminator::Return(None),
+            source_spans: vec![],
+            source_inline_ids: Vec::new(),
+        });
+        f
+    }
+
+    fn param_ref(dest: u32, idx: usize) -> Instruction {
+        Instruction::ParamRef {
+            dest: Value(dest),
+            param_idx: idx,
+            ty: IrType::Ptr,
+        }
+    }
+
+    /// `t = s; t.in = n; u = t; w = u; *p = w;` — `t` carries a second memcpy
+    /// writer (the member copy into `t + 8`), so it can never collapse.
+    /// `u = t` must still forward `w = u` to read `t`: both writers of `t`
+    /// survive, so the bytes stay valid. Interference is with planned writer
+    /// REMOVAL, not with the mere presence of a memcpy writer on the source
+    /// buffer.
+    #[test]
+    fn non_collapsible_copy_source_still_forwards() {
+        let mut f = pfunc(
+            vec![
+                alloca(0, 24),
+                alloca(1, 24),
+                alloca(2, 16),
+                alloca(3, 24),
+                alloca(4, 24),
+                copy(1, 0, 24),
+                gep(5, 1, 8),
+                copy(5, 2, 16),
+                copy(3, 1, 24),
+                copy(4, 3, 24),
+                param_ref(6, 0),
+                copy(6, 4, 24),
+            ],
+            1,
+        );
+        assert!(run_function(&mut f) > 0);
+        assert_eq!(
+            memcpy_pairs(&f),
+            vec![(1, 0), (5, 2), (4, 1), (6, 4)],
+            "u = t must forward onto t, whose writers both survive: {:?}",
+            f.blocks[0].instructions
+        );
+        assert_eq!(run_function(&mut f), 0);
+    }
+
+    /// Two buffers copied from the same collapsible source must both defer
+    /// while that source is collapsed, then fold together next iteration:
+    ///
+    ///     a = z; b = a; c = a; x = b; y = c; *p = x; *q = y
+    ///
+    /// Collapsing `a`, `b`, and `c` in one application would leave `x` and
+    /// `y` reading the dropped `a`.
+    #[test]
+    fn shared_copy_source_defers_dependent_collapse() {
+        let mut f = pfunc(
+            vec![
+                alloca(0, 16),
+                alloca(1, 16),
+                alloca(2, 16),
+                alloca(3, 16),
+                alloca(4, 16),
+                alloca(5, 16),
+                copy(1, 0, 16),
+                copy(2, 1, 16),
+                copy(3, 1, 16),
+                copy(4, 2, 16),
+                copy(5, 3, 16),
+                param_ref(6, 0),
+                copy(6, 4, 16),
+                param_ref(7, 1),
+                copy(7, 5, 16),
+            ],
+            2,
+        );
+        assert!(run_function(&mut f) > 0);
+        assert_eq!(
+            memcpy_pairs(&f),
+            vec![(2, 0), (3, 0), (4, 2), (5, 3), (6, 4), (7, 5)],
+            "only a = z folds while b and c defer: {:?}",
+            f.blocks[0].instructions
+        );
+        assert!(run_function(&mut f) > 0);
+        assert_eq!(
+            memcpy_pairs(&f),
+            vec![(4, 0), (5, 0), (6, 4), (7, 5)],
+            "b and c fold together once a is gone"
         );
         assert_eq!(run_function(&mut f), 0);
     }
