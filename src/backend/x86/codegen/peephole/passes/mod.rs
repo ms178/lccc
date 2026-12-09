@@ -23,6 +23,7 @@ use crate::backend::regalloc::RaConfig;
 
 // Submodule pass implementations
 mod abs_cmov;
+mod addend_lea_fuse;
 mod aligned_vector_reload;
 mod bmi2_mask;
 mod callee_saves;
@@ -3301,6 +3302,18 @@ fn peephole_optimize_inner(
         late_clock,
         "disp_absorb",
         disp_absorb::run(&mut store, &mut infos)
+    );
+
+    // Phase 8b-2: an adjustment of an addend (`subl $48, %r8d; addl %r8d,
+    // %esi`) folded into the displacement of one three-operand LEA
+    // (`leal -48(%r8, %rsi), %esi`). Placed after disp_absorb: the two
+    // rewrites take disjoint consumers, and the LEA it emits is terminal for
+    // the later window walks. `CCC_PEEPHOLE_SKIP=addend_lea_fuse` disables it.
+    late!(
+        sk,
+        late_clock,
+        "addend_lea_fuse",
+        addend_lea_fuse::run(&mut store, &mut infos)
     );
 
     // Phase 8b'': a narrow reload of a just-homed vector register becomes a
