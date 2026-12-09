@@ -1,0 +1,79 @@
+# GitHub Actions CI für die LCCC Linker-Kampagne (MB-04 / MB-14 / MB-02).
+#
+# Validiert, dass lccc-ld den ld.bfd-Vertrag erfüllt:
+#   * Default-PIE (ET_DYN + PT_INTERP) für Executable-Links
+#   * -no-pie → ET_EXEC
+#   * -pie → ET_DYN + PT_INTERP
+#   * -static-pie → ET_DYN ohne PT_INTERP, R_X86_64_RELATIVE + R_X86_64_IRELATIVE
+#   * --build-id=sha1 Standard, --build-id=none überschreibt
+#   * --emit-relocs -r behält Relocations
+#   * Keine stillen no-ops bei akzeptierten Optionen
+#
+# Läuft bei jedem Push und Pull Request auf arena/6151fd1e-lccc.
+name: Linker CI (MB-04 / MB-14 / MB-02)
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+on:
+  push:
+    branches: [arena/6151fd1e-lccc]
+  pull_request:
+    branches: [arena/6151fd1e-lccc, main]
+
+jobs:
+  linker-contract:
+    name: lccc-ld ld.bfd contract test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_FASTBUILD_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      LCCC_SWAP_SIZE: '8G'
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+      with:
+        submodules: recursive
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        components: rustfmt, clippy
+
+    - name: Enable 8 GiB swap (required for rustc builds)
+      run: bash scripts/ensure_swap.sh
+
+    - name: Build lccc and lccc-ld (fastbuild, -O1, -j2)
+      run: |
+        ./scripts/build_lccc_fast.sh
+
+    - name: Run clippy (zero warnings)
+      run: |
+        cargo clippy --profile fastbuild --locked -j 2 --all-targets
+
+    - name: Run rustfmt check
+      run: |
+        cargo fmt --all -- --check
+
+    - name: Run linker oracle tests (ld.bfd reference, no lccc-ld needed)
+      run: |
+        python3 tests/linker/check_default_pie.py
+        python3 tests/linker/check_emit_relocs.py
+        python3 tests/linker/check_static_pie.py
+        python3 tests/linker/check_linker_trust.py
+        python3 tests/linker/check_lccc_ld_contract.py --oracle
+
+    - name: Run lccc-ld contract test against built lccc-ld
+      run: |
+        python3 tests/linker/check_lccc_ld_contract.py \
+          --lccc-ld target/fastbuild/lccc-ld
+
+    - name: Snapshot ms178-1.patch on success
+      if: success()
+      run: |
+        MS178_UNGATED=1 bash scripts/arena_snapshot.sh \
+          "linker-ci-mb04-mb14-mb02" \
+          "Linker CI grün: MB-04/MB-14/MB-02 Vertragstests gegen ld.bfd, clippy+rustfmt clean."

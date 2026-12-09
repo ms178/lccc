@@ -461,20 +461,24 @@ impl Driver {
         // iterates backwards), so an explicit user request always takes
         // precedence over this default.
         let pie_explicit = self.linker_ordered_items.iter().any(|a| {
-            a == "-pie" || a == "--pie" || a == "--pic-executable" ||
-            a == "-no-pie" || a == "--no-pie" || a == "--no-pic-executable"
+            matches!(
+                a.as_str(),
+                "-pie" | "--pie" | "--pic-executable"
+                    | "-no-pie" | "--no-pie" | "--no-pic-executable"
+            )
         });
-        if !self.shared_lib && !self.relocatable && !self.static_link
-            && !self.nostdlib && !pie_explicit
+        let default_pie_disabled =
+            std::env::var("LCCC_DEFAULT_PIE").map(|v| v == "0").unwrap_or(false);
+        if !self.shared_lib
+            && !self.relocatable
+            && !self.static_link
+            && !self.nostdlib
+            && !pie_explicit
+            && !default_pie_disabled
         {
-            if std::env::var("LCCC_DEFAULT_PIE").map(|v| v == "0")
-                .unwrap_or(false)
-            {
-                // explicit opt-out: no default PIE
-            } else {
-                args.push("-pie".to_string());
-            }
+            args.push("-pie".to_string());
         }
+
         // Default --build-id=sha1: Debian's gcc passes --build-id on every
         // link.  Without .note.gnu.build-id, debuginfod, perf, coredumps and
         // eu-unstrip cannot symbolise binaries after the fact.  The linker
