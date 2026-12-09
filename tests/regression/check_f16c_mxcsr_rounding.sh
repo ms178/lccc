@@ -194,13 +194,13 @@ for tgt in arm riscv; do
         continue
     fi
     lit=$(awk '/^lit_one:/,/\.size lit_one,/' "$asm")
-    if echo "$lit" | grep -q "fcvt"; then
+    if grep -q "fcvt" <<<"$lit"; then
         echo "  FAIL $tgt: literal widen still converts at runtime" >&2
         fail=1
     fi
     case "$tgt" in
         arm)
-            if ! echo "$lit" | grep -q "movz x0, #16256, lsl #16"; then
+            if ! grep -q "movz x0, #16256, lsl #16" <<<"$lit"; then
                 echo "  FAIL arm: literal widen does not fold to 0x3f800000" >&2
                 fail=1
             fi
@@ -211,7 +211,7 @@ for tgt in arm riscv; do
             fi
             ;;
         riscv)
-            if ! echo "$lit" | grep -q "li t0, 1065353216"; then
+            if ! grep -q "li t0, 1065353216" <<<"$lit"; then
                 echo "  FAIL riscv: literal widen does not fold to 0x3f800000" >&2
                 fail=1
             fi
