@@ -69,5 +69,5 @@ int main(){
   DCK(as_d(dadd((double1){1.0/0.0},(double1){-1.0/0.0}))!=as_d(dadd((double1){1.0/0.0},(double1){-1.0/0.0})),1);
   {double1 sub; unsigned long long b=0x1000000ULL; memcpy(&sub,&b,8);
     double1 d=did(sub); unsigned long long rb; memcpy(&rb,&d,8); UCK(rb,b);}
-  fprintf(stderr,"fails=%d\n",fails); return fails;
+  fprintf(stderr,"fails=%d\n",fails); return fails != 0;
 }

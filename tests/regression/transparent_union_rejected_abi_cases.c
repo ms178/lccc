@@ -58,6 +58,6 @@ int main(void) {
     p.pad[8] = 3;                     /* 5 + 3 * 1000 */
     bad |= rj_dbl(d) != 7;
     bad |= rj_pad(p) != 3005;
-    return bad;
+    return bad != 0;
 }
 #endif

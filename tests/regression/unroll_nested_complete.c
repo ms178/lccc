@@ -42,5 +42,5 @@ int main(void) {
     double v = e_sum(6);
     if (v != r) bad++;
     printf("%s\n", bad == 0 ? "OK" : "FAIL");
-    return bad;
+    return bad != 0;
 }

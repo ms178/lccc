@@ -93,6 +93,6 @@ int main(void) {
         o.s = w;
         bad |= tu_ordinary(o) != 123.0f;
     }
-    return bad;
+    return bad != 0;
 }
 #endif

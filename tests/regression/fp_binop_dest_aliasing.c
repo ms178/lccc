@@ -98,5 +98,5 @@ int main(void) {
     chk_d("zero_plus_negzero", zero_plus(negzero), 0.0);
     chk_d("zero_plus_value", zero_plus(3.25), 3.25);
 
-    return fails;
+    return fails != 0;
 }

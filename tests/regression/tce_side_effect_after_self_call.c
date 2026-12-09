@@ -59,5 +59,5 @@ int main(void)
             printf("order: trace[%u]=%u\n", i, trace[i]);
             bad = 1;
         }
-    return bad;
+    return bad != 0;
 }

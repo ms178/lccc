@@ -50,5 +50,5 @@ int main(void) {
 #ifndef LF_FREESTANDING
     puts(bad ? "FAIL long double image" : "OK long double image");
 #endif
-    return bad;
+    return bad != 0;
 }

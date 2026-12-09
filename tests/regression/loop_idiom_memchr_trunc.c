@@ -58,5 +58,5 @@ int main(void) {
     if (z != buf) bad++;
 
     free(buf);
-    return bad;
+    return bad != 0;
 }

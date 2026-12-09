@@ -30,5 +30,5 @@ int main(void) {
         bad |= r[i] != want[i];
     }
     printf("\n");
-    return bad;
+    return bad != 0;
 }

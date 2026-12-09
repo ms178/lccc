@@ -30,5 +30,5 @@ int main(void) {
         if (cs(a, n, 30) != rv) bad++;
     }
     printf("%s\n", bad == 0 ? "OK" : "FAIL");
-    return bad;
+    return bad != 0;
 }

@@ -155,7 +155,7 @@ int main(void) {
 #endif
 #endif
 
-    return fails;
+    return fails != 0;
 }
 
 #if defined(__i386__)

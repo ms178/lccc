@@ -109,5 +109,5 @@ int main(void) {
     { uint32_t r = k46(1844960718u); if (r != 37652280u) { fails++; printf("FAIL k46 got %u\n", r); } }
     { uint32_t r = k47(204429183u); if (r != 4088614u) { fails++; printf("FAIL k47 got %u\n", r); } }
     if (fails == 0) puts("ALL OK");
-    return fails;
+    return fails != 0;
 }

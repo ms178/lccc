@@ -188,5 +188,5 @@ int main(void) {
     }
 
     printf("avx1_float256_families %016llx %s\n", h, bad ? "FAIL" : "ok");
-    return bad;
+    return bad != 0;
 }

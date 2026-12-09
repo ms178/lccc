@@ -81,5 +81,5 @@ int main(void) {
     printf("%g %g %g %g %d %ld %g bad=%d\n", (double)lane3(a),
            (double)lane7(a), (double)lane0(b), dlane1(d), ilane2(iv),
            qlane1(qv), (double)sum_after_extract(a), bad);
-    return bad;
+    return bad != 0;
 }

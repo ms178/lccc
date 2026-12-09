@@ -109,5 +109,5 @@ int main(void) {
     CHK("branch_after_bool/eq", branch_after_bool(3, 3, 7, 9), 107);
     CHK("branch_after_bool/ne", branch_after_bool(3, 4, 7, 9), 9);
 
-    return fails;
+    return fails != 0;
 }

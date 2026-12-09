@@ -8,7 +8,7 @@
  *
  * Inputs are loaded from volatile storage so every operation is a runtime
  * operation, not a folded constant. Each check compares against the Intel
- * definition; the exit status is the number of failed checks.
+ * definition; the exit status is 0 when every check passes, 1 otherwise.
  */
 #include <immintrin.h>
 #include <stdint.h>

@@ -82,5 +82,5 @@ int main(void) {
     CHECK("memclobber", memclobber(A, B), A + B);
     CHECK("clobbers", clobbers(A, B, C, D, E, F), clobbers_ref(A, B, C, D, E, F));
     if (fails == 0) puts("ALL OK");
-    return fails;
+    return fails != 0;
 }

@@ -453,5 +453,5 @@ int main(void) {
     if (fails == 0) {
         printf("bb_slp_v6: all pass (0 fails)\n");
     }
-    return fails;
+    return fails != 0;
 }
