@@ -1394,18 +1394,29 @@ fn link_builtin_native(
     add_arch_extra_libs(&mut setup, arch.elf_machine, is_static);
     // `-pie` (the last of `-pie`/`-no-pie` wins, as for the linker) takes
     // gcc's PIE startfiles on both x86-64 and i686.  Dynamic PIE uses
-    // Scrt1.o; static-PIE uses rcrt1.o (glibc's static-pie start object).
+    // Scrt1.o (crtbeginS.o/crtendS.o); static-PIE uses rcrt1.o but keeps
+    // the static crtbeginT.o/crtend.o (not crtbeginS.o/crtendS.o).
     // crtbeginT.o was already selected for static links in
-    // resolve_builtin_link_setup.
+    // resolve_builtin_link_setup, so static-PIE only replaces crt1.o.
     let is_pie = linker_pie_effective(user_args);
     if matches!(arch.elf_machine, EM_X86_64 | EM_386) && is_pie {
-        let start = if is_static {
-            Some("rcrt1.o")
+        if is_static {
+            // Static-PIE: only crt1.o -> rcrt1.o; crtbeginT.o/crtend.o
+            // already are the static variants and must not become
+            // crtbeginS.o/crtendS.o.
+            setup.crt_before = setup.crt_before.iter()
+                .filter_map(|p| {
+                    if let Some(d) = p.strip_suffix("/crt1.o") {
+                        Some(format!("{d}/rcrt1.o"))
+                    } else {
+                        Some(p.clone())
+                    }
+                })
+                .collect();
         } else {
-            Some("Scrt1.o")
-        };
-        setup.crt_before = pic_crt_objects(&setup.crt_before, start);
-        setup.crt_after = pic_crt_objects(&setup.crt_after, None);
+            setup.crt_before = pic_crt_objects(&setup.crt_before, Some("Scrt1.o"));
+            setup.crt_after = pic_crt_objects(&setup.crt_after, None);
+        }
     }
     let refs = setup.as_refs();
 

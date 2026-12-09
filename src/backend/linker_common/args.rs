@@ -1424,6 +1424,16 @@ pub fn parse_linker_args(user_args: &[String]) -> LinkerArgs {
                     result.no_ld_generated_unwind_info = false;
                 } else if part == "--no-ld-generated-unwind-info" {
                     result.no_ld_generated_unwind_info = true;
+                } else if part == "-z" {
+                    // `-Wl,-z,KEYWORD`: the next comma-separated part is the
+                    // keyword (e.g. `-Wl,-z,text` → parts ["-z", "text"]).
+                    if j + 1 < parts.len() {
+                        j += 1;
+                        apply_z_keyword(&mut result, parts[j]);
+                    }
+                } else if let Some(kw) = part.strip_prefix("-z") {
+                    // Joined form `-Wl,-ztext` → apply_z_keyword("text").
+                    apply_z_keyword(&mut result, kw);
                 } else if part == "--export-dynamic" || part == "-export-dynamic" || part == "-E" {
                     result.export_dynamic = true;
                 } else if let Some(v) = part.strip_prefix("--dynamic-linker=") {
