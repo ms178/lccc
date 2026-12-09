@@ -148,6 +148,15 @@ static int pick(int imm, long long *got) {
     return 0;
 }
 int main(void) {
+    /* valignq is AVX-512F. The run phase needs the feature on the host;
+     * a host without it reports a skip while the compile phase still
+     * validates codegen everywhere (same convention as pr1238_align_blend).
+     */
+    __builtin_cpu_init();
+    if (!__builtin_cpu_supports("avx512f")) {
+        printf("SKIP host lacks AVX-512F\n");
+        return 0;
+    }
     for (int i = 0; i < 8; i++) { a[i] = 1000000LL + i; b[i] = -2000000LL - i; }
     int bad = 0;
     for (int imm = 0; imm < 128; imm++) {

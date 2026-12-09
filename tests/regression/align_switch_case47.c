@@ -140,6 +140,11 @@ static int pick(int imm, long long *got) {
     _mm512_storeu_si512(got,r); return 0;
 }
 int main(void) {
+  __builtin_cpu_init();
+  if (!__builtin_cpu_supports("avx512f")) {
+    printf("SKIP host lacks AVX-512F\n");
+    return 0;
+  }
   for(int i=0;i<8;i++){a[i]=1000000LL+i;b[i]=-2000000LL-i;}
   long long got[8]; pick(47,got);
   for(int i=0;i<8;i++) printf("%d %lld\n",i,got[i]);
