@@ -545,6 +545,8 @@ const ARITY_TABLE: &[(&str, u8)] = &[
     ("__lccc_simd256_ps_vunpckhps256", 3),
     ("__lccc_simd256_ps_vunpcklpd256", 3),
     ("__lccc_simd256_ps_vunpcklps256", 3),
+    ("__lccc_simd512_i_valignd512", 3),
+    ("__lccc_simd512_i_valignq512", 3),
     ("__lccc_simd512_i_vcastsi128_512", 2),
     ("__lccc_simd512_i_vcastsi256_512", 2),
     ("__lccc_simd512_i_vcastsi512_256", 2),
