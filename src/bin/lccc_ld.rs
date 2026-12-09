@@ -471,11 +471,9 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut gc_sections = false;
     let mut print_gc_sections = false;
     let mut is_pie = false;
-    let mut pie_explicit = false;
     let mut is_static = false;
     let mut no_dynamic_linker = false;
     let mut build_id_style = lccc::linker_entry::BuildIdStyle::None;
-    let mut build_id_explicit = false;
     let mut entry_override: Option<String> = None;
     let mut shared = false;
     let mut soname: Option<String> = None;
@@ -619,12 +617,10 @@ fn run(args: &[String]) -> Result<(), String> {
             // `parse_linker_args` reads to make the emitter produce ET_DYN.
             "-pie" | "--pic-executable" => {
                 is_pie = true;
-                pie_explicit = true;
                 passthrough.push("--pic-executable".to_string());
             }
             "-no-pie" => {
                 is_pie = false;
-                pie_explicit = true;
                 passthrough.push("--no-pic-executable".to_string());
             }
             // DT_RPATH vs DT_RUNPATH for -rpath.  Only the `-Wl,` spelling
@@ -915,7 +911,6 @@ fn run(args: &[String]) -> Result<(), String> {
                     soname = Some(val.clone());
                     passthrough.push(format!("-Wl,-soname,{val}"));
                 } else if is_option_spelling(a, "--build-id") {
-                    build_id_explicit = true;
                     let style_opt = a.split_once('=').map(|(_, v)| v);
                     build_id_style = lccc::linker_entry::BuildIdStyle::parse(true, style_opt)?;
                     passthrough.push(if let Some((_, v)) = a.split_once('=') {
