@@ -294,39 +294,44 @@ pub fn build_eh_frame_hdr(
     let Ok(fde_count) = u32::try_from(fdes.len()) else {
         return Vec::new();
     };
-    let mut data = vec![0u8; total_size];
 
-    // Version
-    data[0] = 1;
-    // eh_frame_ptr encoding: DW_EH_PE_pcrel | DW_EH_PE_sdata4
-    data[1] = 0x1b;
-    // fde_count encoding: DW_EH_PE_udata4
-    data[2] = 0x03;
-    // table encoding: DW_EH_PE_datarel | DW_EH_PE_sdata4
-    data[3] = 0x3b;
+    // Append initialized bytes once instead of zero-filling the entire table
+    // and overwriting every entry below.
+    let mut data = Vec::with_capacity(total_size);
+    data.extend_from_slice(&[1, 0x1b, 0x03, 0x3b]);
+    data.extend_from_slice(&eh_frame_ptr.to_le_bytes());
+    data.extend_from_slice(&fde_count.to_le_bytes());
 
-    // eh_frame_ptr: PC-relative offset from &data[4] to .eh_frame.
-    write_i32_le(&mut data, 4, eh_frame_ptr);
-    // fde_count
-    write_u32_le(&mut data, 8, fde_count);
-
-    // Table entries: sorted by initial_location.  Each entry is
+    // Table entries: sorted by initial_location. Each entry is
     // (initial_location - eh_frame_hdr_vaddr, fde_address - eh_frame_hdr_vaddr).
-    for (i, fde) in fdes.iter().enumerate() {
-        let off = header_size + i * table_entry_size;
-        let loc_rel = i128::from(fde.initial_location) - i128::from(eh_frame_hdr_vaddr);
-        let fde_rel = i128::from(fde.fde_vaddr) - i128::from(eh_frame_hdr_vaddr);
-        let Ok(loc_rel) = i32::try_from(loc_rel) else {
+    for fde in &fdes {
+        let Some(loc_rel) = sdata4_relative(fde.initial_location, eh_frame_hdr_vaddr) else {
             return Vec::new();
         };
-        let Ok(fde_rel) = i32::try_from(fde_rel) else {
+        let Some(fde_rel) = sdata4_relative(fde.fde_vaddr, eh_frame_hdr_vaddr) else {
             return Vec::new();
         };
-        write_i32_le(&mut data, off, loc_rel);
-        write_i32_le(&mut data, off + 4, fde_rel);
+        data.extend_from_slice(&loc_rel.to_le_bytes());
+        data.extend_from_slice(&fde_rel.to_le_bytes());
     }
-
+    debug_assert_eq!(data.len(), total_size);
     data
+}
+
+/// Encode `target - base` in the signed 32-bit range without widening every
+/// table entry to i128. Subtract in the direction known not to underflow, and
+/// handle `i32::MIN` explicitly because its magnitude is not an `i32`.
+fn sdata4_relative(target: u64, base: u64) -> Option<i32> {
+    if target >= base {
+        i32::try_from(target - base).ok()
+    } else {
+        let magnitude = base - target;
+        if magnitude == (i32::MAX as u64) + 1 {
+            Some(i32::MIN)
+        } else {
+            i32::try_from(magnitude).ok().map(|magnitude| -magnitude)
+        }
+    }
 }
 
 /// Fill the `.eh_frame_hdr` slot reserved at layout time (`12 + 8 *
@@ -424,7 +429,12 @@ impl CieEncodingCache {
 ///
 /// Returns a sorted list of FDEs by initial_location.
 fn parse_eh_frame_fdes(data: &[u8], base_vaddr: u64, is_64bit: bool) -> Vec<EhFrameFde> {
-    let mut fdes = Vec::new();
+    // Real FDEs average roughly a few dozen bytes. A small bounded hint avoids
+    // repeated growth on large sections without eagerly allocating in
+    // proportion to an attacker-controlled section that may contain only CIEs
+    // or malformed records.
+    const MAX_INITIAL_FDE_RESERVE: usize = 8192;
+    let mut fdes = Vec::with_capacity((data.len() / 32).min(MAX_INITIAL_FDE_RESERVE));
     let mut pos = 0;
 
     // `parse_cie_fde_encoding` is pure in `(data, cie_pos)`. Share the
@@ -799,11 +809,6 @@ fn write_i32_le(data: &mut [u8], off: usize, val: i32) {
     data[off..off + 4].copy_from_slice(&b);
 }
 
-fn write_u32_le(data: &mut [u8], off: usize, val: u32) {
-    let b = val.to_le_bytes();
-    data[off..off + 4].copy_from_slice(&b);
-}
-
 /// Bounded LEB readers: malformed inputs must not truncate modulo 64 bits or
 /// borrow bytes from the next CIE/FDE.  A 64-bit number needs at most 10 bytes.
 fn read_uleb128(data: &[u8], off: usize) -> Option<(u64, usize)> {
@@ -932,6 +937,90 @@ impl EhFrameCompaction {
             Some(i) => Some(off - self.records[i].start + self.new_start[i]),
             None => Some(off),
         }
+    }
+
+    /// Remap relocations after compaction. Sorted relocation sections (the
+    /// normal assembler output) can share one forward walk over records,
+    /// replacing a binary search per relocation. If a preserved relocation in
+    /// a malformed gap makes the mapped sequence non-monotonic, sort only then.
+    /// Unsorted input keeps the previous stable-sort path and its original tie
+    /// ordering. Offsets outside the host slice range cannot point into this
+    /// section and are preserved without truncation.
+    fn remap_relocations(
+        &self,
+        reloc_index: &EhFrameRelocIndex<'_>,
+    ) -> Vec<crate::backend::linker_common::Elf64Rela> {
+        // Do not reserve for every input relocation: GC can discard nearly all
+        // of them, and a full-size reserve would turn a small output into an
+        // avoidable memory spike. Grow only with the surviving entries.
+        let mut remapped = Vec::new();
+        if reloc_index.by_offset.is_none() {
+            let mut record_index = 0;
+            let mut mapped_in_order = true;
+            let mut previous_offset = None;
+
+            for relocation in reloc_index.input_order {
+                let mapped_offset = if let Ok(offset) = usize::try_from(relocation.offset) {
+                    while self
+                        .records
+                        .get(record_index)
+                        .is_some_and(|record| record.end <= offset)
+                    {
+                        record_index += 1;
+                    }
+                    match self.records.get(record_index) {
+                        Some(record) if record.start <= offset && offset < record.end => {
+                            if self.new_start[record_index] == usize::MAX {
+                                continue;
+                            }
+                            self.new_start[record_index]
+                                .checked_add(offset - record.start)
+                                .and_then(|offset| u64::try_from(offset).ok())
+                                .unwrap_or(relocation.offset)
+                        }
+                        _ => relocation.offset,
+                    }
+                } else {
+                    // Sorted input guarantees all subsequent offsets are also
+                    // outside the host slice's addressable range.
+                    record_index = self.records.len();
+                    relocation.offset
+                };
+
+                if previous_offset.is_some_and(|previous| mapped_offset < previous) {
+                    mapped_in_order = false;
+                }
+                previous_offset = Some(mapped_offset);
+                let mut copy = relocation.clone();
+                copy.offset = mapped_offset;
+                remapped.push(copy);
+            }
+
+            if !mapped_in_order {
+                // Stable sorting preserves the original order of relocations
+                // that map to the same output byte.
+                remapped.sort_by_key(|relocation| relocation.offset);
+            }
+            return remapped;
+        }
+
+        // Malformed/third-party relocation sections need not be sorted. Keep
+        // their input tie order exactly as before, then stable-sort the mapped
+        // relocations into the order expected by the ELF writer.
+        for relocation in reloc_index.input_order {
+            let Ok(offset) = usize::try_from(relocation.offset) else {
+                remapped.push(relocation.clone());
+                continue;
+            };
+            let Some(offset) = self.map_offset(offset) else {
+                continue;
+            };
+            let mut copy = relocation.clone();
+            copy.offset = u64::try_from(offset).unwrap_or(relocation.offset);
+            remapped.push(copy);
+        }
+        remapped.sort_by_key(|relocation| relocation.offset);
+        remapped
     }
 }
 
@@ -1120,20 +1209,36 @@ pub fn prune_dead_fdes(
             }
             let relocs = relocations.get(sec_idx).map(Vec::as_slice).unwrap_or(&[]);
 
-            // Which FDEs describe a collected function?  (The first
-            // relocation at each offset, as a linear `find` would pick, but
-            // without its records x relocations cost on big C++ units.)
-            let mut reloc_at: crate::common::fx_hash::FxHashMap<usize, usize> =
-                crate::common::fx_hash::FxHashMap::default();
-            for (ri, r) in relocs.iter().enumerate() {
-                reloc_at.entry(r.offset as usize).or_insert(ri);
-            }
+            // Which FDEs describe a collected function? Use the sorted
+            // relocation stream directly in the normal assembler case; for a
+            // malformed unsorted section, the stable index provides binary
+            // lookup while preserving the first relocation at duplicate
+            // offsets. This avoids a predictable-hash map keyed by hostile
+            // object-file offsets and avoids hashing every ordinary relocation.
+            let reloc_index = EhFrameRelocIndex::new(relocs);
+            let mut sorted_reloc = 0;
             let mut prune: Vec<bool> = vec![false; records.len()];
             for (i, rec) in records.iter().enumerate() {
                 let Some(iloc) = rec.iloc_offset else {
                     continue;
                 };
-                let Some(rela) = reloc_at.get(&iloc).map(|&ri| &relocs[ri]) else {
+                let Some(iloc_u64) = u64::try_from(iloc).ok() else {
+                    continue;
+                };
+                let rela = if reloc_index.by_offset.is_none() {
+                    while relocs
+                        .get(sorted_reloc)
+                        .is_some_and(|relocation| relocation.offset < iloc_u64)
+                    {
+                        sorted_reloc += 1;
+                    }
+                    relocs
+                        .get(sorted_reloc)
+                        .filter(|relocation| relocation.offset == iloc_u64)
+                } else {
+                    reloc_index.first_at(iloc)
+                };
+                let Some(rela) = rela else {
                     continue; // no relocation: cannot prove the target is dead
                 };
                 let Some(sym) = symbols.get(rela.sym_idx as usize) else {
@@ -1152,16 +1257,7 @@ pub fn prune_dead_fdes(
 
             let compacted = compact_eh_frame(data, &records, &prune);
             dropped += prune.iter().filter(|&&p| p).count();
-            let mut new_relocs: Vec<_> = relocs
-                .iter()
-                .filter_map(|r| {
-                    let offset = compacted.map_offset(r.offset as usize)?;
-                    let mut r2 = r.clone();
-                    r2.offset = offset as u64;
-                    Some(r2)
-                })
-                .collect();
-            new_relocs.sort_by_key(|r| r.offset);
+            let new_relocs = compacted.remap_relocations(&reloc_index);
             let out = compacted.data;
 
             // `SectionData` is immutable by design (it usually aliases the
@@ -1233,8 +1329,26 @@ enum CieRelocTarget {
     Local(usize, u32),
 }
 
-/// A CIE's identity: its bytes plus the relocations applied to them.
-type CieKey = (Vec<u8>, Vec<(usize, u32, i64, CieRelocTarget)>);
+/// A CIE's identity: its bytes plus the relocations applied to them. The
+/// per-link randomized digest is computed once because the same large key is
+/// checked and inserted in both the section-local and link-wide maps. It is
+/// included in equality (all keys in these maps share one hasher state), while
+/// byte-and-relocation equality still prevents a digest collision from
+/// merging distinct CIEs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CieKey {
+    bytes: Vec<u8>,
+    relocations: Vec<(usize, u32, i64, CieRelocTarget)>,
+    randomized_hash: u64,
+}
+
+impl std::hash::Hash for CieKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // The underlying map may use any hasher. Feed it only the keyed digest,
+        // not attacker-controlled bytes with a predictable hash pattern.
+        std::hash::Hash::hash(&self.randomized_hash, state);
+    }
+}
 
 /// Index `.eh_frame` relocations by offset so CIE deduplication visits only
 /// the relocations inside each CIE, rather than rescanning the whole section
@@ -1270,6 +1384,25 @@ impl<'a> EhFrameRelocIndex<'a> {
             input_order: relocs,
             by_offset,
         }
+    }
+
+    /// First relocation at an offset, preserving the input order of ties.
+    fn first_at(&self, offset: usize) -> Option<&'a crate::backend::linker_common::Elf64Rela> {
+        if let Some(indexed) = &self.by_offset {
+            let first = indexed.partition_point(|(candidate, _)| *candidate < offset);
+            return indexed
+                .get(first)
+                .filter(|(candidate, _)| *candidate == offset)
+                .map(|(_, relocation)| *relocation);
+        }
+
+        let offset = u64::try_from(offset).ok()?;
+        let first = self
+            .input_order
+            .partition_point(|relocation| relocation.offset < offset);
+        self.input_order
+            .get(first)
+            .filter(|relocation| relocation.offset == offset)
     }
 
     fn for_each_in_range(
@@ -1364,6 +1497,12 @@ pub fn pack_eh_frame_sections(
 ) -> EhFramePacking {
     use crate::backend::elf::{SHF_ALLOC, STB_LOCAL};
     let mut result = EhFramePacking::default();
+    // CIE bytes and relocation identities are attacker-controlled object-file
+    // data. Hash each full key once with a per-link RandomState, then let the
+    // fast Fx maps hash only that unpredictable digest. The full key remains
+    // in each entry and Eq checks it, so a digest collision cannot merge CIEs;
+    // an input cannot precompute chosen bucket collisions for the per-link key.
+    let cie_key_hasher = std::collections::hash_map::RandomState::new();
     let mut canon: crate::common::fx_hash::FxHashMap<CieKey, (usize, usize, usize)> =
         crate::common::fx_hash::FxHashMap::default();
     let is_candidate = |obj_idx: usize,
@@ -1409,7 +1548,7 @@ pub fn pack_eh_frame_sections(
             let relocs = relocations.get(sec_idx).map(Vec::as_slice).unwrap_or(&[]);
             let reloc_index = EhFrameRelocIndex::new(relocs);
             let key_of = |rec: &EhFrameRecord| -> CieKey {
-                let mut rs = Vec::new();
+                let mut relocations = Vec::new();
                 reloc_index.for_each_in_range(rec.start, rec.end, |offset, r| {
                     let target = match symbols.get(r.sym_idx as usize) {
                         Some(sym) if sym.binding() != STB_LOCAL && !sym.name.is_empty() => {
@@ -1417,9 +1556,16 @@ pub fn pack_eh_frame_sections(
                         }
                         _ => CieRelocTarget::Local(obj_idx, r.sym_idx),
                     };
-                    rs.push((offset - rec.start, r.rela_type, r.addend, target));
+                    relocations.push((offset - rec.start, r.rela_type, r.addend, target));
                 });
-                (data[rec.start..rec.end].to_vec(), rs)
+                let bytes = data[rec.start..rec.end].to_vec();
+                let randomized_hash =
+                    std::hash::BuildHasher::hash_one(&cie_key_hasher, (&bytes, &relocations));
+                CieKey {
+                    bytes,
+                    relocations,
+                    randomized_hash,
+                }
             };
             // Which CIEs already exist?  (Keys of this section's own CIEs are
             // registered after its compaction, at their final offsets; an
@@ -1518,16 +1664,7 @@ pub fn pack_eh_frame_sections(
             {
                 result.padded += 1;
             }
-            let mut new_relocs: Vec<_> = relocs
-                .iter()
-                .filter_map(|r| {
-                    let offset = compacted.map_offset(r.offset as usize)?;
-                    let mut r2 = r.clone();
-                    r2.offset = offset as u64;
-                    Some(r2)
-                })
-                .collect();
-            new_relocs.sort_by_key(|r| r.offset);
+            let new_relocs = compacted.remap_relocations(&reloc_index);
             sections[sec_idx].size = buf.len() as u64;
             section_data[sec_idx] = crate::backend::linker_common::SectionData::owned(buf);
             if sec_idx < relocations.len() {
@@ -1996,6 +2133,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn sdata4_relative_covers_signed_boundaries_without_u64_wraparound() {
+        assert_eq!(sdata4_relative(0, 0), Some(0));
+        assert_eq!(sdata4_relative(i32::MAX as u64, 0), Some(i32::MAX));
+        assert_eq!(sdata4_relative((i32::MAX as u64) + 1, 0), None);
+        assert_eq!(sdata4_relative(0, i32::MAX as u64), Some(-i32::MAX));
+        assert_eq!(sdata4_relative(0, (i32::MAX as u64) + 1), Some(i32::MIN));
+        assert_eq!(sdata4_relative(0, (i32::MAX as u64) + 2), None);
+        assert_eq!(sdata4_relative(u64::MAX, u64::MAX - 1), Some(1));
+        assert_eq!(sdata4_relative(u64::MAX - 1, u64::MAX), Some(-1));
+        assert_eq!(sdata4_relative(0, u64::MAX), None);
+    }
+
     /// The header's binary-search table is only usable if it is sorted by
     /// initial_location -- the unwinder does a binary search over it. The
     /// synthetic input above is deliberately emitted in *descending* order.
@@ -2232,6 +2382,127 @@ mod tests {
             i32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]),
             2,
             "header table lists only surviving FDEs"
+        );
+    }
+
+    #[test]
+    fn prune_dead_fdes_handles_unsorted_duplicate_relocations_stably() {
+        use crate::backend::linker_common::{
+            Elf64Object, Elf64Rela, Elf64Section, Elf64Symbol, SectionData,
+        };
+        use crate::common::fx_hash::FxHashSet;
+
+        let eh = synth_eh_frame(2, PCREL_SDATA4);
+        let records = scan_eh_frame_records(&eh);
+        let fde1 = records[1].iloc_offset.unwrap() as u64;
+        let fde2 = records[2].iloc_offset.unwrap() as u64;
+        let sections = vec![
+            Elf64Section {
+                name_idx: 0,
+                name: String::new(),
+                sh_type: 0,
+                flags: 0,
+                addr: 0,
+                offset: 0,
+                size: 0,
+                link: 0,
+                info: 0,
+                addralign: 0,
+                entsize: 0,
+            },
+            Elf64Section {
+                name_idx: 0,
+                name: ".text.dead".into(),
+                sh_type: 1,
+                flags: 0x6,
+                addr: 0,
+                offset: 0,
+                size: 1,
+                link: 0,
+                info: 0,
+                addralign: 1,
+                entsize: 0,
+            },
+            Elf64Section {
+                name_idx: 0,
+                name: ".text.live".into(),
+                sh_type: 1,
+                flags: 0x6,
+                addr: 0,
+                offset: 0,
+                size: 1,
+                link: 0,
+                info: 0,
+                addralign: 1,
+                entsize: 0,
+            },
+            Elf64Section {
+                name_idx: 0,
+                name: ".eh_frame".into(),
+                sh_type: 1,
+                flags: 0x2,
+                addr: 0,
+                offset: 0,
+                size: eh.len() as u64,
+                link: 0,
+                info: 0,
+                addralign: 8,
+                entsize: 0,
+            },
+        ];
+        let symbol = |name: &str, shndx| Elf64Symbol {
+            name_idx: 0,
+            name: name.into(),
+            info: 0x10,
+            other: 0,
+            shndx,
+            value: 0,
+            size: 0,
+        };
+        let reloc = |offset, sym_idx| Elf64Rela {
+            offset,
+            sym_idx,
+            rela_type: 2,
+            addend: 0,
+        };
+        let mut objects = vec![Elf64Object {
+            sections,
+            symbols: vec![symbol("dead", 1), symbol("live", 2)],
+            section_data: vec![
+                SectionData::empty(),
+                SectionData::owned(vec![0xc3]),
+                SectionData::owned(vec![0xc3]),
+                SectionData::owned(eh),
+            ],
+            // Unsorted input, with two relocations at FDE 1's initial_location.
+            // As with the old linear find, the first relocation decides liveness.
+            relocations: vec![
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                vec![reloc(fde2, 1), reloc(fde1, 0), reloc(fde1, 1)],
+            ],
+            source_name: "<unsorted-relocs>".into(),
+            e_flags: 0,
+        }];
+        let mut dead = FxHashSet::default();
+        dead.insert((0, 1));
+
+        assert_eq!(prune_dead_fdes(&mut objects, &dead), 1);
+        let out_records = scan_eh_frame_records(&objects[0].section_data[3]);
+        assert_eq!(out_records.len(), 2, "CIE plus the live FDE");
+        assert!(out_records[1].is_fde);
+        let out_relocs = &objects[0].relocations[3];
+        assert_eq!(
+            out_relocs.len(),
+            1,
+            "both relocations in the pruned FDE are removed"
+        );
+        assert_eq!(out_relocs[0].sym_idx, 1);
+        assert_eq!(
+            out_relocs[0].offset,
+            out_records[1].iloc_offset.unwrap() as u64,
+            "the live relocation follows its compacted FDE"
         );
     }
 
@@ -2760,6 +3031,8 @@ mod tests {
             index.by_offset.is_some(),
             "unsorted relocations need one index"
         );
+        assert_eq!(index.first_at(8).map(|r| r.sym_idx), Some(2));
+        assert_eq!(index.first_at(9).map(|r| r.sym_idx), None);
         let mut got = Vec::new();
         index.for_each_in_range(8, 17, |offset, r| got.push((offset, r.sym_idx)));
         assert_eq!(got, [(8, 2), (8, 4), (16, 3)]);
@@ -2776,12 +3049,127 @@ mod tests {
             index.by_offset.is_none(),
             "sorted assembler output stays borrowed"
         );
+        assert_eq!(index.first_at(8).map(|r| r.sym_idx), Some(2));
+        assert_eq!(index.first_at(9).map(|r| r.sym_idx), None);
         let mut got = Vec::new();
         index.for_each_in_range(8, 17, |offset, r| got.push((offset, r.sym_idx)));
         assert_eq!(got, [(8, 2), (8, 4), (16, 3)]);
         let mut boundary_count = 0;
         index.for_each_in_range(17, 17, |_, _| boundary_count += 1);
         assert_eq!(boundary_count, 0, "empty ranges do not visit relocations");
+    }
+
+    #[test]
+    fn compacted_relocation_remap_matches_stable_reference_for_sorted_and_unsorted_input() {
+        use crate::backend::linker_common::Elf64Rela;
+
+        let reloc = |offset, sym_idx| Elf64Rela {
+            offset,
+            sym_idx,
+            rela_type: 2,
+            addend: 0,
+        };
+        let mut data = synth_eh_frame(3, PCREL_SDATA4);
+        let original_records = scan_eh_frame_records(&data);
+        let gap_start = original_records[2].end;
+        data.splice(gap_start..gap_start, 0u32.to_le_bytes());
+        let records = scan_eh_frame_records(&data);
+        assert_eq!(records.len(), 4);
+        let mut prune = vec![false; records.len()];
+        prune[2] = true;
+        let compacted = compact_eh_frame(&data, &records, &prune);
+
+        let fde1 = records[1].iloc_offset.unwrap() as u64;
+        let fde2 = records[2].iloc_offset.unwrap() as u64; // pruned
+        let gap = (records[3].start - 1) as u64; // after the pruned FDE
+        let fde3 = records[3].iloc_offset.unwrap() as u64;
+        assert!(
+            compacted.map_offset(gap as usize).unwrap()
+                > compacted.map_offset(fde3 as usize).unwrap(),
+            "preserving a malformed gap can make the remapped sequence decrease"
+        );
+        let mut sorted = vec![
+            reloc(8, 1),
+            reloc(fde1, 2),
+            reloc(fde1, 3), // duplicate offsets retain their input order
+            reloc(gap, 4),  // malformed gap offsets remain unchanged
+            reloc(fde2, 5),
+            reloc(fde3, 6),
+            reloc(data.len() as u64 + 7, 7),
+            reloc(u64::MAX, 8),
+        ];
+        sorted.sort_by_key(|r| r.offset);
+
+        let reference = |input: &[Elf64Rela]| {
+            let mut expected: Vec<_> = input
+                .iter()
+                .filter_map(|r| {
+                    let mut copy = r.clone();
+                    if let Ok(offset) = usize::try_from(r.offset) {
+                        let offset = compacted.map_offset(offset)?;
+                        copy.offset = u64::try_from(offset).unwrap();
+                    }
+                    Some(copy)
+                })
+                .collect();
+            expected.sort_by_key(|r| r.offset);
+            expected
+        };
+
+        let fields = |relocs: &[Elf64Rela]| {
+            relocs
+                .iter()
+                .map(|r| (r.offset, r.sym_idx, r.rela_type, r.addend))
+                .collect::<Vec<_>>()
+        };
+        let sorted_index = EhFrameRelocIndex::new(&sorted);
+        assert!(sorted_index.by_offset.is_none());
+        let got = compacted.remap_relocations(&sorted_index);
+        assert_eq!(fields(&got), fields(&reference(&sorted)));
+        assert!(got.windows(2).all(|pair| pair[0].offset <= pair[1].offset));
+        assert!(
+            got.iter().all(|r| r.sym_idx != 5),
+            "pruned FDE relocation survived"
+        );
+        assert_eq!(
+            got.last().unwrap().offset,
+            u64::MAX,
+            "wide offsets are preserved"
+        );
+
+        let unsorted: Vec<_> = sorted.iter().rev().cloned().collect();
+        let unsorted_index = EhFrameRelocIndex::new(&unsorted);
+        assert!(unsorted_index.by_offset.is_some());
+        let expected = reference(&unsorted);
+        let got = compacted.remap_relocations(&unsorted_index);
+        assert_eq!(
+            fields(&got),
+            fields(&expected),
+            "unsorted input preserves stable tie order"
+        );
+        assert!(got.windows(2).all(|pair| pair[0].offset <= pair[1].offset));
+    }
+
+    #[test]
+    fn cie_digest_collisions_still_compare_full_keys() {
+        use crate::common::fx_hash::FxHashMap;
+
+        let key = CieKey {
+            bytes: vec![1, 2, 3],
+            relocations: Vec::new(),
+            randomized_hash: 0x1234_5678,
+        };
+        let collision = CieKey {
+            bytes: vec![3, 2, 1],
+            relocations: Vec::new(),
+            randomized_hash: key.randomized_hash,
+        };
+        let mut map = FxHashMap::default();
+        map.insert(key.clone(), 7);
+
+        assert_ne!(key, collision);
+        assert_eq!(map.get(&key), Some(&7));
+        assert_eq!(map.get(&collision), None);
     }
 
     #[test]
