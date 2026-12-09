@@ -539,11 +539,11 @@ void * __lccc_simd512_i_vpternlogq512(long, __m512i __a, __m512i __b, __m512i __
 void * __lccc_simd512_i_vpalignr512(long, __m512i __a, __m512i __b);
 #define _mm512_alignr_epi8(__a, __b, __imm) __CCC_M512I_FROM_BUILTIN(__lccc_simd512_i_vpalignr512(__imm, __a, __b))
 
-/* AVX-512F VALIGNQ/VALIGND: the one-instruction forms behind
- * _mm512_alignr_epi64/_mm512_alignr_epi32 (vpalignr512 would need
- * AVX-512BW). The qword/dword count is the low 2/4 bits of the byte. */
-void * __lccc_simd512_i_valignq512(long, __m512i __a, __m512i __b);
 void * __lccc_simd512_i_valignd512(long, __m512i __a, __m512i __b);
+#define _mm512_alignr_epi32(__a, __b, __imm) __CCC_M512I_FROM_BUILTIN(__lccc_simd512_i_valignd512(__imm, __a, __b))
+
+void * __lccc_simd512_i_valignq512(long, __m512i __a, __m512i __b);
+#define _mm512_alignr_epi64(__a, __b, __imm) __CCC_M512I_FROM_BUILTIN(__lccc_simd512_i_valignq512(__imm, __a, __b))
 
 void * __lccc_simd512_i_vpclmulqdq512(long, __m512i __a, __m512i __b);
 #define _mm512_clmulepi64_epi128(__a, __b, __imm) __CCC_M512I_FROM_BUILTIN(__lccc_simd512_i_vpclmulqdq512(__imm, __a, __b))

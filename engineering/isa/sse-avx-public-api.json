@@ -13333,36 +13333,6 @@
     },
     {
       "arities": [
-        3
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "macro"
-      ],
-      "generic_helpers": [],
-      "header": "avx512fintrin.h",
-      "name": "_mm512_alignr_epi32",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
-        3
-      ],
-      "canonical_override": false,
-      "definitions": 1,
-      "forms": [
-        "macro"
-      ],
-      "generic_helpers": [],
-      "header": "avx512fintrin.h",
-      "name": "_mm512_alignr_epi64",
-      "raw_builtins": [],
-      "wrapper_dependencies": []
-    },
-    {
-      "arities": [
         2
       ],
       "canonical_override": false,
@@ -24744,6 +24714,40 @@
       ],
       "header": "lcccsimd.h",
       "name": "_mm512_adds_epu8",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [
+        "__lccc_simd512_i_valignd512"
+      ],
+      "header": "lcccsimd.h",
+      "name": "_mm512_alignr_epi32",
+      "raw_builtins": [],
+      "wrapper_dependencies": []
+    },
+    {
+      "arities": [
+        3
+      ],
+      "canonical_override": false,
+      "definitions": 1,
+      "forms": [
+        "macro"
+      ],
+      "generic_helpers": [
+        "__lccc_simd512_i_valignq512"
+      ],
+      "header": "lcccsimd.h",
+      "name": "_mm512_alignr_epi64",
       "raw_builtins": [],
       "wrapper_dependencies": []
     },

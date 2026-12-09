@@ -1942,21 +1942,9 @@ _mm512_mask_blend_epi64(__mmask8 __k, __m512i __a, __m512i __w)
     return (__m512i)((__w & __m) | (__a & ~__m));
 }
 
-/* VALIGND zmm: the 16 dwords of __a:__b (__a is the high half) shifted right
- * by n = imm & 15 dwords. Element i is __b[i+n] while i+n < 16, else
- * __a[i+n-16]. One AVX-512F `valignd` instruction: like GCC 16.2 the value
- * is encoded as the imm8 byte and the instruction counts its low four bits. */
-#define _mm512_alignr_epi32(__a, __b, __imm)                              \
-    __CCC_M512I_FROM_BUILTIN(                                             \
-        __lccc_simd512_i_valignd512((__imm), (__a), (__b)))
-
-/* VALIGNQ zmm: the same rotation over 8 qwords, n = imm & 7. Element i is
- * __b[i+n] while i+n < 8, else __a[i+n-8]. One AVX-512F `valignq`
- * instruction: like GCC 16.2 the value is encoded as the imm8 byte and the
- * instruction counts its low three bits. */
-#define _mm512_alignr_epi64(__a, __b, __imm)                              \
-    __CCC_M512I_FROM_BUILTIN(                                             \
-        __lccc_simd512_i_valignq512((__imm), (__a), (__b)))
+/* _mm512_alignr_epi32/64 are generated in lcccsimd.h (TRI_IMM512 table of
+ * scripts/gen_lcccsimd.py): one AVX-512F `valignd/valignq`, imm8 counts low
+ * four/three bits like GCC 16.2. */
 
 /* _mm512_mask_add_epi32: merge add result with __src under mask __k */
 static __inline__ __m512i __attribute__((__always_inline__))

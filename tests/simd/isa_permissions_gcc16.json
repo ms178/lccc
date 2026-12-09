@@ -234,6 +234,24 @@
       "note": "",
       "required_features": []
     },
+    "valignd512": {
+      "enforce": true,
+      "gcc_header": "avx512fintrin.h",
+      "intrinsic": "_mm512_alignr_epi32",
+      "note": "",
+      "required_features": [
+        "Avx512F"
+      ]
+    },
+    "valignq512": {
+      "enforce": true,
+      "gcc_header": "avx512fintrin.h",
+      "intrinsic": "_mm512_alignr_epi64",
+      "note": "",
+      "required_features": [
+        "Avx512F"
+      ]
+    },
     "vblendpd256": {
       "enforce": false,
       "gcc_header": "avxintrin.h",
@@ -1090,6 +1108,6 @@
   },
   "schema": 1,
   "source": "GCC 16.2.0 intrinsic headers (harness-cache-8 tag cache)",
-  "unique_mnemonics": 128,
-  "wrapper_pairs": 479
+  "unique_mnemonics": 130,
+  "wrapper_pairs": 481
 }
