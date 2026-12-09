@@ -3512,6 +3512,361 @@ mod tests {
         }
     }
 
+    /// The CFA rule an unwinder would apply at one location: a register plus
+    /// offset, or a DWARF expression.
+    #[derive(Debug, PartialEq)]
+    enum PltCfa {
+        Reg { reg: u64, offset: i64 },
+        Expr(Vec<u8>),
+    }
+
+    /// Interpreter state for one CIE/FDE pair.
+    struct CfaState {
+        cfa: PltCfa,
+        cfa_reg: u64,
+        ra_offset: Option<i64>,
+        loc: u64,
+    }
+
+    /// Run one CFA program. Returns `false` once an advance would pass
+    /// `target`, leaving the state as it applies at `target`. This is a
+    /// minimal DWARF interpreter covering exactly the opcodes the PLT generator
+    /// emits; any other opcode panics, so a generator change cannot be
+    /// silently mis-modelled.
+    fn run_cfa_program(
+        program: &[u8],
+        data_align: i64,
+        ra_column: u64,
+        target: u64,
+        state: &mut CfaState,
+    ) -> bool {
+        let mut i = 0;
+        while i < program.len() {
+            let op = program[i];
+            i += 1;
+            match op >> 6 {
+                1 => {
+                    // DW_CFA_advance_loc, code alignment factor 1
+                    let next = state.loc + u64::from(op & 0x3f);
+                    if next > target {
+                        return false;
+                    }
+                    state.loc = next;
+                }
+                2 => {
+                    // DW_CFA_offset
+                    let (factored, n) = read_uleb128(program, i).unwrap();
+                    i += n;
+                    if u64::from(op & 0x3f) == ra_column {
+                        state.ra_offset = Some(factored as i64 * data_align);
+                    }
+                }
+                _ => match op {
+                    0x00 => {} // DW_CFA_nop
+                    0x0c => {
+                        // DW_CFA_def_cfa
+                        let (reg, n) = read_uleb128(program, i).unwrap();
+                        i += n;
+                        let (offset, n) = read_uleb128(program, i).unwrap();
+                        i += n;
+                        state.cfa_reg = reg;
+                        state.cfa = PltCfa::Reg {
+                            reg,
+                            offset: offset as i64,
+                        };
+                    }
+                    0x0e => {
+                        // DW_CFA_def_cfa_offset
+                        let (offset, n) = read_uleb128(program, i).unwrap();
+                        i += n;
+                        state.cfa = PltCfa::Reg {
+                            reg: state.cfa_reg,
+                            offset: offset as i64,
+                        };
+                    }
+                    0x0f => {
+                        // DW_CFA_def_cfa_expression
+                        let (len, n) = read_uleb128(program, i).unwrap();
+                        i += n;
+                        let end = i + len as usize;
+                        state.cfa = PltCfa::Expr(program[i..end].to_vec());
+                        i = end;
+                    }
+                    other => panic!("unsupported DW_CFA opcode {other:#x}"),
+                },
+            }
+        }
+        true
+    }
+
+    /// CFA and return-address rule in force at `target` for the record pair
+    /// (`cie_start`, `fde_start`). The CIE program must not advance.
+    fn plt_cfa_at(
+        data: &[u8],
+        cie_start: usize,
+        fde_start: usize,
+        target: u64,
+    ) -> (PltCfa, Option<i64>) {
+        // CIE: length, CIE_id, version, augmentation, code/data alignment,
+        // return-address column, augmentation data, then the CFA program.
+        let cie_end = cie_start + 4 + read_u32_le(data, cie_start) as usize;
+        let mut pos = cie_start + 8;
+        assert_eq!(data[pos], 1, "CIE version");
+        pos += 1;
+        assert_eq!(&data[pos..pos + 3], b"zR\0", "augmentation string");
+        pos += 3;
+        let (_code_align, n) = read_uleb128(data, pos).unwrap();
+        pos += n;
+        let (data_align, n) = read_sleb128(data, pos).unwrap();
+        pos += n;
+        let (ra_column, n) = read_uleb128(data, pos).unwrap();
+        pos += n;
+        let (aug_len, n) = read_uleb128(data, pos).unwrap();
+        pos += n + aug_len as usize;
+
+        let mut state = CfaState {
+            cfa: PltCfa::Reg {
+                reg: u64::MAX,
+                offset: 0,
+            },
+            cfa_reg: u64::MAX,
+            ra_offset: None,
+            loc: 0,
+        };
+        assert!(
+            run_cfa_program(&data[pos..cie_end], data_align, ra_column, 0, &mut state),
+            "CIE program advances"
+        );
+
+        // FDE: length, CIE_pointer, initial_location, address_range, then the
+        // augmentation data (none for the PLT) and the CFA program.
+        let fde_end = fde_start + 4 + read_u32_le(data, fde_start) as usize;
+        let mut pos = fde_start + 16;
+        let (aug_len, n) = read_uleb128(data, pos).unwrap();
+        assert_eq!(aug_len, 0, "PLT FDE has no augmentation data");
+        pos += n;
+        state.loc = 0;
+        run_cfa_program(
+            &data[pos..fde_end],
+            data_align,
+            ra_column,
+            target,
+            &mut state,
+        );
+        (state.cfa, state.ra_offset)
+    }
+
+    /// Randomized differential test of the x86 PLT FDE generator. Each section
+    /// mixes compatible CIEs (with trailing-nop padding), incompatible CIEs
+    /// (wrong FDE encoding, wrong data alignment) and FDEs. Checked per case:
+    ///   * the reservation reuses an input CIE exactly when a compatible one exists;
+    ///   * input bytes are preserved and the terminator stays last;
+    ///   * the new FDE's pc decodes to the PLT address and its range to its size;
+    ///   * its CIE is a reused input CIE or a byte-exact generated one;
+    ///   * the CFA rules an unwinder would apply at each location match the
+    ///     PLT0 stack layout, for both bitnesses.
+    #[test]
+    fn x86_plt_fde_random_placement_matches_reference() {
+        let mut seed = 0x3c6e_f372_fe94_f82bu64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for case in 0..512u32 {
+            let is_64bit = case % 2 == 0;
+            let data_align: i64 = if is_64bit { -8 } else { -4 };
+            let mut section = Vec::new();
+            let mut canonical_seen = false;
+            for _ in 0..next() % 4 {
+                let mut cies = Vec::new();
+                for _ in 0..next() % 4 {
+                    let mut cie = x86_plt_cie_record(is_64bit);
+                    match next() % 3 {
+                        0 => {
+                            canonical_seen = true;
+                            // Trailing DW_CFA_nops must not defeat reuse.
+                            let pad = [0usize, 1, 4, 7][(next() % 4) as usize];
+                            cie.extend(std::iter::repeat_n(0u8, pad));
+                        }
+                        1 => cie[16] = 0x03, // absolute udata4 FDE encoding
+                        _ => cie[13] = if is_64bit { 0x7c } else { 0x78 }, // wrong data alignment
+                    }
+                    let len = (cie.len() - 4) as u32;
+                    cie[..4].copy_from_slice(&len.to_le_bytes());
+                    cies.push(section.len());
+                    section.extend_from_slice(&cie);
+                }
+                for _ in 0..next() % 3 {
+                    let Some(&cie) = cies.get((next() % cies.len().max(1) as u64) as usize) else {
+                        break;
+                    };
+                    let start = section.len();
+                    section.extend_from_slice(&[0; 4]); // length, patched below
+                    section.extend_from_slice(&((start + 4 - cie) as u32).to_le_bytes());
+                    section.extend_from_slice(&0u32.to_le_bytes()); // pc, RELA convention
+                    section.extend_from_slice(&(next() as u32).to_le_bytes());
+                    section.push(0); // augmentation data length
+                    while section.len() % 8 != 0 {
+                        section.push(0);
+                    }
+                    let len = (section.len() - start - 4) as u32;
+                    section[start..start + 4].copy_from_slice(&len.to_le_bytes());
+                }
+            }
+            if section.is_empty() {
+                // The generator needs an input record to anchor the FDE.
+                let mut cie = x86_plt_cie_record(is_64bit);
+                cie[16] = 0x03;
+                section.extend_from_slice(&cie);
+            }
+            let input_records = scan_eh_frame_records(&section);
+            let insert = input_records.last().unwrap().end;
+            section.extend_from_slice(&0u32.to_le_bytes()); // crtend terminator
+            let original_size = section.len();
+
+            let reservation = x86_plt_fde_reservation_size(
+                std::iter::once(section.as_slice()),
+                original_size as u64,
+                is_64bit,
+            );
+            let expected_reservation = if canonical_seen {
+                X86_PLT_FDE_SIZE
+            } else {
+                X86_PLT_EH_FRAME_SIZE
+            };
+            assert_eq!(
+                reservation, expected_reservation,
+                "case {case}: reuse decision"
+            );
+
+            let eh_vaddr = 0x40_0000u64 + (next() % 4096) * 4;
+            let displacement = (next() % (1 << 20)) as i64 - (1 << 19);
+            let plt_vaddr = (eh_vaddr as i64 + displacement) as u64;
+            let plt_size = 16 * (1 + next() % 64);
+            let mut buf = section.clone();
+            buf.resize(original_size + reservation, 0);
+            append_x86_plt_fde(
+                &mut buf,
+                original_size,
+                eh_vaddr,
+                plt_vaddr,
+                plt_size,
+                is_64bit,
+            )
+            .unwrap_or_else(|e| panic!("case {case}: {e}"));
+
+            let reserved_end = insert + reservation;
+            assert_eq!(
+                buf[..insert],
+                section[..insert],
+                "case {case}: prefix changed"
+            );
+            assert_eq!(
+                buf[reserved_end..],
+                section[insert..original_size],
+                "case {case}: tail not moved intact"
+            );
+
+            let records = scan_eh_frame_records(&buf);
+            let new_records: Vec<_> = records.iter().filter(|r| r.start >= insert).collect();
+            let mut fdes = new_records.iter().filter(|r| r.is_fde);
+            let fde = *fdes
+                .next()
+                .unwrap_or_else(|| panic!("case {case}: no new FDE"));
+            assert!(fdes.next().is_none(), "case {case}: more than one new FDE");
+            assert_eq!(
+                new_records.len(),
+                if canonical_seen { 1 } else { 2 },
+                "case {case}: new record count"
+            );
+            assert_eq!(
+                records.len() - new_records.len(),
+                input_records.len(),
+                "case {case}"
+            );
+
+            let iloc = fde.iloc_offset.unwrap();
+            let value = i32::from_le_bytes(buf[iloc..iloc + 4].try_into().unwrap());
+            assert_eq!(
+                (eh_vaddr as i64 + iloc as i64 + i64::from(value)) as u64,
+                plt_vaddr,
+                "case {case}: pc of the PLT FDE"
+            );
+            assert_eq!(
+                u32::from_le_bytes(buf[iloc + 4..iloc + 8].try_into().unwrap()) as u64,
+                plt_size,
+                "case {case}: address range"
+            );
+
+            let cie = fde.id_offset - read_u32_le(&buf, fde.id_offset) as usize;
+            let canonical = x86_plt_cie_record(is_64bit);
+            if canonical_seen {
+                assert!(
+                    cie < insert,
+                    "case {case}: reused CIE must be an input record"
+                );
+                // Compare record bodies after the length word, bounded by the
+                // record's own length, so trailing padding is the only slack.
+                let record = records.iter().find(|r| r.start == cie).expect("CIE record");
+                assert_eq!(
+                    trim_cie_nop_padding(&buf[cie + 4..record.end]),
+                    trim_cie_nop_padding(&canonical[4..]),
+                    "case {case}: reused CIE is not the canonical PLT CIE"
+                );
+            } else {
+                assert_eq!(cie, insert, "case {case}: generated CIE position");
+                assert_eq!(
+                    &buf[cie..cie + canonical.len()],
+                    canonical.as_slice(),
+                    "case {case}"
+                );
+            }
+
+            // CFA rules as an unwinder computes them at PLT offsets 0, 5, 6,
+            // 15, 16 and beyond the PLT's end. PLT0 is `push; jmp`, so the CFA
+            // is rsp+16 until the second push, rsp+24 until the expression.
+            let (reg, offsets, expr): (u64, [i64; 2], Vec<u8>) = if is_64bit {
+                (
+                    7,
+                    [16, 24],
+                    vec![
+                        0x77, 0x08, 0x80, 0x00, 0x3f, 0x1a, 0x3b, 0x2a, 0x33, 0x24, 0x22,
+                    ],
+                )
+            } else {
+                (
+                    4,
+                    [8, 12],
+                    vec![
+                        0x74, 0x04, 0x78, 0x00, 0x3f, 0x1a, 0x3b, 0x2a, 0x32, 0x24, 0x22,
+                    ],
+                )
+            };
+            for loc in [0u64, 5, 6, 15, 16, 1000] {
+                let (cfa, ra) = plt_cfa_at(&buf, cie, fde.start, loc);
+                let want = match loc {
+                    0..=5 => PltCfa::Reg {
+                        reg,
+                        offset: offsets[0],
+                    },
+                    6..=15 => PltCfa::Reg {
+                        reg,
+                        offset: offsets[1],
+                    },
+                    _ => PltCfa::Expr(expr.clone()),
+                };
+                assert_eq!(cfa, want, "case {case}: CFA at loc {loc}");
+                assert_eq!(
+                    ra,
+                    Some(data_align),
+                    "case {case}: return address at loc {loc}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn cie_digest_collisions_still_compare_full_keys() {
         use crate::common::fx_hash::FxHashMap;
