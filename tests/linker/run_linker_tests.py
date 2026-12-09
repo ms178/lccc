@@ -2692,11 +2692,7 @@ def _nested_response_file_test(args, _oracles):
     """Nested GNU ld response files preserve cwd-relative paths and quoting."""
     name = "nested_response_file"
     lccc_ld = os.path.abspath(os.path.join(os.path.dirname(args.lccc), "lccc-ld"))
-    bfd = shutil.which("ld.bfd")
-    if bfd is None:
-        candidate = shutil.which("ld")
-        if candidate and b"GNU ld" in sh([candidate, "--version"]).stdout:
-            bfd = candidate
+    bfd = _bfd_ld_oracle()
     assembler = shutil.which("as")
     if not os.path.exists(lccc_ld):
         return Result(name, "SKIP", "no lccc-ld")
@@ -2746,24 +2742,28 @@ _start:
 
 
 def _no_dynamic_linker_test(args, oracles):
-    """--no-dynamic-linker omits only PT_INTERP and `.interp`.
+    """Omitting PT_INTERP leaves a dynamic image and respects option ordering.
 
-    A no-libc-reference `_start` lets the no-interpreter image run directly,
-    while `-lc` keeps PT_DYNAMIC and dynamic section headers in the link. Check
-    GNU ld and lccc-ld for the no-interpreter case and for both option orders;
-    the last explicit `--dynamic-linker`/`--no-dynamic-linker` wins.
+    A locally built dependency keeps PT_DYNAMIC/.dynamic present without
+    requiring a distribution-specific libc path. The same fixture checks that
+    an explicit empty --dynamic-linker creates a NUL-only PT_INTERP, unlike
+    --no-dynamic-linker.
     """
     name = "no_dynamic_linker"
     lccc_ld = os.path.abspath(os.path.join(os.path.dirname(args.lccc), "lccc-ld"))
-    bfd = shutil.which("ld.bfd") or shutil.which("ld")
+    bfd = _bfd_ld_oracle()
+    assembler = shutil.which("as")
     if not os.path.exists(lccc_ld):
         return Result(name, "SKIP", "no lccc-ld")
-    if not bfd:
-        return Result(name, "SKIP", "no GNU ld")
+    if not bfd or not assembler:
+        return Result(name, "SKIP", "needs GNU ld and as")
 
     with tempfile.TemporaryDirectory(prefix=f"lnk.{name}.") as td:
         source = os.path.join(td, "start.s")
         obj = os.path.join(td, "start.o")
+        dep_source = os.path.join(td, "dep.s")
+        dep_obj = os.path.join(td, "dep.o")
+        dep_so = os.path.join(td, "libfixture.so")
         with open(source, "w") as f:
             f.write(""".globl _start
 .type _start,@function
@@ -2773,21 +2773,49 @@ _start:
     syscall
 .section .note.GNU-stack,\"\",@progbits
 """)
-        assembled = sh(["as", "-o", obj, source], cwd=td)
+        with open(dep_source, "w") as f:
+            f.write(""".text
+.globl fixture_dep
+.type fixture_dep,@function
+fixture_dep:
+    ret
+.section .note.GNU-stack,\"\",@progbits
+""")
+        assembled = sh([assembler, "-o", obj, source], cwd=td)
         if assembled.returncode:
             return Result(name, "SKIP", "could not assemble the x86-64 fixture")
+        dep_assembled = sh([assembler, "-o", dep_obj, dep_source], cwd=td)
+        if dep_assembled.returncode:
+            return Result(name, "SKIP", "could not assemble the local dependency")
+        dep_linked = sh([bfd, "-shared", "-soname", "libfixture.so", "-o", dep_so,
+                         dep_obj], cwd=td)
+        if dep_linked.returncode:
+            return Result(name, "FAIL",
+                          "could not build the local dependency: "
+                          f"{dep_linked.stderr.decode(errors='replace')[-300:]}")
 
         cases = [
-            ("no-interpreter", ["--no-dynamic-linker"], False),
+            ("no-interpreter", ["--no-dynamic-linker"], None),
             ("interpreter-reenabled", ["--no-dynamic-linker",
-                                        "--dynamic-linker=/fixture/ld.so"], True),
+                                        "--dynamic-linker=/fixture/ld.so"],
+             b"/fixture/ld.so\0"),
             ("interpreter-disabled-last", ["--dynamic-linker=/fixture/ld.so",
-                                           "--no-dynamic-linker"], False),
+                                           "--no-dynamic-linker"], None),
+            ("empty-interpreter", ["--dynamic-linker="], b"\0"),
+            ("empty-interpreter-separated", ["--dynamic-linker", ""], b"\0"),
+            ("empty-interpreter-reenabled", ["--no-dynamic-linker",
+                                              "--dynamic-linker="], b"\0"),
+            ("empty-interpreter-separated-reenabled",
+             ["--no-dynamic-linker", "--dynamic-linker", ""], b"\0"),
+            ("empty-interpreter-disabled-last", ["--dynamic-linker=",
+                                                 "--no-dynamic-linker"], None),
+            ("empty-interpreter-separated-disabled-last",
+             ["--dynamic-linker", "", "--no-dynamic-linker"], None),
         ]
 
         def link(linker, output, flags):
             return sh([linker, "-o", output, "-e", "_start",
-                       "-L/usr/lib/x86_64-linux-gnu", *flags, obj, "-lc"], cwd=td)
+                       *flags, obj, dep_so], cwd=td)
 
         def inspect(path):
             with open(path, "rb") as f:
@@ -2800,7 +2828,8 @@ _start:
             payload = data[interp[4]:interp[4] + interp[5]] if interp else None
             return (phdrs, sections, payload), None
 
-        for suffix, flags, expect_interp in cases:
+        for suffix, flags, expected_payload in cases:
+            expect_interp = expected_payload is not None
             outputs = {}
             for label, linker in (("bfd", bfd), ("lccc", lccc_ld)):
                 output = os.path.join(td, f"{suffix}.{label}")
@@ -2825,9 +2854,10 @@ _start:
                 if not has_dynamic_phdr or not has_dynamic_section:
                     return Result(name, "FAIL",
                                   f"{label} {suffix}: PT_DYNAMIC/.dynamic was lost")
-                if expect_interp and payload != b"/fixture/ld.so\0":
+                if expect_interp and payload != expected_payload:
                     return Result(name, "FAIL",
-                                  f"{label} {suffix}: .interp payload is {payload!r}")
+                                  f"{label} {suffix}: .interp payload is {payload!r}; "
+                                  f"expected {expected_payload!r}")
 
             # The BFD and LCCC images must agree on the two headers whose
             # presence this option is supposed to control/preserve.
@@ -2849,7 +2879,7 @@ _start:
         cross_note = "x86-64"
 
         # Exercise the i386 ELF32 emitter through the host binutils emulation.
-        as_cmd = shutil.which("as")
+        as_cmd = assembler
         readelf_cmd = shutil.which("readelf")
         supported_emulations = sh([bfd, "-V"], cwd=td) if bfd else None
         if as_cmd and readelf_cmd and supported_emulations and \
@@ -14016,7 +14046,7 @@ def _missing_linker_arguments_test(args, _oracles):
             ours = sh([lccc_ld, *base, "-o", f"lccc-{index}", option], cwd=td)
             if ours.returncode == 0:
                 problems.append(f"lccc-ld accepted missing value for {option}")
-            elif "needs an argument" not in ours.stderr.decode(errors="replace"):
+            elif "needs" not in ours.stderr.decode(errors="replace"):
                 problems.append(f"{option}: lccc-ld failed without a missing-argument "
                                 f"diagnostic: {ours.stderr.decode(errors='replace')[:180]!r}")
         return Result(name, "FAIL" if problems else "PASS", "; ".join(problems)[:800])

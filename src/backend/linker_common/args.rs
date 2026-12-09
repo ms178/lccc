@@ -81,6 +81,9 @@ pub struct LinkerArgs {
     /// silently hard-wiring `/lib64/ld-linux-x86-64.so.2` makes an otherwise
     /// valid binary execute against the wrong libc.
     pub dynamic_linker: Option<String>,
+    /// Whether a `--dynamic-linker` spelling was seen without any operand.
+    /// An explicit empty operand is distinct: GNU ld emits a NUL-only PT_INTERP.
+    pub dynamic_linker_missing_argument: bool,
     /// Omit PT_INTERP while retaining dynamic tables and relocations
     /// (`--no-dynamic-linker`).  A later `--dynamic-linker` re-enables the
     /// interpreter, matching GNU ld's command-line ordering.
@@ -268,27 +271,46 @@ impl LinkerArgs {
         }
     }
 
+    fn validate_dynamic_linker(&self) -> Result<(), String> {
+        if self.dynamic_linker_missing_argument {
+            return Err("--dynamic-linker needs an argument".into());
+        }
+        if self
+            .dynamic_linker
+            .as_deref()
+            .is_some_and(|path| path.as_bytes().contains(&0))
+        {
+            return Err("invalid --dynamic-linker path".into());
+        }
+        Ok(())
+    }
+
     /// The interpreter bytes for a dynamic executable, or `None` when
     /// `--no-dynamic-linker` suppresses PT_INTERP. `default` is the target ABI
     /// path including its trailing NUL; a user-selected path gets one here.
     pub fn requested_interpreter(&self, default: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        // Validate every occurrence even when a later --no-dynamic-linker
+        // suppresses the segment: an invalid earlier option must not become a
+        // silent no-op merely because of the final interpreter state.
+        self.validate_dynamic_linker()?;
         if self.no_dynamic_linker {
             return Ok(None);
         }
         let Some(path) = self.dynamic_linker.as_deref() else {
             return Ok(Some(default.to_vec()));
         };
-        if path.is_empty() || path.as_bytes().contains(&0) {
-            return Err("invalid --dynamic-linker path".into());
-        }
+        // Appending the terminator also handles an explicitly empty value:
+        // BFD emits a one-byte NUL .interp/PT_INTERP for `--dynamic-linker=`,
+        // which is distinct from omitting the segment with --no-dynamic-linker.
         let mut bytes = path.as_bytes().to_vec();
         bytes.push(0);
         Ok(Some(bytes))
     }
 
     /// Validate common option values (`--build-id`, `--image-base`, `-z max-page-size`
-    /// / `common-page-size`, and `--pack-dyn-relocs`).
+    /// / `common-page-size`, `--pack-dyn-relocs`, and the dynamic-linker path).
     pub fn validate_common_options(&self) -> Result<(), String> {
+        self.validate_dynamic_linker()?;
         let _ = self.resolved_build_id_style()?;
         if let Some(bad) = &self.image_base_invalid {
             return Err(format!("invalid --image-base address '{bad}'"));
@@ -1324,18 +1346,17 @@ pub fn parse_linker_args(user_args: &[String]) -> LinkerArgs {
         } else if arg == "--no-dynamic-linker" {
             result.no_dynamic_linker = true;
         } else if let Some(v) = arg.strip_prefix("--dynamic-linker=") {
-            if !v.is_empty() {
-                result.dynamic_linker = Some(v.to_string());
-                result.no_dynamic_linker = false;
-            }
+            result.dynamic_linker = Some(v.to_string());
+            result.no_dynamic_linker = false;
         } else if arg == "--dynamic-linker" || arg == "-dynamic-linker" || arg == "-I" {
             if i + 1 < args.len() {
                 i += 1;
-                if !args[i].is_empty() {
-                    result.dynamic_linker = Some(args[i].to_string());
-                    result.no_dynamic_linker = false;
-                }
+                result.dynamic_linker = Some(args[i].to_string());
+            } else {
+                result.dynamic_linker = Some(String::new());
+                result.dynamic_linker_missing_argument = true;
             }
+            result.no_dynamic_linker = false;
         } else if arg == "-static" {
             result.is_static = true;
             pos.apply(arg, &mut pos_stack);
@@ -1406,23 +1427,20 @@ pub fn parse_linker_args(user_args: &[String]) -> LinkerArgs {
                 } else if part == "--export-dynamic" || part == "-export-dynamic" || part == "-E" {
                     result.export_dynamic = true;
                 } else if let Some(v) = part.strip_prefix("--dynamic-linker=") {
-                    if !v.is_empty() {
-                        result.dynamic_linker = Some(v.to_string());
-                        result.no_dynamic_linker = false;
-                    }
+                    result.dynamic_linker = Some(v.to_string());
+                    result.no_dynamic_linker = false;
                 } else if let Some(v) = part.strip_prefix("-dynamic-linker=") {
-                    if !v.is_empty() {
-                        result.dynamic_linker = Some(v.to_string());
-                        result.no_dynamic_linker = false;
-                    }
-                } else if (part == "--dynamic-linker" || part == "-dynamic-linker" || part == "-I")
-                    && j + 1 < parts.len()
-                {
-                    j += 1;
-                    if !parts[j].is_empty() {
+                    result.dynamic_linker = Some(v.to_string());
+                    result.no_dynamic_linker = false;
+                } else if part == "--dynamic-linker" || part == "-dynamic-linker" || part == "-I" {
+                    if j + 1 < parts.len() {
+                        j += 1;
                         result.dynamic_linker = Some(parts[j].to_string());
-                        result.no_dynamic_linker = false;
+                    } else {
+                        result.dynamic_linker = Some(String::new());
+                        result.dynamic_linker_missing_argument = true;
                     }
+                    result.no_dynamic_linker = false;
                 } else if part.starts_with("-rpath-link") || part.starts_with("--rpath-link") {
                     // `-rpath-link DIR` only tells the linker where to find
                     // the DT_NEEDED dependencies of input shared objects.
@@ -1796,6 +1814,19 @@ mod map_arg_tests {
         let default = b"/target/ld.so\0";
         for (argv, expected) in [
             (vec!["--no-dynamic-linker"], None),
+            (vec!["--dynamic-linker="], Some(b"\0".as_slice())),
+            (
+                vec!["--no-dynamic-linker", "--dynamic-linker="],
+                Some(b"\0".as_slice()),
+            ),
+            (vec!["--dynamic-linker=", "--no-dynamic-linker"], None),
+            (vec!["--dynamic-linker", ""], Some(b"\0".as_slice())),
+            (vec!["-Wl,--dynamic-linker="], Some(b"\0".as_slice())),
+            (vec!["-Wl,--dynamic-linker,"], Some(b"\0".as_slice())),
+            (
+                vec!["-Wl,--no-dynamic-linker,--dynamic-linker,"],
+                Some(b"\0".as_slice()),
+            ),
             (
                 vec!["--no-dynamic-linker", "--dynamic-linker=/tmp/ld.so"],
                 Some(b"/tmp/ld.so\0".as_slice()),
@@ -1824,6 +1855,30 @@ mod map_arg_tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn missing_or_nul_dynamic_linker_values_are_not_hidden_by_no_dynamic_linker() {
+        let default = b"/target/ld.so\0";
+        for argv in [
+            vec!["--dynamic-linker"],
+            vec!["--no-dynamic-linker", "--dynamic-linker"],
+            vec!["-Wl,--dynamic-linker"],
+            vec!["-Wl,--no-dynamic-linker,--dynamic-linker"],
+            vec!["--dynamic-linker=/tmp/ld\0.so", "--no-dynamic-linker"],
+            vec!["-Wl,--dynamic-linker=/tmp/ld\0.so,--no-dynamic-linker"],
+        ] {
+            let argv = argv.into_iter().map(str::to_string).collect::<Vec<_>>();
+            let parsed = parse_linker_args(&argv);
+            assert!(
+                parsed.validate_common_options().is_err(),
+                "validation accepted argv={argv:?}"
+            );
+            assert!(
+                parsed.requested_interpreter(default).is_err(),
+                "interpreter selection accepted argv={argv:?}"
+            );
+        }
     }
 
     #[test]
