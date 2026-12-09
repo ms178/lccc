@@ -5565,3 +5565,228 @@ mod tests {
         assert_eq!((again.reads, again.writes), (typed.reads, typed.writes));
     }
 }
+
+#[cfg(test)]
+mod postorder_tests {
+    use super::{PostorderScratch, backward_postorder};
+
+    /// Deterministic xorshift64: the random graphs reproduce exactly.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    /// Exit marker in an adjacency list: a successor that is no node.
+    const EXIT: usize = usize::MAX;
+
+    /// Flatten `adj` into the `(ranges, flat)` form the solver takes.
+    fn flatten(adj: &[Vec<usize>]) -> (Vec<(usize, usize)>, Vec<usize>) {
+        let mut ranges = Vec::with_capacity(adj.len());
+        let mut flat = Vec::new();
+        for edges in adj {
+            let first = flat.len();
+            flat.extend_from_slice(edges);
+            ranges.push((first, flat.len()));
+        }
+        (ranges, flat)
+    }
+
+    /// The postorder over the nodes `valid` admits.
+    fn order_of(adj: &[Vec<usize>], valid: impl Fn(usize) -> bool) -> Vec<usize> {
+        let (ranges, flat) = flatten(adj);
+        let mut scratch = PostorderScratch::default();
+        backward_postorder(adj.len(), 0, valid, &ranges, &flat, &mut scratch);
+        scratch.order.clone()
+    }
+
+    /// Every valid node appears exactly once.
+    fn assert_permutation_of_valid(order: &[usize], n: usize, valid: impl Fn(usize) -> bool) {
+        let mut seen = vec![0u32; n];
+        for &p in order {
+            assert!(valid(p), "invalid node {p} was ordered");
+            seen[p] += 1;
+        }
+        for p in 0..n {
+            let want = u32::from(valid(p));
+            assert_eq!(seen[p], want, "node {p} appears {} times", seen[p]);
+        }
+    }
+
+    /// Every edge between two valid nodes that is not on a cycle goes from a
+    /// later position to an earlier one. On a DAG that is every edge.
+    fn assert_successors_first(adj: &[Vec<usize>], order: &[usize]) {
+        let mut pos = vec![usize::MAX; adj.len()];
+        for (i, &p) in order.iter().enumerate() {
+            pos[p] = i;
+        }
+        for (p, edges) in adj.iter().enumerate() {
+            if pos[p] == usize::MAX {
+                continue;
+            }
+            for &q in edges {
+                if q == EXIT || pos[q] == usize::MAX {
+                    continue;
+                }
+                assert!(pos[q] < pos[p], "successor {q} of {p} is ordered after it: {order:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn chain_lists_successors_first() {
+        let adj = vec![vec![1], vec![2], vec![3], vec![]];
+        assert_eq!(order_of(&adj, |_| true), vec![3, 2, 1, 0]);
+    }
+
+    /// The `-O0` shape: the entry branches forward to a block laid out late and
+    /// that block joins back to an early one. Textual reverse order would need
+    /// a round per block; postorder lists the join first.
+    #[test]
+    fn diamond_with_backward_layout() {
+        // 0 -> {3, 1}; 3 -> 2; 1 -> 2; 2 -> exit
+        let adj = vec![vec![3, 1], vec![2], vec![EXIT], vec![2]];
+        let order = order_of(&adj, |_| true);
+        assert_permutation_of_valid(&order, adj.len(), |_| true);
+        assert_successors_first(&adj, &order);
+        assert_eq!(order.last(), Some(&0));
+    }
+
+    #[test]
+    fn invalid_nodes_are_skipped_and_their_edges_ignored() {
+        // 1 is not a node: edges into it must not be followed or ordered.
+        let adj = vec![vec![1, 2], vec![3], vec![3], vec![]];
+        let valid = |p: usize| p != 1;
+        let order = order_of(&adj, valid);
+        assert_permutation_of_valid(&order, adj.len(), valid);
+        assert_successors_first(&adj, &order);
+    }
+
+    #[test]
+    fn exit_and_out_of_range_successors_are_ignored() {
+        // 0 -> {exit, 1}; 1 -> 15 (no such node); 2 is a root of its own.
+        // Roots are taken in position order, so 0's subtree comes first.
+        let adj = vec![vec![EXIT, 1], vec![15], vec![]];
+        let order = order_of(&adj, |_| true);
+        assert_eq!(order, vec![1, 0, 2]);
+    }
+
+    #[test]
+    fn cycles_terminate_with_each_node_once() {
+        // 0 -> 1 -> 2 -> 1 (loop), 2 -> 3, plus a self loop on 3.
+        let adj = vec![vec![1], vec![2], vec![1, 3], vec![3]];
+        let order = order_of(&adj, |_| true);
+        assert_permutation_of_valid(&order, adj.len(), |_| true);
+    }
+
+    /// Random DAG with its node labels shuffled, so the textual order is
+    /// unrelated to the flow. Postorder must still list successors first,
+    /// and a backward solve must settle in at most two passes: one that
+    /// computes every value, one that finds no change.
+    #[test]
+    fn random_dags_with_shuffled_layout_settle_in_two_passes() {
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        for _ in 0..500 {
+            let n = 1 + rng.below(24);
+            // Edges only to higher-numbered nodes: acyclic by construction.
+            let mut dag: Vec<Vec<usize>> = vec![Vec::new(); n];
+            for p in 0..n {
+                for _ in 0..rng.below(3) {
+                    if p + 1 < n {
+                        let q = p + 1 + rng.below(n - p - 1);
+                        dag[p].push(q);
+                    }
+                }
+                if rng.below(4) == 0 {
+                    dag[p].push(EXIT);
+                }
+            }
+            // Shuffle labels: node `old` gets label `perm[old]`.
+            let mut perm: Vec<usize> = (0..n).collect();
+            for i in (1..n).rev() {
+                perm.swap(i, rng.below(i + 1));
+            }
+            let mut adj = vec![Vec::new(); n];
+            for (old, edges) in dag.iter().enumerate() {
+                adj[perm[old]] = edges
+                    .iter()
+                    .map(|&q| if q == EXIT { EXIT } else { perm[q] })
+                    .collect();
+            }
+            let order = order_of(&adj, |_| true);
+            assert_permutation_of_valid(&order, n, |_| true);
+            assert_successors_first(&adj, &order);
+
+            // Two passes: the first computes every value, the second confirms.
+            let uses: Vec<u64> = (0..n).map(|_| rng.next() & rng.next()).collect();
+            let kill: Vec<u64> = (0..n).map(|_| rng.next() & rng.next()).collect();
+            let (values, passes) = solve(&order, &adj, &uses, &kill, 0x5a5a);
+            assert!(passes <= 2, "DAG took {passes} passes");
+            assert_eq!(values, solve(&(0..n).rev().collect::<Vec<_>>(), &adj, &uses, &kill, 0x5a5a).0);
+        }
+    }
+
+    /// Backward uses/kill liveness over `adj`, iterated in `order` until no
+    /// value changes. Returns the fixpoint and the number of passes run.
+    /// Every node is a node of the problem; EXIT reads `exit_live`.
+    fn solve(
+        order: &[usize],
+        adj: &[Vec<usize>],
+        uses: &[u64],
+        kill: &[u64],
+        exit_live: u64,
+    ) -> (Vec<u64>, usize) {
+        let mut live_in = vec![0u64; adj.len()];
+        let mut passes = 0;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            passes += 1;
+            for &p in order {
+                let mut out = 0u64;
+                for &q in &adj[p] {
+                    out |= if q == EXIT { exit_live } else { live_in[q] };
+                }
+                let v = uses[p] | (out & !kill[p]);
+                if v != live_in[p] {
+                    live_in[p] = v;
+                    changed = true;
+                }
+            }
+        }
+        (live_in, passes)
+    }
+
+    /// The least fixpoint does not depend on the visiting order. Random graphs
+    /// with cycles, self loops and exits: postorder and reverse textual order
+    /// must agree on every node.
+    #[test]
+    fn cyclic_graphs_reach_the_same_fixpoint_in_any_order() {
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        for _ in 0..2000 {
+            let n = 1 + rng.below(20);
+            let mut adj = vec![Vec::new(); n];
+            for edges in adj.iter_mut() {
+                for _ in 0..rng.below(4) {
+                    edges.push(if rng.below(8) == 0 { EXIT } else { rng.below(n) });
+                }
+            }
+            let valid = |p: usize| p < n;
+            let order = order_of(&adj, valid);
+            assert_permutation_of_valid(&order, n, valid);
+            let uses: Vec<u64> = (0..n).map(|_| rng.next() & rng.next()).collect();
+            let kill: Vec<u64> = (0..n).map(|_| rng.next() & rng.next()).collect();
+            let rev: Vec<usize> = (0..n).rev().collect();
+            let (a, _) = solve(&order, &adj, &uses, &kill, 0x0f0f);
+            let (b, _) = solve(&rev, &adj, &uses, &kill, 0x0f0f);
+            assert_eq!(a, b, "adj {adj:?}");
+        }
+    }
+}
