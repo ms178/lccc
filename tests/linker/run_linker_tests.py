@@ -3181,6 +3181,130 @@ _start:
         f"(BFD accepts it here: {bfd_empty_joined_accepted})")
 
 
+def _crossarch_eh_frame_header_test(args, _oracles):
+    """More than one inline CIE-cache page on every supported EH-frame ABI.
+
+    Each stress FDE names a distinct personality, so the input contains more
+    than the cache's eight inline CIE entries. The final PT_GNU_EH_FRAME table
+    must still index every FDE. No foreign runtime is needed: link-only ELF
+    images are inspected with readelf for x86-64, i386, AArch64, and RISC-V64.
+    """
+    name = "crossarch_eh_frame_header"
+    lccc_ld = os.path.abspath(os.path.join(os.path.dirname(args.lccc), "lccc-ld"))
+    assembler = shutil.which("as")
+    clang = shutil.which("clang")
+    readelf = shutil.which("readelf")
+    if not os.path.exists(lccc_ld):
+        return Result(name, "SKIP", "no lccc-ld")
+    if not assembler or not readelf:
+        return Result(name, "SKIP", "needs GNU as and readelf")
+
+    personalities = 16
+    architectures = [
+        ("x86-64", "elf_x86_64", "rsp", 8, "as64"),
+        ("i386", "elf_i386", "esp", 4, "as32"),
+    ]
+    if clang:
+        architectures.extend((
+            ("AArch64", "aarch64linux", "sp", 0, "--target=aarch64-linux-gnu"),
+            ("RISC-V64", "elf64lriscv", "sp", 0, "--target=riscv64-linux-gnu"),
+        ))
+    with tempfile.TemporaryDirectory(prefix=f"lnk.{name}.") as td:
+        notes = []
+        for arch, emulation, stack_reg, cfa, assembler_target in architectures:
+            source = os.path.join(td, f"{arch}.s")
+            obj = os.path.join(td, f"{arch}.o")
+            output = os.path.join(td, f"{arch}.out")
+            with open(source, "w") as f:
+                f.write(
+                    ".cfi_sections .eh_frame\n"
+                    ".text\n"
+                    ".globl _start\n"
+                    ".type _start,@function\n"
+                    "_start:\n"
+                    ".cfi_startproc\n"
+                    f".cfi_def_cfa {stack_reg}, {cfa}\n"
+                    "ret\n"
+                    ".cfi_endproc\n"
+                    ".size _start, .-_start\n"
+                )
+                for i in range(personalities):
+                    f.write(
+                        f".globl stress_{i}\n"
+                        f".type stress_{i},@function\n"
+                        f"stress_{i}:\n"
+                        ".cfi_startproc\n"
+                        f".cfi_personality 0x9b, personality_{i}\n"
+                        f".cfi_def_cfa {stack_reg}, {cfa}\n"
+                        "ret\n"
+                        ".cfi_endproc\n"
+                        f".size stress_{i}, .-stress_{i}\n"
+                        f".type personality_{i},@function\n"
+                        f"personality_{i}:\n"
+                        "ret\n"
+                    )
+
+            if assembler_target == "as64":
+                assembled = sh([assembler, "--64", "-o", obj, source], cwd=td)
+            elif assembler_target == "as32":
+                assembled = sh([assembler, "--32", "-o", obj, source], cwd=td)
+            else:
+                assembled = sh([clang, assembler_target, "-c", "-fPIC",
+                                "-o", obj, source], cwd=td)
+            if assembled.returncode:
+                return Result(name, "FAIL",
+                              f"could not assemble {arch} CFI fixture: "
+                              f"{assembled.stderr.decode(errors='replace')[-300:]}")
+
+            linked = sh([lccc_ld, "-m", emulation, "-e", "_start",
+                         "-o", output, obj], cwd=td)
+            if linked.returncode:
+                return Result(name, "FAIL",
+                              f"{arch} EH-frame link failed: "
+                              f"{linked.stderr.decode(errors='replace')[-400:]}")
+
+            frames = sh([readelf, "-W", "--debug-dump=frames", output], cwd=td)
+            phdrs = sh([readelf, "-W", "-l", output], cwd=td)
+            header = sh([readelf, "-x", ".eh_frame_hdr", output], cwd=td)
+            if frames.returncode or phdrs.returncode or header.returncode:
+                return Result(name, "FAIL", f"readelf could not inspect {arch} output")
+            frame_text = frames.stdout.decode(errors="replace")
+            cie_count = len(re.findall(r"\bCIE\s*$", frame_text, re.M))
+            fde_count = len(re.findall(r"\bFDE\s+cie=", frame_text))
+            expected = personalities + 1  # the _start CIE/FDE plus stress functions
+            if cie_count != expected or fde_count != expected:
+                return Result(name, "FAIL",
+                              f"{arch} has CIE/FDE counts {cie_count}/{fde_count}, "
+                              f"expected {expected}/{expected}")
+            if "GNU_EH_FRAME" not in phdrs.stdout.decode(errors="replace"):
+                return Result(name, "FAIL", f"{arch} has no PT_GNU_EH_FRAME")
+
+            prefix = bytearray()
+            for line in header.stdout.decode(errors="replace").splitlines():
+                fields = line.split()
+                if not fields or not re.fullmatch(r"0x[0-9a-fA-F]+", fields[0]):
+                    continue
+                for field in fields[1:]:
+                    if not re.fullmatch(r"[0-9a-fA-F]{8}", field):
+                        break  # readelf's ASCII rendering
+                    prefix.extend(bytes.fromhex(field))
+                    if len(prefix) >= 12:
+                        break
+                if len(prefix) >= 12:
+                    break
+            if len(prefix) < 12 or prefix[:4] != bytes((1, 0x1b, 3, 0x3b)):
+                return Result(name, "FAIL", f"{arch} emitted a malformed .eh_frame_hdr")
+            indexed = int.from_bytes(prefix[8:12], "little")
+            if indexed != fde_count:
+                return Result(name, "FAIL",
+                              f"{arch} .eh_frame_hdr indexes {indexed} FDEs, "
+                              f"but .eh_frame contains {fde_count}")
+            notes.append(f"{arch} {fde_count} FDEs")
+    if not clang:
+        notes.append("AArch64/RISC-V skipped (Clang unavailable)")
+    return Result(name, "PASS", ", ".join(notes))
+
+
 def _generated_plt_unwind_info_test(args, _oracles):
     """GNU ld's generated x86 PLT FDE is default-on and gated by input CFI."""
     name = "generated_plt_unwind_info"
@@ -14021,6 +14145,8 @@ def _registry(args, oracles):
             "driver", "options", "diagnostics"),
         one("generated_plt_unwind_info", _generated_plt_unwind_info_test,
             "dynamic", "ehframe", "options"),
+        one("crossarch_eh_frame_header", _crossarch_eh_frame_header_test,
+            "ehframe", "crossarch"),
         one("discard_local_symbols", _discard_local_symbols_test,
             "options", "symbols", "symtab"),
         one("print_map_to_stdout", _print_map_test, "map"),
