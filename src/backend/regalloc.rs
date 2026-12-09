@@ -4807,7 +4807,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
         .xmm_regs
         .first()
         .is_some_and(|r| (20..=33).contains(&r.0));
-    let non_gpr_values = collect_non_gpr_values(func, is_32bit);
+    let non_gpr_values = collect_non_gpr_values(func, is_32bit, x86_fp_pool);
     // Dest values of indexed-fold GEPs: single-use address temporaries whose
     // register home is worthless when the SIB fold fires (they emit nothing)
     // and no better than a slot when it does not. Denied %ecx/%edx homes on
@@ -7506,7 +7506,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
         FxHashSet::default()
     };
     let f64_value_set = if arm_fp_pool || (x86_fp_pool && !config.ra_config.no_fp_copy_web) {
-        collect_f64_values(func, !config.ra_config.no_fp_extract_homes)
+        collect_f64_values(func, !config.ra_config.no_fp_extract_homes, x86_fp_pool)
     } else {
         FxHashSet::default()
     };
@@ -11010,7 +11010,7 @@ fn propagate_member_depths(depths: &mut FxHashMap<u32, u8>, member_of: &FxHashMa
 /// Signature matches Part 1: `collect_non_gpr_values(func, is_32bit)`.
 /// `produces_vector_value()` is the single source of truth for the vector
 /// set (x86 `Vec*` and the AArch64 I64x2 widening family).
-fn collect_non_gpr_values(func: &IrFunction, is_32bit: bool) -> FxHashSet<u32> {
+fn collect_non_gpr_values(func: &IrFunction, is_32bit: bool, f16_homes: bool) -> FxHashSet<u32> {
     let mut non_gpr_values: FxHashSet<u32> = FxHashSet::default();
     // Objects homed in `%zmm16..%zmm31` (including a ZMM-homed hidden 64-byte
     // return-buffer `ParamRef(0)`) never materialize a pointer in a GPR.
@@ -11151,6 +11151,10 @@ fn collect_non_gpr_values(func: &IrFunction, is_32bit: bool) -> FxHashSet<u32> {
                         // FP scan. A lane extract must pass BOTH filters;
                         // admitting it only in collect_f64_values is inert.
                         || inst.result_type().as_ref().is_some_and(is_scalar_fp)
+                        // `_Float16` -> `float` on x86-64 (see `collect_f64_values`):
+                        // `result_type()` reports no type for this op, so the
+                        // scalar-FP class is admitted here explicitly.
+                        || (f16_homes && matches!(op, IntrinsicOp::F16ToF32))
                     {
                         non_gpr_values.insert(d.0);
                     }
@@ -13485,7 +13489,11 @@ fn is_scalar_fp(ty: &IrType) -> bool {
 /// named, not derived from `result_type()`: an intrinsic that gains a scalar
 /// FP result type later is not thereby given a register its emitter was
 /// never written to store into.
-fn collect_f64_values(func: &IrFunction, fp_extract_homes: bool) -> FxHashSet<u32> {
+fn collect_f64_values(
+    func: &IrFunction,
+    fp_extract_homes: bool,
+    f16_homes: bool,
+) -> FxHashSet<u32> {
     use crate::ir::intrinsics::IntrinsicOp as O;
 
     let mut f64_values: FxHashSet<u32> = FxHashSet::default();
@@ -13562,6 +13570,17 @@ fn collect_f64_values(func: &IrFunction, fp_extract_homes: bool) -> FxHashSet<u3
                             | O::VecExtractLaneF64x4
                     )) =>
                 {
+                    f64_values.insert(d.0);
+                }
+                // x86-64 only (`f16_homes`): its `F16ToF32` emitter stores
+                // through `store_xmm_to`, which honours an XMM home. The
+                // i686, ARM and RISC-V emitters store to GPR or generic FP
+                // homes and are not written for an XMM result.
+                Instruction::Intrinsic {
+                    dest: Some(d),
+                    op: O::F16ToF32,
+                    ..
+                } if f16_homes => {
                     f64_values.insert(d.0);
                 }
                 _ => {}
@@ -22802,7 +22821,7 @@ mod scalar_lane_class_tests {
             source_spans: vec![],
             source_inline_ids: Vec::new(),
         });
-        let non_gpr = collect_non_gpr_values(&f, false);
+        let non_gpr = collect_non_gpr_values(&f, false, false);
         let vectors = collect_vector_values(&f);
         for id in [0, 1, 2, 3, 8] {
             assert!(!non_gpr.contains(&id), "v{id} must stay GPR-class");
@@ -22811,6 +22830,33 @@ mod scalar_lane_class_tests {
         for op in ops {
             assert!(!op.produces_vector_value(), "{op:?} yields a scalar");
         }
+    }
+
+    /// `F16ToF32` (`_cvtsh_ss`) yields a scalar F32. Its x86-64 emitter stores
+    /// through `store_xmm_to`, which honours an XMM home, so the allocator may
+    /// home it in XMM there. The other targets' emitters do not, so they keep
+    /// it out of the FP pool.
+    #[test]
+    fn f16_to_f32_takes_an_xmm_home_only_on_the_xmm_storing_target() {
+        use IntrinsicOp as O;
+        let mut f = IrFunction::new("f16_acc".into(), IrType::F32, vec![], false);
+        f.blocks.push(BasicBlock {
+            label: BlockId(0),
+            instructions: vec![Instruction::Intrinsic {
+                dest: Some(Value(1)),
+                op: O::F16ToF32,
+                dest_ptr: None,
+                args: vec![Operand::Value(Value(20))],
+            }],
+            terminator: Terminator::Return(Some(Operand::Value(Value(1)))),
+            source_spans: vec![],
+            source_inline_ids: Vec::new(),
+        });
+        assert!(collect_f64_values(&f, true, true).contains(&1));
+        assert!(!collect_f64_values(&f, true, false).contains(&1));
+        assert!(!collect_f64_values(&f, false, false).contains(&1));
+        assert!(collect_non_gpr_values(&f, false, true).contains(&1));
+        assert!(!collect_non_gpr_values(&f, false, false).contains(&1));
     }
 
     #[test]
@@ -22846,10 +22892,10 @@ mod scalar_lane_class_tests {
             source_spans: vec![],
             source_inline_ids: Vec::new(),
         });
-        let scalars = collect_f64_values(&f, true);
-        let conservative = collect_f64_values(&f, false);
+        let scalars = collect_f64_values(&f, true, false);
+        let conservative = collect_f64_values(&f, false, false);
         assert!(conservative.is_empty(), "lane homes must remain opt-in");
-        let non_gpr = collect_non_gpr_values(&f, false);
+        let non_gpr = collect_non_gpr_values(&f, false, false);
         let types = crate::backend::common::compute_value_type_map(&f);
         for id in [0, 1, 2, 3, 8] {
             assert!(
@@ -22912,7 +22958,7 @@ mod scalar_lane_class_tests {
             }],
         ));
         for is_32bit in [true, false] {
-            let non_gpr = collect_non_gpr_values(&f, is_32bit);
+            let non_gpr = collect_non_gpr_values(&f, is_32bit, false);
             for id in [1, 2, 3] {
                 assert!(
                     non_gpr.contains(&id),
@@ -25405,7 +25451,7 @@ mod occupied_piece_tests {
             source_spans: Vec::new(),
             source_inline_ids: Vec::new(),
         }];
-        let non_gpr = collect_non_gpr_values(&f, false);
+        let non_gpr = collect_non_gpr_values(&f, false, false);
         assert!(
             non_gpr.contains(&1),
             "register-form Setzero256 must be non-GPR"
