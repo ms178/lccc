@@ -31,6 +31,8 @@
 set -euo pipefail
 CCC=${CCC:-./target/fastbuild/lccc}
 GCC=${GCC_BIN:-gcc}
+CLANG=${CLANG:-clang-23}
+LCCC_LD=${LCCC_LD:-./target/fastbuild/lccc-ld}
 tmp=${TMPDIR:-/tmp}/lccc-eh-frame.$$
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"
@@ -268,6 +270,14 @@ for m in "" -m32; do
             { echo "FAIL ($tag): i686 COMDAT FDE pruning not observed: '${gceh:-no [gceh] line}'" >&2; exit 1; }
     fi
 done
+
+# Exercise COMDAT FDE pruning in each supported ELF linker, including the
+# common relocation-remapping path on x86-64/AArch64/RISC-V and the ELF32/i386
+# implementation.  The standalone check uses Clang's integrated assembler so
+# it needs no cross sysroots or target runtimes.
+python3 "$(dirname "$0")/check_eh_frame_arch_gc.py" \
+    --clang "$CLANG" --ld "$LCCC_LD"
+
 # The PASS line claims exactly what ran (SKIP-RUN vocabulary, like
 # copy-alias/notype-code): a restricted host stays visible as reduced
 # coverage, not as an unqualified PASS.
