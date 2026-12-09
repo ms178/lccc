@@ -4757,11 +4757,24 @@ fn narrow_cast_cmp(
     if cast.to_ty != ty || !narrow_ty.is_integer() || narrow_ty.size() >= ty.size() {
         return None;
     }
+    // The source is at most 64 bits (the extension is to a wider type), so
+    // `bits` is 8..=64. `1u64 << 64` is not a value: name the 64-bit maximum.
     let bits = narrow_ty.size() * 8;
     let fits = if narrow_ty.is_unsigned() {
-        c >= 0 && (c as u64) <= (1u64 << bits) - 1
+        let max = if bits == 64 {
+            u64::MAX
+        } else {
+            (1u64 << bits) - 1
+        };
+        c >= 0 && (c as u64) <= max
     } else {
-        c >= -(1i64 << (bits - 1)) && c <= (1i64 << (bits - 1)) - 1
+        // Signed bounds at 64 bits are i64::MIN/MAX; `-(1i64 << 63)` overflows.
+        let (lo, hi) = if bits == 64 {
+            (i64::MIN, i64::MAX)
+        } else {
+            (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1)
+        };
+        c >= lo && c <= hi
     };
     let order_ok = match op {
         IrCmpOp::Eq | IrCmpOp::Ne => true,
@@ -8915,6 +8928,33 @@ mod tests {
                 ty: IrType::I8,
             }
         ));
+    }
+
+    #[test]
+    fn a_64_bit_source_narrows_against_a_128_bit_compare() {
+        // `(__int128)u64 < c`: the source is 64 bits wide, the largest width a
+        // zero-extension can have here, so the range check must not shift by 64.
+        let cast = CastDef {
+            src: Operand::Value(Value(0)),
+            from_ty: IrType::U64,
+            to_ty: IrType::I128,
+        };
+        let (op, k, t) = narrow_cast_cmp(IrCmpOp::Ult, i64::MAX, &cast, IrType::I128)
+            .expect("every non-negative 64-bit constant fits the source");
+        assert_eq!(
+            (op, k.to_i64(), t),
+            (IrCmpOp::Ult, Some(i64::MAX), IrType::U64)
+        );
+        assert!(narrow_cast_cmp(IrCmpOp::Eq, 5, &cast, IrType::I128).is_some());
+        // A negative constant is outside every zero-extension.
+        assert!(narrow_cast_cmp(IrCmpOp::Slt, -1, &cast, IrType::I128).is_none());
+        // Signed 64-bit source, same width test: the signed range is 2^63 wide.
+        let scast = CastDef {
+            src: Operand::Value(Value(0)),
+            from_ty: IrType::I64,
+            to_ty: IrType::I128,
+        };
+        assert!(narrow_cast_cmp(IrCmpOp::Slt, i64::MIN, &scast, IrType::I128).is_some());
     }
 
     #[test]
