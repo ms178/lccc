@@ -97,5 +97,5 @@ int main(void) {
     bad |= f_short(-32768) != -100 || f_short(32767) != -100;
     bad |= f_schar(127) != -100;
     printf("sum=%u bad=%d\n", sum, bad);
-    return bad;
+    return bad != 0;
 }

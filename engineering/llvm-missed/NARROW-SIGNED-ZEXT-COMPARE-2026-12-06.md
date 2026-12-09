@@ -42,6 +42,34 @@ not weakened: the census test's blocker is now a negative bound (a bound the
 zero extension cannot hold), and the zero-compare canonical form is pinned as
 above.
 
+## Found while validating: `IrConst::to_i64` truncated `I128`
+
+The exhaustive matrix (`tests/regression/zext_compare_matrix.c`, 378 compare
+functions over u8, u16, u32 and u64 sources) exposed a separate miscompile.
+`IrConst::to_i64` returned `Some(v as i64)` for `IrConst::I128(v)`, so
+`(__int128)x == 2^64` read the constant as `0` and folded to `x == 0`.
+
+The fix makes `to_i64` exact: an `I128` outside the i64 range returns `None`.
+Callers that want the low 64 bits must say so with `to_i128()` and an explicit
+cast. `to_u64` remains a low-64-bit projection by design. The change is covered
+by `to_i64_exactness_tests` in `src/ir/constants.rs` and by
+`tests/regression/i128_wide_constant_compare.c` (17 bad at `-O2` before, 0 after).
+
+A/B on the same binary family, matrix at `-O2`: without the fix, 17343
+mismatches; with it, 0. An earlier run of 132025 came from an older binary
+built before this edit, with a larger sample count, so it is not comparable.
+
+The matrix's own compile time was also a finding. One `main()` with about 400
+loop nests took 27 s at `-O0` and 40 s at `-O2`, while the same checks split
+into one helper per function took 4 s and 6.6 s. The run time is 0.02 s. With
+every pass disabled (`CCC_DISABLE_PASSES=all`) the unsplit file still took
+16 s, so the superlinear cost is outside the optimizer. `-fsyntax-only` takes
+0.15 s. `CCC_TIME_PEEPHOLE` accounts for only about 0.3 s. The cost is in
+lowering or backend stages, not yet located. Open: see the note below.
+
+Final matrix at this tree (fastbuild, zero warnings): lccc `-O0`..`-O3` 0
+mismatches, clang-23 `-O2` 0, GCC 16.2 `-O0` and `-O2` 0.
+
 ## Rejected: move the trailing mask past the select (`utf8_tgt`)
 
 `Select(c, And(x, m), K) -> And(Select(c, x, K), m)` when `K & m == K` was
@@ -64,5 +92,9 @@ disappeared by accident. The rule was reverted. It is not a gain on its own.
   `isel.rs` `lower_binop` allows the three-operand LEA only for 64-bit adds, so
   a 32-bit form is needed, and it must be proven adjacent to its single user.
   Open.
+- Compile-time superlinearity in lccc for one large function with many loop
+  nests (see the matrix note above). Located only as outside the optimizer
+  and outside the front end. Open; the regression file avoids it by splitting
+  `main()`.
 - `cvtph2ps` loop and `expat_xml_scan` runtime gaps: unchanged by this work.
   See the earlier records. Open.

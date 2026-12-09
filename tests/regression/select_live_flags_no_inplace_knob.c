@@ -66,5 +66,5 @@ int main(void) {
         }
     }
     printf("hash %lu\n", h);
-    return bad;
+    return bad != 0;
 }

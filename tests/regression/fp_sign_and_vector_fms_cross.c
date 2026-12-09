@@ -24,8 +24,8 @@
  *
  * Expected values: GCC 16.2 and Clang 23.1.5 on x86-64 (-O0, -O2, -O3;
  * -fsanitize=undefined -fsanitize-trap=all clean) agree.  The cross harness
- * runs this at -O0, -O1, -O2, -Os and -O3.  Exit status: the number of the
- * first failing check, 0 when all pass.
+ * runs this at -O0, -O1, -O2, -Os and -O3.  Exit status: 0 when all pass,
+ * 11 on the first failing check.
  */
 #define NOINLINE __attribute__((noinline))
 typedef unsigned long long u64;

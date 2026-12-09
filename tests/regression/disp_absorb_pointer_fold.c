@@ -58,5 +58,5 @@ int main(void) {
 
     printf("%g %g %d bad=%d\n", (double)at(buf), (double)at_neg(buf + 80),
            (int)(q - buf), bad);
-    return bad;
+    return bad != 0;
 }

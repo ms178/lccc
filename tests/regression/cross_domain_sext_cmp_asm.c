@@ -72,5 +72,5 @@ int main(void) {
         expect(keep64_high(w), (unsigned long long)(int)w <= 18446744073709551615ULL,
                "keep64_high");
     }
-    return failures;
+    return failures != 0;
 }

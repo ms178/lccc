@@ -39,5 +39,5 @@ int main(void) {
         }
     }
     printf("avx_zext_upper_zero %08x %s\n", acc, bad ? "FAIL" : "ok");
-    return bad;
+    return bad != 0;
 }

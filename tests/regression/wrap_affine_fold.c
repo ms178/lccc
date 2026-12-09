@@ -15,5 +15,5 @@ int main(void) {
         if ((v < 100) != r) { printf("MISMATCH u=%08x inline=%d f=%d\n", u, v < 100, r); bad = 1; }
     }
     printf(bad ? "wrap-affine: MISCOMPILE\n" : "wrap-affine: exact\n");
-    return bad;
+    return bad != 0;
 }

@@ -7,7 +7,7 @@
  * after the compare. The references use plain unsigned range tests, so they do
  * not share the idiom under test.
  *
- * Exit status is the number of mismatching values (0 on success).
+ * Exit status is 0 on success and 1 when any check fails (a raw count would wrap at 256).
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -89,5 +89,5 @@ int main(void) {
         bad++;
     }
     printf("same_width_sign_compare: %d mismatch(es), sum=%d\n", bad, sum_signed(all, 256));
-    return bad;
+    return bad != 0;
 }

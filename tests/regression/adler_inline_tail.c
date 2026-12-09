@@ -138,5 +138,5 @@ int main(void) {
     }
     if (!bad)
         printf("OK adler_inline_tail\n");
-    return bad;
+    return bad != 0;
 }

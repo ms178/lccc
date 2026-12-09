@@ -8,7 +8,7 @@
  * The first function is the parse_wide shape: a digit test followed by a
  * select whose sentinel is then tested again.
  *
- * Exit status is the number of mismatching values (0 on success).
+ * Exit status is 0 on success and 1 when any check fails (a raw count would wrap at 256).
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -71,5 +71,5 @@ int main(void) {
         }
     }
     printf("zext_u16_signed_compare: %d mismatch(es)\n", bad);
-    return bad;
+    return bad != 0;
 }

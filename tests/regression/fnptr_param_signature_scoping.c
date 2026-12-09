@@ -91,5 +91,5 @@ int main(void) {
     printf("fmt=%d '%s'\n", n, buf);
     bad |= n != 13;
 
-    return bad;
+    return bad != 0;
 }

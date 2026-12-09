@@ -99,5 +99,5 @@ int main(void) {
     if (vol_twice() != 7) { printf("vol_twice value wrong\n"); bad = 1; }
 
     printf("ifconv_key_injectivity_and_volatile: %s\n", bad ? "FAIL" : "OK");
-    return bad;
+    return bad != 0;
 }

@@ -60,5 +60,5 @@ int main(void) {
     CHECK(lshr_u16_20(0xFFFF), 0u);
     CHECK(shl_u8_9(0xFF), 0u);
     if (fails == 0) puts("ALL OK");
-    return fails;
+    return fails != 0;
 }

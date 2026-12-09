@@ -79,5 +79,5 @@ int main(void) {
 
     printf("%08x %08x %08x %08x bad=%d\n", out[0], out[1], out[2], out[3],
            bad);
-    return bad;
+    return bad != 0;
 }

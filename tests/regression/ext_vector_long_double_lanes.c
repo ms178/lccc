@@ -87,5 +87,5 @@ int main(void) {
     if (L0(r) != 8.0L || L1(r) != 1.5L) bad |= 512;
     if (L0(fp1(b)) != 2.5L) bad |= 1024;
     printf("ld lanes: %s (0x%x)\n", bad ? "FAIL" : "ok", bad);
-    return bad;
+    return bad != 0;
 }

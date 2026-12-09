@@ -26,5 +26,5 @@ int main(void) {
   T(7, pi3(4,5,6), 456);
   struct S8 m = mk(1,2);
   T(8, m.a*10+m.b, 24);
-  return fails;
+  return fails != 0;
 }

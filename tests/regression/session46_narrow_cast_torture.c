@@ -80,5 +80,5 @@ int main(void) {
     }
     if (!bad)
         printf("OK narrow-cast torture\n");
-    return bad;
+    return bad != 0;
 }

@@ -81,5 +81,5 @@ int main(void)
         if (both_views(u) != (i64)(zext[k] + 1) + sext[k])
             bad |= 128;
     }
-    return bad;
+    return bad != 0;
 }

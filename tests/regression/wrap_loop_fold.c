@@ -27,5 +27,5 @@ int main(void) {
         if (got != expect) bad = 1;
     }
     printf(bad ? "wrap-loop: MISCOMPILE\n" : "wrap-loop: exact\n");
-    return bad;
+    return bad != 0;
 }

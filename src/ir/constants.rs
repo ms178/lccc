@@ -496,13 +496,18 @@ impl IrConst {
     }
 
     /// Extract as i64 (integer constants only; floats return None).
+    ///
+    /// Exact: a 128-bit value outside the i64 range returns `None`, never its
+    /// low half. A truncated constant read as a value is a miscompile (`(__int128)x
+    /// == 2^64` folded to `x == 0`); callers that want the low 64 bits must say so
+    /// with `to_i128()` and an explicit cast.
     pub fn to_i64(self) -> Option<i64> {
         match self {
             IrConst::I8(v) => Some(v as i64),
             IrConst::I16(v) => Some(v as i64),
             IrConst::I32(v) => Some(v as i64),
             IrConst::I64(v) => Some(v),
-            IrConst::I128(v) => Some(v as i64),
+            IrConst::I128(v) => i64::try_from(v).ok(),
             IrConst::Zero => Some(0),
             IrConst::F32(_)
             | IrConst::F64(_)
@@ -1355,5 +1360,33 @@ mod coerce_integer_tests {
         let whole = crate::common::long_double::parse_long_double_value_bytes("9007199254740993.0");
         let odd = IrConst::long_double_with_bytes(9007199254740992.0, whole);
         assert_eq!(odd.coerce_to(IrType::I64), IrConst::I64(9007199254740993));
+    }
+}
+
+#[cfg(test)]
+mod to_i64_exactness_tests {
+    use super::*;
+
+    #[test]
+    fn a_128_bit_value_outside_i64_is_not_read_as_its_low_half() {
+        // The low 64 bits of 2^64 are 0; reading them as the value folded
+        // `(__int128)x == 2^64` to `x == 0`.
+        assert_eq!(IrConst::I128(1i128 << 64).to_i64(), None);
+        assert_eq!(IrConst::I128(-(1i128 << 63) - 1).to_i64(), None);
+        assert_eq!(IrConst::I128((1i128 << 64) + 5).to_i64(), None);
+    }
+
+    #[test]
+    fn a_128_bit_value_inside_i64_is_exact() {
+        assert_eq!(IrConst::I128(-1).to_i64(), Some(-1));
+        assert_eq!(IrConst::I128(i64::MIN as i128).to_i64(), Some(i64::MIN));
+        assert_eq!(IrConst::I128(i64::MAX as i128).to_i64(), Some(i64::MAX));
+    }
+
+    #[test]
+    fn narrow_integer_constants_are_unchanged() {
+        assert_eq!(IrConst::I8(-3).to_i64(), Some(-3));
+        assert_eq!(IrConst::I32(i32::MIN).to_i64(), Some(i64::from(i32::MIN)));
+        assert_eq!(IrConst::Zero.to_i64(), Some(0));
     }
 }

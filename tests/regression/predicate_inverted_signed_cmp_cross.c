@@ -42,5 +42,5 @@ int main(void)
         if (pair_lt(x, -1) != (u32)!(x < -1))
             bad |= 64;
     }
-    return bad;
+    return bad != 0;
 }

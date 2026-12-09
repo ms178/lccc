@@ -329,5 +329,5 @@ int main(void)
     bad |= check(18446744073709551615ULL, "-1", variant); /* SIGN: s64 view */
     }
     if (!bad) puts("PASS");
-    return bad;
+    return bad != 0;
 }

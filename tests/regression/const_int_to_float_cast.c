@@ -164,5 +164,5 @@ int main(void) {
     printf("compare %d %d %d %d\n", (float)-1 > 0, (float)-1 == -1, (float)0xffffffffu > 0,
            (float)0x100000001LL == 1);
     printf("%s\n", bad ? "FAIL" : "ok");
-    return bad;
+    return bad != 0;
 }

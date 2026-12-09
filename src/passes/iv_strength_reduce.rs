@@ -2310,8 +2310,8 @@ fn is_used_as_address(func: &IrFunction, val_id: u32) -> bool {
 /// carrier.
 ///
 /// SCOPE OF "the single definition": narrow IV domains. The carrier is read with
-/// `to_i64()`, which truncates an `IrConst::I128` (`constants.rs`:
-/// `IrConst::I128(v) => Some(v as i64)`). That cannot reach a bound here — the
+/// `to_i64()`, which is exact: an `IrConst::I128` outside the i64 range reads
+/// as `None` (`constants.rs`), never as its low half. That cannot reach a bound here — the
 /// bound is only consulted for a MODULAR IV, i.e. `iv.ty.size() <
 /// target_ptr_size()`, at most 32 bits on every supported target, and the exit
 /// test must compare in `iv.ty` — and `bits >= 128` returns the raw value
