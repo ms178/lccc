@@ -370,6 +370,56 @@ struct EhFrameFde {
     fde_vaddr: u64,
 }
 
+/// Keep the common one-to-few-CIE case allocation-free, but avoid quadratic
+/// lookup when a hostile or generated section contains many distinct CIEs.
+///
+/// The old `Vec::iter().find()` cache was optimal for ordinary objects (usually
+/// one or two CIEs), but a section with `n` distinct CIEs and one FDE per CIE
+/// performed `n * (n - 1) / 2` key comparisons. Eight inline entries preserve
+/// the common small-input path without a heap allocation; larger caches
+/// promote once to `HashMap`'s randomized hasher so input-chosen CIE offsets
+/// cannot force predictable hash collisions.
+const INLINE_CIE_CACHE_CAPACITY: usize = 8;
+
+#[derive(Default)]
+struct CieEncodingCache {
+    inline: [Option<(usize, Option<u8>)>; INLINE_CIE_CACHE_CAPACITY],
+    len: usize,
+    spill: Option<std::collections::HashMap<usize, Option<u8>>>,
+}
+
+impl CieEncodingCache {
+    /// `Some(None)` is a cached malformed CIE; outer `None` means not cached.
+    fn get(&self, cie_pos: usize) -> Option<Option<u8>> {
+        if let Some(spill) = &self.spill {
+            return spill.get(&cie_pos).copied();
+        }
+        self.inline[..self.len]
+            .iter()
+            .flatten()
+            .find_map(|&(pos, encoding)| (pos == cie_pos).then_some(encoding))
+    }
+
+    fn insert(&mut self, cie_pos: usize, encoding: Option<u8>) {
+        if let Some(spill) = &mut self.spill {
+            spill.insert(cie_pos, encoding);
+            return;
+        }
+        if self.len < INLINE_CIE_CACHE_CAPACITY {
+            self.inline[self.len] = Some((cie_pos, encoding));
+            self.len += 1;
+            return;
+        }
+
+        let mut spill = std::collections::HashMap::with_capacity(INLINE_CIE_CACHE_CAPACITY * 2);
+        for &(pos, cached_encoding) in self.inline[..self.len].iter().flatten() {
+            spill.insert(pos, cached_encoding);
+        }
+        spill.insert(cie_pos, encoding);
+        self.spill = Some(spill);
+    }
+}
+
 /// Parse .eh_frame section to extract FDE entries.
 ///
 /// Returns a sorted list of FDEs by initial_location.
@@ -377,17 +427,10 @@ fn parse_eh_frame_fdes(data: &[u8], base_vaddr: u64, is_64bit: bool) -> Vec<EhFr
     let mut fdes = Vec::new();
     let mut pos = 0;
 
-    // Memoise the CIE -> FDE-encoding lookup.
-    //
-    // `parse_cie_fde_encoding` is a pure function of `(data, cie_pos)`, but it
-    // was called once per *FDE*, and real programs share a handful of CIEs
-    // across all of them: a 20 000-function link re-parsed the same CIE 20 000
-    // times, which made `build_eh_frame_hdr` 5.4% of the whole link. A tiny
-    // linear-scan cache keyed on `cie_pos` removes that work. It stays a Vec
-    // rather than a HashMap because the distinct-CIE count is in the single
-    // digits for essentially every real input, where linear scan over a
-    // contiguous array beats hashing.
-    let mut cie_cache: Vec<(usize, Option<u8>)> = Vec::new();
+    // `parse_cie_fde_encoding` is pure in `(data, cie_pos)`. Share the
+    // allocation-free small cache across the common case, and let it promote
+    // for large, adversarial inputs (see `CieEncodingCache`).
+    let mut cie_cache = CieEncodingCache::default();
 
     while pos + 4 <= data.len() {
         let length = read_u32_le(data, pos);
@@ -418,13 +461,13 @@ fn parse_eh_frame_fdes(data: &[u8], base_vaddr: u64, is_64bit: bool) -> Vec<EhFr
                 continue;
             };
 
-            // Parse the CIE to get the FDE encoding (memoised; see cie_cache)
-            let encoding = match cie_cache.iter().find(|&&(p, _)| p == cie_pos) {
-                Some(&(_, enc)) => enc,
+            // Parse the CIE to get the FDE encoding (memoised; see cie_cache).
+            let encoding = match cie_cache.get(cie_pos) {
+                Some(encoding) => encoding,
                 None => {
-                    let enc = parse_cie_fde_encoding(data, cie_pos, is_64bit);
-                    cie_cache.push((cie_pos, enc));
-                    enc
+                    let encoding = parse_cie_fde_encoding(data, cie_pos, is_64bit);
+                    cie_cache.insert(cie_pos, encoding);
+                    encoding
                 }
             };
             let Some(fde_encoding) = encoding else {
@@ -439,19 +482,28 @@ fn parse_eh_frame_fdes(data: &[u8], base_vaddr: u64, is_64bit: bool) -> Vec<EhFr
                 continue;
             }
 
-            let Some(fde_vaddr) = base_vaddr.checked_add(entry_start as u64) else {
+            let Some(fde_offset) = u64::try_from(entry_start).ok() else {
+                pos = entry_end;
+                continue;
+            };
+            let Some(fde_vaddr) = base_vaddr.checked_add(fde_offset) else {
+                pos = entry_end;
+                continue;
+            };
+            let Some(pc_offset) = u64::try_from(iloc_offset).ok() else {
+                pos = entry_end;
+                continue;
+            };
+            let Some(pc) = base_vaddr.checked_add(pc_offset) else {
+                // A wrapped PC-relative base can turn a corrupt layout into a
+                // plausible but unrelated function address. Do not emit it.
                 pos = entry_end;
                 continue;
             };
 
-            // Decode initial_location based on the CIE's FDE encoding
-            let initial_location = decode_eh_pointer(
-                &data[..entry_end],
-                iloc_offset,
-                fde_encoding,
-                base_vaddr + iloc_offset as u64,
-                is_64bit,
-            );
+            // Decode initial_location based on the CIE's FDE encoding.
+            let initial_location =
+                decode_eh_pointer(&data[..entry_end], iloc_offset, fde_encoding, pc, is_64bit);
 
             if let Some(iloc) = initial_location {
                 fdes.push(EhFrameFde {
@@ -899,12 +951,23 @@ pub fn compact_eh_frame(
     records: &[EhFrameRecord],
     prune: &[bool],
 ) -> EhFrameCompaction {
+    // A missing mask bit means "keep": malformed or stale caller metadata
+    // must not panic the linker or accidentally discard an unwind record.
     let fde_only: Vec<bool> = records
         .iter()
-        .zip(prune)
-        .map(|(r, &p)| p && r.is_fde)
+        .enumerate()
+        .map(|(i, r)| prune.get(i).copied().unwrap_or(false) && r.is_fde)
         .collect();
     compact_records(data, records, &fde_only)
+}
+
+/// Convert an `.eh_frame` FDE's field-relative CIE pointer to a host slice
+/// offset. Malformed forward pointers and offsets wider than `usize` are
+/// rejected rather than wrapping into an unrelated record.
+fn cie_pos_from_pointer(id_offset: usize, cie_pointer: u64) -> Option<usize> {
+    let field = u64::try_from(id_offset).ok()?;
+    let cie_offset = field.checked_sub(cie_pointer)?;
+    usize::try_from(cie_offset).ok()
 }
 
 /// Index in `records` (from [`scan_eh_frame_records`] over `data`) of the
@@ -916,7 +979,7 @@ pub(crate) fn fde_cie_index(data: &[u8], records: &[EhFrameRecord], fde: usize) 
     } else {
         u64::from(read_u32_le(data, rec.id_offset))
     };
-    cie_at(records, (rec.id_offset as u64).wrapping_sub(id) as usize)
+    cie_at(records, cie_pos_from_pointer(rec.id_offset, id)?)
 }
 
 /// Index of the CIE record starting at `pos` (records are sorted by start).
@@ -958,7 +1021,9 @@ fn compact_records(data: &[u8], records: &[EhFrameRecord], drop: &[bool]) -> EhF
             continue;
         }
         // CIE_pointer = offset_of(CIE_pointer field) - offset_of(CIE).
-        let cie_pos = (rec.id_offset as u64).wrapping_sub(read_id(rec)) as usize;
+        let Some(cie_pos) = cie_pos_from_pointer(rec.id_offset, read_id(rec)) else {
+            continue; // forward or unrepresentable pointer: preserve its bytes
+        };
         let Some(cie) = cie_at(records, cie_pos) else {
             continue; // dangling pointer in the input: leave it as it was
         };
@@ -1171,6 +1236,75 @@ enum CieRelocTarget {
 /// A CIE's identity: its bytes plus the relocations applied to them.
 type CieKey = (Vec<u8>, Vec<(usize, u32, i64, CieRelocTarget)>);
 
+/// Index `.eh_frame` relocations by offset so CIE deduplication visits only
+/// the relocations inside each CIE, rather than rescanning the whole section
+/// for every CIE. Most assemblers already emit sorted relocation sections; in
+/// that common case the index borrows the slice without a separate allocation.
+/// Unsorted hostile inputs are indexed once with a stable sort, preserving
+/// input order for relocations that share an offset.
+struct EhFrameRelocIndex<'a> {
+    input_order: &'a [crate::backend::linker_common::Elf64Rela],
+    by_offset: Option<Vec<(usize, &'a crate::backend::linker_common::Elf64Rela)>>,
+}
+
+impl<'a> EhFrameRelocIndex<'a> {
+    fn new(relocs: &'a [crate::backend::linker_common::Elf64Rela]) -> Self {
+        let is_sorted = relocs
+            .windows(2)
+            .all(|pair| pair[0].offset <= pair[1].offset);
+        let by_offset = if is_sorted {
+            None
+        } else {
+            let mut indexed: Vec<_> = relocs
+                .iter()
+                .filter_map(|reloc| {
+                    usize::try_from(reloc.offset)
+                        .ok()
+                        .map(|offset| (offset, reloc))
+                })
+                .collect();
+            indexed.sort_by_key(|(offset, _)| *offset);
+            Some(indexed)
+        };
+        Self {
+            input_order: relocs,
+            by_offset,
+        }
+    }
+
+    fn for_each_in_range(
+        &self,
+        start: usize,
+        end: usize,
+        mut visit: impl FnMut(usize, &'a crate::backend::linker_common::Elf64Rela),
+    ) {
+        if start >= end {
+            return;
+        }
+        if let Some(indexed) = &self.by_offset {
+            let first = indexed.partition_point(|(offset, _)| *offset < start);
+            let last = indexed.partition_point(|(offset, _)| *offset < end);
+            for &(offset, reloc) in &indexed[first..last] {
+                visit(offset, reloc);
+            }
+            return;
+        }
+
+        let (Ok(start), Ok(end)) = (u64::try_from(start), u64::try_from(end)) else {
+            return;
+        };
+        let first = self
+            .input_order
+            .partition_point(|reloc| reloc.offset < start);
+        let last = self.input_order.partition_point(|reloc| reloc.offset < end);
+        for reloc in &self.input_order[first..last] {
+            if let Ok(offset) = usize::try_from(reloc.offset) {
+                visit(offset, reloc);
+            }
+        }
+    }
+}
+
 /// The records of an unrelocated `.eh_frame` section, or `None` when they
 /// do not tile it exactly (zero-length terminators aside).  Such a section
 /// is opaque: nothing in it is merged, and none of its CIEs is offered to
@@ -1273,21 +1407,18 @@ pub fn pack_eh_frame_sections(
                 continue;
             };
             let relocs = relocations.get(sec_idx).map(Vec::as_slice).unwrap_or(&[]);
+            let reloc_index = EhFrameRelocIndex::new(relocs);
             let key_of = |rec: &EhFrameRecord| -> CieKey {
-                let mut rs: Vec<(usize, u32, i64, CieRelocTarget)> = relocs
-                    .iter()
-                    .filter(|r| (r.offset as usize) >= rec.start && (r.offset as usize) < rec.end)
-                    .map(|r| {
-                        let target = match symbols.get(r.sym_idx as usize) {
-                            Some(sym) if sym.binding() != STB_LOCAL && !sym.name.is_empty() => {
-                                CieRelocTarget::Global(sym.name.to_string())
-                            }
-                            _ => CieRelocTarget::Local(obj_idx, r.sym_idx),
-                        };
-                        (r.offset as usize - rec.start, r.rela_type, r.addend, target)
-                    })
-                    .collect();
-                rs.sort_by_key(|r| r.0);
+                let mut rs = Vec::new();
+                reloc_index.for_each_in_range(rec.start, rec.end, |offset, r| {
+                    let target = match symbols.get(r.sym_idx as usize) {
+                        Some(sym) if sym.binding() != STB_LOCAL && !sym.name.is_empty() => {
+                            CieRelocTarget::Global(sym.name.to_string())
+                        }
+                        _ => CieRelocTarget::Local(obj_idx, r.sym_idx),
+                    };
+                    rs.push((offset - rec.start, r.rela_type, r.addend, target));
+                });
                 (data[rec.start..rec.end].to_vec(), rs)
             };
             // Which CIEs already exist?  (Keys of this section's own CIEs are
@@ -1355,7 +1486,9 @@ pub fn pack_eh_frame_sections(
                 } else {
                     u64::from(read_u32_le(data, rec.id_offset))
                 };
-                let cie_pos = (rec.id_offset as u64).wrapping_sub(id) as usize;
+                let Some(cie_pos) = cie_pos_from_pointer(rec.id_offset, id) else {
+                    continue;
+                };
                 let Some(cie) = cie_at(&records, cie_pos) else {
                     continue;
                 };
@@ -1425,8 +1558,16 @@ pub fn apply_cie_redirects(
         else {
             return Err("internal error: merged .eh_frame CIE of an unplaced section".into());
         };
-        let field = fde_base + r.field as u64;
-        let cie = cie_base + r.target.2 as u64;
+        let fde_offset = u64::try_from(r.field)
+            .map_err(|_| "internal error: merged .eh_frame FDE offset exceeds u64")?;
+        let cie_offset = u64::try_from(r.target.2)
+            .map_err(|_| "internal error: merged .eh_frame CIE offset exceeds u64")?;
+        let field = fde_base
+            .checked_add(fde_offset)
+            .ok_or("internal error: merged .eh_frame FDE output offset overflows")?;
+        let cie = cie_base
+            .checked_add(cie_offset)
+            .ok_or("internal error: merged .eh_frame CIE output offset overflows")?;
         if fde_out != cie_out || cie >= field {
             return Err(format!(
                 "internal error: merged .eh_frame CIE at output offset {cie:#x} does not precede \
@@ -1434,19 +1575,34 @@ pub fn apply_cie_redirects(
             ));
         }
         let value = field - cie;
+        let section = objects
+            .get(r.obj)
+            .and_then(|object| object.section_data.get(r.sec))
+            .ok_or("internal error: merged .eh_frame section for CIE redirect is missing")?;
         let buf = patched
             .entry((r.obj, r.sec))
-            .or_insert_with(|| objects[r.obj].section_data[r.sec].to_vec());
-        if r.width == 8 {
-            buf[r.field..r.field + 8].copy_from_slice(&value.to_le_bytes());
-        } else {
-            let v = u32::try_from(value)
-                .map_err(|_| format!("merged .eh_frame CIE pointer {value:#x} overflows"))?;
-            buf[r.field..r.field + 4].copy_from_slice(&v.to_le_bytes());
+            .or_insert_with(|| section.to_vec());
+        let field_end = r
+            .field
+            .checked_add(r.width)
+            .filter(|&end| end <= buf.len())
+            .ok_or("internal error: merged .eh_frame CIE redirect field is out of bounds")?;
+        match r.width {
+            4 => {
+                let v = u32::try_from(value)
+                    .map_err(|_| format!("merged .eh_frame CIE pointer {value:#x} overflows"))?;
+                buf[r.field..field_end].copy_from_slice(&v.to_le_bytes());
+            }
+            8 => buf[r.field..field_end].copy_from_slice(&value.to_le_bytes()),
+            _ => return Err("internal error: invalid .eh_frame CIE pointer width".into()),
         }
     }
     for ((obj, sec), buf) in patched {
-        objects[obj].section_data[sec] = crate::backend::linker_common::SectionData::owned(buf);
+        let section = objects
+            .get_mut(obj)
+            .and_then(|object| object.section_data.get_mut(sec))
+            .ok_or("internal error: merged .eh_frame section for CIE redirect is missing")?;
+        *section = crate::backend::linker_common::SectionData::owned(buf);
     }
     Ok(())
 }
@@ -1504,6 +1660,76 @@ mod tests {
 
     const PCREL_SDATA4: u8 = 0x1b;
     const ABS_UDATA8: u8 = 0x04;
+    const ABS_UDATA4: u8 = 0x03;
+
+    /// Build many CIEs first, then reference them in reverse order from FDEs.
+    /// The ordering forces a cache promotion while checking that each FDE
+    /// still uses its own encoding. One malformed CIE is referenced twice so
+    /// the negative (`None`) cache entry is exercised after promotion too.
+    fn synth_many_cie_eh_frame(
+        n: usize,
+        base_vaddr: u64,
+        malformed_cie: usize,
+    ) -> (Vec<u8>, Vec<u64>) {
+        let mut data = Vec::new();
+        let mut cie_positions = Vec::with_capacity(n);
+        let mut encodings = Vec::with_capacity(n);
+        for i in 0..n {
+            let encoding = match i % 3 {
+                0 => PCREL_SDATA4,
+                1 => ABS_UDATA8,
+                _ => ABS_UDATA4,
+            };
+            let mut cie = synth_eh_frame(0, encoding);
+            if i == malformed_cie {
+                cie[8] = 5; // unsupported version, still structurally bounded
+            }
+            cie_positions.push(data.len());
+            data.extend_from_slice(&cie);
+            encodings.push(encoding);
+        }
+
+        let mut expected = Vec::with_capacity(n + 1);
+        for i in (0..n).rev() {
+            let copies = if i == malformed_cie { 2 } else { 1 };
+            for copy in 0..copies {
+                let fde_start = data.len();
+                let id_offset = fde_start + 4;
+                let cie_pointer = u32::try_from(id_offset - cie_positions[i]).unwrap();
+                let target = 0x50_0000 + ((i * 2 + copy) as u64 * 0x20);
+                let mut fde = Vec::new();
+                fde.extend_from_slice(&cie_pointer.to_le_bytes());
+                let iloc_offset = fde_start + 8;
+                match encodings[i] {
+                    PCREL_SDATA4 => {
+                        let pc = base_vaddr + iloc_offset as u64;
+                        let displacement = i32::try_from(i128::from(target) - i128::from(pc))
+                            .expect("synthetic pcrel displacement fits sdata4");
+                        fde.extend_from_slice(&displacement.to_le_bytes());
+                    }
+                    ABS_UDATA8 => fde.extend_from_slice(&target.to_le_bytes()),
+                    ABS_UDATA4 => fde.extend_from_slice(
+                        &u32::try_from(target)
+                            .expect("synthetic absolute address fits udata4")
+                            .to_le_bytes(),
+                    ),
+                    _ => unreachable!("synthetic encoding table is exhaustive"),
+                }
+                fde.extend_from_slice(&0x10u32.to_le_bytes()); // address range
+                fde.push(0); // augmentation data length
+                while (fde.len() + 4) % 8 != 0 {
+                    fde.push(0);
+                }
+                data.extend_from_slice(&(fde.len() as u32).to_le_bytes());
+                data.extend_from_slice(&fde);
+                if i != malformed_cie {
+                    expected.push(target);
+                }
+            }
+        }
+        expected.sort_unstable();
+        (data, expected)
+    }
 
     #[test]
     fn generated_x86_plt_fde_precedes_the_terminator_and_indexes_the_plt() {
@@ -1735,6 +1961,38 @@ mod tests {
                      stale encoding for some FDE",
                 f.initial_location
             );
+        }
+    }
+
+    #[test]
+    fn cie_encoding_cache_promotes_once_and_retains_negative_hits() {
+        let mut cache = CieEncodingCache::default();
+        for i in 0..INLINE_CIE_CACHE_CAPACITY {
+            let value = (i != 3).then_some(i as u8);
+            cache.insert(i * 8, value);
+            assert_eq!(cache.get(i * 8), Some(value));
+        }
+        assert!(cache.spill.is_none(), "the common case stays inline");
+
+        cache.insert(INLINE_CIE_CACHE_CAPACITY * 8, Some(0x1b));
+        assert!(cache.spill.is_some(), "the ninth CIE promotes to a map");
+        for i in 0..INLINE_CIE_CACHE_CAPACITY {
+            assert_eq!(cache.get(i * 8), Some((i != 3).then_some(i as u8)));
+        }
+        assert_eq!(cache.get(INLINE_CIE_CACHE_CAPACITY * 8), Some(Some(0x1b)));
+        assert_eq!(cache.get(0xdead), None, "absent keys stay distinguishable");
+    }
+
+    #[test]
+    fn many_distinct_cies_preserve_encodings_after_cache_promotion() {
+        let base_vaddr = 0x400000;
+        let (data, expected) = synth_many_cie_eh_frame(64, base_vaddr, 17);
+        for is_64bit in [true, false] {
+            let actual: Vec<_> = parse_eh_frame_fdes(&data, base_vaddr, is_64bit)
+                .into_iter()
+                .map(|fde| fde.initial_location)
+                .collect();
+            assert_eq!(actual, expected, "wrong FDE decode for is_64bit={is_64bit}");
         }
     }
 
@@ -2197,6 +2455,23 @@ mod tests {
         assert!(parse_eh_frame_fdes(short, 0x400000, true).is_empty());
     }
 
+    #[test]
+    fn frame_virtual_address_overflow_is_not_wrapped() {
+        let data = synth_eh_frame(1, PCREL_SDATA4);
+        let fde = scan_eh_frame_records(&data)
+            .into_iter()
+            .find(|record| record.is_fde)
+            .unwrap();
+        // The FDE record address itself is representable, but the PC-relative
+        // field address is not. The decoder must omit it rather than panic in
+        // debug builds or wrap into an unrelated search-table entry in release.
+        let base_vaddr = u64::MAX - u64::try_from(fde.start).unwrap();
+        assert!(parse_eh_frame_fdes(&data, base_vaddr, true).is_empty());
+        let hdr = build_eh_frame_hdr(&data, base_vaddr, base_vaddr - 4, true);
+        assert_eq!(hdr.len(), 12);
+        assert_eq!(u32::from_le_bytes(hdr[8..12].try_into().unwrap()), 0);
+    }
+
     /// Deterministic length/pointer fuzzing of the three independent EH
     /// walkers.  An invalid record cannot cause a backwards scan, fabricate
     /// an FDE, index another record, or trap on an oversized LEB.
@@ -2464,6 +2739,96 @@ mod tests {
     }
 
     #[test]
+    fn eh_frame_relocation_ranges_are_exact_and_stable() {
+        use crate::backend::linker_common::Elf64Rela;
+
+        let reloc = |offset, sym_idx| Elf64Rela {
+            offset,
+            sym_idx,
+            rela_type: 2,
+            addend: 0,
+        };
+        let unsorted = [
+            reloc(20, 5),
+            reloc(8, 2),
+            reloc(16, 3),
+            reloc(8, 4),
+            reloc(7, 1),
+        ];
+        let index = EhFrameRelocIndex::new(&unsorted);
+        assert!(
+            index.by_offset.is_some(),
+            "unsorted relocations need one index"
+        );
+        let mut got = Vec::new();
+        index.for_each_in_range(8, 17, |offset, r| got.push((offset, r.sym_idx)));
+        assert_eq!(got, [(8, 2), (8, 4), (16, 3)]);
+
+        let sorted = [
+            reloc(7, 1),
+            reloc(8, 2),
+            reloc(8, 4),
+            reloc(16, 3),
+            reloc(20, 5),
+        ];
+        let index = EhFrameRelocIndex::new(&sorted);
+        assert!(
+            index.by_offset.is_none(),
+            "sorted assembler output stays borrowed"
+        );
+        let mut got = Vec::new();
+        index.for_each_in_range(8, 17, |offset, r| got.push((offset, r.sym_idx)));
+        assert_eq!(got, [(8, 2), (8, 4), (16, 3)]);
+        let mut boundary_count = 0;
+        index.for_each_in_range(17, 17, |_, _| boundary_count += 1);
+        assert_eq!(boundary_count, 0, "empty ranges do not visit relocations");
+    }
+
+    #[test]
+    fn packing_many_distinct_cies_does_not_rescan_every_relocation() {
+        use crate::backend::linker_common::Elf64Rela;
+
+        const CIE_COUNT: u32 = 4096;
+        let mut data = Vec::with_capacity(CIE_COUNT as usize * 28);
+        let mut relocs = Vec::with_capacity(CIE_COUNT as usize);
+        for i in 0..CIE_COUNT {
+            let cie_start = data.len();
+            data.extend_from_slice(&8u32.to_le_bytes()); // 8-byte CIE body
+            data.extend_from_slice(&0u32.to_le_bytes()); // CIE_id
+            data.extend_from_slice(&(i + 1).to_le_bytes()); // distinct CIE bytes
+
+            let fde_start = data.len();
+            let id_offset = fde_start + 4;
+            let cie_pointer = u32::try_from(id_offset - cie_start).unwrap();
+            data.extend_from_slice(&12u32.to_le_bytes()); // FDE body
+            data.extend_from_slice(&cie_pointer.to_le_bytes());
+            data.extend_from_slice(&0u32.to_le_bytes()); // initial_location
+            data.extend_from_slice(&0x10u32.to_le_bytes()); // address_range
+            relocs.push(Elf64Rela {
+                offset: (fde_start + 8) as u64,
+                sym_idx: 1,
+                rela_type: 2,
+                addend: 0,
+            });
+        }
+
+        let mut object = eh_object(data, None);
+        object.relocations[1] = relocs;
+        let packing =
+            pack_eh_frame_sections(std::slice::from_mut(&mut object), &Default::default());
+        assert_eq!(packing.merged, 0, "unique CIEs must not be deduplicated");
+        assert_eq!(object.relocations[1].len(), CIE_COUNT as usize);
+        let packed = &object.section_data[1];
+        let records = scan_eh_frame_records(packed);
+        assert_eq!(records.len(), CIE_COUNT as usize * 2);
+        assert_eq!(
+            records.iter().filter(|record| !record.is_fde).count(),
+            CIE_COUNT as usize
+        );
+        assert_eq!(count_eh_frame_fdes(packed), CIE_COUNT as usize);
+    }
+
+    #[test]
     fn identical_cies_across_objects_merge() {
         let unit = synth_eh_frame(2, PCREL_SDATA4);
         let cie_len = scan_eh_frame_records(&unit)[0].end;
@@ -2492,6 +2857,36 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn cie_redirect_rejects_wrapping_layout_offsets_without_mutation() {
+        let unit = synth_eh_frame(1, PCREL_SDATA4);
+        let mut objects = vec![
+            eh_object(unit.clone(), None),
+            eh_object(unit.clone(), None),
+            eh_object(unit, None),
+        ];
+        let packing = pack_eh_frame_sections(&mut objects, &Default::default());
+        assert_eq!(packing.merged, 2);
+        assert_eq!(packing.redirects.len(), 2);
+        let before: Vec<Vec<u8>> = objects
+            .iter()
+            .map(|object| object.section_data[1].to_vec())
+            .collect();
+
+        let mut section_map = crate::common::fx_hash::FxHashMap::default();
+        section_map.insert((0, 1), (0, 0));
+        // The first redirect is valid and is staged before the second one
+        // overflows. Neither section may be changed unless every redirect
+        // validates successfully.
+        section_map.insert((1, 1), (0, 0x100));
+        section_map.insert((2, 1), (0, u64::MAX - 2));
+        let error = apply_cie_redirects(&mut objects, &section_map, &packing).unwrap_err();
+        assert!(error.contains("FDE output offset overflows"), "{error}");
+        for (object, expected) in objects.iter().zip(before) {
+            assert_eq!(object.section_data[1].to_vec(), expected);
+        }
     }
 
     #[test]
@@ -2607,6 +3002,32 @@ mod tests {
         let c = compact_eh_frame(&data, &recs, &prune);
         assert_eq!(c.data.len(), data.len() - (recs[2].end - recs[2].start));
         assert_eq!(scan_eh_frame_records(&c.data).len(), 3);
+    }
+
+    #[test]
+    fn compact_eh_frame_handles_short_and_long_prune_masks() {
+        let data = synth_eh_frame(3, PCREL_SDATA4);
+        let records = scan_eh_frame_records(&data);
+
+        // Missing bits conservatively keep their records. Before this guard,
+        // a short mask made compact_records index past the end and panic.
+        let short = compact_eh_frame(&data, &records, &[false, true]);
+        assert_eq!(
+            short.data.len(),
+            data.len() - (records[1].end - records[1].start)
+        );
+        assert_eq!(count_eh_frame_fdes(&short.data), 2);
+
+        // Extra mask bits are irrelevant; in-range bits keep their positional
+        // meaning and do not affect records after the supplied record list.
+        let mut long_mask = vec![false; records.len() + 2];
+        long_mask[3] = true;
+        let long = compact_eh_frame(&data, &records, &long_mask);
+        assert_eq!(
+            long.data.len(),
+            data.len() - (records[3].end - records[3].start)
+        );
+        assert_eq!(count_eh_frame_fdes(&long.data), 2);
     }
 
     #[test]
