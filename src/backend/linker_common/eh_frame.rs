@@ -3247,6 +3247,177 @@ mod tests {
         }
     }
 
+    /// One CIE of `variant` (four distinct shapes), padded to 8 bytes. Every
+    /// object emits byte-identical copies of a variant, so the packer must
+    /// merge them to exactly one record per variant in use.
+    fn rt_cie(variant: u8) -> Vec<u8> {
+        let mut rec = vec![0u8; 4]; // length, patched below
+        rec.extend_from_slice(&0u32.to_le_bytes()); // CIE_id
+        rec.push(1); // version
+        rec.extend_from_slice(b"zR\0");
+        rec.push(1 + variant); // code alignment distinguishes the variants
+        rec.push(0x78); // data alignment -8
+        rec.push(16); // return address register
+        rec.push(1); // augmentation data length
+        rec.push(0x1b); // pcrel|sdata4 FDE pointer encoding
+        while rec.len() % 8 != 0 {
+            rec.push(0);
+        }
+        let len = (rec.len() - 4) as u32;
+        rec[..4].copy_from_slice(&len.to_le_bytes());
+        rec
+    }
+
+    /// Randomized round-trip through the real packing pipeline (pack, then
+    /// CIE redirects). Every object mixes CIEs and pcrel FDEs, with CIEs
+    /// interleaved before later FDEs that point back past them. Checked after
+    /// the merge:
+    ///   * the output holds exactly one CIE record per distinct variant used;
+    ///   * every FDE is present once, with its pc field, address range and
+    ///     augmentation unchanged, and its CIE pointer resolves to that variant;
+    ///   * every relocation still sits on the initial_location of its FDE.
+    #[test]
+    fn pack_randomized_round_trip_preserves_every_fde() {
+        use crate::backend::linker_common::Elf64Rela;
+
+        let trim = |bytes: &[u8]| -> Vec<u8> {
+            let keep = bytes.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+            bytes[..keep].to_vec()
+        };
+        let mut seed = 0x6a09_e667_f3bc_c908u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+
+        for case in 0..512u32 {
+            // (object, FDE symbol id, CIE variant, pc field value, address range)
+            let mut wants: Vec<(usize, u32, u8, i32, u32)> = Vec::new();
+            let mut objects = Vec::new();
+            let mut next_sym = 1u32;
+            let object_count = 1 + (next() % 4) as usize;
+            for obj in 0..object_count {
+                let mut data = Vec::new();
+                let mut relocs = Vec::new();
+                let mut cie_pos: [Option<usize>; 4] = [None; 4];
+                for _ in 0..1 + next() % 6 {
+                    let variant = (next() % 4) as u8;
+                    let cie = match cie_pos[variant as usize] {
+                        Some(pos) => pos,
+                        None => {
+                            let pos = data.len();
+                            data.extend_from_slice(&rt_cie(variant));
+                            cie_pos[variant as usize] = Some(pos);
+                            pos
+                        }
+                    };
+                    let start = data.len();
+                    data.extend_from_slice(&[0; 4]); // length, patched below
+                    let cie_pointer = u32::try_from(start + 4 - cie).unwrap();
+                    let range = next() as u32;
+                    data.extend_from_slice(&cie_pointer.to_le_bytes());
+                    // RELA convention: the relocated pc field is zero in place.
+                    data.extend_from_slice(&0u32.to_le_bytes());
+                    data.extend_from_slice(&range.to_le_bytes());
+                    data.push(0); // augmentation data length
+                    while data.len() % 8 != 0 {
+                        data.push(0); // DW_CFA_nop
+                    }
+                    let len = (data.len() - start - 4) as u32;
+                    data[start..start + 4].copy_from_slice(&len.to_le_bytes());
+                    relocs.push(Elf64Rela {
+                        offset: (start + 8) as u64,
+                        sym_idx: next_sym,
+                        rela_type: 2,
+                        addend: 0,
+                    });
+                    wants.push((obj, next_sym, variant, 0, range));
+                    next_sym += 1;
+                }
+                let mut object = eh_object(data, None);
+                object.relocations[1] = relocs;
+                objects.push(object);
+            }
+
+            let packing = pack_eh_frame_sections(&mut objects, &Default::default());
+            let mut bases = Vec::new();
+            let mut total = 0usize;
+            for object in &objects {
+                bases.push(total);
+                total += object.sections[1].size as usize;
+            }
+            let merged = merged_eh_frame(&mut objects, &packing);
+            assert_eq!(merged.len(), total, "case {case}: section sizes disagree");
+
+            let records = scan_eh_frame_records(&merged);
+            let mut cie_bytes: Vec<Vec<u8>> = records
+                .iter()
+                .filter(|r| !r.is_fde)
+                .map(|r| trim(&merged[r.start..r.end]))
+                .collect();
+            let mut want_cies: Vec<Vec<u8>> = (0..4u8)
+                .filter(|v| wants.iter().any(|w| w.2 == *v))
+                .map(|v| trim(&rt_cie(v)))
+                .collect();
+            cie_bytes.sort();
+            want_cies.sort();
+            assert_eq!(
+                cie_bytes,
+                want_cies,
+                "case {case}: CIE records must merge to one per variant\n got {cie_bytes:02x?}\nwant {want_cies:02x?}\nobjects {}",
+                objects.len()
+            );
+
+            let fdes: Vec<_> = records.iter().filter(|r| r.is_fde).collect();
+            assert_eq!(fdes.len(), wants.len(), "case {case}: FDE count");
+            let mut seen = vec![false; wants.len()];
+            for (obj, object) in objects.iter().enumerate() {
+                for reloc in &object.relocations[1] {
+                    let at = bases[obj] + reloc.offset as usize;
+                    let fde = fdes
+                        .iter()
+                        .find(|r| r.iloc_offset == Some(at))
+                        .unwrap_or_else(|| panic!("case {case}: relocation at {at} lost its FDE"));
+                    let w = wants
+                        .iter()
+                        .position(|w| w.1 == reloc.sym_idx)
+                        .expect("known symbol");
+                    let (want_obj, _, variant, pc, range) = wants[w];
+                    assert_eq!(want_obj, obj, "case {case}: FDE moved between objects");
+                    assert!(!seen[w], "case {case}: FDE duplicated");
+                    seen[w] = true;
+                    assert_eq!(
+                        i32::from_le_bytes(merged[at..at + 4].try_into().unwrap()),
+                        pc,
+                        "case {case}: pc field"
+                    );
+                    assert_eq!(
+                        u32::from_le_bytes(merged[at + 4..at + 8].try_into().unwrap()),
+                        range,
+                        "case {case}: address range"
+                    );
+                    assert_eq!(merged[at + 8], 0, "case {case}: augmentation length");
+                    let cie = fde.id_offset - read_u32_le(&merged, fde.id_offset) as usize;
+                    let target = records
+                        .iter()
+                        .find(|r| !r.is_fde && r.start == cie)
+                        .unwrap_or_else(|| panic!("case {case}: FDE CIE pointer misses a CIE"));
+                    assert_eq!(
+                        trim(&merged[target.start..target.end]),
+                        trim(&rt_cie(variant)),
+                        "case {case}: FDE re-aimed at the wrong CIE"
+                    );
+                }
+            }
+            assert!(
+                seen.iter().all(|&s| s),
+                "case {case}: an FDE lost its relocation"
+            );
+        }
+    }
+
     #[test]
     fn cie_digest_collisions_still_compare_full_keys() {
         use crate::common::fx_hash::FxHashMap;
