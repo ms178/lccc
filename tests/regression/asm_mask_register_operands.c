@@ -210,6 +210,28 @@ NOINLINE static unsigned sh_pair(unsigned a, unsigned b)
     return r ^ s;
 }
 
+/* A byte read-modify-write while every classic scratch is busy.
+ *
+ * The byte store leaves the mask file through a general register, and that
+ * register must not be the one holding the destination address. The shapes
+ * above exercise the picker with a roomy register file; here eight live
+ * parameters force it to work with whatever is left. A wrong pick shows up
+ * as a corrupted neighbour or a wild store, not as a compile error.
+ */
+NOINLINE static void sh_rw8_pressure(unsigned char *p, int a, int b, int c, int d,
+                                    int e, int f, int g, int h)
+{
+    p[0] = 1;
+    p[1] = 2;
+    p[2] = 3;
+    p[3] = 4;
+    __asm__("knotb %0, %0" : "+k"(p[1]));
+    /* Keep every incoming value live across the statement so the allocator
+       cannot simply free a register for it. */
+    if (a + b + c + d + e + f + g + h == -12345)
+        p[0] = (unsigned char)(a + b + c + d + e + f + g + h);
+}
+
 int main(void)
 {
     if (!__builtin_cpu_supports("avx512f") || !__builtin_cpu_supports("avx512bw")) {
@@ -296,6 +318,16 @@ int main(void)
 
     expect("sh_pair", sh_pair(0x0F0F0F0Fu, 0x00FF00FFu),
            (0x0F0F0F0Fu & 0x00FF00FFu) ^ (0x0F0F0F0Fu | 0x00FF00FFu));
+
+
+    {
+        unsigned char buf[4];
+        sh_rw8_pressure(buf, 1, 2, 3, 4, 5, 6, 7, 8);
+        expect("sh_rw8_pressure[0]", buf[0], 1);
+        expect("sh_rw8_pressure[1]", buf[1], (unsigned char)~2);
+        expect("sh_rw8_pressure[2]", buf[2], 3);
+        expect("sh_rw8_pressure[3]", buf[3], 4);
+    }
 
     if (failures == 0)
         puts("asm mask operands: PASS");
