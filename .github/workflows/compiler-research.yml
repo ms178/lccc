@@ -98,6 +98,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+      - name: Fetch the reviewed toolchain tag blobs (clang archive source)
+        run: git fetch --depth 1 origin "refs/tags/harness-cache-9:refs/tags/harness-cache-9"
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt, clippy
