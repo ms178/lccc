@@ -982,78 +982,7 @@ impl InlineAsmEmitter for I686Codegen {
         // move the frame; a load cannot), then stores through it. Only a
         // register home, which has no address, uses the transfer buffer.
         if matches!(op.kind, AsmOperandKind::MaskReg) {
-            let (move_instr, move_bytes) = Self::mask_move_for_type(op.operand_type);
-            // One byte has no exact-size mask move on IA-32 (`kmovb` needs
-            // AVX512DQ): the value leaves the mask file into a general
-            // register and one byte of that register is stored. A `kmovw`
-            // here would write the neighbouring byte of the object.
-            let byte_store = move_bytes == 1;
-            // A register home keeps the value in a register: one `kmov`
-            // writes it there and the slot is never touched.
-            if let Some(&phys) = self.reg_assignments.get(&ptr.0) {
-                let home = super::emit::phys_reg_name(phys);
-                let dest = Self::reg_to_32(home).into_owned();
-                self.state
-                    .emit_fmt(format_args!("    {} %{}, %{}", move_instr, op.reg, dest));
-                if byte_store {
-                    // The register form hands back sixteen bits; trim the
-                    // value to the byte the operand actually is.
-                    self.state.emit_fmt(format_args!(
-                        "    movzbl %{}, %{}",
-                        Self::reg_to_8l(&dest),
-                        dest
-                    ));
-                }
-                return;
-            }
-            if let Some(slot) = self.state.get_slot(ptr.0) {
-                if self.state.is_direct_slot(ptr.0) {
-                    let sr = self.slot_ref(slot);
-                    if byte_store {
-                        let bridge =
-                            self.mask_byte_carrier(Self::strip_pct(&self.mask_bridge_reg()));
-                        self.state
-                            .emit_fmt(format_args!("    kmovw %{}, %{}", op.reg, bridge));
-                        self.state.emit_fmt(format_args!(
-                            "    movb %{}, {}",
-                            Self::reg_to_8l(&bridge),
-                            sr
-                        ));
-                    } else {
-                        self.state
-                            .emit_fmt(format_args!("    {} %{}, {}", move_instr, op.reg, sr));
-                    }
-                } else {
-                    let ptrreg = Self::reg_to_32(&self.mask_bridge_reg()).into_owned();
-                    let sr = self.slot_ref(slot);
-                    self.state
-                        .emit_fmt(format_args!("    movl {}, %{}", sr, ptrreg));
-                    if byte_store {
-                        let bridge = Self::mask_byte_carrier(self, &ptrreg);
-                        self.state
-                            .emit_fmt(format_args!("    kmovw %{}, %{}", op.reg, bridge));
-                        self.state.emit_fmt(format_args!(
-                            "    movb %{}, (%{})",
-                            Self::reg_to_8l(&bridge),
-                            ptrreg
-                        ));
-                    } else {
-                        self.state.emit_fmt(format_args!(
-                            "    {} %{}, (%{})",
-                            move_instr, op.reg, ptrreg
-                        ));
-                    }
-                }
-                return;
-            }
-            let mem = self.mask_stage_mem().unwrap_or_else(|| "(%esp)".into());
-            self.state
-                .emit_fmt(format_args!("    {} %{}, {}", move_instr, op.reg, mem));
-            if let Some(&phys) = self.reg_assignments.get(&ptr.0) {
-                let home = super::emit::phys_reg_name(phys);
-                self.state
-                    .emit_fmt(format_args!("    movl {}, %{}", mem, Self::reg_to_32(home)));
-            }
+            self.store_mask_output(op, ptr);
             return;
         }
         // =@cc<cond> condition code outputs
@@ -1272,6 +1201,92 @@ impl InlineAsmEmitter for I686Codegen {
 // Register conversion and condition code mapping delegate to the shared
 // `x86_common` module to avoid duplication with the x86-64 backend.
 impl I686Codegen {
+    /// Write `op`'s mask register back to `ptr`'s destination.
+    ///
+    /// A destination with an address is written by ONE `kmov` straight from
+    /// the mask register (`kmovw %k1, -24(%ebp)`, `kmovq %k1, (%eax)`): the
+    /// mask file has a memory form at every width, so no general register
+    /// carries the value and nothing is staged. Slots are addressed directly;
+    /// a promoted value parked behind a pointer slot loads that pointer
+    /// FIRST (a store can move the frame; a load cannot), then stores through
+    /// it. Only a register home, which has no address, needs the transfer
+    /// buffer.
+    ///
+    /// A one-byte operand is different. IA-32 here keeps no AVX512DQ
+    /// permission, and `kmovb` needs it, so there is no exact-size mask move
+    /// for a byte: the value leaves the mask file into a general register and
+    /// one byte of that register is stored. A `kmovw` store would write the
+    /// neighbouring byte of the object.
+    fn store_mask_output(&mut self, op: &AsmOperand, ptr: &Value) {
+        let (move_instr, move_bytes) = Self::mask_move_for_type(op.operand_type);
+        let byte_store = move_bytes == 1;
+        if let Some(&phys) = self.reg_assignments.get(&ptr.0) {
+            let home = super::emit::phys_reg_name(phys);
+            let dest = Self::reg_to_32(home).into_owned();
+            self.state
+                .emit_fmt(format_args!("    {} %{}, %{}", move_instr, op.reg, dest));
+            if byte_store {
+                // The register form hands back sixteen bits; trim the value
+                // to the byte the operand actually is.
+                self.state.emit_fmt(format_args!(
+                    "    movzbl %{}, %{}",
+                    Self::reg_to_8l(&dest),
+                    dest
+                ));
+            }
+            return;
+        }
+        if let Some(slot) = self.state.get_slot(ptr.0) {
+            if self.state.is_direct_slot(ptr.0) {
+                let sr = self.slot_ref(slot);
+                if byte_store {
+                    let bridge = self.mask_byte_carrier(Self::strip_pct(&self.mask_bridge_reg()));
+                    self.store_mask_byte(&op.reg, &bridge, &sr);
+                } else {
+                    self.state
+                        .emit_fmt(format_args!("    {} %{}, {}", move_instr, op.reg, sr));
+                }
+            } else {
+                let ptrreg = Self::reg_to_32(&self.mask_bridge_reg()).into_owned();
+                let sr = self.slot_ref(slot);
+                self.state
+                    .emit_fmt(format_args!("    movl {}, %{}", sr, ptrreg));
+                if byte_store {
+                    let bridge = self.mask_byte_carrier(&ptrreg);
+                    let mem = format!("(%{})", ptrreg);
+                    self.store_mask_byte(&op.reg, &bridge, &mem);
+                } else {
+                    self.state.emit_fmt(format_args!(
+                        "    {} %{}, (%{})",
+                        move_instr, op.reg, ptrreg
+                    ));
+                }
+            }
+            return;
+        }
+        let mem = self.mask_stage_mem().unwrap_or_else(|| "(%esp)".into());
+        self.state
+            .emit_fmt(format_args!("    {} %{}, {}", move_instr, op.reg, mem));
+        if let Some(&phys) = self.reg_assignments.get(&ptr.0) {
+            let home = super::emit::phys_reg_name(phys);
+            self.state
+                .emit_fmt(format_args!("    movl {}, %{}", mem, Self::reg_to_32(home)));
+        }
+    }
+
+    /// Move `mask_reg` into `carrier` and store one byte of it at `dst`.
+    ///
+    /// Both halves are exact: `kmovw`'s register form reads the mask file's
+    /// low sixteen bits without touching memory, and `movb` writes one byte.
+    fn store_mask_byte(&mut self, mask_reg: &str, carrier: &str, dst: &str) {
+        self.state
+            .emit_fmt(format_args!("    kmovw %{}, %{}", mask_reg, carrier));
+        self.state.emit_fmt(format_args!(
+            "    movb %{}, {}",
+            Self::reg_to_8l(carrier),
+            dst
+        ));
+    }
     /// Does the statement write `%ebx`: an operand the emitter puts there
     /// (`"b"`, a register variable), or a clobber of it in any spelling?
     ///
