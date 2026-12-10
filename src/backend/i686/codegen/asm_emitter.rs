@@ -1010,7 +1010,8 @@ impl InlineAsmEmitter for I686Codegen {
                 if self.state.is_direct_slot(ptr.0) {
                     let sr = self.slot_ref(slot);
                     if byte_store {
-                        let bridge = Self::reg_to_32(&self.mask_bridge_reg()).into_owned();
+                        let bridge =
+                            self.mask_byte_carrier(Self::strip_pct(&self.mask_bridge_reg()));
                         self.state
                             .emit_fmt(format_args!("    kmovw %{}, %{}", op.reg, bridge));
                         self.state.emit_fmt(format_args!(
@@ -1373,13 +1374,24 @@ impl I686Codegen {
     /// the word move and the caller masks the value to its own width. The
     /// mask register then holds the operand's bits in its low lanes, which
     /// is all a `"k"` template may assume.
-    /// A scratch IA-32 general register that carries one byte out of the mask
-    /// file, never `avoid` -- the register holding the address the store is
-    /// about to write through.
+    /// A scratch IA-32 general register that can carry one byte out of the
+    /// mask file, never `avoid` -- the register holding the address the store
+    /// is about to write through.
+    ///
+    /// Only `%eax`, `%ecx`, `%edx` and `%ebx` have byte forms (`%al`..`%bl`);
+    /// `%esi` and `%edi` name no low byte on IA-32 (the `%sil`/`%dil` names
+    /// are x86-64-only), so a carrier is never one of those two.
+    fn strip_pct(reg: &str) -> &str {
+        reg.strip_prefix('%').unwrap_or(reg)
+    }
+
     fn mask_byte_carrier(&self, avoid: &str) -> String {
-        const CANDIDATES: [&str; 5] = ["ecx", "edx", "esi", "edi", "eax"];
+        const CANDIDATES: [&str; 4] = ["ecx", "edx", "eax", "ebx"];
         for cand in CANDIDATES {
             if cand == avoid {
+                continue;
+            }
+            if cand == "ebx" && self.pic_got_live {
                 continue;
             }
             if self
@@ -1391,6 +1403,9 @@ impl I686Codegen {
             }
             return cand.to_string();
         }
+        // `%edx` is the last candidate and is never `avoid` in practice (the
+        // address register comes from the bridge list, and this fallback is
+        // only reached when every byte-capable register is spoken for).
         "edx".to_string()
     }
 
