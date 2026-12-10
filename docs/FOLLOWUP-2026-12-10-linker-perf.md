@@ -95,6 +95,32 @@ Companion data: `docs/LINK-PERF-2026-12-10.md`; backlog items **LB-40**
   cycles while retiring more instructions. Instruction counts are not a
   proxy for vectorised code.
 
+### Corrections to the measurements above (same session, later)
+
+Two claims from the list above were re-tested and one of them was wrong.
+Both are recorded here rather than quietly deleted.
+
+* **`str::find(char)` is not slow, and `dynsym_emit_name` was left alone.**
+  The `@@` microbenchmark compared `find("@@")` -- a `&str` *pattern*, which
+  really is 18.4 ns/name -- against a byte scan, then the conclusion was
+  carried over to `find('@')`, a `char` search. That one is a different code
+  path: this toolchain lowers `<char as Pattern>::into_searcher` to
+  `slice::memchr` (visible in the profile as
+  `core/src/slice/memchr.rs:...dynsym_emit_name`). Re-measured on 200 507
+  real names x 40 passes, six interleaved rounds: `find('@')` 41.6-51.7 ms,
+  byte scan 36.4-44.1 ms, `contains` (also `memchr`) 39.4-42.1 ms -- all
+  within the noise of this host, no win to claim. The refactor that hoisted
+  it into `symstr::at_sign` was **reverted** rather than shipped: it moved
+  +1.0 M Ir (+0.09 %) by perturbing inlining, on the one measurement that is
+  exactly reproducible (three Callgrind runs of the same binary agreed to
+  the instruction, 1 124 845 128 each).
+* **The comparison sort is not improvable by radix, measured.** 200 507
+  names, `-O`: the shipped u128-prefix + `then_with` sort takes 10.6-11.0 ms;
+  a 16-pass LSD radix on the u128 key takes 23.3 ms and a byte-wise MSD
+  radix with a comparison cutoff for small buckets takes 24.6 ms. Direct
+  `&str` comparison without the prefix key is 22.1 ms, which confirms the
+  prefix key is worth its construction. Nothing to change.
+
 ## Still open (to-do, priority order)
 
 1. **LB-40 item 1 — key the global symbol table on `SymStr`.** ~54
