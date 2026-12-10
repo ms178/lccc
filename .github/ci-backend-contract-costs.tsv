@@ -268,3 +268,4 @@
 0.53	python3 tests/regression/check_terminal_boolean_rewrite.py
 0.28	python3 tests/regression/check_memcpy_midsize_unroll.py --self-test
 0.12	python3 tests/regression/check_memcpy_midsize_unroll.py --lccc target/fastbuild/lccc
+1.9	python3 tests/regression/check_loop_stack_traffic.py --lccc target/fastbuild/lccc
