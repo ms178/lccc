@@ -145,8 +145,9 @@ pub enum IntrinsicOp {
     /// AVX/AVX2 sign-bit-masked memory access (`vmaskmov*` / `vpmaskmov*`).
     /// `MaskLoad*` takes args `[mask, base, byte_offset, (const_disp)]` (the
     /// same stream-addressing convention as `Vec*Load`, so no LEA
-    /// materialises `base+off`) or the compact `[mask, ptr]` form, with the
-    /// result in `dest` and `dest_ptr: None`.  Masked-off lanes are zeroed
+    /// materialises `base+off`) or the compact `[ptr, mask]` form (the C
+    /// `_mm256_maskload_ps(p, m)` operand order), with the result in `dest`
+    /// and `dest_ptr: None`.  Masked-off lanes are zeroed
     /// and never touch memory: faults occur only where the mask sign bit is
     /// set.  `MaskStore*` takes `dest_ptr` = the base with args
     /// `[mask, value, base, byte_offset, (const_disp)]` (or the compact

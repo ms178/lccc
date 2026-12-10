@@ -3317,7 +3317,12 @@ impl X86Codegen {
     /// Full x86 memory operand for a vector access: `disp(%base,%index)`.
     /// A zero displacement omits the field, keeping the encoding
     /// byte-identical to the two-argument (map) form.
-    pub(super) fn vec_mem_operand(&mut self, base_arg: &Operand, off_arg: &Operand, disp: i64) -> String {
+    pub(super) fn vec_mem_operand(
+        &mut self,
+        base_arg: &Operand,
+        off_arg: &Operand,
+        disp: i64,
+    ) -> String {
         // A CONSTANT byte offset folds into the displacement: one SIB
         // operand, no %rcx staging. The ARX entry/exit state accesses and
         // every map load with a literal offset used to pay

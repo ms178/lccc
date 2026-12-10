@@ -53,6 +53,31 @@ __attribute__((noinline)) static void k_or(int n) {
             fa[i] = fb[i] - fc[i];
 }
 
+/* Constant-trip twins.  v1 admits only constant, packed-width-divisible
+ * trip counts to the guarded packed body, so the exactness pins must run
+ * through THESE (the `_c` kernels are the ones that carry `vmaskmov*`);
+ * the (int n) kernels above stay as dynamic-trip DECLINE pins (case F).
+ * The contract asserts vmaskmov inside each `_c` symbol — a scalar `_c`
+ * kernel would make the bit-exact cases vacuous (that is exactly the hole
+ * the red-team audit caught: parameter-n kernels silently declined). */
+__attribute__((noinline)) static void k_condstore_c(void) {
+    for (int i = 0; i < 8192; i++)
+        if (fb[i] > 0)
+            fa[i] = fc[i];
+}
+
+__attribute__((noinline)) static void k_and_c(void) {
+    for (int i = 0; i < 8192; i++)
+        if (fb[i] > 0 && fc[i] > 0)
+            fa[i] = fb[i] + fc[i];
+}
+
+__attribute__((noinline)) static void k_or_c(void) {
+    for (int i = 0; i < 8192; i++)
+        if (fb[i] > 0 || fc[i] > 0)
+            fa[i] = fb[i] - fc[i];
+}
+
 static int32_t ia[16384] __attribute__((aligned(64)));
 static int32_t ib[16384] __attribute__((aligned(64)));
 static int32_t ic[16384] __attribute__((aligned(64)));
@@ -63,12 +88,24 @@ __attribute__((noinline)) static void k_i32(int n) {
             ia[i] = ic[i] * 3 + 1;
 }
 
+__attribute__((noinline)) static void k_i32_c(void) {
+    for (int i = 0; i < 8192; i++)
+        if (ib[i] > 0)
+            ia[i] = ic[i] * 3 + 1;
+}
+
 static double da[16384] __attribute__((aligned(64)));
 static double db[16384] __attribute__((aligned(64)));
 static double dc[16384] __attribute__((aligned(64)));
 
 __attribute__((noinline)) static void k_f64(int n) {
     for (int i = 0; i < n; i++)
+        if (db[i] > 0)
+            da[i] = dc[i];
+}
+
+__attribute__((noinline)) static void k_f64_c(void) {
+    for (int i = 0; i < 8192; i++)
         if (db[i] > 0)
             da[i] = dc[i];
 }
@@ -107,7 +144,7 @@ int main(void) {
     }
     float saved[16384];
     memcpy(saved, fa, sizeof saved);
-    k_condstore(8192);
+    k_condstore_c();
     f32_bits("A mixed-sentinel", 8192);
 
     /* B: all-true — every lane live. */
@@ -116,7 +153,7 @@ int main(void) {
         fc[i] = 9.5f + i;
         fa[i] = 0.0f;
     }
-    k_condstore(8192);
+    k_condstore_c();
     f32_bits("B all-true", 8192);
 
     /* C: && chain (folded guard tree). */
@@ -126,7 +163,7 @@ int main(void) {
         fa[i] = 777.25f + i;
     }
     memcpy(saved, fa, sizeof saved);
-    k_and(8192);
+    k_and_c();
     for (int i = 0; i < 8192; i++) {
         float want = (fb[i] > 0 && fc[i] > 0) ? fb[i] + fc[i] : saved[i];
         uint32_t a, b;
@@ -148,7 +185,7 @@ int main(void) {
         fa[i] = -5.5f - i;
     }
     memcpy(saved, fa, sizeof saved);
-    k_or(8192);
+    k_or_c();
     for (int i = 0; i < 8192; i++) {
         float want = (fb[i] > 0 || fc[i] > 0) ? fb[i] - fc[i] : saved[i];
         uint32_t a, b;
@@ -176,7 +213,7 @@ int main(void) {
     double dsaved[16384];
     memcpy(isaved, ia, sizeof isaved);
     memcpy(dsaved, da, sizeof dsaved);
-    k_i32(8192);
+    k_i32_c();
     for (int i = 0; i < 8192; i++) {
         int32_t want = (ib[i] > 0) ? ic[i] * 3 + 1 : isaved[i];
         if (ia[i] != want) {
@@ -187,7 +224,7 @@ int main(void) {
     }
     if (!fails)
         printf("ok E i32-lanes\n");
-    k_f64(8192);
+    k_f64_c();
     for (int i = 0; i < 8192; i++) {
         double want = (db[i] > 0) ? dc[i] : dsaved[i];
         uint64_t a, b;

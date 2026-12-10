@@ -35,6 +35,14 @@ def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
+def symbol_has(disasm: str, symbol: str, needle: str) -> bool:
+    """True when `needle` occurs inside `symbol`'s disassembly."""
+    import re
+
+    m = re.search(rf"^[0-9a-f]+ <{re.escape(symbol)}>:\n(.*?)(?=^[0-9a-f]+ <)", disasm, re.M | re.S)
+    return bool(m and needle in m.group(1))
+
+
 def main() -> int:
     if not os.path.exists(SEMANTICS):
         print(f"FAIL: missing {SEMANTICS}")
@@ -47,12 +55,24 @@ def main() -> int:
             print(r.stderr)
             return 1
 
-        # The vectorized binary must carry the hardware masked-store form.
+        # The vectorized binary must carry the hardware masked-store form —
+        # PER EXACTNESS KERNEL.  A whole-binary grep is vacuous: one
+        # vectorized kernel (the all-false `k_ro`) hides five scalar ones.
+        # Every constant-trip `_c` kernel must own its own `vmaskmov*`, so
+        # the A–E bit-exact pins actually exercise the masked path.
         dump = run(["objdump", "-d", vec])
         if "vmaskmov" not in dump.stdout:
             print("FAIL: vectorized semantics binary has no vmaskmov*")
             return 1
-        print("ok vmaskmov present")
+        # Needle is "maskmov" — the integer forms are `vpmaskmovd/q`, which
+        # do NOT contain the literal substring "vmaskmov" (a whole-binary
+        # grep for "vmaskmov" silently misses every integer kernel).
+        required = ["k_condstore_c", "k_and_c", "k_or_c", "k_i32_c", "k_f64_c"]
+        missing = [k for k in required if not symbol_has(dump.stdout, k, "maskmov")]
+        if missing:
+            print(f"FAIL: kernels without vmaskmov* (scalar = vacuous pins): {missing}")
+            return 1
+        print("ok vmaskmov present in every exactness kernel")
 
         r = run([vec])
         sys.stdout.write(r.stdout)

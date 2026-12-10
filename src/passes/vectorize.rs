@@ -1413,16 +1413,16 @@ fn vectorize_with_analysis_mode(
                 .any(|b| matches!(func.blocks[b].terminator, Terminator::CondBranch { .. }))
             {
                 let mut guarded_done = false;
-                if let Some(map_pattern) =
-                    analyze_map_pattern(func, loop_info, neon, symbol_facts)
+                if let Some(map_pattern) = analyze_map_pattern(func, loop_info, neon, symbol_facts)
                 {
                     if map_pattern.guard.is_some() {
-                        let avx2 =
-                            !neon && !force_two_wide && !map_sse_forced() && x86_avx2_width_wanted();
+                        let avx2 = !neon
+                            && !force_two_wide
+                            && !map_sse_forced()
+                            && x86_avx2_width_wanted();
                         let avx2 =
                             avx2 && !matches!(map_pattern.elem_ty, IrType::I64 | IrType::U64);
-                        let c =
-                            transform_map_vector(func, &map_pattern, avx2, neon, fp_contract);
+                        let c = transform_map_vector(func, &map_pattern, avx2, neon, fp_contract);
                         total_changes += c;
                         guarded_done = c > 0;
                     }
@@ -7360,6 +7360,16 @@ struct MapPattern {
     /// `emit_alias_guards`); an empty list means the packed loop is
     /// unconditionally legal.
     guarded_streams: Vec<usize>,
+    /// Per-stream: the source object provably covers every byte the loop
+    /// touches (a locally binding global of at least `trip * elem` bytes,
+    /// via `ModuleSymbolFacts::global_min_bytes`).  A total stream's value
+    /// loads run UNMASKED even in guarded form — every lane address is one
+    /// some scalar iteration reads anyway, so the widened load can neither
+    /// fault nor touch memory the scalar loop would not (the gcc/clang
+    /// provably-non-faulting speculative-load rule).  Streams without the
+    /// proof (parameters, unknown pointers) keep `MaskLoad*`: masked-off
+    /// lanes then read no memory at all.
+    total_streams: Vec<bool>,
     /// The elementwise expression stored to dst[iv].
     expr: MapExpr,
     /// All block indices in the loop body
@@ -7707,6 +7717,9 @@ struct MapEmitCtx<'a> {
     /// The `MaskLoad*` twin of `load_op` (width/element matched); must be
     /// `Some` whenever `load_mask` is.
     mask_load_op: Option<IntrinsicOp>,
+    /// Per-stream provable-total flags (`MapPattern::total_streams`): a
+    /// total stream's loads skip the mask even when `load_mask` is set.
+    total_streams: &'a [bool],
     load_op: IntrinsicOp,
     broadcast_op: IntrinsicOp,
     sqrt_op: Option<IntrinsicOp>,
@@ -7786,8 +7799,9 @@ impl<'a> MapEmitCtx<'a> {
         match expr {
             MapExpr::Load(stream) => {
                 let dest = self.fresh();
+                let total = self.total_streams.get(*stream).copied().unwrap_or(false);
                 let (op, mut args) = match (self.load_mask, self.mask_load_op) {
-                    (Some(mask), Some(mask_load_op)) => {
+                    (Some(mask), Some(mask_load_op)) if !total => {
                         // Guarded form: the stream access runs under the
                         // guard lanes — masked-off lanes read no memory and
                         // load zeros (the `MaskLoad*` contract).
@@ -7800,6 +7814,11 @@ impl<'a> MapEmitCtx<'a> {
                             ],
                         )
                     }
+                    // Unguarded, or a PROVABLY-TOTAL stream (see
+                    // `MapPattern::total_streams`): every lane address is
+                    // read by some scalar iteration, so the plain widened
+                    // load neither faults nor widens the touch set. This is
+                    // the gcc/clang provably-non-faulting speculative load.
                     _ => (
                         self.load_op,
                         vec![
@@ -9560,9 +9579,17 @@ fn walk_guarded_store_chain(
     if cur == latch_idx || cur == header_idx {
         return None;
     }
-    let mut chain: Vec<(usize, CondMaskNode)> = Vec::new();
+    // (block, its condition as a mask tree, combine-with-rest: false = AND,
+    // true = OR).  The guard folds as `c1 m1 (c2 m2 (...))`: a skip-to-latch
+    // check is mandatory (AND with the rest), a check whose storeward edge
+    // jumps straight at the shared store block contributes a disjunct (OR
+    // with the rest) — `a && (b || c)` therefore folds And(a, Or(b, c)).
+    let mut chain: Vec<(usize, CondMaskNode, bool)> = Vec::new();
     let mut first_block: Option<usize> = None;
     let mut store_block: Option<usize> = None;
+    // The store-ward convergence block of a `||` chain: every disjunct's
+    // storeward edge must name the SAME block.
+    let mut or_target: Option<usize> = None;
 
     for _ in 0..8 {
         if cur == latch_idx {
@@ -9588,14 +9615,56 @@ fn walk_guarded_store_chain(
                 let Some(f_idx) = idx_of(*false_label) else {
                     return None;
                 };
-                // Exactly one edge must bypass straight to the latch; the
-                // storeward edge continues the chain.
-                let (storeward, polarity) = if f_idx == latch_idx && t_idx != latch_idx {
-                    (t_idx, true)
+                // AND shape: exactly one edge bypasses straight to the latch
+                // (the short-circuit skip); the storeward edge continues the
+                // chain.  OR shape (a converging `||` chain): neither edge
+                // reaches the latch — one jumps to the shared store block
+                // (a plain Branch-to-latch block), the other continues the
+                // chain.  Mixed chains work because each entry carries its
+                // own combine mode.
+                let and_shape = if f_idx == latch_idx && t_idx != latch_idx {
+                    Some((t_idx, true))
                 } else if t_idx == latch_idx && f_idx != latch_idx {
-                    (f_idx, false)
+                    Some((f_idx, false))
                 } else {
-                    return None;
+                    None
+                };
+                let (storeward, polarity, next, is_or) = if let Some((sw, pol)) = and_shape {
+                    if let Some(ot) = or_target {
+                        if sw != ot {
+                            return None; // convergence moved: fail closed
+                        }
+                    }
+                    (sw, pol, sw, false)
+                } else {
+                    if t_idx == latch_idx
+                        || f_idx == latch_idx
+                        || t_idx == header_idx
+                        || f_idx == header_idx
+                    {
+                        return None;
+                    }
+                    let t_is_store = matches!(
+                        &func.blocks[t_idx].terminator,
+                        Terminator::Branch(l) if *l == latch_label
+                    );
+                    let f_is_store = matches!(
+                        &func.blocks[f_idx].terminator,
+                        Terminator::Branch(l) if *l == latch_label
+                    );
+                    let (sw, pol, cont) = if t_is_store && !f_is_store {
+                        (t_idx, true, f_idx)
+                    } else if f_is_store && !t_is_store {
+                        (f_idx, false, t_idx)
+                    } else {
+                        return None; // ambiguous convergence: fail closed
+                    };
+                    match or_target {
+                        Some(ot) if ot != sw => return None,
+                        Some(_) => {}
+                        None => or_target = Some(sw),
+                    }
+                    (sw, pol, cont, true)
                 };
                 if storeward == header_idx {
                     return None;
@@ -9674,8 +9743,8 @@ fn walk_guarded_store_chain(
                 if first_block.is_none() {
                     first_block = Some(cur);
                 }
-                chain.push((cur, node));
-                cur = storeward;
+                chain.push((cur, node, is_or));
+                cur = next;
             }
             // Terminal: the store block, straight to the latch. The loop's
             // single store is validated by the shared scan.
@@ -9689,11 +9758,19 @@ fn walk_guarded_store_chain(
     store_block?;
     let first_block = first_block?;
 
-    let chain_blocks: Vec<usize> = chain.iter().map(|&(b, _)| b).collect();
-    let mut conds: Vec<CondMaskNode> = chain.into_iter().map(|(_, node)| node).collect();
-    let mut combined = conds.pop()?;
-    while let Some(next) = conds.pop() {
-        combined = CondMaskNode::And(Box::new(next), Box::new(combined));
+    let chain_blocks: Vec<usize> = chain.iter().map(|&(b, _, _)| b).collect();
+    let mut conds: Vec<(CondMaskNode, bool)> = chain
+        .into_iter()
+        .map(|(_, node, is_or)| (node, is_or))
+        .collect();
+    let (last_node, _) = conds.pop()?;
+    let mut combined = last_node;
+    while let Some((next, is_or)) = conds.pop() {
+        combined = if is_or {
+            CondMaskNode::Or(Box::new(next), Box::new(combined))
+        } else {
+            CondMaskNode::And(Box::new(next), Box::new(combined))
+        };
     }
 
     // Dead blocks = the whole chain INCLUDING the first block: the packed
@@ -9729,7 +9806,9 @@ fn cond_mask_to_map_expr(
         return None;
     }
     match node {
-        CondMaskNode::Cmp { op, lhs, rhs, ty, .. } => {
+        CondMaskNode::Cmp {
+            op, lhs, rhs, ty, ..
+        } => {
             // The mask must dilate at the element size of the masked store:
             // a compare on a different lane width would misalign it.
             if *ty != *elem_ty {
@@ -9742,7 +9821,11 @@ fn cond_mask_to_map_expr(
                 return None;
             }
             let (norm_op, l, r) = match op {
-                IrCmpOp::Eq | IrCmpOp::Ne | IrCmpOp::Slt | IrCmpOp::Sle | IrCmpOp::Ult
+                IrCmpOp::Eq
+                | IrCmpOp::Ne
+                | IrCmpOp::Slt
+                | IrCmpOp::Sle
+                | IrCmpOp::Ult
                 | IrCmpOp::Ule => (*op, lhs.clone(), rhs.clone()),
                 IrCmpOp::Sgt => (IrCmpOp::Slt, rhs.clone(), lhs.clone()),
                 IrCmpOp::Sge => (IrCmpOp::Sle, rhs.clone(), lhs.clone()),
@@ -10911,6 +10994,37 @@ fn analyze_map_pattern(
         }
     }
 
+    // Provably-total sources (see `MapPattern::total_streams`): the object
+    // covers every byte the packed body reads when its proven minimum size
+    // reaches `trip * elem`, where `trip` is the constant loop limit of the
+    // canonical `i = 0; i < N` form.  Anything short of that proof keeps
+    // the masked loads.
+    let trip_bytes = match &limit {
+        Operand::Const(c) => {
+            let n = match c {
+                crate::ir::constants::IrConst::I32(n) => i64::from(*n).max(0) as u64,
+                crate::ir::constants::IrConst::I64(n) => (*n).max(0) as u64,
+                _ => 0,
+            };
+            n.checked_mul(u64::from(map_elem_size(&elem_ty).unwrap_or(0)))
+        }
+        _ => None,
+    };
+    let total_streams: Vec<bool> = load_infos
+        .iter()
+        .map(|&(_, _, src_gep, _)| {
+            trip_bytes.is_some_and(|tb| {
+                matches!(
+                    proven_object_root(func, src_gep),
+                    Some(ProvenObjectRoot::Global(ref name))
+                        if symbol_facts
+                            .global_min_bytes(name)
+                            .is_some_and(|obj| (obj as u64) >= tb)
+                )
+            })
+        })
+        .collect();
+
     if debug {
         lccc::cli::stderr_line(format_args!("[VEC-MAP]   Map pattern detected: {:?}", expr));
     }
@@ -10929,6 +11043,7 @@ fn analyze_map_pattern(
         dst_gep,
         src_geps: load_infos.iter().map(|&(_, _, g, _)| g).collect(),
         guarded_streams,
+        total_streams,
         expr,
         loop_blocks: loop_info.body.clone(),
         guard,
@@ -13779,6 +13894,7 @@ fn transform_byte_count_reduction_inner(
             changes: &mut changes,
             load_mask: None,
             mask_load_op: None,
+            total_streams: &[],
         };
         let _ = &mut preheader_insts;
         let _ = &mut vec_insts;
@@ -34658,6 +34774,7 @@ fn transform_map_vector(
             changes: &mut changes,
             load_mask: None,
             mask_load_op: None,
+            total_streams: &pattern.total_streams,
         };
         for copy_index in 0..vector_unroll {
             let offset_bytes = copy_index

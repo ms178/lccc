@@ -975,20 +975,10 @@ impl X86Codegen {
                         | MaskLoadD256
                         | MaskLoadQ256
                 ) {
-                    if let Some(d) = dest {
-                        if self
-                            .state
-                            .value_use_counts
-                            .get(d.0 as usize)
-                            .copied()
-                            .unwrap_or(0)
-                            == 0
-                        {
-                            return true;
-                        }
-                        self.emit_vmask_load(d, op, args);
-                    }
-                    return true;
+                    // Masked memory ops route through `emit_avx_maskmov`
+                    // (`intrinsics.rs` matches `op.vmaskmov_form()` first);
+                    // reaching this arm would mean that route broke.
+                    return false;
                 }
                 return false;
             }
@@ -1631,17 +1621,6 @@ impl X86Codegen {
             // with `dest_ptr: Some` is a contract violation and falls
             // through to the loud "unhandled" diagnostic rather than
             // silently treating the address as the destination.
-            MaskStorePs256
-            | MaskStorePd256
-            | MaskStoreD256
-            | MaskStoreQ256
-            | MaskStorePs128
-            | MaskStorePd128
-            | MaskStoreD128
-            | MaskStoreQ128 => {
-                self.emit_vmask_store(dest_ptr, op, args);
-                true
-            }
             MaskzMaddubsEpi16_512 => {
                 self.emit_maskz_maddubs_512(dptr, args);
                 true
@@ -2228,115 +2207,6 @@ impl X86Codegen {
     /// `vpmaskmovd`/`vpmaskmovq`, AVX2).  Pinned against gcc 16.2 `-mavx2`
     /// output: the AT&T spellings are `vmaskmovps MEM, %mask, %dst` for the
     /// load form and `vmaskmovps %src, %mask, MEM` for the store form — the
-    /// mask is always the second operand.
-    fn maskmov_mnemonic(op: &IntrinsicOp) -> &'static str {
-        use IntrinsicOp as O;
-        match op {
-            O::MaskLoadPs128
-            | O::MaskLoadPs256
-            | O::MaskStorePs128
-            | O::MaskStorePs256 => "vmaskmovps",
-            O::MaskLoadPd128
-            | O::MaskLoadPd256
-            | O::MaskStorePd128
-            | O::MaskStorePd256 => "vmaskmovpd",
-            O::MaskLoadD128 | O::MaskLoadD256 | O::MaskStoreD128 | O::MaskStoreD256 => {
-                "vpmaskmovd"
-            }
-            O::MaskLoadQ128 | O::MaskLoadQ256 | O::MaskStoreQ128 | O::MaskStoreQ256 => {
-                "vpmaskmovq"
-            }
-            _ => unreachable!("maskmov_mnemonic on a non-maskmov op"),
-        }
-    }
-
-    fn maskmov_is_wide(op: &IntrinsicOp) -> bool {
-        use IntrinsicOp as O;
-        matches!(
-            op,
-            O::MaskLoadPs256
-                | O::MaskLoadPd256
-                | O::MaskLoadD256
-                | O::MaskLoadQ256
-                | O::MaskStorePs256
-                | O::MaskStorePd256
-                | O::MaskStoreD256
-                | O::MaskStoreQ256
-        )
-    }
-
-    /// Address operand shared by the masked-memory family.  The map
-    /// vectorizer passes the stream addressing convention
-    /// `[.., base, byte_offset, (const_disp)]`, exactly like the unmasked
-    /// `Vec*Load`/`Vec*Store` family, so no LEA materialises `base+off`;
-    /// a single trailing pointer operand is also accepted (compact
-    /// `[mask, ptr]` form) and addressed as `(%rax)`.
-    fn vmask_mem_operand(&mut self, args: &[Operand], start: usize) -> String {
-        debug_assert!(args.len() > start);
-        if args.len() >= start + 2 {
-            let disp = Self::vec_disp_arg(args, start + 2);
-            self.vec_mem_operand(&args[start], &args[start + 1], disp)
-        } else {
-            self.operand_to_reg(&args[start], "rax");
-            "(%rax)".to_string()
-        }
-    }
-
-    /// Lane-masked load, AVX1/AVX2 (`vmaskmov*`/`vpmaskmov*` load form).
-    /// `args = [mask, base, byte_offset, (const_disp)]` (or `[mask, ptr]`);
-    /// `dest` receives the vector.  Masked-off lanes are zeroed and, by the
-    /// Intel SDM, never touch memory: faults occur only where the mask bit
-    /// is set.  That is what lets the map vectorizer widen a guarded load
-    /// while keeping the original loop's exact memory touch set — no
-    /// speculative accesses, no object-size proofs, no runtime versioning.
-    /// `%xmm0`/`%ymm0` stages the result and `%xmm1`/`%ymm1` the mask: the
-    /// scratch pair every x86 emitter here relies on.
-    fn emit_vmask_load(&mut self, dest: &Value, op: &IntrinsicOp, args: &[Operand]) {
-        self.flush_pending_vec_store_impl();
-        self.state.invalidate_vec_peephole();
-        let wide = Self::maskmov_is_wide(op);
-        let mnem = Self::maskmov_mnemonic(op);
-        let (res, mask) = if wide { ("ymm0", "ymm1") } else { ("xmm0", "xmm1") };
-        // Mask first: it is independent of the data register, so no move can
-        // clobber the mask before it lands.
-        self.simd_load_arg_to(&args[0], mask);
-        let mem = self.vmask_mem_operand(args, 1);
-        self.state
-            .emit_fmt(format_args!("    {} {}, %{}, %{}", mnem, mem, mask, res));
-        if wide {
-            self.avx_store_dest(dest);
-        } else {
-            self.sse_store_dest(dest, "xmm0");
-        }
-    }
-
-    /// Lane-masked store, AVX1/AVX2 (`vmaskmov*`/`vpmaskmov*` store form).
-    /// `args = [mask, value, base, byte_offset, (const_disp)]` with
-    /// `dest_ptr = Some(base)`, or the compact `[mask, value]` with the
-    /// whole address in `dest_ptr`.  Masked-off lanes are not written and
-    /// cannot fault: byte-identical memory semantics to the original
-    /// conditional store (`if (c) *p = v`) — including the all-false-mask
-    /// case, which performs no memory operation at all.
-    fn emit_vmask_store(&mut self, dest_ptr: &Option<Value>, op: &IntrinsicOp, args: &[Operand]) {
-        self.flush_pending_vec_store_impl();
-        self.state.invalidate_vec_peephole();
-        let wide = Self::maskmov_is_wide(op);
-        let mnem = Self::maskmov_mnemonic(op);
-        let (res, mask) = if wide { ("ymm0", "ymm1") } else { ("xmm0", "xmm1") };
-        self.simd_load_arg_to(&args[0], mask);
-        self.simd_load_arg_to(&args[1], res);
-        let mem = if args.len() >= 3 {
-            self.vmask_mem_operand(args, 2)
-        } else {
-            let Some(ptr) = dest_ptr else {
-                return;
-            };
-            self.operand_to_reg(&Operand::Value(*ptr), "rax");
-            "(%rax)".to_string()
-        };
-        self.state
-            .emit_fmt(format_args!("    {} %{}, %{}, {}", mnem, res, mask, mem));
-    }
 
     /// Masked zeroing maddubs: vpmaddubsw %zmm_b, %zmm_a, %target{%k1}{z}.
     fn emit_maskz_maddubs_512(&mut self, dest_ptr: &Value, args: &[Operand]) {
@@ -6030,22 +5900,29 @@ mod f16c_emission_tests {
     /// The AVX1 load form is `vmaskmovps MEM, %mask, %dst` (AT&T, pinned
     /// against gcc 16.2 -mavx2): mask second, result last.  The stream
     /// addressing convention (base + byte offset, constant disp folded)
-    /// must reach the SIB operand without materialising `base+off`.
+    /// must reach the SIB operand without materialising `base+off`.  The
+    /// mask rides its ALLOCATED home register (`register_homes` gives
+    /// Value(0) %ymm6) and is claimed there for the paired store.
     #[test]
     fn maskmov_load_256_keeps_stream_addressing_and_vex_spelling() {
         let mut cg = maskmov_homes();
-        cg.emit_vmask_load(
-            &Value(2),
+        cg.emit_avx_maskmov(
             &IntrinsicOp::MaskLoadPs256,
+            &Some(Value(2)),
+            &None,
             &[Operand::Value(Value(0)), Operand::Value(Value(3)), imm(0)],
         );
         let out = &cg.state.out.buf;
         assert!(
             out.lines()
-                .any(|l| l.trim_start().starts_with("vmaskmovps") && l.contains("(%rdi), %ymm1, %ymm0")),
+                .any(|l| l.trim_start().starts_with("vmaskmovps")
+                    && l.contains("(%rdi), %ymm6, %ymm0")),
             "{out}"
         );
-        assert!(!out.contains("%k1"), "vmaskmov must not use EVEX opmasks: {out}");
+        assert!(
+            !out.contains("%k1"),
+            "vmaskmov must not use EVEX opmasks: {out}"
+        );
     }
 
     /// The AVX1 store form is `vmaskmovps %src, %mask, MEM`: value first,
@@ -6055,9 +5932,10 @@ mod f16c_emission_tests {
     #[test]
     fn maskmov_store_256_puts_value_before_mask_before_memory() {
         let mut cg = maskmov_homes();
-        cg.emit_vmask_store(
-            &Some(Value(3)),
+        cg.emit_avx_maskmov(
             &IntrinsicOp::MaskStorePs256,
+            &None,
+            &Some(Value(3)),
             &[
                 Operand::Value(Value(0)),
                 Operand::Value(Value(1)),
@@ -6068,7 +5946,8 @@ mod f16c_emission_tests {
         let out = &cg.state.out.buf;
         assert!(
             out.lines()
-                .any(|l| l.trim_start().starts_with("vmaskmovps") && l.contains("%ymm0, %ymm1, (%rdi)")),
+                .any(|l| l.trim_start().starts_with("vmaskmovps")
+                    && l.contains("%ymm0, %ymm1, (%rdi)")),
             "{out}"
         );
     }
@@ -6078,14 +5957,16 @@ mod f16c_emission_tests {
     #[test]
     fn maskmov_128_forms_use_xmm_and_the_integer_mnemonics() {
         let mut cg = maskmov_homes();
-        cg.emit_vmask_load(
-            &Value(2),
+        cg.emit_avx_maskmov(
             &IntrinsicOp::MaskLoadPd128,
+            &Some(Value(2)),
+            &None,
             &[Operand::Value(Value(0)), Operand::Value(Value(3)), imm(0)],
         );
-        cg.emit_vmask_store(
-            &Some(Value(3)),
+        cg.emit_avx_maskmov(
             &IntrinsicOp::MaskStoreQ128,
+            &None,
+            &Some(Value(3)),
             &[
                 Operand::Value(Value(0)),
                 Operand::Value(Value(1)),
@@ -6096,29 +5977,33 @@ mod f16c_emission_tests {
         let out = &cg.state.out.buf;
         assert!(
             out.lines()
-                .any(|l| l.trim_start().starts_with("vmaskmovpd") && l.contains("(%rdi), %xmm1, %xmm0")),
+                .any(|l| l.trim_start().starts_with("vmaskmovpd")
+                    && l.contains("(%rdi), %xmm1, %xmm0")),
             "{out}"
         );
         assert!(
             out.lines()
-                .any(|l| l.trim_start().starts_with("vpmaskmovq") && l.contains("%xmm0, %xmm1, (%rdi)")),
+                .any(|l| l.trim_start().starts_with("vpmaskmovq")
+                    && l.contains("%xmm0, %xmm1, (%rdi)")),
             "{out}"
         );
     }
 
-    /// The compact `[mask, ptr]` / `[mask, value]` forms address through
-    /// `(%rax)` (or `dest_ptr` for the store) with no stream operands.
+    /// The compact `[ptr, mask]` / `[mask, value]` forms (the C intrinsic
+    /// order) address through `(%rax)` with no stream operands.
     #[test]
     fn maskmov_compact_forms_address_through_rax() {
         let mut cg = maskmov_homes();
-        cg.emit_vmask_load(
-            &Value(2),
+        cg.emit_avx_maskmov(
             &IntrinsicOp::MaskLoadD256,
-            &[Operand::Value(Value(0)), Operand::Value(Value(3))],
+            &Some(Value(2)),
+            &None,
+            &[Operand::Value(Value(3)), Operand::Value(Value(0))],
         );
-        cg.emit_vmask_store(
-            &Some(Value(3)),
+        cg.emit_avx_maskmov(
             &IntrinsicOp::MaskStoreD256,
+            &None,
+            &Some(Value(3)),
             &[Operand::Value(Value(0)), Operand::Value(Value(1))],
         );
         let out = &cg.state.out.buf;
@@ -6126,21 +6011,21 @@ mod f16c_emission_tests {
         assert!(out.contains("vpmaskmovd %ymm0, %ymm1, (%rax)"), "{out}");
     }
 
-    /// Routing pin: the dispatcher must send masked loads through the
-    /// value-result path (`dest_ptr: None`) and masked stores through the
-    /// main match.  A regression here either panics "unhandled" (compile
-    /// ICE) or, worse, treats the address as the load destination.
+    /// Routing pin: `emit_intrinsic_impl` must catch the masked-memory
+    /// family through `op.vmaskmov_form()` (the `emit_avx_maskmov` route)
+    /// BEFORE the `emit_simd_op` fallback.  A regression here reaches the
+    /// loud "unhandled" diagnostic (compile ICE) or, worse, treats the
+    /// address as the load destination.
     #[test]
-    fn emit_simd_op_routes_the_maskmov_family() {
+    fn emit_intrinsic_impl_routes_the_maskmov_family() {
         let mut cg = maskmov_homes();
-        let handled = cg.emit_simd_op(
+        cg.emit_intrinsic_impl(
             &Some(Value(2)),
             &IntrinsicOp::MaskLoadPs256,
             &None,
             &[Operand::Value(Value(0)), Operand::Value(Value(3)), imm(0)],
         );
-        assert!(handled);
-        let handled = cg.emit_simd_op(
+        cg.emit_intrinsic_impl(
             &None,
             &IntrinsicOp::MaskStorePs256,
             &Some(Value(3)),
@@ -6151,10 +6036,9 @@ mod f16c_emission_tests {
                 imm(0),
             ],
         );
-        assert!(handled);
         let out = &cg.state.out.buf;
-        assert!(out.contains("vmaskmovps (%rdi), %ymm1, %ymm0"), "{out}");
-        assert!(out.contains("vmaskmovps %ymm0, %ymm1, (%rdi)"), "{out}");
+        assert!(out.contains("vmaskmovps (%rdi), %ymm6, %ymm0"), "{out}");
+        assert!(out.contains("vmaskmovps %ymm0, %ymm6, (%rdi)"), "{out}");
     }
 
     /// VCVTPH2PS reads four halves from the low 64 bits of an XMM source and

@@ -57,6 +57,12 @@ __attribute__((noinline)) void kodd(void) {
     for (int i = 0; i < 8193; i++)
         if (fb[i] > 0) fa[i] = fc[i];
 }
+__attribute__((noinline)) void kro(float *restrict dst,
+                                   const float *restrict src,
+                                   const float *restrict cond) {
+    for (int i = 0; i < 8192; i++)
+        if (cond[i] > 0) dst[i] = src[i];
+}
 __attribute__((noinline)) void ki8(void) {
     for (int i = 0; i < 8192; i++)
         if (bb[i] > 0) ba[i] = bc[i];
@@ -69,17 +75,32 @@ fail=0
     echo "FAIL: compile"; cat "$tmp/cc.err"; exit 1;
 }
 
+# SIZED-GLOBAL kernels: the source objects provably cover the whole trip
+# (ModuleSymbolFacts::global_min_bytes >= trip*elem), so the VALUE loads run
+# plain (the gcc/clang provably-non-faulting rule) and only the STORE is
+# masked — one masked memory op per kernel.
 for kt in k32:vmaskmovps k64:vmaskmovpd ki32:vpmaskmovd kand:vmaskmovps; do
     k=${kt%%:*}
     op=${kt##*:}
     n=$(objdump -d --disassemble="$k" "$tmp/vec.o" | grep -c "$op" || true)
-    if [ "$n" -lt 2 ]; then
-        echo "FAIL: $k must carry a masked load AND store ($op), found $n"
+    if [ "$n" -lt 1 ]; then
+        echo "FAIL: $k must carry the masked STORE ($op), found $n"
         fail=1
     else
         echo "ok $k $op x$n"
     fi
 done
+
+# UNKNOWN-POINTER kernel (restrict params, no size proof): the value loads
+# stay lane-masked (MaskLoad: masked-off lanes read no memory), so kro must
+# carry the masked load AND store.
+n=$(objdump -d --disassemble=kro "$tmp/vec.o" | grep -c "vmaskmovps" || true)
+if [ "$n" -lt 2 ]; then
+    echo "FAIL: kro must carry a masked load AND store (vmaskmovps), found $n"
+    fail=1
+else
+    echo "ok kro vmaskmovps x$n (load+store)"
+fi
 
 scalar_32=$(objdump -d --disassemble=k32 "$tmp/vec.o" | grep -c "comiss" || true)
 if [ "$scalar_32" -ne 0 ]; then
