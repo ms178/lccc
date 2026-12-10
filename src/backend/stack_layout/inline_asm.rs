@@ -284,6 +284,15 @@ fn i686_operand_scratch_draw(
     if !c.is_empty() && c.chars().all(|ch| ch.is_ascii_digit()) {
         return I686ScratchDraw::Nothing;
     }
+    // An AVX-512 mask operand is served from the mask file (`%k1`..`%k7`),
+    // which is disjoint from the general pool: the statement's cost in
+    // general registers is zero, no matter how many masks it names. Counting
+    // them here made a six-mask statement look like it exhausted `%ecx` and
+    // `%edx` and reserved the whole callee-saved set -- four pushes and four
+    // pops for instructions that touch no general register at all.
+    if crate::backend::inline_asm::x86_mask_constraint(c) {
+        return I686ScratchDraw::Nothing;
+    }
     // Immediate-only: no register alternative.
     let imm_only = !c.is_empty()
         && c.chars().all(|ch| {

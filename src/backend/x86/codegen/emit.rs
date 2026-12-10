@@ -953,6 +953,9 @@ pub struct X86Codegen {
     pub(super) asm_scratch_idx: usize,
     /// Scratch register index for inline asm allocation (XMM registers)
     pub(super) asm_xmm_scratch_idx: usize,
+    /// Next `k` register the inline-asm allocator offers for a `"k"`/`"Yk"`
+    /// operand. Its own cursor: the mask file is its own register class.
+    pub(super) asm_mask_scratch_idx: usize,
     /// Register allocation results for the current function.
     /// Maps value ID -> callee-saved register assignment.
     pub(super) reg_assignments: FxHashMap<u32, PhysReg>,
@@ -1755,6 +1758,7 @@ impl X86Codegen {
             indirect_fptr_on_stack: false,
             asm_scratch_idx: 0,
             asm_xmm_scratch_idx: 0,
+            asm_mask_scratch_idx: 0,
             reg_assignments: FxHashMap::default(),
             home_fresh: FxHashSet::default(),
             home_clobbered: FxHashSet::default(),

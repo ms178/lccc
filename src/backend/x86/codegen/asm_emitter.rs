@@ -18,6 +18,15 @@ const X86_XMM_SCRATCH: &[&str] = &[
     "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
 ];
 
+/// The AVX-512 opmask file a `"k"`/`"Yk"` operand is allocated from. `k0`
+/// is excluded: it is the "no mask" encoding, so taking it for a data
+/// operand both wastes it and prevents masking with it.
+const X86_MASK_SCRATCH: &[&str] = &["k1", "k2", "k3", "k4", "k5", "k6", "k7"];
+
+/// The general register a mask operand's bits cross through when the value
+/// has to come from, or go to, memory or an integer home.
+const X86_MASK_BRIDGE_GP: &[&str] = &["rax", "rdx", "rcx", "rsi", "rdi", "r8", "r9", "r10", "r11"];
+
 impl InlineAsmEmitter for X86Codegen {
     fn asm_state(&mut self) -> &mut CodegenState {
         &mut self.state
@@ -77,6 +86,13 @@ impl InlineAsmEmitter for X86Codegen {
             return AsmOperandKind::X87St1;
         }
 
+        // AVX-512 opmask register class: `"k"` / `"Yk"` is the mask file,
+        // not a general register. Classifying it as `GpReg` made the back end
+        // substitute a GPR name into a `kandw` template.
+        if c == "k" || c == "Yk" {
+            return AsmOperandKind::MaskReg;
+        }
+
         // GCC allows multi-alternative constraints like "Ir" (immediate or register),
         // "rm" (register or memory), "qm" (byte register or memory), etc.
         // Parse each character as a constraint alternative and pick the best one.
@@ -106,6 +122,9 @@ impl InlineAsmEmitter for X86Codegen {
                 'm' | 'o' | 'V' | 'p' => has_mem = true, // 'p' = valid memory address
                 'i' | 'I' | 'n' | 'N' | 'e' | 'E' | 'K' | 'M' | 'G' | 'H' | 'J' | 'L' | 'O'
                 | 's' => has_imm = true,
+                // A `k` inside a set (`"Yk"` already matched above) is the
+                // mask file, never the general one.
+                'k' => return AsmOperandKind::MaskReg,
                 'a' if specific.is_none() => specific = Some("rax".to_string()),
                 'b' if specific.is_none() => specific = Some("rbx".to_string()),
                 'c' if specific.is_none() => specific = Some("rcx".to_string()),
@@ -355,6 +374,19 @@ impl InlineAsmEmitter for X86Codegen {
                     return reg;
                 }
             }
+        } else if matches!(kind, AsmOperandKind::MaskReg) {
+            // `k1`-`k7`: `k0` is the "no mask" encoding (see I686Codegen's
+            // copy of this arm). The mask file never holds an RA home, so
+            // there is no clobber accounting to do.
+            for step in 0..X86_MASK_SCRATCH.len() {
+                let idx = (self.asm_mask_scratch_idx + step) % X86_MASK_SCRATCH.len();
+                let reg = X86_MASK_SCRATCH[idx];
+                if !excluded.iter().any(|e| e == reg) {
+                    self.asm_mask_scratch_idx = idx + 1;
+                    return reg.to_string();
+                }
+            }
+            String::new()
         } else if matches!(kind, AsmOperandKind::QReg) {
             // "Q" constraint: only rax/rcx/rdx/rbx have high-byte forms (%ah/%ch/%dh/%bh).
             // Try caller-saved rax/rcx/rdx before callee-saved rbx.
@@ -533,6 +565,22 @@ impl InlineAsmEmitter for X86Codegen {
                     self.state.emit("    addq $8, %rsp");
                 }
             }
+            return;
+        }
+
+        // AVX-512 opmask input.
+        //
+        // The mask file has a register form and a memory form at every
+        // width, so almost every shape is ONE instruction:
+        //
+        //   memory  kmovw (%rdi), %k1        (the value's own object)
+        //   reg     kmovd %edi, %k2          (straight from the GPR)
+        //
+        // A narrow value in a wide register only needs the low bits, which
+        // is what `kmovw` reads; an x87/vector source and a constant go
+        // through one scratch GPR because the mask file cannot name them.
+        if matches!(op.kind, AsmOperandKind::MaskReg) {
+            self.load_mask_input(reg, ty, val);
             return;
         }
 
@@ -866,6 +914,17 @@ impl InlineAsmEmitter for X86Codegen {
         if matches!(op.kind, AsmOperandKind::Memory) {
             return;
         }
+        // AVX-512 opmask output.
+        //
+        // Mirror of the input side: the destination's own object is written
+        // by ONE `kmovw/kmovd/kmovq %kN, mem`, and a register home by one
+        // `kmov %k, %reg`. Only a promoted value whose storage sits behind a
+        // pointer slot needs the pointer in a register first -- and it is
+        // loaded before the store, because a store may move the frame.
+        if matches!(op.kind, AsmOperandKind::MaskReg) {
+            self.store_mask_output(op, ptr, all_output_regs);
+            return;
+        }
         // x87 FPU stack outputs: store using fstp (store and pop)
         // The shared framework calls store_output_from_reg for outputs in order (index 0 first).
         // For "=t" (st(0)), fstp pops the top. For "=u" (st(1)), after st(0) was popped,
@@ -1113,10 +1172,193 @@ impl InlineAsmEmitter for X86Codegen {
     fn reset_scratch_state(&mut self) {
         self.asm_scratch_idx = 0;
         self.asm_xmm_scratch_idx = 0;
+        self.asm_mask_scratch_idx = 0;
+    }
+}
+
+
+/// The mask move that reaches `%k` from a general register of this width.
+fn mask_gpr_move(bytes: u32) -> &'static str {
+    match bytes {
+        8 => "kmovq",
+        4 => "kmovd",
+        _ => "kmovw",
+    }
+}
+
+/// Bytes of a mask-register move for a type of this width. `kmovb` is not
+/// used: it needs AVX512DQ, and the byte and word widths both read and
+/// write the same low 16 bits of the mask register, so `kmovw` carries a
+/// one-byte operand at no cost and with the weaker ISA requirement.
+fn mask_type_bytes(ty: IrType) -> u32 {
+    match ty {
+        IrType::I64 | IrType::U64 | IrType::F64 | IrType::D64 | IrType::Ptr => 8,
+        IrType::I32 | IrType::U32 | IrType::F32 | IrType::D32 => 4,
+        _ => 2,
     }
 }
 
 impl X86Codegen {
+    /// The 32-bit spelling of a general register name (`%rax` -> `rax`).
+    fn gp32_name(reg: &str) -> String {
+        crate::backend::inline_asm::x86_gpr32_of_name(reg)
+            .map(|s| s.trim_start_matches('%').to_string())
+            .unwrap_or_else(|| reg.trim_start_matches('%').to_string())
+    }
+
+    /// The `kmov` that carries an operand of `ty`'s width, judged by the
+    /// register the operand actually got rather than by the C type alone.
+    ///
+    /// The allocated name IS the width: `"k"(unsigned short)` is handed
+    /// `%r11w` by the shared allocator, and `kmovq %r11, %k1` does not
+    /// assemble (`kmovq` needs a 64-bit GPR). The type decides only when the
+    /// name is a bare mask register, which is the `=k` output case.
+    /// Move one AVX-512 mask operand's value into `reg`.
+    ///
+    /// The mask file has a register form (`kmovd %edi, %k1`) and a memory
+    /// form (`kmovw (%rdi), %k1`) at every width, so the common shapes are a
+    /// single instruction. Only a constant has to be materialized, and an
+    /// x87/vector source has no mask-visible name at all.
+    fn load_mask_input(&mut self, reg: &str, ty: IrType, val: &Operand) {
+        let reg_bits = Self::mask_operand_width(reg, ty);
+        let move_instr = mask_gpr_move(reg_bits);
+        match val {
+            Operand::Value(v) => {
+                if let Some(slot) = self.state.get_slot(v.0) {
+                    // The slot holds the value itself: the mask file reads it
+                    // in one instruction. Only the operand's own bytes may be
+                    // read, which is exactly what the width-matched `kmov`
+                    // does.
+                    let sr = self.slot_ref(slot.0);
+                    self.state
+                        .emit_fmt(format_args!("    {} {}, %{}", move_instr, sr, reg));
+                } else if let Some(home) = Self::home_reg_name(self, v.0) {
+                    // Straight from the register it already lives in. The
+                    // narrow widths read the low bits of the 32-bit name, so
+                    // no extension is needed.
+                    let src = if reg_bits == 8 {
+                        home
+                    } else {
+                        Self::gp32_name(&home).to_string()
+                    };
+                    self.state
+                        .emit_fmt(format_args!("    {} %{}, %{}", move_instr, src, reg));
+                }
+            }
+            Operand::Const(c) => {
+                // No mask form names an immediate: one scratch GPR, then the
+                // register form.
+                let bits = match c {
+                    IrConst::F32(v) => v.to_bits() as i64,
+                    IrConst::F64(v) => v.to_bits() as i64,
+                    _ => c.to_i64().unwrap_or(0),
+                };
+                let bridge = self.mask_bridge_reg();
+                if reg_bits == 8 {
+                    self.state
+                        .out
+                        .emit_instr_imm_reg("    movabsq", bits, &bridge);
+                    self.state
+                        .emit_fmt(format_args!("    kmovq %{}, %{}", bridge, reg));
+                } else {
+                    let lo = bits as u32;
+                    let b32 = Self::gp32_name(&bridge);
+                    self.state
+                        .out
+                        .emit_instr_imm_reg("    movl", lo as i64, &b32);
+                    self.state
+                        .emit_fmt(format_args!("    {} %{}, %{}", move_instr, b32, reg));
+                }
+            }
+        }
+    }
+
+    /// Write `op`'s mask register back to `ptr`'s destination.
+    ///
+    /// The destination is a register home whenever the allocator gave the
+    /// value one -- that is the shape that keeps the value in a register and
+    /// costs a single `kmovd %k1, %eax`. A home that the statement itself
+    /// cannot read back (`home_clobbered` behind a non-alias) falls through
+    /// to memory, which is where such a value has to live anyway.
+    fn store_mask_output(&mut self, op: &AsmOperand, ptr: &Value, all_output_regs: &[&str]) {
+        let reg_bits = Self::mask_operand_width(&op.reg, op.operand_type);
+        let move_instr = mask_gpr_move(reg_bits);
+        if let Some(home) = Self::home_reg_name(self, ptr.0) {
+            let dest = if reg_bits == 8 {
+                home
+            } else {
+                Self::gp32_name(&home).to_string()
+            };
+            self.state
+                .emit_fmt(format_args!("    {} %{}, %{}", move_instr, op.reg, dest));
+            return;
+        }
+        if let Some(slot) = self.state.get_slot(ptr.0) {
+            if self.state.is_direct_slot(ptr.0) {
+                let sr = self.slot_ref(slot.0);
+                self.state
+                    .emit_fmt(format_args!("    {} %{}, {}", move_instr, op.reg, sr));
+            } else {
+                // Promoted storage behind the slot: load the pointer first
+                // (a store may move the frame), then `kmov` through it.
+                let scratch = self.asm_output_scratch(all_output_regs, &op.reg);
+                self.state
+                    .out
+                    .emit_instr_rbp_reg("    movq", slot.0, &scratch);
+                self.state.emit_fmt(format_args!(
+                    "    {} %{}, (%{})",
+                    move_instr, op.reg, scratch
+                ));
+            }
+            return;
+        }
+    }
+
+    /// Width in bytes of the `kmov` for `reg`: the register's own class wins
+    /// (the allocator may hand out a 32-bit spelling for a narrow operand).
+    fn mask_operand_width(reg: &str, ty: IrType) -> u32 {
+        if let Some(rest) = reg.trim_start_matches('%').strip_prefix("r")
+            && (rest.ends_with('d') || rest.ends_with('w') || rest.ends_with('b'))
+        {
+            return 4;
+        }
+        mask_type_bytes(ty)
+    }
+
+    fn mask_move_for_reg(reg: &str, ty: IrType) -> &'static str {
+        let trimmed = reg.trim_start_matches('%');
+        if let Some(rest) = trimmed.strip_prefix('r') {
+            if rest.ends_with('d') || rest.ends_with('w') || rest.ends_with('b') {
+                return "kmovd";
+            }
+        }
+        match trimmed {
+            "eax" | "ebx" | "ecx" | "edx" | "esi" | "edi" | "ebp" | "esp" => "kmovd",
+            _ => match ty {
+                IrType::I64 | IrType::U64 | IrType::F64 | IrType::D64 => "kmovq",
+                IrType::I32 | IrType::U32 | IrType::Ptr => "kmovd",
+                _ => "kmovd",
+            },
+        }
+    }
+
+    /// The general register a mask operand's bits travel through. A scratch
+    /// the statement's own outputs do not use, and never the GOT pointer
+    /// (`%rbx` is not in the list for that reason).
+    fn mask_bridge_reg(&self) -> String {
+        for reg in X86_MASK_BRIDGE_GP {
+            if self
+                .reg_assignments
+                .values()
+                .any(|&p| super::emit::phys_reg_name(p) == *reg)
+            {
+                continue;
+            }
+            return (*reg).to_string();
+        }
+        "rax".to_string()
+    }
+
     /// The SSE scalar carrier of an `"x"`-class operand of type `ty`: the
     /// type whose `movss`/`movsd`/`movd`/`movq` moves exactly the operand's
     /// bytes.  Integers ride in the carrier of their width (GCC 16.2 accepts

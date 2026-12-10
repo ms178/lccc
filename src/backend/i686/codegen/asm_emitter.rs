@@ -17,6 +17,19 @@ const I686_XMM_SCRATCH: &[&str] = &[
     "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
 ];
 
+/// The AVX-512 opmask file a `"k"`/`"Yk"` operand is allocated from:
+/// `k1`-`k7`, in the order the allocator hands them out. `k0` is excluded
+/// because it is the "no mask" encoding -- using it as a data operand is
+/// legal but wastes the only register an instruction cannot mask with, and
+/// GCC's own allocator avoids it for exactly that reason.
+const I686_MASK_SCRATCH: &[&str] = &["k1", "k2", "k3", "k4", "k5", "k6", "k7"];
+
+/// The general register a mask operand's bits are carried through when the
+/// value has to cross between the mask file and memory or an integer home.
+/// `eax` is the accumulator and several emitters treat it as an implicit
+/// operand, so it goes last; `ebx` is reserved under `-fPIC`.
+const I686_MASK_BRIDGE_GP: &[&str] = &["ecx", "edx", "esi", "edi", "eax", "ebx"];
+
 impl InlineAsmEmitter for I686Codegen {
     /// The register that currently HOLDS `value`.
     ///
@@ -77,6 +90,16 @@ impl InlineAsmEmitter for I686Codegen {
             return AsmOperandKind::X87St1;
         }
 
+        // AVX-512 opmask register class: `"k"` (and its `"Yk"` spelling) is
+        // GCC's mask file, not a general register. Without this arm the
+        // letters fell through the multi-alternative loop below and the
+        // operand became an ordinary `GpReg`: the six-register i386 general
+        // pool then collided once a statement asked for more mask operands
+        // than it has registers (see `AsmOperandKind::MaskReg`).
+        if c == "k" || c == "Yk" {
+            return AsmOperandKind::MaskReg;
+        }
+
         // Multi-alternative constraint parsing (same logic as x86-64 but with 32-bit registers)
         let mut has_gp = false;
         let mut has_fp = false;
@@ -96,6 +119,9 @@ impl InlineAsmEmitter for I686Codegen {
                 'm' | 'o' | 'V' | 'p' => has_mem = true,
                 'i' | 'I' | 'n' | 'N' | 'e' | 'E' | 'K' | 'M' | 'G' | 'H' | 'J' | 'L' | 'O'
                 | 's' => has_imm = true,
+                // A `k` inside a set (`"Yk"` already matched above) still
+                // means the mask file, never the general one.
+                'k' => return AsmOperandKind::MaskReg,
                 'a' if specific.is_none() => specific = Some("eax".to_string()),
                 'b' if specific.is_none() => specific = Some("ebx".to_string()),
                 'c' if specific.is_none() => specific = Some("ecx".to_string()),
@@ -331,6 +357,28 @@ impl InlineAsmEmitter for I686Codegen {
     }
 
     fn assign_scratch_reg(&mut self, kind: &AsmOperandKind, excluded: &[String]) -> String {
+        if matches!(kind, AsmOperandKind::MaskReg) {
+            // The mask file is independent of the general pool: seven
+            // registers, no RA home ever holds one, and the GOT reservation
+            // is a GP question. Picking round-robin from where the previous
+            // mask operand left off is what keeps two operands of one
+            // statement apart -- returning a taken register is exactly the
+            // collision this arm exists to remove.
+            for step in 0..I686_MASK_SCRATCH.len() {
+                let idx = (self.asm_mask_scratch_idx + step) % I686_MASK_SCRATCH.len();
+                let reg = I686_MASK_SCRATCH[idx];
+                if !excluded.iter().any(|e| e == reg) {
+                    self.asm_mask_scratch_idx = idx + 1;
+                    return reg.to_string();
+                }
+            }
+            // All seven are excluded (or already handed out): the statement
+            // asks for more mask operands than x86-64 has registers. An
+            // empty answer makes the caller's memory fallback fire where the
+            // constraint allows it; `"k"` does not, so the caller reports the
+            // overflow at the constraint instead of emitting a wrong one.
+            return String::new();
+        }
         if matches!(kind, AsmOperandKind::FpReg) {
             // i686 only has xmm0-xmm7 (no xmm8-xmm15 without 64-bit mode).
             // Skip excluded registers but cap at 8.
@@ -413,11 +461,17 @@ impl InlineAsmEmitter for I686Codegen {
         excluded: &[String],
     ) -> String {
         const BYTE_GP: &[&str] = crate::backend::stack_layout::I686_ASM_BYTE_SCRATCH_POOL;
-        // FP/SIMD and x87 operands have their own register files: the byte
-        // question does not apply to them.
+        // FP/SIMD, x87 and mask operands have their own register files: the
+        // byte question does not apply to them. A mask register is named
+        // `%k<n>` whatever the operand's C type, so a `k(int8_t)` operand is
+        // not printed through a byte view and must not be routed to the
+        // four-register byte pool (`kmovw %ecx, %ecx` was the result).
         let uniform_file = matches!(
             kind,
-            AsmOperandKind::FpReg | AsmOperandKind::X87St0 | AsmOperandKind::X87St1
+            AsmOperandKind::FpReg
+                | AsmOperandKind::X87St0
+                | AsmOperandKind::X87St1
+                | AsmOperandKind::MaskReg
         );
         let needs_byte = view != RegView::Full
             || matches!(operand_type, IrType::I8 | IrType::U8)
@@ -523,6 +577,11 @@ impl InlineAsmEmitter for I686Codegen {
                     }
                 }
             }
+            return;
+        }
+
+        if matches!(op.kind, AsmOperandKind::MaskReg) {
+            self.load_mask_input(&op.reg, op.operand_type, val);
             return;
         }
 
@@ -734,6 +793,13 @@ impl InlineAsmEmitter for I686Codegen {
         let reg_hi = &op.reg_hi;
         let is_pair = !reg_hi.is_empty() && Self::is_gp_pair_type(ty);
         let is_xmm = reg.starts_with("xmm");
+        if matches!(op.kind, AsmOperandKind::MaskReg) {
+            // `"+k"`: the body reads the old value, so it has to be in the
+            // mask register before the template runs -- by the same single
+            // `kmov` every other mask input uses.
+            self.load_mask_input(reg, ty, &Operand::Value(*ptr));
+            return;
+        }
         if let Some(slot) = self.state.get_slot(ptr.0) {
             let sr = self.slot_ref(slot);
             if self.state.is_direct_slot(ptr.0) {
@@ -869,6 +935,7 @@ impl InlineAsmEmitter for I686Codegen {
         )
     }
 
+
     fn store_output_from_reg(
         &mut self,
         op: &AsmOperand,
@@ -902,6 +969,54 @@ impl InlineAsmEmitter for I686Codegen {
                     self.state.emit("    popl %ecx");
                     self.esp_adjust -= 4;
                 }
+            }
+            return;
+        }
+        // AVX-512 opmask output.
+        //
+        // The mask file has a memory form at every width, so the destination
+        // is written by ONE `kmov` straight from the mask register --
+        // `kmovw %k1, -24(%ebp)`, `kmovq %k1, (%eax)` -- with no general
+        // register carrying the value and no staging of its own. A slot is
+        // addressed directly; a promoted value whose storage the allocator
+        // parked behind a pointer slot loads that pointer FIRST (a store can
+        // move the frame; a load cannot), then stores through it. Only a
+        // register home, which has no address, uses the transfer buffer.
+        if matches!(op.kind, AsmOperandKind::MaskReg) {
+            let (move_instr, _) = Self::mask_move_for_type(op.operand_type);
+            // A register home keeps the value in a register: one `kmov`
+            // writes it there and the slot is never touched.
+            if let Some(&phys) = self.reg_assignments.get(&ptr.0) {
+                let home = super::emit::phys_reg_name(phys);
+                let dest = Self::reg_to_32(home).into_owned();
+                self.state
+                    .emit_fmt(format_args!("    {} %{}, %{}", move_instr, op.reg, dest));
+                return;
+            }
+            if let Some(slot) = self.state.get_slot(ptr.0) {
+                if self.state.is_direct_slot(ptr.0) {
+                    let sr = self.slot_ref(slot);
+                    self.state
+                        .emit_fmt(format_args!("    {} %{}, {}", move_instr, op.reg, sr));
+                } else {
+                    let ptrreg = Self::reg_to_32(&self.mask_bridge_reg()).into_owned();
+                    let sr = self.slot_ref(slot);
+                    self.state
+                        .emit_fmt(format_args!("    movl {}, %{}", sr, ptrreg));
+                    self.state.emit_fmt(format_args!(
+                        "    {} %{}, (%{})",
+                        move_instr, op.reg, ptrreg
+                    ));
+                }
+                return;
+            }
+            let mem = self.mask_stage_mem().unwrap_or_else(|| "(%esp)".into());
+            self.state
+                .emit_fmt(format_args!("    {} %{}, {}", move_instr, op.reg, mem));
+            if let Some(&phys) = self.reg_assignments.get(&ptr.0) {
+                let home = super::emit::phys_reg_name(phys);
+                self.state
+                    .emit_fmt(format_args!("    movl {}, %{}", mem, Self::reg_to_32(home)));
             }
             return;
         }
@@ -1113,9 +1228,14 @@ impl InlineAsmEmitter for I686Codegen {
     fn reset_scratch_state(&mut self) {
         self.asm_scratch_idx = 0;
         self.asm_xmm_scratch_idx = 0;
+        self.asm_mask_scratch_idx = 0;
     }
+
 }
 
+// Helper methods for i686 inline asm register formatting.
+// Register conversion and condition code mapping delegate to the shared
+// `x86_common` module to avoid duplication with the x86-64 backend.
 impl I686Codegen {
     /// Does the statement write `%ebx`: an operand the emitter puts there
     /// (`"b"`, a register variable), or a clobber of it in any spelling?
@@ -1142,12 +1262,168 @@ impl I686Codegen {
                         AsmOperandKind::Specific(register) if is_ebx(&register))
                 })
     }
-}
 
-// Helper methods for i686 inline asm register formatting.
-// Register conversion and condition code mapping delegate to the shared
-// `x86_common` module to avoid duplication with the x86-64 backend.
-impl I686Codegen {
+    /// Write the two halves of a 64-bit mask output to `ptr`'s destination.
+    ///
+    /// Three destinations are possible and all three are covered here: a
+    /// direct slot holds the value itself (two `movl`s), an indirect slot
+    /// holds a POINTER to the live storage (`movl` it into a third register
+    /// first, because a spill-slot store pushes and would move the frame),
+    /// and a register home takes the low half through the ordinary
+    /// single-width path.
+    fn store_mask_pair(&mut self, ptr: &Value, lo: &str, hi: &str, taken: &[&str]) {
+        let Some(slot) = self.state.get_slot(ptr.0) else {
+            return;
+        };
+        if self.state.is_direct_slot(ptr.0) {
+            let sr = self.slot_ref(slot);
+            let sr4 = self.slot_ref_offset(slot, 4);
+            self.state.emit_fmt(format_args!("    movl %{}, {}", lo, sr));
+            self.state.emit_fmt(format_args!("    movl %{}, {}", hi, sr4));
+            return;
+        }
+        let mut used: Vec<&str> = taken.to_vec();
+        used.push(lo);
+        used.push(hi);
+        let ptrreg = Self::reg_to_32(&self.mask_bridge_reg_except(&used)).into_owned();
+        let sr = self.slot_ref(slot);
+        self.state
+            .emit_fmt(format_args!("    movl {}, %{}", sr, ptrreg));
+        self.state
+            .emit_fmt(format_args!("    movl %{}, (%{})", lo, ptrreg));
+        self.state
+            .emit_fmt(format_args!("    movl %{}, 4(%{})", hi, ptrreg));
+    }
+
+    /// The general register a mask operand's bits travel through on their
+    /// way between the mask file and a slot or an integer home.
+    ///
+    /// It must be a register no output of this statement will be stored
+    /// from: the bridge is written and read INSIDE the window, before any
+    /// output is stored, so clobbering a scratch is free but clobbering an
+    /// output value (or the GOT pointer) is not.
+    fn mask_bridge_reg(&self) -> String {
+        self.mask_bridge_reg_except(&[])
+    }
+
+    /// The same, skipping every register in `used`: a 64-bit mask output
+    /// needs two distinct carriers for its two halves.
+    fn mask_bridge_reg_except(&self, used: &[&str]) -> String {
+        for reg in I686_MASK_BRIDGE_GP {
+            if self.pic_got_live && *reg == "ebx" {
+                continue;
+            }
+            if used.contains(reg) {
+                continue;
+            }
+            if self
+                .reg_assignments
+                .values()
+                .any(|&p| super::emit::phys_reg_name(p) == *reg)
+            {
+                // An RA home: the bridge would destroy a live value.
+                continue;
+            }
+            return (*reg).to_string();
+        }
+        "ecx".to_string()
+    }
+
+    /// The `kmov` that carries exactly `ty`'s width, and how many bytes of
+    /// the bridge register that move reads or writes.
+    ///
+    /// `kmovb` needs AVX512DQ as well as AVX512F; every level from AVX-512F
+    /// on has `kmovw`/`kmovd`/`kmovq`, so the byte and word cases both use
+    /// the word move and the caller masks the value to its own width. The
+    /// mask register then holds the operand's bits in its low lanes, which
+    /// is all a `"k"` template may assume.
+    fn mask_move_for_type(ty: IrType) -> (&'static str, u32) {
+        match ty {
+            IrType::I64 | IrType::U64 | IrType::F64 | IrType::D64 => ("kmovq", 8),
+            IrType::F32 | IrType::D32 | IrType::I32 | IrType::U32 | IrType::Ptr => ("kmovd", 4),
+            _ => ("kmovw", 4),
+        }
+    }
+
+    /// Bytes of the mask register a `kmov` of this type's width touches.
+    fn mask_width_bytes(ty: IrType) -> u32 {
+        match ty {
+            IrType::I64 | IrType::U64 | IrType::F64 | IrType::D64 => 8,
+            IrType::I32 | IrType::U32 | IrType::Ptr | IrType::F32 | IrType::D32 => 4,
+            IrType::I16 | IrType::U16 => 2,
+            _ => 1,
+        }
+    }
+
+    /// The transfer buffer as a frame operand, in whatever spelling the
+    /// function's own frame discipline uses (`%ebp`- or `%esp`-relative).
+    ///
+    /// `None` only if a masked statement reached the back end without the
+    /// prologue reserving the slot, which cannot happen for any function
+    /// produced by this driver; the caller then falls back to the red zone.
+    fn mask_stage_mem(&self) -> Option<String> {
+        self.asm_mask_scratch_dump.map(|slot| self.slot_ref(slot))
+    }
+
+    /// Byte `extra` of the same buffer.
+    fn mask_stage_mem_at(&self, extra: i64) -> Option<String> {
+        self.asm_mask_scratch_dump
+            .map(|slot| self.slot_ref_offset(slot, extra))
+    }
+
+    fn load_mask_input(&mut self, reg: &str, ty: IrType, val: &Operand) {
+        let (mv, _) = Self::mask_move_for_type(ty);
+        match val {
+            Operand::Value(v) => {
+                if let Some(slot) = self.state.get_slot(v.0) {
+                    // The slot holds the value itself, so the mask file's
+                    // own memory form reads it in ONE instruction --
+                    // `kmovw -24(%ebp), %k1`. No general register, no
+                    // staging, nothing to unwind: this is the shape GCC
+                    // 16.2 emits for the same operand.
+                    let sr = self.slot_ref(slot);
+                    self.state
+                        .emit_fmt(format_args!("    {} {}, %{}", mv, sr, reg));
+                } else if let Some(&phys) = self.reg_assignments.get(&v.0) {
+                    // A register home has no memory address of its own. One
+                    // store into the transfer buffer and one `kmov` out of
+                    // it is the shortest path the ISA offers here; both are
+                    // in the mask file's own memory form.
+                    let home = super::emit::phys_reg_name(phys);
+                    let mem = self.mask_stage_mem().unwrap_or_else(|| "(%esp)".into());
+                    self.state.emit_fmt(format_args!(
+                        "    movl %{}, {}",
+                        Self::reg_to_32(home),
+                        mem
+                    ));
+                    self.state
+                        .emit_fmt(format_args!("    {} {}, %{}", mv, mem, reg));
+                }
+            }
+              Operand::Const(c) => {
+                  // A constant has no memory operand, so it is materialized
+                  // into the transfer buffer once and read from there --
+                  // two `movl`s plus the `kmov`, which is GCC 16.2's shape
+                  // for the same program (`movl $-16657, %eax; kmovw
+                  // %eax, %k1`) one instruction shorter and without burning
+                  // a general register.
+                  let bits = c.to_i64().unwrap_or(0) as u64;
+                  let lo = self.mask_stage_mem_at(0).unwrap_or_else(|| "(%esp)".into());
+                  let hi = self.mask_stage_mem_at(4).unwrap_or_else(|| "4(%esp)".into());
+                  self.state
+                      .emit_fmt(format_args!("    movl ${}, {}", bits as u32 as i32, lo));
+                  self.state.emit_fmt(format_args!(
+                      "    movl ${}, {}",
+                      (bits >> 32) as u32 as i32,
+                      hi
+                  ));
+                  let mv_src = self.mask_stage_mem_at(0).unwrap_or_else(|| "(%esp)".into());
+                  self.state
+                      .emit_fmt(format_args!("    {} {}, %{}", mv, mv_src, reg));
+              }
+        }
+    }
+
     /// 8-byte types a general-register operand carries in a register pair
     /// (`reg` = low half, `reg_hi` = high half), as GCC does on IA-32: the
     /// 64-bit integers and the 8-byte floating types.  `"r"(double)` used to

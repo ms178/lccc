@@ -5249,6 +5249,8 @@ impl Driver {
                 movrs: self.resolved_movrs(),
             },
             avx512: self.enable_avx512f,
+            avx512bw: self.enable_avx512bw,
+            avx512dq: self.enable_avx512dq,
             avx512vl: self.enable_avx512f && self.enable_avx512vl,
             isa: self.x86_isa(),
             i686_avx2: self.target == Target::I686 && self.enable_avx2,

@@ -92,7 +92,12 @@ impl Lowerer {
                 other if other.is_integer() => (None, Some(other.size())),
                 _ => (None, None),
             };
-            let action = classify(&operand.constraint, vector, integer)
+            // Both x86 back ends allocate a `"k"` operand in the opmask file
+            // themselves (`AsmOperandKind::MaskReg`), so an x86 target leaves
+            // the operand native and only the non-x86 targets that reach this
+            // x86-only path (there are none today) would be rewritten.
+            let native_mask = matches!(self.target, Target::X86_64 | Target::I686);
+            let action = classify(&operand.constraint, vector, integer, native_mask)
                 .map_err(|_| "inconsistent operand constraints in an 'asm'".to_string())?;
             let register_variable = match (&operand.expr, action) {
                 (Expr::Identifier(name, _), Some(_)) => self.get_asm_register(name),
