@@ -10,7 +10,7 @@ use std::path::Path;
 use super::parse_shared::{parse_shared_library_symbols, parse_soname};
 use super::resolve_lib::resolve_lib;
 use super::symbols::{GlobalSymbolOps, is_linker_defined_symbol};
-use super::types::{DynSymbol, Elf64Object};
+use super::types::{DynSymbol, Elf64Object, Elf64Symbol};
 use crate::backend::elf::{
     ELF_MAGIC, LinkerScriptEntry, SHN_ABS, SHN_COMMON, SHN_UNDEF, STB_WEAK, STT_FILE, STT_OBJECT,
     STT_SECTION, STV_DEFAULT, parse_linker_script_entries,
@@ -405,6 +405,17 @@ pub fn register_symbols_elf64<G: GlobalSymbolOps>(
     // traversal bound, so even irregular input ordering cannot lose a name.
     let first_global = obj.symbols.partition_point(|sym| sym.is_local());
     globals.reserve(obj.symbols.len() - first_global);
+    // PERF: `.symver real, public@@VERSION` is rare; most objects carry no
+    // `@@` name at all, and the alias pass below then walks every symbol
+    // for nothing — `str::find` inside it was 30.8M Ir on the
+    // CorpusScaling workload. Detect the form while the registration loop
+    // below already has each name in cache, so the alias pass can be
+    // skipped outright. `contains` is `memchr`: one vectorised scan of a
+    // name that has no `@` at all, and the two-byte window check only runs
+    // for names that can match. The flag is a deliberate superset of what
+    // the alias pass accepts (it runs before the COMDAT-discard test), so
+    // the pass itself keeps its own filtering.
+    let mut has_default_versioned = false;
     // PERF: single-lookup registration via get_mut + in-place replacement.
     // The old shape did `globals.get(&name)` followed by
     // `globals.insert(name.clone(), ..)` — two hashes of the string PLUS a
@@ -416,6 +427,10 @@ pub fn register_symbols_elf64<G: GlobalSymbolOps>(
         if matches!(sym.sym_type(), STT_SECTION | STT_FILE) || sym.name.is_empty() || sym.is_local()
         {
             continue;
+        }
+        if !has_default_versioned {
+            let bytes = sym.name.as_bytes();
+            has_default_versioned = bytes.contains(&b'@') && bytes.windows(2).any(|w| w == b"@@");
         }
         let retired = !discarded.is_empty() && discarded.contains(&(sym.shndx as usize));
         if retired && !discarded_refs.contains(&index) {
@@ -562,7 +577,8 @@ pub fn register_symbols_elf64<G: GlobalSymbolOps>(
     // pass, so it also works when the unversioned reference appeared earlier
     // in this object. Non-default `@VERSION` entries intentionally do not get
     // an alias.
-    for sym in &obj.symbols {
+    let alias_scan: &[Elf64Symbol] = if has_default_versioned { &obj.symbols } else { &[] };
+    for sym in alias_scan {
         if sym.sym_type() == STT_SECTION
             || sym.sym_type() == STT_FILE
             || sym.name.is_empty()
@@ -643,8 +659,8 @@ mod copy_align_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::elf::{STB_GLOBAL, STT_FUNC};
-    use crate::backend::linker_common::{Elf64Symbol, SymStr};
+    use crate::backend::elf::{SHT_PROGBITS, STB_GLOBAL, STB_LOCAL, STT_FUNC};
+    use crate::backend::linker_common::{Elf64Section, Elf64Symbol, ObjectSet, SectionData, SymStr};
     use crate::backend::x86::linker::types::GlobalSymbol;
 
     fn symbol(name: &str, binding: u8, sym_type: u8, shndx: u16) -> Elf64Symbol {
@@ -713,5 +729,90 @@ mod tests {
             &[export("s", weak_data, None, true)]
         ));
         assert!(!needed(&[("s", common)], &[export("s", func, None, true)]));
+    }
+
+    /// An object that both defines `impl@@VER_1` and refers to the
+    /// unversioned `impl` — references inside a DSO stay unversioned — must
+    /// end up with `impl` bound to the default-version definition, exactly
+    /// as GNU ld leaves it (`glibc_symver_def`). Without the alias pass
+    /// this is "undefined reference to impl".
+    #[test]
+    fn default_version_definition_gets_an_unversioned_alias() {
+        let obj = single_object(vec![
+            symbol("", STB_GLOBAL, STT_FUNC, SHN_UNDEF),
+            symbol("impl", STB_GLOBAL, STT_FUNC, SHN_UNDEF),
+            symbol("impl@@VER_1", STB_GLOBAL, STT_FUNC, 1),
+        ]);
+        let mut globals: FxHashMap<String, GlobalSymbol> = FxHashMap::default();
+        register_symbols_elf64(
+            &ObjectSet::new(),
+            &obj,
+            &mut globals,
+            crate::backend::x86::linker::types::x86_should_replace_extra,
+        )
+        .expect("registration must succeed");
+        assert!(globals.contains_key("impl@@VER_1"), "composed name is kept");
+        let alias = globals.get("impl").expect("unversioned alias must exist");
+        assert!(alias.is_defined());
+        assert_eq!(alias.section_idx(), 1);
+        let mut names: Vec<&str> = globals.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["impl", "impl@@VER_1"]);
+    }
+
+    /// The alias pass is skipped when no name carries `@@`; a non-default
+    /// `@VERSION` form is NOT alias material, so skipping must not lose it
+    /// and must not invent an `impl` key. A local symbol never reaches the
+    /// global table, so a local `@@` name neither aliases nor appears.
+    #[test]
+    fn non_default_version_form_and_plain_objects_get_no_alias() {
+        let obj = single_object(vec![
+            symbol("", STB_GLOBAL, STT_FUNC, SHN_UNDEF),
+            symbol("impl@VER_1", STB_GLOBAL, STT_FUNC, 1),
+            symbol("plain", STB_GLOBAL, STT_FUNC, 1),
+            symbol("a@b", STB_GLOBAL, STT_FUNC, 1),
+            symbol("local@@VER_1", STB_LOCAL, STT_FUNC, 1),
+        ]);
+        let mut globals: FxHashMap<String, GlobalSymbol> = FxHashMap::default();
+        register_symbols_elf64(
+            &ObjectSet::new(),
+            &obj,
+            &mut globals,
+            crate::backend::x86::linker::types::x86_should_replace_extra,
+        )
+        .expect("registration must succeed");
+        let mut names: Vec<&str> = globals.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["a@b", "impl@VER_1", "plain"]);
+    }
+
+    /// A minimal two-section object (`""`, `.text`) holding `symbols`.
+    /// Section 0 is `SHT_NULL`; the `.text` at index 1 is where a definition
+    /// made for section 1 must point.
+    fn single_object(symbols: Vec<Elf64Symbol>) -> Elf64Object {
+        Elf64Object {
+            sections: vec![section("", 0, 0), section(".text", SHT_PROGBITS, 4)],
+            symbols,
+            section_data: vec![SectionData::empty(), SectionData::owned(vec![0; 4])],
+            relocations: vec![Vec::new(), Vec::new()],
+            source_name: "<test>".to_string(),
+            e_flags: 0,
+        }
+    }
+
+    fn section(name: &str, sh_type: u32, size: u64) -> Elf64Section {
+        Elf64Section {
+            name_idx: 0,
+            name: name.to_string(),
+            sh_type,
+            flags: if sh_type == SHT_PROGBITS { 6 } else { 0 },
+            addr: 0,
+            offset: 0,
+            size,
+            link: 0,
+            info: 0,
+            addralign: 1,
+            entsize: 0,
+        }
     }
 }
