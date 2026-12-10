@@ -121,6 +121,53 @@ Both are recorded here rather than quietly deleted.
   `&str` comparison without the prefix key is 22.1 ms, which confirms the
   prefix key is worth its construction. Nothing to change.
 
+### Session 2, second batch: what landed, what was measured and rejected
+
+Landed (each: byte-identical image, Callgrind Ir delta, own regression test):
+
+| commit | change | Ir (-) | gate |
+|---|---|---|---|
+| `3421b5e` | don't probe uncompressed sections for decompression | 5.61 M (0.50%) | new predicate test, 11 cases |
+| `e7a55fa` | three CI lanes + census: `@@` offset returned, not re-scanned | — | census 855, clippy clean |
+| `012d658` | AArch64: `st_shndx` from the lookup, not via a name `String` | (alloc/scan, per symbol) | new equivalence test, 11 addresses x 2 |
+| `a7a9a58` | dense section-header table (x86-64 exec + shared) | 7.21 M (0.64%) | `-pie/-no-pie/-shared/-static` identical |
+| `ac57516` | same table on i686 | — | new dense-table test; i686 exe+shared identical |
+
+Rejected after measuring (each would have been shipped on intuition alone):
+
+* **Borrowing section names until after decompression.** Keeps the allocation
+  for the 1-in-1000 names decompression rewrites, but the `Vec<&str>` plus a
+  second pass costs +4.8 M Ir net.
+* **`<str>::to_string` for those names.** Resolves to the `Display` blanket
+  impl: 280 instructions and a growth path per name against one sized
+  allocation for `to_owned`.
+* **Hoisting `find('@')` into a shared helper.** `find('@')` is a `char`
+  search, which this toolchain lowers to `slice::memchr` — the 18.4 ns/name
+  figure was for `find("@@")`, a `&str` *pattern*, a different code path.
+  Re-measured over 200 507 names x 40 passes, six interleaved rounds: no
+  difference beyond host noise. The refactor itself cost +1.0 M Ir by
+  perturbing inlining.
+* **Radix-sorting the symtab.** 16-pass LSD 23.3 ms, byte-wise MSD 24.6 ms,
+  shipped u128-prefix comparison sort 10.6-11.0 ms on 200 507 names.
+* **Fusing the symtab key rebuild into the sort's consumption.** +3.4 M Ir:
+  the 32-byte tuple doubles the streaming store traffic, cancelling the saved
+  100 k-element copy.
+* **Building `G::new_defined` lazily in `register_symbols_elf64`.** +3.7 M Ir.
+  Moving the construction inside the branch perturbs codegen more than the
+  ~10 % of definitions that skip it save.
+
+Found and open (needs a cross-cutting change, so recorded rather than
+half-done):
+
+* **`Parser::parse` reserves from `sh_size`, not `sh_info`.** glibc's
+  `sh_link` reads `.gnu.hash` blob size and its `nbuckets`/`symndx`; we obey
+  it, and `.gnu.hash`'s layout is exactly that
+  (`u32 nbuckets, u32 symndx, u32 maskwords, u32 shift2, bloom, buckets,
+  chains`). `sh_info` is the *number of symbols* — bfd sizes `.symtab`'s
+  bucket array and its `local` count from it. Using `sh_info` bounds the
+  parser's capacity hint to the symbol table instead of the blob, and costs
+  nothing.
+
 ## Still open (to-do, priority order)
 
 1. **LB-40 item 1 — key the global symbol table on `SymStr`.** ~54
