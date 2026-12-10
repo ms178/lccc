@@ -1329,11 +1329,9 @@ pub(super) fn emit_dynamic_executable(
     });
     let headers = debug::section_headers(output_sections, extra);
     for &(entry, addr, tls) in &dynsym_sections {
-        let shndx = match shdr::section_of(&headers, addr, tls) {
-            shdr::SymSection::Named(n) => shdr::header_index(&headers, &n),
-            shdr::SymSection::Abs => None,
-        }
-        .unwrap_or(SHN_ABS);
+        // Index straight from the lookup (see `section_header_of`): no
+        // per-symbol name clone, no name search to undo the lookup.
+        let shndx = shdr::section_header_of(&headers, addr, tls).unwrap_or(SHN_ABS);
         w16(&mut out, entry + 6, shndx);
     }
     let syms = (!strip_all).then(|| {
