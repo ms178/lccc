@@ -778,13 +778,17 @@ mod section_merge_class_tests {
         }
         assert_eq!(prev_bounds, [(0, 3), (4, 11)]);
 
-        // The writable class: 5 bytes padded to 16, then 9 bytes at 16..25,
-        // and `.data.y` needs only 8 so it really does sit at 16.
+        // The writable class: `.data` (5 bytes, 16-aligned) at 0, then
+        // `.data.y` (9 bytes) at 8 — its own 8-byte alignment, not the
+        // class-wide 16. Rounding every input up to the section's maximum
+        // alignment would move it to 16 and waste 8 bytes per object per
+        // writable section, which is exactly the kind of silent bloat this
+        // test exists to catch. Only the *section* carries the maximum.
         let data = out.iter().find(|s| s.name == ".data").unwrap();
         assert_eq!(data.alignment, 16);
-        assert_eq!(data.mem_size, 25);
+        assert_eq!(data.mem_size, 17);
         let data_idx = out.iter().position(|s| s.name == ".data").unwrap();
         assert_eq!(map.get(&(0, 1)).copied(), Some((data_idx, 0)));
-        assert_eq!(map.get(&(1, 1)).copied(), Some((data_idx, 16)));
+        assert_eq!(map.get(&(1, 1)).copied(), Some((data_idx, 8)));
     }
 }
