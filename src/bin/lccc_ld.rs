@@ -472,7 +472,6 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut print_gc_sections = false;
     let mut is_pie = false;
     let mut is_static = false;
-    let mut no_dynamic_linker = false;
     let mut build_id_style = lccc::linker_entry::BuildIdStyle::None;
     let mut entry_override: Option<String> = None;
     let mut shared = false;
@@ -1311,7 +1310,7 @@ fn run(args: &[String]) -> Result<(), String> {
     // caller need not pass --no-dynamic-linker explicitly; lccc-ld derives it
     // from the -static -pie combination, matching gcc/ld.bfd behaviour.
     if is_pie && is_static {
-        no_dynamic_linker = true;
+        passthrough.push("--no-dynamic-linker".to_string());
     }
     let default_dirs: &[&str] = if args.iter().any(|a| a == "-nostdlib") {
         &[]
