@@ -66,6 +66,35 @@ Companion data: `docs/LINK-PERF-2026-12-10.md`; backlog items **LB-40**
    `-rpath`/`--disable-new-dtags` are correct in both directions;
    `.tm_clone_table` presence matches lld/mold, not bfd — not a defect.
 
+## Session 2 additions (same branch, after the CI run of `ecc5f07`)
+
+* **`read_cstr` scanned every name twice** (`53477af`). 111 779 calls,
+  54.2 M Ir, of which 15.1 M was `str::from_utf8` re-validating text that
+  `read_cstr_ref`'s SWAR ASCII pass had proven ASCII moments earlier.
+  Header table `1,135.1 M -> 1,131.0 M` Ir (−0.36 %), byte-identical.
+* **Section-name borrowing was measured and rejected.** Splitting
+  `read_cstr` into "borrow now, own after `decompress_input_sections`"
+  keeps the allocation for the ~1-in-1000 names decompression rewrites, and
+  the `Vec<&str>` plus second pass cost more than they saved: +4.8 M Ir
+  against the delegation above. Not shipped. The same measurement caught
+  `<str>::to_string` (280 instructions and a growth path per name, because
+  it resolves to the `Display` blanket impl) — `to_owned` is one sized
+  allocation. Both facts are now comments at the site.
+* **The section-header map is a `Vec`, not a hash map** (`a7a9a58`,
+  `ac57516`). Dense key space, 100 011 probes per link, 7.4 M Ir of pure
+  hashing: `1,131.0 M -> 1,123.8 M` (−0.64 %). Both x86-64 emitters and
+  i686 share `linker_common::shdr::{HDR_NOT_EMITTED, emitted_hdr}`.
+  Byte-identical for `-pie`, `-no-pie`, `-shared`, `-static`, and i686
+  `-m elf_i386` executable plus `-shared`. New i686 test pins density,
+  absence, header-order independence and out-of-range queries.
+* **`@@` predicate chosen by measurement, not by instruction count.** A
+  pinned microbenchmark (100 308 real names) says
+  `contains(&b'@') && windows(2)` is 2× faster than a hand-rolled
+  `windows(2)` walk, and the whole-link count agrees, while Callgrind's
+  *instruction* count prefers the inverse — `memchr` is SIMD, so it wins
+  cycles while retiring more instructions. Instruction counts are not a
+  proxy for vectorised code.
+
 ## Still open (to-do, priority order)
 
 1. **LB-40 item 1 — key the global symbol table on `SymStr`.** ~54
@@ -88,6 +117,24 @@ Companion data: `docs/LINK-PERF-2026-12-10.md`; backlog items **LB-40**
    will trust.
 5. **i686 linker** (`i686/linker/link.rs:251`) refuses `-static-pie`
    separately; keep the two refusals in step when LB-41 lands.
+6. **Linker-created anchors report `SHN_ABS` where GNU ld names a section.**
+   Measured (`-pie`, two objects, `a.o b.o -pie`): `_DYNAMIC` should be
+   `.dynamic`, `_GLOBAL_OFFSET_TABLE_` should be `.got.plt`, `__data_start`
+   / `__dso_handle` should be `.data`, and bfd puts `_DYNAMIC` at
+   `FILE|LOCAL` while lccc says `GLOBAL`. `_etext`/`_end`/`_edata` /
+   `__bss_start` are already right, because those addresses land in a real
+   `OutputSection` and `containing_section_hdr` finds it. The rest do not:
+   `.dynamic`, `.got`, `.got.plt`, `.plt` and `.eh_frame_hdr` are
+   *synthesized* regions with no `OutputSection` entry, so no lookup over
+   `output_sections` can ever name them — the header numbering for those
+   lives in the `h += 1` sequence at the top of `emit_executable`, which is
+   not queryable. Fixing it properly means recording `(name, addr, size)`
+   for each synthesized region as its header is numbered, then resolving
+   anchors against that list. A first attempt that only widened the
+   `output_sections` lookup was a functional no-op *and* cost a 100 k
+   iteration pre-scan; reverted. This is a correctness/tooling (debugger,
+   `dl_iterate_phdr`, objcopy) issue, not a runtime one: the values are
+   right, only `st_shndx`/binding differ.
 
 ## Weaknesses of this session's work
 

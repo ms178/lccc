@@ -1976,9 +1976,7 @@ pub(super) fn emit_executable(
     let bss_header = output_sections
         .iter()
         .position(|s| s.name == ".bss")
-        .and_then(|i| out_sec_to_hdr.get(i))
-        .copied()
-        .filter(|&h| h != HDR_NOT_EMITTED);
+        .and_then(|i| emitted_hdr(&out_sec_to_hdr, i));
     for (name, gsym) in &sym_names {
         if (gsym.info >> 4) == STB_LOCAL
             && (discard_all
