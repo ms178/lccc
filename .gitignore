@@ -149,3 +149,8 @@ target-dbg/
 # Cumulative patch snapshots for harness-wipe survival: generated workspace
 # artifacts, deliberately not part of the source tree.
 /artifacts/snapshots/
+
+# Harness bootstrap toolchains (Rust from the npm mirror, python backport
+# wheels used by the guarded tar extractors).  Recreated by
+# scripts/bootstrap_npm_rust.sh; never part of a deliverable.
+/.cache/
