@@ -187,11 +187,7 @@ impl I686Codegen {
                         input_symbols,
                         ..
                     } => {
-                        if Self::asm_template_can_reach_got(
-                            template,
-                            inputs,
-                            input_symbols,
-                        ) {
+                        if Self::asm_template_can_reach_got(template, inputs, input_symbols) {
                             return true;
                         }
                     }
