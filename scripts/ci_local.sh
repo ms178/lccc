@@ -1857,6 +1857,13 @@ gate "memcpy-midsize-unroll-selftest" fast \
 gate "memcpy-midsize-unroll" fast \
     python3 tests/regression/check_memcpy_midsize_unroll.py \
     --lccc target/fastbuild/lccc
+# Loop stack-traffic gate (the loop-address-traffic mandate): struct-assign,
+# explicit-memcpy and field-wise loops at strides 1..512 with and without
+# real calls; each fixture verifies the copy on distinct data AND asserts no
+# %rsp/%rbp memory operand in the hot loop body.
+gate "loop-stack-traffic" fast \
+    python3 tests/regression/check_loop_stack_traffic.py \
+    --lccc target/fastbuild/lccc
 
 # CCC_VALIDATE_SSA is what CI sets; without it the corpus does not verify SSA
 # form after every pass and a malformed-IR bug can hide behind a correct
