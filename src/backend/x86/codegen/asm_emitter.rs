@@ -1744,11 +1744,16 @@ impl X86Codegen {
                 return cand.to_string();
             }
         }
-        // Every general scratch the mask path may touch is spoken for. The
-        // mask register itself is still the source, so any name works as a
-        // carrier; `%r10` stays correct because the caller's `taken` was
-        // never in `SAFE` twice.
-        "r10".to_string()
+        // Every general scratch is spoken for. `taken` is the address the
+        // store is about to write through: returning it would hand back a
+        // register holding a live pointer, and the carrier write would
+        // clobber it before the store used it. Refuse instead of emitting
+        // silent corruption.
+        panic!(
+            "x86-64 codegen: no scratch register left to carry a mask operand \
+             (excluded: {:?}, taken: {:?})",
+            all_output_regs, taken
+        )
     }
 
     /// Store an asm output register through a destination that has no stack
