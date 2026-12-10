@@ -7781,6 +7781,37 @@ impl<'a> MapEmitCtx<'a> {
         Some(dest)
     }
 
+    /// `(op, args)` for one stream load of the current emission phase.
+    ///
+    /// Guarded form runs the value tree's stream loads under the guard mask
+    /// (`MaskLoad*`: masked-off lanes read no memory and load zeros) — except
+    /// PROVABLY-TOTAL streams (`MapPattern::total_streams`): every lane
+    /// address is one some scalar iteration reads, so the plain widened load
+    /// neither faults nor widens the touch set (the gcc/clang
+    /// provably-non-faulting speculative-load rule).  The guard tree itself
+    /// always emits plain loads (the scalar loop evaluates its condition
+    /// loads unconditionally).
+    fn stream_load_operands(&mut self, stream: usize) -> (IntrinsicOp, Vec<Operand>) {
+        let total = self.total_streams.get(stream).copied().unwrap_or(false);
+        match (self.load_mask, self.mask_load_op) {
+            (Some(mask), Some(mask_load_op)) if !total => (
+                mask_load_op,
+                vec![
+                    Operand::Value(mask),
+                    Operand::Value(self.src_bases[stream]),
+                    Operand::Value(self.byte_iv),
+                ],
+            ),
+            _ => (
+                self.load_op,
+                vec![
+                    Operand::Value(self.src_bases[stream]),
+                    Operand::Value(self.byte_iv),
+                ],
+            ),
+        }
+    }
+
     fn emit_uncached(&mut self, expr: &MapExpr) -> Option<Value> {
         if let Some(op) = self.sat_sub_op {
             if let Some((lhs, rhs)) = unsigned_saturating_sub_operands(expr) {
@@ -7799,34 +7830,7 @@ impl<'a> MapEmitCtx<'a> {
         match expr {
             MapExpr::Load(stream) => {
                 let dest = self.fresh();
-                let total = self.total_streams.get(*stream).copied().unwrap_or(false);
-                let (op, mut args) = match (self.load_mask, self.mask_load_op) {
-                    (Some(mask), Some(mask_load_op)) if !total => {
-                        // Guarded form: the stream access runs under the
-                        // guard lanes — masked-off lanes read no memory and
-                        // load zeros (the `MaskLoad*` contract).
-                        (
-                            mask_load_op,
-                            vec![
-                                Operand::Value(mask),
-                                Operand::Value(self.src_bases[*stream]),
-                                Operand::Value(self.byte_iv),
-                            ],
-                        )
-                    }
-                    // Unguarded, or a PROVABLY-TOTAL stream (see
-                    // `MapPattern::total_streams`): every lane address is
-                    // read by some scalar iteration, so the plain widened
-                    // load neither faults nor widens the touch set. This is
-                    // the gcc/clang provably-non-faulting speculative load.
-                    _ => (
-                        self.load_op,
-                        vec![
-                            Operand::Value(self.src_bases[*stream]),
-                            Operand::Value(self.byte_iv),
-                        ],
-                    ),
-                };
+                let (op, mut args) = self.stream_load_operands(*stream);
                 if self.byte_disp != 0 {
                     args.push(Operand::Const(IrConst::I64(self.byte_disp)));
                 }
