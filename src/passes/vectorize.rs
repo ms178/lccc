@@ -7412,6 +7412,16 @@ enum MapExpr {
         negate_product: bool,
         negate_addend: bool,
     },
+    /// FP negation of a subexpression (`-x` on F32/F64 lanes).
+    ///
+    /// NOT `Sub(0, x)`: IEEE negation flips the sign bit, so it maps `+0.0`
+    /// to `-0.0` and every NaN to its opposite quiet NaN — the exact packed
+    /// `xorp{s,d}` against a broadcast `-0.0`, which is also how the BB-SLP
+    /// path lowers scalar float Neg. Encoding it as a first-class node (not
+    /// a `BinOp(Xor, ...)` alias) keeps the scalar-remainder mirror honest:
+    /// that path emits the real `Instruction::UnaryOp { op: Neg }`, so both
+    /// consumers of the same `MapExpr` stay semantically identical.
+    FpNeg(Box<MapExpr>),
 }
 
 impl MapExpr {
@@ -7424,6 +7434,8 @@ impl MapExpr {
                 l.sse1_f32_legal() && r.sse1_f32_legal()
             }
             Self::Sqrt(x) => x.sse1_f32_legal(),
+            // xorps against a broadcast -0.0 is in the SSE1 vocabulary.
+            Self::FpNeg(x) => x.sse1_f32_legal(),
             _ => false,
         }
     }
@@ -7438,6 +7450,9 @@ impl MapExpr {
                 MapExpr::BinOp(IrBinOp::Add | IrBinOp::Sub | IrBinOp::Mul, l, r) => {
                     arithmetic(l) && arithmetic(r)
                 }
+                // One xorps against a hoisted sign mask: same pressure class
+                // as the unary loads above.
+                MapExpr::FpNeg(x) => arithmetic(x),
                 _ => false,
             }
         }
@@ -7448,7 +7463,7 @@ impl MapExpr {
         match self {
             MapExpr::Load(_) | MapExpr::Invariant(_) => 1,
             MapExpr::BinOp(_, l, r) => 1 + l.node_count() + r.node_count(),
-            MapExpr::Sqrt(x) | MapExpr::Round(_, x) => 1 + x.node_count(),
+            MapExpr::Sqrt(x) | MapExpr::Round(_, x) | MapExpr::FpNeg(x) => 1 + x.node_count(),
             MapExpr::Cmp(_, l, r) => 1 + l.node_count() + r.node_count(),
             MapExpr::Select(c, t, f) => 1 + c.node_count() + t.node_count() + f.node_count(),
             MapExpr::MinMax { l, r, .. } => 1 + l.node_count() + r.node_count(),
@@ -7469,7 +7484,7 @@ impl MapExpr {
             MapExpr::Load(_) => 1,
             MapExpr::Invariant(_) => 0,
             MapExpr::BinOp(_, l, r) => 1 + l.unroll_cost() + r.unroll_cost(),
-            MapExpr::Sqrt(x) | MapExpr::Round(_, x) => 1 + x.unroll_cost(),
+            MapExpr::Sqrt(x) | MapExpr::Round(_, x) | MapExpr::FpNeg(x) => 1 + x.unroll_cost(),
             MapExpr::Cmp(_, l, r) => 1 + l.unroll_cost() + r.unroll_cost(),
             MapExpr::Select(c, t, f) => 1 + c.unroll_cost() + t.unroll_cost() + f.unroll_cost(),
             MapExpr::MinMax { l, r, .. } => 1 + l.unroll_cost() + r.unroll_cost(),
@@ -7633,6 +7648,9 @@ mod unsigned_saturating_sub_tests {
 struct MapEmitCtx<'a> {
     src_bases: &'a [Value],
     byte_iv: Value,
+    /// Element type of the map lanes. `FpNeg` needs it to pick the correctly
+    /// typed `-0.0` sign-mask constant for its broadcast.
+    elem_ty: IrType,
     /// Constant displacement for the current unrolled copy.  The x86 memory
     /// emitters fold it into `disp(base,index)`; keeping it separate from the
     /// SSA byte IV avoids a per-copy LEA in the hot loop.
@@ -7928,6 +7946,28 @@ impl<'a> MapEmitCtx<'a> {
                     op: vec_op,
                     dest_ptr: None,
                     args: vec![Operand::Value(lv), Operand::Value(rv)],
+                });
+                Some(dest)
+            }
+            MapExpr::FpNeg(x) => {
+                // Sign flip = xor against a broadcast -0.0 (xorps/xorpd).
+                // The mask is a loop-invariant operand, so it goes through
+                // the shared broadcast cache in the preheader like any other
+                // `Invariant`.
+                let lv = self.emit(x)?;
+                let neg_zero = match self.elem_ty {
+                    IrType::F64 => Operand::Const(IrConst::F64(-0.0)),
+                    IrType::F32 => Operand::Const(IrConst::F32(-0.0)),
+                    _ => return None,
+                };
+                let mask = self.emit(&MapExpr::Invariant(neg_zero))?;
+                let vec_op = (self.bin_op)(&IrBinOp::Xor)?;
+                let dest = self.fresh();
+                self.vec_insts.push(Instruction::Intrinsic {
+                    dest: Some(dest),
+                    op: vec_op,
+                    dest_ptr: None,
+                    args: vec![Operand::Value(lv), Operand::Value(mask)],
                 });
                 Some(dest)
             }
@@ -10504,8 +10544,24 @@ fn parse_map_expr(
     if let Some(idx) = load_dests.iter().position(|&d| d == value) {
         return Some(MapExpr::Load(idx));
     }
-    let (_, inst) = find_inst_in_loop(func, loop_blocks, value)?;
+    let Some((_, inst)) = find_inst_in_loop(func, loop_blocks, value) else {
+        return None;
+    };
     match inst {
+        // Transparent value copies (`rewrite_covered_arm_loads` and the
+        // copy-prop leftovers leave these around the if-converted bodies):
+        // the map grammar describes VALUES, so a Copy just forwards.
+        Instruction::Copy { src, .. } => parse_map_operand(
+            func,
+            loop_blocks,
+            load_dests,
+            iv_derived,
+            is_invariant,
+            elem_ty,
+            src,
+            depth + 1,
+            allow_ext_fp_ops,
+        ),
         Instruction::BinOp {
             op, lhs, rhs, ty, ..
         } => {
@@ -10733,6 +10789,30 @@ fn parse_map_expr(
                 negate_product: np,
                 negate_addend: na,
             })
+        }
+        // FP negation: the exact IEEE sign flip (see `MapExpr::FpNeg`).
+        // Previously this grammar only admitted INTEGER unary maps, so the
+        // if-converted abs form (`fb[i] > 0 ? fb[i] : -fb[i]`) failed to
+        // parse and the whole loop stayed scalar (measured 2.3x behind
+        // gcc 16.2 -O3 -mavx2 on the K8-select scoreboard shape).
+        Instruction::UnaryOp {
+            op: IrUnaryOp::Neg,
+            src,
+            ty,
+            ..
+        } if ty.is_float() && *ty == *elem_ty && allow_ext_fp_ops => {
+            let inner = parse_map_operand(
+                func,
+                loop_blocks,
+                load_dests,
+                iv_derived,
+                is_invariant,
+                elem_ty,
+                src,
+                depth + 1,
+                allow_ext_fp_ops,
+            )?;
+            Some(MapExpr::FpNeg(Box::new(inner)))
         }
         Instruction::UnaryOp { op, src, ty, .. }
             if !ty.is_float() && *ty == *elem_ty && allow_ext_fp_ops =>
@@ -11238,6 +11318,7 @@ fn is_scalar_zero_one_tree(expr: &MapExpr) -> bool {
         | MapExpr::Round(..)
         | MapExpr::MinMax { .. }
         | MapExpr::Load(_)
+        | MapExpr::FpNeg(_)
         | MapExpr::Fma { .. } => false,
     }
 }
@@ -11381,6 +11462,7 @@ fn byte_value_tree_is_lane_exact(expr: &MapExpr) -> bool {
         | MapExpr::MinMax { .. }
         | MapExpr::Sqrt(_)
         | MapExpr::Round(..)
+        | MapExpr::FpNeg(_)
         | MapExpr::Fma { .. } => false,
     }
 }
@@ -13207,6 +13289,9 @@ fn transform_byte_count_reduction_inner(
         let mut ctx = MapEmitCtx {
             src_bases: &p.src_bases,
             byte_iv,
+            // Byte-lane maps are I8 by construction; the FP-neg arm can never
+            // parse into this grammar (`FpNeg` requires float lanes).
+            elem_ty: IrType::I8,
             byte_disp: 0,
             load_op: if ymm {
                 IntrinsicOp::VecLoadI32x8
@@ -13668,9 +13753,9 @@ fn emit_scalar_count_tree(
     next_val_id: &mut u32,
 ) -> Option<Operand> {
     match expr {
-        // Boolean count trees never contain a fused FMA; failing closed
-        // keeps a grammar extension from silently mis-mirroring.
-        MapExpr::Fma { .. } => return None,
+        // Boolean count trees never contain a fused FMA or an FP sign flip;
+        // failing closed keeps a grammar extension from silently mis-mirroring.
+        MapExpr::Fma { .. } | MapExpr::FpNeg(_) => return None,
         MapExpr::Load(stream) => {
             let gep = {
                 let v = Value(*next_val_id);
@@ -16156,6 +16241,20 @@ fn map_tree_ops_available(
 ) -> bool {
     match expr {
         MapExpr::Load(_) | MapExpr::Invariant(_) => true,
+        MapExpr::FpNeg(x) => {
+            // The sign flip lowers through the same packed bitwise-xor row
+            // of the bin_op table.
+            bin_op(&IrBinOp::Xor).is_some()
+                && map_tree_ops_available(
+                    x,
+                    bin_op,
+                    sqrt_op,
+                    cmp_op,
+                    minmax_op,
+                    blendv_op,
+                    builtin_fma_op,
+                )
+        }
         MapExpr::Fma { l, r, a, .. } => {
             // Builtin-semantics FMA: gated on the packed families' raw
             // availability (NOT -ffp-contract — see MapEmitCtx's field).
@@ -17186,6 +17285,7 @@ fn fold_unsigned_range_masks(expr: &MapExpr, bits: u32) -> MapExpr {
             l: Box::new(fold_unsigned_range_masks(l, bits)),
             r: Box::new(fold_unsigned_range_masks(r, bits)),
         },
+        MapExpr::FpNeg(x) => MapExpr::FpNeg(Box::new(fold_unsigned_range_masks(x, bits))),
         MapExpr::Load(_) | MapExpr::Invariant(_) => expr.clone(),
     }
 }
@@ -18178,6 +18278,7 @@ fn strength_reduce_mask_select(expr: &MapExpr) -> MapExpr {
         },
         MapExpr::Sqrt(x) => MapExpr::Sqrt(Box::new(strength_reduce_mask_select(x))),
         MapExpr::Round(mode, x) => MapExpr::Round(*mode, Box::new(strength_reduce_mask_select(x))),
+        MapExpr::FpNeg(x) => MapExpr::FpNeg(Box::new(strength_reduce_mask_select(x))),
         MapExpr::Load(_) | MapExpr::Invariant(_) => expr.clone(),
     };
     let MapExpr::Select(cond, t, f) = &rebuilt else {
@@ -18226,7 +18327,7 @@ fn expr_uses_stream(expr: &MapExpr, stream: usize) -> bool {
         MapExpr::Load(i) => *i == stream,
         MapExpr::Invariant(_) => false,
         MapExpr::BinOp(_, l, r) => expr_uses_stream(l, stream) || expr_uses_stream(r, stream),
-        MapExpr::Sqrt(x) | MapExpr::Round(_, x) => expr_uses_stream(x, stream),
+        MapExpr::Sqrt(x) | MapExpr::Round(_, x) | MapExpr::FpNeg(x) => expr_uses_stream(x, stream),
         MapExpr::Fma { l, r, a, .. } => {
             expr_uses_stream(l, stream)
                 || expr_uses_stream(r, stream)
@@ -33543,6 +33644,12 @@ fn transform_map_vector(
             (IrType::F32, false, IrBinOp::Mul) => Some(IntrinsicOp::VecMulF32x4),
             (IrType::F32, true, IrBinOp::SDiv) => Some(IntrinsicOp::VecDivF32x8),
             (IrType::F32, false, IrBinOp::SDiv) => Some(IntrinsicOp::VecDivF32x4),
+            // Bitwise FP xor: the sign-mask flip of `MapExpr::FpNeg`
+            // (xorps/xorpd semantics — bitwise, no numeric coercion).
+            (IrType::F64, true, IrBinOp::Xor) => Some(IntrinsicOp::VecXorF64x4),
+            (IrType::F64, false, IrBinOp::Xor) => Some(IntrinsicOp::VecXorF64x2),
+            (IrType::F32, true, IrBinOp::Xor) => Some(IntrinsicOp::VecXorF32x8),
+            (IrType::F32, false, IrBinOp::Xor) => Some(IntrinsicOp::VecXorF32x4),
             (IrType::I32 | IrType::U32, true, IrBinOp::Add) => Some(IntrinsicOp::VecAddI32x8),
             (IrType::I32 | IrType::U32, false, IrBinOp::Add) => Some(IntrinsicOp::VecAddI32x4),
             (IrType::I32 | IrType::U32, true, IrBinOp::Mul) => Some(IntrinsicOp::VecMulI32x8),
@@ -33924,6 +34031,7 @@ fn transform_map_vector(
         let mut ctx = MapEmitCtx {
             src_bases: &src_bases,
             byte_iv,
+            elem_ty: pattern.elem_ty,
             byte_disp: 0,
             load_op,
             broadcast_op,
@@ -35381,6 +35489,28 @@ fn emit_map_scalar_tree(
                 op,
                 dest_ptr: None,
                 args: vec![inner],
+            });
+            Some(Operand::Value(dest))
+        }
+        MapExpr::FpNeg(x) => {
+            // The exact scalar sign flip the packed xor lowers from.
+            // `UnaryOp::src` is an Operand, so a folded constant child flows
+            // straight through without a materialising Copy.
+            let inner = emit_map_scalar_tree(
+                x,
+                src_bases,
+                pattern,
+                byte_offset,
+                remainder_insts,
+                next_val_id,
+            )?;
+            let dest = Value(*next_val_id);
+            *next_val_id += 1;
+            remainder_insts.push(Instruction::UnaryOp {
+                dest,
+                op: IrUnaryOp::Neg,
+                src: inner,
+                ty: pattern.elem_ty,
             });
             Some(Operand::Value(dest))
         }
@@ -37729,6 +37859,178 @@ mod map_fp_select_tests {
             other => panic!("expected outer Select, got {:?}", other),
         }
     }
+
+    // ── MapExpr::FpNeg ─────────────────────────────────────────────────
+
+    fn fpneg_select_body(next: &mut u32, a: u32, copy_chain: bool) -> Vec<Instruction> {
+        let mut insts = Vec::new();
+        let mut src_val = a;
+        if copy_chain {
+            // The covered-load rewrite leaves Copy chains around the
+            // if-converted body; the parser must follow them.
+            let c1 = Value(*next);
+            *next += 1;
+            let c2 = Value(*next);
+            *next += 1;
+            insts.push(Instruction::Copy {
+                dest: c1,
+                src: Operand::Value(Value(a)),
+            });
+            insts.push(Instruction::Copy {
+                dest: c2,
+                src: Operand::Value(c1),
+            });
+            src_val = c2.0;
+        }
+        let neg = Value(*next);
+        *next += 1;
+        let cmp = Value(*next);
+        *next += 1;
+        insts.push(Instruction::UnaryOp {
+            dest: neg,
+            op: IrUnaryOp::Neg,
+            src: Operand::Value(Value(src_val)),
+            ty: IrType::F32,
+        });
+        insts.push(Instruction::Cmp {
+            dest: cmp,
+            op: IrCmpOp::Sgt,
+            lhs: Operand::Value(Value(src_val)),
+            rhs: Operand::Const(IrConst::F32(0.0)),
+            ty: IrType::F32,
+        });
+        insts.push(Instruction::Select {
+            dest: Value(30),
+            cond: Operand::Value(cmp),
+            true_val: Operand::Value(Value(src_val)),
+            false_val: Operand::Value(neg),
+            ty: IrType::F32,
+        });
+        insts
+    }
+
+    fn expected_abs_map() -> MapExpr {
+        // `a > 0 ? a : -a` normalizes to
+        // Select(Cmp(Slt, 0.0, a), a, FpNeg(a)).
+        MapExpr::Select(
+            Box::new(MapExpr::Cmp(
+                IrCmpOp::Slt,
+                Box::new(MapExpr::Invariant(Operand::Const(IrConst::F32(0.0)))),
+                Box::new(MapExpr::Load(0)),
+            )),
+            Box::new(MapExpr::Load(0)),
+            Box::new(MapExpr::FpNeg(Box::new(MapExpr::Load(0)))),
+        )
+    }
+
+    #[test]
+    fn fpneg_select_parses_as_sign_flip() {
+        let f = build_loop(false, |next, a, _b| fpneg_select_body(next, a, false));
+        assert_eq!(analyze(&f), expected_abs_map());
+    }
+
+    #[test]
+    fn fpneg_select_parses_through_copy_chain() {
+        let f = build_loop(false, |next, a, _b| fpneg_select_body(next, a, true));
+        assert_eq!(analyze(&f), expected_abs_map());
+    }
+
+    #[test]
+    fn fpneg_root_of_map_parses() {
+        let f = build_loop(false, |next, a, _b| {
+            let neg = Value(*next);
+            *next += 1;
+            vec![
+                Instruction::UnaryOp {
+                    dest: neg,
+                    op: IrUnaryOp::Neg,
+                    src: Operand::Value(Value(a)),
+                    ty: IrType::F32,
+                },
+                Instruction::Copy {
+                    dest: Value(30),
+                    src: Operand::Value(neg),
+                },
+            ]
+        });
+        assert_eq!(analyze(&f), MapExpr::FpNeg(Box::new(MapExpr::Load(0))));
+    }
+
+    #[test]
+    fn fpneg_double_neg_parses() {
+        let f = build_loop(false, |next, a, _b| {
+            let n1 = Value(*next);
+            *next += 1;
+            let n2 = Value(*next);
+            *next += 1;
+            vec![
+                Instruction::UnaryOp {
+                    dest: n1,
+                    op: IrUnaryOp::Neg,
+                    src: Operand::Value(Value(a)),
+                    ty: IrType::F32,
+                },
+                Instruction::UnaryOp {
+                    dest: n2,
+                    op: IrUnaryOp::Neg,
+                    src: Operand::Value(n1),
+                    ty: IrType::F32,
+                },
+                Instruction::Copy {
+                    dest: Value(30),
+                    src: Operand::Value(n2),
+                },
+            ]
+        });
+        assert_eq!(
+            analyze(&f),
+            MapExpr::FpNeg(Box::new(MapExpr::FpNeg(Box::new(MapExpr::Load(0)))))
+        );
+    }
+
+    #[test]
+    fn fpneg_is_sse1_legal_sign_flip() {
+        // xorps against a broadcast -0.0 is SSE1; the whole abs tree is too
+        // except its Select (SSE1 has no blendv).
+        let neg = MapExpr::FpNeg(Box::new(MapExpr::Load(0)));
+        assert!(neg.sse1_f32_legal());
+        assert!(MapExpr::FpNeg(Box::new(neg.clone())).sse1_f32_legal());
+        assert!(!expected_abs_map().sse1_f32_legal());
+    }
+
+    #[test]
+    fn fpneg_visitor_costs_and_roundtrips() {
+        let neg = MapExpr::FpNeg(Box::new(MapExpr::Load(0)));
+        assert_eq!(neg.node_count(), 2);
+        assert_eq!(neg.unroll_cost(), 2);
+        // Invariant children cost nothing to unroll (broadcast once).
+        assert_eq!(
+            MapExpr::FpNeg(Box::new(MapExpr::Invariant(Operand::Const(IrConst::F32(
+                -0.0
+            )))))
+            .unroll_cost(),
+            1
+        );
+        // The two-copy policy admits short FP arithmetic with a FpNeg link
+        // (the policy's root must be a BinOp; a bare FpNeg root is not it).
+        assert!(
+            MapExpr::BinOp(
+                IrBinOp::Add,
+                Box::new(MapExpr::Load(0)),
+                Box::new(neg.clone()),
+            )
+            .small_fp_arithmetic()
+        );
+        assert!(!neg.small_fp_arithmetic());
+        assert_eq!(fold_unsigned_range_masks(&neg, 32), neg);
+        assert_eq!(strength_reduce_mask_select(&neg), neg);
+        assert!(expr_uses_stream(&neg, 0));
+        assert!(!expr_uses_stream(&neg, 1));
+        // An FP sign flip is never a 0/1 boolean tree and never a byte-lane
+        // exact value.
+        assert!(!is_scalar_zero_one_tree(&neg));
+        assert!(!byte_value_tree_is_lane_exact(&neg));
+    }
 }
 
 #[cfg(test)]
@@ -38715,6 +39017,8 @@ mod map_expr_interpreter_tests {
             MapExpr::Invariant(_) => unreachable!("model covers constants only"),
             // The Fma node is FP-only; the integer lane model never sees it.
             MapExpr::Fma { .. } => unreachable!("integer lane model met an FP Fma node"),
+            // Same FP-only class as Fma: the sign flip never enters this model.
+            MapExpr::FpNeg(_) => unreachable!("integer lane model met an FP FpNeg node"),
             MapExpr::BinOp(op, l, r) => {
                 let (a, b) = (eval_packed(l, lanes, bits), eval_packed(r, lanes, bits));
                 sx(match op {
@@ -38788,6 +39092,8 @@ mod map_expr_interpreter_tests {
             MapExpr::Invariant(_) => unreachable!("model covers constants only"),
             // The Fma node is FP-only; the integer lane model never sees it.
             MapExpr::Fma { .. } => unreachable!("integer lane model met an FP Fma node"),
+            // Same FP-only class as Fma: the sign flip never enters this model.
+            MapExpr::FpNeg(_) => unreachable!("integer lane model met an FP FpNeg node"),
             MapExpr::BinOp(op, l, r) => {
                 let (a, b) = (eval_mirror(l, lanes, bits), eval_mirror(r, lanes, bits));
                 sx(match op {
@@ -38872,7 +39178,7 @@ mod map_expr_interpreter_tests {
                     cond_ok(c) && !is_mask(t) && !is_mask(f) && walk(t) && walk(f)
                 }
                 MapExpr::Cmp(..) | MapExpr::MaskConj { .. } => cond_ok(e),
-                MapExpr::Sqrt(x) | MapExpr::Round(_, x) => walk(x),
+                MapExpr::Sqrt(x) | MapExpr::Round(_, x) | MapExpr::FpNeg(x) => walk(x),
             }
         }
         walk(e)
