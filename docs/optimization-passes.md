@@ -633,7 +633,21 @@ The optimizer runs up to three full iterations. Each iteration runs this pipelin
 Additional passes in the pipeline (see `src/passes/`): `resolve_asm` (inline-asm
 symbol resolution), `vector_temp_promotion` (SIMD temp slot promotion), and the
 standalone `univsr` (universal induction-variable strength reduction) pass that
-runs under explicit control.
+runs under explicit control. `univsr` reverts pointer induction variables of
+every nonzero stride within the materialization bound (|stride| <= 2^30):
+power-of-2 strides scale the index with `Shl`, all others with `Mul`, and
+`Memcpy` endpoints are rewritten off the pointer chain like loads and stores.
+
+**Loop address traffic (memcpy-contract homes + direct bases).** On x86-64 an
+IR `Memcpy` expands inline with a closed scratch contract (`%rdi`/`%rsi`,
+`%rcx`/`%rax`, `%xmm0`/`%xmm1`), so values live only across such expansions
+take caller-saved homes outside the contract (Phase 2-xm: `%r8`-`%r11`), and
+the straight-line expansion forms read the endpoints' home registers in
+place — the fixed-base loop shape with zero stack round-trips
+(`tests/regression/check_loop_stack_traffic.py` pins this on every stride
+class). Kill switches `CCC_NO_MEMCPY_CONTRACT_HOMES` (allocator wave) and
+`CCC_NO_MEMCPY_DIRECT_BASES` (emitter fast path) restore the historical
+staged, stack-homed treatment for bisecting.
 
 **PGO** (`src/pgo/`) wraps the optimizer: with `-fprofile-generate` it
 instruments the post-optimization IR; with `-fprofile-use` it drives inlining,
