@@ -3,7 +3,7 @@
   "fns_over_300": 232,
   "fns_over_500": 96,
   "ignored_tests": 10,
-  "knob_literals": 578,
+  "knob_literals": 580,
   "knob_names": [
     "CCC_AGGREGATE_SPLIT",
     "CCC_AGG_BYVAL_DEBUG",
@@ -304,6 +304,8 @@
     "CCC_NO_MEM2REG",
     "CCC_NO_MEM2REG_PARAMS",
     "CCC_NO_MEMCHR_IDIOM",
+    "CCC_NO_MEMCPY_CONTRACT_HOMES",
+    "CCC_NO_MEMCPY_DIRECT_BASES",
     "CCC_NO_MEMSET_LOOP",
     "CCC_NO_MERGE_BLOCKS",
     "CCC_NO_MSUB",
