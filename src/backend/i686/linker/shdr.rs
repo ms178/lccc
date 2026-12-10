@@ -343,6 +343,21 @@ pub(super) fn serialize(shdrs: &[Shdr32], file_end: u32) -> Result<HeaderTable, 
     })
 }
 
+impl HeaderTable {
+    /// Write the string table and header table into `output` (already
+    /// `self.end` bytes long) and point the ELF header at them.
+    pub fn write(&self, output: &mut [u8]) {
+        let at = self.strtab_offset as usize;
+        output[at..at + self.strtab.len()].copy_from_slice(&self.strtab);
+        let at = self.table_offset as usize;
+        output[at..at + self.table.len()].copy_from_slice(&self.table);
+        output[32..36].copy_from_slice(&self.table_offset.to_le_bytes());
+        output[46..48].copy_from_slice(&40u16.to_le_bytes());
+        output[48..50].copy_from_slice(&self.shnum.to_le_bytes());
+        output[50..52].copy_from_slice(&self.shstrndx.to_le_bytes());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,20 +409,5 @@ mod tests {
         // the section map -- are "no header", never a panic and never 0.
         assert_eq!(emitted_hdr(&table, outputs.len()), None);
         assert_eq!(emitted_hdr(&table, usize::MAX), None);
-    }
-}
-
-impl HeaderTable {
-    /// Write the string table and header table into `output` (already
-    /// `self.end` bytes long) and point the ELF header at them.
-    pub fn write(&self, output: &mut [u8]) {
-        let at = self.strtab_offset as usize;
-        output[at..at + self.strtab.len()].copy_from_slice(&self.strtab);
-        let at = self.table_offset as usize;
-        output[at..at + self.table.len()].copy_from_slice(&self.table);
-        output[32..36].copy_from_slice(&self.table_offset.to_le_bytes());
-        output[46..48].copy_from_slice(&40u16.to_le_bytes());
-        output[48..50].copy_from_slice(&self.shnum.to_le_bytes());
-        output[50..52].copy_from_slice(&self.shstrndx.to_le_bytes());
     }
 }

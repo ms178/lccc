@@ -409,7 +409,21 @@ fn import_shared_data<G: GlobalSymbolOps>(
 /// version), so only the doubled separator may match.
 #[inline]
 fn has_default_version_suffix(name: &[u8]) -> bool {
-    name.contains(&b'@') && name.windows(2).any(|pair| pair == b"@@")
+    default_version_separator(name).is_some()
+}
+
+/// Offset of the `@@` that makes `name` a default-version definition.
+///
+/// Returning the position instead of a bare `bool` is what lets the alias
+/// pass act on the match it just found: the predicate would otherwise have
+/// to scan again and then prove the second scan agrees with the first, which
+/// is a panic site as well as a second pass.
+#[inline]
+fn default_version_separator(name: &[u8]) -> Option<usize> {
+    if !name.contains(&b'@') {
+        return None;
+    }
+    name.windows(2).position(|pair| pair == b"@@")
 }
 
 pub fn register_symbols_elf64<G: GlobalSymbolOps>(
@@ -626,16 +640,11 @@ pub fn register_symbols_elf64<G: GlobalSymbolOps>(
         }
         // The same predicate the hoisted flag uses, so the flag is provably a
         // superset: no definition this pass could act on can be skipped.
-        let bytes = sym.name.as_bytes();
-        if !has_default_version_suffix(bytes) {
+        // One scan, which also yields the separator offset.
+        let Some(pos) = default_version_separator(sym.name.as_bytes()) else {
             continue;
-        }
-        let full_name = sym.name.as_str();
-        let pos = bytes
-            .windows(2)
-            .position(|pair| pair == b"@@")
-            .expect("has_default_version_suffix just proved it");
-        let base = &full_name[..pos];
+        };
+        let base = &sym.name.as_str()[..pos];
         if base.is_empty() {
             continue;
         }
