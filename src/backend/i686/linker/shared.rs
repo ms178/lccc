@@ -56,6 +56,7 @@ use super::options::{LinkOptions, Symbolic};
 use super::shdr::{self, Shdr32, StdSection};
 use super::types::*;
 use crate::backend::linker_common;
+use crate::backend::linker_common::shdr::emitted_hdr;
 
 /// Identity of a relocation target: named global, or an object-local symbol.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1717,9 +1718,7 @@ pub(super) fn emit_shared_library_32(
         let (value, size, info, other, shndx) = match global_symbols.get(name) {
             Some(gs) if gs.is_defined && !import_set.contains(name) => {
                 let hdr = || {
-                    out_sec_hdr
-                        .get(&gs.output_section)
-                        .copied()
+                    emitted_hdr(&out_sec_hdr, gs.output_section)
                         .unwrap_or_else(|| containing_hdr(name, gs.address))
                 };
                 let (value, shndx) = if gs.sym_type == STT_TLS {

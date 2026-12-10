@@ -9,6 +9,7 @@
 
 use super::shdr::{self, Shdr32};
 use super::types::*;
+use crate::backend::linker_common::shdr::emitted_hdr;
 use crate::backend::linker_common::symtab::is_temporary_local;
 use crate::common::fx_hash::FxHashMap;
 
@@ -76,7 +77,7 @@ pub(super) fn build(
                 }
                 // Unmapped: a discarded COMDAT member, never laid out.
                 let &(out, offset) = section_map.get(&(obj_idx, usize::from(s.section_index)))?;
-                let &hdr = out_hdr.get(&out)?;
+                let hdr = emitted_hdr(&out_hdr, out)?;
                 Some((output_sections[out].addr + offset + s.value, s, hdr))
             })
             .collect();
@@ -108,7 +109,7 @@ pub(super) fn build(
                 g.copy_addr,
                 shdr::containing_index(shdrs, name, g.copy_addr, SHN_ABS),
             )
-        } else if let Some(&hdr) = out_hdr.get(&g.output_section) {
+        } else if let Some(hdr) = emitted_hdr(&out_hdr, g.output_section) {
             (tls_value(g.sym_type, g.address), hdr)
         } else if g.output_section == usize::MAX
             && !super::shared::is_emitter_defined(name, section_name_to_idx)

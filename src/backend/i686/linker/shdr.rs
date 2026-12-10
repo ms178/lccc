@@ -10,7 +10,7 @@
 //! module orders, links and serialises them.
 
 use super::types::*;
-use crate::common::fx_hash::FxHashMap;
+use crate::backend::linker_common::shdr::{HDR_NOT_EMITTED, emitted_hdr};
 
 /// One section header; `out_idx` is the output section it describes, or
 /// `None` for a region the emitter synthesised (`.dynsym`, `.plt`, ...).
@@ -215,13 +215,32 @@ pub(super) fn synth_index(shdrs: &[Shdr32], name: &str) -> u32 {
         .map_or(0, |i| i as u32 + 1)
 }
 
-/// Output-section index -> header index.
-pub(super) fn output_index_map(shdrs: &[Shdr32]) -> FxHashMap<usize, u16> {
+/// Output-section index -> header index, as a flat table.
+///
+/// A `Vec`, not a hash map: the key space is dense (`0..output_sections.len()`,
+/// a few dozen entries) and the table is probed once per emitted symbol.
+/// `SHN_UNDEF` cannot be an entry and ELF32's 16-bit `e_shnum` cannot describe
+/// 65535 headers, so [`HDR_NOT_EMITTED`] doubles as "absent" -- which is a
+/// real case here: [`Shdr32::of_outputs`] skips empty non-allocated sections,
+/// so some output sections never get a header at all.
+pub(super) fn output_index_map(shdrs: &[Shdr32]) -> Vec<u16> {
+    let mut table = vec![HDR_NOT_EMITTED; output_section_count(shdrs)];
+    for (i, h) in shdrs.iter().enumerate() {
+        if let Some(o) = h.out_idx {
+            table[o] = i as u16 + 1;
+        }
+    }
+    table
+}
+
+/// The number of output sections the headers describe: one past the highest
+/// output-section index, or 0 when there is none.
+fn output_section_count(shdrs: &[Shdr32]) -> usize {
     shdrs
         .iter()
-        .enumerate()
-        .filter_map(|(i, h)| h.out_idx.map(|o| (o, i as u16 + 1)))
-        .collect()
+        .filter_map(|h| h.out_idx)
+        .max()
+        .map_or(0, |max| max + 1)
 }
 
 /// Header index for a definition that is not in an input section
@@ -322,6 +341,60 @@ pub(super) fn serialize(shdrs: &[Shdr32], file_end: u32) -> Result<HeaderTable, 
         shnum,
         shstrndx: shnum - 1,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::i686::linker::types::OutputSection;
+
+    fn sec(name: &str, data: &[u8], alloc: bool) -> OutputSection {
+        OutputSection {
+            name: name.to_string(),
+            data: data.to_vec(),
+            addr: if alloc { 0x1000 } else { 0 },
+            file_offset: 0,
+            flags: if alloc { SHF_ALLOC } else { 0 },
+            sh_type: SHT_PROGBITS,
+            align: 1,
+        }
+    }
+
+    /// `output_index_map` must stay a *dense* table: a section that emits no
+    /// header is absent (not zero, which would be `SHN_UNDEF`), and every
+    /// present entry is the header index readelf will print for it.
+    #[test]
+    fn output_index_map_is_dense_and_marks_skipped_sections_absent() {
+        let outputs = [
+            sec(".text", &[0x90], true),
+            // Empty and non-allocated: `of_outputs` gives it no header.
+            sec(".debug_gone", &[], false),
+            sec(".data", &[1, 2, 3, 4], true),
+        ];
+        let mut shdrs: Vec<Shdr32> = vec![Shdr32::standard(StdSection::Interp, 0x10, 0x10, 4)];
+        shdrs.extend(Shdr32::of_outputs(&outputs));
+        // Header order is the emitter's, not the output-section order; the
+        // table has to follow the headers.
+        shdrs.swap(0, 1);
+
+        let table = output_index_map(&shdrs);
+        assert_eq!(table.len(), outputs.len());
+        assert_eq!(emitted_hdr(&table, 1), None, "no header for .debug_gone");
+        for (i, h) in shdrs.iter().enumerate() {
+            if let Some(out) = h.out_idx {
+                assert_eq!(
+                    emitted_hdr(&table, out),
+                    Some(i as u16 + 1),
+                    "{} must map to its own header index",
+                    outputs[out].name
+                );
+            }
+        }
+        // Out-of-range indices -- a collected output section still named by
+        // the section map -- are "no header", never a panic and never 0.
+        assert_eq!(emitted_hdr(&table, outputs.len()), None);
+        assert_eq!(emitted_hdr(&table, usize::MAX), None);
+    }
 }
 
 impl HeaderTable {
