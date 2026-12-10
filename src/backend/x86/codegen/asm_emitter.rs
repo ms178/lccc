@@ -1176,7 +1176,6 @@ impl InlineAsmEmitter for X86Codegen {
     }
 }
 
-
 /// The mask move that reaches `%k` from a general register of this width.
 fn mask_gpr_move(bytes: u32) -> &'static str {
     match bytes {

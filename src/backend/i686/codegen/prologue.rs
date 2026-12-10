@@ -75,17 +75,22 @@ impl I686Codegen {
     /// "one wasted register", never "wrong address".
     /// Whether an inline-asm statement can reach the GOT from 32-bit code.
     ///
-    /// The letters that matter are the assembler's own: a template that
-    /// spells `@GOT`/`@PLT`/`@GOTOFF`/`@GOTPCREL`/`_GLOBAL_OFFSET_TABLE_`
-    /// addresses through `%ebx`, and a `call`/`jmp` to a symbol is relaxed by
-    /// the assembler into a PLT stub that does. A `%P`- or `%a`-printed
-    /// symbol operand is a global address as well. Everything else is
-    /// arithmetic on registers the statement already has.
+    /// Only reached in PIC mode: without a PIC compilation `function_needs_got`
+    /// has already answered, because the linker resolves an absolute
+    /// relocation directly. The question is therefore exactly "does this
+    /// template address something through `%ebx`?", and the answer biases
+    /// towards *yes*: a wrong `false` here is a jump through a garbage
+    /// register, while a wrong `true` costs the thunk and a live `%ebx`.
+    ///
+    /// The spellings that reach the GOT are the assembler's own:
+    /// `@GOT`/`@GOTOFF`/`@GOTPCREL`/`@PLT`/`@TLS*` and
+    /// `_GLOBAL_OFFSET_TABLE_` named outright, a `call`/`jmp` to a symbol
+    /// (relaxed into a PLT stub that does `jmp *name@GOT(%ebx)`), and a
+    /// symbol operand, which the emitter materializes as an address.
     fn asm_template_can_reach_got(
         template: &str,
         inputs: &[(String, crate::ir::reexports::Operand, Option<String>)],
         input_symbols: &[Option<String>],
-        state: &crate::backend::state::CodegenState,
     ) -> bool {
         const MARKERS: [&str; 6] = [
             "@GOT",
@@ -99,34 +104,30 @@ impl I686Codegen {
         if MARKERS.iter().any(|marker| upper.contains(marker)) {
             return true;
         }
-        // A call or branch through the assembler: `call sym`, `jmp sym`,
-        // `call *%reg` is fine (the address is already in a register) but a
-        // named callee goes through the PLT.
+        // A call or branch the assembler will relax. `call *%reg` and
+        // `call *off(%ebp)` are already-resolved targets and stay out,
+        // as does an immediate.
         for line in template.split(['\n', ';']) {
-            let line = line.trim_start();
-            let Some(rest) = line
-                .strip_prefix("call ")
-                .or_else(|| line.strip_prefix("calll "))
-                .or_else(|| line.strip_prefix("jmp "))
-                .or_else(|| line.strip_prefix("jmpl "))
-            else {
+            let mut words = line.split_whitespace();
+            let Some(op) = words.next() else { continue };
+            // GCC emits the optional operand-size suffix on its own.
+            let mnemonic = op.trim_end_matches(['l', 'q', 'w']);
+            if !matches!(mnemonic, "call" | "jmp") {
                 continue;
-            };
-            let rest = rest.trim_start();
-            if !rest.starts_with('*') && !rest.starts_with('%') && !rest.starts_with('$') {
+            }
+            let Some(target) = words.next() else { continue };
+            if !target.starts_with(['*', '%', '$']) {
                 return true;
             }
         }
-        // A symbol input operand: the emitter prints `sym(%rip)`-style
-        // materializations for those, and on 32-bit that is a GOT load.
-        inputs
-            .iter()
-            .zip(input_symbols)
-            .any(|((constraint, _, _), symbol)| {
-                symbol.is_some()
-                    && !crate::backend::inline_asm::constraint_is_immediate_only(constraint)
-                    && !state.pic_mode
-            })
+        // A symbol operand is printed as an address. `i`/`n`-class
+        // constraints print the *name* as an immediate, which the linker
+        // fixes up without a base, so those do not count. An absent
+        // `input_symbols` entry is treated as unknown and therefore yes.
+        inputs.iter().enumerate().any(|(i, (constraint, _, _))| {
+            input_symbols.get(i).map(Option::is_some).unwrap_or(true)
+                && !crate::backend::inline_asm::constraint_is_immediate_only(constraint)
+        })
     }
 
     fn function_needs_got(&self, func: &IrFunction) -> bool {
@@ -190,7 +191,6 @@ impl I686Codegen {
                             template,
                             inputs,
                             input_symbols,
-                            &self.state,
                         ) {
                             return true;
                         }

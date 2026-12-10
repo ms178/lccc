@@ -935,7 +935,6 @@ impl InlineAsmEmitter for I686Codegen {
         )
     }
 
-
     fn store_output_from_reg(
         &mut self,
         op: &AsmOperand,
@@ -1230,7 +1229,6 @@ impl InlineAsmEmitter for I686Codegen {
         self.asm_xmm_scratch_idx = 0;
         self.asm_mask_scratch_idx = 0;
     }
-
 }
 
 // Helper methods for i686 inline asm register formatting.
@@ -1278,8 +1276,10 @@ impl I686Codegen {
         if self.state.is_direct_slot(ptr.0) {
             let sr = self.slot_ref(slot);
             let sr4 = self.slot_ref_offset(slot, 4);
-            self.state.emit_fmt(format_args!("    movl %{}, {}", lo, sr));
-            self.state.emit_fmt(format_args!("    movl %{}, {}", hi, sr4));
+            self.state
+                .emit_fmt(format_args!("    movl %{}, {}", lo, sr));
+            self.state
+                .emit_fmt(format_args!("    movl %{}, {}", hi, sr4));
             return;
         }
         let mut used: Vec<&str> = taken.to_vec();
@@ -1400,27 +1400,29 @@ impl I686Codegen {
                         .emit_fmt(format_args!("    {} {}, %{}", mv, mem, reg));
                 }
             }
-              Operand::Const(c) => {
-                  // A constant has no memory operand, so it is materialized
-                  // into the transfer buffer once and read from there --
-                  // two `movl`s plus the `kmov`, which is GCC 16.2's shape
-                  // for the same program (`movl $-16657, %eax; kmovw
-                  // %eax, %k1`) one instruction shorter and without burning
-                  // a general register.
-                  let bits = c.to_i64().unwrap_or(0) as u64;
-                  let lo = self.mask_stage_mem_at(0).unwrap_or_else(|| "(%esp)".into());
-                  let hi = self.mask_stage_mem_at(4).unwrap_or_else(|| "4(%esp)".into());
-                  self.state
-                      .emit_fmt(format_args!("    movl ${}, {}", bits as u32 as i32, lo));
-                  self.state.emit_fmt(format_args!(
-                      "    movl ${}, {}",
-                      (bits >> 32) as u32 as i32,
-                      hi
-                  ));
-                  let mv_src = self.mask_stage_mem_at(0).unwrap_or_else(|| "(%esp)".into());
-                  self.state
-                      .emit_fmt(format_args!("    {} {}, %{}", mv, mv_src, reg));
-              }
+            Operand::Const(c) => {
+                // A constant has no memory operand, so it is materialized
+                // into the transfer buffer once and read from there --
+                // two `movl`s plus the `kmov`, which is GCC 16.2's shape
+                // for the same program (`movl $-16657, %eax; kmovw
+                // %eax, %k1`) one instruction shorter and without burning
+                // a general register.
+                let bits = c.to_i64().unwrap_or(0) as u64;
+                let lo = self.mask_stage_mem_at(0).unwrap_or_else(|| "(%esp)".into());
+                let hi = self
+                    .mask_stage_mem_at(4)
+                    .unwrap_or_else(|| "4(%esp)".into());
+                self.state
+                    .emit_fmt(format_args!("    movl ${}, {}", bits as u32 as i32, lo));
+                self.state.emit_fmt(format_args!(
+                    "    movl ${}, {}",
+                    (bits >> 32) as u32 as i32,
+                    hi
+                ));
+                let mv_src = self.mask_stage_mem_at(0).unwrap_or_else(|| "(%esp)".into());
+                self.state
+                    .emit_fmt(format_args!("    {} {}, %{}", mv, mv_src, reg));
+            }
         }
     }
 

@@ -1205,10 +1205,7 @@ fn classify_all_operands(
         // (`kmovw %reg, %k`). `"k"` is not one of the immediate-alternative
         // letters, so `constant_fits_immediate` would refuse the promotion
         // anyway; this spells out the invariant the value kinds rest on.
-        if matches!(
-            op.kind,
-            AsmOperandKind::GpReg | AsmOperandKind::QReg
-        ) {
+        if matches!(op.kind, AsmOperandKind::GpReg | AsmOperandKind::QReg) {
             if let Operand::Const(c) = val {
                 if let Some(v) = c.to_i64() {
                     if emitter.constant_fits_immediate(constraint, v) {

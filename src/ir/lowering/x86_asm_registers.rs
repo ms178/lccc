@@ -754,7 +754,11 @@ mod tests {
                 Ok(None),
                 "{constraint}"
             );
-            assert_eq!(classify(constraint, None, None, false), Ok(None), "{constraint}");
+            assert_eq!(
+                classify(constraint, None, None, false),
+                Ok(None),
+                "{constraint}"
+            );
         }
         for constraint in ["xm", "=vm", "x,m", "m,x", "xo", "xg"] {
             assert_eq!(
@@ -800,8 +804,14 @@ mod tests {
                 );
             }
             // GCC 16.2 refuses a 128-bit integer, a vector and a double.
-            assert_eq!(classify(constraint, Some(16), None, false), Err(Inconsistent));
-            assert_eq!(classify(constraint, None, Some(16), false), Err(Inconsistent));
+            assert_eq!(
+                classify(constraint, Some(16), None, false),
+                Err(Inconsistent)
+            );
+            assert_eq!(
+                classify(constraint, None, Some(16), false),
+                Err(Inconsistent)
+            );
             assert_eq!(classify(constraint, None, None, false), Err(Inconsistent));
         }
         // A general register or memory beside the mask: the back ends'.
@@ -811,7 +821,11 @@ mod tests {
                 Ok(None),
                 "{constraint}"
             );
-            assert_eq!(classify(constraint, None, None, false), Ok(None), "{constraint}");
+            assert_eq!(
+                classify(constraint, None, None, false),
+                Ok(None),
+                "{constraint}"
+            );
         }
         // An immediate beside it: the register is one of the two ways.
         assert_eq!(classify("ki", None, Some(2), false), Ok(mask(2)));
@@ -824,8 +838,14 @@ mod tests {
                 Ok(Some(Action::Pin(Pinned::Mmx { bytes: 4 })))
             );
             // GCC 16.2 refuses 16 bits, 128 bits and a double.
-            assert_eq!(classify(constraint, None, Some(2), false), Err(Inconsistent));
-            assert_eq!(classify(constraint, Some(16), None, false), Err(Inconsistent));
+            assert_eq!(
+                classify(constraint, None, Some(2), false),
+                Err(Inconsistent)
+            );
+            assert_eq!(
+                classify(constraint, Some(16), None, false),
+                Err(Inconsistent)
+            );
             assert_eq!(classify(constraint, None, None, false), Err(Inconsistent));
         }
         assert_eq!(
