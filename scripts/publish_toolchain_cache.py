@@ -64,7 +64,7 @@ def main():
                 raise ValueError('reviewed Clang tag archive is corrupt')
         else:
             subprocess.run(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0",
-                            "--numeric-owner", "-I", "xz -T2 -6", "-cf", str(archive),
+                            "--numeric-owner", "-I", "xz -T1 -6", "-cf", str(archive),
                             "-C", str(root.parent), root.name], check=True)
         sha = digest(archive)
         archive = archive.rename(output / f"{name}-{version}-{sha}.tar.xz")
