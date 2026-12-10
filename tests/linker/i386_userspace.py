@@ -618,9 +618,9 @@ def case_options_and_tags(e):
         raise Fail(f"-z max-page-size=0x200000: PT_LOAD alignments {[hex(p[7]) for p in mps_loads]}")
     _expect_same_runs(e, e.path("rp_ref"), e.path("mps_new"), None, None, "-z max-page-size=0x200000")
 
-    # Refusals must be diagnostics, never silently different output.
-    for flags, needle in ((["-static-pie", "-fPIE"], "static-pie"),
-                          (["-no-pie", "-Wl,-z,nocopyreloc"], "nocopyreloc"),
+    # -static-pie is now implemented (MB-04): it links and runs correctly.
+    # The remaining entries are refusals that must be diagnostics.
+    for flags, needle in (["-no-pie", "-Wl,-z,nocopyreloc"], "nocopyreloc"),
                           (["-no-pie", "-Wl,-z,max-page-size=0x3000"], "page size"),
                           (["-no-pie", "-Wl,--emit-relocs"], "--emit-relocs")):
         r = e.gcc(*flags, "rm.c", "-Llib", "-lrl", "-o", "refused")
@@ -628,6 +628,14 @@ def case_options_and_tags(e):
         if r.returncode == 0 or needle not in err:
             raise Fail(f"{flags}: expected a refusal mentioning {needle!r}, got rc={r.returncode} "
                        f"{err[:300]!r}")
+
+    # -static-pie must link and produce a runnable executable (MB-04).
+    r = e.gcc("-static-pie", "rm.c", "-Llib", "-lrl", "-o", "spie")
+    if r.returncode != 0:
+        raise Fail(f"-static-pie: link failed rc={r.returncode} {r.stderr.decode()[:300]!r}")
+    code, out = e.run("spie", [])
+    if code != 0:
+        raise Fail(f"-static-pie: binary exit {code}, expected 0")
 
 
 FEATURE_1_AND, ISA_1_NEEDED, ISA_1_USED = 0xC0000002, 0xC0008002, 0xC0010002
