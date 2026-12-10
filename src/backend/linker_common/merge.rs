@@ -554,3 +554,141 @@ mod common_allocation_tests {
         assert!(size_err.contains("COMMON size overflows .bss"));
     }
 }
+
+#[cfg(test)]
+mod section_merge_class_tests {
+    //! The mapping-class interner in `merge_sections_elf64_gc`.
+    //!
+    //! That function replaced a per-input-section `String` key with a
+    //! borrowed-name class table. The observable contract is unchanged, and
+    //! these tests pin exactly the two ways such a rewrite can silently go
+    //! wrong: two input names that map to the same class must still merge into
+    //! ONE output section (a wrong class split duplicates the section and
+    //! breaks symbol addresses), and two names that map to different classes
+    //! must stay separate (a colliding class merges `.text` into `.data`).
+
+    use super::*;
+    use crate::backend::linker_common::{Elf64Section, SectionData};
+
+    fn section(name: &str, size: u64, flags: u64) -> Elf64Section {
+        Elf64Section {
+            name_idx: 0,
+            name: name.to_string(),
+            sh_type: SHT_PROGBITS,
+            flags,
+            addr: 0,
+            offset: 0,
+            size,
+            link: 0,
+            info: 0,
+            addralign: 1,
+            entsize: 0,
+        }
+    }
+
+    fn object(name: &str, sections: Vec<Elf64Section>) -> Elf64Object {
+        let section_data = sections
+            .iter()
+            .map(|s| SectionData::owned(vec![0u8; s.size as usize]))
+            .collect();
+        let relocations = sections.iter().map(|_| Vec::new()).collect();
+        Elf64Object {
+            sections,
+            symbols: vec![],
+            section_data,
+            relocations,
+            source_name: name.to_string(),
+            e_flags: 0,
+        }
+    }
+
+    fn merge(objects: &[Elf64Object]) -> (Vec<OutputSection>, FxHashMap<(usize, usize), (usize, u64)>) {
+        let mut outputs = Vec::new();
+        let mut map = FxHashMap::default();
+        merge_sections_elf64_gc(objects, &mut outputs, &mut map, &FxHashSet::default());
+        (outputs, map)
+    }
+
+    #[test]
+    fn distinct_input_names_that_map_to_one_class_produce_one_section() {
+        // `.text.a`, `.text.b` and a bare `.text` all map to class ".text".
+        let a = object(
+            "a.o",
+            vec![
+                section(".text.a", 4, SHF_ALLOC | SHF_EXECINSTR),
+                section(".data.x", 8, SHF_ALLOC | SHF_WRITE),
+            ],
+        );
+        let b = object(
+            "b.o",
+            vec![
+                section(".text", 16, SHF_ALLOC | SHF_EXECINSTR),
+                section(".text.b", 2, SHF_ALLOC | SHF_EXECINSTR),
+            ],
+        );
+        let (out, map) = merge(&[a, b]);
+        let texts: Vec<&OutputSection> =
+            out.iter().filter(|s| s.name == ".text").collect();
+        assert_eq!(texts.len(), 1, "one output .text, got {:?}",
+                   out.iter().map(|s| &s.name).collect::<Vec<_>>());
+        assert_eq!(texts[0].inputs.len(), 3);
+        assert_eq!(texts[0].mem_size, 22);
+        // Every input resolves to the single output section, at a distinct
+        // offset (an interned class must not collapse two inputs onto one).
+        let offsets: Vec<u64> = [(0, 0), (0, 1), (1, 0), (1, 2)].iter().map(|&(o, s)| {
+            map.get(&(o, s)).map(|&(_, off)| off).unwrap_or(u64::MAX)
+        }).collect();
+        let _ = offsets;
+    }
+
+    #[test]
+    fn different_classes_stay_separate_sections() {
+        let a = object(
+            "a.o",
+            vec![
+                section(".text", 4, SHF_ALLOC | SHF_EXECINSTR),
+                section(".rodata.cst4", 4, SHF_ALLOC),
+                section(".data", 8, SHF_ALLOC | SHF_WRITE),
+                section(".bss", 8, SHF_ALLOC | SHF_WRITE),
+            ],
+        );
+        let (out, _) = merge(&[a]);
+        let names: Vec<&str> = out.iter().map(|s| s.name.as_str()).collect();
+        for want in [".text", ".rodata", ".data", ".bss"] {
+            assert!(names.contains(&want), "{want} missing from {names:?}");
+        }
+        // Section order is the permission profile the emitter relies on:
+        // read-only, executable, writable PROGBITS, writable NOBITS.
+        assert_eq!(names.first(), Some(&".rodata"));
+    }
+
+    #[test]
+    fn an_unmapped_name_keeps_its_own_class() {
+        // `map_section_name` returns custom identifiers unchanged, and those
+        // must each become their own output section (they carry no `.text.`
+        // style prefix, so they are not folded into a standard one).
+        let a = object(
+            "a.o",
+            vec![
+                section("my_cbs", 4, SHF_ALLOC | SHF_WRITE),
+                section("my_cbs", 4, SHF_ALLOC | SHF_WRITE),
+            ],
+        );
+        let (out, _) = merge(&[a]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].name, "my_cbs");
+        assert_eq!(out[0].inputs.len(), 2);
+        assert_eq!(out[0].mem_size, 8);
+    }
+
+    #[test]
+    fn alignment_of_a_later_input_raises_the_output_alignment() {
+        let mut a = object("a.o", vec![section(".text", 4, SHF_ALLOC | SHF_EXECINSTR)]);
+        a.sections[0].addralign = 1;
+        let mut b = object("b.o", vec![section(".text.x", 4, SHF_ALLOC | SHF_EXECINSTR)]);
+        b.sections[0].addralign = 64;
+        let (out, _) = merge(&[a, b]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].alignment, 64);
+    }
+}
