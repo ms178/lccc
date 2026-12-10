@@ -577,7 +577,11 @@ pub fn register_symbols_elf64<G: GlobalSymbolOps>(
     // pass, so it also works when the unversioned reference appeared earlier
     // in this object. Non-default `@VERSION` entries intentionally do not get
     // an alias.
-    let alias_scan: &[Elf64Symbol] = if has_default_versioned { &obj.symbols } else { &[] };
+    let alias_scan: &[Elf64Symbol] = if has_default_versioned {
+        &obj.symbols
+    } else {
+        &[]
+    };
     for sym in alias_scan {
         if sym.sym_type() == STT_SECTION
             || sym.sym_type() == STT_FILE
@@ -660,7 +664,9 @@ mod copy_align_tests {
 mod tests {
     use super::*;
     use crate::backend::elf::{SHT_PROGBITS, STB_GLOBAL, STB_LOCAL, STT_FUNC};
-    use crate::backend::linker_common::{Elf64Section, Elf64Symbol, ObjectSet, SectionData, SymStr};
+    use crate::backend::linker_common::{
+        Elf64Section, Elf64Symbol, ObjectSet, SectionData, SymStr,
+    };
     use crate::backend::x86::linker::types::GlobalSymbol;
 
     fn symbol(name: &str, binding: u8, sym_type: u8, shndx: u16) -> Elf64Symbol {

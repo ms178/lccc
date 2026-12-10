@@ -586,6 +586,16 @@ mod section_merge_class_tests {
         }
     }
 
+    /// The same sections, all with the given `sh_addralign`. Section-header
+    /// alignment is what the merge must honour, so a test about alignment has
+    /// to state it at construction rather than patch a field afterwards.
+    fn aligned(mut object: Elf64Object, addralign: u64) -> Elf64Object {
+        for section in &mut object.sections {
+            section.addralign = addralign;
+        }
+        object
+    }
+
     fn object(name: &str, sections: Vec<Elf64Section>) -> Elf64Object {
         let section_data = sections
             .iter()
@@ -602,7 +612,9 @@ mod section_merge_class_tests {
         }
     }
 
-    fn merge(objects: &[Elf64Object]) -> (Vec<OutputSection>, FxHashMap<(usize, usize), (usize, u64)>) {
+    fn merge(
+        objects: &[Elf64Object],
+    ) -> (Vec<OutputSection>, FxHashMap<(usize, usize), (usize, u64)>) {
         let mut outputs = Vec::new();
         let mut map = FxHashMap::default();
         merge_sections_elf64_gc(objects, &mut outputs, &mut map, &FxHashSet::default());
@@ -627,18 +639,34 @@ mod section_merge_class_tests {
             ],
         );
         let (out, map) = merge(&[a, b]);
-        let texts: Vec<&OutputSection> =
-            out.iter().filter(|s| s.name == ".text").collect();
-        assert_eq!(texts.len(), 1, "one output .text, got {:?}",
-                   out.iter().map(|s| &s.name).collect::<Vec<_>>());
+        let texts: Vec<&OutputSection> = out.iter().filter(|s| s.name == ".text").collect();
+        assert_eq!(
+            texts.len(),
+            1,
+            "one output .text, got {:?}",
+            out.iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
         assert_eq!(texts[0].inputs.len(), 3);
         assert_eq!(texts[0].mem_size, 22);
-        // Every input resolves to the single output section, at a distinct
-        // offset (an interned class must not collapse two inputs onto one).
-        let offsets: Vec<u64> = [(0, 0), (0, 1), (1, 0), (1, 2)].iter().map(|&(o, s)| {
-            map.get(&(o, s)).map(|&(_, off)| off).unwrap_or(u64::MAX)
-        }).collect();
-        let _ = offsets;
+        // Every input resolves into that one section at its own offset, in
+        // input order. Interning the class must not collapse two inputs onto
+        // the same offset (that would alias one function's body onto another)
+        // and must not leave a hole.
+        let placed: Vec<Option<(usize, u64)>> = [(0, 0), (1, 0), (1, 1)]
+            .iter()
+            .map(|&key| map.get(&key).copied())
+            .collect();
+        let text_idx = out.iter().position(|s| s.name == ".text").unwrap();
+        assert_eq!(
+            placed,
+            [
+                Some((text_idx, 0)),  // .text.a, 4 bytes
+                Some((text_idx, 4)),  // .text,  16 bytes
+                Some((text_idx, 20)), // .text.b, 2 bytes
+            ]
+        );
+        // The layout is gap-free: each input starts where the previous ended.
+        assert_eq!(texts[0].mem_size, 4 + 16 + 2);
     }
 
     #[test]
@@ -683,12 +711,80 @@ mod section_merge_class_tests {
 
     #[test]
     fn alignment_of_a_later_input_raises_the_output_alignment() {
-        let mut a = object("a.o", vec![section(".text", 4, SHF_ALLOC | SHF_EXECINSTR)]);
-        a.sections[0].addralign = 1;
-        let mut b = object("b.o", vec![section(".text.x", 4, SHF_ALLOC | SHF_EXECINSTR)]);
-        b.sections[0].addralign = 64;
+        let a = aligned(
+            object("a.o", vec![section(".text", 4, SHF_ALLOC | SHF_EXECINSTR)]),
+            1,
+        );
+        let b = aligned(
+            object(
+                "b.o",
+                vec![section(".text.x", 4, SHF_ALLOC | SHF_EXECINSTR)],
+            ),
+            64,
+        );
         let (out, _) = merge(&[a, b]);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].alignment, 64);
+        // Raising the output alignment must also re-align the second input:
+        // `.text.x` needs a 64-byte boundary inside the merged section, so it
+        // lands at 64, not at 4.
+        assert_eq!(out[0].mem_size, 68);
+    }
+
+    /// Merged sections must be gapless. `mem_size` is the segment size the
+    /// emitter lays out from, so an internal padding hole that is not
+    /// accounted for silently inflates `.data`/`.text` and moves every later
+    /// section — a bug that no per-symbol test would catch. Mixed input
+    /// alignments (1, 16, 4, 8) are exactly where a `next_multiple_of` that
+    /// rounds DOWN, or a `& !(a - 1)` mask over the wrong base, goes wrong.
+    #[test]
+    fn merged_layout_is_gapless_under_mixed_alignments() {
+        let a = object(
+            "a.o",
+            vec![
+                section(".text", 3, SHF_ALLOC | SHF_EXECINSTR),
+                section(".data", 5, SHF_ALLOC | SHF_WRITE),
+            ],
+        );
+        let a = {
+            let mut o = a;
+            o.sections[0].addralign = 1;
+            o.sections[1].addralign = 16;
+            o
+        };
+        let mut b = object(
+            "b.o",
+            vec![
+                section(".text.b", 7, SHF_ALLOC | SHF_EXECINSTR),
+                section(".data.y", 9, SHF_ALLOC | SHF_WRITE),
+            ],
+        );
+        // `.text.b` needs 4, `.data.y` needs 8.
+        b.sections[0].addralign = 4;
+        b.sections[1].addralign = 8;
+        let (out, map) = merge(&[a, b]);
+
+        let text = out.iter().find(|s| s.name == ".text").unwrap();
+        // 3 bytes, then pad to 4, then 7 -> 11.
+        assert_eq!(text.mem_size, 11);
+        // Every input offset is alignment-satisfying and monotone.
+        let mut prev_bounds: Vec<(u64, u64)> = Vec::new();
+        for (obj_idx, sec_idx) in [(0usize, 0usize), (1, 0)] {
+            let &(out_idx, off) = map.get(&(obj_idx, sec_idx)).unwrap();
+            assert_eq!(out_idx, out.iter().position(|s| s.name == ".text").unwrap());
+            let align = 1u64.max(if obj_idx == 0 { 1 } else { 4 });
+            assert_eq!(off % align, 0, "offset {off} breaks alignment {align}");
+            prev_bounds.push((off, off + if obj_idx == 0 { 3 } else { 7 }));
+        }
+        assert_eq!(prev_bounds, [(0, 3), (4, 11)]);
+
+        // The writable class: 5 bytes padded to 16, then 9 bytes at 16..25,
+        // and `.data.y` needs only 8 so it really does sit at 16.
+        let data = out.iter().find(|s| s.name == ".data").unwrap();
+        assert_eq!(data.alignment, 16);
+        assert_eq!(data.mem_size, 25);
+        let data_idx = out.iter().position(|s| s.name == ".data").unwrap();
+        assert_eq!(map.get(&(0, 1)).copied(), Some((data_idx, 0)));
+        assert_eq!(map.get(&(1, 1)).copied(), Some((data_idx, 16)));
     }
 }
