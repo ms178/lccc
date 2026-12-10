@@ -1,0 +1,130 @@
+# Follow-up: lccc-ld link-time campaign (session 2026-12-10)
+
+Branch `arena/0596d738-lccc`, base `6e9cc69` (origin/main).
+Companion data: `docs/LINK-PERF-2026-12-10.md`; backlog items **LB-40**
+(symbol-map hot path) and **LB-41** (`-static-pie`).
+
+## Status at a glance
+
+* Three fixes landed, each measured, each with its own gate evidence:
+  `f885e27` (section-merge class interner, −3.69 %),
+  `379fba2` (`.symver` alias-pass skip, −2.36 % Ir / −2.47 % CPU),
+  plus `3655b7a` (4 contract tests pinning the merge interner) and
+  `58003c4` (harness: Clang restore through the git transport).
+* Output is byte-identical everywhere these changes touch.
+* The performance gap that remains is structural, not diffuse: **~10.5 %
+  of the link is `HashMap<String, GlobalSymbol>` traffic**. That is one
+  PR-sized refactor, not a hundred micro-fixes.
+* `-static-pie` was investigated to a definite answer (below), and the
+  backlog's stated reason for the refusal was found to be stale.
+* Gate: surgical only (`cargo test --profile fastbuild --lib
+  backend::linker_common{,::dynamic}`, `backend::x86::linker`), per the
+  standing "no full `ci_local.sh --fast`" order. The final patch is
+  delivered **ungated** and says so.
+
+## Accomplished
+
+1. **`merge.rs` — intern the mapping class instead of owning a name per
+   input section** (`f885e27`). Removes one `String` allocation and one
+   second lookup per input section; merge 107.3 M → 84.6 M Ir. Pinned by
+   `merge::section_merge_class_tests` (`3655b7a`, 4 tests, mutation-checked
+   — deleting the `class_of.get` arm fails 3 of 4).
+2. **`dynamic.rs` — skip the `.symver` alias sweep when nothing can match**
+   (`379fba2`). `str::find("@@")` on 100,011 names (30.8 M Ir, 2.65 % of
+   the link) becomes one `memchr` `contains(&b'@')` per name inside the
+   registration loop the linker already runs. Two new unit tests
+   (`default_version_definition_gets_an_unversioned_alias`,
+   `non_default_version_form_and_plain_objects_get_no_alias`), both
+   mutation-checked, plus an asm-level end-to-end check: a two-object link
+   (`.symver impl_fn, impl@@V_1` + `call impl`) exits 42 under `lccc-ld`,
+   and GNU ld leaves the same symbol set behind.
+3. **Measurement hygiene, now in the tree.** The shared 2-vCPU host makes
+   naive wall-clock A/B unusable (a binary compared against *itself* came
+   out ±1.7 % apart). `scripts/ld_bench.py` (new, with 11 contract tests in
+   `tests/corpus/test_ld_bench.py`) links a corpus with every named linker
+   round-robin, reports min/median child CPU *and* wall clock, hashes each
+   image so a speed claim cannot be bought with a different artefact, and
+   exits non-zero if any linker fails. It reproduces the 100,203-symbol
+   workload via `scripts/icf_scale_corpus.py gen`. Callgrind instruction
+   counts stay the only gateable number.
+4. **`-static-pie` answered.** The refusal is *honest but under-explained*:
+   ungate it behind an env opt-in and the link succeeds, the ELF is
+   well-formed, and the program segfaults — because `is_static` vetoes the
+   entire dynamic-section block (`emit_exec.rs:1610`) including
+   `R_X86_64_RELATIVE`, leaving `rcrt1.o` nothing to bootstrap. Recorded as
+   LB-41 with the reference shapes from `ld -static -pie`.
+5. **Headline numbers, re-measured with the harness.** lccc-ld 203.4 ms
+   wall / 189.6 ms CPU, lld 71.5/71.0, mold 57.3/4.8 (CPU meaningless for a
+   threaded I/O-bound linker), bfd 550.6/549.9 — same explicit link line for
+   all four, 11 round-robin repetitions. lccc-ld beats bfd by 2.7× and
+   trails lld by 2.8×, mold by 3.6×. The 240.5 ms baseline quoted earlier in
+   this programme was taken with the same direct `lccc-ld` invocation but on
+   a busier host; the two fixes are therefore measured against each other
+   with interleaved A/B pairs and Callgrind, never against that old number.
+6. **Census triage** (`/home/user/artifacts/ldc3.{json,md}`): `.plt.got`
+   missing is cosmetic (bfd emits an empty 8-byte one, lld/mold do not);
+   `-rpath`/`--disable-new-dtags` are correct in both directions;
+   `.tm_clone_table` presence matches lld/mold, not bfd — not a defect.
+
+## Still open (to-do, priority order)
+
+1. **LB-40 item 1 — key the global symbol table on `SymStr`.** ~54
+   signatures (`FxHashMap<String, G>`), one PR, byte-identical output
+   gate. Expected: the 100 k heap allocations, one `memcpy` per name and
+   the `String` drop traffic, i.e. a large slice of the 6 % memcpy and
+   5.3 % malloc/free. *Do not* mix it with behaviour changes.
+2. **LB-41 — `-static-pie` composition.** Make the dynamic-section builder
+   emit the minimal-static-PIE shape when `is_static && is_pie` instead of
+   honouring `is_static`'s veto; oracle is `ld -static -pie` on the same
+   objects plus a run.
+3. **LB-40 items 2–4** — single `globals.reserve` from input `.symtab`
+   sizes; symtab key array built once (2.0 M Ir in closure #58); parse-phase
+   bump arena (`_int_malloc` 2.89 %).
+4. **`parallel_reloc.rs` is dead code.** Declared at `mod.rs:28`, no other
+   reference, carries `#![allow(dead_code)]`. Either wire it in
+   (`LCCC_LD_PARALLEL=N`, `desired_threads()` defaults to 1) or delete it —
+   a `#![allow(dead_code)]` module that nothing calls is a lie about the
+   linker's parallelism, and the file is the kind of thing a future reader
+   will trust.
+5. **i686 linker** (`i686/linker/link.rs:251`) refuses `-static-pie`
+   separately; keep the two refusals in step when LB-41 lands.
+
+## Weaknesses of this session's work
+
+* The two fixes are small and local on purpose. Neither closes the gap to
+  lld; they were chosen because they are *provable* (byte-identical output,
+  mutation-checked tests) in a session budget that also had to rebuild
+  every artifact from scratch each time (`target/` is snapshot-excluded, so
+  every session pays 5–8 minutes per rebuild, and disk pressure forces
+  `target/fastbuild/incremental` to be deleted repeatedly — the tree hit
+  100 % three times today).
+* The `.symver` flag is a *superset* predicate (computed before the COMDAT
+  discard test). That is safe in the only direction that matters — it can
+  only cause the pass to run when it did not need to — but it is not
+  minimal, and the comment says so.
+* The `-static-pie` finding is a diagnosis, not a fix. A reader of the
+  backlog now knows what to build; the code still refuses.
+* Nothing here was run under `ci_local.sh --fast`. The unit-test scope was
+  `backend::linker_common` (296), `backend::x86::linker` (102) and the new
+  `dynamic` tests (4). Integration-level linker tests (`tests/linker`,
+  asm-diff corpus) were not re-run this session.
+
+## Technical debt observed (not touched)
+
+* `HashMap<String, GlobalSymbol>` appears in 54 signatures across
+  `linker_common` and the three backends. The type is the API; changing it
+  is a mechanical but wide refactor, and every backend's `GlobalSymbol`
+  must keep working through `GlobalSymbolOps`.
+* `register_symbols_elf64` is ~200 lines with three interleaved passes
+  (registration, COMMON/import resolution, `.symver` aliasing) and a
+  `should_replace_extra` hook per backend. It is correct and heavily
+  commented, but it is the single hottest function and the comment density
+  is now high enough that the `PERF:` notes obscure control flow.
+* `emit_executable` is >4 000 lines with `is_static`/`is_pie` conditionals
+  scattered through the layout, header and dynamic builders. LB-41 is hard
+  *because* of that shape, not because static-PIE is hard.
+* `scripts/ld_bench.py` measures link *time* but only for one fixed
+  command line shape (`-pie`, explicit CRT, `--no-gc-sections`). It has no
+  notion of the other census configurations (`-shared`, `-static`,
+  `-r`), and it does not record phase-level splits the way `LCCC_LD_TIME=1`
+  does — so "which phase regressed" still needs a callgrind run.

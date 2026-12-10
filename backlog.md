@@ -87,7 +87,7 @@ probes before starting an item; the status of a row is only as old as its date.
 | `-z pack-relative-relocs` (PIE), `-z max-page-size=65536`, `--image-base=`, `--oformat=binary`, `--build-id`, `-Map`, `--version-script`, `--icf=all`, `-pie` on `-m32` | works | MB-02 / MB-14 |
 | `-Wformat`, `-Wunused-variable`, `-Wsign-compare`, `-Wattributes` (unknown attribute) | works | MB-12 |
 | `lccc a.c -o a` | `ET_EXEC`, no build-id (open) | MB-04 |
-| `-static-pie`, `-flto`, `-fsanitize=address`, `-ftest-coverage` | hard error with an honest message (open) | MB-04, MB-15, GP-15, GP-13 |
+| `-static-pie`, `-flto`, `-fsanitize=address`, `-ftest-coverage` | hard error with an honest message (open). `-static-pie`'s message is honest but its *reason* is stale — see LB-41 | MB-04, MB-15, GP-15, GP-13, LB-41 |
 | `--emit-relocs` | x86-64: warns "ignored" outside `-T` script links; i686: refused. `-m32 -r`: requires the `gcc_linker` feature (open) | MB-14 |
 | `-Wmaybe-uninitialized` at `-O2 -Wall` | flow-sensitive analysis remains open | GP-11 |
 | `_BitInt(37)` under `-std=c23` | rejected (open) | GP-06 |
@@ -693,6 +693,60 @@ with `pthread_cancel`), all four TLS models, `-fPIC` shared library + `dlopen`,
 file as its own item.
 **Gates.** Runs in `ci_local.sh --fast` only for the small subset; full set in
 the slow job. **Effort** S · **ROI** 3.0.
+
+### LB-40 · P1 · M — lccc-ld is 4.05× mold and 2.06× lld: the symbol map is the workload
+
+**Measured** (2026-12-10, `docs/LINK-PERF-2026-12-10.md`, 102 objects /
+100,203 symbols / 100,003 distinct global names, `-pie --no-gc-sections`):
+lccc-ld ~201 ms CPU, lld 97.8 ms, mold 49.8 ms, bfd 813.6 ms. Instruction
+counts (deterministic, what the fixes are gated on): base `6e9cc69`
+1,183.5 M → `f885e27` (section-merge class interner) 1,160.9 M → `379fba2`
+(`.symver` alias-pass skip) 1,139.0 M, both **byte-identical output**.
+
+**Where the rest goes.** ~10.5 % of the link is `hashbrown` insert/get on
+`HashMap<String, GlobalSymbol>` (three monomorphisations), plus a large
+share of `__memcpy_avx_unaligned_erms` 6.0 % and malloc/free 5.3 % — the
+`String` key copies and frees 100,003 names that `SymStr` (24 B, inline
+≤ 23 B, `Borrow<str>`, `Hash`) already holds allocation-free in the parsed
+inputs. Then the symtab `sort_unstable_by` closure #59 17.2 % (u128 prefix
+already optimal; an index sort was measured worse, see MB-20 note), symtab
+key-array construction 2.0 M Ir, `parse_elf64_object_backed` 15.2 %,
+`pack_eh_frame_sections` 7.5 %, `reserve_rehash` 0.40 %.
+
+**Plan, in measured order.** (1) Key `globals` on `SymStr` (or an interned
+`u32` arena) — ~54 signatures, its own PR, byte-identical output gate.
+(2) One `globals.reserve` computed from the inputs' `.symtab` sizes before
+the first object, instead of per-object. (3) Build the symtab key array
+once outside the emission loop. (4) Bump arena for the parse phase.
+**Gates.** Byte-identical output on the corpus + `hello` + asm-diff set,
+Callgrind instruction count with 3 % tolerance, `taskset`-pinned child-CPU
+A/B (wall clock on this 2-vCPU host drifts ±10 %; do not gate on it).
+
+### LB-41 · P1 · M — `-static-pie`: ungate only after the dynamic-section builder learns to compose
+
+The refusal at `src/bin/lccc_ld.rs:1299` and `src/driver/cli.rs:4503` cites
+"keep the honest hard error until `rcrt1.o` support is real"
+(`engineering/FOLLOWUP-2026-11-09-da-audit-redteam.md`). **Both halves of
+that rationale are now wrong**: `rcrt1.o` is present, and
+`emit_executable` already threads `is_static` and `is_pie` independently.
+Ungating behind a temporary env opt-in links a real program successfully —
+and the result **segfaults on entry**, because `is_static` suppresses the
+whole dynamic-section block including the `R_X86_64_RELATIVE` group
+(`emit_exec.rs:1610`, `if !is_static && is_pie`), leaving a static-PIE with
+no `.dynamic`/`.dynsym`/`.dynstr`/`.rela.dyn` for `rcrt1.o`'s
+self-relocator to bootstrap from.
+
+**Plan.** Make `is_static` and `is_pie` compose in the header/dynamic
+builder rather than letting `is_static` veto it: emit a minimal
+`.dynsym`/`.dynstr` (bfd's static-PIE carries 1 dynsym and a 1-byte
+dynstr), `DT_GNU_HASH`/`DT_STRTAB`/`DT_SYMTAB`, the full `RELATIVE` group
+with `RELACOUNT`, `FLAGS_1 PIE`, keep `.rela.iplt` +
+`__rela_iplt_start/end`, and drop `DT_NEEDED`, PLT and `.interp`.
+**Oracle.** `ld -static -pie` (binutils 2.47) output for the same objects;
+compare `readelf -lhdSW` structurally and run both under
+`qemu-x86_64`/natively. Reference shape for a hello-class program is in
+`docs/LINK-PERF-2026-12-10.md`. **Do not** flip the gate until the emitted
+image runs; the honest error is correct today.
 
 ### MB-33 · P2 · S — linker differential oracle
 
