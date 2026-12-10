@@ -143,10 +143,19 @@ pub enum IntrinsicOp {
     Movntdqa128,
     Movntdqa256,
     /// AVX/AVX2 sign-bit-masked memory access (`vmaskmov*` / `vpmaskmov*`).
-    /// `MaskLoad*` takes args `[ptr, mask]` and does NOT fault on a masked-off
-    /// lane. `MaskStore*` takes `dest_ptr` with args `[mask, value]` and writes
-    /// only the lanes whose mask sign bit is set. `Ps`/`Pd` are float lanes
-    /// (32/64-bit); `D`/`Q` are integer lanes (32/64-bit).
+    /// `MaskLoad*` takes args `[mask, base, byte_offset, (const_disp)]` (the
+    /// same stream-addressing convention as `Vec*Load`, so no LEA
+    /// materialises `base+off`) or the compact `[mask, ptr]` form, with the
+    /// result in `dest` and `dest_ptr: None`.  Masked-off lanes are zeroed
+    /// and never touch memory: faults occur only where the mask sign bit is
+    /// set.  `MaskStore*` takes `dest_ptr` = the base with args
+    /// `[mask, value, base, byte_offset, (const_disp)]` (or the compact
+    /// `[mask, value]` with the whole address in `dest_ptr`) and writes only
+    /// the lanes whose mask sign bit is set — masked-off lanes are not
+    /// written and cannot fault, so an all-false mask performs no memory
+    /// operation at all.  Byte-identical to `if (c) *p = v` per lane.
+    /// `Ps`/`Pd` are float lanes (32/64-bit); `D`/`Q` are integer lanes
+    /// (32/64-bit).
     MaskLoadPs128,
     MaskLoadPd128,
     MaskLoadD128,

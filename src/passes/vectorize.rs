@@ -1399,14 +1399,37 @@ fn vectorize_with_analysis_mode(
             // an unobservable private destination; an arbitrary pointer may
             // be read-only or shared even when its dominating load succeeds.
             // The rewrite proves that precondition before changing the CFG.
+            // Guarded stores: the hardware masked-store map takes
+            // precedence (arbitrary destinations, no load-back — the vector
+            // body's memory touch set is lane-dilated identical to the
+            // scalar loop's); the private-object select-map rewrite below is
+            // its fallback.  `analyze_map_pattern` reports `guard: Some(..)`
+            // only for the exact chain shape and declines without mutation;
+            // the transform's guarded form declines before any mutation too.
             if loop_info
                 .body
                 .iter()
                 .copied()
                 .any(|b| matches!(func.blocks[b].terminator, Terminator::CondBranch { .. }))
-                && rewrite_conditional_store(func, loop_info)
             {
-                total_changes += 1;
+                let mut guarded_done = false;
+                if let Some(map_pattern) =
+                    analyze_map_pattern(func, loop_info, neon, symbol_facts)
+                {
+                    if map_pattern.guard.is_some() {
+                        let avx2 =
+                            !neon && !force_two_wide && !map_sse_forced() && x86_avx2_width_wanted();
+                        let avx2 =
+                            avx2 && !matches!(map_pattern.elem_ty, IrType::I64 | IrType::U64);
+                        let c =
+                            transform_map_vector(func, &map_pattern, avx2, neon, fp_contract);
+                        total_changes += c;
+                        guarded_done = c > 0;
+                    }
+                }
+                if !guarded_done && rewrite_conditional_store(func, loop_info) {
+                    total_changes += 1;
+                }
             }
             let companion_backup = try_canonicalize_companion_pointer_ivs(func, loop_info);
             let map_changes = if let Some(map_pattern) =
@@ -7341,6 +7364,24 @@ struct MapPattern {
     expr: MapExpr,
     /// All block indices in the loop body
     loop_blocks: FxHashSet<usize>,
+    /// Guarded-store shape (`if (c) dst[iv] = v`): the store's condition as
+    /// a mask tree over the same streams.  `Some` selects the hardware
+    /// masked-store widening (`vmaskmov*`/`vpmaskmov*`): the vector body's
+    /// memory touch set is then lane-dilated IDENTICAL to the scalar loop's
+    /// — the value loads and the store run under the mask, the condition
+    /// loads run unconditionally exactly as the scalar loop evaluates them,
+    /// and masked-off lanes never touch memory.  v1 additionally requires a
+    /// constant trip count the packed width divides exactly and
+    /// provably-alias-free streams (enforced in `transform_map_vector`);
+    /// anything else stays scalar rather than risking a widened touch set.
+    guard: Option<MapExpr>,
+    /// Guarded form only: body blocks that go dead when the packed body
+    /// lands (the whole condition chain).
+    guard_dead_blocks: Vec<usize>,
+    /// Guarded form only: the chain entry block the header's body edge
+    /// points at today; at commit the edge is repointed straight at
+    /// `body_idx` (the store block) so the chain becomes unreachable.
+    guard_entry_block: usize,
 }
 
 /// Elementwise map expression tree (OP-05a). Leaves are loop loads (by
@@ -7655,6 +7696,17 @@ struct MapEmitCtx<'a> {
     /// emitters fold it into `disp(base,index)`; keeping it separate from the
     /// SSA byte IV avoids a per-copy LEA in the hot loop.
     byte_disp: i64,
+    /// Lane mask gating the current emission phase's stream loads
+    /// (`MaskLoad*`): `Some(mask)` turns every `Load` node into the hardware
+    /// lane-masked form (masked-off lanes read no memory and load zeros),
+    /// which is what keeps a guarded map's memory touch set lane-dilated
+    /// identical to the scalar loop's.  Cleared between emission phases
+    /// (guard tree emits with plain loads; value trees and unrolled copies
+    /// run masked).
+    load_mask: Option<Value>,
+    /// The `MaskLoad*` twin of `load_op` (width/element matched); must be
+    /// `Some` whenever `load_mask` is.
+    mask_load_op: Option<IntrinsicOp>,
     load_op: IntrinsicOp,
     broadcast_op: IntrinsicOp,
     sqrt_op: Option<IntrinsicOp>,
@@ -7734,16 +7786,34 @@ impl<'a> MapEmitCtx<'a> {
         match expr {
             MapExpr::Load(stream) => {
                 let dest = self.fresh();
-                let mut args = vec![
-                    Operand::Value(self.src_bases[*stream]),
-                    Operand::Value(self.byte_iv),
-                ];
+                let (op, mut args) = match (self.load_mask, self.mask_load_op) {
+                    (Some(mask), Some(mask_load_op)) => {
+                        // Guarded form: the stream access runs under the
+                        // guard lanes — masked-off lanes read no memory and
+                        // load zeros (the `MaskLoad*` contract).
+                        (
+                            mask_load_op,
+                            vec![
+                                Operand::Value(mask),
+                                Operand::Value(self.src_bases[*stream]),
+                                Operand::Value(self.byte_iv),
+                            ],
+                        )
+                    }
+                    _ => (
+                        self.load_op,
+                        vec![
+                            Operand::Value(self.src_bases[*stream]),
+                            Operand::Value(self.byte_iv),
+                        ],
+                    ),
+                };
                 if self.byte_disp != 0 {
                     args.push(Operand::Const(IrConst::I64(self.byte_disp)));
                 }
                 self.vec_insts.push(Instruction::Intrinsic {
                     dest: Some(dest),
-                    op: self.load_op,
+                    op,
                     dest_ptr: None,
                     args,
                 });
@@ -9433,6 +9503,345 @@ fn negate_cond_mask(node: CondMaskNode) -> Option<CondMaskNode> {
     }
 }
 
+/// The guarded-store chain shape (`if (c) dst[i] = v;` under the header
+/// exit): a forward chain of condition blocks whose compares guard the
+/// loop's single store, each block bypassing straight to the latch, ending
+/// in the store block. Bounded walk (chains never exceed a handful of
+/// blocks in real C) and fail-closed on anything else — those loops stay
+/// scalar.
+///
+/// The walk validates TERMINATOR structure and the guard decomposition
+/// only. Instruction contents are validated by `analyze_map_pattern`'s
+/// shared whitelist (no side-effecting calls, no trapping integer ops) and
+/// by `parse_map_expr` / `cond_mask_to_map_expr` over the value and guard
+/// trees — deliberately LOOSER than the integer select-map walk
+/// (`rewrite_conditional_store`), which rejects FP compares and loads and
+/// so cannot see the condstore shape at all.
+struct GuardedStoreChain {
+    /// Every body block except the first chain block — the blocks that go
+    /// dead at commit time (unreachable once the body branches to the
+    /// latch directly).
+    dead_blocks: Vec<usize>,
+    /// The first chain block — the flattened body's block (its scalar code
+    /// goes dead behind the packed body exactly as the plain map's scalar
+    /// prefix does).
+    first_block: usize,
+    /// The chain's conditions conjoined in chain order (outermost `if`
+    /// first): the store guard. False means store nothing — exactly the
+    /// `c ? v : untouched` contract `MaskStore*` provides.
+    combined: CondMaskNode,
+}
+
+/// Walk the guarded-store chain. See `GuardedStoreChain`.
+fn walk_guarded_store_chain(
+    func: &IrFunction,
+    loop_info: &loop_analysis::NaturalLoop,
+    latch_idx: usize,
+) -> Option<GuardedStoreChain> {
+    let latch_label = func.blocks[latch_idx].label;
+    let header_idx = loop_info.header;
+    let idx_of =
+        |label: BlockId| -> Option<usize> { func.blocks.iter().position(|b| b.label == label) };
+    let entry_label = match &func.blocks[header_idx].terminator {
+        Terminator::CondBranch {
+            true_label,
+            false_label,
+            ..
+        } => match (idx_of(*true_label), idx_of(*false_label)) {
+            (Some(t), _) if t != latch_idx && t != header_idx => *true_label,
+            (_, Some(f)) if f != latch_idx && f != header_idx => *false_label,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let Some(mut cur) = idx_of(entry_label) else {
+        return None;
+    };
+    if cur == latch_idx || cur == header_idx {
+        return None;
+    }
+    let mut chain: Vec<(usize, CondMaskNode)> = Vec::new();
+    let mut first_block: Option<usize> = None;
+    let mut store_block: Option<usize> = None;
+
+    for _ in 0..8 {
+        if cur == latch_idx {
+            return None;
+        }
+        let block = &func.blocks[cur];
+        match &block.terminator {
+            Terminator::CondBranch {
+                cond,
+                true_label,
+                false_label,
+            } => {
+                if block
+                    .instructions
+                    .iter()
+                    .any(|inst| matches!(inst, Instruction::Store { .. }))
+                {
+                    return None; // the loop's store belongs to the terminal block
+                }
+                let Some(t_idx) = idx_of(*true_label) else {
+                    return None;
+                };
+                let Some(f_idx) = idx_of(*false_label) else {
+                    return None;
+                };
+                // Exactly one edge must bypass straight to the latch; the
+                // storeward edge continues the chain.
+                let (storeward, polarity) = if f_idx == latch_idx && t_idx != latch_idx {
+                    (t_idx, true)
+                } else if t_idx == latch_idx && f_idx != latch_idx {
+                    (f_idx, false)
+                } else {
+                    return None;
+                };
+                if storeward == header_idx {
+                    return None;
+                }
+
+                // A block contributes either a whole and/or tree the
+                // if-combine pass folded into it, or exactly one compare
+                // leaf (the classic short-circuit chain). Unlike the
+                // integer select-map walk this accepts FP compares — the
+                // condstore guard in C source IS an FP compare.
+                let folded_tree = {
+                    let n_cmps = block
+                        .instructions
+                        .iter()
+                        .filter(|i| matches!(i, Instruction::Cmp { .. }))
+                        .count();
+                    if n_cmps > 1 {
+                        match cond {
+                            Operand::Value(mv) => parse_cond_mask(&block.instructions, mv, 6),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                };
+                if folded_tree.is_none()
+                    && block
+                        .instructions
+                        .iter()
+                        .filter(|i| matches!(i, Instruction::Cmp { .. }))
+                        .count()
+                        > 1
+                {
+                    return None; // several compares, not a folded guard: fail closed
+                }
+                let node = if let Some(tree) = folded_tree {
+                    if polarity {
+                        tree
+                    } else {
+                        negate_cond_mask(tree)?
+                    }
+                } else {
+                    let cmp_inst = block
+                        .instructions
+                        .iter()
+                        .find(|i| matches!(i, Instruction::Cmp { .. }))?;
+                    let Instruction::Cmp {
+                        dest,
+                        op,
+                        lhs,
+                        rhs,
+                        ty,
+                        ..
+                    } = cmp_inst
+                    else {
+                        return None;
+                    };
+                    if *cond != Operand::Value(*dest) {
+                        return None; // branch condition is not the block's compare
+                    }
+                    // A storeward FALSE edge flips the compare; the first
+                    // block's unflipped compare reuses its SSA value.
+                    let (effective_op, reuse) = if polarity {
+                        (*op, first_block.is_none())
+                    } else {
+                        (op.inverse_for(*ty)?, false)
+                    };
+                    CondMaskNode::Cmp {
+                        src: reuse.then_some(*dest),
+                        op: effective_op,
+                        lhs: lhs.clone(),
+                        rhs: rhs.clone(),
+                        ty: *ty,
+                    }
+                };
+                if first_block.is_none() {
+                    first_block = Some(cur);
+                }
+                chain.push((cur, node));
+                cur = storeward;
+            }
+            // Terminal: the store block, straight to the latch. The loop's
+            // single store is validated by the shared scan.
+            Terminator::Branch(label) if *label == latch_label => {
+                store_block = Some(cur);
+                break;
+            }
+            _ => return None,
+        }
+    }
+    store_block?;
+    let first_block = first_block?;
+
+    let chain_blocks: Vec<usize> = chain.iter().map(|&(b, _)| b).collect();
+    let mut conds: Vec<CondMaskNode> = chain.into_iter().map(|(_, node)| node).collect();
+    let mut combined = conds.pop()?;
+    while let Some(next) = conds.pop() {
+        combined = CondMaskNode::And(Box::new(next), Box::new(combined));
+    }
+
+    // Dead blocks = the whole chain INCLUDING the first block: the packed
+    // body lands in the STORE block (whose pointer-base definitions — the
+    // canonical in-loop `GlobalAddr` — dominate the store and therefore the
+    // spliced body), and the header's entry edge is repointed at it.
+    let dead_blocks: Vec<usize> = chain_blocks;
+    Some(GuardedStoreChain {
+        dead_blocks,
+        first_block,
+        combined,
+    })
+}
+
+/// Convert the chain mask to a `MapExpr::Cmp`/`MaskConj` tree over the same
+/// stream grammar as the stored value — the guard tree the vectorizer
+/// evaluates at packed width and feeds to `MaskStore*`. Unlike the value
+/// parser this accepts FP compares: `if (fabs(v[i]) < limit)` guards are FP
+/// compares, which is exactly why the integer select-map walk never matched
+/// these loops.
+fn cond_mask_to_map_expr(
+    node: &CondMaskNode,
+    func: &IrFunction,
+    loop_blocks: &FxHashSet<usize>,
+    load_dests: &[Value],
+    iv_derived: &FxHashSet<Value>,
+    is_invariant: &dyn Fn(&Operand) -> bool,
+    elem_ty: &IrType,
+    depth: usize,
+    allow_ext_fp_ops: bool,
+) -> Option<MapExpr> {
+    if depth == 0 {
+        return None;
+    }
+    match node {
+        CondMaskNode::Cmp { op, lhs, rhs, ty, .. } => {
+            // The mask must dilate at the element size of the masked store:
+            // a compare on a different lane width would misalign it.
+            if *ty != *elem_ty {
+                if std::env::var("LCCC_DEBUG_VECTORIZE").is_ok() {
+                    lccc::cli::stderr_line(format_args!(
+                        "[VEC-MAP]   guard leaf ty {:?} != elem {:?}",
+                        ty, elem_ty
+                    ));
+                }
+                return None;
+            }
+            let (norm_op, l, r) = match op {
+                IrCmpOp::Eq | IrCmpOp::Ne | IrCmpOp::Slt | IrCmpOp::Sle | IrCmpOp::Ult
+                | IrCmpOp::Ule => (*op, lhs.clone(), rhs.clone()),
+                IrCmpOp::Sgt => (IrCmpOp::Slt, rhs.clone(), lhs.clone()),
+                IrCmpOp::Sge => (IrCmpOp::Sle, rhs.clone(), lhs.clone()),
+                IrCmpOp::Ugt => (IrCmpOp::Ult, rhs.clone(), lhs.clone()),
+                IrCmpOp::Uge => (IrCmpOp::Ule, rhs.clone(), lhs.clone()),
+            };
+            let Some(l) = parse_map_operand(
+                func,
+                loop_blocks,
+                load_dests,
+                iv_derived,
+                is_invariant,
+                elem_ty,
+                &l,
+                depth - 1,
+                allow_ext_fp_ops,
+            ) else {
+                if std::env::var("LCCC_DEBUG_VECTORIZE").is_ok() {
+                    lccc::cli::stderr_line(format_args!(
+                        "[VEC-MAP]   guard lhs parse declined: {:?}",
+                        l
+                    ));
+                }
+                return None;
+            };
+            let Some(r) = parse_map_operand(
+                func,
+                loop_blocks,
+                load_dests,
+                iv_derived,
+                is_invariant,
+                elem_ty,
+                &r,
+                depth - 1,
+                allow_ext_fp_ops,
+            ) else {
+                if std::env::var("LCCC_DEBUG_VECTORIZE").is_ok() {
+                    lccc::cli::stderr_line(format_args!(
+                        "[VEC-MAP]   guard rhs parse declined: {:?}",
+                        r
+                    ));
+                }
+                return None;
+            };
+            Some(MapExpr::Cmp(norm_op, Box::new(l), Box::new(r)))
+        }
+        CondMaskNode::And(a, b) => Some(MapExpr::MaskConj {
+            is_and: true,
+            l: Box::new(cond_mask_to_map_expr(
+                a,
+                func,
+                loop_blocks,
+                load_dests,
+                iv_derived,
+                is_invariant,
+                elem_ty,
+                depth - 1,
+                allow_ext_fp_ops,
+            )?),
+            r: Box::new(cond_mask_to_map_expr(
+                b,
+                func,
+                loop_blocks,
+                load_dests,
+                iv_derived,
+                is_invariant,
+                elem_ty,
+                depth - 1,
+                allow_ext_fp_ops,
+            )?),
+        }),
+        CondMaskNode::Or(a, b) => Some(MapExpr::MaskConj {
+            is_and: false,
+            l: Box::new(cond_mask_to_map_expr(
+                a,
+                func,
+                loop_blocks,
+                load_dests,
+                iv_derived,
+                is_invariant,
+                elem_ty,
+                depth - 1,
+                allow_ext_fp_ops,
+            )?),
+            r: Box::new(cond_mask_to_map_expr(
+                b,
+                func,
+                loop_blocks,
+                load_dests,
+                iv_derived,
+                is_invariant,
+                elem_ty,
+                depth - 1,
+                allow_ext_fp_ops,
+            )?),
+        }),
+    }
+}
+
 /// Emit the nested selects for `node ? true_val : false_val` — the exact
 /// spelling the chain form produces, which both the dword and the
 /// byte-lane map parsers accept:
@@ -9902,7 +10311,12 @@ fn analyze_map_pattern(
         return None;
     }
 
-    // Reject loops with internal conditionals (predication not supported).
+    // Guarded stores (`if (c) dst[i] = v`): one internal conditional chain
+    // ending in the loop's single store becomes the hardware masked-store
+    // map (`guard: Some(..)`).  Any other internal conditional is
+    // predication this transform does not model and stays scalar — exactly
+    // as before.
+    let mut guarded_shape: Option<GuardedStoreChain> = None;
     if loop_info.body.iter().copied().any(|block_idx| {
         block_idx != header_idx
             && matches!(
@@ -9910,10 +10324,13 @@ fn analyze_map_pattern(
                 Terminator::CondBranch { .. }
             )
     }) {
-        if debug {
-            lccc::cli::stderr_line(format_args!("[VEC-MAP] BAIL: internal condbranch"));
+        guarded_shape = walk_guarded_store_chain(func, loop_info, latch_idx);
+        if guarded_shape.is_none() {
+            if debug {
+                lccc::cli::stderr_line(format_args!("[VEC-MAP] BAIL: internal condbranch"));
+            }
+            return None;
         }
-        return None;
     }
 
     // Identify the induction phi from the header exit comparison.
@@ -10413,17 +10830,50 @@ fn analyze_map_pattern(
         set_reject("map expression tree too large");
         return None;
     }
-    // Every load stream must appear in the tree (a stream read but not
-    // stored would leave a live scalar load the transform cannot remove).
-    for (idx, _) in load_dests.iter().enumerate() {
-        if !expr_uses_stream(&expr, idx) {
-            if load_dests.len() == 1 {
-                // The single legacy stream may feed dead code that DCE owns;
-                // the affine path tolerated this shape.
-                continue;
-            }
-            return None;
+    // Guarded form: the chain's mask becomes the guard tree — FP compares
+    // welcome (condstore guards are FP compares; `cond_mask_to_map_expr`
+    // parses operands under the same stream grammar as the value).
+    let mut guard = None;
+    let mut guard_dead_blocks = Vec::new();
+    if let Some(shape) = &guarded_shape {
+        if debug {
+            lccc::cli::stderr_line(format_args!(
+                "[VEC-MAP]   guard chain found ({} dead blocks)",
+                shape.dead_blocks.len()
+            ));
         }
+        guard = Some(cond_mask_to_map_expr(
+            &shape.combined,
+            func,
+            &loop_info.body,
+            &load_dests,
+            &iv_derived,
+            &is_invariant,
+            &elem_ty,
+            6,
+            allow_ext_fp_ops,
+        )?);
+        guard_dead_blocks = shape.dead_blocks.clone();
+    }
+    let guard_entry_block = guarded_shape.as_ref().map(|s| s.first_block).unwrap_or(0);
+
+    // Every load stream must appear in the value tree or the guard tree (a
+    // stream read by neither would leave a live scalar load the transform
+    // cannot remove).  Guarded form: the condition stream is guard-only —
+    // exactly the condstore shape.
+    for (idx, _) in load_dests.iter().enumerate() {
+        if expr_uses_stream(&expr, idx) {
+            continue;
+        }
+        if guard.as_ref().is_some_and(|g| expr_uses_stream(g, idx)) {
+            continue;
+        }
+        if load_dests.len() == 1 {
+            // The single legacy stream may feed dead code that DCE owns;
+            // the affine path tolerated this shape.
+            continue;
+        }
+        return None;
     }
 
     // Alias safety: identify the complete pointer roots. Different SSA value
@@ -10481,6 +10931,9 @@ fn analyze_map_pattern(
         guarded_streams,
         expr,
         loop_blocks: loop_info.body.clone(),
+        guard,
+        guard_dead_blocks,
+        guard_entry_block,
     })
 }
 
@@ -13324,6 +13777,8 @@ fn transform_byte_count_reduction_inner(
             vec_insts: Vec::new(),
             next_val_id: *next_val_id,
             changes: &mut changes,
+            load_mask: None,
+            mask_load_op: None,
         };
         let _ = &mut preheader_insts;
         let _ = &mut vec_insts;
@@ -26875,7 +27330,16 @@ fn loop_escape_closed(
                 false_label,
                 ..
             } => {
-                if bi != header_idx || !in_loop(*true_label) || *false_label != exit_label {
+                if bi == header_idx {
+                    if !in_loop(*true_label) || *false_label != exit_label {
+                        return false;
+                    }
+                } else if !in_loop(*true_label) || !in_loop(*false_label) {
+                    // A body conditional with BOTH successors inside the loop
+                    // cannot be a second exit — it is the guarded-store chain
+                    // shape (`walk_guarded_store_chain` validates the exact
+                    // structure per pattern). Any edge leaving the loop from
+                    // a body block is still a boundary violation.
                     return false;
                 }
             }
@@ -33214,6 +33678,26 @@ fn try_straight_line_small_copy(
     added + 1
 }
 
+/// The `MaskLoad*`/`MaskStore*` twin pair for a map's element type and
+/// vector width.  `vmaskmovps`/`vmaskmovpd` are AVX1 (float lanes) and
+/// `vpmaskmovd`/`vpmaskmovq` AVX2 (integer lanes); v1 requires AVX2
+/// end-to-end (the 128-bit SSE-shaped path has no masked-memory form and
+/// fails closed).  Narrow byte/word lanes have no AVX2 masked store at all
+/// (AVX-512's `vmovdqu8{%k}` family only) and fail closed too.
+fn mask_mem_ops(elem_ty: &IrType, avx2: bool) -> Option<(IntrinsicOp, IntrinsicOp)> {
+    if !avx2 {
+        return None;
+    }
+    use IntrinsicOp as O;
+    match elem_ty {
+        IrType::F32 => Some((O::MaskLoadPs256, O::MaskStorePs256)),
+        IrType::F64 => Some((O::MaskLoadPd256, O::MaskStorePd256)),
+        IrType::I32 | IrType::U32 => Some((O::MaskLoadD256, O::MaskStoreD256)),
+        IrType::I64 | IrType::U64 => Some((O::MaskLoadQ256, O::MaskStoreQ256)),
+        _ => None,
+    }
+}
+
 fn transform_map_vector(
     func: &mut IrFunction,
     pattern: &MapPattern,
@@ -33401,6 +33885,45 @@ fn transform_map_vector(
     let remainder_dead = !no_map_zero_rem()
         && pattern.guarded_streams.is_empty()
         && constant_trip.is_some_and(|n| packed_width > 0 && n % packed_width as i64 == 0);
+
+    // Guarded-store widening (v1): constant trips the packed width divides
+    // exactly (the floor-division loop count then covers the FULL domain —
+    // the vector body's memory touch set is lane-dilated identical to the
+    // scalar loop's only when every lane carries a live iteration), no
+    // runtime alias guards (the versioning clone has no masked emission
+    // yet), and a target masked-memory pair.  Anything else declines here,
+    // before any mutation: the loop stays scalar.
+    let mask_ops = if pattern.guard.is_some() {
+        if !pattern.guarded_streams.is_empty() {
+            if debug {
+                lccc::cli::stderr_line(format_args!(
+                    "[VEC-MAP] BAIL: guarded map with alias-guarded streams"
+                ));
+            }
+            return 0;
+        }
+        if !constant_trip.is_some_and(|n| packed_width > 0 && n % packed_width as i64 == 0) {
+            if debug {
+                lccc::cli::stderr_line(format_args!(
+                    "[VEC-MAP] BAIL: guarded map without constant divisible trip"
+                ));
+            }
+            return 0;
+        }
+        match mask_mem_ops(&pattern.elem_ty, avx2) {
+            Some(pair) => Some(pair),
+            None => {
+                if debug {
+                    lccc::cli::stderr_line(format_args!(
+                        "[VEC-MAP] BAIL: no masked-memory pair for element type"
+                    ));
+                }
+                return 0;
+            }
+        }
+    } else {
+        None
+    };
 
     // A zero-iteration vector loop plus scalar remainder only adds overhead.
     // Interpret constants in the loop's comparison domain: e.g. I32(-1) is
@@ -33650,6 +34173,18 @@ fn transform_map_vector(
             (IrType::F64, false, IrBinOp::Xor) => Some(IntrinsicOp::VecXorF64x2),
             (IrType::F32, true, IrBinOp::Xor) => Some(IntrinsicOp::VecXorF32x8),
             (IrType::F32, false, IrBinOp::Xor) => Some(IntrinsicOp::VecXorF32x4),
+            // Bitwise FP and/or: guard-mask conjunction/disjunction
+            // (`MapExpr::MaskConj` over FP compares).  Bit patterns — the
+            // dword forms are exact at every lane interpretation, same as
+            // the byte-lane bitwise reuse above.
+            (IrType::F64, true, IrBinOp::And) => Some(IntrinsicOp::VecAndI32x8),
+            (IrType::F64, false, IrBinOp::And) => Some(IntrinsicOp::VecAndI32x4),
+            (IrType::F64, true, IrBinOp::Or) => Some(IntrinsicOp::VecOrI32x8),
+            (IrType::F64, false, IrBinOp::Or) => Some(IntrinsicOp::VecOrI32x4),
+            (IrType::F32, true, IrBinOp::And) => Some(IntrinsicOp::VecAndI32x8),
+            (IrType::F32, false, IrBinOp::And) => Some(IntrinsicOp::VecAndI32x4),
+            (IrType::F32, true, IrBinOp::Or) => Some(IntrinsicOp::VecOrI32x8),
+            (IrType::F32, false, IrBinOp::Or) => Some(IntrinsicOp::VecOrI32x4),
             (IrType::I32 | IrType::U32, true, IrBinOp::Add) => Some(IntrinsicOp::VecAddI32x8),
             (IrType::I32 | IrType::U32, false, IrBinOp::Add) => Some(IntrinsicOp::VecAddI32x4),
             (IrType::I32 | IrType::U32, true, IrBinOp::Mul) => Some(IntrinsicOp::VecMulI32x8),
@@ -33690,6 +34225,8 @@ fn transform_map_vector(
             // scalar loop) and confirmed by GCC/ICX leaving the same loops
             // scalar.
             (IrType::I64 | IrType::U64, _, IrBinOp::Sub) => Some(IntrinsicOp::VecSubI64x2),
+            (IrType::I64 | IrType::U64, _, IrBinOp::And) => Some(IntrinsicOp::VecAndI32x4),
+            (IrType::I64 | IrType::U64, _, IrBinOp::Or) => Some(IntrinsicOp::VecOrI32x4),
             // ---- Word lanes (OP-05g) --------------------------------------
             // Words, unlike bytes, DO have a packed multiply (`pmullw`,
             // low half, exact for both signednesses), so `Mul` is admitted.
@@ -34023,6 +34560,52 @@ fn transform_map_vector(
         None => expr.clone(),
     };
 
+    // Guarded form: the packed body lands in the STORE block while the
+    // condition chain — which may define the pointer bases (the canonical
+    // `arr[i]` lowering puts `GlobalAddr arr` in the body) — goes dead at
+    // commit.  Plan a preheader reference for every base NOW (fallible,
+    // pre-mutation), exactly like the alias guards and the scalar
+    // remainder: outside-loop definitions are used as-is; in-loop pure
+    // invariant chains are cloned into the preheader, which dominates
+    // everything; anything else declines and the loop stays scalar.
+    let mut guard_base_prefix: Vec<Instruction> = Vec::new();
+    let mut src_bases_eff: Vec<Value> = src_bases.clone();
+    let mut dst_base_eff = dst_base;
+    if pattern.guard.is_some() {
+        let mut bases_ok = true;
+        dst_base_eff = match plan_remainder_reference(func, dst_base, &pattern.loop_blocks) {
+            Some(plan) => {
+                materialize_remainder_reference(plan, &mut guard_base_prefix, &mut next_val_id)
+            }
+            None => {
+                bases_ok = false;
+                dst_base
+            }
+        };
+        for b in src_bases_eff.iter_mut() {
+            match plan_remainder_reference(func, *b, &pattern.loop_blocks) {
+                Some(plan) => {
+                    *b = materialize_remainder_reference(
+                        plan,
+                        &mut guard_base_prefix,
+                        &mut next_val_id,
+                    );
+                }
+                None => bases_ok = false,
+            }
+        }
+        if !bases_ok {
+            if debug {
+                lccc::cli::stderr_line(format_args!(
+                    "[VEC-MAP] BAIL: guarded map base has no preheader reference"
+                ));
+            }
+            return 0;
+        }
+    }
+    let src_bases = src_bases_eff;
+    let dst_base = dst_base_eff;
+
     // Preflight and build the packed body before the first function mutation.
     // A failed emitter or a missing destination store must leave the original
     // scalar loop intact; neither may be discovered after inserting a dynamic
@@ -34073,6 +34656,8 @@ fn transform_map_vector(
             vec_insts: Vec::new(),
             next_val_id,
             changes: &mut changes,
+            load_mask: None,
+            mask_load_op: None,
         };
         for copy_index in 0..vector_unroll {
             let offset_bytes = copy_index
@@ -34105,6 +34690,30 @@ fn transform_map_vector(
             // not let the cache return lane 0's value for lane 1; invariant
             // broadcasts use the separate cache and remain hoisted once.
             ctx.node_cache.clear();
+            // Guarded form phases: the guard tree emits with PLAIN stream
+            // loads (the scalar loop evaluates its condition loads
+            // unconditionally every iteration); the value tree then emits
+            // with every stream load lane-masked by the guard, and the store
+            // below goes to hardware masked form — so the vector body's
+            // memory touch set stays lane-dilated identical to the scalar
+            // loop's (masked-off lanes never touch memory and never fault).
+            ctx.load_mask = None;
+            let guard_v = match &pattern.guard {
+                None => None,
+                Some(guard_expr) => {
+                    let Some(gv) = ctx.emit(guard_expr) else {
+                        if debug {
+                            lccc::cli::stderr_line(format_args!(
+                                "[VEC-MAP]   Guard tree emission failed; declining"
+                            ));
+                        }
+                        return 0;
+                    };
+                    ctx.load_mask = Some(gv);
+                    ctx.mask_load_op = mask_ops.map(|(l, _)| l);
+                    Some(gv)
+                }
+            };
             let Some(current) = ctx.emit(&packed_expr) else {
                 if debug {
                     lccc::cli::stderr_line(format_args!("[VEC-MAP]   Tree emission failed"));
@@ -34119,6 +34728,26 @@ fn transform_map_vector(
             if !neon && offset_bytes != 0 {
                 store_args.push(Operand::Const(IrConst::I64(offset_bytes)));
             }
+            let (store_op, store_args) = match guard_v {
+                Some(gv) => {
+                    // Hardware masked store: masked-off lanes stay
+                    // byte-identical and never fault — the read-only-page
+                    // contract. Same addressing operands as the plain
+                    // store; the guard mask goes first.
+                    let Some((_, mask_store_op)) = mask_ops else {
+                        if debug {
+                            lccc::cli::stderr_line(format_args!(
+                                "[VEC-MAP]   Masked store op missing; declining"
+                            ));
+                        }
+                        return 0;
+                    };
+                    let mut args = vec![Operand::Value(gv)];
+                    args.extend(store_args);
+                    (mask_store_op, args)
+                }
+                None => (store_op, store_args),
+            };
             ctx.vec_insts.push(Instruction::Intrinsic {
                 dest: None,
                 op: store_op,
@@ -34132,6 +34761,11 @@ fn transform_map_vector(
         (preheader_insts, vec_insts, next_id)
     };
     next_val_id = emitted_next_val_id;
+    let map_preheader_insts = {
+        let mut v = guard_base_prefix;
+        v.extend(map_preheader_insts);
+        v
+    };
 
     // Reuse the preflighted IV-derived set for comparison rewriting.
 
@@ -34554,6 +35188,35 @@ fn transform_map_vector(
     // one known insertion instead of performing a fallible post-mutation search.
     func.blocks[preheader_idx]
         .extend_insts(map_preheader_insts, crate::common::source::Span::dummy());
+    let inserted = map_vec_insts.len();
+    if pattern.guard.is_some() {
+        // Guarded form: the condition chain goes unreachable — the header's
+        // body edge is repointed straight at the store block (where the
+        // splice below lands the packed body over the scalar store).  The
+        // chain's scalar code dies with it; the guard and value trees carry
+        // their own vector loads from the base definitions that dominate
+        // the store block.  This happens only now — after every fallible
+        // step — so a declined transform never leaves a half-flattened loop.
+        let entry_label = func.blocks[pattern.guard_entry_block].label;
+        let body_label = func.blocks[pattern.body_idx].label;
+        match &mut func.blocks[pattern.header_idx].terminator {
+            Terminator::CondBranch { true_label, .. } if *true_label == entry_label => {
+                *true_label = body_label;
+            }
+            Terminator::CondBranch { false_label, .. } if *false_label == entry_label => {
+                *false_label = body_label;
+            }
+            _ => {
+                debug_assert!(false, "guarded chain entry edge vanished before commit");
+            }
+        }
+        let latch_label = func.blocks[pattern.latch_idx].label;
+        for &bi in &pattern.guard_dead_blocks {
+            let block = &mut func.blocks[bi];
+            block.instructions.clear();
+            block.terminator = Terminator::Branch(latch_label);
+        }
+    }
     let store_pos = if pattern.body_idx == pattern.header_idx && phi_pos <= preflighted_store_pos {
         preflighted_store_pos + 1
     } else {
@@ -34564,7 +35227,6 @@ fn transform_map_vector(
         body.instructions.get(store_pos),
         Some(Instruction::Store { ptr, .. }) if *ptr == pattern.dst_gep
     ));
-    let inserted = map_vec_insts.len();
     body.splice_inst(store_pos, map_vec_insts);
     changes += inserted;
 

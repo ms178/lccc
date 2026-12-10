@@ -3272,7 +3272,7 @@ impl X86Codegen {
     /// caller appended one (stencil taps: `VecLoad(base, byte_iv, disp)`).
     /// `idx` is the argument position that carries it (2 for loads, 3 for
     /// stores).
-    fn vec_disp_arg(args: &[Operand], idx: usize) -> i64 {
+    pub(super) fn vec_disp_arg(args: &[Operand], idx: usize) -> i64 {
         args.get(idx)
             .and_then(|o| match o {
                 Operand::Const(c) => c.to_i64(),
@@ -3317,7 +3317,7 @@ impl X86Codegen {
     /// Full x86 memory operand for a vector access: `disp(%base,%index)`.
     /// A zero displacement omits the field, keeping the encoding
     /// byte-identical to the two-argument (map) form.
-    fn vec_mem_operand(&mut self, base_arg: &Operand, off_arg: &Operand, disp: i64) -> String {
+    pub(super) fn vec_mem_operand(&mut self, base_arg: &Operand, off_arg: &Operand, disp: i64) -> String {
         // A CONSTANT byte offset folds into the displacement: one SIB
         // operand, no %rcx staging. The ARX entry/exit state accesses and
         // every map load with a literal offset used to pay

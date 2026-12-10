@@ -75,3 +75,5 @@ tests/regression/check_wide_cond_zero_test.sh  # passes locally; not yet wired i
 tests/regression/check_wide_const_imm_stores.sh  # passes locally; not yet wired into ci_local.sh / a workflow
 tests/regression/check_widened_byte_chain.sh  # passes locally; not yet wired into ci_local.sh / a workflow
 tests/regression/check_widened_signed_byte_relops.sh  # passes locally; not yet wired into ci_local.sh / a workflow
+tests/regression/check_map_condstore_codegen.sh  # passes locally; not yet wired into ci_local.sh / a workflow
+tests/regression/check_map_condstore_contract.py  # passes locally; not yet wired into ci_local.sh / a workflow
