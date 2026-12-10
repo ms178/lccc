@@ -1640,23 +1640,35 @@ fn assign_one_scratch(
                 }
             } else {
                 let assigned = if reg.is_empty() {
+                    // A mask operand has no memory alternative and no second
+                    // file to fall back to: `"k"` names exactly one register
+                    // class, so a statement with more `k` operands than the
+                    // file has registers cannot be given distinct ones.
+                    // Substituting a register some other operand already
+                    // holds is exactly the collision the mask class exists to
+                    // remove (i686 used to print `%ecx` on both sides of a
+                    // `kand`), so the extra operand is instead treated as
+                    // memory: `setup_memory_fallback` addresses its own
+                    // object, which is a valid `k` source at every width, and
+                    // the template sees a memory operand where it asked for a
+                    // register -- a build error out of the assembler rather
+                    // than silent wrong code. The parser rejects such a
+                    // statement first with GCC's "impossible constraints"
+                    // wording, so a valid program never gets here.
                     if matches!(kind_clone, AsmOperandKind::MaskReg) {
-                        // A mask operand has no memory alternative and no
-                        // second file to fall back to: `"k"` names exactly
-                        // one register class, so a statement with more `k`
-                        // operands than the file has registers cannot be
-                        // given distinct ones. Substituting an arbitrary
-                        // register is how the i686 collision this kind
-                        // exists to remove happened; the overflow is a
-                        // limitation of the target and has to be reported
-                        // as one. Same channel as the other "cannot
-                        // allocate" cases below.
-                        panic!(
-                            "inline asm: out of AVX-512 mask registers: the statement \
-                             needs more `k` operands than k1-k7"
-                        );
+                        let val = if i < outputs.len() {
+                            Operand::Value(outputs[i].1)
+                        } else {
+                            inputs[i - outputs.len()].1
+                        };
+                        emitter.setup_memory_fallback(&mut operands[i], &val);
+                        operands[i].kind = AsmOperandKind::Memory;
+                        // The memory form needs no register of its own, so
+                        // the assignment below is skipped for it.
+                        String::new()
+                    } else {
+                        emitter.fallback_scratch_reg(&kind_clone)
                     }
-                    emitter.fallback_scratch_reg(&kind_clone)
                 } else {
                     reg
                 };
