@@ -1478,6 +1478,165 @@ fn x86_narrow_rdx_clobber(inst: &Instruction) -> bool {
     narrow_divlike || narrow_atomic || staged_asm
 }
 
+/// Program points (the flat one-per-instruction-plus-terminator numbering
+/// of [`collect_x64_rdx_clobber_points`]) of IR `Memcpy` instructions.
+///
+/// On x86-64 an IR `Memcpy` is ALWAYS expanded inline --
+/// `emit_memcpy_impl_impl` consults `X86Tune::memcpy_strategy`, whose only
+/// outcomes are `InlineUnrolled`, `InlineLoop` and `RepMovsb`; `LibCall`
+/// exists only for constant-size libc `memcpy` CALLS
+/// (`memcpy_call_strategy`).  Every expansion obeys the closed scratch
+/// contract documented on `emit_memcpy_impl_impl`: `%rdi`/`%rsi` (the
+/// staged pair), `%rcx`/`%rax`, and `%xmm0`/`%xmm1` with their
+/// `%ymm`/`%zmm` aliases.  `%rax`/`%rcx` are never homes
+/// (`copy_address_base`) and `%xmm0`/`%xmm1` are the reserved vector
+/// scratch pair, so a value whose home is any OTHER register survives an
+/// expansion untouched -- which is what [`collect_memcpy_soft_spanning_owners`]
+/// and the Phase 2-xm wave build on.
+pub fn collect_memcpy_contract_points(func: &IrFunction) -> Vec<u32> {
+    let mut points: Vec<u32> = Vec::new();
+    let mut point: u32 = 0;
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if matches!(inst, Instruction::Memcpy { .. }) {
+                points.push(point);
+            }
+            point += 1;
+        }
+        point += 1;
+    }
+    points
+}
+
+/// Owners whose clobber-spanning is EXCLUSIVELY inline-expandable IR
+/// `Memcpy` points: they span at least one contract point and no other
+/// call point.  Such a value may take a caller-saved home outside the
+/// contract set without a save/restore -- the Phase 2-xm wave hands out
+/// exactly those (`%r8`/`%r9`/`%r10`/`%r11` on x86-64) -- while
+/// [`collect_call_spanning_owners`] keeps treating it as call-spanning for
+/// every wave whose pool contains a contract register.  Owner resolution
+/// (coalesce webs) is the same one `collect_call_spanning_owners` applies.
+fn collect_memcpy_soft_spanning_owners(
+    liveness: &LivenessResult,
+    iv_map: &FxHashMap<u32, (u32, u32)>,
+    coalesce_member_of: &FxHashMap<u32, u32>,
+    call_points: &[u32],
+    contract_points: &[u32],
+) -> FxHashSet<u32> {
+    let contract: FxHashSet<u32> = contract_points.iter().copied().collect();
+    let non_contract: Vec<u32> = call_points
+        .iter()
+        .copied()
+        .filter(|p| !contract.contains(p))
+        .collect();
+    let spanning_contract =
+        collect_call_spanning_owners(liveness, iv_map, coalesce_member_of, contract_points);
+    let spanning_hard =
+        collect_call_spanning_owners(liveness, iv_map, coalesce_member_of, &non_contract);
+    spanning_contract
+        .into_iter()
+        .filter(|v| !spanning_hard.contains(v))
+        .collect()
+}
+
+#[cfg(test)]
+mod memcpy_contract_tests {
+    use super::*;
+    use crate::ir::reexports::{BasicBlock, BlockId, IrConst, Operand, Terminator, Value};
+
+    fn one_block(instructions: Vec<Instruction>) -> IrFunction {
+        let mut f = IrFunction::new("cg_fixture".to_string(), IrType::Void, vec![], false);
+        f.blocks = vec![BasicBlock {
+            label: BlockId(0),
+            instructions,
+            terminator: Terminator::Return(None),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }];
+        f
+    }
+
+    fn memcpy() -> Instruction {
+        Instruction::Memcpy {
+            dest: Value(1),
+            src: Value(2),
+            size: 8,
+        }
+    }
+
+    fn real_call() -> Instruction {
+        Instruction::Call {
+            func: "ext".to_string(),
+            info: crate::ir::reexports::CallInfo {
+                dest: None,
+                args: Vec::new(),
+                arg_types: Vec::new(),
+                num_fixed_args: 0,
+                return_type: IrType::Void,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn dummy() -> Instruction {
+        Instruction::Copy {
+            dest: Value(9),
+            src: Operand::Const(IrConst::I64(0)),
+        }
+    }
+
+    /// Contract points are exactly the IR-Memcpy program points.
+    #[test]
+    fn contract_points_are_memcpy_points() {
+        // points: 0=dummy 1=memcpy 2=call 3=memcpy 4=terminator
+        let f = one_block(vec![dummy(), memcpy(), real_call(), memcpy()]);
+        assert_eq!(collect_memcpy_contract_points(&f), vec![1, 3]);
+        let liveness = compute_live_intervals(&f);
+        assert_eq!(liveness.call_points, vec![1, 2, 3]);
+    }
+
+    /// Soft = spans memcpy contract points ONLY. A value crossing a real
+    /// call stays hard; the Phase 2-xm pool must never receive it.
+    #[test]
+    fn soft_spanning_excludes_real_call_crossers() {
+        let f = one_block(vec![dummy(), memcpy(), real_call(), memcpy()]);
+        let mut liveness = compute_live_intervals(&f);
+        // v10: strictly spans ONLY the memcpy at point 1 (soft).
+        // v11: spans points 1..3 incl. the real call at 2 (hard).
+        liveness.segments = vec![
+            LiveInterval {
+                value_id: 10,
+                start: 0,
+                end: 2,
+            },
+            LiveInterval {
+                value_id: 11,
+                start: 0,
+                end: 5,
+            },
+        ];
+        liveness.intervals = liveness.segments.clone();
+        let iv_map = FxHashMap::default();
+        let coalesce_member_of = FxHashMap::default();
+        let contract = collect_memcpy_contract_points(&f);
+        let soft = collect_memcpy_soft_spanning_owners(
+            &liveness,
+            &iv_map,
+            &coalesce_member_of,
+            &liveness.call_points,
+            &contract,
+        );
+        assert!(
+            soft.contains(&10),
+            "memcpy-only crosser must be soft: {soft:?}"
+        );
+        assert!(
+            !soft.contains(&11),
+            "a real-call crosser must stay hard: {soft:?}"
+        );
+    }
+}
+
 /// Whether the parameters of an x86-64 body may fill the free stretches of
 /// `%r10`/`%r11` although the caller-saved parameter model
 /// ([`x86_param_caller_homes_safe_with_config`]) rejects the body for being
@@ -6252,6 +6411,139 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
             for (vid, r) in alloc.assignments {
                 assignments.insert(vid, r);
                 caller_used_regs_set.insert(r.0);
+            }
+        }
+    }
+
+    // Phase 2-xm (memcpy-contract homes).  An inline-expanded IR `Memcpy`
+    // is a full liveness call point (the expansion stages through
+    // `%rdi`/`%rsi` and touches `%rcx`/`%rax`/`%xmm0`/`%xmm1`), so every
+    // wave above refuses the values live across one and Phase 2c spilled
+    // them: `copy_groups` reloaded its two loop pointers from the stack and
+    // wrote the increments back every iteration where GCC kept fixed bases
+    // in registers.  The expansion's clobber set is closed
+    // ([`collect_memcpy_contract_points`]) and never includes `%r8`, `%r9`,
+    // `%r10` or `%r11`, so a value whose ONLY crossings are these points
+    // (a "soft"-spanning value) takes a home there with no save/restore.
+    // The wave keeps every Phase-2 guard whose hazard the pool can still
+    // meet: call-argument staging (`later_arg_values`), the indirect-call
+    // target register, deferred-fold base registers, wide-emitter staging
+    // (which uses `%r8`/`%r9` at [`collect_x64_wide_hazard_points`]), and
+    // fused div/rem tails (physically resident from their pair's head).
+    // A parameter's home is occupied from entry -- the prologue's ordered
+    // copy lands there -- so its range starts at 0.
+    //
+    // Kill switch: `CCC_NO_MEMCPY_CONTRACT_HOMES` restores the historical
+    // whole-stack treatment.
+    if crate::common::types::target_elf_machine() == crate::backend::elf::EM_X86_64
+        && std::env::var_os("CCC_NO_MEMCPY_CONTRACT_HOMES").is_none()
+    {
+        let contract_points = collect_memcpy_contract_points(func);
+        if !contract_points.is_empty() {
+            let soft_spanning = collect_memcpy_soft_spanning_owners(
+                &liveness,
+                &iv_map,
+                &coalesce_member_of,
+                call_points,
+                &contract_points,
+            );
+            let wide_hazards: Vec<u32> = if x86_body_has_i128_ops(func) {
+                collect_x64_wide_hazard_points(func)
+            } else {
+                Vec::new()
+            };
+            let divrem_tail_dests: FxHashSet<u32> = match divrem_target_for_current_arch() {
+                Some(t) => {
+                    compute_i686_divrem_pairs_with_config(func, t, &config.ra_config).tail_dests
+                }
+                None => FxHashSet::default(),
+            };
+            // %r11, %r10, %r8, %r9: the caller-saved registers outside the
+            // expansion contract (and outside %rdx, whose hazards have
+            // their own wave).  Order matters to the greedy fill: %r11 has
+            // no special role and goes first, leaving %r10 (the
+            // indirect-call target) to values that cannot use the others.
+            let pool: Vec<PhysReg> = [PhysReg(10), PhysReg(11), PhysReg(12), PhysReg(13)]
+                .into_iter()
+                .filter(|r| config.caller_saved_regs.contains(r))
+                .collect();
+            if !pool.is_empty() {
+                let mut candidates: Vec<LiveInterval> = scan_ivs
+                    .iter()
+                    .copied()
+                    .filter(|iv| {
+                        soft_spanning.contains(&iv.value_id)
+                            && !assignments.contains_key(&iv.value_id)
+                            && !divrem_tail_dests.contains(&iv.value_id)
+                    })
+                    .collect();
+                // Deterministic order: longest live ranges first (the values
+                // most likely to need a home), ties by id.
+                candidates
+                    .sort_unstable_by_key(|iv| (std::cmp::Reverse(iv.end - iv.start), iv.value_id));
+                let web_is_fold_base = |leader: u32| {
+                    fold_use_transfer.contains_key(&leader)
+                        || coalesce_groups.get(&leader).is_some_and(|members| {
+                            members.iter().any(|m| fold_use_transfer.contains_key(m))
+                        })
+                };
+                if config.ra_config.debug_ra_intervals {
+                    let cands: Vec<u32> = candidates.iter().map(|iv| iv.value_id).collect();
+                    lccc::cli::stderr_line(format_args!(
+                        "[RA-P2XM] fn={} memcpy-contract points={} candidates={:?}",
+                        func.name,
+                        contract_points.len(),
+                        cands
+                    ));
+                }
+                // Greedy first-fit with per-value register restrictions
+                // (the x64wp rule over the four-register pool).
+                let mut homes: Vec<(u32, u8, u32, u32)> = Vec::new();
+                for iv in &candidates {
+                    let (s, e) = if param_restricted.contains(&iv.value_id) {
+                        (0, iv.end)
+                    } else {
+                        (iv.start, iv.end)
+                    };
+                    let fold_base = web_is_fold_base(iv.value_id);
+                    let indirect_arg = indirect_arg_values.contains(&iv.value_id);
+                    let overlaps_wide =
+                        !wide_hazards.is_empty() && overlaps_inclusive(iv, &wide_hazards);
+                    let end_for_bounds = allocation_owner_bounds(iv.value_id, &merged_of, &iv_map)
+                        .map_or(e, |(_, be)| be.max(e));
+                    let start_for_bounds =
+                        allocation_owner_bounds(iv.value_id, &merged_of, &iv_map)
+                            .map_or(s, |(bs, _)| bs.min(s));
+                    let free_over = |reg: u8| {
+                        !assignments.iter().any(|(vid, r)| {
+                            r.0 == reg
+                                && allocation_owner_bounds(*vid, &merged_of, &iv_map).is_none_or(
+                                    |(bs, be)| !(end_for_bounds < bs || be < start_for_bounds),
+                                )
+                        }) && !homes.iter().any(|&(_, r2, s2, e2)| {
+                            r2 == reg && !(end_for_bounds < s2 || e2 < start_for_bounds)
+                        })
+                    };
+                    let home = pool.iter().copied().find(|reg| {
+                        // Wide emitters stage through %r8/%%r9 at their
+                        // hazard points.
+                        !(overlaps_wide && matches!(reg.0, 12 | 13))
+                            && (!fold_base || config.fold_base_regs.contains(reg))
+                            && !(indirect_arg && config.indirect_target_regs.contains(reg))
+                            && !arg_reg_hazard(
+                                &later_arg_values,
+                                iv.value_id,
+                                *reg,
+                                &config.call_arg_regs,
+                            )
+                            && free_over(reg.0)
+                    });
+                    if let Some(reg) = home {
+                        assignments.insert(iv.value_id, reg);
+                        caller_used_regs_set.insert(reg.0);
+                        homes.push((iv.value_id, reg.0, start_for_bounds, end_for_bounds));
+                    }
+                }
             }
         }
     }
@@ -13750,11 +14042,24 @@ fn remove_ineligible_operands(
                     // every backend's memcpy setup checks register assignments.
                     // Keeping them eligible removes entry spills/reloads for
                     // wrapper copies such as `*dst = *src`.
-                    if !param_refs.contains(&dest.0) {
-                        eligible.remove(&dest.0);
-                    }
-                    if !param_refs.contains(&src.0) {
-                        eligible.remove(&src.0);
+                    //
+                    // x86-64 keeps BOTH endpoints eligible: the staged setup
+                    // and the direct-base expansion resolve register-homed
+                    // endpoints (`copy_addr_source`), and a loop's copy
+                    // pointers staying in registers is the difference between
+                    // GCC's fixed-base loop and two slot round-trips per
+                    // iteration (the `copy_groups` 1.8x gap). Values live
+                    // ACROSS the expansion remain call-spanning and take
+                    // callee-saved or memcpy-contract homes only.
+                    let x86_64 = crate::common::types::target_elf_machine()
+                        == crate::backend::elf::EM_X86_64;
+                    if !x86_64 {
+                        if !param_refs.contains(&dest.0) {
+                            eligible.remove(&dest.0);
+                        }
+                        if !param_refs.contains(&src.0) {
+                            eligible.remove(&src.0);
+                        }
                     }
                 }
                 Instruction::VaArg { va_list_ptr, .. }

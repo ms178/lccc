@@ -53,8 +53,7 @@ struct PtrUse {
     inst_idx: usize,
     /// Accumulated byte displacement for this specific use (init_offset + intermediate GEP offsets).
     offset: i64,
-    /// Value ID used as pointer operand in the Load/Store.
-    #[expect(dead_code)]
+    /// Value ID used as pointer operand in the Load/Store/Memcpy endpoint.
     use_val_id: u32,
 }
 
@@ -87,10 +86,10 @@ pub(crate) fn run_univsr(func: &mut IrFunction) -> usize {
 
     let mut num_reverted = 0;
     for ptr_iv in &ivsr_pointers {
-        if !is_valid_sib_scale(ptr_iv.stride) {
+        if !is_materializable_stride(ptr_iv.stride) {
             if debug {
                 lccc::cli::stderr_line(format_args!(
-                    "[univsr]   skip: stride {} not SIB-encodable",
+                    "[univsr]   skip: stride {} not materialisable",
                     ptr_iv.stride
                 ));
             }
@@ -201,7 +200,7 @@ fn analyze_pointer_phi(
     let (increment_gep_dest, stride) = backedge_info?;
     let init_operand = init_op?;
 
-    if !is_valid_sib_scale(stride) {
+    if !is_materializable_stride(stride) {
         return None;
     }
 
@@ -486,6 +485,10 @@ fn validate_transformation_safety(func: &IrFunction, ptr_iv: &IvsrPointerIV) -> 
             let escapes = match inst {
                 // Load THROUGH a tracked pointer is the use we rewrite.
                 Instruction::Load { .. } => false,
+                // Memcpy's dest/src are memory ENDPOINTS read through, not
+                // data uses: both are rewritten off the tracked chain (the
+                // aggregate-copy loop shape).
+                Instruction::Memcpy { .. } => false,
                 // A tracked value STORED AS DATA escapes - reject.
                 Instruction::Store { val, .. } => op_is_tracked(val),
                 // The derived chain itself.
@@ -629,6 +632,30 @@ fn find_transitive_ptr_uses(func: &IrFunction, ptr_iv: &IvsrPointerIV) -> Vec<Pt
                             worklist.push((*dest, current_offset));
                         }
                     }
+                    // An IR `memcpy` reads BOTH endpoints as pointers: a
+                    // loop of `memcpy(dst + i*208, src + i*208, 208)` (the
+                    // struct-assignment shape) is exactly the recurrence
+                    // this pass exists for, and the endpoints must be
+                    // rewritten like a store/load pair or the copy keeps
+                    // the un-reverted phi alive.
+                    Instruction::Memcpy { dest, src, .. } => {
+                        if dest.0 == val_to_check.0 {
+                            results.push(PtrUse {
+                                block_idx,
+                                inst_idx,
+                                offset: current_offset,
+                                use_val_id: val_to_check.0,
+                            });
+                        }
+                        if src.0 == val_to_check.0 {
+                            results.push(PtrUse {
+                                block_idx,
+                                inst_idx,
+                                offset: current_offset,
+                                use_val_id: val_to_check.0,
+                            });
+                        }
+                    }
                     Instruction::Cast {
                         dest,
                         src: Operand::Value(v),
@@ -660,11 +687,17 @@ fn revert_pointer_iv(func: &mut IrFunction, ptr_iv: &IvsrPointerIV) -> bool {
 
     let mut next_val_id = func.next_value_id.max(compute_max_value_id(func) + 1);
 
-    // Group uses by (block_idx, inst_idx) for O(1) matching during linear block rewrite
-    let mut use_map: FxHashMap<(usize, usize), i64> = FxHashMap::default();
+    // Group uses by (block_idx, inst_idx) for O(1) matching during linear
+    // block rewrite.  One instruction can carry TWO pointer uses of the
+    // reverted phi (an IR `memcpy(dst_i, src_j, n)` sliding window), so the
+    // key carries the value being replaced and the rewrite visits each.
+    let mut uses_by_inst: FxHashMap<(usize, usize), Vec<(u32, i64)>> = FxHashMap::default();
     let mut affected_blocks = FxHashSet::default();
     for u in &ptr_uses {
-        use_map.insert((u.block_idx, u.inst_idx), u.offset);
+        uses_by_inst
+            .entry((u.block_idx, u.inst_idx))
+            .or_default()
+            .push((u.use_val_id, u.offset));
         affected_blocks.insert(u.block_idx);
     }
 
@@ -697,27 +730,48 @@ fn revert_pointer_iv(func: &mut IrFunction, ptr_iv: &IvsrPointerIV) -> bool {
                 crate::common::source::Span::new(0, 0, 0)
             };
 
-            if let Some(&offset) = use_map.get(&(block_idx, inst_idx)) {
-                // Step 1: Ensure base offset (index * stride) is available in this block
-                let (index_operand, is_scaled) =
-                    if ptr_iv.stride == 1 {
+            if let Some(pairs) = uses_by_inst.get(&(block_idx, inst_idx)) {
+                for &(use_val_id, offset) in pairs.iter() {
+                    // Step 1: Ensure base offset (index * stride) is available in this block
+                    let (index_operand, is_scaled) = if ptr_iv.stride == 1 {
                         (Operand::Value(ptr_iv.index_iv), false)
                     } else {
                         let scaled_val =
                             match cached_scaled_index {
                                 Some(val) => val,
                                 None => {
-                                    let shift_amount = ptr_iv.stride.trailing_zeros();
                                     let val = Value(next_val_id);
                                     next_val_id += 1;
-
-                                    new_insts.push(Instruction::BinOp {
-                                        dest: val,
-                                        op: IrBinOp::Shl,
-                                        lhs: Operand::Value(ptr_iv.index_iv),
-                                        rhs: Operand::Const(IrConst::I32(shift_amount as i32)),
-                                        ty: IrType::I64,
-                                    });
+                                    // Positive powers of two shift; every
+                                    // other materialisable stride (208-byte
+                                    // structs, 512-byte tiles, descending
+                                    // loops' negative strides) multiplies.
+                                    // `trailing_zeros` on a non-power-of-two
+                                    // would silently compute a different
+                                    // element size, so the two shapes are
+                                    // chosen by the exact predicate.
+                                    let scale_inst = if ptr_iv.stride > 0
+                                        && (ptr_iv.stride as u64).is_power_of_two()
+                                    {
+                                        Instruction::BinOp {
+                                            dest: val,
+                                            op: IrBinOp::Shl,
+                                            lhs: Operand::Value(ptr_iv.index_iv),
+                                            rhs: Operand::Const(IrConst::I32(
+                                                ptr_iv.stride.trailing_zeros() as i32,
+                                            )),
+                                            ty: IrType::I64,
+                                        }
+                                    } else {
+                                        Instruction::BinOp {
+                                            dest: val,
+                                            op: IrBinOp::Mul,
+                                            lhs: Operand::Value(ptr_iv.index_iv),
+                                            rhs: Operand::Const(IrConst::I64(ptr_iv.stride)),
+                                            ty: IrType::I64,
+                                        }
+                                    };
+                                    new_insts.push(scale_inst);
                                     if has_spans {
                                         new_spans.push(span);
                                         if has_ids {
@@ -734,13 +788,12 @@ fn revert_pointer_iv(func: &mut IrFunction, ptr_iv: &IvsrPointerIV) -> bool {
                         (Operand::Value(scaled_val), true)
                     };
 
-                // Step 2: Ensure GEP for this specific offset is available in this block
-                let target_ptr_val =
-                    match cached_gep_for_offset.get(&offset) {
-                        Some(&cached_ptr) => cached_ptr,
-                        None => {
-                            let final_offset_operand =
-                                if offset != 0 {
+                    // Step 2: Ensure GEP for this specific offset is available in this block
+                    let target_ptr_val =
+                        match cached_gep_for_offset.get(&offset) {
+                            Some(&cached_ptr) => cached_ptr,
+                            None => {
+                                let final_offset_operand = if offset != 0 {
                                     let adj_val = Value(next_val_id);
                                     next_val_id += 1;
 
@@ -767,37 +820,49 @@ fn revert_pointer_iv(func: &mut IrFunction, ptr_iv: &IvsrPointerIV) -> bool {
                                     index_operand
                                 };
 
-                            let new_ptr = Value(next_val_id);
-                            next_val_id += 1;
+                                let new_ptr = Value(next_val_id);
+                                next_val_id += 1;
 
-                            new_insts.push(Instruction::GetElementPtr {
-                                dest: new_ptr,
-                                base: ptr_iv.base_ptr,
-                                offset: final_offset_operand,
-                                ty: IrType::Ptr,
-                            });
-                            if has_spans {
-                                new_spans.push(span);
-                                if has_ids {
-                                    new_ids.push(
-                                        old_ids
-                                            .get(inst_idx)
-                                            .copied()
-                                            .unwrap_or(crate::ir::instruction::NO_INLINE_INSTANCE),
-                                    );
+                                new_insts.push(Instruction::GetElementPtr {
+                                    dest: new_ptr,
+                                    base: ptr_iv.base_ptr,
+                                    offset: final_offset_operand,
+                                    ty: IrType::Ptr,
+                                });
+                                if has_spans {
+                                    new_spans.push(span);
+                                    if has_ids {
+                                        new_ids.push(
+                                            old_ids.get(inst_idx).copied().unwrap_or(
+                                                crate::ir::instruction::NO_INLINE_INSTANCE,
+                                            ),
+                                        );
+                                    }
                                 }
+
+                                cached_gep_for_offset.insert(offset, new_ptr);
+                                new_ptr
                             }
+                        };
 
-                            cached_gep_for_offset.insert(offset, new_ptr);
-                            new_ptr
+                    // Step 3: Rewrite the matching pointer field(s) to target_ptr_val
+                    match &mut inst {
+                        Instruction::Load { ptr, .. } if ptr.0 == use_val_id => {
+                            *ptr = target_ptr_val;
                         }
-                    };
-
-                // Step 3: Rewrite Load/Store pointer to target_ptr_val
-                match &mut inst {
-                    Instruction::Load { ptr, .. } => *ptr = target_ptr_val,
-                    Instruction::Store { ptr, .. } => *ptr = target_ptr_val,
-                    _ => {}
+                        Instruction::Store { ptr, .. } if ptr.0 == use_val_id => {
+                            *ptr = target_ptr_val;
+                        }
+                        Instruction::Memcpy { dest, src, .. } => {
+                            if dest.0 == use_val_id {
+                                *dest = target_ptr_val;
+                            }
+                            if src.0 == use_val_id {
+                                *src = target_ptr_val;
+                            }
+                        }
+                        _ => {}
+                    }
                 }
 
                 new_insts.push(inst);
@@ -893,10 +958,16 @@ fn is_rotated_self_loop_block(block: &crate::ir::reexports::BasicBlock) -> bool 
     }
 }
 
-/// Check if a stride in bytes is valid for x86-64 SIB encoding (1, 2, 4, or 8 bytes).
+/// Check if a constant stride can be materialised as `index * stride` for
+/// the indexed-addressing rewrite.  Non-SIB strides (a 208-byte struct IV,
+/// a 512-byte tile IV) previously never rewrote, leaving the loop to
+/// round-trip its pointers through memory; the rewrite emits a `Shl` for
+/// positive powers of two and an `Imul`-friendly `Mul` for everything else,
+/// so any nonzero stride within a 30-bit magnitude is fair game (the GEP
+/// then folds to `(%base, %scaled, 1)`).
 #[inline(always)]
-fn is_valid_sib_scale(stride: i64) -> bool {
-    matches!(stride, 1 | 2 | 4 | 8)
+fn is_materializable_stride(stride: i64) -> bool {
+    stride != 0 && stride.unsigned_abs() <= (1 << 30)
 }
 
 /// Compute the maximum Value ID used in the function.
@@ -927,6 +998,13 @@ where
                 f(*v);
             }
             f(*ptr);
+        }
+        // Both endpoints are pointer USES; visiting them keeps
+        // `compute_max_value_id` from handing a rewritten value an ID that
+        // collides with a Memcpy endpoint.
+        Instruction::Memcpy { dest, src, .. } => {
+            f(*dest);
+            f(*src);
         }
         Instruction::BinOp { lhs, rhs, .. } => {
             if let Operand::Value(v) = lhs {
@@ -1201,10 +1279,94 @@ mod tests {
     }
 
     #[test]
-    fn invalid_sib_scale_rejected() {
-        // Stride 3 is not encodable as an x86 SIB scale.
+    fn non_sib_stride_uses_mul() {
+        // Stride 3 is not an x86 SIB scale, but every nonzero stride within
+        // the materialization bound is now legal: the index scales with a
+        // Mul (the "all legal shapes and forms" mandate -- a 3-byte struct
+        // copy loop must lose its pointer round-trips like any other).
         let mut func = build_canonical(3, IrType::I8);
-        assert_eq!(run_univsr(&mut func), 0);
+        assert_eq!(run_univsr(&mut func), 1);
+        let has_mul3 = func.blocks[1].instructions.iter().any(|inst| {
+            matches!(
+                inst,
+                Instruction::BinOp {
+                    op: IrBinOp::Mul,
+                    rhs: Operand::Const(c),
+                    ..
+                } if c.to_i64() == Some(3)
+            )
+        });
+        assert!(has_mul3, "stride 3 must scale the index with Mul by 3");
+        let has_shl = func.blocks[1].instructions.iter().any(|inst| {
+            matches!(
+                inst,
+                Instruction::BinOp {
+                    op: IrBinOp::Shl,
+                    ..
+                }
+            )
+        });
+        assert!(!has_shl, "a non-power-of-2 stride must not emit a Shl");
+    }
+
+    #[test]
+    fn stride_208_struct_copy_shape() {
+        // The `copy_groups` shape: 208-byte struct copies, non-SIB stride.
+        let mut func = build_canonical(208, IrType::I8);
+        assert_eq!(run_univsr(&mut func), 1);
+        let has_mul208 = func.blocks[1].instructions.iter().any(|inst| {
+            matches!(
+                inst,
+                Instruction::BinOp {
+                    op: IrBinOp::Mul,
+                    rhs: Operand::Const(c),
+                    ..
+                } if c.to_i64() == Some(208)
+            )
+        });
+        assert!(
+            has_mul208,
+            "stride 208 must scale the index with Mul by 208"
+        );
+    }
+
+    #[test]
+    fn memcpy_endpoints_rewrite() {
+        // Aggregate-copy loop: two pointer phis feed a Memcpy directly.
+        // The pass must treat Memcpy's dest/src as pointer USES and rewrite
+        // them off the phis (the regression class of the struct-copy loop).
+        let mut f = make_test_function();
+        f.blocks[0].instructions = vec![
+            Instruction::GlobalAddr {
+                dest: Value(10),
+                name: "src_arr".to_string(),
+            },
+            Instruction::GlobalAddr {
+                dest: Value(11),
+                name: "dst_arr".to_string(),
+            },
+        ];
+        f.blocks[1].instructions = vec![
+            counter_phi(1, 6),
+            ptr_phi(2, 10, 7), // src pointer phi
+            ptr_phi(4, 11, 8), // dest pointer phi
+            Instruction::Memcpy {
+                dest: Value(4),
+                src: Value(2),
+                size: 8,
+            },
+        ];
+        f.blocks[2].instructions = vec![counter_inc(6, 1), gep_const(7, 2, 8), gep_const(8, 4, 8)];
+        f.next_value_id = 12;
+
+        let count = run_univsr(&mut f);
+        assert!(count >= 1, "the loop must revert (count={count})");
+        for inst in &f.blocks[1].instructions {
+            if let Instruction::Memcpy { dest, src, .. } = inst {
+                assert_ne!(src.0, 2, "memcpy src must be rewritten off the phi");
+                assert_ne!(dest.0, 4, "memcpy dest must be rewritten off the phi");
+            }
+        }
     }
 
     #[test]

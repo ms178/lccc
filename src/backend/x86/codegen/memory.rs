@@ -3289,6 +3289,24 @@ impl X86Codegen {
                 CopyAddrSource::Gpr(reg)
             };
         }
+        // Coalescing-chain member with no allocation of its own: the class
+        // representative's storage IS this value's storage (the coalescer
+        // only unites values it proved interchangeable -- same home, same
+        // slot image). Read the representative's home under the same
+        // freshness law as any home read (the canonical rule of the
+        // register-load path in emit.rs).
+        let rep = self.chain_rep(v.0);
+        if rep != v.0 {
+            if let Some(&rep_phys) = self.reg_assignments.get(&rep) {
+                if !self.home_clobbered.contains(&rep) || self.home_readable_via_alias(rep) {
+                    return if is_xmm_reg(rep_phys) {
+                        CopyAddrSource::Xmm(rep_phys)
+                    } else {
+                        CopyAddrSource::Gpr(rep_phys)
+                    };
+                }
+            }
+        }
         match self.state.resolve_slot_addr(v.0) {
             Some(SlotAddr::Reg(reg)) if is_xmm_reg(reg) => CopyAddrSource::Xmm(reg),
             Some(SlotAddr::Reg(reg)) => CopyAddrSource::Gpr(reg),
@@ -3331,6 +3349,39 @@ impl X86Codegen {
             }
             CopyAddrSource::Generic => self.operand_to_reg(op, target),
         }
+    }
+
+    /// Stage two register bases into `%rdi`/`%rsi` for a copy form that
+    /// ADVANCES the pair (`rep movsb`, the counted loop).  The caller's
+    /// bases may be live homes and may be crossed (`dest` in `%rsi`, `src`
+    /// in `%rdi`), so this is the same two-node parallel-move schedule as
+    /// [`Self::stage_copy_operands`], over register names only.
+    fn stage_copy_bases(&mut self, dbase: &str, sbase: &str) {
+        if dbase == "rdi" && sbase == "rsi" {
+            return;
+        }
+        if dbase == "rsi" && sbase == "rdi" {
+            self.state.emit("    xchgq %rdi, %rsi");
+            self.state.reg_cache.invalidate_all();
+            return;
+        }
+        if sbase == "rdi" {
+            // `%rdi` must be read before it is written: stage src first.
+            self.state.emit("    movq %rdi, %rsi");
+            self.state
+                .emit_fmt(format_args!("    movq %{}, %rdi", dbase));
+        } else {
+            if dbase != "rdi" {
+                self.state
+                    .emit_fmt(format_args!("    movq %{}, %rdi", dbase));
+            }
+            if sbase != "rsi" {
+                self.state
+                    .emit_fmt(format_args!("    movq %{}, %rsi", sbase));
+            }
+        }
+        // The moved bases may have been read through the operand cache.
+        self.state.reg_cache.invalidate_all();
     }
 
     /// Stage `dest → %rdi`, `src → %rsi` as a **parallel copy**.
@@ -3377,8 +3428,35 @@ impl X86Codegen {
     /// IR `Memcpy { dest, src, size }` (x86 override of the generic trait
     /// default, which staged both addresses through `%rcx` sequentially).
     pub(super) fn emit_memcpy_ir_impl(&mut self, dest: &Value, src: &Value, size: usize) {
+        // DIRECT-BASE fast path: when both endpoints already live in
+        // general registers and the size takes a read-only expansion (the
+        // straight-line form, and the whole <=64 ladder), the copy reads
+        // through the homes in place -- zero address moves per copy, the
+        // shape GCC emits for a struct-assignment loop.  The loop and
+        // `rep movsb` forms advance the pair and therefore stage it (see
+        // `emit_memcpy_impl_impl`), and a slot/xmm-homed endpoint stages as
+        // before.  `CCC_NO_MEMCPY_DIRECT_BASES` restores staging.
+        let read_only = if size <= 64 {
+            // The <=64 ladder (scalar arms included) never writes the pair.
+            true
+        } else if self.no_sse {
+            // The >64 -mno-sse fallback is `rep movsb`, which advances it.
+            false
+        } else {
+            use crate::backend::x86::cpu_model::CopyStrategy;
+            let vb = self.tune.block_copy_vector_bytes(self.avx2_enabled);
+            self.tune.memcpy_strategy(size, vb) == CopyStrategy::InlineUnrolled
+        };
+        if read_only && std::env::var_os("CCC_NO_MEMCPY_DIRECT_BASES").is_none() {
+            let d = self.copy_addr_source(&Operand::Value(*dest));
+            let s = self.copy_addr_source(&Operand::Value(*src));
+            if let (CopyAddrSource::Gpr(dr), CopyAddrSource::Gpr(sr)) = (d, s) {
+                self.emit_memcpy_impl_impl(size, phys_reg_name(dr), phys_reg_name(sr));
+                return;
+            }
+        }
         self.stage_copy_operands(&Operand::Value(*dest), &Operand::Value(*src));
-        self.emit_memcpy_impl_impl(size);
+        self.emit_memcpy_impl_impl(size, "rdi", "rsi");
     }
 
     /// The register through which the address `op` evaluates to is
@@ -3551,7 +3629,7 @@ impl X86Codegen {
         if result.is_some() {
             self.state.emit("    movq %rdi, %rdx");
         }
-        self.emit_memcpy_impl_impl(size);
+        self.emit_memcpy_impl_impl(size, "rdi", "rsi");
         self.store_inline_libc_result(result);
     }
 
@@ -4140,7 +4218,26 @@ impl X86Codegen {
         self.state.reg_cache.invalidate_all();
     }
 
-    pub(super) fn emit_memcpy_impl_impl(&mut self, size: usize) {
+    /// Trait-glue target: the historical `%rdi`/`%rsi`-staged contract (the
+    /// generic trait stages both addresses before calling in).
+    pub(super) fn emit_memcpy_impl_staged(&mut self, size: usize) {
+        self.emit_memcpy_impl_impl(size, "rdi", "rsi");
+    }
+
+    /// Inline expansion of an IR `Memcpy { dest, src, size }`, reading the
+    /// addresses through `dbase`/`sbase` (register names without `%`).
+    ///
+    /// The straight-line forms only READ the two bases, so a caller that
+    /// already has both pointers in registers passes those and the copy
+    /// costs zero address moves.  The counted loop and `rep movsb` advance
+    /// `%rdi`/`%rsi`, so those stage the bases (parallel-move safe: the
+    /// caller may pass crossed registers) and run exactly the historical
+    /// sequence.  The scratch set is the closed contract every form obeys:
+    /// `%rcx`/`%rax` plus `%xmm0`/`%xmm1` (and their `%ymm`/`%zmm`
+    /// aliases), with `%rdi`/`%rsi` written only by the staging forms --
+    /// `collect_memcpy_contract_points` cites this contract for the
+    /// allocator's memcpy-spanning home wave.
+    pub(super) fn emit_memcpy_impl_impl(&mut self, size: usize, dbase: &str, sbase: &str) {
         // SOUNDNESS (v9 / BUG-004): 16/32-byte copies go through %xmm0/%ymm0/%ymm1.
         // The vector last-store peephole and deferred-store cache assume those
         // registers still hold the last SIMD intrinsic result. Clobbering them
@@ -4168,13 +4265,19 @@ impl X86Codegen {
                 // Exact 64-byte copy. A single full-width store also avoids
                 // the two-YMM-store -> ZMM-load forwarding penalty when an
                 // EVEX intrinsic immediately consumes this aggregate.
-                self.state.emit("    vmovdqu64 (%rsi), %zmm0");
-                self.state.emit("    vmovdqu64 %zmm0, (%rdi)");
+                self.state
+                    .emit_fmt(format_args!("    vmovdqu64 (%{}), %zmm0", sbase));
+                self.state
+                    .emit_fmt(format_args!("    vmovdqu64 %zmm0, (%{})", dbase));
             } else {
-                self.state.emit("    vmovdqu (%rsi), %ymm0");
-                self.state.emit("    vmovdqu %ymm0, (%rdi)");
-                self.state.emit("    vmovdqu 32(%rsi), %ymm1");
-                self.state.emit("    vmovdqu %ymm1, 32(%rdi)");
+                self.state
+                    .emit_fmt(format_args!("    vmovdqu (%{}), %ymm0", sbase));
+                self.state
+                    .emit_fmt(format_args!("    vmovdqu %ymm0, (%{})", dbase));
+                self.state
+                    .emit_fmt(format_args!("    vmovdqu 32(%{}), %ymm1", sbase));
+                self.state
+                    .emit_fmt(format_args!("    vmovdqu %ymm1, 32(%{})", dbase));
             }
             self.state.reg_cache.invalidate_all();
             return;
@@ -4218,13 +4321,15 @@ impl X86Codegen {
                     // Use AVX2 256-bit vmovdqu for 32-byte chunks (1 instruction
                     // instead of 2x movdqu). ymm scratch: ymm0 = xmm0's extension.
                     if offset == 0 {
-                        self.state.emit("    vmovdqu (%rsi), %ymm0");
-                        self.state.emit("    vmovdqu %ymm0, (%rdi)");
+                        self.state
+                            .emit_fmt(format_args!("    vmovdqu (%{}), %ymm0", sbase));
+                        self.state
+                            .emit_fmt(format_args!("    vmovdqu %ymm0, (%{})", dbase));
                     } else {
                         self.state
-                            .emit_fmt(format_args!("    vmovdqu {}(%rsi), %ymm0", offset));
+                            .emit_fmt(format_args!("    vmovdqu {}(%{}), %ymm0", offset, sbase));
                         self.state
-                            .emit_fmt(format_args!("    vmovdqu %ymm0, {}(%rdi)", offset));
+                            .emit_fmt(format_args!("    vmovdqu %ymm0, {}(%{})", offset, dbase));
                     }
                     offset += 32;
                     remaining -= 32;
@@ -4261,61 +4366,71 @@ impl X86Codegen {
                         ("    movups", "    movups")
                     };
                     if offset == 0 {
-                        self.state.emit_fmt(format_args!("{} (%rsi), %xmm0", ld));
-                        self.state.emit_fmt(format_args!("{} %xmm0, (%rdi)", st));
+                        self.state
+                            .emit_fmt(format_args!("{} (%{}), %xmm0", ld, sbase));
+                        self.state
+                            .emit_fmt(format_args!("{} %xmm0, (%{})", st, dbase));
                     } else {
                         self.state
-                            .emit_fmt(format_args!("{} {}(%rsi), %xmm0", ld, offset));
+                            .emit_fmt(format_args!("{} {}(%{}), %xmm0", ld, offset, sbase));
                         self.state
-                            .emit_fmt(format_args!("{} %xmm0, {}(%rdi)", st, offset));
+                            .emit_fmt(format_args!("{} %xmm0, {}(%{})", st, offset, dbase));
                     }
                     offset += 16;
                     remaining -= 16;
                 } else if remaining >= 8 {
                     if offset == 0 {
-                        self.state.emit("    movq (%rsi), %rax");
-                        self.state.emit("    movq %rax, (%rdi)");
+                        self.state
+                            .emit_fmt(format_args!("    movq (%{}), %rax", sbase));
+                        self.state
+                            .emit_fmt(format_args!("    movq %rax, (%{})", dbase));
                     } else {
                         self.state
-                            .emit_fmt(format_args!("    movq {}(%rsi), %rax", offset));
+                            .emit_fmt(format_args!("    movq {}(%{}), %rax", offset, sbase));
                         self.state
-                            .emit_fmt(format_args!("    movq %rax, {}(%rdi)", offset));
+                            .emit_fmt(format_args!("    movq %rax, {}(%{})", offset, dbase));
                     }
                     offset += 8;
                     remaining -= 8;
                 } else if remaining >= 4 {
                     if offset == 0 {
-                        self.state.emit("    movl (%rsi), %eax");
-                        self.state.emit("    movl %eax, (%rdi)");
+                        self.state
+                            .emit_fmt(format_args!("    movl (%{}), %eax", sbase));
+                        self.state
+                            .emit_fmt(format_args!("    movl %eax, (%{})", dbase));
                     } else {
                         self.state
-                            .emit_fmt(format_args!("    movl {}(%rsi), %eax", offset));
+                            .emit_fmt(format_args!("    movl {}(%{}), %eax", offset, sbase));
                         self.state
-                            .emit_fmt(format_args!("    movl %eax, {}(%rdi)", offset));
+                            .emit_fmt(format_args!("    movl %eax, {}(%{})", offset, dbase));
                     }
                     offset += 4;
                     remaining -= 4;
                 } else if remaining >= 2 {
                     if offset == 0 {
-                        self.state.emit("    movw (%rsi), %ax");
-                        self.state.emit("    movw %ax, (%rdi)");
+                        self.state
+                            .emit_fmt(format_args!("    movw (%{}), %ax", sbase));
+                        self.state
+                            .emit_fmt(format_args!("    movw %ax, (%{})", dbase));
                     } else {
                         self.state
-                            .emit_fmt(format_args!("    movw {}(%rsi), %ax", offset));
+                            .emit_fmt(format_args!("    movw {}(%{}), %ax", offset, sbase));
                         self.state
-                            .emit_fmt(format_args!("    movw %ax, {}(%rdi)", offset));
+                            .emit_fmt(format_args!("    movw %ax, {}(%{})", offset, dbase));
                     }
                     offset += 2;
                     remaining -= 2;
                 } else {
                     if offset == 0 {
-                        self.state.emit("    movb (%rsi), %al");
-                        self.state.emit("    movb %al, (%rdi)");
+                        self.state
+                            .emit_fmt(format_args!("    movb (%{}), %al", sbase));
+                        self.state
+                            .emit_fmt(format_args!("    movb %al, (%{})", dbase));
                     } else {
                         self.state
-                            .emit_fmt(format_args!("    movb {}(%rsi), %al", offset));
+                            .emit_fmt(format_args!("    movb {}(%{}), %al", offset, sbase));
                         self.state
-                            .emit_fmt(format_args!("    movb %al, {}(%rdi)", offset));
+                            .emit_fmt(format_args!("    movb %al, {}(%{})", offset, dbase));
                     }
                     offset += 1;
                     remaining -= 1;
@@ -4325,6 +4440,7 @@ impl X86Codegen {
             // Under -mno-sse no vector instruction may be emitted at all
             // (kernel boot runs with CR4.OSFXSR=0): use rep movsb.
             if self.no_sse {
+                self.stage_copy_bases(dbase, sbase);
                 self.state
                     .out
                     .emit_instr_imm_reg("    movq", size as i64, "rcx");
@@ -4354,6 +4470,7 @@ impl X86Codegen {
             let strategy = self.tune.memcpy_strategy(size, vb);
             if strategy == CopyStrategy::RepMovsb && std::env::var_os("CCC_NO_REP_MOVSB").is_none()
             {
+                self.stage_copy_bases(dbase, sbase);
                 self.state
                     .out
                     .emit_instr_imm_reg("    movq", size as i64, "rcx");
@@ -4383,14 +4500,26 @@ impl X86Codegen {
             let full_chunks = size / chunk;
             let remainder = size % chunk;
 
+            // The counted loop and `rep movsb` ADVANCE the address pair, so
+            // they run through `%rdi`/`%rsi` staged from the caller's bases
+            // (a home register must not move under a live value).  The
+            // straight-line form and the shared remainder ladder only READ
+            // the pair, so they keep the caller's bases in place.
+            let (ladder_d, ladder_s): (&str, &str) = if unrolled {
+                (dbase, sbase)
+            } else {
+                self.stage_copy_bases(dbase, sbase);
+                ("rdi", "rsi")
+            };
+
             if unrolled {
                 for i in 0..full_chunks {
                     let reg = if i % 2 == 0 { r0 } else { r1 };
                     let off = i * vb;
                     self.state
-                        .emit_fmt(format_args!("    {} {}(%rsi), {}", mv, off, reg));
+                        .emit_fmt(format_args!("    {} {}(%{}), {}", mv, off, ladder_s, reg));
                     self.state
-                        .emit_fmt(format_args!("    {} {}, {}(%rdi)", mv, reg, off));
+                        .emit_fmt(format_args!("    {} {}, {}(%{})", mv, reg, off, ladder_d));
                 }
             } else if full_chunks > 0 {
                 // Counted loop: eight vector pairs (8 × vb bytes) per
@@ -4428,9 +4557,9 @@ impl X86Codegen {
             while remaining > 0 {
                 if remaining >= 32 && use_ymm {
                     self.state
-                        .emit_fmt(format_args!("    vmovdqu {}(%rsi), %ymm0", offset));
+                        .emit_fmt(format_args!("    vmovdqu {}(%{}), %ymm0", offset, ladder_s));
                     self.state
-                        .emit_fmt(format_args!("    vmovdqu %ymm0, {}(%rdi)", offset));
+                        .emit_fmt(format_args!("    vmovdqu %ymm0, {}(%{})", offset, ladder_d));
                     offset += 32;
                     remaining -= 32;
                 } else if remaining >= 16 && !self.no_sse {
@@ -4441,38 +4570,42 @@ impl X86Codegen {
                     } else {
                         self.xmm_move(false)
                     };
-                    self.state
-                        .emit_fmt(format_args!("    {} {}(%rsi), %xmm0", mv16, offset));
-                    self.state
-                        .emit_fmt(format_args!("    {} %xmm0, {}(%rdi)", mv16, offset));
+                    self.state.emit_fmt(format_args!(
+                        "    {} {}(%{}), %xmm0",
+                        mv16, offset, ladder_s
+                    ));
+                    self.state.emit_fmt(format_args!(
+                        "    {} %xmm0, {}(%{})",
+                        mv16, offset, ladder_d
+                    ));
                     offset += 16;
                     remaining -= 16;
                 } else if remaining >= 8 {
                     self.state
-                        .emit_fmt(format_args!("    movq {}(%rsi), %rax", offset));
+                        .emit_fmt(format_args!("    movq {}(%{}), %rax", offset, ladder_s));
                     self.state
-                        .emit_fmt(format_args!("    movq %rax, {}(%rdi)", offset));
+                        .emit_fmt(format_args!("    movq %rax, {}(%{})", offset, ladder_d));
                     offset += 8;
                     remaining -= 8;
                 } else if remaining >= 4 {
                     self.state
-                        .emit_fmt(format_args!("    movl {}(%rsi), %eax", offset));
+                        .emit_fmt(format_args!("    movl {}(%{}), %eax", offset, ladder_s));
                     self.state
-                        .emit_fmt(format_args!("    movl %eax, {}(%rdi)", offset));
+                        .emit_fmt(format_args!("    movl %eax, {}(%{})", offset, ladder_d));
                     offset += 4;
                     remaining -= 4;
                 } else if remaining >= 2 {
                     self.state
-                        .emit_fmt(format_args!("    movw {}(%rsi), %ax", offset));
+                        .emit_fmt(format_args!("    movw {}(%{}), %ax", offset, ladder_s));
                     self.state
-                        .emit_fmt(format_args!("    movw %ax, {}(%rdi)", offset));
+                        .emit_fmt(format_args!("    movw %ax, {}(%{})", offset, ladder_d));
                     offset += 2;
                     remaining -= 2;
                 } else {
                     self.state
-                        .emit_fmt(format_args!("    movb {}(%rsi), %al", offset));
+                        .emit_fmt(format_args!("    movb {}(%{}), %al", offset, ladder_s));
                     self.state
-                        .emit_fmt(format_args!("    movb %al, {}(%rdi)", offset));
+                        .emit_fmt(format_args!("    movb %al, {}(%{})", offset, ladder_d));
                     offset += 1;
                     remaining -= 1;
                 }
