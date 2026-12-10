@@ -631,7 +631,6 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             "-shared" | "-Bshareable" => shared = true,
             "--no-dynamic-linker" => {
-                no_dynamic_linker = true;
                 passthrough.push(a.to_string());
             }
             "--ld-generated-unwind-info" | "--no-ld-generated-unwind-info" => {
