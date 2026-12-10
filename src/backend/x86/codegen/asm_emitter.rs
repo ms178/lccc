@@ -1291,13 +1291,14 @@ impl X86Codegen {
                         // no other, then the register form of `kmovw` carries
                         // it across.
                         None => {
-                            let bridge = self.mask_bridge_reg();
-                            let b32 = Self::gp32_name(&bridge);
+                            // One bridge name for both halves: the load and
+                            // the `kmov` must name the same register, so the
+                            // picker is asked once and reused.
+                            let b32 = Self::gp32_name(&self.mask_bridge_reg());
                             self.state
                                 .emit_fmt(format_args!("    movzbl {}, %{}", sr, b32));
-                            let src = Self::gp32_name(&self.mask_bridge_reg());
                             self.state
-                                .emit_fmt(format_args!("    kmovw %{}, %{}", src, reg));
+                                .emit_fmt(format_args!("    kmovw %{}, %{}", b32, reg));
                         }
                     }
                 } else if let Some(home) = Self::home_reg_name(self, v.0) {
@@ -1354,9 +1355,8 @@ impl X86Codegen {
                     self.state
                         .out
                         .emit_instr_imm_reg("    movl", lo as i64, &b32);
-                    let src = Self::gp32_name(&self.mask_bridge_reg());
                     self.state
-                        .emit_fmt(format_args!("    {} %{}, %{}", move_instr, src, reg));
+                        .emit_fmt(format_args!("    {} %{}, %{}", move_instr, b32, reg));
                 }
             }
         }
