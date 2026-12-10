@@ -982,7 +982,12 @@ impl InlineAsmEmitter for I686Codegen {
         // move the frame; a load cannot), then stores through it. Only a
         // register home, which has no address, uses the transfer buffer.
         if matches!(op.kind, AsmOperandKind::MaskReg) {
-            let (move_instr, _) = Self::mask_move_for_type(op.operand_type);
+            let (move_instr, move_bytes) = Self::mask_move_for_type(op.operand_type);
+            // One byte has no exact-size mask move on IA-32 (`kmovb` needs
+            // AVX512DQ): the value leaves the mask file into a general
+            // register and one byte of that register is stored. A `kmovw`
+            // here would write the neighbouring byte of the object.
+            let byte_store = move_bytes == 1;
             // A register home keeps the value in a register: one `kmov`
             // writes it there and the slot is never touched.
             if let Some(&phys) = self.reg_assignments.get(&ptr.0) {
@@ -990,22 +995,53 @@ impl InlineAsmEmitter for I686Codegen {
                 let dest = Self::reg_to_32(home).into_owned();
                 self.state
                     .emit_fmt(format_args!("    {} %{}, %{}", move_instr, op.reg, dest));
+                if byte_store {
+                    // The register form hands back sixteen bits; trim the
+                    // value to the byte the operand actually is.
+                    self.state.emit_fmt(format_args!(
+                        "    movzbl %{}, %{}",
+                        Self::reg_to_8l(&dest),
+                        dest
+                    ));
+                }
                 return;
             }
             if let Some(slot) = self.state.get_slot(ptr.0) {
                 if self.state.is_direct_slot(ptr.0) {
                     let sr = self.slot_ref(slot);
-                    self.state
-                        .emit_fmt(format_args!("    {} %{}, {}", move_instr, op.reg, sr));
+                    if byte_store {
+                        let bridge = Self::reg_to_32(&self.mask_bridge_reg()).into_owned();
+                        self.state
+                            .emit_fmt(format_args!("    kmovw %{}, %{}", op.reg, bridge));
+                        self.state.emit_fmt(format_args!(
+                            "    movb %{}, {}",
+                            Self::reg_to_8l(&bridge),
+                            sr
+                        ));
+                    } else {
+                        self.state
+                            .emit_fmt(format_args!("    {} %{}, {}", move_instr, op.reg, sr));
+                    }
                 } else {
                     let ptrreg = Self::reg_to_32(&self.mask_bridge_reg()).into_owned();
                     let sr = self.slot_ref(slot);
                     self.state
                         .emit_fmt(format_args!("    movl {}, %{}", sr, ptrreg));
-                    self.state.emit_fmt(format_args!(
-                        "    {} %{}, (%{})",
-                        move_instr, op.reg, ptrreg
-                    ));
+                    if byte_store {
+                        let bridge = Self::mask_byte_carrier(self, &ptrreg);
+                        self.state
+                            .emit_fmt(format_args!("    kmovw %{}, %{}", op.reg, bridge));
+                        self.state.emit_fmt(format_args!(
+                            "    movb %{}, (%{})",
+                            Self::reg_to_8l(&bridge),
+                            ptrreg
+                        ));
+                    } else {
+                        self.state.emit_fmt(format_args!(
+                            "    {} %{}, (%{})",
+                            move_instr, op.reg, ptrreg
+                        ));
+                    }
                 }
                 return;
             }
@@ -1337,11 +1373,36 @@ impl I686Codegen {
     /// the word move and the caller masks the value to its own width. The
     /// mask register then holds the operand's bits in its low lanes, which
     /// is all a `"k"` template may assume.
+    /// A scratch IA-32 general register that carries one byte out of the mask
+    /// file, never `avoid` -- the register holding the address the store is
+    /// about to write through.
+    fn mask_byte_carrier(&self, avoid: &str) -> String {
+        const CANDIDATES: [&str; 5] = ["ecx", "edx", "esi", "edi", "eax"];
+        for cand in CANDIDATES {
+            if cand == avoid {
+                continue;
+            }
+            if self
+                .reg_assignments
+                .values()
+                .any(|&p| super::emit::phys_reg_name(p) == cand)
+            {
+                continue;
+            }
+            return cand.to_string();
+        }
+        "edx".to_string()
+    }
+
     fn mask_move_for_type(ty: IrType) -> (&'static str, u32) {
         match ty {
             IrType::I64 | IrType::U64 | IrType::F64 | IrType::D64 => ("kmovq", 8),
             IrType::F32 | IrType::D32 | IrType::I32 | IrType::U32 | IrType::Ptr => ("kmovd", 4),
-            _ => ("kmovw", 4),
+            IrType::I16 | IrType::U16 => ("kmovw", 2),
+            // One byte is one byte. A `kmovw` memory operand would read or
+            // write the neighbouring byte; the caller routes a byte through
+            // a byte register instead. Reported width 1 so it can tell.
+            _ => ("kmovb", 1),
         }
     }
 
@@ -1372,18 +1433,30 @@ impl I686Codegen {
     }
 
     fn load_mask_input(&mut self, reg: &str, ty: IrType, val: &Operand) {
-        let (mv, _) = Self::mask_move_for_type(ty);
+        let (mv, move_bytes) = Self::mask_move_for_type(ty);
         match val {
             Operand::Value(v) => {
                 if let Some(slot) = self.state.get_slot(v.0) {
-                    // The slot holds the value itself, so the mask file's
-                    // own memory form reads it in ONE instruction --
-                    // `kmovw -24(%ebp), %k1`. No general register, no
-                    // staging, nothing to unwind: this is the shape GCC
-                    // 16.2 emits for the same operand.
                     let sr = self.slot_ref(slot);
-                    self.state
-                        .emit_fmt(format_args!("    {} {}, %{}", mv, sr, reg));
+                    if move_bytes == 1 {
+                        // One byte without a byte mask-move: `movzbl` reads
+                        // exactly that byte (a `kmovw` would take the
+                        // neighbour too), then the register form carries it.
+                        let bridge = Self::reg_to_32(&self.mask_bridge_reg()).into_owned();
+                        self.state
+                            .emit_fmt(format_args!("    movzbl {}, %{}", sr, bridge));
+                        let src = Self::reg_to_32(&self.mask_bridge_reg()).into_owned();
+                        self.state
+                            .emit_fmt(format_args!("    kmovw %{}, %{}", src, reg));
+                    } else {
+                        // The slot holds the value itself, so the mask file's
+                        // own memory form reads it in ONE instruction --
+                        // `kmovw -24(%ebp), %k1`. No general register, no
+                        // staging, nothing to unwind: this is the shape GCC
+                        // 16.2 emits for the same operand.
+                        self.state
+                            .emit_fmt(format_args!("    {} {}, %{}", mv, sr, reg));
+                    }
                 } else if let Some(&phys) = self.reg_assignments.get(&v.0) {
                     // A register home has no memory address of its own. One
                     // store into the transfer buffer and one `kmov` out of
@@ -1396,8 +1469,12 @@ impl I686Codegen {
                         Self::reg_to_32(home),
                         mem
                     ));
+                    // The transfer buffer is eight bytes wide, so reading a
+                    // byte out of it with the word form cannot overrun: it
+                    // reads buffer bytes the statement owns.
+                    let src = if move_bytes == 1 { "kmovw" } else { mv };
                     self.state
-                        .emit_fmt(format_args!("    {} {}, %{}", mv, mem, reg));
+                        .emit_fmt(format_args!("    {} {}, %{}", src, mem, reg));
                 }
             }
             Operand::Const(c) => {

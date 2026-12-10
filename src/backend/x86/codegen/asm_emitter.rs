@@ -1185,6 +1185,23 @@ fn mask_gpr_move(bytes: u32) -> &'static str {
     }
 }
 
+/// The `kmov` that transfers exactly `bytes` bytes, or `None` when no mask
+/// move is that size.  A one-byte operand has a `kmovb` and nothing else:
+/// `kmovw` would read or write a second byte it does not own, which for a
+/// memory operand is an over-read and -- far worse -- an over-write into the
+/// neighbouring object.  `kmovb` needs AVX512DQ; without it the byte is
+/// carried through a byte register instead (see `load_mask_input` and
+/// `store_mask_output`), never through a half-word mask move.
+fn mask_exact_move(bytes: u32) -> Option<&'static str> {
+    match bytes {
+        8 => Some("kmovq"),
+        4 => Some("kmovd"),
+        2 => Some("kmovw"),
+        1 => Some("kmovb"),
+        _ => None,
+    }
+}
+
 /// Bytes of a mask-register move for a type of this width. `kmovb` is not
 /// used: it needs AVX512DQ, and the byte and word widths both read and
 /// write the same low 16 bits of the mask register, so `kmovw` carries a
@@ -1193,7 +1210,13 @@ fn mask_type_bytes(ty: IrType) -> u32 {
     match ty {
         IrType::I64 | IrType::U64 | IrType::F64 | IrType::D64 | IrType::Ptr => 8,
         IrType::I32 | IrType::U32 | IrType::F32 | IrType::D32 => 4,
-        _ => 2,
+        IrType::I16 | IrType::U16 => 2,
+        // A one-byte operand is one byte.  This used to answer two, which
+        // made every 8-bit memory operand a `kmovw` -- a two-byte read and a
+        // two-byte write into a one-byte object.  The write is memory
+        // corruption and the read exposes the neighbouring byte to the
+        // template.
+        _ => 1,
     }
 }
 
@@ -1233,35 +1256,77 @@ impl X86Codegen {
     /// form (`kmovw (%rdi), %k1`) at every width, so the common shapes are a
     /// single instruction. Only a constant has to be materialized, and an
     /// x87/vector source has no mask-visible name at all.
+    /// Whether a mask byte form (`kmovb`) is available for a one-byte
+    /// operand.  AVX512DQ adds it; AVX512F and AVX512BW do not.  When it is
+    /// absent the value travels through a byte register, which is exact and
+    /// still one instruction per direction.
+    fn mask_byte_form(&self) -> bool {
+        self.avx512dq_enabled
+    }
+
     fn load_mask_input(&mut self, reg: &str, ty: IrType, val: &Operand) {
         let reg_bits = Self::mask_operand_width(reg, ty);
-        let move_instr = mask_gpr_move(reg_bits);
+        // The move that carries exactly this many bytes, if the mask file has
+        // one.  A one-byte operand has only `kmovb` (AVX512DQ); without it the
+        // byte rides in a general register instead of a half-word mask move,
+        // so no read runs past the operand.
+        let exact = match mask_exact_move(reg_bits) {
+            Some("kmovb") if self.mask_byte_form() => Some("kmovb"),
+            Some("kmovb") => None,
+            other => other,
+        };
+        let move_instr = exact.unwrap_or_else(|| mask_gpr_move(reg_bits));
         match val {
             Operand::Value(v) => {
                 if let Some(slot) = self.state.get_slot(v.0) {
-                    // The slot holds the value itself: the mask file reads it
-                    // in one instruction. Only the operand's own bytes may be
-                    // read, which is exactly what the width-matched `kmov`
-                    // does.
                     let sr = self.slot_ref(slot.0);
-                    self.state
-                        .emit_fmt(format_args!("    {} {}, %{}", move_instr, sr, reg));
+                    match exact {
+                        // The slot holds the operand itself: the mask file
+                        // reads exactly its bytes in one instruction.
+                        Some(exact) => {
+                            self.state
+                                .emit_fmt(format_args!("    {} {}, %{}", exact, sr, reg));
+                        }
+                        // One byte, no `kmovb`: `movzbl` reads that byte and
+                        // no other, then the register form of `kmovw` carries
+                        // it across.
+                        None => {
+                            let bridge = self.mask_bridge_reg();
+                            let b32 = Self::gp32_name(&bridge);
+                            self.state
+                                .emit_fmt(format_args!("    movzbl {}, %{}", sr, b32));
+                            let src = Self::gp32_name(&self.mask_bridge_reg());
+                            self.state
+                                .emit_fmt(format_args!("    kmovw %{}, %{}", src, reg));
+                        }
+                    }
                 } else if let Some(home) = Self::home_reg_name(self, v.0) {
-                    // Straight from the register it already lives in. The
-                    // narrow widths read the low bits of the 32-bit name, so
-                    // no extension is needed.
+                    // A register operand has no width to overrun: the move
+                    // only has to reach the value's low bits, and the narrow
+                    // names are read through their 32-bit spelling.
                     let src = if reg_bits == 8 {
                         home
                     } else {
-                        Self::gp32_name(&home).to_string()
+                        Self::gp32_name(&home)
                     };
                     self.state
                         .emit_fmt(format_args!("    {} %{}, %{}", move_instr, src, reg));
+                } else {
+                    // Neither a slot nor a home: the value is not where this
+                    // path can reach it. Emitting nothing would leave the
+                    // template reading whatever `%k` happened to hold -- the
+                    // silent-wrong-code class this emitter refuses elsewhere.
+                    // Fail loudly rather than miscompile.
+                    panic!(
+                        "x86-64 codegen: mask input value {} has no stack slot or \
+                         register home",
+                        v.0
+                    );
                 }
             }
             Operand::Const(c) => {
-                // No mask form names an immediate: one scratch GPR, then the
-                // register form.
+                // No mask form names an immediate: one register, then the
+                // register form of the move.
                 let bits = match c {
                     IrConst::F32(v) => v.to_bits() as i64,
                     IrConst::F64(v) => v.to_bits() as i64,
@@ -1275,13 +1340,23 @@ impl X86Codegen {
                     self.state
                         .emit_fmt(format_args!("    kmovq %{}, %{}", bridge, reg));
                 } else {
-                    let lo = bits as u32;
+                    // A 4-, 2- or 1-byte constant is exact once masked to its
+                    // own width, and the register form carries it without
+                    // touching memory. Masking here is what makes `kmovw`
+                    // safe for the byte case: the register holds the byte and
+                    // nothing above it.
+                    let lo = match reg_bits {
+                        4 => bits as u32,
+                        2 => bits as u32 & 0xffff,
+                        _ => bits as u32 & 0xff,
+                    };
                     let b32 = Self::gp32_name(&bridge);
                     self.state
                         .out
                         .emit_instr_imm_reg("    movl", lo as i64, &b32);
+                    let src = Self::gp32_name(&self.mask_bridge_reg());
                     self.state
-                        .emit_fmt(format_args!("    {} %{}, %{}", move_instr, b32, reg));
+                        .emit_fmt(format_args!("    {} %{}, %{}", move_instr, src, reg));
                 }
             }
         }
@@ -1297,35 +1372,100 @@ impl X86Codegen {
     fn store_mask_output(&mut self, op: &AsmOperand, ptr: &Value, all_output_regs: &[&str]) {
         let reg_bits = Self::mask_operand_width(&op.reg, op.operand_type);
         let move_instr = mask_gpr_move(reg_bits);
+        // For a one-byte operand the mask move must write exactly that byte.
+        // `kmovb` does (AVX512DQ); without it the byte leaves the mask file
+        // through a general register, because a `kmovw` memory store would
+        // write a second byte into the neighbouring object.
+        let exact = match mask_exact_move(reg_bits) {
+            Some("kmovb") if self.mask_byte_form() => Some("kmovb"),
+            Some("kmovb") => None,
+            other => other,
+        };
         if let Some(home) = Self::home_reg_name(self, ptr.0) {
             let dest = if reg_bits == 8 {
-                home
+                home.clone()
             } else {
-                Self::gp32_name(&home).to_string()
+                Self::gp32_name(&home)
             };
+            // A register destination cannot overrun, but a one-byte value in
+            // a general register must still be trimmed to its own width: the
+            // mask file hands back sixteen bits and the value above bit 7 is
+            // not part of it.
             self.state
                 .emit_fmt(format_args!("    {} %{}, %{}", move_instr, op.reg, dest));
+            // `kmovb` already leaves exactly one clean byte, and a wider
+            // operand has nothing to trim. Only a one-byte operand carried
+            // through the word form needs its low byte re-zeroed, because the
+            // mask file hands back sixteen bits.
+            if reg_bits == 1 && exact.is_none() {
+                let b8 = crate::backend::x86_common::reg_to_8l(&home).into_owned();
+                self.state
+                    .emit_fmt(format_args!("    movzbl %{}, %{}", b8, dest));
+            }
             return;
         }
         if let Some(slot) = self.state.get_slot(ptr.0) {
             if self.state.is_direct_slot(ptr.0) {
                 let sr = self.slot_ref(slot.0);
-                self.state
-                    .emit_fmt(format_args!("    {} %{}, {}", move_instr, op.reg, sr));
+                match exact {
+                    Some(exact) => {
+                        self.state
+                            .emit_fmt(format_args!("    {} %{}, {}", exact, op.reg, sr));
+                    }
+                    None => self.store_mask_byte(&sr, &op.reg, all_output_regs, None),
+                }
             } else {
                 // Promoted storage behind the slot: load the pointer first
-                // (a store may move the frame), then `kmov` through it.
+                // (a store may move the frame), then write through it.
                 let scratch = self.asm_output_scratch(all_output_regs, &op.reg);
                 self.state
                     .out
                     .emit_instr_rbp_reg("    movq", slot.0, &scratch);
-                self.state.emit_fmt(format_args!(
-                    "    {} %{}, (%{})",
-                    move_instr, op.reg, scratch
-                ));
+                match exact {
+                    Some(exact) => {
+                        self.state
+                            .emit_fmt(format_args!("    {} %{}, (%{})", exact, op.reg, scratch));
+                    }
+                    None => {
+                        let mem = format!("(%{})", scratch);
+                        self.store_mask_byte(&mem, &op.reg, all_output_regs, Some(&scratch));
+                    }
+                }
             }
             return;
         }
+        // Neither a home nor a slot: the result would be dropped on the
+        // floor and every later read of it would see stale data. Same
+        // refusal as the input side; nothing here may silently miscompile.
+        panic!(
+            "x86-64 codegen: mask output value {} has neither a register home \
+             nor a stack slot",
+            ptr.0
+        );
+    }
+
+    /// Write a one-byte mask output to `dst` without a byte mask-move: the
+    /// value leaves the mask file into a scratch general register and one
+    /// byte of that register is stored. The scratch is never an operand of
+    /// the statement, and never `dst_reg` -- when the destination is
+    /// `(%dst_reg)` that register holds the address, and a scratch that
+    /// aliased it would overwrite the pointer before it is used.
+    fn store_mask_byte(
+        &mut self,
+        dst: &str,
+        mask_reg: &str,
+        all_output_regs: &[&str],
+        dst_reg: Option<&str>,
+    ) {
+        let scratch = self.asm_output_scratch_excluding(all_output_regs, mask_reg, dst_reg);
+        let b32 = Self::gp32_name(&scratch);
+        // `reg_to_8l` cuts a 64-bit name; handing it the 32-bit spelling
+        // would produce `%r10db`. Derive the byte view from the 64-bit one.
+        let b8 = crate::backend::x86_common::reg_to_8l(&scratch).into_owned();
+        self.state
+            .emit_fmt(format_args!("    kmovw %{}, %{}", mask_reg, b32));
+        self.state
+            .emit_fmt(format_args!("    movb %{}, {}", b8, dst));
     }
 
     /// Width in bytes of the `kmov` for `reg`: the register's own class wins
@@ -1585,17 +1725,30 @@ impl X86Codegen {
     /// back to the legacy rcx/rdx pair (push/pop-protected) only if all safe
     /// registers are taken by outputs.
     fn asm_output_scratch(&self, all_output_regs: &[&str], reg: &str) -> String {
-        const SAFE: [&str; 6] = ["r10", "r11", "r8", "r9", "rsi", "rdi"];
+        self.asm_output_scratch_excluding(all_output_regs, reg, None)
+    }
+
+    /// [`Self::asm_output_scratch`], additionally refusing `taken` -- a
+    /// register that already holds something the caller still needs (the
+    /// address a byte store is about to write through).
+    fn asm_output_scratch_excluding(
+        &self,
+        all_output_regs: &[&str],
+        _reg: &str,
+        taken: Option<&str>,
+    ) -> String {
+        const SAFE: [&str; 8] = ["r10", "r11", "r8", "r9", "rsi", "rdi", "rcx", "rdx"];
+        let free = |cand: &str| !all_output_regs.contains(&cand) && taken != Some(cand);
         for cand in SAFE {
-            if !all_output_regs.contains(&cand) {
+            if free(cand) {
                 return cand.to_string();
             }
         }
-        if reg != "rcx" {
-            "rcx".to_string()
-        } else {
-            "rdx".to_string()
-        }
+        // Every general scratch the mask path may touch is spoken for. The
+        // mask register itself is still the source, so any name works as a
+        // carrier; `%r10` stays correct because the caller's `taken` was
+        // never in `SAFE` twice.
+        "r10".to_string()
     }
 
     /// Store an asm output register through a destination that has no stack

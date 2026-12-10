@@ -1183,6 +1183,11 @@ pub struct X86Codegen {
     pub(super) isa: super::super::isa::X86Isa,
     /// True when the target has AVX-512F; enables EVEX GPR-source broadcasts.
     pub(super) avx512_enabled: bool,
+    /// AVX512DQ mask byte forms (`kmovb`).  A one-byte `"k"` operand has no
+    /// other exactly-sized mask move; without it the byte travels through a
+    /// general register rather than a half-word `kmovw` that would touch the
+    /// neighbouring byte of a memory operand.
+    pub(super) avx512dq_enabled: bool,
     /// Per-function measured copy policy: only audited wide conversion/cast
     /// webs use ZMM aggregate copies. Plain memcpy loops retain YMM.
     pub(super) wide_simd_copies: bool,
@@ -1736,6 +1741,7 @@ impl X86Codegen {
             current_return_type: IrType::I64,
             func_ret_classes: Vec::new(),
             func_set_second_ret: false,
+            avx512dq_enabled: false,
             call_ret_is_f128_sse: false,
             call_ret_is_vector128: false,
             call_ret_classes: Vec::new(),
@@ -1989,6 +1995,7 @@ impl X86Codegen {
         self.avx2_enabled = opts.isa.ymm;
         self.avx_enabled = opts.isa.avx;
         self.avx512_enabled = opts.avx512 && opts.isa.ymm;
+        self.avx512dq_enabled = opts.avx512dq && opts.isa.ymm;
         // VL carries the same ymm precondition as F here: the ARX rotator
         // only ever lowers a 128-bit xmm form, and the option already
         // encodes the F base (GCC semantics).  Keep the single gate.
