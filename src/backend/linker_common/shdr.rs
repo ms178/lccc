@@ -488,6 +488,37 @@ impl<'a> SectionLookup<'a> {
     }
 }
 
+/// "This output section emits no section header": collected away, or placed
+/// by a rule that emits no header of its own.
+///
+/// A dense output-section -> header-index table is a `Vec<u16>`, not a hash
+/// map, because the key space is `0..output_sections.len()` and the table is
+/// probed once per emitted symbol. `SHN_UNDEF` (0) can never be an entry, and
+/// ELF's 16-bit `e_shnum` cannot encode 65535 headers anyway, so `u16::MAX`
+/// is an unambiguous "absent".
+pub const HDR_NOT_EMITTED: u16 = u16::MAX;
+
+/// Section-header index for output section `oi`, or `None` when it emits no
+/// header. Bounds-checked: callers index with an output-section index taken
+/// from the section map, which outlives sections that were collected away.
+#[inline]
+pub fn emitted_hdr(table: &[u16], oi: usize) -> Option<u16> {
+    match table.get(oi).copied() {
+        Some(h) if h != HDR_NOT_EMITTED => Some(h),
+        _ => None,
+    }
+}
+
+/// The present entries of an `emitted_hdr` table, in output-section order.
+/// Used where an answer depends on section *addresses* rather than on the
+/// symbol's own section — "which header holds this address".
+pub fn output_headers(table: &[u16]) -> impl Iterator<Item = (usize, u16)> + '_ {
+    table
+        .iter()
+        .enumerate()
+        .filter_map(|(oi, &h)| (h != HDR_NOT_EMITTED).then_some((oi, h)))
+}
+
 /// The section a symbol at address `value` belongs to, by name, for a single
 /// query. Callers resolving many symbols build a [`SectionLookup`] once.
 pub fn section_of(headers: &[ShdrSpec], value: u64, tls: bool) -> SymSection {
