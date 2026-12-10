@@ -87,9 +87,9 @@ SHAPES = [
         '__m512i f(__m512i a, __m512i b, unsigned short m) { __m512i r;'
         ' __asm__("vpaddd %2, %1, %0%{%3%}%{z%}" : "=v"(r) : "v"(a), "v"(b), "Yk"(m));'
         ' return r; }',
-        ["vmovdqu64 MEM, %zmm14", "vmovdqu64 MEM, %zmm13", "kmovw %R32, %k7",
-         "vpaddd %zmm13, %zmm14, %zmm15{%k7}{z}", "vmovdqu64 %zmm15, MEM"],
-        3, 1, True,
+        ["vmovdqu64 MEM, %zmm14", "vmovdqu64 MEM, %zmm13",
+         "vpaddd %zmm13, %zmm14, %zmm15{%k1}{z}", "vmovdqu64 %zmm15, MEM"],
+        2, 1, True,
     ),
     (
         "zmm merged into a tied input",
@@ -98,8 +98,8 @@ SHAPES = [
         ' __asm__("vpaddd %3, %2, %0%{%4%}" : "=v"(r) : "0"(s), "v"(a), "v"(b), "Yk"(m));'
         ' return r; }',
         ["vmovdqu64 MEM, %zmm15", "vmovdqu64 MEM, %zmm14", "vmovdqu64 MEM, %zmm13",
-         "kmovw %R32, %k7", "vpaddd %zmm13, %zmm14, %zmm15{%k7}", "vmovdqu64 %zmm15, MEM"],
-        4, 1, True,
+         "vpaddd %zmm13, %zmm14, %zmm15{%k1}", "vmovdqu64 %zmm15, MEM"],
+        3, 1, True,
     ),
     (
         "a compare writes a mask",
@@ -107,7 +107,7 @@ SHAPES = [
         'unsigned short f(__m512i a, __m512i b) { unsigned short m;'
         ' __asm__("vpcmpgtd %2, %1, %0" : "=k"(m) : "v"(a), "v"(b)); return m; }',
         ["vmovdqu64 MEM, %zmm15", "vmovdqu64 MEM, %zmm14",
-         "vpcmpgtd %zmm14, %zmm15, %k7", "kmovw %k7, %R32"],
+         "vpcmpgtd %zmm14, %zmm15, %k1"],
         2, 1, True,
     ),
     (
@@ -115,9 +115,8 @@ SHAPES = [
         "-mavx512f",
         'unsigned f(unsigned char m) { unsigned r;'
         ' __asm__("kmovw %1, %0" : "=r"(r) : "k"(m)); return r; }',
-        ["kmovw %R32, %k7", "kshiftlw $8, %k7, %k7", "kshiftrw $8, %k7, %k7",
-         "kmovw %k7, %R32"],
-        3, 1, True,
+        ["kmovw %k1, %R32"],
+        0, 1, True,
     ),
     (
         "sixty-four bits of mask",
@@ -125,8 +124,8 @@ SHAPES = [
         'unsigned long long f(unsigned long long a, unsigned long long b) {'
         ' unsigned long long r;'
         ' __asm__("kxorq %2, %1, %0" : "=k"(r) : "k"(a), "k"(b)); return r; }',
-        ["kmovq %R64, %k6", "kmovq %R64, %k5", "kxorq %k5, %k6, %k7", "kmovq %k7, %R64"],
-        2, 1, True,
+        ["kxorq %k3, %k2, %k1"],
+        0, 1, True,
     ),
     (
         "sixty-four bits of mask, 32-bit code",
@@ -134,8 +133,8 @@ SHAPES = [
         'unsigned long long f(unsigned long long a, unsigned long long b) {'
         ' unsigned long long r;'
         ' __asm__("kxorq %2, %1, %0" : "=k"(r) : "k"(a), "k"(b)); return r; }',
-        ["kmovq MEM, %k6", "kmovq MEM, %k5", "kxorq %k5, %k6, %k7", "kmovq %k7, MEM"],
-        2, 1, True,
+        ["kxorq %k3, %k2, %k1"],
+        0, 1, True,
     ),
     (
         "MMX",

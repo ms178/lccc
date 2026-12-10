@@ -236,10 +236,26 @@ pub(super) fn classify(
         _ => None,
     };
     // A mask operand the target's own back end allocates: nothing to rewrite.
-    // Its `"k"` is satisfied in place, so neither the "inconsistent" check
-    // below nor a synthesized round trip applies.
+    // Its `"k"` is satisfied in place, so no synthesized round trip applies --
+    // but the operand still has to be something the mask file can hold. A
+    // mask register is 64 bits of bits: an integer of 1, 2, 4 or 8 bytes, or
+    // a pointer, fits. `"k"(double)`, `"k"(__int128)` and `"k"(__m128i)` do
+    // not, and GCC refuses all three with "inconsistent operand constraints
+    // in an 'asm'"; accepting them printed a mask register where the template
+    // expected a floating or vector one.
     if found.mask && native_mask {
-        return Ok(None);
+        // Reaching here means no general and no `xmm` register was offered
+        // (the check above returned for those), so the mask file is the only
+        // class left. It holds a 64-bit integer and nothing else.
+        if matches!(integer, Some(1 | 2 | 4 | 8)) {
+            return Ok(None);
+        }
+        // A memory alternative still serves a wide or floating operand, as
+        // it does for every other class.
+        if found.memory {
+            return Ok(None);
+        }
+        return Err(Inconsistent);
     }
     match (in_mask.or(in_mmx), found.memory) {
         // A mask beside memory is the back ends': they take the memory.
@@ -253,6 +269,30 @@ pub(super) fn classify(
 
 /// The register a register variable of a wide vector names, for
 /// [`AsmOperandView::fixed`]: `xmm`, `ymm` or `zmm` and a number.
+/// Whether a register variable's name asks for a mask register: `k0`..`k7`
+/// bare or `%`-prefixed.
+///
+/// A mask operand is allocated from the emitter's own pool, so a variable
+/// pinned to a particular one cannot be honoured. GCC refuses the program in
+/// those words; this predictor lets the lowering refuse it too, before any
+/// back end would have to decide what to do with it.
+pub(super) fn is_mask_register_name(name: &str) -> bool {
+    let name = name.trim_start_matches('%');
+    let Some(digits) = name.strip_prefix('k') else {
+        return false;
+    };
+    !digits.is_empty() && digits.len() == 1 && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether a register variable's name asks for an MMX register: `mm0`..`mm7`.
+pub(super) fn is_mmx_register_name(name: &str) -> bool {
+    let name = name.trim_start_matches('%');
+    let Some(digits) = name.strip_prefix("mm") else {
+        return false;
+    };
+    !digits.is_empty() && digits.len() == 1 && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
 pub(super) fn sse_register_number(name: &str) -> Option<u8> {
     let name = name.trim_start_matches('%');
     let digits = ["xmm", "ymm", "zmm"].iter().find_map(|prefix| {

@@ -1200,9 +1200,24 @@ fn mask_type_bytes(ty: IrType) -> u32 {
 impl X86Codegen {
     /// The 32-bit spelling of a general register name (`%rax` -> `rax`).
     fn gp32_name(reg: &str) -> String {
-        crate::backend::inline_asm::x86_gpr32_of_name(reg)
-            .map(|s| s.trim_start_matches('%').to_string())
-            .unwrap_or_else(|| reg.trim_start_matches('%').to_string())
+        let bare = reg.trim_start_matches('%');
+        if let Some(name) = crate::backend::inline_asm::x86_gpr32_of_name(bare) {
+            return name.to_string();
+        }
+        // The extended file: `%r8`..`%r15` and their `d`/`w`/`b` views have
+        // no entry in the table above, which covers the eight classic names
+        // only. Cutting the view suffix is what makes `%r11w` its own 32-bit
+        // name `%r11d` -- the spelling every 32-bit `kmov` wants.
+        if let Some(stem) = bare.strip_prefix('r') {
+            // `%r11d`/`%r11w`/`%r11b` all answer `%r11d`; `%r11` itself does
+            // too, which is the form the allocator hands out for a 64-bit
+            // operand.
+            let digits = stem.strip_suffix(['d', 'w', 'b']).unwrap_or(stem);
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                return format!("r{}d", digits);
+            }
+        }
+        bare.to_string()
     }
 
     /// The `kmov` that carries an operand of `ty`'s width, judged by the

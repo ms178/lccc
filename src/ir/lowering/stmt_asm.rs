@@ -79,7 +79,8 @@ impl Lowerer {
         leaves_by_label: bool,
     ) -> Result<Option<PinnedAsm>, String> {
         use super::x86_asm_registers::{
-            Action, AsmOperandView, Pinned, classify, rewrite, sse_register_number,
+            Action, AsmOperandView, Pinned, classify, is_mask_register_name, is_mmx_register_name,
+            rewrite, sse_register_number,
         };
         use crate::common::types::CType;
 
@@ -99,10 +100,32 @@ impl Lowerer {
             let native_mask = matches!(self.target, Target::X86_64 | Target::I686);
             let action = classify(&operand.constraint, vector, integer, native_mask)
                 .map_err(|_| "inconsistent operand constraints in an 'asm'".to_string())?;
-            let register_variable = match (&operand.expr, action) {
-                (Expr::Identifier(name, _), Some(_)) => self.get_asm_register(name),
+            // The variable's fixed register, whether or not this module
+            // rewrites the operand: a mask or MMX request cannot be honoured
+            // by any back end here, and on the x86 targets the mask class
+            // comes back native (`action` is `None`), so the lookup must not
+            // be gated on the action.
+            let pinned_register = match &operand.expr {
+                Expr::Identifier(name, _) => self.get_asm_register(name),
                 _ => None,
             };
+            let register_variable = match action {
+                Some(_) => pinned_register.clone(),
+                None => None,
+            };
+            // A register variable pinned to a mask or MMX register cannot be
+            // honoured: the x86 back ends take those from their own pools,
+            // which the allocator never homes a variable in. GCC refuses the
+            // program, and so does this -- before the class is even decided,
+            // because on the x86 targets the mask class comes back native
+            // (`Action::None`) and would otherwise slip through silently.
+            if let Some(register) = &pinned_register
+                && (is_mask_register_name(register) || is_mmx_register_name(register))
+            {
+                return Err(format!(
+                    "'asm' operand {at}: a register variable cannot be a mask or MMX operand"
+                ));
+            }
             let fixed = match (action, &register_variable) {
                 (Some(Action::Pin(class) | Action::MemoryOrPin(class)), Some(register)) => {
                     match class {
