@@ -119,6 +119,7 @@ PROBES: dict[str, tuple[str, str]] = {
     "probe-Og-debug-opt": ("macro-contains", "#define __OPTIMIZE__ 1"),
     "probe-pedantic-inert": ("no-delta", ""),
     "probe-nullptr-checks-inert": ("no-delta", ""),
+    "probe-static-pie": ("no-delta", ""),
     # `needle` is the tail callee's symbol name; how it is spelled in the
     # assembly and which mnemonics bracket it are per-driver, because the
     # ledger is executed against all four arch drivers (see SIBCALL_SHAPES).

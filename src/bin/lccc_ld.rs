@@ -1306,12 +1306,12 @@ fn run(args: &[String]) -> Result<(), String> {
     // ------------------------------------------------------------------
     // Mode 3: standard userspace link across x86-64, i386, AArch64, RISC-V.
     // ------------------------------------------------------------------
-    // -static-pie is valid when --no-dynamic-linker is explicitly set
-    // (the caller knows no PT_INTERP is wanted).
-    if is_pie && is_static && !no_dynamic_linker {
-        return Err("-static-pie requires --no-dynamic-linker: lccc-ld cannot \
-             emit a static PIE executable without PT_INTERP"
-            .to_string());
+    // -static -pie implies --no-dynamic-linker: a static PIE executable has
+    // no PT_INTERP (there is no dynamic linker to invoke at startup).  The
+    // caller need not pass --no-dynamic-linker explicitly; lccc-ld derives it
+    // from the -static -pie combination, matching gcc/ld.bfd behaviour.
+    if is_pie && is_static {
+        no_dynamic_linker = true;
     }
     let default_dirs: &[&str] = if args.iter().any(|a| a == "-nostdlib") {
         &[]

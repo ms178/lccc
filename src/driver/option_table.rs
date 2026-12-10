@@ -231,7 +231,7 @@ pub(super) const CONTRACTS: &[Contract] = &[
         spelling: "-static-pie",
         class: Class::Implemented,
         rationale: "Static PIE emits rcrt1.o + crtbeginT.o/crtend.o with -static -pie --no-dynamic-linker -z text (MB-04).",
-        probe_id: None,
+        probe_id: Some("probe-static-pie"),
     },
     Contract {
         spelling: "-pedantic",

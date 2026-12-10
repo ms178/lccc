@@ -8441,20 +8441,20 @@ def _crossarch_gnu_hash_relro_test(args, oracles):
                   % seen)
 
 
-def _static_pie_refusal_test(args, oracles):
-    """-static-pie must be refused with a diagnostic, not linked into a SIGSEGV.
+def _static_pie_support_test(args, oracles):
+    """-static-pie must produce a runnable ET_DYN executable without PT_INTERP.
 
-    lccc-ld has no position-independent static emitter: it used to write the
-    image anyway and the program died in the CRT self-relocation.  A linker that
-    cannot honour a request has to say so at link time.
+    MB-04: lccc-ld implements -static -pie --no-dynamic-linker -z text.
+    The linker derives --no-dynamic-linker from the -static -pie combination,
+    so the caller need not pass it explicitly (matching gcc/ld.bfd).
     """
-    name = "static_pie_refused"
+    name = "static_pie_supported"
     lccc_ld = os.path.join(os.path.dirname(args.lccc), "lccc-ld")
     if not os.path.exists(lccc_ld):
         return Result(name, "SKIP", "no lccc-ld")
     with tempfile.TemporaryDirectory() as td:
         with open(os.path.join(td, "a.c"), "w") as f:
-            f.write('#include <stdio.h>\nint main(void){ printf("ok\\n"); return 0; }\n')
+            f.write('#include <stdio.h>\nint main(void){ printf("ok\\n"); return 42; }\n')
         r = sh([CC, "-c", "-O1", "a.c"], cwd=td)
         if r.returncode != 0:
             return Result(name, "SKIP", "fixture compile failed")
@@ -8462,19 +8462,14 @@ def _static_pie_refusal_test(args, oracles):
         out = os.path.join(td, "a.out")
         r = sh([CC, "-B" + shim, "-static-pie", "a.o", "-o", out], cwd=td)
         err = r.stderr.decode(errors="replace")
-        if r.returncode == 0:
-            # If it links it must also run: the old behaviour linked and then
-            # SIGSEGVed, which is strictly worse than refusing.
-            code, _ = run_bin(out, [], td)
-            if code != 0:
-                return Result(name, "FAIL",
-                              "linked a -static-pie image that fails at runtime "
-                              "(rc=%s); it must refuse at link time" % code)
-            return Result(name, "PASS", "supported and runs")
-        if "static-pie" not in err and "position-independent" not in err:
+        if r.returncode != 0:
             return Result(name, "FAIL",
-                          "refused without an explanatory diagnostic")
-        return Result(name, "PASS", "refused with a diagnostic")
+                          "-static-pie link failed (rc=%s): %s" % (r.returncode, err))
+        code, _ = run_bin(out, [], td)
+        if code != 42:
+            return Result(name, "FAIL",
+                          "static-pie binary exit %d, expected 42" % code)
+        return Result(name, "PASS", "static-pie links and runs correctly")
 
 
 def _dyn_init_fini_shared_test(args, oracles):
@@ -14296,7 +14291,7 @@ def _registry(args, oracles):
         one("note_run_oracle_contract", _note_run_oracle_test, "notes"),
         one("gnu_hash_sizing", _gnu_hash_sizing_test, "dynamic"),
         one("crossarch_gnu_hash_relro", _crossarch_gnu_hash_relro_test, "dynamic"),
-        one("static_pie_refused", _static_pie_refusal_test, "driver"),
+        one("static_pie_supported", _static_pie_support_test, "driver"),
         one("emit_relocs_warns_when_unimplemented", _emit_relocs_warns_test, "kernel"),
         one("kernel_no_warn_rwx_under_fatal_warnings", _kernel_no_warn_rwx_test, "kernel"),
         one("warn_common_fatal_order", _warn_common_fatal_order_test, "diagnostics"),
