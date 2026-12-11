@@ -73,6 +73,63 @@ impl I686Codegen {
     /// recognised here keeps the GOT. Getting this wrong in the permissive
     /// direction produces a wild %ebx dereference, so the failure mode must be
     /// "one wasted register", never "wrong address".
+    /// Whether an inline-asm statement can reach the GOT from 32-bit code.
+    ///
+    /// Only reached in PIC mode: without a PIC compilation `function_needs_got`
+    /// has already answered, because the linker resolves an absolute
+    /// relocation directly. The question is therefore exactly "does this
+    /// template address something through `%ebx`?", and the answer biases
+    /// towards *yes*: a wrong `false` here is a jump through a garbage
+    /// register, while a wrong `true` costs the thunk and a live `%ebx`.
+    ///
+    /// The spellings that reach the GOT are the assembler's own:
+    /// `@GOT`/`@GOTOFF`/`@GOTPCREL`/`@PLT`/`@TLS*` and
+    /// `_GLOBAL_OFFSET_TABLE_` named outright, a `call`/`jmp` to a symbol
+    /// (relaxed into a PLT stub that does `jmp *name@GOT(%ebx)`), and a
+    /// symbol operand, which the emitter materializes as an address.
+    fn asm_template_can_reach_got(
+        template: &str,
+        inputs: &[(String, crate::ir::reexports::Operand, Option<String>)],
+        input_symbols: &[Option<String>],
+    ) -> bool {
+        const MARKERS: [&str; 6] = [
+            "@GOT",
+            "@PLT",
+            "@GOTOFF",
+            "@GOTPCREL",
+            "@TLS",
+            "_GLOBAL_OFFSET_TABLE_",
+        ];
+        let upper = template.to_ascii_uppercase();
+        if MARKERS.iter().any(|marker| upper.contains(marker)) {
+            return true;
+        }
+        // A call or branch the assembler will relax. `call *%reg` and
+        // `call *off(%ebp)` are already-resolved targets and stay out,
+        // as does an immediate.
+        for line in template.split(['\n', ';']) {
+            let mut words = line.split_whitespace();
+            let Some(op) = words.next() else { continue };
+            // GCC emits the optional operand-size suffix on its own.
+            let mnemonic = op.trim_end_matches(['l', 'q', 'w']);
+            if !matches!(mnemonic, "call" | "jmp") {
+                continue;
+            }
+            let Some(target) = words.next() else { continue };
+            if !target.starts_with(['*', '%', '$']) {
+                return true;
+            }
+        }
+        // A symbol operand is printed as an address. `i`/`n`-class
+        // constraints print the *name* as an immediate, which the linker
+        // fixes up without a base, so those do not count. An absent
+        // `input_symbols` entry is treated as unknown and therefore yes.
+        inputs.iter().enumerate().any(|(i, (constraint, _, _))| {
+            input_symbols.get(i).map(Option::is_some).unwrap_or(true)
+                && !crate::backend::inline_asm::constraint_is_immediate_only(constraint)
+        })
+    }
+
     fn function_needs_got(&self, func: &IrFunction) -> bool {
         use crate::ir::reexports::{Instruction, Terminator};
         if !self.state.pic_mode {
@@ -111,8 +168,29 @@ impl I686Codegen {
                                 == crate::common::tls::TlsModel::LocalExec => {}
                     Instruction::GlobalAddr { .. }
                     | Instruction::LabelAddr { .. }
-                    | Instruction::InlineAsm { .. }
                     | Instruction::InitTrampoline { .. } => return true,
+                    // An asm statement is a GOT consumer only when it can
+                    // reach one. The conservative answer (every statement
+                    // does) cost every function that contained an `asm` the
+                    // `get_pc_thunk.bx` prologue plus a live `%ebx` -- twelve
+                    // instructions of setup around a single `addl`, measured
+                    // against GCC 16.2 on `/tmp/t7.c`. A template reaches the
+                    // GOT only by naming it (`@GOT`, `@PLT`, `@GOTOFF`,
+                    // `@GOTPCREL`, `_GLOBAL_OFFSET_TABLE_`) or by carrying a
+                    // `call` the assembler will relax through a PLT stub, or
+                    // by a symbol operand that is itself a global address.
+                    // Anything else is self-contained arithmetic on operands
+                    // the emitter has already placed, and needs no base.
+                    Instruction::InlineAsm {
+                        template,
+                        inputs,
+                        input_symbols,
+                        ..
+                    } => {
+                        if Self::asm_template_can_reach_got(template, inputs, input_symbols) {
+                            return true;
+                        }
+                    }
                     // A `call sym@PLT` is the i386 PSABI's OTHER consumer of
                     // %ebx: the lazy-binding PLT stub is
                     //     jmp *name@GOT(%ebx); push $reloc; jmp .plt0
@@ -793,6 +871,7 @@ impl I686Codegen {
         let mut space = space + conflict_params.len() as i64 * 4;
         space = self.allocate_static_chain_homes(func, space);
         space = self.allocate_got_home(func, space);
+        space = self.allocate_mask_scratch_dump(func, space);
         self.vector_ret_buffer_bytes = crate::backend::call_abi::hidden_vector_return_bytes(
             func.uses_sret,
             &func.ret_eightbyte_classes,
@@ -844,6 +923,60 @@ impl I686Codegen {
             self.got_home_slot = Some(StackSlot(-space));
         }
         space
+    }
+
+    /// One 8-byte frame slot per function that has an AVX-512 `"k"` operand.
+    ///
+    /// It is the transfer buffer between a masked operand and the general
+    /// purpose world. The mask file has a memory form for every width, so a
+    /// value that is ALREADY in memory (`kmovw 4(%esp), %k1`) or already in a
+    /// slot (`kmovq (%eax), %k0`) costs exactly one instruction and never
+    /// touches this. The buffer exists for the two shapes that have no direct
+    /// memory operand -- a constant, and a value living in a register home --
+    /// and one dump serves every such operand in every statement of the
+    /// function, so its cost is one slot (never touched unless a constant or
+    /// a register home is actually moved across).
+    fn allocate_mask_scratch_dump(&mut self, func: &IrFunction, mut space: i64) -> i64 {
+        self.asm_mask_scratch_dump = None;
+        if func.blocks.iter().any(|block| {
+            block.instructions.iter().any(|inst| {
+                matches!(inst, Instruction::InlineAsm { outputs, inputs, .. }
+                    if self.mask_operand_present(outputs, inputs))
+            })
+        }) {
+            // A full 16 bytes, taken from the frame and rounded up so both
+            // 8-byte halves of the buffer stay inside it. The buffer is
+            // read and written with `movl`/`kmovw`/`kmovd`, never with an
+            // aligned vector access, so its own alignment is irrelevant --
+            // what matters is that both dwords belong to the frame and not
+            // to a neighbouring object.
+            space = (space + 15) & !15;
+            space += 16;
+            self.asm_mask_scratch_dump = Some(crate::backend::state::StackSlot(-space));
+        }
+        space
+    }
+
+    /// Whether any operand of the statement is an AVX-512 mask operand:
+    /// the `"k"`/`"Yk"` class, read from the constraint exactly as the
+    /// back end's classifier reads it.
+    fn mask_operand_present(
+        &self,
+        outputs: &[(String, crate::ir::reexports::Value, Option<String>)],
+        inputs: &[(String, crate::ir::reexports::Operand, Option<String>)],
+    ) -> bool {
+        outputs
+            .iter()
+            .map(|(constraint, ..)| constraint)
+            .chain(inputs.iter().map(|(constraint, ..)| constraint))
+            .any(|constraint| {
+                matches!(
+                    <Self as crate::backend::inline_asm::InlineAsmEmitter>::classify_constraint(
+                        self, constraint
+                    ),
+                    crate::backend::inline_asm::AsmOperandKind::MaskReg
+                )
+            })
     }
 
     /// Keep chain storage layout separate from general value-slot allocation.

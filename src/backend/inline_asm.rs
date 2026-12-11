@@ -49,6 +49,21 @@ pub enum AsmOperandKind {
     /// Used when the asm template uses the %h modifier to access the
     /// second byte (bits 8-15) of the register.
     QReg,
+    /// AVX-512 opmask register (x86 "k" / "Yk" constraint).
+    ///
+    /// The mask file is its own register class: `k0`-`k7` are addressed by a
+    /// three-bit field that a general register is not, and the two pools must
+    /// not be crossed. The i686 back end used to classify `"k"` as an ordinary
+    /// `GpReg`, so a statement with more mask operands than the six-register
+    /// i386 general pool silently handed the same GP register to two distinct
+    /// operands: measured on a 4-output + 3-input `"k"` statement, the second
+    /// and third inputs both received `%ecx` and the first output overwrote
+    /// one of them before the body ran, so the `%5`/`%6` references in the
+    /// template read a single value (tests/regression/asm_mask_register_
+    /// operands_i686.c caught this as `FAIL all_seven: 3a92, expected a56a`).
+    /// x86-64 never had the bug only because its general pool is twice as
+    /// wide, which is luck, not a guarantee.
+    MaskReg,
 }
 
 /// The register width an `asm` template prints an operand through.
@@ -1185,6 +1200,11 @@ fn classify_all_operands(
         // is emitted as $value instead of loaded into a register. Only do this when
         // the constraint actually contains an immediate alternative character AND the
         // constant value fits the range of that immediate constraint.
+        // A mask operand is never an immediate: `"k"` names the opmask file
+        // and nothing else, so the value has to reach it through a register
+        // (`kmovw %reg, %k`). `"k"` is not one of the immediate-alternative
+        // letters, so `constant_fits_immediate` would refuse the promotion
+        // anyway; this spells out the invariant the value kinds rest on.
         if matches!(op.kind, AsmOperandKind::GpReg | AsmOperandKind::QReg) {
             if let Operand::Const(c) = val {
                 if let Some(v) = c.to_i64() {
@@ -1562,6 +1582,11 @@ fn assign_one_scratch(
                             AsmOperandKind::QReg => {
                                 matches!(home.as_str(), "rax" | "rcx" | "rdx" | "rbx")
                             }
+                            // A general register home can never be the
+                            // answer for a mask operand: the file is not
+                            // addressable by a GP name, so the value has to
+                            // be moved across with `kmov`.
+                            AsmOperandKind::MaskReg => false,
                             _ => false,
                         };
                         let home_canonical = x86_normalize_reg_to_64bit(&home);
@@ -1615,7 +1640,35 @@ fn assign_one_scratch(
                 }
             } else {
                 let assigned = if reg.is_empty() {
-                    emitter.fallback_scratch_reg(&kind_clone)
+                    // A mask operand has no memory alternative and no second
+                    // file to fall back to: `"k"` names exactly one register
+                    // class, so a statement with more `k` operands than the
+                    // file has registers cannot be given distinct ones.
+                    // Substituting a register some other operand already
+                    // holds is exactly the collision the mask class exists to
+                    // remove (i686 used to print `%ecx` on both sides of a
+                    // `kand`), so the extra operand is instead treated as
+                    // memory: `setup_memory_fallback` addresses its own
+                    // object, which is a valid `k` source at every width, and
+                    // the template sees a memory operand where it asked for a
+                    // register -- a build error out of the assembler rather
+                    // than silent wrong code. The parser rejects such a
+                    // statement first with GCC's "impossible constraints"
+                    // wording, so a valid program never gets here.
+                    if matches!(kind_clone, AsmOperandKind::MaskReg) {
+                        let val = if i < outputs.len() {
+                            Operand::Value(outputs[i].1)
+                        } else {
+                            inputs[i - outputs.len()].1
+                        };
+                        emitter.setup_memory_fallback(&mut operands[i], &val);
+                        operands[i].kind = AsmOperandKind::Memory;
+                        // The memory form needs no register of its own, so
+                        // the assignment below is skipped for it.
+                        String::new()
+                    } else {
+                        emitter.fallback_scratch_reg(&kind_clone)
+                    }
                 } else {
                     reg
                 };
@@ -2001,6 +2054,20 @@ pub(crate) fn x86_normalize_reg_to_64bit(name: &str) -> Option<Cow<'static, str>
             }
         }
     }
+}
+
+/// Whether a (prefix-stripped) constraint names the AVX-512 mask file --
+/// `"k"` or the `"Yk"` spelling -- rather than the general register file.
+///
+/// One predicate for all three x86 back ends and for the stack-layout
+/// demand scan, so that "does this operand cost a general register?" has a
+/// single answer. A mask operand is printed as `%k1`..`%k7`: it consumes no
+/// GPR at all, which is why the scan must not charge it one, and why the
+/// classifiers must not fall through to `GpReg`.
+pub(crate) fn x86_mask_constraint(c: &str) -> bool {
+    // A `#` starts a GCC constraint comment; its letters are ignored.
+    let c = c.split('#').next().unwrap_or(c);
+    c == "k" || c == "Yk" || (!c.is_empty() && c.chars().all(|ch| ch == 'k' || ch == 'Y'))
 }
 
 /// The IA-32 general register a name designates, by its 32-bit name: `bl`,

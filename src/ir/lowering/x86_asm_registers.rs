@@ -176,9 +176,10 @@ fn offers(constraint: &str) -> Offers {
 /// classes, and what to do with it.
 ///
 /// `vector` is the size of a vector type in bytes, `integer` the size of
-/// an integer or pointer type. A constraint that offers a class the back
-/// ends handle for this type (a general register for a mask or 64 bits)
-/// is left to them: `Ok(None)`.
+/// an integer or pointer type, and `native_mask` says whether the target's
+/// back end has an opmask register file of its own. A constraint that offers
+/// a class the back ends handle for this type (a general register for 64
+/// bits) is left to them: `Ok(None)`.
 ///
 /// Which types a class holds is GCC 16.2's, measured: a mask register an
 /// integer or a pointer of up to 64 bits; an MMX register 32 or 64 bits
@@ -187,6 +188,7 @@ pub(super) fn classify(
     constraint: &str,
     vector: Option<usize>,
     integer: Option<usize>,
+    native_mask: bool,
 ) -> Result<Option<Action>, Inconsistent> {
     if class_letters(constraint).starts_with('{') {
         // A register by name: the program's choice.
@@ -212,8 +214,18 @@ pub(super) fn classify(
         // The back ends take the general or the `xmm` register.
         return Ok(None);
     }
+    // Both x86 back ends allocate an opmask operand in the mask file itself
+    // (`AsmOperandKind::MaskReg`), so the round trip through a general
+    // register this module used to synthesize is no longer written: on i686
+    // it needed one general register per mask operand out of a six-register
+    // pool, and a 4-output + 3-input `"k"` statement overflowed it, at which
+    // point two inputs were handed the same register (measured:
+    // `tests/regression/asm_mask_register_operands_i686.c` printed
+    // `FAIL all_seven: 3a92, expected a56a`). Leaving the operand alone is
+    // both shorter and correct: the back end's `kmov` moves exactly the
+    // operand's width, and a constant is materialized by the back end.
     let in_mask = match (vector, integer) {
-        (None, Some(bytes @ (1 | 2 | 4 | 8))) if found.mask => {
+        (None, Some(bytes @ (1 | 2 | 4 | 8))) if found.mask && !native_mask => {
             Some(Pinned::Mask { bytes: bytes as u8 })
         }
         _ => None,
@@ -223,6 +235,28 @@ pub(super) fn classify(
         (None, Some(bytes @ (4 | 8))) if found.mmx => Some(Pinned::Mmx { bytes: bytes as u8 }),
         _ => None,
     };
+    // A mask operand the target's own back end allocates: nothing to rewrite.
+    // Its `"k"` is satisfied in place, so no synthesized round trip applies --
+    // but the operand still has to be something the mask file can hold. A
+    // mask register is 64 bits of bits: an integer of 1, 2, 4 or 8 bytes, or
+    // a pointer, fits. `"k"(double)`, `"k"(__int128)` and `"k"(__m128i)` do
+    // not, and GCC refuses all three with "inconsistent operand constraints
+    // in an 'asm'"; accepting them printed a mask register where the template
+    // expected a floating or vector one.
+    if found.mask && native_mask {
+        // Reaching here means no general and no `xmm` register was offered
+        // (the check above returned for those), so the mask file is the only
+        // class left. It holds a 64-bit integer and nothing else.
+        if matches!(integer, Some(1 | 2 | 4 | 8)) {
+            return Ok(None);
+        }
+        // A memory alternative still serves a wide or floating operand, as
+        // it does for every other class.
+        if found.memory {
+            return Ok(None);
+        }
+        return Err(Inconsistent);
+    }
     match (in_mask.or(in_mmx), found.memory) {
         // A mask beside memory is the back ends': they take the memory.
         (Some(Pinned::Mask { .. }), true) => Ok(None),
@@ -235,6 +269,30 @@ pub(super) fn classify(
 
 /// The register a register variable of a wide vector names, for
 /// [`AsmOperandView::fixed`]: `xmm`, `ymm` or `zmm` and a number.
+/// Whether a register variable's name asks for a mask register: `k0`..`k7`
+/// bare or `%`-prefixed.
+///
+/// A mask operand is allocated from the emitter's own pool, so a variable
+/// pinned to a particular one cannot be honoured. GCC refuses the program in
+/// those words; this predictor lets the lowering refuse it too, before any
+/// back end would have to decide what to do with it.
+pub(super) fn is_mask_register_name(name: &str) -> bool {
+    let name = name.trim_start_matches('%');
+    let Some(digits) = name.strip_prefix('k') else {
+        return false;
+    };
+    !digits.is_empty() && digits.len() == 1 && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether a register variable's name asks for an MMX register: `mm0`..`mm7`.
+pub(super) fn is_mmx_register_name(name: &str) -> bool {
+    let name = name.trim_start_matches('%');
+    let Some(digits) = name.strip_prefix("mm") else {
+        return false;
+    };
+    !digits.is_empty() && digits.len() == 1 && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
 pub(super) fn sse_register_number(name: &str) -> Option<u8> {
     let name = name.trim_start_matches('%');
     let digits = ["xmm", "ymm", "zmm"].iter().find_map(|prefix| {
@@ -716,31 +774,35 @@ mod tests {
     fn a_wide_vector_under_an_sse_class_is_pinned() {
         for constraint in ["x", "=x", "+x", "v", "=&v", "Yz", "Yv", "%x", "x#comment"] {
             assert_eq!(
-                classify(constraint, Some(32), None),
+                classify(constraint, Some(32), None, false),
                 Ok(wide(32)),
                 "{constraint}"
             );
             assert_eq!(
-                classify(constraint, Some(64), None),
+                classify(constraint, Some(64), None, false),
                 Ok(wide(64)),
                 "{constraint}"
             );
             // 128 bits and less are the back ends' own.
             assert_eq!(
-                classify(constraint, Some(16), None),
+                classify(constraint, Some(16), None, false),
                 Ok(None),
                 "{constraint}"
             );
             assert_eq!(
-                classify(constraint, None, Some(8)),
+                classify(constraint, None, Some(8), false),
                 Ok(None),
                 "{constraint}"
             );
-            assert_eq!(classify(constraint, None, None), Ok(None), "{constraint}");
+            assert_eq!(
+                classify(constraint, None, None, false),
+                Ok(None),
+                "{constraint}"
+            );
         }
         for constraint in ["xm", "=vm", "x,m", "m,x", "xo", "xg"] {
             assert_eq!(
-                classify(constraint, Some(32), None),
+                classify(constraint, Some(32), None, false),
                 Ok(Some(Action::MemoryOrPin(Pinned::Wide { bytes: 32 }))),
                 "{constraint}"
             );
@@ -748,7 +810,7 @@ mod tests {
         // No general register holds it: memory, where that is offered.
         for constraint in ["g", "rm", "=rm", "r,m"] {
             assert_eq!(
-                classify(constraint, Some(64), None),
+                classify(constraint, Some(64), None, false),
                 Ok(Some(Action::Memory)),
                 "{constraint}"
             );
@@ -757,7 +819,7 @@ mod tests {
             "m", "=m", "o", "0", "i", "{xmm3}", "={ymm3}", "p", "X", "ri", "",
         ] {
             assert_eq!(
-                classify(constraint, Some(32), None),
+                classify(constraint, Some(32), None, false),
                 Ok(None),
                 "{constraint}"
             );
@@ -765,7 +827,7 @@ mod tests {
         // GCC 16.2: "inconsistent operand constraints in an 'asm'".
         for constraint in ["r", "=r", "a", "q", "k", "Yk", "y", "ry"] {
             assert_eq!(
-                classify(constraint, Some(32), None),
+                classify(constraint, Some(32), None, false),
                 Err(Inconsistent),
                 "{constraint}"
             );
@@ -777,46 +839,62 @@ mod tests {
         for constraint in ["k", "=k", "Yk", "=Yk", "+k", "=&Yk"] {
             for bytes in [1, 2, 4, 8] {
                 assert_eq!(
-                    classify(constraint, None, Some(bytes)),
+                    classify(constraint, None, Some(bytes), false),
                     Ok(mask(bytes as u8))
                 );
             }
             // GCC 16.2 refuses a 128-bit integer, a vector and a double.
-            assert_eq!(classify(constraint, Some(16), None), Err(Inconsistent));
-            assert_eq!(classify(constraint, None, Some(16)), Err(Inconsistent));
-            assert_eq!(classify(constraint, None, None), Err(Inconsistent));
+            assert_eq!(
+                classify(constraint, Some(16), None, false),
+                Err(Inconsistent)
+            );
+            assert_eq!(
+                classify(constraint, None, Some(16), false),
+                Err(Inconsistent)
+            );
+            assert_eq!(classify(constraint, None, None, false), Err(Inconsistent));
         }
         // A general register or memory beside the mask: the back ends'.
         for constraint in ["kr", "rk", "Ykr", "km", "k,m", "kq", "kg"] {
             assert_eq!(
-                classify(constraint, None, Some(2)),
+                classify(constraint, None, Some(2), false),
                 Ok(None),
                 "{constraint}"
             );
-            assert_eq!(classify(constraint, None, None), Ok(None), "{constraint}");
+            assert_eq!(
+                classify(constraint, None, None, false),
+                Ok(None),
+                "{constraint}"
+            );
         }
         // An immediate beside it: the register is one of the two ways.
-        assert_eq!(classify("ki", None, Some(2)), Ok(mask(2)));
-        assert_eq!(classify("ki", None, None), Ok(None));
+        assert_eq!(classify("ki", None, Some(2), false), Ok(mask(2)));
+        assert_eq!(classify("ki", None, None, false), Ok(None));
         for constraint in ["y", "=y", "+y", "=&y"] {
-            assert_eq!(classify(constraint, Some(8), None), Ok(MMX));
-            assert_eq!(classify(constraint, None, Some(8)), Ok(MMX));
+            assert_eq!(classify(constraint, Some(8), None, false), Ok(MMX));
+            assert_eq!(classify(constraint, None, Some(8), false), Ok(MMX));
             assert_eq!(
-                classify(constraint, None, Some(4)),
+                classify(constraint, None, Some(4), false),
                 Ok(Some(Action::Pin(Pinned::Mmx { bytes: 4 })))
             );
             // GCC 16.2 refuses 16 bits, 128 bits and a double.
-            assert_eq!(classify(constraint, None, Some(2)), Err(Inconsistent));
-            assert_eq!(classify(constraint, Some(16), None), Err(Inconsistent));
-            assert_eq!(classify(constraint, None, None), Err(Inconsistent));
+            assert_eq!(
+                classify(constraint, None, Some(2), false),
+                Err(Inconsistent)
+            );
+            assert_eq!(
+                classify(constraint, Some(16), None, false),
+                Err(Inconsistent)
+            );
+            assert_eq!(classify(constraint, None, None, false), Err(Inconsistent));
         }
         assert_eq!(
-            classify("ym", Some(8), None),
+            classify("ym", Some(8), None, false),
             Ok(Some(Action::MemoryOrPin(Pinned::Mmx { bytes: 8 })))
         );
-        assert_eq!(classify("ym", None, Some(2)), Ok(None));
-        assert_eq!(classify("yr", Some(8), None), Ok(None));
-        assert_eq!(classify("yx", Some(8), None), Ok(None));
+        assert_eq!(classify("ym", None, Some(2), false), Ok(None));
+        assert_eq!(classify("yr", Some(8), None, false), Ok(None));
+        assert_eq!(classify("yx", Some(8), None, false), Ok(None));
     }
 
     #[test]

@@ -1489,6 +1489,15 @@ fn asm_constraint_is_generic(constraint: &str) -> bool {
     if let Some(cond) = class.strip_prefix("@cc") {
         return !cond.is_empty() && cond.bytes().all(|b| b.is_ascii_lowercase());
     }
+    // `"k"`/`"Yk"`: the AVX-512 mask file. Its registers are handed out by
+    // the emitter from a pool the register allocator never homes a value in,
+    // and a mask operand costs no general register, so a statement made of
+    // them is staged in the fixed scratch exactly like one made of `"r"`s.
+    // Leaving `k` out made every mask statement a call point, which forced
+    // each of its operands through memory.
+    if crate::backend::inline_asm::x86_mask_constraint(class) {
+        return true;
+    }
     // A `#` starts a comment GCC skips for register preferencing; the
     // letters behind it still select alternatives, so they count.
     !constraint.is_empty()

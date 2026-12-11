@@ -179,6 +179,15 @@ pub struct I686Codegen {
     pub(super) asm_scratch_idx: usize,
     /// Scratch register allocation index for inline asm XMM registers.
     pub(super) asm_xmm_scratch_idx: usize,
+    /// Next `k` register the inline-asm allocator offers (`MaskReg`
+    /// operands). Its own cursor, because the mask file is its own class: a
+    /// statement's second `"k"` operand must not be offered the register the
+    /// first one took.
+    pub(super) asm_mask_scratch_idx: usize,
+    /// `%ebp`-relative offset of the 8-byte mask transfer buffer, when the
+    /// function has an AVX-512 `"k"` operand. See
+    /// `allocate_mask_scratch_dump`.
+    pub(super) asm_mask_scratch_dump: Option<crate::backend::state::StackSlot>,
     /// Whether the current function uses the fastcall calling convention.
     pub(super) is_fastcall: bool,
     /// Dedicated homes keep the static chain safe through parameter capture
@@ -832,6 +841,8 @@ impl I686Codegen {
             esp_baseline_offset: 0,
             asm_scratch_idx: 0,
             asm_xmm_scratch_idx: 0,
+            asm_mask_scratch_idx: 0,
+            asm_mask_scratch_dump: None,
             is_fastcall: false,
             incoming_chain_slot: None,
             outgoing_chain_slot: None,

@@ -309,6 +309,14 @@ pub(crate) struct CodegenOptions {
     /// Whether the target has AVX-512F (from -mavx512f / -march=*avx512*).
     /// Enables the 1-uop EVEX GPR-source vpbroadcast for scalar->vector splats.
     pub(crate) avx512: bool,
+    /// AVX-512BW (k-register 8/16-bit integer forms: `kmovw`, `knotw`,
+    /// `kaddw` …). Required before a `kmovw` may stand for a 16-bit operand;
+    /// without it the width has to be carried in a `kmovd`.
+    pub(crate) avx512bw: bool,
+    /// AVX-512DQ (k-register byte forms: `kmovb`, `knotb`, `kaddb`,
+    /// `kmovq`'s GPR-to-k register form …). AVX512F alone has no byte or
+    /// 64-bit-integer mask forms.
+    pub(crate) avx512dq: bool,
     /// Whether the target has AVX-512VL *together with* AVX-512F (GCC
     /// semantics: `-mavx512vl` alone implies the F base).  Gates the
     /// 128/256-bit EVEX forms — e.g. xmm `vprold`, which is #UD with F

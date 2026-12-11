@@ -499,9 +499,10 @@ impl InlineAsmEmitter for RiscvCodegen {
                 // store path then writes whatever the template left there.
                 AsmOperandKind::ConditionCode(_) => RvConstraintKind::GpReg,
                 // x86-only constraint kinds; map to GpReg as fallback (should never occur on RISC-V)
-                AsmOperandKind::X87St0 | AsmOperandKind::X87St1 | AsmOperandKind::QReg => {
-                    RvConstraintKind::GpReg
-                }
+                AsmOperandKind::X87St0
+                | AsmOperandKind::X87St1
+                | AsmOperandKind::QReg
+                | AsmOperandKind::MaskReg => RvConstraintKind::GpReg,
             })
             .collect();
 
