@@ -252,11 +252,16 @@ pub(super) fn emit_executable(
         dynsym_names.push(name.clone());
     }
 
-    // All hashed symbols = copy + canonical PLT + exported definitions
-    let mut all_hashed_syms: Vec<String> = Vec::new();
-    all_hashed_syms.extend(copy_syms_for_dynsym.iter().cloned());
-    all_hashed_syms.extend(canonical_syms_for_dynsym.iter().cloned());
-    all_hashed_syms.extend(export_syms_for_dynsym.iter().cloned());
+    // All hashed symbols = copy + canonical PLT + exported definitions.
+    // Built as a view of borrowed names: the three source vectors are still
+    // used further down, so cloning them into one owned vector only to read
+    // each name's bytes for hashing was pure waste.
+    let all_hashed_syms: Vec<&str> = copy_syms_for_dynsym
+        .iter()
+        .chain(canonical_syms_for_dynsym.iter())
+        .chain(export_syms_for_dynsym.iter())
+        .map(String::as_str)
+        .collect();
 
     // Build .gnu.hash and reorder hashed dynsym entries
     let (gnu_hash_data, sorted_indices) =
@@ -273,9 +278,20 @@ pub(super) fn emit_executable(
             .map(|i| dynsym_names[hashed_names_start + i].clone())
             .collect();
 
+        // Consume the snapshots instead of cloning out of them a second time:
+        // `sorted_indices` is a permutation, so each source slot is visited
+        // exactly once and nothing here needs the snapshots again.
+        let mut entry_slots: Vec<Option<Elf32Sym>> = orig_entries.into_iter().map(Some).collect();
+        let mut name_slots: Vec<Option<String>> = orig_names.into_iter().map(Some).collect();
         for (new_pos, &orig_idx) in sorted_indices.iter().enumerate() {
-            dynsym_entries[hashed_start + new_pos] = orig_entries[orig_idx].clone();
-            dynsym_names[hashed_names_start + new_pos] = orig_names[orig_idx].clone();
+            let taken = entry_slots[orig_idx]
+                .take()
+                .expect("bucket permutation must visit each dynsym entry once");
+            dynsym_entries[hashed_start + new_pos] = taken;
+            let taken = name_slots[orig_idx]
+                .take()
+                .expect("bucket permutation must visit each dynsym name once");
+            dynsym_names[hashed_names_start + new_pos] = taken;
         }
 
         for (i, name) in dynsym_names[hashed_names_start..].iter().enumerate() {

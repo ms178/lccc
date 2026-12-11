@@ -7,12 +7,17 @@ use crate::backend::linker_common;
 
 /// Build a .gnu.hash section for ELF32.
 ///
-/// `hashed_names`: names of symbols that go into the hash (at indices >= symoffset)
+/// `hashed_names`: names of symbols that go into the hash (at indices >= symoffset).
+/// Taken as `AsRef<[u8]>` items so a caller that only needs the hash can pass
+/// borrowed names and avoid materialising an owned `Vec<String>` copy.
 /// `symoffset`: first hashed symbol's index in .dynsym
 ///
 /// Returns `(hash_data, sorted_indices)` where `sorted_indices` maps new position
 /// to original index in `hashed_names`, so the caller can reorder dynsym entries.
-pub(super) fn build_gnu_hash_32(hashed_names: &[String], symoffset: u32) -> (Vec<u8>, Vec<usize>) {
+pub(super) fn build_gnu_hash_32<N: AsRef<[u8]>>(
+    hashed_names: &[N],
+    symoffset: u32,
+) -> (Vec<u8>, Vec<usize>) {
     let num_hashed = hashed_names.len();
     // Shared oracle-measured sizing (see linker_common/hash.rs): bloom words
     // = next_pow2(ceil(n/4)) — a hard glibc requirement is the power of two
@@ -28,7 +33,7 @@ pub(super) fn build_gnu_hash_32(hashed_names: &[String], symoffset: u32) -> (Vec
     // Compute hashes
     let orig_hashes: Vec<u32> = hashed_names
         .iter()
-        .map(|name| linker_common::gnu_hash(name.as_bytes()))
+        .map(|name| linker_common::gnu_hash(name.as_ref()))
         .collect();
 
     // Bucket order, stable: deterministic output. Shared counting sort -- one

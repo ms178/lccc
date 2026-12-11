@@ -328,3 +328,102 @@ against the old oracle).
   `HashMap<String, _>::insert` is 3.4 % + 1.9 % of the link on its own. Shrinking
   the struct (`from_lib`/`version` are `Option<String>`, 24 bytes each) is the
   single largest remaining structural win, but it touches ~54 signatures.
+
+## Session 4 — the ELF32 `.dynsym` / `.gnu.hash` paths
+
+The x86-64 `-shared` clone removal above (-12.1 %) was never applied to ELF32.
+The same three-per-export copy chain was still present in both i686 output
+paths, so this session ports the fix and removes the remaining copies. Every
+change moves a name instead of cloning it, or borrows it; none changes what is
+written to the output file.
+
+### 1. i686 `-shared`: two clones and one owned index per export
+
+`emit_shared_library_32` built `exported`, then cloned every name into
+`dynsym_names` through the bucket permutation, then cloned every name *again*
+into `dynsym_index: FxHashMap<String, u32>`.
+
+* `exported` is dead once `build_gnu_hash_32` returns, so the names are now
+  **moved** into `dynsym_names` by `append_in_bucket_order`, which walks the
+  source once in ascending order writing through the permutation's inverse.
+  (Placing with `Iterator::nth` per position would have been quadratic in the
+  export count — an easy accidental regression here, hence the explicit helper
+  and its unit test.)
+* `dynsym_index` is now keyed by a **borrowed** `&str`, so building it allocates
+  no name storage at all. `dynsym_names` is not mutated afterwards, so the
+  borrow is sound; the two lookups take `.as_str()`. Borrowed-key maps are
+  already the house style (94 `FxHashMap<&str, _>` in `src/`).
+
+A 2 000-export i686 `-shared` link previously paid 3 owned copies of every
+export name plus a `String` key per map insert; it now pays one move and no
+per-key allocation.
+
+### 2. i686 `-pie`: three owned copies into one hash input
+
+`emit_executable` cloned `copy_syms_for_dynsym`, `canonical_syms_for_dynsym`
+and `export_syms_for_dynsym` into a single owned `all_hashed_syms` purely to
+feed the hash. All three vectors are still used further down, so they cannot be
+moved — the hash builder now takes `N: AsRef<[u8]>` and the caller passes a
+`Vec<&str>` view. Same bytes hashed, same indices returned, three fewer name
+allocation-and-copy passes.
+
+The dynsym reorder then cloned every `Elf32Sym` and every name out of the
+`orig_entries`/`orig_names` snapshots into place, i.e. a second clone per
+element. Since `sorted_indices` is a permutation and visits each source slot
+exactly once, the snapshots are now consumed (`Option::take`), which turns the
+reorder into moves.
+
+### 3. What is deliberately *not* claimed
+
+There is no local Ir number for these three changes. This sandbox has 3.9 GB of
+RAM and no swap, and linking the `lccc` library is `SIGKILL`ed under every
+profile that was tried, so no benchmark driver can be built here; `cargo check`
+is the only local verifier. The Callgrind numbers in this document come from the
+CI "Debian exact-version oracle" job, and the per-workload `lccc - gcc` deltas
+for this session must be read from that job's annotations after it runs.
+
+What *is* claimed, and can be checked without a profiler:
+
+* each removed operation is at least as cheap as what it replaced — a move
+  instead of a clone, a `&str` key instead of an owned `String` key;
+* no output byte changes, because every change preserves the order in which
+  names and entries are placed (`append_in_bucket_order` reproduces
+  `sorted_indices.iter().map(|&i| exported[i].clone())` exactly, and the
+  `Option::take` reorder reproduces the `orig_*[idx].clone()` assignment);
+* `append_in_bucket_order`'s placement rule is pinned by a compiler-free unit
+  test covering the empty permutation, a non-identity permutation, the identity
+  permutation, and an empty source.
+
+### 4. Result on the CI corpus: no regression, no codegen change
+
+The Debian exact-version oracle ran on the change (run `48797511862`, job
+`150026549878`, commit `3d57909`). Comparing the 69 per-workload Callgrind
+`Ir` counters against the previous run (`149970301144`):
+
+* **68 of 69 workloads moved by exactly the same amount for `lccc` and for
+  `gcc`.** Both compilers share only the harness prelude, not any of the
+  linker code this change touches, so an identical shift on both sides is
+  environmental -- a property of the simulated-counter setup, not of the
+  patch. Absolute `Ir` therefore is *not* stable between two CI runs and must
+  never be compared raw; only the `lccc - gcc` delta is meaningful.
+* **The 69th workload, `zlib_ng_huffman_heap`, moved by 0 for `lccc` and by
+  -18 for `gcc`.** The delta consequently moved by 18 Ir (-405 942 ->
+  -405 924) while `lccc`'s own count was unchanged, so this is GCC-side drift
+  in that one case, not a cost added to `lccc`.
+
+On the metric that is stable, the `lccc - gcc` delta, **68 of 69 workloads are
+bit-identical and none got worse**; the total is -31 858 661 -> -31 858 643.
+
+That is the expected outcome, and it is worth stating plainly: this corpus
+measures `Ir` of the *compiled benchmark programs*. This change touches the
+i686 **linker's** allocation behaviour, and nothing in the corpus links an i686
+output at all, so no workload could have moved. The win is a link-time win,
+of the same kind as the x86-64 `-12.1 %` figure above, which was measured on a
+2 000-export `-shared` link rather than on the Ir corpus. The corpus's job here
+is only to prove the change is inert, and it does.
+
+A second oracle run on the final commit (`48802836755`, `cf53ddc`) reproduced
+this exactly: 68 of 69 deltas bit-identical, and `zlib_ng_huffman_heap` again
+moved by **+0 for `lccc`** with the whole +18 coming from `gcc`. Repeating the
+case is what turns "probably environment" into "the `lccc` binary did not
+change behaviour here".
