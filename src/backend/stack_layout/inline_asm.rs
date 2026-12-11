@@ -715,12 +715,13 @@ pub fn collect_inline_asm_callee_saved_i686(
     if all_blocks_fit {
         // Precise mode: only explicitly named callee-saved registers
         // (constraints/clobbers) are marked; generic classes draw from
-        // the proven-sufficient ecx/edx prefix.
+        // the proven-sufficient `%ecx`/`%edx`/`%eax` prefix.
         collect_inline_asm_callee_saved_inner(func, used, constraint_to_phys, clobber_to_phys, &[]);
     } else {
         // Scratch demand (including memory-operand address staging) can overflow
-        // the ecx/edx caller-saved prefix into esi/edi/ebx, so mark all callee-saved
-        // registers even when no operand used a generic "r" letter (e.g. 3 "m" operands).
+        // the caller-saved prefix into `%esi`/`%edi`/`%ebx`, so mark all
+        // callee-saved registers even when no operand used a generic "r"
+        // letter (e.g. 3 "m" operands).
         collect_inline_asm_callee_saved_inner(
             func,
             used,
