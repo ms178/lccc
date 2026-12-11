@@ -276,4 +276,163 @@ impl X86Codegen {
             self.vex128_commit_dest(&dst, None);
         }
     }
+
+    /// Distinct vector register banks no live assignment or claim owns
+    /// (banks 2+; 0/1 are the reserved scratch pair), up to `n` of them.
+    /// [`Self::maskmov_free_vec_reg`] returns one bank without reserving it;
+    /// this sibling reserves each pick locally so the two scratch values of
+    /// the fused select-mask-load emitter can never collide on one bank.
+    fn maskmov_free_vec_regs(&self, n: usize) -> Vec<&'static str> {
+        use super::emit::{is_xmm_reg, phys_reg_name_256};
+        use crate::backend::state::vector_reg_bank;
+        let mut used = [false; 16];
+        used[0] = true;
+        used[1] = true;
+        for reg in self.reg_assignments.values() {
+            if is_xmm_reg(*reg) {
+                used[vector_reg_bank(phys_reg_name_256(*reg)) as usize] = true;
+            }
+        }
+        for held in self.state.vec_live_regs.values() {
+            used[vector_reg_bank(held) as usize] = true;
+        }
+        let mut out = Vec::with_capacity(n);
+        for b in (2..16u32).rev() {
+            if out.len() >= n {
+                break;
+            }
+            if !used[b as usize] {
+                used[b as usize] = true;
+                out.push(phys_reg_name_256(crate::backend::regalloc::PhysReg(
+                    (18 + b) as u8,
+                )));
+            }
+        }
+        out
+    }
+
+    /// Fused `mask ? load_t : load_f` (the `SelMaskLoad*` family): the
+    /// vectorizer's `Select(M, LoadMasked(t, [(M, 1)]), LoadMasked(f,
+    /// [(M, 0)]))` triple in ONE scratch window. The standalone
+    /// `MaskLoad,MaskLoad,Blendv` sequence made the first load's result
+    /// survive the second load's scratch write through a stack home and a
+    /// reload per iteration (the ymm0-scratch collision the kshare kernels
+    /// measured at ~1.9x against gcc-16); this emitter keeps every
+    /// intermediate in registers.
+    ///
+    /// Stream form: `args = [select_mask, base_t, base_f, byte_iv,
+    /// (const_disp)]`. The true arm reads `base_t` under `select_mask`, the
+    /// false arm reads `base_f` under the lane-wise NOT — exactly the masks
+    /// `stream_load_emit` would build for the arms' `[(M, 1)]` / `[(M, 0)]`
+    /// paths (masked-off lanes touch no memory and cannot fault). The blend
+    /// picks the `base_t` lane where the `select_mask` sign bit is set and
+    /// the `base_f` lane elsewhere, with `vblendvps` (dword sign bit) or
+    /// `vblendvpd` (qword sign bit) matching the `MaskLoad*` element width
+    /// the variant replaces.
+    ///
+    /// Register discipline (the maskmov rules): only
+    /// `flush_pending_vec_store_impl()` on entry — the keyed claims that let
+    /// a mask stay in a register across the loads must survive. The select
+    /// mask resolves to its claim or %ymm1 and stays SINGLE-use (the negate
+    /// runs here, so the multi-use mask home and its reload disappear);
+    /// %ymm0 carries the true arm; the NOT-mask and false arm share a free
+    /// bank (the NOT dies at the false load). Short-bank tier: with the mask
+    /// in %ymm1 and no free bank, the true arm parks in the destination's
+    /// home and the blend reads it as a memory source (a dead store, never a
+    /// reload).
+    pub(super) fn emit_avx_sel_maskload(
+        &mut self,
+        op: &IntrinsicOp,
+        dest: &Option<Value>,
+        args: &[Operand],
+    ) {
+        let Some(dst) = dest.as_ref() else {
+            return;
+        };
+        let load_form = match op {
+            IntrinsicOp::SelMaskLoadPs256 => IntrinsicOp::MaskLoadPs256,
+            IntrinsicOp::SelMaskLoadPd256 => IntrinsicOp::MaskLoadPd256,
+            IntrinsicOp::SelMaskLoadD256 => IntrinsicOp::MaskLoadD256,
+            IntrinsicOp::SelMaskLoadQ256 => IntrinsicOp::MaskLoadQ256,
+            _ => return,
+        };
+        let Some((mnemonic, width, is_store)) = load_form.vmaskmov_form() else {
+            return;
+        };
+        debug_assert!(!is_store && width == 32);
+        if args.len() < 4 {
+            return;
+        }
+        let blend = match op {
+            IntrinsicOp::SelMaskLoadPd256 | IntrinsicOp::SelMaskLoadQ256 => "vblendvpd",
+            _ => "vblendvps",
+        };
+        self.flush_pending_vec_store_impl();
+        let disp = Self::vec_disp_arg(args, 4);
+
+        let m_val = match &args[0] {
+            Operand::Value(v) => Some(v.0),
+            _ => None,
+        };
+        let mut free = self.maskmov_free_vec_regs(1);
+        let m_reg: &'static str = if let Some(r) = m_val.and_then(|v| self.state.vec_live_ymm(v)) {
+            r
+        } else {
+            self.avx_load_arg_to(&args[0], "ymm1");
+            "ymm1"
+        };
+        // NOT-mask / false-arm bank: a free bank, else %ymm1 once the mask
+        // lives in a claim, else the parked tier.
+        let n_bank = free
+            .pop()
+            .or(if m_reg != "ymm1" { Some("ymm1") } else { None });
+
+        let mem_t = self.vec_mem_operand(&args[1], &args[3], disp);
+        let mem_f = self.vec_mem_operand(&args[2], &args[3], disp);
+        if let Some(n) = n_bank {
+            // NOT-mask into the shared bank (the all-ones self-compare +
+            // xor: no constant pool), true arm into %ymm0, false arm
+            // overwrites the bank once the NOT dies, all-register blend.
+            self.state
+                .emit_fmt(format_args!("    vpcmpeqd %{}, %{}, %{}", n, n, n));
+            self.state
+                .emit_fmt(format_args!("    vxorps %{}, %{}, %{}", m_reg, n, n));
+            self.state.emit_fmt(format_args!(
+                "    {} {}, %{}, %ymm0",
+                mnemonic, mem_t, m_reg
+            ));
+            self.state
+                .emit_fmt(format_args!("    {} {}, %{}, %{}", mnemonic, mem_f, n, n));
+            self.state.emit_fmt(format_args!(
+                "    {} %{}, %ymm0, %{}, %ymm0",
+                blend, m_reg, n
+            ));
+        } else {
+            // Parked tier: no bank for the NOT (the mask sits in %ymm1 and
+            // the bank set is saturated). The true arm parks in the
+            // destination's home and the blend reads it as a memory source
+            // (the blend emitter's own home-source shape — a dead store,
+            // never a reload).
+            self.state.emit_fmt(format_args!(
+                "    {} {}, %{}, %ymm0",
+                mnemonic, mem_t, m_reg
+            ));
+            self.avx_store_dest(dst);
+            self.flush_pending_vec_store_impl();
+            self.state
+                .emit_fmt(format_args!("    vpcmpeqd %ymm0, %ymm0, %ymm0"));
+            self.state
+                .emit_fmt(format_args!("    vxorps %{}, %ymm0, %ymm0", m_reg));
+            self.state
+                .emit_fmt(format_args!("    {} {}, %ymm0, %ymm0", mnemonic, mem_f));
+            let home = self
+                .vec_home_256(&Operand::Value(*dst))
+                .unwrap_or_else(|| "%ymm0".to_string());
+            self.state.emit_fmt(format_args!(
+                "    {} %{}, {}, %ymm0, %ymm0",
+                blend, m_reg, home
+            ));
+        }
+        self.avx_store_dest(dst);
+    }
 }

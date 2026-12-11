@@ -3801,6 +3801,15 @@ impl X86Codegen {
             IntrinsicOp::Movntdqa128 | IntrinsicOp::Movntdqa256 => {
                 self.emit_movntdqa(op, dest, dest_ptr, args);
             }
+            IntrinsicOp::SelMaskLoadPs256
+            | IntrinsicOp::SelMaskLoadPd256
+            | IntrinsicOp::SelMaskLoadD256
+            | IntrinsicOp::SelMaskLoadQ256 => {
+                // Fused select-of-masked-loads: delegated to the maskmov
+                // module (the maskmov emitter census rule — new emit arms
+                // delegate rather than growing this match's body).
+                self.emit_avx_sel_maskload(op, dest, args);
+            }
             _ if op.vmaskmov_form().is_some() => {
                 self.emit_avx_maskmov(op, dest, dest_ptr, args);
             }
@@ -11666,7 +11675,7 @@ impl X86Codegen {
     /// silently reads garbage, so an elided value is reported as un-homed and
     /// the caller routes it through `avx_load_arg_to` (which re-issues the
     /// load) or consumes it as the folded memory operand.
-    fn vec_home_256(&self, arg: &Operand) -> Option<String> {
+    pub(super) fn vec_home_256(&self, arg: &Operand) -> Option<String> {
         if self.memfold_operand(arg).is_some() {
             return None;
         }

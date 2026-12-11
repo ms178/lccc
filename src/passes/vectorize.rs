@@ -7740,6 +7740,12 @@ struct MapEmitCtx<'a> {
     /// The `MaskLoad*` twin of `load_op` (width/element matched); must be
     /// `Some` whenever `load_mask` is.
     mask_load_op: Option<IntrinsicOp>,
+    /// Fused `Select(M, LoadMasked(t, [(M, 1)]), LoadMasked(f, [(M, 0)]))`
+    /// op derived from `mask_load_op` via `IntrinsicOp::sel_mask_load_fusion`
+    /// (same width family): one scratch window instead of the standalone
+    /// masked-load pair + blendv (the ymm0-scratch collision). `None`
+    /// disables the fusion and the generic Select arm stands.
+    sel_mask_load_op: Option<IntrinsicOp>,
     /// Per-stream provable-total flags (`MapPattern::total_streams`): a
     /// total stream's loads skip the mask even when `load_mask` is set.
     total_streams: &'a [bool],
@@ -8097,6 +8103,56 @@ impl<'a> MapEmitCtx<'a> {
                 Some(dest)
             }
             MapExpr::Select(cond, t, f) => {
+                // Fused select-of-masked-loads (the SelMaskLoad family):
+                // the canonical `Select(M, LoadMasked(t, [(M, 1)]),
+                // LoadMasked(f, [(M, 0)]))` over two distinct non-total
+                // streams lowers to ONE scratch window instead of the
+                // standalone masked-load pair + blendv, whose first result
+                // had to survive the second load's scratch write through a
+                // stack home and a reload per iteration (the ymm0-scratch
+                // collision; ~1.9x on the kshare kernels). The arms' masks
+                // are the PATH masks (M and lane-wise NOT-M, exactly what
+                // `stream_load_emit` would build for each arm); the fused
+                // emitter negates internally so M stays single-use and skips
+                // the multi-use mask home. Tree semantics are unchanged —
+                // only the instruction sequence fuses, so the scalar
+                // remainder mirror, the test interpreters and every audit
+                // catcher stay exact.
+                if let Some(fused_op) = self.sel_mask_load_op {
+                    if let (MapExpr::LoadMasked(s_t, p_t), MapExpr::LoadMasked(s_f, p_f)) =
+                        (&**t, &**f)
+                    {
+                        if s_t != s_f
+                            && !self.total_streams.get(*s_t).copied().unwrap_or(false)
+                            && !self.total_streams.get(*s_f).copied().unwrap_or(false)
+                            && p_t.len() == 1
+                            && p_f.len() == 1
+                            && p_t[0].1
+                            && !p_f[0].1
+                            && *p_t[0].0 == **cond
+                            && *p_f[0].0 == **cond
+                        {
+                            let cv = self.emit(cond)?;
+                            let dest = self.fresh();
+                            let mut a = vec![
+                                Operand::Value(cv),
+                                Operand::Value(self.src_bases[*s_t]),
+                                Operand::Value(self.src_bases[*s_f]),
+                                Operand::Value(self.byte_iv),
+                            ];
+                            if self.byte_disp != 0 {
+                                a.push(Operand::Const(IrConst::I64(self.byte_disp)));
+                            }
+                            self.vec_insts.push(Instruction::Intrinsic {
+                                dest: Some(dest),
+                                op: fused_op,
+                                dest_ptr: None,
+                                args: a,
+                            });
+                            return Some(dest);
+                        }
+                    }
+                }
                 // False, then true, then the mask LAST: the mask is usually a
                 // just-emitted compare whose result still lives in %ymm0 —
                 // the blendv emitter resolves the mask first (cache hit) and
@@ -14543,6 +14599,7 @@ fn transform_byte_count_reduction_inner(
             cmp_op: &cmp_op,
             minmax_op: &minmax_op,
             blendv_op,
+            sel_mask_load_op: None,
             sat_sub_op: None,
             narrow_const_bytes: Some(1),
             byte_broadcast_op: Some(if ymm {
@@ -35511,6 +35568,7 @@ fn transform_map_vector(
             changes: &mut changes,
             load_mask: None,
             mask_load_op: mask_ops.map(|(l, _)| l),
+            sel_mask_load_op: mask_ops.and_then(|(l, _)| l.sel_mask_load_fusion()),
             total_streams: &pattern.total_streams,
         };
         for copy_index in 0..vector_unroll {

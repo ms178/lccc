@@ -141,6 +141,19 @@ for k in kshare_a kshare_b kshare_c kshare_d; do
 done
 echo "ok shared-arm folds (2 masked loads + 1 blendv each)"
 
+# ---- 5d. fused select-mask-load: zero stack round trips ---------------
+# The SelMaskLoad family keeps every intermediate in registers: the
+# standalone MaskLoad,MaskLoad,Blendv triple made the first load's result
+# survive the second load's scratch write through a stack home and a reload
+# per iteration (the ymm0-scratch collision). Any vmovdqu in these kernels
+# is a home store or a reload of one and means the fusion regressed.
+for k in kshare_a kshare_b kshare_c kshare_d; do
+    n_spill=$(count_op "$k" vmovdqu)
+    [ "$n_spill" -eq 0 ] \
+        || fail "$k: fused select-mask-load must have 0 vmovdqu homes/reloads (got $n_spill)"
+done
+echo "ok fused select-mask-load (0 vmovdqu per kshare kernel)"
+
 # ---- 6. kill switch keeps everything scalar -----------------------------
 CCC_NO_MAP_VEC=1 "$CCC" -O3 -march=native -mno-avx2 "$tmp/k.c" -o "$tmp/k_noavx" \
     2> "$tmp/cc.err" \

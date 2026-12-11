@@ -165,6 +165,28 @@ pub enum IntrinsicOp {
     MaskLoadPd256,
     MaskLoadD256,
     MaskLoadQ256,
+    /// Fused `mask ? load_t : load_f` over two stream masked loads — the
+    /// vectorizer's `Select(M, LoadMasked(t, [(M, 1)]), LoadMasked(f,
+    /// [(M, 0)]))` triple. One instruction, one scratch window: the
+    /// standalone `MaskLoad,MaskLoad,Blendv` sequence made the first load's
+    /// result survive the second load's scratch write through a stack home
+    /// (the ymm0-scratch collision the kshare kernels measured at ~1.9x).
+    ///
+    /// `args = [select_mask, base_t, base_f, byte_iv, (const_disp)]`. The
+    /// true arm reads `base_t` under `select_mask`, the false arm reads
+    /// `base_f` under the lane-wise NOT — exactly the masks
+    /// `stream_load_emit` builds for the arms' `[(M, 1)]` / `[(M, 0)]`
+    /// paths. Masked-off lanes touch no memory and cannot fault; the blend
+    /// picks `base_t` lanes where the `select_mask` sign bit is set and
+    /// `base_f` lanes elsewhere. The `Ps`/`Pd`/`D`/`Q` suffix names the
+    /// `MaskLoad*` width/form it replaces, exactly as the standalone pair
+    /// does; not a `vmaskmov_form` op (it is a fused sequence, dispatched by
+    /// variant). Internal to the vectorizer and the x86 backend; never a
+    /// public intrinsic name.
+    SelMaskLoadPs256,
+    SelMaskLoadPd256,
+    SelMaskLoadD256,
+    SelMaskLoadQ256,
     MaskStorePs128,
     MaskStorePd128,
     MaskStoreD128,
@@ -2409,6 +2431,23 @@ impl IntrinsicOp {
         })
     }
 
+    /// The fused select-of-masked-loads op that replaces this `MaskLoad*`
+    /// width in the vectorizer's `Select(M, LoadMasked(t, [(M, 1)]),
+    /// LoadMasked(f, [(M, 0)]))` triple, or `None` for every other op. The
+    /// suffixes line up one-to-one with the `MaskLoad*` 256-bit family; the
+    /// 128-bit masked loads have no map shape to fuse (the map path's masked
+    /// loads are AVX2-only).
+    pub(crate) fn sel_mask_load_fusion(self) -> Option<IntrinsicOp> {
+        use IntrinsicOp as O;
+        Some(match self {
+            O::MaskLoadPs256 => O::SelMaskLoadPs256,
+            O::MaskLoadPd256 => O::SelMaskLoadPd256,
+            O::MaskLoadD256 => O::SelMaskLoadD256,
+            O::MaskLoadQ256 => O::SelMaskLoadQ256,
+            _ => return None,
+        })
+    }
+
     /// `(vector bytes, required address alignment in bytes)` for the
     /// non-temporal ops: the stores `Movnt*` and the streaming load
     /// `Movntdqa*`. `None` for every other op.
@@ -2601,6 +2640,7 @@ impl IntrinsicOp {
             // a 32-byte `vmovdqu` store could target an 8-byte slot.
             Loadu256Raw | Loadu256 | Load256
             | MaskLoadPs256 | MaskLoadPd256 | MaskLoadD256 | MaskLoadQ256 | Movntdqa256
+            | SelMaskLoadPs256 | SelMaskLoadPd256 | SelMaskLoadD256 | SelMaskLoadQ256
             | Paddb256 | Paddw256 | Paddd256 | Psubb256 | Psubw256 | Psubusw256
             | Psadbw256 | Pmaddubsw256 | Pmaddwd256 | Pcmpeqb256 | Pcmpgtb256
             | Pshufb256 | Pabsb256 | Pabsw256 | Pmaxub256
@@ -3164,6 +3204,10 @@ impl IntrinsicOp {
                 | IntrinsicOp::MaskLoadPd256
                 | IntrinsicOp::MaskLoadD256
                 | IntrinsicOp::MaskLoadQ256
+                | IntrinsicOp::SelMaskLoadPs256
+                | IntrinsicOp::SelMaskLoadPd256
+                | IntrinsicOp::SelMaskLoadD256
+                | IntrinsicOp::SelMaskLoadQ256
                 | IntrinsicOp::Movntdqa128
                 | IntrinsicOp::Movntdqa256
                 | IntrinsicOp::VecLoadF64x4
@@ -3309,6 +3353,10 @@ impl IntrinsicOp {
                 | IntrinsicOp::MaskLoadPd256
                 | IntrinsicOp::MaskLoadD256
                 | IntrinsicOp::MaskLoadQ256
+                | IntrinsicOp::SelMaskLoadPs256
+                | IntrinsicOp::SelMaskLoadPd256
+                | IntrinsicOp::SelMaskLoadD256
+                | IntrinsicOp::SelMaskLoadQ256
                 | IntrinsicOp::Movntdqa128
                 | IntrinsicOp::Movntdqa256
                 | IntrinsicOp::VecZeroF64x2

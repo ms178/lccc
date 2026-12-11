@@ -974,6 +974,10 @@ impl X86Codegen {
                         | MaskLoadPd256
                         | MaskLoadD256
                         | MaskLoadQ256
+                        | SelMaskLoadPs256
+                        | SelMaskLoadPd256
+                        | SelMaskLoadD256
+                        | SelMaskLoadQ256
                 ) {
                     // Masked memory ops route through `emit_avx_maskmov`
                     // (`intrinsics.rs` matches `op.vmaskmov_form()` first);
