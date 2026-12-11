@@ -1291,9 +1291,7 @@ pub(super) fn emit_shared_library_32(
     };
     let dynsym_of = |t: &Target| -> u32 {
         match &t.key {
-            SymKey::Global(n) if !t.local => {
-                dynsym_index.get(n.as_str()).copied().unwrap_or(0)
-            }
+            SymKey::Global(n) if !t.local => dynsym_index.get(n.as_str()).copied().unwrap_or(0),
             _ => 0,
         }
     };
