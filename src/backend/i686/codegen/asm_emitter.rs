@@ -102,6 +102,7 @@ impl InlineAsmEmitter for I686Codegen {
 
         // Multi-alternative constraint parsing (same logic as x86-64 but with 32-bit registers)
         let mut has_gp = false;
+        let mut has_qreg = false;
         let mut has_fp = false;
         let mut has_mem = false;
         let mut has_imm = false;
@@ -109,7 +110,14 @@ impl InlineAsmEmitter for I686Codegen {
 
         for ch in c.chars() {
             match ch {
-                'r' | 'q' | 'R' | 'Q' | 'l' => has_gp = true,
+                'r' | 'q' | 'R' | 'l' => has_gp = true,
+                // `"Q"` is NOT an ordinary general register: only `eax`,
+                // `ebx`, `ecx` and `edx` have a high-byte form, and `esi`
+                // and `edi` must never be chosen for one. Classifying it as
+                // `GpReg` used to hand a `"Q"` operand `%esi`, whose `%h`
+                // spelling does not exist -- the template printed `%esi`
+                // where the two-byte form was meant. Same rule as x86-64.
+                'Q' => has_qreg = true,
                 'g' => {
                     has_gp = true;
                     has_mem = true;
@@ -138,6 +146,8 @@ impl InlineAsmEmitter for I686Codegen {
             AsmOperandKind::Specific(reg)
         } else if has_gp {
             AsmOperandKind::GpReg
+        } else if has_qreg {
+            AsmOperandKind::QReg
         } else if has_fp {
             AsmOperandKind::FpReg
         } else if has_mem {
@@ -398,11 +408,35 @@ impl InlineAsmEmitter for I686Codegen {
                     return reg;
                 }
             }
+        } else if matches!(kind, AsmOperandKind::QReg) {
+            // "Q" on IA-32: `eax`, `ebx`, `ecx`, `edx` and nothing else --
+            // those are the four byte-addressable registers, and `%h` names
+            // exist only for them. Walk the caller-saved members first so a
+            // statement that needs one high-byte register does not pay for
+            // `%ebx`, exactly as the x86-64 arm does.
+            for &reg_name in &["ecx", "edx", "eax", "ebx"] {
+                // `-fPIC` keeps the GOT pointer in `%ebx`; the same
+                // reservation the general walk honours applies here.
+                if reg_name == "ebx" && self.pic_got_live {
+                    continue;
+                }
+                if excluded.iter().any(|e| e == reg_name) {
+                    continue;
+                }
+                return reg_name.to_string();
+            }
+            String::new()
         } else {
-            // Prefer GP registers that are NOT live RA homes (`esi/edi/ebx`) first;
-            // only touch RA-assigned callee-saved registers on a second pass if
-            // all unallocated candidates are excluded (note that `collect_inline_asm_callee_saved_i686`
-            // already withholds `esi/edi/ebx` from RA whenever scratch demand > avail).
+            // The pool is caller-saved first (`ecx`, `edx`, `eax`) and then
+            // callee-saved (`esi`, `edi`, `ebx`), so a statement that fits in
+            // three registers obliges the prologue to save nothing.
+            //
+            // Within each half the walk prefers a register that is NOT a live
+            // RA home, and only touches an RA-assigned callee-saved register
+            // on a second pass if every unallocated candidate is excluded
+            // (note that `collect_inline_asm_callee_saved_i686` already
+            // withholds the callee-saved half from RA whenever the scratch
+            // demand exceeds the caller-saved prefix).
             // The pool is shared with the two functions that predict this
             // walk for the prologue (`stack_layout::inline_asm`): which
             // callee-saved register has to be saved depends on its order.

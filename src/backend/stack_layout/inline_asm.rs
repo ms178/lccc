@@ -44,6 +44,17 @@ pub fn collect_inline_asm_callee_saved(
 /// demand (including memory-operand address staging and register pairs) exceeds
 /// the remaining un-clobbered caller-saved GP scratch pool.
 #[allow(clippy::too_many_arguments)]
+/// Does this clobber-list entry name `register`, in any of its spellings?
+///
+/// A clobber may be written `rax`, `%rax`, `#rax`, `~{rax}` or `{rax}`, and
+/// may use a narrower view of the same register (`eax`, `ax`, `al`, `ah`).
+/// `normalize_inline_asm_reg_name` strips the decoration; the 64-bit name it
+/// leaves is compared directly, which is enough for the three caller-saved
+/// members of the `"Q"` pool.
+fn high_byte_name_is(clobber: &str, register32: &str) -> bool {
+    crate::backend::inline_asm::x86_gpr32_of_name(clobber) == Some(register32)
+}
+
 pub fn collect_inline_asm_callee_saved_with_overflow(
     func: &IrFunction,
     used: &mut Vec<PhysReg>,
@@ -97,7 +108,7 @@ pub fn collect_inline_asm_callee_saved_with_overflow(
             {
                 let mut generic_gp_demand = 0usize;
                 let mut claimed_caller_scratch: u64 = 0;
-                let mut force_callee_saved = false;
+                let mut high_byte_demand = 0usize;
                 let num_plus = outputs.iter().filter(|(c, _, _)| c.contains('+')).count();
 
                 for (op_idx, (constraint, _, _)) in outputs.iter().enumerate() {
@@ -120,14 +131,30 @@ pub fn collect_inline_asm_callee_saved_with_overflow(
                         // Explicit non-scratch register (e.g. "a" / "{rax}")
                     } else {
                         if c.contains('Q') {
-                            // x86 "Q" draws from [rax, rbx, rcx, rdx], reaching callee-saved rbx directly.
-                            force_callee_saved = true;
+                            // `"Q"` is served from `%rax`, `%rcx`, `%rdx` and
+                            // only then `%rbx` -- the four registers with a
+                            // high-byte form. It is therefore ONE register
+                            // of demand, not a licence to save every
+                            // callee-saved register: reserving the whole set
+                            // here cost a function with a single `"Q"`
+                            // operand six pushes and six pops (measured:
+                            // 14 instructions where GCC emits 3).
+                            high_byte_demand += 1;
                         }
-                        let is_pair = matches!(
-                            operand_types.get(op_idx),
-                            Some(IrType::I128) | Some(IrType::U128)
-                        );
-                        generic_gp_demand += if is_pair { 2 } else { 1 };
+                        // The demand is counted either way. A `"Q"` operand
+                        // draws from `%rax`/`%rcx`/`%rdx`, which is a subset
+                        // of the caller-saved scratch the general demand is
+                        // measured against, so leaving it out made the
+                        // scratch look one register more plentiful than it
+                        // was and nothing reserved `%rbx` for the statement
+                        // that had to reach it.
+                        {
+                            let is_pair = matches!(
+                                operand_types.get(op_idx),
+                                Some(IrType::I128) | Some(IrType::U128)
+                            );
+                            generic_gp_demand += if is_pair { 2 } else { 1 };
+                        }
                     }
                 }
                 for (idx, (constraint, _, _)) in inputs.iter().enumerate() {
@@ -151,13 +178,17 @@ pub fn collect_inline_asm_callee_saved_with_overflow(
                         // Explicit non-scratch register
                     } else if idx >= num_plus {
                         if c.contains('Q') {
-                            force_callee_saved = true;
+                            // See the output arm: one operand, one register,
+                            // and the same demand on the scratch pool.
+                            high_byte_demand += 1;
                         }
-                        let is_pair = matches!(
-                            operand_types.get(op_idx),
-                            Some(IrType::I128) | Some(IrType::U128)
-                        );
-                        generic_gp_demand += if is_pair { 2 } else { 1 };
+                        {
+                            let is_pair = matches!(
+                                operand_types.get(op_idx),
+                                Some(IrType::I128) | Some(IrType::U128)
+                            );
+                            generic_gp_demand += if is_pair { 2 } else { 1 };
+                        }
                     }
                 }
                 for clobber in clobbers {
@@ -174,10 +205,61 @@ pub fn collect_inline_asm_callee_saved_with_overflow(
                 }
                 let available_scratch = caller_saved_scratch_count
                     .saturating_sub(claimed_caller_scratch.count_ones() as usize);
-                if force_callee_saved || generic_gp_demand > available_scratch {
+                // `%rbx` is the one callee-saved register with a high-byte
+                // form, and it is reached only when every caller-saved member
+                // of the `"Q"` pool (`%rax`, `%rcx`, `%rdx`) is unusable --
+                // claimed by a specific constraint or named in the clobber
+                // list. The clobber list matters: `clobber_to_phys` reports
+                // callee-saved registers only, so a `"rax"` in it is invisible
+                // through that path, while `clobber_to_caller_scratch` knows
+                // that `c` and `d` are scratch slots. Reading only the latter
+                // two turned
+                //
+                //     __asm__("xorb $0x5a, %b0" : "+Q"(q) : : "rax","rcx","rdx")
+                //
+                // into an unsaved use of `%rbx`: all three caller-saved members
+                // were clobbered, so the allocator had to reach the one
+                // callee-saved member, and nothing reserved it.
+                let high_byte_clobbered: u64 = clobbers
+                    .iter()
+                    .filter_map(|c| clobber_to_caller_scratch(c))
+                    .fold(0u64, |acc, slot| acc | (1u64 << slot));
+                // Which caller-saved members of the high-byte pool the
+                // statement leaves usable. `%rcx` and `%rdx` are ordinary
+                // caller-scratch slots; `%rax` is outside that table, so a
+                // `"rax"` clobber is only visible by name.
+                let rax_free = !clobbers.iter().any(|c| high_byte_name_is(c, "eax"));
+                let high_byte_caller_free = usize::from(rax_free)
+                    + ["rcx", "rdx"]
+                        .iter()
+                        .filter(|name| {
+                            // `%rcx` and `%rdx` are caller-scratch slots 0 and 1
+                            // (`caller_scratch_slot_by_name` in `x86/codegen`),
+                            // which is the numbering `claimed_caller_scratch`
+                            // and `clobber_to_caller_scratch` use.
+                            let slot = if **name == "rcx" { 0 } else { 1 };
+                            let claimed = claimed_caller_scratch & (1u64 << slot) != 0;
+                            let clobbered = high_byte_clobbered & (1u64 << slot) != 0;
+                            !claimed && !clobbered
+                        })
+                        .count();
+                let high_byte_spills = high_byte_demand.saturating_sub(high_byte_caller_free);
+                if generic_gp_demand > available_scratch {
                     for &phys in all_callee_saved {
                         if already.insert(phys.0) {
                             used.push(phys);
+                        }
+                    }
+                } else if high_byte_spills > 0 {
+                    // `"Q"` operands beyond the caller-saved high-byte pool
+                    // need `%rbx` and no other callee-saved register: `%rbx`
+                    // is the only one with a high-byte form, and the
+                    // allocator reaches it strictly after `%rax`, `%rcx` and
+                    // `%rdx`. Reserving the whole file here would cost five
+                    // pushes for a statement that needs at most one.
+                    if let Some(&rbx) = all_callee_saved.first() {
+                        if already.insert(rbx.0) {
+                            used.push(rbx);
                         }
                     }
                 }
@@ -242,7 +324,26 @@ fn is_generic_gp_constraint(constraint: &str) -> bool {
 /// One definition for the allocator and for the two functions below that
 /// predict it: which callee-saved register the prologue has to save depends
 /// on how far down this list a block can reach.
-pub const I686_ASM_SCRATCH_POOL: &[&str] = &["ecx", "edx", "esi", "edi", "eax", "ebx"];
+///
+/// The order is caller-saved first, and *all* of the caller-saved ones first:
+/// `%ecx`, `%edx` and `%eax` are the three registers a statement can take
+/// without obliging the prologue to save anything, so they are spent before
+/// `%esi` and `%edi`. `%eax` used to sit after them, on the reasoning that
+/// several emitters treat it as an implicit operand -- but a statement that
+/// wanted one register then paid `pushl %esi` and `pushl %edi` for it, and a
+/// function whose only inline asm is one `"r"` operand grew four pushes:
+///
+/// ```text
+/// g:  pushl %ebx          ; before
+///     pushl %esi
+///     pushl %edi
+///     pushl %ebp
+/// ```
+///
+/// GCC's i386 port keeps `%eax` first for exactly this reason. The one place
+/// `%eax` is still avoided is the byte pool, where it keeps its position by
+/// the accumulator's implicit uses; that list is unchanged.
+pub const I686_ASM_SCRATCH_POOL: &[&str] = &["ecx", "edx", "eax", "esi", "edi", "ebx"];
 
 /// The same for an operand printed through a byte view: IA-32 has no byte
 /// name for `esi`, `edi` or `ebp`.
@@ -411,6 +512,13 @@ pub fn i686_asm_scratch_callee_saved(
             if demand == 0 {
                 continue;
             }
+            // The walk below takes `demand` free registers from the head of
+            // the pool, so a statement with two generic operands reaches
+            // `%esi` whenever `%ecx` and `%edx` are homes -- and under the
+            // old order `%eax` sat behind `%esi` and `%edi`, so the prologue
+            // saved both for a body that could have run in `%eax`. The pool
+            // now puts every caller-saved register first, which is what makes
+            // this walk match the allocator's own preference.
             named.extend(clobbers.iter().filter_map(|c| i686_clobbered_pool_reg(c)));
             let byte_view = template.contains("%b")
                 || template.contains("%h")
@@ -496,9 +604,19 @@ pub fn collect_inline_asm_callee_saved_i686(
                 continue;
             };
 
-            let mut avail: i32 = 2; // ecx, edx
+            // The caller-saved prefix of the pool is `%ecx`, `%edx` and
+            // `%eax`. Counting only the first two made a statement with two
+            // generic operands "saturate" the prefix when `%eax` was still
+            // free, and saturation reserves the entire callee-saved file:
+            //
+            //     g:  pushl %ebx; pushl %esi; pushl %edi; pushl %ebp
+            //
+            // for a body of `addl %1, %0`. `%eax` is caller-saved exactly
+            // like the other two, so it belongs in the count.
+            let mut avail: i32 = 3; // ecx, edx, eax
             let mut ecx_gone = false;
             let mut edx_gone = false;
+            let mut eax_gone = false;
             let mut demand: i32 = 0;
             let mut op_idx = 0usize;
 
@@ -524,6 +642,10 @@ pub fn collect_inline_asm_callee_saved_i686(
                             edx_gone = true;
                             avail -= 1;
                         }
+                        if reg == "eax" && !eax_gone {
+                            eax_gone = true;
+                            avail -= 1;
+                        }
                     }
                     I686ScratchDraw::Registers(n) => demand += n,
                 }
@@ -537,6 +659,10 @@ pub fn collect_inline_asm_callee_saved_i686(
                 }
                 if name == Some("edx") && !edx_gone {
                     edx_gone = true;
+                    avail -= 1;
+                }
+                if name == Some("eax") && !eax_gone {
+                    eax_gone = true;
                     avail -= 1;
                 }
             }
@@ -566,9 +692,13 @@ pub fn collect_inline_asm_callee_saved_i686(
                 let c = constraint.trim_start_matches(['=', '+', '&', '%']);
                 c.contains('r') || c.contains('q') || c.contains('g')
             });
-            let caller_scratch_saturated = demand > 0 && demand >= avail.max(0);
-            if demand > avail.max(0)
-                || caller_scratch_saturated
+            // `demand == avail` is NOT saturation: the prefix has exactly
+            // enough registers and nothing spills past `%eax`. Only a demand
+            // that exceeds it reaches a callee-saved register. The `>=` this
+            // replaces reserved the whole callee-saved file for a statement
+            // with as many generic operands as the prefix holds.
+            let caller_scratch_saturated = demand > avail.max(0);
+            if caller_scratch_saturated
                 || (has_scratch_cc_output && has_register_output && has_register_input)
             {
                 // Mixed flag and register outputs make the generic scratch
@@ -585,12 +715,13 @@ pub fn collect_inline_asm_callee_saved_i686(
     if all_blocks_fit {
         // Precise mode: only explicitly named callee-saved registers
         // (constraints/clobbers) are marked; generic classes draw from
-        // the proven-sufficient ecx/edx prefix.
+        // the proven-sufficient `%ecx`/`%edx`/`%eax` prefix.
         collect_inline_asm_callee_saved_inner(func, used, constraint_to_phys, clobber_to_phys, &[]);
     } else {
         // Scratch demand (including memory-operand address staging) can overflow
-        // the ecx/edx caller-saved prefix into esi/edi/ebx, so mark all callee-saved
-        // registers even when no operand used a generic "r" letter (e.g. 3 "m" operands).
+        // the caller-saved prefix into `%esi`/`%edi`/`%ebx`, so mark all
+        // callee-saved registers even when no operand used a generic "r"
+        // letter (e.g. 3 "m" operands).
         collect_inline_asm_callee_saved_inner(
             func,
             used,
@@ -759,6 +890,13 @@ mod tests {
     #[test]
     fn i686_subreg_clobbers_and_mem_only_overflow_mark_callee_saved() {
         let all_cs = [PhysReg(1), PhysReg(2), PhysReg(3)];
+        // Clobbering `%ecx`, `%edx` AND `%eax` leaves the caller-saved prefix
+        // empty, which is the actual precondition for the prologue to owe a
+        // callee-saved save. Clobbering only `cl` and `dl` used to be enough
+        // because `%eax` was not counted as caller-saved; with it counted, a
+        // statement that never names `%eax` can still use it, so nothing is
+        // owed -- asserting otherwise would force a save the allocator never
+        // spends.
         let mem_overflow = make_func_with_asm(Instruction::InlineAsm {
             template: "movl $1, %0; movl $2, %1".to_string(),
             outputs: vec![
@@ -766,7 +904,7 @@ mod tests {
                 ("=m".to_string(), Value(1), None),
             ],
             inputs: vec![],
-            clobbers: vec!["cl".to_string(), "dl".to_string()],
+            clobbers: vec!["cl".to_string(), "dl".to_string(), "ax".to_string()],
             operand_types: vec![IrType::I32, IrType::I32],
             goto_labels: vec![],
             input_symbols: vec![],
@@ -808,20 +946,20 @@ mod tests {
     }
 
     #[test]
-    fn i686_scratch_reaches_a_callee_saved_register_past_two_caller_saved_homes() {
-        // The shape that lost the caller's %edi: %ecx, %edx and %esi are homes,
-        // so the first register of the pool that is free is %edi.
+    fn i686_scratch_reaches_a_callee_saved_register_past_the_caller_saved_homes() {
+        // The shape that lost the caller's %edi: the caller-saved prefix is
+        // `%ecx`, `%edx`, `%eax`, so the first pool register that is free is
+        // `%esi` -- and it is callee-saved, which is what the prologue has to
+        // be told about.
         let one = asm_with_inputs("testl %0, %0", &[("r", IrType::I32)], &[]);
-        assert_eq!(scratch_saved(&one, &["ecx", "edx"], false), ["esi"]);
-        assert_eq!(scratch_saved(&one, &["ecx", "edx", "esi"], false), ["edi"]);
-        // %eax stands ahead of %ebx in the pool and is caller-saved.
-        assert!(scratch_saved(&one, &["ecx", "edx", "esi", "edi"], false).is_empty());
+        assert!(scratch_saved(&one, &["ecx", "edx"], false).is_empty());
+        assert_eq!(scratch_saved(&one, &["ecx", "edx", "eax"], false), ["esi"]);
         assert_eq!(
-            scratch_saved(&one, &["ecx", "edx", "esi", "edi", "eax"], false),
-            ["ebx"]
+            scratch_saved(&one, &["ecx", "edx", "eax", "esi"], false),
+            ["edi"]
         );
         // The GOT register is never handed out, so there is nothing to save.
-        assert!(scratch_saved(&one, &["ecx", "edx", "esi", "edi", "eax"], true).is_empty());
+        assert!(scratch_saved(&one, &["ecx", "edx", "eax", "esi", "edi"], true).is_empty());
     }
 
     #[test]
@@ -831,28 +969,46 @@ mod tests {
             &[("r", IrType::I32), ("r", IrType::I32)],
             &[],
         );
+        // The pool is caller-saved first: `ecx`, `edx`, `eax`. Two generic
+        // operands are therefore served without saving anything, and the
+        // walk only reaches `%esi` once all three are homes.
         assert!(scratch_saved(&two, &[], false).is_empty());
-        assert_eq!(scratch_saved(&two, &["ecx"], false), ["esi"]);
-        assert_eq!(scratch_saved(&two, &["ecx", "edx"], false), ["esi", "edi"]);
+        assert!(scratch_saved(&two, &["ecx"], false).is_empty());
+        // Two operands and two homes: the walk needs two more registers and
+        // `%eax` supplies only the first, so it reaches `%esi`.
+        assert_eq!(scratch_saved(&two, &["ecx", "edx"], false), ["esi"]);
+        assert_eq!(
+            scratch_saved(&two, &["ecx", "edx", "eax"], false),
+            ["esi", "edi"]
+        );
+        // One caller-saved register free covers both operands only when one of
+        // them is a home. With `%ecx` and `%eax` homes, `%edx` is the single
+        // free member of the prefix, so the second draw is `%esi`.
+        assert_eq!(scratch_saved(&two, &["ecx", "eax"], false), ["esi"]);
         // A 64-bit operand is a register pair.
         let wide = asm_with_inputs("nop", &[("r", IrType::I64)], &[]);
         assert!(scratch_saved(&wide, &[], false).is_empty());
-        assert_eq!(scratch_saved(&wide, &["edx"], false), ["esi"]);
+        assert!(scratch_saved(&wide, &["edx"], false).is_empty());
+        assert_eq!(scratch_saved(&wide, &["ecx", "edx"], false), ["esi"]);
     }
 
     #[test]
     fn i686_scratch_passes_over_registers_the_block_names() {
         // "c" takes %ecx for itself and a clobber takes %edx: the one generic
-        // operand starts at %esi without any home at all.
+        // operand starts at %eax, which is caller-saved, so nothing is saved.
         let named = asm_with_inputs(
             "shll %b0, %1",
             &[("c", IrType::I32), ("r", IrType::I32)],
             &["edx"],
         );
-        assert_eq!(scratch_saved(&named, &[], false), ["esi"]);
+        assert!(scratch_saved(&named, &[], false).is_empty());
         // Views of a register name it too.
         let sub = asm_with_inputs("nop", &[("r", IrType::I32)], &["cl", "dx"]);
-        assert_eq!(scratch_saved(&sub, &[], false), ["esi"]);
+        assert!(scratch_saved(&sub, &[], false).is_empty());
+        // %ecx, %edx and %eax gone: the walk reaches %esi, the first
+        // callee-saved member, and the prologue saves it.
+        let deep = asm_with_inputs("nop", &[("r", IrType::I32)], &["cl", "dx", "ax"]);
+        assert_eq!(scratch_saved(&deep, &[], false), ["esi"]);
     }
 
     #[test]
