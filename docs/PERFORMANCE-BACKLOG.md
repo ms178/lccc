@@ -4,6 +4,24 @@ Keep unimplemented opportunities here only when a reproducible workload or
 assembly witness exists. Move completed work to its change review with measured
 results; do not turn unmeasured expectations into claims.
 
+## Claim-parking experiment — attempted, REVERTED (red-team finding)
+
+`compute_vector_park_values` + produce-side bank claims (`vec_park_result`
+in `avx_store_dest_from`) was implemented and reverted: in multi-mask
+chains (conjunction masks, 3-arm selects) the produce-side parks collided
+with the maskmov emitters' consumer-side `maskmov_free_vec_reg` parks --
+banks got double-claimed, live claims evicted mid-chain, and masked loads
+read zero-fill masks (`out=0` where the false arm should load). Root
+cause class = the documented stale-claim hazard: claim sources must be
+coordinated with the consumer-park bank allocator, not bolted on
+independently. Redesign requirements before any re-attempt: (1) one
+bank-claim authority (no double-parking producers), (2) evict-by-ownership
+only, (3) fail-closed home fallback on every miss, (4) multi-mask chain
+tests green before enable. Verified-safe wins retained instead: the
+blendv claim-preserving entry flush (`6d0764a52`) and the driver
+relatedness fix (`02aa7245d`, kills the dead home stores: k_param 8->6
+vmovdqu with all codegen contracts holding).
+
 ## Vector-returning C inline functions in the intrinsic headers: 10x on hot loops
 
 **Measured, not estimated.** A 256-bit FIR kernel (`acc = _mm256_fmsub_ps(a, k, acc)`
