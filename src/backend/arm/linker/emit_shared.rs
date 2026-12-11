@@ -247,16 +247,13 @@ pub(super) fn emit_shared_library(
         .collect();
     let bloom_words = linker_common::build_gnu_bloom(&hashed_sym_hashes, &gnu_hp, 64);
 
-    if num_hashed > 0 {
-        let mut perm: Vec<usize> = (0..num_hashed).collect();
-        perm.sort_by_key(|&i| hashed_sym_hashes[i] % gnu_hash_nbuckets);
-        let names_before = dyn_sym_names[so_undef_count..].to_vec();
-        let hashes_before = hashed_sym_hashes.clone();
-        for (new_i, &old_i) in perm.iter().enumerate() {
-            dyn_sym_names[so_undef_count + new_i] = names_before[old_i].clone();
-            hashed_sym_hashes[new_i] = hashes_before[old_i];
-        }
-    }
+    // Counting sort (shared with the other backends): one histogram, one
+    // prefix sum, one scatter -- no O(n log n) divisions by `nbuckets`.
+    linker_common::sort_gnu_hash_buckets(
+        &mut dyn_sym_names[so_undef_count..],
+        &mut hashed_sym_hashes,
+        gnu_hash_nbuckets,
+    );
 
     let mut gnu_hash_buckets = vec![0u32; gnu_hash_nbuckets as usize];
     let mut gnu_hash_chains = vec![0u32; num_hashed];

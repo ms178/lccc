@@ -604,9 +604,9 @@ pub fn build_gnu_hash(sym_names: &[String]) -> (Vec<u8>, Vec<usize>) {
     let bloom_shift = gnu_hp.bloom_shift;
     let bloom_size = gnu_hp.bloom_size;
 
-    // Sort symbols by bucket (hash % nbuckets), preserving relative order
-    let mut indices: Vec<usize> = (0..nsyms).collect();
-    indices.sort_by_key(|&i| hashes[i] % nbuckets);
+    // Bucket order (hash % nbuckets), preserving relative order. Shared
+    // counting sort: one histogram, one prefix sum, one scatter.
+    let indices = crate::backend::linker_common::gnu_hash_bucket_order(&hashes, nbuckets);
 
     // symoffset = 1 (first hashed symbol is at dynsym index 1, after null entry)
     let symoffset = 1u32;
