@@ -13,6 +13,7 @@ use super::plt_got::{copy_data_type, local_got_target};
 use super::reloc_field::{self, w8_checked, w16_checked, w32_checked};
 use super::types::{GlobalSymbol, LocalSlots, PAGE_SIZE};
 use crate::backend::linker_common::VersionScript;
+use crate::backend::linker_common::shdr::{HDR_NOT_EMITTED, emitted_hdr, output_headers};
 use crate::backend::linker_common::{self, DynStrTab, OutputSection};
 
 /// Strip the .symver version suffix from a linker symbol name:
@@ -3627,7 +3628,13 @@ pub(super) fn emit_shared_library(
     let dynstr_shidx: u32 = dynsym_shidx + 1;
 
     // Map merged output sections to their final section-header indices.
-    let mut out_sec_to_hdr: FxHashMap<usize, u16> = FxHashMap::default();
+    //
+    // A flat `Vec` indexed by output-section index, not a hash map: the key
+    // space is dense (`0..output_sections.len()`), the table is consulted once
+    // per emitted symbol, and `SHN_UNDEF` can never be an entry, which leaves
+    // `HDR_NOT_EMITTED` available as the "no header of its own" sentinel. The
+    // `emit_exec` twin carries the same table for the same reason.
+    let mut out_sec_to_hdr: Vec<u16> = vec![HDR_NOT_EMITTED; output_sections.len()];
     // Must agree with `sh_count` above: NULL + .dynsym + .dynstr, plus one
     // header per hash table emitted.  This was hardcoded to 4 (NULL +
     // .gnu.hash + .dynsym + .dynstr), so `--hash-style=both` put `.symtab`'s
@@ -3664,19 +3671,19 @@ pub(super) fn emit_shared_library(
             && sec.name != ".init_array"
             && sec.name != ".fini_array"
         {
-            out_sec_to_hdr.insert(i, next_hdr as u16);
+            out_sec_to_hdr[i] = next_hdr as u16;
             next_hdr += 1;
         }
     }
     for (i, sec) in output_sections.iter().enumerate() {
         if sec.flags & SHF_TLS != 0 && sec.flags & SHF_ALLOC != 0 && sec.sh_type != SHT_NOBITS {
-            out_sec_to_hdr.insert(i, next_hdr as u16);
+            out_sec_to_hdr[i] = next_hdr as u16;
             next_hdr += 1;
         }
     }
     for (i, sec) in output_sections.iter().enumerate() {
         if sec.flags & SHF_TLS != 0 && sec.sh_type == SHT_NOBITS {
-            out_sec_to_hdr.insert(i, next_hdr as u16);
+            out_sec_to_hdr[i] = next_hdr as u16;
             next_hdr += 1;
         }
     }
@@ -3695,7 +3702,7 @@ pub(super) fn emit_shared_library(
     }
     for (i, sec) in output_sections.iter().enumerate() {
         if sec.sh_type == SHT_NOBITS && sec.flags & SHF_ALLOC != 0 && sec.flags & SHF_TLS == 0 {
-            out_sec_to_hdr.insert(i, next_hdr as u16);
+            out_sec_to_hdr[i] = next_hdr as u16;
             next_hdr += 1;
         }
     }
@@ -3732,8 +3739,8 @@ pub(super) fn emit_shared_library(
                 .and_then(|o| section_map.get(&(o, g.section_idx as usize)))
                 .map(|&(oi, _)| oi)
         };
-        if let Some(h) = mapped.and_then(|oi| out_sec_to_hdr.get(&oi)) {
-            return *h;
+        if let Some(h) = mapped.and_then(|oi| emitted_hdr(&out_sec_to_hdr, oi)) {
+            return h;
         }
         // `__stop_SEC` is one past SEC's end, which is usually also the
         // start of the next section; it belongs to SEC (as in GNU ld), so
@@ -3743,20 +3750,18 @@ pub(super) fn emit_shared_library(
             && let Some(sec_name) = name
                 .strip_prefix("__start_")
                 .or_else(|| name.strip_prefix("__stop_"))
-            && let Some((_, &h)) = out_sec_to_hdr
-                .iter()
-                .find(|&(&oi, _)| output_sections[oi].name == sec_name)
+            && let Some(h) = output_headers(&out_sec_to_hdr)
+                .find_map(|(oi, h)| (output_sections[oi].name == sec_name).then_some(h))
         {
             return h;
         }
-        out_sec_to_hdr
-            .iter()
-            .filter(|&(&oi, _)| {
+        output_headers(&out_sec_to_hdr)
+            .filter(|&(oi, _)| {
                 let sec = &output_sections[oi];
                 sec.addr <= g.value && g.value <= sec.addr + sec.mem_size
             })
-            .max_by_key(|&(&oi, _)| output_sections[oi].addr)
-            .map(|(_, &h)| h)
+            .max_by_key(|&(oi, _)| output_sections[oi].addr)
+            .map(|(_, h)| h)
             .unwrap_or(dynsym_shidx as u16)
     };
     {
@@ -3808,7 +3813,7 @@ pub(super) fn emit_shared_library(
     });
     for (obj_idx, sym) in locals {
         let (oi, sec_off) = section_map[&(obj_idx, sym.shndx as usize)];
-        let Some(&shndx) = out_sec_to_hdr.get(&oi) else {
+        let Some(shndx) = emitted_hdr(&out_sec_to_hdr, oi) else {
             continue;
         };
         let name_off = push_strtab_name(&mut symtab_names, sym.name.as_bytes());

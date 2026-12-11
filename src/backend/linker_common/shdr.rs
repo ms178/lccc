@@ -488,6 +488,37 @@ impl<'a> SectionLookup<'a> {
     }
 }
 
+/// "This output section emits no section header": collected away, or placed
+/// by a rule that emits no header of its own.
+///
+/// A dense output-section -> header-index table is a `Vec<u16>`, not a hash
+/// map, because the key space is `0..output_sections.len()` and the table is
+/// probed once per emitted symbol. `SHN_UNDEF` (0) can never be an entry, and
+/// ELF's 16-bit `e_shnum` cannot encode 65535 headers anyway, so `u16::MAX`
+/// is an unambiguous "absent".
+pub const HDR_NOT_EMITTED: u16 = u16::MAX;
+
+/// Section-header index for output section `oi`, or `None` when it emits no
+/// header. Bounds-checked: callers index with an output-section index taken
+/// from the section map, which outlives sections that were collected away.
+#[inline]
+pub fn emitted_hdr(table: &[u16], oi: usize) -> Option<u16> {
+    match table.get(oi).copied() {
+        Some(h) if h != HDR_NOT_EMITTED => Some(h),
+        _ => None,
+    }
+}
+
+/// The present entries of an `emitted_hdr` table, in output-section order.
+/// Used where an answer depends on section *addresses* rather than on the
+/// symbol's own section — "which header holds this address".
+pub fn output_headers(table: &[u16]) -> impl Iterator<Item = (usize, u16)> + '_ {
+    table
+        .iter()
+        .enumerate()
+        .filter_map(|(oi, &h)| (h != HDR_NOT_EMITTED).then_some((oi, h)))
+}
+
 /// The section a symbol at address `value` belongs to, by name, for a single
 /// query. Callers resolving many symbols build a [`SectionLookup`] once.
 pub fn section_of(headers: &[ShdrSpec], value: u64, tls: bool) -> SymSection {
@@ -496,6 +527,24 @@ pub fn section_of(headers: &[ShdrSpec], value: u64, tls: bool) -> SymSection {
         .map_or(SymSection::Abs, |i| {
             SymSection::Named(headers[i].name.clone())
         })
+}
+
+/// The section-header index a symbol at address `value` belongs to, for a
+/// single query -- the answer an emitter actually writes into `st_shndx`.
+///
+/// This is what a caller with a header list in hand should ask for. Building
+/// the lookup once and asking for a *name* instead costs a `String` clone per
+/// symbol and then a linear name search ([`header_index`]) to turn the name
+/// back into the index the lookup already knew: on an AArch64 shared object
+/// that is two allocations and a scan per exported symbol.
+///
+/// Numerically equal to `header_index(headers, section_of(..))`, including the
+/// null header being 0 and the `u16` range check; `None` for `SHN_ABS` and for
+/// a list too large to index.
+pub fn section_header_of(headers: &[ShdrSpec], value: u64, tls: bool) -> Option<u16> {
+    SectionLookup::new(headers)
+        .of(value, tls)
+        .and_then(|i| u16::try_from(i + 1).ok())
 }
 
 /// The index `append_section_headers` gives the header named `name` in
@@ -669,6 +718,48 @@ mod tests {
     }
     fn u64_at(b: &[u8], o: usize) -> u64 {
         u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
+    }
+
+    /// `section_header_of` exists to replace
+    /// `header_index(headers, section_of(..))` with one lookup. The two must
+    /// agree for every address, allocated or not, TLS or not, inside the image
+    /// and past its end -- otherwise an emitter would write a different
+    /// `st_shndx` than the name-based path it replaced.
+    #[test]
+    fn section_header_of_agrees_with_the_name_round_trip() {
+        let specs = [
+            ShdrSpec::new("", 0, 0, 0, 0, 0),
+            ShdrSpec::new(".text", 1, 6, 0x400040, 0x40, 0x20),
+            ShdrSpec::new(".data", 1, 3, 0x401000, 0x1000, 0x10),
+            ShdrSpec::new(".tbss", 8, 0, 0x401010, 0x1010, 0x20),
+            ShdrSpec::new(".debug_info", 0, 1, 0, 0x1100, 0x30),
+        ];
+        let addresses = [
+            0u64,
+            0x3f,
+            0x400040,
+            0x40005f,
+            0x400060, // one past .text
+            0x401000,
+            0x401010, // .tbss overlaps .data's end
+            0x401030,
+            0x1100,
+            0x10_0000, // far past the image
+            u64::MAX,
+        ];
+        for &addr in &addresses {
+            for tls in [false, true] {
+                let by_name = match section_of(&specs, addr, tls) {
+                    SymSection::Named(n) => header_index(&specs, &n),
+                    SymSection::Abs => None,
+                };
+                assert_eq!(
+                    section_header_of(&specs, addr, tls),
+                    by_name,
+                    "addr {addr:#x} tls {tls}"
+                );
+            }
+        }
     }
 
     #[test]

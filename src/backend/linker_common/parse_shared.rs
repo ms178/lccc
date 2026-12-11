@@ -175,7 +175,10 @@ pub fn parse_shared_library_symbols(data: &[u8], lib_name: &str) -> Result<Vec<D
                 let e_phentsize = read_u16(data, 54) as usize;
                 let e_phnum = read_u16(data, 56) as usize;
                 let segs = load_segments(data, e_phoff, e_phentsize, e_phnum);
-                let mut symbols = Vec::new();
+                // Exact bound, from the table this loop walks: without it the
+                // vector reallocates ~log2(n) times and copies every entry
+                // already parsed, for every library on the link line.
+                let mut symbols = Vec::with_capacity(sym_count.saturating_sub(1));
                 for j in 1..sym_count {
                     let off = j * 24;
                     if off + 24 > sym_data.len() {
@@ -357,7 +360,11 @@ fn parse_shared_library_symbols_from_phdrs(
     };
 
     let segs = load_segments(data, e_phoff, e_phentsize, e_phnum);
-    let mut symbols = Vec::new();
+    // `sym_count` comes from `.gnu.hash` (or, without one, from the distance
+    // to `.dynstr`). It is an upper bound, not a promise: the loop below stops
+    // at the end of the file. Reserving it turns a log2(n)-deep realloc
+    // cascade into one allocation.
+    let mut symbols = Vec::with_capacity(sym_count.saturating_sub(1));
     for j in 1..sym_count {
         let off = symtab_file_offset + j * 24;
         if off + 24 > data.len() {

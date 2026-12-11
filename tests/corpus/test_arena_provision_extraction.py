@@ -231,5 +231,98 @@ class ExtractionPolicyTests(unittest.TestCase):
         spy.assert_not_called()
 
 
+class ClangTransportFallbackTests(unittest.TestCase):
+    """The Clang oracle must survive a blocked release-asset CDN.
+
+    Arena sandboxes can answer for ``github.com``/``api.github.com`` while
+    refusing the CDN that ``releases/download/...`` redirects to (measured
+    2026-12-10: curl dies with SSL_ERROR_SYSCALL on
+    release-assets.githubusercontent.com).  With a perfectly good pin, the
+    installer then fails, so ``install_clang`` falls back to the GitHub-only
+    agent cache that carries the same reviewed Clang slice.
+
+    The contract, driven through the real function with ``run`` faked:
+
+    * the installer is always tried first;
+    * a failing installer triggers exactly one cache restore;
+    * a successful installer never triggers one at all;
+    * the ``--version`` identity probe runs on whichever binary ends up on
+      disk, so a wrong cached compiler still fails provisioning loudly.
+    """
+
+    def drive(self, installer_ok: bool):
+        """Run ``install_clang`` against a temp prefix; return recorded argv."""
+        calls: list[list[str]] = []
+
+        def fake_run(argv, **_kwargs):
+            argv = [str(a) for a in argv]
+            calls.append(argv)
+            if argv[0] == "bash":
+                if not installer_ok:
+                    raise prov.subprocess.CalledProcessError(2, argv)
+                clang.parent.mkdir(parents=True, exist_ok=True)
+                clang.write_text("")
+                return ""
+            if "restore_agent_toolchain_cache" in argv[1]:
+                clang.parent.mkdir(parents=True, exist_ok=True)
+                clang.write_text("")
+                return ""
+            if "--version" in argv:
+                return f"clang version {prov.CLANG_VERSION} (test)\nTarget: x86_64\n"
+            raise AssertionError(f"unexpected command: {argv}")
+
+        with tempfile.TemporaryDirectory() as td:
+            prefix = Path(td)
+            (prefix / "dl").mkdir()
+            clang = prefix / f"clang-{prov.CLANG_VERSION}" / "bin/clang"
+            with mock.patch.object(prov, "run", side_effect=fake_run):
+                returned = prov.install_clang(prefix)
+        return calls, returned
+
+    def test_installer_is_tried_first(self):
+        calls, _ = self.drive(installer_ok=True)
+        self.assertIn("ci_install_clang_oracle.sh", calls[0][1])
+
+    def test_successful_installer_never_restores_the_cache(self):
+        calls, returned = self.drive(installer_ok=True)
+        self.assertFalse(any("restore_agent_toolchain_cache" in " ".join(c) for c in calls))
+        self.assertTrue(any("--version" in c for c in calls))
+        self.assertTrue(str(returned).endswith("bin/clang"))
+
+    def test_failed_installer_falls_back_once_and_is_identity_probed(self):
+        calls, _ = self.drive(installer_ok=False)
+        restores = [c for c in calls if "restore_agent_toolchain_cache" in " ".join(c)]
+        self.assertEqual(len(restores), 1, calls)
+        # The fallback restores the SAME reviewed tag, not an unpinned file.
+        self.assertIn("--only", restores[0])
+        self.assertIn(str(prov.REPO / "scripts" / "restore_agent_toolchain_cache.py"),
+                      restores[0])
+        self.assertTrue(any("--version" in c for c in calls),
+                        "the fallback's Clang was never identity-probed")
+
+    def test_missing_restorer_is_a_hard_error(self):
+        """A failed installer with no fallback script must not exit 0.
+
+        Without this, a CDN-less sandbox would produce no Clang oracle at all
+        while provisioning reported success -- a silently degraded gate.
+        """
+        calls: list[list[str]] = []
+
+        def fake_run(argv, **_kwargs):
+            argv = [str(a) for a in argv]
+            calls.append(argv)
+            raise prov.subprocess.CalledProcessError(2, argv)
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo"
+            (repo / "scripts").mkdir(parents=True)
+            (repo / "scripts/ci_install_clang_oracle.sh").write_text("")
+            with mock.patch.object(prov, "REPO", repo), \
+                    mock.patch.object(prov, "run", side_effect=fake_run):
+                with self.assertRaises(RuntimeError):
+                    prov.install_clang(repo)
+        self.assertTrue(calls)
+
+
 if __name__ == "__main__":
     unittest.main()

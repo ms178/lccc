@@ -14,6 +14,7 @@ use super::reloc::{self, RelocContext};
 use super::shdr::{self, Shdr32, StdSection};
 use super::types::*;
 use crate::backend::linker_common;
+use crate::backend::linker_common::shdr::emitted_hdr;
 
 pub(super) fn emit_executable(
     inputs: &[InputObject],
@@ -1519,9 +1520,7 @@ pub(super) fn emit_executable(
     let dynsym_hdr = shdr::synth_index(&shdrs, ".dynsym") as u16;
     let out_sec_hdr = shdr::output_index_map(&shdrs);
     let section_of = |name: &str, sym: &LinkerSymbol, addr: u32| {
-        out_sec_hdr
-            .get(&sym.output_section)
-            .copied()
+        emitted_hdr(&out_sec_hdr, sym.output_section)
             .unwrap_or_else(|| shdr::containing_index(&shdrs, name, addr, dynsym_hdr))
     };
 

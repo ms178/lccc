@@ -488,6 +488,20 @@ def save_compile_artifacts(artifact_dir: Path | None, benchmark: Benchmark,
         write_text(destination / suffix, tool_result["stdout"] + "\n" + tool_result["stderr"])
 
 
+def _is_silent_child_loss(result: dict[str, Any]) -> bool:
+    """True only for a failure form a real compiler diagnostic cannot take.
+
+    A rejected translation unit always carries the compiler's own message, and a
+    timeout or output-budget kill sets `error`.  What remains is a child that
+    died without a word, which is host pressure rather than a property of the
+    source.  Anything else keeps its single attempt.
+    """
+    return (not result["ok"]
+            and result.get("error") == ""
+            and not result["stderr"].strip()
+            and result.get("returncode") != 0)
+
+
 def compile_one(compiler: CompilerSpec, benchmark: Benchmark, source: Path,
                 output: Path, artifact_dir: Path | None) -> dict[str, Any]:
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -502,6 +516,23 @@ def compile_one(compiler: CompilerSpec, benchmark: Benchmark, source: Path,
     if result["ok"] and (not output.is_file() or not os.access(output, os.X_OK)):
         result["ok"] = False
         result["error"] = "compiler reported success without an executable artifact"
+    # A compiler that failed without saying anything did not reject the program:
+    # it lost the child (the kernel kills `cc1`/`as`/`ld` under host memory
+    # pressure, leaving a signal return code and an empty stderr).  A real
+    # diagnostic is always written to stderr, so silence plus no artifact cannot
+    # mean "this corpus row is invalid".  Retry exactly once, and keep the first
+    # attempt in `attempts` so a reproducible rejection stays visible instead of
+    # being hidden by the retry.
+    if not result["ok"] and _is_silent_child_loss(result):
+        first = {key: result.get(key) for key in
+                 ("returncode", "error", "wall_s", "stderr", "command")}
+        output.unlink(missing_ok=True)
+        retried = invoke(command, timeout_s=180, cwd=REPO_ROOT)
+        if retried["ok"] and (not output.is_file() or not os.access(output, os.X_OK)):
+            retried["ok"] = False
+            retried["error"] = "compiler reported success without an executable artifact"
+        retried["attempts"] = [first]
+        result = retried
     result["binary_sha256"] = sha256_file(output) if result["ok"] else None
     result["binary_bytes"] = output.stat().st_size if result["ok"] and output.is_file() else 0
     result["text_bytes"] = text_size(output) if result["ok"] and output.is_file() else 0
@@ -1616,11 +1647,23 @@ def main(argv=None) -> int:
     publish_report()
 
     failures: list[str] = []
+    diagnoses: list[str] = []
     for entry in report["benchmarks"]:
         for compiler in compilers:
             compile_result = entry["compile"].get(compiler.key, {})
             if not compile_result.get("ok"):
                 failures.append(f"{entry['name']}: {compiler.key} compile failure")
+                # The failure reason must be readable from the step log alone:
+                # the complete report lives in an artifact that is not always
+                # retrievable, and "compile failure" without the compiler's own
+                # words cannot distinguish a rejection from a lost child.
+                attempts = compile_result.get("attempts") or [compile_result]
+                for index, attempt in enumerate(attempts, 1):
+                    diagnoses.append(
+                        f"{entry['name']}: {compiler.key} attempt {index}/{len(attempts)} "
+                        f"returncode={attempt.get('returncode')!r} "
+                        f"error={attempt.get('error')!r} "
+                        f"stderr={json.dumps((attempt.get('stderr') or '')[:2000])}")
                 continue
             runs = entry.get("runs", {}).get(compiler.key, [])
             if not runs or any(not run.get("ok") for run in runs):
@@ -1638,6 +1681,8 @@ def main(argv=None) -> int:
         print("\nBenchmark failures:", file=sys.stderr)
         for failure in sorted(set(failures)):
             print(f"  - {failure}", file=sys.stderr)
+        for diagnosis in diagnoses:
+            print(f"::error title=compile diagnosis::{diagnosis}")
         return 1
     return 0
 

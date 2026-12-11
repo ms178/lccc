@@ -24,7 +24,26 @@ pub fn merge_sections_elf64_gc(
     section_map: &mut FxHashMap<(usize, usize), (usize, u64)>,
     dead_sections: &FxHashSet<(usize, usize)>,
 ) {
-    let mut output_map: FxHashMap<String, usize> = FxHashMap::default();
+    // Two-level lookup keyed by the *mapping class*, not by an owned name.
+    //
+    // `map_section_name` is a pure function of the input name, and after it
+    // almost every input section in a real link is named one of a handful of
+    // strings (".text", ".data", ".bss", ...).  The previous shape allocated
+    // an owned `String` for `map_section_name(&sec.name).to_string()` on EVERY
+    // input section -- on a 102-object `-ffunction-sections` link that is
+    // 101 000 allocations, 31.4 ms of `merge-sections` and a measurable share
+    // of the `malloc`/`free` traffic in the whole link -- to build a key that
+    // the next line immediately threw away.
+    //
+    // The class table is built on first use and only for names that actually
+    // occur, so the hash of a class string is computed once per distinct
+    // class per link instead of once per input section.  `output_map` keeps
+    // its own key type: a class is the exact key the old code used (the
+    // mapping output for this very name), so an input section whose name maps
+    // to itself is looked up through the same entry as before and the two
+    // levels can never disagree.
+    let mut class_of: FxHashMap<&str, usize> = FxHashMap::default();
+    let mut output_map: FxHashMap<usize, usize> = FxHashMap::default();
 
     for obj_idx in 0..objects.len() {
         for sec_idx in 0..objects[obj_idx].sections.len() {
@@ -45,19 +64,27 @@ pub fn merge_sections_elf64_gc(
                 continue;
             }
 
-            let output_name = map_section_name(&sec.name).to_string();
+            let output_name = map_section_name(&sec.name);
             let alignment = sec.addralign.max(1);
 
-            let out_idx = if let Some(&idx) = output_map.get(&output_name) {
+            let class = match class_of.get(output_name) {
+                Some(&class) => class,
+                None => {
+                    let class = class_of.len();
+                    class_of.insert(output_name, class);
+                    class
+                }
+            };
+            let out_idx = if let Some(&idx) = output_map.get(&class) {
                 if alignment > output_sections[idx].alignment {
                     output_sections[idx].alignment = alignment;
                 }
                 idx
             } else {
                 let idx = output_sections.len();
-                output_map.insert(output_name.clone(), idx);
+                output_map.insert(class, idx);
                 output_sections.push(OutputSection {
-                    name: output_name,
+                    name: output_name.to_string(),
                     sh_type: sec.sh_type,
                     flags: sec.flags,
                     alignment,
@@ -525,5 +552,243 @@ mod common_allocation_tests {
         let size_err =
             allocate_common_symbols_elf64(&mut common(1, 8), &mut sections, false).unwrap_err();
         assert!(size_err.contains("COMMON size overflows .bss"));
+    }
+}
+
+#[cfg(test)]
+mod section_merge_class_tests {
+    //! The mapping-class interner in `merge_sections_elf64_gc`.
+    //!
+    //! That function replaced a per-input-section `String` key with a
+    //! borrowed-name class table. The observable contract is unchanged, and
+    //! these tests pin exactly the two ways such a rewrite can silently go
+    //! wrong: two input names that map to the same class must still merge into
+    //! ONE output section (a wrong class split duplicates the section and
+    //! breaks symbol addresses), and two names that map to different classes
+    //! must stay separate (a colliding class merges `.text` into `.data`).
+
+    use super::*;
+    use crate::backend::linker_common::{Elf64Section, SectionData};
+
+    fn section(name: &str, size: u64, flags: u64) -> Elf64Section {
+        Elf64Section {
+            name_idx: 0,
+            name: name.to_string(),
+            sh_type: SHT_PROGBITS,
+            flags,
+            addr: 0,
+            offset: 0,
+            size,
+            link: 0,
+            info: 0,
+            addralign: 1,
+            entsize: 0,
+        }
+    }
+
+    /// The same sections, all with the given `sh_addralign`. Section-header
+    /// alignment is what the merge must honour, so a test about alignment has
+    /// to state it at construction rather than patch a field afterwards.
+    fn aligned(mut object: Elf64Object, addralign: u64) -> Elf64Object {
+        for section in &mut object.sections {
+            section.addralign = addralign;
+        }
+        object
+    }
+
+    fn object(name: &str, sections: Vec<Elf64Section>) -> Elf64Object {
+        let section_data = sections
+            .iter()
+            .map(|s| SectionData::owned(vec![0u8; s.size as usize]))
+            .collect();
+        let relocations = sections.iter().map(|_| Vec::new()).collect();
+        Elf64Object {
+            sections,
+            symbols: vec![],
+            section_data,
+            relocations,
+            source_name: name.to_string(),
+            e_flags: 0,
+        }
+    }
+
+    fn merge(
+        objects: &[Elf64Object],
+    ) -> (Vec<OutputSection>, FxHashMap<(usize, usize), (usize, u64)>) {
+        let mut outputs = Vec::new();
+        let mut map = FxHashMap::default();
+        merge_sections_elf64_gc(objects, &mut outputs, &mut map, &FxHashSet::default());
+        (outputs, map)
+    }
+
+    #[test]
+    fn distinct_input_names_that_map_to_one_class_produce_one_section() {
+        // `.text.a`, `.text.b` and a bare `.text` all map to class ".text".
+        let a = object(
+            "a.o",
+            vec![
+                section(".text.a", 4, SHF_ALLOC | SHF_EXECINSTR),
+                section(".data.x", 8, SHF_ALLOC | SHF_WRITE),
+            ],
+        );
+        let b = object(
+            "b.o",
+            vec![
+                section(".text", 16, SHF_ALLOC | SHF_EXECINSTR),
+                section(".text.b", 2, SHF_ALLOC | SHF_EXECINSTR),
+            ],
+        );
+        let (out, map) = merge(&[a, b]);
+        let texts: Vec<&OutputSection> = out.iter().filter(|s| s.name == ".text").collect();
+        assert_eq!(
+            texts.len(),
+            1,
+            "one output .text, got {:?}",
+            out.iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
+        assert_eq!(texts[0].inputs.len(), 3);
+        assert_eq!(texts[0].mem_size, 22);
+        // Every input resolves into that one section at its own offset, in
+        // input order. Interning the class must not collapse two inputs onto
+        // the same offset (that would alias one function's body onto another)
+        // and must not leave a hole.
+        let placed: Vec<Option<(usize, u64)>> = [(0, 0), (1, 0), (1, 1)]
+            .iter()
+            .map(|&key| map.get(&key).copied())
+            .collect();
+        let text_idx = out.iter().position(|s| s.name == ".text").unwrap();
+        assert_eq!(
+            placed,
+            [
+                Some((text_idx, 0)),  // .text.a, 4 bytes
+                Some((text_idx, 4)),  // .text,  16 bytes
+                Some((text_idx, 20)), // .text.b, 2 bytes
+            ]
+        );
+        // The layout is gap-free: each input starts where the previous ended.
+        assert_eq!(texts[0].mem_size, 4 + 16 + 2);
+    }
+
+    #[test]
+    fn different_classes_stay_separate_sections() {
+        let a = object(
+            "a.o",
+            vec![
+                section(".text", 4, SHF_ALLOC | SHF_EXECINSTR),
+                section(".rodata.cst4", 4, SHF_ALLOC),
+                section(".data", 8, SHF_ALLOC | SHF_WRITE),
+                section(".bss", 8, SHF_ALLOC | SHF_WRITE),
+            ],
+        );
+        let (out, _) = merge(&[a]);
+        let names: Vec<&str> = out.iter().map(|s| s.name.as_str()).collect();
+        for want in [".text", ".rodata", ".data", ".bss"] {
+            assert!(names.contains(&want), "{want} missing from {names:?}");
+        }
+        // Section order is the permission profile the emitter relies on:
+        // read-only, executable, writable PROGBITS, writable NOBITS.
+        assert_eq!(names.first(), Some(&".rodata"));
+    }
+
+    #[test]
+    fn an_unmapped_name_keeps_its_own_class() {
+        // `map_section_name` returns custom identifiers unchanged, and those
+        // must each become their own output section (they carry no `.text.`
+        // style prefix, so they are not folded into a standard one).
+        let a = object(
+            "a.o",
+            vec![
+                section("my_cbs", 4, SHF_ALLOC | SHF_WRITE),
+                section("my_cbs", 4, SHF_ALLOC | SHF_WRITE),
+            ],
+        );
+        let (out, _) = merge(&[a]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].name, "my_cbs");
+        assert_eq!(out[0].inputs.len(), 2);
+        assert_eq!(out[0].mem_size, 8);
+    }
+
+    #[test]
+    fn alignment_of_a_later_input_raises_the_output_alignment() {
+        let a = aligned(
+            object("a.o", vec![section(".text", 4, SHF_ALLOC | SHF_EXECINSTR)]),
+            1,
+        );
+        let b = aligned(
+            object(
+                "b.o",
+                vec![section(".text.x", 4, SHF_ALLOC | SHF_EXECINSTR)],
+            ),
+            64,
+        );
+        let (out, _) = merge(&[a, b]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].alignment, 64);
+        // Raising the output alignment must also re-align the second input:
+        // `.text.x` needs a 64-byte boundary inside the merged section, so it
+        // lands at 64, not at 4.
+        assert_eq!(out[0].mem_size, 68);
+    }
+
+    /// Merged sections must be gapless. `mem_size` is the segment size the
+    /// emitter lays out from, so an internal padding hole that is not
+    /// accounted for silently inflates `.data`/`.text` and moves every later
+    /// section — a bug that no per-symbol test would catch. Mixed input
+    /// alignments (1, 16, 4, 8) are exactly where a `next_multiple_of` that
+    /// rounds DOWN, or a `& !(a - 1)` mask over the wrong base, goes wrong.
+    #[test]
+    fn merged_layout_is_gapless_under_mixed_alignments() {
+        let a = object(
+            "a.o",
+            vec![
+                section(".text", 3, SHF_ALLOC | SHF_EXECINSTR),
+                section(".data", 5, SHF_ALLOC | SHF_WRITE),
+            ],
+        );
+        let a = {
+            let mut o = a;
+            o.sections[0].addralign = 1;
+            o.sections[1].addralign = 16;
+            o
+        };
+        let mut b = object(
+            "b.o",
+            vec![
+                section(".text.b", 7, SHF_ALLOC | SHF_EXECINSTR),
+                section(".data.y", 9, SHF_ALLOC | SHF_WRITE),
+            ],
+        );
+        // `.text.b` needs 4, `.data.y` needs 8.
+        b.sections[0].addralign = 4;
+        b.sections[1].addralign = 8;
+        let (out, map) = merge(&[a, b]);
+
+        let text = out.iter().find(|s| s.name == ".text").unwrap();
+        // 3 bytes, then pad to 4, then 7 -> 11.
+        assert_eq!(text.mem_size, 11);
+        // Every input offset is alignment-satisfying and monotone.
+        let mut prev_bounds: Vec<(u64, u64)> = Vec::new();
+        for (obj_idx, sec_idx) in [(0usize, 0usize), (1, 0)] {
+            let &(out_idx, off) = map.get(&(obj_idx, sec_idx)).unwrap();
+            assert_eq!(out_idx, out.iter().position(|s| s.name == ".text").unwrap());
+            let align = 1u64.max(if obj_idx == 0 { 1 } else { 4 });
+            assert_eq!(off % align, 0, "offset {off} breaks alignment {align}");
+            prev_bounds.push((off, off + if obj_idx == 0 { 3 } else { 7 }));
+        }
+        assert_eq!(prev_bounds, [(0, 3), (4, 11)]);
+
+        // The writable class: `.data` (5 bytes, 16-aligned) at 0, then
+        // `.data.y` (9 bytes) at 8 — its own 8-byte alignment, not the
+        // class-wide 16. Rounding every input up to the section's maximum
+        // alignment would move it to 16 and waste 8 bytes per object per
+        // writable section, which is exactly the kind of silent bloat this
+        // test exists to catch. Only the *section* carries the maximum.
+        let data = out.iter().find(|s| s.name == ".data").unwrap();
+        assert_eq!(data.alignment, 16);
+        assert_eq!(data.mem_size, 17);
+        let data_idx = out.iter().position(|s| s.name == ".data").unwrap();
+        assert_eq!(map.get(&(0, 1)).copied(), Some((data_idx, 0)));
+        assert_eq!(map.get(&(1, 1)).copied(), Some((data_idx, 8)));
     }
 }

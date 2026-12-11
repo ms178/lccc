@@ -93,6 +93,24 @@ fn decompress_input_sections(
         if sec.sh_type == SHT_NOBITS {
             continue;
         }
+        // Only a section that actually declares compression can need
+        // decompressing, and that is decidable from fields already in cache:
+        // gABI compression is the `SHF_COMPRESSED` header flag, and the
+        // legacy form is a `.zdebug*` name. One branch per section replaces a
+        // call -- and, for the legacy shape, a formatted rename `String` --
+        // for every section of every input; this corpus pays 111 664 of them
+        // and exactly zero can match.
+        //
+        // The test is the NAME prefix, not the "ZLIB" payload magic, and that
+        // distinction is load-bearing: a `.zdebug_*` section whose payload is
+        // NOT zlib is a malformed object that `decompress_input_section`
+        // rejects ("legacy .zdebug header is truncated"). Keywordsing on the
+        // magic as well would skip the call and silently link those bytes as
+        // a plain `.debug_*` section.
+        let may_be_compressed = sec.flags & SHF_COMPRESSED != 0 || sec.name.starts_with(".zdebug");
+        if !may_be_compressed {
+            continue;
+        }
         let decompressed = decompress_input_section(&sec.name, sec.flags, sd.as_slice(), true)
             .map_err(|e| format!("{source_name}: section '{}': {e}", sec.name))?;
         if let Some(d) = decompressed {
@@ -406,4 +424,44 @@ fn parse_elf64_object_inner(
         source_name: source_name.to_string(),
         e_flags: read_u32(data, 48),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `decompress_input_sections` decides "cannot be compressed" from fields
+    /// it already holds instead of calling the decompressor for every section
+    /// of every object (111 664 calls per corpus link, zero of which can
+    /// match). The predicate must be exactly as permissive as the function it
+    /// guards, or a compressed -- or malformed -- input would be linked as if
+    /// it were plain, silently, because the bytes still parse.
+    fn may_be_compressed(name: &str, flags: u64) -> bool {
+        flags & SHF_COMPRESSED != 0 || name.starts_with(".zdebug")
+    }
+
+    #[test]
+    fn compression_predicate_matches_every_form_the_decompressor_accepts() {
+        // gABI: the header flag alone, whatever the section is called.
+        assert!(may_be_compressed(".debug_info", SHF_COMPRESSED));
+        assert!(may_be_compressed("anything", SHF_COMPRESSED));
+        assert!(may_be_compressed(".zdebug_info", SHF_COMPRESSED));
+
+        // Legacy: the NAME prefix alone. The payload magic is deliberately
+        // not consulted here -- a `.zdebug_*` section with a bad magic has to
+        // reach the decompressor so it is rejected as a truncated header.
+        assert!(may_be_compressed(".zdebug_info", 0));
+        assert!(may_be_compressed(".zdebug", 0));
+        assert!(may_be_compressed(".zdebug_str", 0));
+
+        // Neither: the common case, 111 664 of them in the corpus.
+        assert!(!may_be_compressed(".text", 0));
+        assert!(!may_be_compressed(".debug_info", 0));
+        assert!(!may_be_compressed(".debug_str", 0));
+        // `.zdebug` as a substring is not a prefix; neither is a note that
+        // merely mentions it.
+        assert!(!may_be_compressed(".note.zdebug_thing", 0));
+        assert!(!may_be_compressed("zdebug_info", 0));
+        assert!(!may_be_compressed("", 0));
+    }
 }

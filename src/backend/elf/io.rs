@@ -101,24 +101,24 @@ pub fn read_i64(data: &[u8], offset: usize) -> i64 {
 /// tail is accepted and returned up to the end of `data` (GNU ld tolerates a
 /// truncated final string table entry rather than rejecting the object).
 pub fn read_cstr(data: &[u8], offset: usize) -> String {
-    let tail = match data.get(offset..) {
-        Some(t) => t,
-        None => return String::new(),
-    };
-    let end = memchr0(tail);
-    let bytes = &tail[..end];
-
-    // Fast path: ELF symbol and section names are ASCII in every real
-    // toolchain, and `str::from_utf8` on ASCII is a cheap validation scan,
-    // whereas `String::from_utf8_lossy(..).into_owned()` drags in the
-    // `Utf8Chunks` iterator and an extra copy.  Profiling a 20k-symbol link
-    // attributed 3.8% of all instructions to `read_cstr` and a further 3.4%
-    // to `Utf8Chunks::next`; this removes the latter entirely.
-    match std::str::from_utf8(bytes) {
-        Ok(s) => s.to_owned(),
+    // Delegate the scan to `read_cstr_ref`, which already has the
+    // word-at-a-time NUL search and the SWAR ASCII fast path. Scanning here
+    // again is what this function used to do, and the profiler showed the
+    // cost plainly: on a 102-object link `read_cstr` ran 111 779 times for
+    // 54.2M instructions, of which 15.1M were `str::from_utf8` validating
+    // text that `read_cstr_ref` had already proven ASCII. Both scans are
+    // pure waste — the name is about to be copied either way.
+    //
+    // The borrowed `&str` points into `data`; `to_owned` copies from it
+    // before it can go out of scope, so the borrow never escapes.
+    match read_cstr_ref(data, offset) {
+        Some(s) => s.to_owned(),
         // Non-UTF-8 names are legal in ELF (the format stores bytes), so keep
         // the lossy fallback rather than rejecting the object.
-        Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+        None => match data.get(offset..) {
+            Some(tail) => String::from_utf8_lossy(&tail[..memchr0(tail)]).into_owned(),
+            None => String::new(),
+        },
     }
 }
 

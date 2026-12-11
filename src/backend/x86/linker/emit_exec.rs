@@ -12,6 +12,7 @@ use super::plt_got::{exec_got_target, exec_ie_target_local, local_got_target, lo
 use super::reloc_field::{self, w8_checked, w16_checked, w32_checked};
 use super::types::{BASE_ADDR, GlobalSymbol, LocalSlots, PAGE_SIZE};
 use crate::backend::elf::{STV_DEFAULT, STV_PROTECTED, elf64_sym_entry, push_strtab_name};
+use crate::backend::linker_common::shdr::{HDR_NOT_EMITTED, emitted_hdr};
 use crate::backend::linker_common::{self, DynStrTab, OutputSection};
 
 /// The dynsym NAME for a dynamic symbol reference. Versioned references are
@@ -556,14 +557,24 @@ pub(super) fn emit_executable(
     // deterministic across runs and machines.
     if num_hashed > 0 {
         let hashed_start = gnu_hash_symoffset - 1;
-        let mut perm: Vec<usize> = (0..num_hashed).collect();
-        perm.sort_by_key(|&i| hashed_sym_hashes[i] % gnu_hash_nbuckets);
-        let names_before = dyn_sym_names[hashed_start..].to_vec();
-        let hashes_before = hashed_sym_hashes.clone();
-        for (new_i, &old_i) in perm.iter().enumerate() {
-            dyn_sym_names[hashed_start + new_i] = names_before[old_i].clone();
-            hashed_sym_hashes[new_i] = hashes_before[old_i];
-        }
+        // Counting sort on the bucket index, not `sort_by_key(h % nbuckets)`.
+        //
+        // The key is a u32 bucket in a table of at most `num_hashed / 4`
+        // buckets, and the ordering is stable. A comparison sort justifies
+        // every one of its O(n log n) comparisons by `h % nbuckets` -- an
+        // integer division of a hash -- and glibc's own `nbuckets = n / 4`
+        // sizing makes each bucket hold four symbols on average, i.e. the
+        // sort is asked to separate very nearly equal keys. A histogram over
+        // the bucket space plus a prefix sum places every symbol with one
+        // multiply-free pass and no comparisons at all, and because each
+        // bucket's entries are emitted in input order the result is the SAME
+        // permutation the stable comparison sort produced (pinned below by a
+        // test that runs both).
+        linker_common::sort_gnu_hash_buckets(
+            &mut dyn_sym_names[hashed_start..],
+            &mut hashed_sym_hashes,
+            gnu_hash_nbuckets,
+        );
     }
 
     // Build .gnu.version (versym) - one u16 per dynsym entry
@@ -1678,7 +1689,12 @@ pub(super) fn emit_executable(
         relr_bytes.len() as u64
     };
 
-    let mut out_sec_to_hdr: FxHashMap<usize, u16> = FxHashMap::default();
+    // Output-section index -> ELF section-header index.  This is a dense
+    // key space (`0..output_sections.len()`, a few dozen entries) probed once
+    // per emitted symbol -- 100 011 times on a 102-object link -- so it is a
+    // flat `Vec` indexed directly, not a hash map: `SHN_UNDEF` is impossible
+    // here, which leaves `HDR_NOT_EMITTED` free as the "no header" sentinel.
+    let mut out_sec_to_hdr: Vec<u16> = vec![HDR_NOT_EMITTED; output_sections.len()];
     // `-s` / `--strip-all`: no `.symtab`/`.strtab` at all.  Filtering the
     // builders below (rather than building and discarding) means a stripped
     // link also skips the sort and the string-table construction.
@@ -1743,12 +1759,10 @@ pub(super) fn emit_executable(
         linker_hdr_count = h as u16;
 
         // Output sections, in four ordered groups.
-        let assign = |pred: &dyn Fn(&OutputSection) -> bool,
-                      h: &mut usize,
-                      map: &mut FxHashMap<usize, u16>| {
+        let assign = |pred: &dyn Fn(&OutputSection) -> bool, h: &mut usize, map: &mut [u16]| {
             for (i, sec) in output_sections.iter().enumerate() {
                 if pred(sec) {
-                    map.insert(i, *h as u16);
+                    map[i] = *h as u16;
                     *h += 1;
                 }
             }
@@ -1889,7 +1903,7 @@ pub(super) fn emit_executable(
             continue;
         }
         let (oi, sec_off) = section_map[&(obj_idx, sym.shndx as usize)];
-        let Some(&shndx) = out_sec_to_hdr.get(&oi) else {
+        let Some(shndx) = emitted_hdr(&out_sec_to_hdr, oi) else {
             continue;
         };
         let off = push_strtab_name(&mut symtab_names, sym.name.as_bytes());
@@ -1972,8 +1986,7 @@ pub(super) fn emit_executable(
     let bss_header = output_sections
         .iter()
         .position(|s| s.name == ".bss")
-        .and_then(|i| out_sec_to_hdr.get(&i))
-        .copied();
+        .and_then(|i| emitted_hdr(&out_sec_to_hdr, i));
     for (name, gsym) in &sym_names {
         if (gsym.info >> 4) == STB_LOCAL
             && (discard_all
@@ -1996,7 +2009,7 @@ pub(super) fn emit_executable(
             bss_header.unwrap_or(SHN_ABS)
         } else if let Some(obj_idx) = gsym.defined_in {
             match section_map.get(&(obj_idx, gsym.section_idx as usize)) {
-                Some(&(oi, _)) => out_sec_to_hdr.get(&oi).copied().unwrap_or(SHN_ABS),
+                Some(&(oi, _)) => emitted_hdr(&out_sec_to_hdr, oi).unwrap_or(SHN_ABS),
                 None => SHN_ABS,
             }
         } else {
@@ -2398,11 +2411,10 @@ pub(super) fn emit_executable(
                 return SHN_ABS;
             }
             if let Some(obj_idx) = gsym.defined_in.filter(|&o| o != usize::MAX) {
-                if let Some(&h) = section_map
-                    .get(&(obj_idx, gsym.section_idx as usize))
-                    .and_then(|(oi, _)| out_sec_to_hdr.get(oi))
-                {
-                    return h;
+                if let Some(&(oi, _)) = section_map.get(&(obj_idx, gsym.section_idx as usize)) {
+                    if let Some(h) = emitted_hdr(&out_sec_to_hdr, oi) {
+                        return h;
+                    }
                 }
             }
             // COPY-relocated variables, COMMON, linker anchors and
@@ -4451,7 +4463,7 @@ pub(super) fn emit_executable(
 /// COMMON, linker-created addresses.
 fn containing_section_hdr(
     output_sections: &[OutputSection],
-    out_sec_to_hdr: &FxHashMap<usize, u16>,
+    out_sec_to_hdr: &[u16],
     v: u64,
 ) -> Option<u16> {
     output_sections
@@ -4464,7 +4476,7 @@ fn containing_section_hdr(
                 && v <= sec.addr + sec.mem_size
         })
         .max_by_key(|(_, sec)| sec.addr)
-        .and_then(|(i, _)| out_sec_to_hdr.get(&i).copied())
+        .and_then(|(i, _)| emitted_hdr(out_sec_to_hdr, i))
 }
 
 pub(super) fn resolve_sym(

@@ -175,6 +175,69 @@ pub fn build_gnu_bloom(hashes: &[u32], params: &GnuHashParams, class_bits: u32) 
     bloom
 }
 
+/// Reorder `names` and `hashes` into `.gnu.hash` bucket order, stably.
+///
+/// `names` and `hashes` are parallel slices (`hashes[i]` is the GNU hash of
+/// `names[i]`), and both are permuted by the *same* mapping so a later pass
+/// never has to re-hash a name.  The order is the one glibc walks: increasing
+/// bucket (`h % nbuckets`), and within a bucket the caller's original order.
+/// Stability is not cosmetic -- `.gnu.version`, the SysV `.hash` chains and
+/// `DT_JMPREL` slots all index the result, so an unstable reorder would move
+/// a symbol's version record onto its neighbour.
+///
+/// This is a counting sort: one histogram pass over the bucket space, one
+/// prefix sum, one scatter.  A comparison sort was the obvious alternative,
+/// but its key is `h % nbuckets` and glibc sizes `nbuckets = n / 4`, so it
+/// spends O(n log n) integer divisions and comparisons separating keys that
+/// are almost all equal; the histogram does it with divisions only, no
+/// comparisons, and grows with the export table.
+///
+/// The scatter reads the original order, so neither slice may be overwritten
+/// while it is still being read: a forward in-place scatter can write slot
+/// `old_i` before iteration `old_i` reads it whenever two symbols in one
+/// bucket have a run overlapping their source positions.  Both inputs are
+/// therefore snapshotted first.  `mem::take` moves each `String` out and leaves
+/// `String::new()` in its place -- a null pointer with no allocation -- so the
+/// snapshot is one header-sized vector and moves the existing name buffers
+/// rather than copying their bytes; `hashes` is copied at 4 bytes per symbol,
+/// which is cheaper than recovering the source order from permutation cycles.
+///
+/// Panics only if `names.len() != hashes.len()` or `nbuckets == 0`, both of
+/// which are caller bugs; the scatter itself is bounds-safe by construction
+/// because a cursor can never leave its own bucket's run.
+pub fn sort_gnu_hash_buckets(names: &mut [String], hashes: &mut [u32], nbuckets: u32) {
+    assert_eq!(names.len(), hashes.len(), "parallel slices must agree");
+    assert!(nbuckets > 0, "a bucket table needs at least one bucket");
+    let nb = nbuckets as usize;
+    let len = names.len();
+    if len <= 1 {
+        return;
+    }
+    let bucket_of = |h: u32| (h % nbuckets) as usize;
+
+    // Histogram at index+1 so the prefix sum below turns it into start offsets.
+    let mut counts = vec![0u32; nb + 1];
+    for &h in hashes.iter() {
+        counts[bucket_of(h) + 1] += 1;
+    }
+    for i in 0..nb {
+        counts[i + 1] += counts[i];
+    }
+    debug_assert_eq!(len, counts[nb] as usize);
+
+    let names_before: Vec<String> = names.iter_mut().map(std::mem::take).collect();
+    let hashes_before = hashes.to_vec();
+    debug_assert_eq!(len, hashes_before.len());
+    for (old_i, name) in names_before.into_iter().enumerate() {
+        let b = bucket_of(hashes_before[old_i]);
+        let dst = counts[b] as usize;
+        counts[b] += 1;
+        debug_assert!(dst < len);
+        names[dst] = name;
+        hashes[dst] = hashes_before[old_i];
+    }
+}
+
 /// Write a SysV hash table at `off` in `out`.
 pub fn write_sysv_hash(out: &mut [u8], off: usize, h: &SysvHash) {
     fn w32(o: &mut [u8], p: usize, v: u32) {
@@ -284,5 +347,122 @@ mod tests {
             .count();
         let fpr = misses as f64 / 20000.0;
         assert!(fpr < 0.05, "FPR {fpr} too high at 5 000 symbols");
+    }
+}
+
+mod gnu_hash_bucket_sort_tests {
+    use super::sort_gnu_hash_buckets;
+
+    /// The permutation the `.gnu.hash` builder must produce: increasing bucket,
+    /// input order inside a bucket.
+    fn reference_order(hashes: &[u32], nbuckets: u32) -> Vec<usize> {
+        let mut perm: Vec<usize> = (0..hashes.len()).collect();
+        perm.sort_by_key(|&i| hashes[i] % nbuckets);
+        perm
+    }
+
+    fn names(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("sym_{i:05}")).collect()
+    }
+
+    /// Adversarial shapes, because a counting sort fails exactly where buckets
+    /// are dense, empty, or large relative to the population.
+    fn cases() -> Vec<(Vec<u32>, u32)> {
+        let mut cases: Vec<(Vec<u32>, u32)> = vec![
+            (vec![], 1),
+            (vec![7], 1),
+            (vec![6, 12, 0, 24, 18], 6),
+            ((0..97u32).map(|i| i.wrapping_mul(2654435761)).collect(), 1),
+            (vec![100, 5, 999, 1, 500, 500, 500], 4001),
+            ((0..64u32).map(|i| i * 7).collect(), 16),
+            (vec![2654435761; 16], 4),
+            (
+                (0..1000u32)
+                    .map(|i| (i.wrapping_mul(2654435761) >> 3).wrapping_add(i))
+                    .collect(),
+                256,
+            ),
+            // Buckets far denser than glibc's n/4 sizing: every bucket holds
+            // 250 symbols, so runs are long and the scatter's read-before-write
+            // overlap is the common case rather than a corner case.
+            ((0..1000u32).map(|i| i % 4).collect(), 4),
+            // Two-symbol transposition: symbols 0 and 1 are in different
+            // buckets and each lands exactly on the other's source slot. A
+            // forward in-place scatter corrupts this and nothing else.
+            (vec![0, 1], 2),
+            // Same, back to front.
+            (vec![1, 0], 2),
+        ];
+        // Deterministic pseudo-random spread, plus a reversal of it, so both
+        // `dst < i` and `dst > i` overlaps are exercised at scale.
+        let random: Vec<u32> = (0..777u32)
+            .map(|i| i.wrapping_mul(2654435761) ^ (i << 7))
+            .collect();
+        cases.push((random.clone(), 97));
+        let mut reversed = random;
+        reversed.reverse();
+        cases.push((reversed, 97));
+        cases
+    }
+
+    #[test]
+    fn bucket_order_matches_a_stable_sort_exactly() {
+        for (hashes, nbuckets) in cases() {
+            let mut names = names(hashes.len());
+            let mut actual_hashes = hashes.clone();
+            sort_gnu_hash_buckets(&mut names, &mut actual_hashes, nbuckets);
+            let order = reference_order(&hashes, nbuckets);
+            let expected_names: Vec<String> =
+                order.iter().map(|&i| format!("sym_{i:05}")).collect();
+            let expected_hashes: Vec<u32> = order.iter().map(|&i| hashes[i]).collect();
+            assert_eq!(
+                names,
+                expected_names,
+                "{} symbols into {nbuckets} buckets",
+                hashes.len()
+            );
+            assert_eq!(
+                actual_hashes,
+                expected_hashes,
+                "hashes must follow their names; {} symbols into {nbuckets} buckets",
+                hashes.len()
+            );
+        }
+    }
+
+    /// Names and hashes are parallel: after any permutation, position `i` must
+    /// still describe the same symbol it was handed with. This is the property
+    /// whose violation silently mis-versions `.dynsym` entries.
+    #[test]
+    fn every_name_keeps_its_own_hash() {
+        for (hashes, nbuckets) in cases() {
+            let original = names(hashes.len());
+            let mut moved = original.clone();
+            let mut moved_hashes = hashes.clone();
+            sort_gnu_hash_buckets(&mut moved, &mut moved_hashes, nbuckets);
+            for (name, &hash) in moved.iter().zip(&moved_hashes) {
+                let index: usize = name["sym_".len()..].parse().unwrap();
+                assert_eq!(hash, hashes[index], "{name} carries another symbol's hash");
+            }
+            // ...and the multiset is preserved: nothing was dropped or cloned.
+            let mut a = original;
+            let mut b = moved;
+            a.sort();
+            b.sort();
+            assert_eq!(a, b);
+        }
+    }
+
+    /// Every produced bucket sequence must be non-decreasing, which is the
+    /// property glibc's chain walk depends on for `nbuckets` correctness.
+    #[test]
+    fn produced_order_is_non_decreasing_by_bucket() {
+        for (hashes, nbuckets) in cases() {
+            let mut names = names(hashes.len());
+            let mut actual = hashes.clone();
+            sort_gnu_hash_buckets(&mut names, &mut actual, nbuckets);
+            let buckets: Vec<u32> = actual.iter().map(|&h| h % nbuckets).collect();
+            assert!(buckets.windows(2).all(|w| w[0] <= w[1]), "{buckets:?}");
+        }
     }
 }

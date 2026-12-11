@@ -286,6 +286,61 @@ class BenchmarkHarnessTests(unittest.TestCase):
                     else:
                         self.assertIsNone(result['binary_sha256'])
 
+    def test_silent_child_loss_retries_once_and_keeps_both_attempts_visible(self):
+        compiler = bench.CompilerSpec('probe', 'Probe', '/compiler', ())
+        benchmark = bench.BENCHMARKS[0]
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / 'a.out'
+            source = Path(temp) / 'probe.c'
+            source.write_text('int main(void) { return 0; }')
+
+            def silent(*_args, **_kwargs):
+                # A killed child: signal return code, no diagnostic, no artifact.
+                return dict(ok=False, error='', returncode=-9, stderr='',
+                            stdout='', stdout_sha256='', command=['/compiler'])
+
+            def recovers(*_args, **_kwargs):
+                output.write_bytes(b'new')
+                output.chmod(0o755)
+                return dict(ok=True, error='', returncode=0, stderr='',
+                            stdout='', stdout_sha256='', command=['/compiler'])
+
+            calls = []
+
+            def first_fails(*args, **kwargs):
+                calls.append(1)
+                return silent() if len(calls) == 1 else recovers()
+
+            with mock.patch.object(bench, 'invoke', side_effect=first_fails), \
+                    mock.patch.object(bench, 'text_size', return_value=3):
+                result = bench.compile_one(compiler, benchmark, source, output, None)
+            self.assertTrue(result['ok'])
+            self.assertEqual(len(calls), 2, 'a silent loss must be retried exactly once')
+            self.assertEqual(len(result['attempts']), 1)
+            self.assertEqual(result['attempts'][0]['returncode'], -9)
+
+    def test_a_real_diagnostic_is_never_retried(self):
+        compiler = bench.CompilerSpec('probe', 'Probe', '/compiler', ())
+        benchmark = bench.BENCHMARKS[0]
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / 'a.out'
+            source = Path(temp) / 'probe.c'
+            source.write_text('int main(void) { return 0; }')
+            calls = []
+
+            def rejects(*_args, **_kwargs):
+                calls.append(1)
+                return dict(ok=False, error='', returncode=1,
+                            stderr="probe.c:1:1: error: expected ';'", stdout='',
+                            stdout_sha256='', command=['/compiler'])
+
+            with mock.patch.object(bench, 'invoke', side_effect=rejects), \
+                    mock.patch.object(bench, 'text_size', return_value=3):
+                result = bench.compile_one(compiler, benchmark, source, output, None)
+            self.assertFalse(result['ok'])
+            self.assertEqual(len(calls), 1, 'a diagnostic must stand as compiled evidence')
+            self.assertNotIn('attempts', result)
+
     def test_sign_test_is_exact_and_does_not_round_small_p_values_to_zero(self):
         sys.path.insert(0, str(ROOT / 'scripts'))
         import paired_ab
