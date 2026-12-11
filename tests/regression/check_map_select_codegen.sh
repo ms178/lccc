@@ -27,7 +27,7 @@ fail() { echo "FAIL: $*"; exit 1; }
 "$CCC" -O3 -march=native tests/regression/map_select_semantics.c -o "$tmp/sem" \
     2> "$tmp/cc.err" || { cat "$tmp/cc.err"; fail "compile semantics"; }
 out=$("$tmp/sem") || fail "semantics asserts"
-echo "$out" | grep -q "map_select_semantics: ok" || fail "semantics: $out"
+grep -q "map_select_semantics: ok" <<<"$out" || fail "semantics: $out"
 echo "ok semantics bit-exact"
 
 # ---- needle kernels -----------------------------------------------------
