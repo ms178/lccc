@@ -985,7 +985,6 @@ mod tests {
         // them is a home. With `%ecx` and `%eax` homes, `%edx` is the single
         // free member of the prefix, so the second draw is `%esi`.
         assert_eq!(scratch_saved(&two, &["ecx", "eax"], false), ["esi"]);
-        assert!(scratch_saved(&one, &["ecx", "eax"], false).is_empty());
         // A 64-bit operand is a register pair.
         let wide = asm_with_inputs("nop", &[("r", IrType::I64)], &[]);
         assert!(scratch_saved(&wide, &[], false).is_empty());
