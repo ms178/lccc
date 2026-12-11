@@ -18,6 +18,8 @@
 
 static float a[N], b[N], x[N], y[N], z[N], out[N], ref[N];
 static unsigned ua[N], ub[N], ux[N], uy[N], uout[N], uref[N];
+static double da[N], db[N], dx[N], dy[N], dout[N], dref[N];
+static int ia[N], ib[N], ix[N], iy[N], iout[N], iref[N];
 
 __attribute__((noinline))
 void ksel_lt(const float *a, const float *b, const float *x,
@@ -49,6 +51,32 @@ void ksel_u32(const unsigned *a, const unsigned *b, const unsigned *x,
 {
     for (int i = 0; i < n; i++)
         out[i] = (a[i] < b[i]) ? x[i] : y[i];
+}
+
+/* Width matrix for the fused select-mask-load family: F64 lanes merge with
+ * vblendvpd (qword sign bit) and I32 lanes with vblendvps (dword sign bit);
+ * the polarity, the arm masks and the scalar tail must be lane-exact at
+ * every width, not just F32. */
+__attribute__((noinline))
+void ksel_f64(const double *a, const double *b, const double *x,
+              const double *y, double *out, int n)
+{
+    for (int i = 0; i < n; i++)
+        out[i] = (a[i] < b[i]) ? x[i] : y[i];
+}
+__attribute__((noinline))
+void ksel_i32(const int *a, const int *b, const int *x,
+              const int *y, int *out, int n)
+{
+    for (int i = 0; i < n; i++)
+        out[i] = (a[i] < b[i]) ? x[i] : y[i];
+}
+__attribute__((noinline))
+void kshare_f64(const double *a, const double *b, const double *x,
+                const double *y, double *out, int n)
+{
+    for (int i = 0; i < n; i++)
+        out[i] = (a[i] < b[i]) ? ((a[i] > 0.0) ? x[i] : y[i]) : y[i];
 }
 
 /* Shared-arm folds: `c ? (c2 ? x : y) : y` and its three siblings share
@@ -153,6 +181,24 @@ static void fill(void)
         ua[i] = 0;
         ub[i] = 1; /* a < b true */
     }
+    /* F64/I32 lane pools with the same corner-case discipline. */
+    for (int i = 0; i < N; i++) {
+        da[i] = (double)a[i];
+        db[i] = (double)b[i];
+        dx[i] = (double)x[i];
+        dy[i] = (double)y[i];
+        ia[i] = (int)(t >> 9) % 2001 - 1000;
+        ib[i] = (int)(t >> 13) % 2001 - 1000;
+        ix[i] = (int)(t >> 7) % 977 - 488;
+        iy[i] = (int)(t >> 11) % 991 - 495;
+    }
+    da[1] = 0.0 / 0.0; /* NaN compare false -> y */
+    da[0] = 0.0;
+    db[0] = -0.0; /* equal-magnitude zeros: < false -> y */
+    ia[3] = -2147483647 - 1; /* INT_MIN < INT_MAX -> x */
+    ib[3] = 2147483647;
+    ia[4] = 2147483647;
+    ib[4] = -2147483647 - 1; /* INT_MAX < INT_MIN false -> y */
 }
 
 int main(void)
@@ -209,6 +255,24 @@ int main(void)
     for (int i = 0; i < N; i++)
         out[i] = (a[i] < b[i]) ? a[i] : b[i];
     CHECK(same_bits(out, ref, N));
+
+    /* Fused width matrix: F64 (vblendvpd) and I32 (vblendvps) must be as
+     * lane-exact as F32 — polarity, arm masks, NaN/zero compare ordering,
+     * INT_MIN/MAX edge lanes and the scalar tail. */
+    for (int i = 0; i < N; i++)
+        dref[i] = (da[i] < db[i]) ? dx[i] : dy[i];
+    ksel_f64(da, db, dx, dy, dout, N);
+    CHECK(memcmp(dout, dref, sizeof(dout)) == 0);
+
+    for (int i = 0; i < N; i++)
+        dref[i] = (da[i] < db[i]) ? ((da[i] > 0.0) ? dx[i] : dy[i]) : dy[i];
+    kshare_f64(da, db, dx, dy, dout, N);
+    CHECK(memcmp(dout, dref, sizeof(dout)) == 0);
+
+    for (int i = 0; i < N; i++)
+        iref[i] = (ia[i] < ib[i]) ? ix[i] : iy[i];
+    ksel_i32(ia, ib, ix, iy, iout, N);
+    CHECK(memcmp(iout, iref, sizeof(iout)) == 0);
 
     double sum = 0;
     for (int i = 0; i < N; i++)

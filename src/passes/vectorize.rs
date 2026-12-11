@@ -7955,6 +7955,67 @@ impl<'a> MapEmitCtx<'a> {
         Some(dest)
     }
 
+    /// Fused select-of-masked-loads (the `SelMaskLoad*` family): the
+    /// canonical `Select(M, LoadMasked(t, [(M, 1)]), LoadMasked(f,
+    /// [(M, 0)]))` over two distinct non-total streams lowers to ONE
+    /// scratch window instead of the standalone masked-load pair + blendv,
+    /// whose first result had to survive the second load's scratch write
+    /// through a stack home and a reload per iteration (the ymm0-scratch
+    /// collision; ~1.9x on the shared-arm kshare kernels). The arms' masks
+    /// are the PATH masks (M and lane-wise NOT-M, exactly what
+    /// `stream_load_emit` would build for each arm); the fused emitter
+    /// negates internally so M stays single-use and skips the multi-use
+    /// mask home and its reload. Tree semantics are unchanged — only the
+    /// instruction sequence fuses, so the scalar remainder mirror, the test
+    /// interpreters and every audit catcher stay exact.
+    ///
+    /// Shapes that fall through to the generic Select arm (fail closed,
+    /// unchanged emission): multi-literal paths, either stream provably
+    /// total (its plain speculative load is already the better shape), the
+    /// same stream in both arms, or any path whose literal is not exactly
+    /// the select condition. `None` when no fusion applied.
+    fn try_emit_select_masked_load_fusion(
+        &mut self,
+        cond: &MapExpr,
+        t: &MapExpr,
+        f: &MapExpr,
+    ) -> Option<Value> {
+        let fused_op = self.sel_mask_load_op?;
+        let (MapExpr::LoadMasked(s_t, p_t), MapExpr::LoadMasked(s_f, p_f)) = (t, f) else {
+            return None;
+        };
+        if s_t == s_f
+            || self.total_streams.get(*s_t).copied().unwrap_or(false)
+            || self.total_streams.get(*s_f).copied().unwrap_or(false)
+            || p_t.len() != 1
+            || p_f.len() != 1
+            || !p_t[0].1
+            || p_f[0].1
+            || *p_t[0].0 != *cond
+            || *p_f[0].0 != *cond
+        {
+            return None;
+        }
+        let cv = self.emit(cond)?;
+        let dest = self.fresh();
+        let mut args = vec![
+            Operand::Value(cv),
+            Operand::Value(self.src_bases[*s_t]),
+            Operand::Value(self.src_bases[*s_f]),
+            Operand::Value(self.byte_iv),
+        ];
+        if self.byte_disp != 0 {
+            args.push(Operand::Const(IrConst::I64(self.byte_disp)));
+        }
+        self.vec_insts.push(Instruction::Intrinsic {
+            dest: Some(dest),
+            op: fused_op,
+            dest_ptr: None,
+            args,
+        });
+        Some(dest)
+    }
+
     fn emit_uncached(&mut self, expr: &MapExpr) -> Option<Value> {
         if let Some(op) = self.sat_sub_op {
             if let Some((lhs, rhs)) = unsigned_saturating_sub_operands(expr) {
@@ -8104,54 +8165,15 @@ impl<'a> MapEmitCtx<'a> {
             }
             MapExpr::Select(cond, t, f) => {
                 // Fused select-of-masked-loads (the SelMaskLoad family):
-                // the canonical `Select(M, LoadMasked(t, [(M, 1)]),
-                // LoadMasked(f, [(M, 0)]))` over two distinct non-total
-                // streams lowers to ONE scratch window instead of the
-                // standalone masked-load pair + blendv, whose first result
-                // had to survive the second load's scratch write through a
-                // stack home and a reload per iteration (the ymm0-scratch
-                // collision; ~1.9x on the kshare kernels). The arms' masks
-                // are the PATH masks (M and lane-wise NOT-M, exactly what
-                // `stream_load_emit` would build for each arm); the fused
-                // emitter negates internally so M stays single-use and skips
-                // the multi-use mask home. Tree semantics are unchanged —
-                // only the instruction sequence fuses, so the scalar
-                // remainder mirror, the test interpreters and every audit
-                // catcher stay exact.
-                if let Some(fused_op) = self.sel_mask_load_op {
-                    if let (MapExpr::LoadMasked(s_t, p_t), MapExpr::LoadMasked(s_f, p_f)) =
-                        (&**t, &**f)
-                    {
-                        if s_t != s_f
-                            && !self.total_streams.get(*s_t).copied().unwrap_or(false)
-                            && !self.total_streams.get(*s_f).copied().unwrap_or(false)
-                            && p_t.len() == 1
-                            && p_f.len() == 1
-                            && p_t[0].1
-                            && !p_f[0].1
-                            && *p_t[0].0 == **cond
-                            && *p_f[0].0 == **cond
-                        {
-                            let cv = self.emit(cond)?;
-                            let dest = self.fresh();
-                            let mut a = vec![
-                                Operand::Value(cv),
-                                Operand::Value(self.src_bases[*s_t]),
-                                Operand::Value(self.src_bases[*s_f]),
-                                Operand::Value(self.byte_iv),
-                            ];
-                            if self.byte_disp != 0 {
-                                a.push(Operand::Const(IrConst::I64(self.byte_disp)));
-                            }
-                            self.vec_insts.push(Instruction::Intrinsic {
-                                dest: Some(dest),
-                                op: fused_op,
-                                dest_ptr: None,
-                                args: a,
-                            });
-                            return Some(dest);
-                        }
-                    }
+                // the canonical two-arm masked-load shape lowers to ONE
+                // scratch window instead of the standalone masked-load pair
+                // + blendv — see `try_emit_select_masked_load_fusion` for
+                // the full contract. Tree semantics are unchanged; only the
+                // instruction sequence fuses, so the scalar remainder
+                // mirror, the test interpreters and every audit catcher
+                // stay exact.
+                if let Some(dest) = self.try_emit_select_masked_load_fusion(cond, t, f) {
+                    return Some(dest);
                 }
                 // False, then true, then the mask LAST: the mask is usually a
                 // just-emitted compare whose result still lives in %ymm0 —

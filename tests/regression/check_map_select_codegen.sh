@@ -93,6 +93,30 @@ void k_chain(const float *pa, const float *pb, const float *px,
     for (int i = 0; i < n; i++)
         po[i] = (pa[i] < pb[i]) ? ((pa[i] > 0.0f) ? px[i] : py[i]) : pz[i];
 }
+double da[262144], db[262144], dx[262144], dy[262144], dout[262144];
+int ia[262144], ib[262144], ix[262144], iy[262144], iout[262144];
+unsigned ua[262144], ub[262144], ux[262144], uy[262144], uout[262144];
+__attribute__((noinline))
+void ksel_f64(const double *pa, const double *pb, const double *px,
+              const double *py, double *po, int n)
+{
+    for (int i = 0; i < n; i++)
+        po[i] = (pa[i] < pb[i]) ? px[i] : py[i];
+}
+__attribute__((noinline))
+void ksel_i32(const int *pa, const int *pb, const int *px,
+              const int *py, int *po, int n)
+{
+    for (int i = 0; i < n; i++)
+        po[i] = (pa[i] < pb[i]) ? px[i] : py[i];
+}
+__attribute__((noinline))
+void ksel_u32(const unsigned *pa, const unsigned *pb, const unsigned *px,
+              const unsigned *py, unsigned *po, int n)
+{
+    for (int i = 0; i < n; i++)
+        po[i] = (pa[i] < pb[i]) ? px[i] : py[i];
+}
 int main(void) { k_global(); return 0; }
 EOF
 
@@ -104,6 +128,17 @@ count_op() { printf '%s\n' "$asm" | awk -v fn="<$1>:" -v op="$2" '
     /^[0-9a-f]+ / && index($0, fn) { inside = 1; next }
     inside && /^[0-9a-f]+ </ { inside = 0 }
     inside && index($0, op) { n++ }
+    END { print n + 0 }'; }
+
+# Stack round trips: vector memory ops with a frame-register operand. The
+# output store of the integer lane families is itself a `vmovdqu` to the
+# destination array, so counting the mnemonic alone would flag the loop's
+# own store; only frame-form operands (a home store or its reload) are the
+# ymm0-scratch collision signature.
+count_spill() { printf '%s\n' "$asm" | awk -v fn="<$1>:" '
+    /^[0-9a-f]+ / && index($0, fn) { inside = 1; next }
+    inside && /^[0-9a-f]+ </ { inside = 0 }
+    inside && index($0, "vmov") && (index($0, "(%rsp)") || index($0, "(%rbp)")) { n++ }
     END { print n + 0 }'; }
 
 # ---- 2. globals fast path: blend merge only -----------------------------
@@ -147,12 +182,30 @@ echo "ok shared-arm folds (2 masked loads + 1 blendv each)"
 # survive the second load's scratch write through a stack home and a reload
 # per iteration (the ymm0-scratch collision). Any vmovdqu in these kernels
 # is a home store or a reload of one and means the fusion regressed.
-for k in kshare_a kshare_b kshare_c kshare_d; do
-    n_spill=$(count_op "$k" vmovdqu)
+for k in k_param kshare_a kshare_b kshare_c kshare_d; do
+    n_spill=$(count_spill "$k")
     [ "$n_spill" -eq 0 ] \
-        || fail "$k: fused select-mask-load must have 0 vmovdqu homes/reloads (got $n_spill)"
+        || fail "$k: fused select-mask-load must have 0 stack round trips (got $n_spill)"
 done
-echo "ok fused select-mask-load (0 vmovdqu per kshare kernel)"
+echo "ok fused select-mask-load (0 stack round trips per fused kernel)"
+
+# ---- 5e. fused width matrix: one op family per lane width -------------
+# F64 lanes fuse to vmaskmovpd + vblendvpd (qword sign bit), I32/U32 to
+# vpmaskmovd + vblendvps (dword sign bit); each is the exact hardware form
+# of the arms' [(M,1)] / [(M,0)] path masks with zero stack round trips.
+f_mask=$(count_op ksel_f64 vmaskmovpd)
+f_blend=$(count_op ksel_f64 vblendvpd)
+[ "$f_mask" -eq 2 ] || fail "ksel_f64: expected 2 vmaskmovpd arm loads, got $f_mask"
+[ "$f_blend" -ge 1 ] || fail "ksel_f64: missing vblendvpd merge"
+[ "$(count_spill ksel_f64)" -eq 0 ] || fail "ksel_f64: fused path spilled"
+for k in ksel_i32 ksel_u32; do
+    n_mask=$(count_op "$k" vpmaskmovd)
+    n_blend=$(count_op "$k" vblendvps)
+    [ "$n_mask" -eq 2 ] || fail "$k: expected 2 vpmaskmovd arm loads, got $n_mask"
+    [ "$n_blend" -ge 1 ] || fail "$k: missing vblendvps merge"
+    [ "$(count_spill "$k")" -eq 0 ] || fail "$k: fused path spilled"
+done
+echo "ok fused width matrix (Pd256: vmaskmovpd+vblendvpd, D256: vpmaskmovd+vblendvps)"
 
 # ---- 6. kill switch keeps everything scalar -----------------------------
 CCC_NO_MAP_VEC=1 "$CCC" -O3 -march=native -mno-avx2 "$tmp/k.c" -o "$tmp/k_noavx" \

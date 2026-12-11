@@ -86,23 +86,7 @@ impl X86Codegen {
     /// home — the read-back of that home is a same-address store→load
     /// forwarding chain that serialises the whole loop.
     fn maskmov_free_vec_reg(&self) -> Option<&'static str> {
-        use super::emit::{is_xmm_reg, phys_reg_name_256};
-        use crate::backend::state::vector_reg_bank;
-        let mut used = [false; 16];
-        used[0] = true;
-        used[1] = true;
-        for reg in self.reg_assignments.values() {
-            if is_xmm_reg(*reg) {
-                used[vector_reg_bank(phys_reg_name_256(*reg)) as usize] = true;
-            }
-        }
-        for held in self.state.vec_live_regs.values() {
-            used[vector_reg_bank(held) as usize] = true;
-        }
-        (2..16u32)
-            .rev()
-            .find(|&b| !used[b as usize])
-            .map(|b| phys_reg_name_256(crate::backend::regalloc::PhysReg((18 + b) as u8)))
+        self.maskmov_free_vec_regs(1).into_iter().next()
     }
 
     /// `vmaskmov{ps,pd}` / `vpmaskmov{d,q}`, load and store forms.
@@ -425,12 +409,21 @@ impl X86Codegen {
                 .emit_fmt(format_args!("    vxorps %{}, %ymm0, %ymm0", m_reg));
             self.state
                 .emit_fmt(format_args!("    {} {}, %ymm0, %ymm0", mnemonic, mem_f));
-            let home = self
-                .vec_home_256(&Operand::Value(*dst))
-                .unwrap_or_else(|| "%ymm0".to_string());
+            // The park above materialised the home (the same publication the
+            // final store performs). Resolve the true arm exactly like
+            // `emit_avx_blendv_256`'s memory-source form: a live-claimed
+            // register first, then the fresh slot — no new failure mode, no
+            // scratch fallback that could print a register the false load
+            // has already overwritten.
+            let t_src = match self.state.vec_live_ymm(dst.0) {
+                Some(held) => format!("%{held}"),
+                None => {
+                    self.vec_mem_source_after_flush(&Operand::Value(*dst), "sel-mask-load blend")
+                }
+            };
             self.state.emit_fmt(format_args!(
                 "    {} %{}, {}, %ymm0, %ymm0",
-                blend, m_reg, home
+                blend, m_reg, t_src
             ));
         }
         self.avx_store_dest(dst);

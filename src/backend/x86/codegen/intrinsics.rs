@@ -11675,7 +11675,7 @@ impl X86Codegen {
     /// silently reads garbage, so an elided value is reported as un-homed and
     /// the caller routes it through `avx_load_arg_to` (which re-issues the
     /// load) or consumes it as the folded memory operand.
-    pub(super) fn vec_home_256(&self, arg: &Operand) -> Option<String> {
+    fn vec_home_256(&self, arg: &Operand) -> Option<String> {
         if self.memfold_operand(arg).is_some() {
             return None;
         }
@@ -12164,7 +12164,7 @@ impl X86Codegen {
     /// written), otherwise the value's slot.  Callers must have flushed;
     /// a value that is neither homed, memfolded nor slot-homed is an
     /// invariant violation, never a silent fall-through.
-    fn vec_mem_source_after_flush(&mut self, arg: &Operand, what: &str) -> String {
+    pub(super) fn vec_mem_source_after_flush(&mut self, arg: &Operand, what: &str) -> String {
         if let Some(mem) = self.memfold_operand(arg) {
             self.state.pending_vec_memfold = None;
             return mem;
