@@ -11330,13 +11330,23 @@ fn addr_expr_key(
     }
     let origin = map_copy_origin(func, loop_blocks, v);
     match find_inst_in_loop(func, loop_blocks, origin) {
-        Some((_, Instruction::GetElementPtr { base, offset, ty, .. })) => Some(format!(
+        Some((
+            _,
+            Instruction::GetElementPtr {
+                base, offset, ty, ..
+            },
+        )) => Some(format!(
             "gep({};{};{:?})",
             addr_expr_key(func, loop_blocks, *base, depth + 1)?,
             addr_expr_key_operand(func, loop_blocks, offset, depth + 1)?,
             ty
         )),
-        Some((_, Instruction::BinOp { op, lhs, rhs, ty, .. })) => Some(format!(
+        Some((
+            _,
+            Instruction::BinOp {
+                op, lhs, rhs, ty, ..
+            },
+        )) => Some(format!(
             "bin({:?};{};{};{:?})",
             op,
             addr_expr_key_operand(func, loop_blocks, lhs, depth + 1)?,
@@ -12322,8 +12332,12 @@ fn parse_map_expr(
             // GCC's `pand` + one `pblendvb`), instead of two chained blends.
             // Hand-written selects with the same shared-arm shape are
             // semantically identical, so the fold needs no provenance check.
-            let is_mask =
-                |e: &MapExpr| matches!(e, MapExpr::Cmp(_, _, _) | MapExpr::MaskConj { .. } | MapExpr::Not(_));
+            let is_mask = |e: &MapExpr| {
+                matches!(
+                    e,
+                    MapExpr::Cmp(_, _, _) | MapExpr::MaskConj { .. } | MapExpr::Not(_)
+                )
+            };
             if let MapExpr::Select(inner_cond, inner_t, inner_f) = &t {
                 if is_mask(inner_cond) && is_mask(&cond_expr) && **inner_f == f {
                     return Some(MapExpr::Select(
