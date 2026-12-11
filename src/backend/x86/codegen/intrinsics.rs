@@ -3810,6 +3810,13 @@ impl X86Codegen {
                 // delegate rather than growing this match's body).
                 self.emit_avx_sel_maskload(op, dest, args);
             }
+            IntrinsicOp::SelMaskStorePs256
+            | IntrinsicOp::SelMaskStorePd256
+            | IntrinsicOp::SelMaskStoreD256
+            | IntrinsicOp::SelMaskStoreQ256 => {
+                // Fused guarded stream store (the load+store twin above).
+                self.emit_avx_sel_maskstore(op, dest_ptr, args);
+            }
             _ if op.vmaskmov_form().is_some() => {
                 self.emit_avx_maskmov(op, dest, dest_ptr, args);
             }

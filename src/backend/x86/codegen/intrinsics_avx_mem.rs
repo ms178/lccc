@@ -126,28 +126,38 @@ impl X86Codegen {
         };
         if is_store {
             let Some(ptr) = dest_ptr.clone() else { return };
-            // RESOLUTION ORDER MATTERS: the value is almost always the
-            // previous masked load's result, alive only in the register
-            // cache (`pending_vec_store` / `vec_last_store_*`).  Resolving
-            // the mask first would spill that scratch cache (its reload is
-            // a scratch write) and the value would then fall back to a
-            // stack-home reload — the condstore map's per-iteration round
-            // trip.  Value first consumes the record directly.
+            // RESOLUTION ORDER: whichever operand is alive only in the
+            // register cache (`pending_vec_store` / `vec_last_store_*` / a
+            // live claim) resolves FIRST — resolving the other one first
+            // flushes that record to its home and pays a reload. Two shapes
+            // meet here: the value can be the previous masked load's result
+            // (the condstore map's load+store pair), and the mask can be
+            // the just-emitted compare still pending in %ymm0 (the
+            // guarded-store map). Cache-resident-first is exact for both;
+            // the old fixed value-first order homed and reloaded the mask
+            // every iteration in the guarded-store shape (its measured 2.4x
+            // round trip against gcc's register form).
             if args.len() >= 4 {
                 // Stream form: [mask, value, base, byte_iv, (disp)]. The
                 // vectorizer guarantees `ptr` == `args[2]` (the base); the
                 // memory operand is built from the SIB pair either way.
                 let mut mask_reg: &'static str = "ymm1";
                 if width == 32 {
-                    self.avx_load_arg_to(&args[1], "ymm0");
-                    if let Operand::Value(mv) = &args[0] {
-                        if let Some(held) = self.state.vec_live_ymm(mv.0) {
-                            mask_reg = held;
-                        } else {
-                            self.avx_load_arg_to(&args[0], "ymm1");
+                    let cache_resident = |s: &Self, arg: &Operand| match arg {
+                        Operand::Value(v) => {
+                            s.state.pending_vec_store.map(|(p, _, _)| p) == Some(v.0)
+                                || s.state.vec_live_ymm(v.0).is_some()
                         }
+                        _ => false,
+                    };
+                    let mask_first =
+                        cache_resident(self, &args[0]) && !cache_resident(self, &args[1]);
+                    if mask_first {
+                        mask_reg = self.maskmov_resolve_mask_256(&args[0]);
+                        self.avx_load_arg_to(&args[1], "ymm0");
                     } else {
-                        self.avx_load_arg_to(&args[0], "ymm1");
+                        self.avx_load_arg_to(&args[1], "ymm0");
+                        mask_reg = self.maskmov_resolve_mask_256(&args[0]);
                     }
                 } else {
                     self.vex128_source(&args[1], "xmm0");
@@ -259,6 +269,19 @@ impl X86Codegen {
                 .emit_fmt(format_args!("    {} (%rax), %xmm1, %xmm0", mnemonic));
             self.vex128_commit_dest(&dst, None);
         }
+    }
+
+    /// Resolve a masked-op mask operand to its register: a live claim
+    /// first, else `%ymm1` (the mask scratch). Both maskmov forms use this
+    /// once the cache-resident-first ordering has chosen the resolve order.
+    fn maskmov_resolve_mask_256(&mut self, mask_arg: &Operand) -> &'static str {
+        if let Operand::Value(mv) = mask_arg {
+            if let Some(held) = self.state.vec_live_ymm(mv.0) {
+                return held;
+            }
+        }
+        self.avx_load_arg_to(mask_arg, "ymm1");
+        "ymm1"
     }
 
     /// Distinct vector register banks no live assignment or claim owns
@@ -427,5 +450,85 @@ impl X86Codegen {
             ));
         }
         self.avx_store_dest(dst);
+    }
+
+    /// Fused guarded stream store `if (mask) base_t[i] = base_v[i]` (the
+    /// `SelMaskStore*` family): the vectorizer's `MaskStore(M, Load(v), t)`
+    /// pair in ONE scratch window. The standalone sequence published the
+    /// value (or the guard mask) through the one-entry deferred-store window
+    /// and the store reloaded it from its home every iteration (the
+    /// guarded-store map's measured 2.4x round trip against gcc-16's
+    /// register form).
+    ///
+    /// Stream form: `args = [guard_mask, value_base, store_base, byte_iv,
+    /// const_disp, (value_load_mask)]`. The displacement slot is always
+    /// present (a 0 constant when there is no offset) so the optional
+    /// load-mask slot can never shift into it. The value read is plain
+    /// (speculative, provably-total stream) when `value_load_mask` is
+    /// absent, else fault-safe masked under it — the scalar loop reads the
+    /// guarded value only on taken lanes. The store is masked under
+    /// `guard_mask`: masked-off lanes are never written and cannot fault.
+    ///
+    /// Register discipline (the maskmov rules): only
+    /// `flush_pending_vec_store_impl()` on entry. The guard mask resolves
+    /// FIRST (the canonical shape is its just-emitted compare still pending
+    /// in %ymm0 — resolving first consumes that cache hit before the value
+    /// read can overwrite the scratch), then the value streams through
+    /// %ymm0 into the masked store. Zero stack round trips at every tier: the
+    /// window holds one mask, one load and one store, nothing else.
+    pub(super) fn emit_avx_sel_maskstore(
+        &mut self,
+        op: &IntrinsicOp,
+        dest_ptr: &Option<Value>,
+        args: &[Operand],
+    ) {
+        let Some(_ptr) = dest_ptr else {
+            return;
+        };
+        let (mask_mov, plain_load) = match op {
+            IntrinsicOp::SelMaskStorePs256 => ("vmaskmovps", "vmovups"),
+            IntrinsicOp::SelMaskStorePd256 => ("vmaskmovpd", "vmovupd"),
+            IntrinsicOp::SelMaskStoreD256 => ("vpmaskmovd", "vmovdqu"),
+            IntrinsicOp::SelMaskStoreQ256 => ("vpmaskmovq", "vmovdqu"),
+            _ => return,
+        };
+        if args.len() < 5 {
+            return;
+        }
+        self.flush_pending_vec_store_impl();
+        let disp = Self::vec_disp_arg(args, 4);
+        let mask_reg = self.maskmov_resolve_mask_256(&args[0]);
+        let mem_v = self.vec_mem_operand(&args[1], &args[3], disp);
+        let mem_t = self.vec_mem_operand(&args[2], &args[3], disp);
+        // The value read: fault-safe masked under its mask (usually the
+        // guard itself — then the resolve reuses the same register without
+        // a move), else the plain speculative load of a provably-total
+        // stream.
+        let load_mask_same = matches!(
+            (args.get(5), &args[0]),
+            (Some(Operand::Value(a)), Operand::Value(b)) if a.0 == b.0
+        );
+        if load_mask_same {
+            self.state.emit_fmt(format_args!(
+                "    {} {}, %{}, %ymm0",
+                mask_mov, mem_v, mask_reg
+            ));
+        } else if let Some(lm) = args.get(5) {
+            let lm_reg = self.maskmov_resolve_mask_256(lm);
+            self.state.emit_fmt(format_args!(
+                "    {} {}, %{}, %ymm0",
+                mask_mov, mem_v, lm_reg
+            ));
+        } else {
+            self.state
+                .emit_fmt(format_args!("    {} {}, %ymm0", plain_load, mem_v));
+        }
+        self.state.emit_fmt(format_args!(
+            "    {} %ymm0, %{}, {}",
+            mask_mov, mask_reg, mem_t
+        ));
+        // A memory write invalidates home-slot assumptions behind us (the
+        // maskmov store rule).
+        self.state.invalidate_vec_peephole();
     }
 }

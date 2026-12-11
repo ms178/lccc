@@ -91,6 +91,28 @@ for kt in k32:vmaskmovps k64:vmaskmovpd ki32:vpmaskmovd kand:vmaskmovps; do
     fi
 done
 
+# Fused guarded-store window (SelMaskStore*): the guard mask and the value
+# live in REGISTERS across the compare/load/store. The pre-fusion sequence
+# published the mask through the one-entry deferred-store window and the
+# store reloaded it from its stack home every iteration (a measured 2.4x
+# round trip against gcc-16's register form) — no vector instruction in
+# these kernels may carry a frame-operand memory access.
+#
+# Scope: kernels whose guarded value is a bare stream load (the fused
+# window's coverage — the canonical condstore shape). kand's value is a
+# whole expression (an add of two streams), whose intermediates still flow
+# through homes on the generic path; that window is a documented follow-up,
+# not part of this fusion.
+for k in k32 k64 ki32 kro; do
+    n=$(objdump -d --disassemble="$k" "$tmp/vec.o" | grep -cE "vmov[a-z]* .*[(](%rsp|%rbp)[)]" || true)
+    if [ "$n" -ne 0 ]; then
+        echo "FAIL: $k carries $n frame round trips (fused window must be spill-free)"
+        fail=1
+    else
+        echo "ok $k zero frame round trips"
+    fi
+done
+
 # UNKNOWN-POINTER kernel (restrict params, no size proof): the value loads
 # stay lane-masked (MaskLoad: masked-off lanes read no memory), so kro must
 # carry the masked load AND store.

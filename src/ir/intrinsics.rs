@@ -187,6 +187,27 @@ pub enum IntrinsicOp {
     SelMaskLoadPd256,
     SelMaskLoadD256,
     SelMaskLoadQ256,
+    /// Fused guarded stream store `if (mask) base_t[i] = base_v[i]` — the
+    /// vectorizer's `MaskStore(M, Load(v), t)` pair in ONE scratch window.
+    /// The standalone load + masked-store sequence published the value (or
+    /// the guard mask) through the one-entry deferred-store window and the
+    /// store reloaded it from its home every iteration (the guarded-store
+    /// map's measured 2.4x round trip against gcc-16's register form).
+    ///
+    /// `args = [guard_mask, value_base, store_base, byte_iv, const_disp,
+    /// (value_load_mask)]` (the displacement slot is always present so the
+    /// optional load-mask slot can never shift into it). The value read is
+    /// plain (speculative, provably-total stream) when `value_load_mask` is
+    /// absent, else fault-safe masked under it (the scalar loop reads the
+    /// guarded value only on taken lanes). The store is always masked under
+    /// `guard_mask`: masked-off lanes are never written and cannot fault.
+    /// The `Ps`/`Pd`/`D`/`Q` suffix names the `MaskStore*` width/form it
+    /// replaces; not a `vmaskmov_form` op (a fused sequence, dispatched by
+    /// variant). Internal to the vectorizer and the x86 backend.
+    SelMaskStorePs256,
+    SelMaskStorePd256,
+    SelMaskStoreD256,
+    SelMaskStoreQ256,
     MaskStorePs128,
     MaskStorePd128,
     MaskStoreD128,
@@ -2444,6 +2465,21 @@ impl IntrinsicOp {
             O::MaskLoadPd256 => O::SelMaskLoadPd256,
             O::MaskLoadD256 => O::SelMaskLoadD256,
             O::MaskLoadQ256 => O::SelMaskLoadQ256,
+            _ => return None,
+        })
+    }
+
+    /// The fused guarded-store op that replaces this `MaskStore*` width in
+    /// the vectorizer's `MaskStore(M, Load(v), t)` pair, or `None` for every
+    /// other op. One-to-one with the `MaskLoad*` 256-bit family (the store
+    /// twin of [`IntrinsicOp::sel_mask_load_fusion`]).
+    pub(crate) fn sel_mask_store_fusion(self) -> Option<IntrinsicOp> {
+        use IntrinsicOp as O;
+        Some(match self {
+            O::MaskStorePs256 => O::SelMaskStorePs256,
+            O::MaskStorePd256 => O::SelMaskStorePd256,
+            O::MaskStoreD256 => O::SelMaskStoreD256,
+            O::MaskStoreQ256 => O::SelMaskStoreQ256,
             _ => return None,
         })
     }

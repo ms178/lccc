@@ -35648,6 +35648,45 @@ fn transform_map_vector(
                     Some(gv)
                 }
             };
+            // Fused guarded stream store (the SelMaskStore family): when the
+            // value tree is a bare stream load, its load and the masked
+            // store share ONE scratch window instead of the load's publish
+            // pushing the guard mask (or the value) through the one-entry
+            // deferred-store window into a home the store then reloads (the
+            // guarded-store map's measured 2.4x round trip). Tree semantics
+            // are unchanged — only the instruction sequence fuses.
+            let fused_store_op =
+                guard_v.and_then(|_| mask_ops.and_then(|(_, s)| s.sel_mask_store_fusion()));
+            let fused_leaf = match &packed_expr {
+                MapExpr::Load(s) => Some(*s),
+                _ => None,
+            };
+            if let (Some(s), Some(gv), Some(fused_op)) = (fused_leaf, guard_v, fused_store_op) {
+                // Mirror `stream_load_operands`' plain/masked decision for
+                // the leaf: a provably-total stream reads plain; otherwise
+                // the read is fault-safe under the guard (the scalar loop
+                // reads the guarded value only on taken lanes).
+                let total = pattern.total_streams.get(s).copied().unwrap_or(false);
+                let mut args = vec![
+                    Operand::Value(gv),
+                    Operand::Value(ctx.src_bases[s]),
+                    Operand::Value(dst_base),
+                    Operand::Value(byte_offset),
+                    // Mandatory displacement slot (the emitter's fixed
+                    // index for the optional load-mask slot).
+                    Operand::Const(IrConst::I64(offset_bytes)),
+                ];
+                if !total {
+                    args.push(Operand::Value(gv));
+                }
+                ctx.vec_insts.push(Instruction::Intrinsic {
+                    dest: None,
+                    op: fused_op,
+                    dest_ptr: Some(dst_base),
+                    args,
+                });
+                continue;
+            }
             let Some(current) = ctx.emit(&packed_expr) else {
                 if debug {
                     lccc::cli::stderr_line(format_args!("[VEC-MAP]   Tree emission failed"));
