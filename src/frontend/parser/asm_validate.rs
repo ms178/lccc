@@ -484,6 +484,18 @@ fn resolved_constraint<'a>(operand: &Operand<'a>, operands: &[Operand<'a>]) -> &
     operand.constraint
 }
 
+/// Is this operand a flag output (`"=@cc<suffix>"`, or a flag output named by a
+/// matching constraint)?
+///
+/// The constraint is resolved through any `"=r"`-style tie so that
+/// `"=@ccl"(r) : "0"(x)` recognises the flag output at both positions. Only
+/// the output spelling counts: an `@cc` on an input is already refused by
+/// `check_constraint` with "invalid punctuation '@' in constraint".
+fn is_flag_output_constraint(operand: &Operand<'_>) -> bool {
+    let c = operand.constraint.trim_start_matches(['=', '+', '&', '%']);
+    c.starts_with("@cc")
+}
+
 /// Validate one constraint string.
 fn check_constraint(
     operand: &Operand<'_>,
@@ -834,6 +846,32 @@ fn check_template(
                 problems.push(Diagnostic::error(
                     "invalid 'asm': operand number out of range",
                     None,
+                ));
+                return;
+            }
+            // A flag output (`"=@cc<suffix>"`) has no storage the template
+            // could name: it is a request to emit `setcc` after the body,
+            // not an operand. gcc refuses a template that treats one as an
+            // ordinary operand -- `%0` naming it included -- with
+            //
+            //     error: invalid 'asm': invalid use of asm flag output
+            //
+            // LCCC had no such rule, and the reference to a flag output
+            // resolved to no register at all: the body printed `addl %edx, %`
+            // with an empty destination, a line no assembler accepts. A
+            // diagnostic at parse time is the difference between a program
+            // this compiler rejects as gcc does and one it mangles.
+            //
+            // Only ordinary `%N` references are affected. `%lN` addresses an
+            // `asm goto` label, whose numbering starts past the outputs, so
+            // it can never name a flag output.
+            if !is_label
+                && let Some(op) = operands.get(index)
+                && is_flag_output_constraint(op)
+            {
+                problems.push(Diagnostic::error(
+                    "invalid 'asm': invalid use of asm flag output",
+                    Some(index),
                 ));
                 return;
             }
@@ -1450,6 +1488,58 @@ mod tests {
             AsmTarget::X86,
         );
         assert!(p.is_empty());
+    }
+
+    #[test]
+    fn a_template_may_not_name_a_flag_output() {
+        // gcc: `invalid 'asm': invalid use of asm flag output`. A flag output
+        // has no register for the template to print, so a `%N` that names one
+        // used to expand to nothing and leave `addl %edx, %` in the object --
+        // a line no assembler accepts. Only the ordinary `%N` form is
+        // affected; the flag happens after the body either way.
+        let p = validate(
+            "addl %2, %0",
+            &[
+                op("=@ccc", Constness::Unknown),
+                op("+r", Constness::Unknown),
+            ],
+            &[op("r", Constness::Unknown)],
+            0,
+            AsmTarget::X86,
+        );
+        assert_eq!(
+            messages(&p),
+            ["invalid 'asm': invalid use of asm flag output"]
+        );
+
+        // The `b`-modifier and other modifier spellings reach the same check.
+        let p = validate(
+            "%b0",
+            &[op("=@ccl", Constness::Unknown)],
+            &[],
+            0,
+            AsmTarget::X86,
+        );
+        assert_eq!(
+            messages(&p),
+            ["invalid 'asm': invalid use of asm flag output"]
+        );
+
+        // Naming the OTHER operands while leaving the flag output alone is
+        // exactly how a flag output is meant to be used, and is accepted.
+        for template in ["cmpl %2, %1", "testl %1, %1", "addl %2, %1"] {
+            let p = validate(
+                template,
+                &[
+                    op("=@ccl", Constness::Unknown),
+                    op("+r", Constness::Unknown),
+                ],
+                &[op("r", Constness::Unknown)],
+                0,
+                AsmTarget::X86,
+            );
+            assert!(p.is_empty(), "{template}: {p:?}");
+        }
     }
 
     #[test]
