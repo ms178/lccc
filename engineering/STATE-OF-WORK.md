@@ -1,19 +1,68 @@
-# STATE OF WORK: branch `arena/3ad887b6-lccc`, PR #1266
+# STATE OF WORK: branch `arena/3ad887b6-lccc`, PR #1268
 
 ## Status: CI GREEN
 
-Head **`b6ad8e5`**, 14 commits on base `6e9cc69`, working tree clean.
-CI run `48663175276` = **25/25 jobs success**. `origin/main` is still
-`6e9cc69`, i.e. this branch is rebased on the current main tip (0 commits
-behind), so the re-base requirement is satisfied by construction.
-Deliverable snapshot: `/home/user/ms178-1.patch` (14 commits, 174864 B).
+Head **`651987d`**, 8 commits on base `e04a03e` (the merge of PR #1266),
+working tree clean. **29 checks success, 0 failures**, 3 skipped by design
+(CachyMod needs a kernel tree). PR #1268 is `MERGEABLE` / `CLEAN`.
+Deliverable snapshot: `/home/user/ms178-1.patch` (8 commits).
 
-Green workflows for `b6ad8e5`: CI (25/25), Debian exact-version oracle,
-IPA-PTA and live-range shrinkage, Relocation and PGO red-team contracts,
-CachyMod kernel (skipped, unchanged behaviour). Targeted compiler research
-was still in its long Callgrind job at last poll; it passed on the previous
-two heads (`489c176`, `efcfa46`) with no code change in between beyond docs
-and tests.
+PR #1266 was merged at `5ec30c4` while this branch continued past it; the
+work below was rebased onto the merge commit and carries its own PR. The
+re-base-against-latest-main requirement is satisfied by construction:
+`e04a03e` *is* the current tip.
+
+## Pre-AVX-512 register-allocation defects (this PR)
+
+Found by compiling a shape matrix of register constraints against GCC 16.2
+and comparing emitted instruction counts. All four were reproduced
+minimally, root-caused to a specific predicate, and fixed there.
+
+1. **`"Q"` over-saved the whole callee-saved file.** A statement with one
+   `"Q"` operand paid six pushes and six pops -- 14 instructions where GCC
+   emits 3 -- because the constraint letter alone forced the conservative
+   reservation. `"Q"` draws from `%rax`, `%rcx`, `%rdx` and only then
+   `%rbx`, so the rule now models that pool: one register of demand per
+   operand, three caller-saved, `%rbx` alone on overflow. Four `"Q"`
+   operands push exactly `%rbx`, as GCC does.
+
+2. **`"Q"` counted for nothing in the scratch demand** and its clobbers were
+   read through a table that only knows callee-saved names. Together those
+   turned a clobbered `"Q"` statement into an unsaved use of `%rbx`: a
+   genuine miscompile, caught by the CI `check_rmwcc_mem_operand` contract,
+   not by the probes.
+
+3. **i686 gave `"Q"` to `%esi`/`%edi`**, which have no high-byte name, so a
+   `%h` template printed `%esi` where a two-byte access was meant. `"Q"` now
+   has its own `QReg` kind on i686, allocated like x86-64's.
+
+4. **i686 spent callee-saved registers before caller-saved `%eax`.** The
+   pool listed `%eax` after `%esi`/`%edi`, so two generic operands cost four
+   pushes. The order is now every caller-saved register ahead of every
+   callee-saved one, and both predictions of that walk were corrected with
+   it (the caller-saved prefix is three registers, and saturation is a
+   strict `>`, not `>=`).
+
+5. **A template could name a flag output** (`%0` where operand 0 is
+   `"=@cc..."`). GCC rejects that with `invalid 'asm': invalid use of asm
+   flag output`; lccc emitted `addl %edx, %` -- an empty destination -- and
+   reported success. Now diagnosed at parse time in GCC's words, scoped to
+   `%N` so `%lN` label references are unaffected.
+
+`tests/regression/asm_high_byte_registers.c` covers the value-level shapes
+(one operand, four operands, mixed with `"r"`, with and without clobbers)
+in both modes at `-O0`/`-O2`/`-O3`.
+
+## Measured gap left open
+
+The inline-asm **output home** is not chosen by the register allocator:
+`allow_inline_asm_regalloc` is `false` at every production call site, so an
+output whose value continues in a register is written to a scratch register
+and then copied -- `movq %rdi,%rcx; addl %esi,%ecx; movl %ecx,%ecx;
+movl %ecx,%eax` where GCC emits `movl %edi,%eax; addl %esi,%eax`. Flipping
+that gate is architectural, and the scoped design for it is
+`engineering/DESIGN-asm-output-homes-2026-12-10.md`. This is the single
+remaining source of the 6-vs-3 instruction gap on a tied `"+r"` statement.
 
 ## What this branch does
 
