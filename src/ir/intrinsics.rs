@@ -143,10 +143,20 @@ pub enum IntrinsicOp {
     Movntdqa128,
     Movntdqa256,
     /// AVX/AVX2 sign-bit-masked memory access (`vmaskmov*` / `vpmaskmov*`).
-    /// `MaskLoad*` takes args `[ptr, mask]` and does NOT fault on a masked-off
-    /// lane. `MaskStore*` takes `dest_ptr` with args `[mask, value]` and writes
-    /// only the lanes whose mask sign bit is set. `Ps`/`Pd` are float lanes
-    /// (32/64-bit); `D`/`Q` are integer lanes (32/64-bit).
+    /// `MaskLoad*` takes args `[mask, base, byte_offset, (const_disp)]` (the
+    /// same stream-addressing convention as `Vec*Load`, so no LEA
+    /// materialises `base+off`) or the compact `[ptr, mask]` form (the C
+    /// `_mm256_maskload_ps(p, m)` operand order), with the result in `dest`
+    /// and `dest_ptr: None`.  Masked-off lanes are zeroed
+    /// and never touch memory: faults occur only where the mask sign bit is
+    /// set.  `MaskStore*` takes `dest_ptr` = the base with args
+    /// `[mask, value, base, byte_offset, (const_disp)]` (or the compact
+    /// `[mask, value]` with the whole address in `dest_ptr`) and writes only
+    /// the lanes whose mask sign bit is set — masked-off lanes are not
+    /// written and cannot fault, so an all-false mask performs no memory
+    /// operation at all.  Byte-identical to `if (c) *p = v` per lane.
+    /// `Ps`/`Pd` are float lanes (32/64-bit); `D`/`Q` are integer lanes
+    /// (32/64-bit).
     MaskLoadPs128,
     MaskLoadPd128,
     MaskLoadD128,
@@ -155,6 +165,49 @@ pub enum IntrinsicOp {
     MaskLoadPd256,
     MaskLoadD256,
     MaskLoadQ256,
+    /// Fused `mask ? load_t : load_f` over two stream masked loads — the
+    /// vectorizer's `Select(M, LoadMasked(t, [(M, 1)]), LoadMasked(f,
+    /// [(M, 0)]))` triple. One instruction, one scratch window: the
+    /// standalone `MaskLoad,MaskLoad,Blendv` sequence made the first load's
+    /// result survive the second load's scratch write through a stack home
+    /// (the ymm0-scratch collision the kshare kernels measured at ~1.9x).
+    ///
+    /// `args = [select_mask, base_t, base_f, byte_iv, (const_disp)]`. The
+    /// true arm reads `base_t` under `select_mask`, the false arm reads
+    /// `base_f` under the lane-wise NOT — exactly the masks
+    /// `stream_load_emit` builds for the arms' `[(M, 1)]` / `[(M, 0)]`
+    /// paths. Masked-off lanes touch no memory and cannot fault; the blend
+    /// picks `base_t` lanes where the `select_mask` sign bit is set and
+    /// `base_f` lanes elsewhere. The `Ps`/`Pd`/`D`/`Q` suffix names the
+    /// `MaskLoad*` width/form it replaces, exactly as the standalone pair
+    /// does; not a `vmaskmov_form` op (it is a fused sequence, dispatched by
+    /// variant). Internal to the vectorizer and the x86 backend; never a
+    /// public intrinsic name.
+    SelMaskLoadPs256,
+    SelMaskLoadPd256,
+    SelMaskLoadD256,
+    SelMaskLoadQ256,
+    /// Fused guarded stream store `if (mask) base_t[i] = base_v[i]` — the
+    /// vectorizer's `MaskStore(M, Load(v), t)` pair in ONE scratch window.
+    /// The standalone load + masked-store sequence published the value (or
+    /// the guard mask) through the one-entry deferred-store window and the
+    /// store reloaded it from its home every iteration (the guarded-store
+    /// map's measured 2.4x round trip against gcc-16's register form).
+    ///
+    /// `args = [guard_mask, value_base, store_base, byte_iv, const_disp,
+    /// (value_load_mask)]` (the displacement slot is always present so the
+    /// optional load-mask slot can never shift into it). The value read is
+    /// plain (speculative, provably-total stream) when `value_load_mask` is
+    /// absent, else fault-safe masked under it (the scalar loop reads the
+    /// guarded value only on taken lanes). The store is always masked under
+    /// `guard_mask`: masked-off lanes are never written and cannot fault.
+    /// The `Ps`/`Pd`/`D`/`Q` suffix names the `MaskStore*` width/form it
+    /// replaces; not a `vmaskmov_form` op (a fused sequence, dispatched by
+    /// variant). Internal to the vectorizer and the x86 backend.
+    SelMaskStorePs256,
+    SelMaskStorePd256,
+    SelMaskStoreD256,
+    SelMaskStoreQ256,
     MaskStorePs128,
     MaskStorePd128,
     MaskStoreD128,
@@ -2399,6 +2452,38 @@ impl IntrinsicOp {
         })
     }
 
+    /// The fused select-of-masked-loads op that replaces this `MaskLoad*`
+    /// width in the vectorizer's `Select(M, LoadMasked(t, [(M, 1)]),
+    /// LoadMasked(f, [(M, 0)]))` triple, or `None` for every other op. The
+    /// suffixes line up one-to-one with the `MaskLoad*` 256-bit family; the
+    /// 128-bit masked loads have no map shape to fuse (the map path's masked
+    /// loads are AVX2-only).
+    pub(crate) fn sel_mask_load_fusion(self) -> Option<IntrinsicOp> {
+        use IntrinsicOp as O;
+        Some(match self {
+            O::MaskLoadPs256 => O::SelMaskLoadPs256,
+            O::MaskLoadPd256 => O::SelMaskLoadPd256,
+            O::MaskLoadD256 => O::SelMaskLoadD256,
+            O::MaskLoadQ256 => O::SelMaskLoadQ256,
+            _ => return None,
+        })
+    }
+
+    /// The fused guarded-store op that replaces this `MaskStore*` width in
+    /// the vectorizer's `MaskStore(M, Load(v), t)` pair, or `None` for every
+    /// other op. One-to-one with the `MaskLoad*` 256-bit family (the store
+    /// twin of [`IntrinsicOp::sel_mask_load_fusion`]).
+    pub(crate) fn sel_mask_store_fusion(self) -> Option<IntrinsicOp> {
+        use IntrinsicOp as O;
+        Some(match self {
+            O::MaskStorePs256 => O::SelMaskStorePs256,
+            O::MaskStorePd256 => O::SelMaskStorePd256,
+            O::MaskStoreD256 => O::SelMaskStoreD256,
+            O::MaskStoreQ256 => O::SelMaskStoreQ256,
+            _ => return None,
+        })
+    }
+
     /// `(vector bytes, required address alignment in bytes)` for the
     /// non-temporal ops: the stores `Movnt*` and the streaming load
     /// `Movntdqa*`. `None` for every other op.
@@ -2591,6 +2676,7 @@ impl IntrinsicOp {
             // a 32-byte `vmovdqu` store could target an 8-byte slot.
             Loadu256Raw | Loadu256 | Load256
             | MaskLoadPs256 | MaskLoadPd256 | MaskLoadD256 | MaskLoadQ256 | Movntdqa256
+            | SelMaskLoadPs256 | SelMaskLoadPd256 | SelMaskLoadD256 | SelMaskLoadQ256
             | Paddb256 | Paddw256 | Paddd256 | Psubb256 | Psubw256 | Psubusw256
             | Psadbw256 | Pmaddubsw256 | Pmaddwd256 | Pcmpeqb256 | Pcmpgtb256
             | Pshufb256 | Pabsb256 | Pabsw256 | Pmaxub256
@@ -3154,6 +3240,10 @@ impl IntrinsicOp {
                 | IntrinsicOp::MaskLoadPd256
                 | IntrinsicOp::MaskLoadD256
                 | IntrinsicOp::MaskLoadQ256
+                | IntrinsicOp::SelMaskLoadPs256
+                | IntrinsicOp::SelMaskLoadPd256
+                | IntrinsicOp::SelMaskLoadD256
+                | IntrinsicOp::SelMaskLoadQ256
                 | IntrinsicOp::Movntdqa128
                 | IntrinsicOp::Movntdqa256
                 | IntrinsicOp::VecLoadF64x4
@@ -3299,6 +3389,10 @@ impl IntrinsicOp {
                 | IntrinsicOp::MaskLoadPd256
                 | IntrinsicOp::MaskLoadD256
                 | IntrinsicOp::MaskLoadQ256
+                | IntrinsicOp::SelMaskLoadPs256
+                | IntrinsicOp::SelMaskLoadPd256
+                | IntrinsicOp::SelMaskLoadD256
+                | IntrinsicOp::SelMaskLoadQ256
                 | IntrinsicOp::Movntdqa128
                 | IntrinsicOp::Movntdqa256
                 | IntrinsicOp::VecZeroF64x2

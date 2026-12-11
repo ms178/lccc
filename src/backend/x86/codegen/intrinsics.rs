@@ -3272,7 +3272,7 @@ impl X86Codegen {
     /// caller appended one (stencil taps: `VecLoad(base, byte_iv, disp)`).
     /// `idx` is the argument position that carries it (2 for loads, 3 for
     /// stores).
-    fn vec_disp_arg(args: &[Operand], idx: usize) -> i64 {
+    pub(super) fn vec_disp_arg(args: &[Operand], idx: usize) -> i64 {
         args.get(idx)
             .and_then(|o| match o {
                 Operand::Const(c) => c.to_i64(),
@@ -3317,7 +3317,12 @@ impl X86Codegen {
     /// Full x86 memory operand for a vector access: `disp(%base,%index)`.
     /// A zero displacement omits the field, keeping the encoding
     /// byte-identical to the two-argument (map) form.
-    fn vec_mem_operand(&mut self, base_arg: &Operand, off_arg: &Operand, disp: i64) -> String {
+    pub(super) fn vec_mem_operand(
+        &mut self,
+        base_arg: &Operand,
+        off_arg: &Operand,
+        disp: i64,
+    ) -> String {
         // A CONSTANT byte offset folds into the displacement: one SIB
         // operand, no %rcx staging. The ARX entry/exit state accesses and
         // every map load with a literal offset used to pay
@@ -3795,6 +3800,22 @@ impl X86Codegen {
             }
             IntrinsicOp::Movntdqa128 | IntrinsicOp::Movntdqa256 => {
                 self.emit_movntdqa(op, dest, dest_ptr, args);
+            }
+            IntrinsicOp::SelMaskLoadPs256
+            | IntrinsicOp::SelMaskLoadPd256
+            | IntrinsicOp::SelMaskLoadD256
+            | IntrinsicOp::SelMaskLoadQ256 => {
+                // Fused select-of-masked-loads: delegated to the maskmov
+                // module (the maskmov emitter census rule — new emit arms
+                // delegate rather than growing this match's body).
+                self.emit_avx_sel_maskload(op, dest, args);
+            }
+            IntrinsicOp::SelMaskStorePs256
+            | IntrinsicOp::SelMaskStorePd256
+            | IntrinsicOp::SelMaskStoreD256
+            | IntrinsicOp::SelMaskStoreQ256 => {
+                // Fused guarded stream store (the load+store twin above).
+                self.emit_avx_sel_maskstore(op, dest_ptr, args);
             }
             _ if op.vmaskmov_form().is_some() => {
                 self.emit_avx_maskmov(op, dest, dest_ptr, args);
@@ -12150,7 +12171,7 @@ impl X86Codegen {
     /// written), otherwise the value's slot.  Callers must have flushed;
     /// a value that is neither homed, memfolded nor slot-homed is an
     /// invariant violation, never a silent fall-through.
-    fn vec_mem_source_after_flush(&mut self, arg: &Operand, what: &str) -> String {
+    pub(super) fn vec_mem_source_after_flush(&mut self, arg: &Operand, what: &str) -> String {
         if let Some(mem) = self.memfold_operand(arg) {
             self.state.pending_vec_memfold = None;
             return mem;
@@ -13711,7 +13732,16 @@ impl X86Codegen {
     /// ever written.
     pub(super) fn emit_avx_blendv_256(&mut self, dest: &Value, args: &[Operand], inst: &str) {
         assert!(args.len() == 3, "{}: expects false, true, mask", inst);
-        self.state.invalidate_vec_peephole();
+        // RESOLUTION DISCIPLINE (the condstore map's spill-defect class):
+        // only the pending deferred store is committed on entry. The previous
+        // `invalidate_vec_peephole()` here wiped the very claims
+        // (`vec_live_regs` / `vec_last_store_*`) that let a park-resident or
+        // deferred mask and arm vectors stay in registers across the blend,
+        // forcing slot reloads of never-written homes for bank-parked values
+        // (a miscompile) and stack round trips for everything else. A memory
+        // *write* is what invalidates home-slot assumptions, and this emitter
+        // performs none before the reads.
+        self.flush_pending_vec_store_impl();
         // Degenerate `mask ? x : x` — the blend is the identity on x.
         if matches!((&args[0], &args[1]), (Operand::Value(a), Operand::Value(b)) if a == b) {
             self.avx_load_arg(&args[0]);
@@ -13777,7 +13807,19 @@ impl X86Codegen {
                 // committed whatever the mask move did not.
                 self.avx_load_arg_to(&args[2], "ymm1");
                 self.avx_load_arg(&args[0]);
-                let t = self.vec_mem_source_after_flush(&args[1], inst);
+                // A bank-parked true arm has no slot at all: resolve its
+                // live-claimed register first, then fall back to the fresh
+                // slot/memory source for home-resident values.
+                let t = match &args[1] {
+                    Operand::Value(tv) => {
+                        if let Some(held) = self.state.vec_live_ymm(tv.0) {
+                            format!("%{}", held)
+                        } else {
+                            self.vec_mem_source_after_flush(&args[1], inst)
+                        }
+                    }
+                    _ => self.vec_mem_source_after_flush(&args[1], inst),
+                };
                 ("%ymm1".to_string(), t)
             }
         };

@@ -8136,8 +8136,27 @@ fn generate_function_body(
             // instruction that can reuse those scratch registers, and drop only
             // scratch aliases (allocator-managed xmm/ymm homes stay live).
             if instruction_may_clobber_vector_scratch(inst) {
-                cg.flush_pending_vec_store();
-                cg.state().invalidate_vec_scratch_peephole();
+                // RELATEDNESS: when the pending value is an operand of this
+                // very instruction, this instruction IS the consumer.
+                // Argument resolvers consume or lazily flush the pending
+                // record themselves (a different argument resolving through
+                // `avx_load_arg_to` materialises the pending first, and
+                // memory-reading emitters flush at their boundaries), so the
+                // pre-flush here only ever added a dead slot store: the
+                // select-map and guarded-map chains paid one per iteration.
+                let pending = cg.state().pending_vec_store.map(|(p, _, _)| p);
+                let mut related = false;
+                if let Some(p) = pending {
+                    crate::backend::liveness::for_each_operand_in_instruction(inst, |op| {
+                        if matches!(op, Operand::Value(v) if v.0 == p) {
+                            related = true;
+                        }
+                    });
+                }
+                if !related {
+                    cg.flush_pending_vec_store();
+                    cg.state().invalidate_vec_scratch_peephole();
+                }
             }
 
             // PF-15 deferred narrowing widens: every instruction other than

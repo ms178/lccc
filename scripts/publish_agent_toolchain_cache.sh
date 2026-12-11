@@ -108,7 +108,7 @@ cp -a "$WORK/clang-prefix/." "$STAGE/$CLANG_ROOT/"
 # Installation markers are not tool payload. Use the same canonical slice
 # layout/archive recipe as refresh_clang_toolchain_cache.py.
 rm -f "$STAGE/$CLANG_ROOT/.archive-sha256"
-tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -I 'xz -T2 -6' \
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -I 'xz -T1 -6' \
     -cf "$FILES/clang-$CLANG_VERSION-linux-x64.tar.xz" -C "$STAGE" "$CLANG_ROOT"
 
 # -- GDB: pinned source build with -march=haswell ----------------------------
@@ -146,7 +146,7 @@ grep -qx 'march=haswell' "$WORK/gdb-prefix/.lccc-build" || \
     die "staged GDB was not built with -march=haswell"
 rm -rf "$STAGE/$GDB_ROOT"; mkdir -p "$STAGE/$GDB_ROOT"
 cp -a "$WORK/gdb-prefix/." "$STAGE/$GDB_ROOT/"
-tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -I 'xz -T2 -6' \
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -I 'xz -T1 -6' \
     -cf "$FILES/gdb-$GDB_VERSION-linux-x64.tar.xz" -C "$STAGE" "$GDB_ROOT"
 
 log "building bookworm-compatible binutils 2.47 binaries in a Debian bookworm container"
@@ -197,7 +197,7 @@ cat > "$STAGE/$BINUTILS_ROOT/PIN" <<'PIN'
 binutils 2.47 (2.47.20260726) built once from the pinned GNU source tarball
 inside a Debian bookworm container (glibc 2.36) for broad Linux compatibility
 PIN
-tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -I 'xz -T2 -6' \
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -I 'xz -T1 -6' \
     -cf "$FILES/binutils-2.47-x86_64-linux.tar.xz" -C "$STAGE" "$BINUTILS_ROOT"
 
 # Every QEMU field is read out of scripts/ensure_qemu_user.sh, the script that
@@ -227,7 +227,7 @@ for a in aarch64 arm i386 riscv64; do
         || die "qemu-$a is not $QEMU_VERSION"
 done
 printf '%s  %s\n' "$QEMU_SHA" "$QEMU_DEB (Debian qemu-user $QEMU_DEB_VERSION)" > "$STAGE/$QEMU_ROOT/PIN"
-tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -I 'xz -T2 -6' \
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -I 'xz -T1 -6' \
     -cf "$FILES/$QEMU_ROOT.tar.xz" -C "$STAGE" "$QEMU_ROOT"
 
 # The kver, the source tree and the six digests are all read from
@@ -261,7 +261,7 @@ PYK
 )
 ( cd "$STAGE/$KREL_ROOT/src" && cc -O2 -I. -o ../bin/relocs relocs_common.c relocs_32.c relocs_64.c )
 printf '%s sha256:digested-by-tag-manifest\n' "$KVER" > "$STAGE/$KREL_ROOT/STAMP"
-tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -I 'xz -T2 -6' \
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -I 'xz -T1 -6' \
     -cf "$FILES/$KREL_ROOT.tar.xz" -C "$STAGE" "$KREL_ROOT"
 
 log "functional smoke test: GCC 16.2 + Debian binutils 2.47 + mold 3.0.0 + Clang $CLANG_VERSION + GDB $GDB_VERSION + QEMU i386"

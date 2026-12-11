@@ -1,6 +1,11 @@
 name: Targeted compiler research
 
 on:
+  # Trigger contract: research watches its own inputs on pull requests into
+  # main and supports manual experiments.  Execution policy: every job is
+  # gated on `workflow_dispatch`, so PR events only refresh the trigger
+  # surface (cancel-group bookkeeping below) and never occupy runners --
+  # the research lane is skipped by default.
   pull_request:
     branches: [main]
     paths:
@@ -80,6 +85,8 @@ concurrency:
 
 jobs:
   cache-contract:
+    # Execution policy: research never occupies PR runners (see `on:`).
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     name: Restore and verify the reviewed Rust and Clang cache
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -98,7 +105,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - name: Fetch the reviewed toolchain tag blobs (clang archive source)
+        run: git fetch --depth 1 origin "refs/tags/harness-cache-9:refs/tags/harness-cache-9"
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt, clippy
       - name: Install exact Clang release from its pinned upstream digest
@@ -116,7 +125,9 @@ jobs:
           path: ${{ runner.temp }}/toolchain-cache/toolchain-cache.json
           if-no-files-found: error
   evidence:
-    # Opt-in research: manual, or a PR touching watched compiler/research inputs.
+    # Opt-in research: manual dispatch only (see `on:` for the trigger
+    # contract; PR events never run the research lane).
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     name: Same-host portable/native runtime and Callgrind
     runs-on: ubuntu-24.04
     # Twenty workloads times two profiles, then four same-compiler controls and

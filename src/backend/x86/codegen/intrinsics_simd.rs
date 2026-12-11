@@ -958,6 +958,32 @@ impl X86Codegen {
                         return true;
                     }
                 }
+                // AVX1/AVX2 masked-memory loads are ordinary value results
+                // (`dest: Some(v), dest_ptr: None`): route them here so the
+                // main match's `dptr` precondition is never involved.  Same
+                // dead-dest rule as the register-result family above — a
+                // zero-use result is dead code and must not ICE
+                // `avx_store_dest`'s location-less fallback.
+                if matches!(
+                    op,
+                    MaskLoadPs128
+                        | MaskLoadPd128
+                        | MaskLoadD128
+                        | MaskLoadQ128
+                        | MaskLoadPs256
+                        | MaskLoadPd256
+                        | MaskLoadD256
+                        | MaskLoadQ256
+                        | SelMaskLoadPs256
+                        | SelMaskLoadPd256
+                        | SelMaskLoadD256
+                        | SelMaskLoadQ256
+                ) {
+                    // Masked memory ops route through `emit_avx_maskmov`
+                    // (`intrinsics.rs` matches `op.vmaskmov_form()` first);
+                    // reaching this arm would mean that route broke.
+                    return false;
+                }
                 return false;
             }
         };
@@ -986,391 +1012,6 @@ impl X86Codegen {
         }
         match op {
             // ---- 512-bit packed integer binary ----
-            Paddb512 => {
-                self.emit_evex_binary_512(dptr, args, "vpaddb", true);
-                true
-            }
-            Paddw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpaddw", true);
-                true
-            }
-            Paddd512 => {
-                self.emit_evex_binary_512(dptr, args, "vpaddd", true);
-                true
-            }
-            Paddq512 => {
-                self.emit_evex_binary_512(dptr, args, "vpaddq", true);
-                true
-            }
-            Psubb512 => {
-                self.emit_evex_binary_512(dptr, args, "vpsubb", false);
-                true
-            }
-            Psubw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpsubw", false);
-                true
-            }
-            Psubd512 => {
-                self.emit_evex_binary_512(dptr, args, "vpsubd", false);
-                true
-            }
-            Psubq512 => {
-                self.emit_evex_binary_512(dptr, args, "vpsubq", false);
-                true
-            }
-            Paddsb512 => {
-                self.emit_evex_binary_512(dptr, args, "vpaddsb", true);
-                true
-            }
-            Paddsw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpaddsw", true);
-                true
-            }
-            Paddusb512 => {
-                self.emit_evex_binary_512(dptr, args, "vpaddusb", true);
-                true
-            }
-            Paddusw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpaddusw", true);
-                true
-            }
-            Psubsb512 => {
-                self.emit_evex_binary_512(dptr, args, "vpsubsb", false);
-                true
-            }
-            Psubsw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpsubsw", false);
-                true
-            }
-            Psubusb512 => {
-                self.emit_evex_binary_512(dptr, args, "vpsubusb", false);
-                true
-            }
-            Psubusw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpsubusw", false);
-                true
-            }
-            Pavgb512 => {
-                self.emit_evex_binary_512(dptr, args, "vpavgb", true);
-                true
-            }
-            Pavgw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpavgw", true);
-                true
-            }
-            Pmaxub512 => {
-                self.emit_evex_binary_512(dptr, args, "vpmaxub", true);
-                true
-            }
-            Pminub512 => {
-                self.emit_evex_binary_512(dptr, args, "vpminub", true);
-                true
-            }
-            Pmaxuw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpmaxuw", true);
-                true
-            }
-            Pminuw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpminuw", true);
-                true
-            }
-            Pmaxsb512 => {
-                self.emit_evex_binary_512(dptr, args, "vpmaxsb", true);
-                true
-            }
-            Pminsb512 => {
-                self.emit_evex_binary_512(dptr, args, "vpminsb", true);
-                true
-            }
-            Pmaxsw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpmaxsw", true);
-                true
-            }
-            Pminsw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpminsw", true);
-                true
-            }
-            Pmaxsd512 => {
-                self.emit_evex_binary_512(dptr, args, "vpmaxsd", true);
-                true
-            }
-            Pminsd512 => {
-                self.emit_evex_binary_512(dptr, args, "vpminsd", true);
-                true
-            }
-            Pmaxud512 => {
-                self.emit_evex_binary_512(dptr, args, "vpmaxud", true);
-                true
-            }
-            Pminud512 => {
-                self.emit_evex_binary_512(dptr, args, "vpminud", true);
-                true
-            }
-            Pmaxsq512 => {
-                self.emit_evex_binary_512(dptr, args, "vpmaxsq", true);
-                true
-            }
-            Pminsq512 => {
-                self.emit_evex_binary_512(dptr, args, "vpminsq", true);
-                true
-            }
-            Pmaxuq512 => {
-                self.emit_evex_binary_512(dptr, args, "vpmaxuq", true);
-                true
-            }
-            Pminuq512 => {
-                self.emit_evex_binary_512(dptr, args, "vpminuq", true);
-                true
-            }
-            Pcmpeqd512 => {
-                self.emit_evex_binary_512(dptr, args, "vpcmpeqd", true);
-                true
-            }
-            Pcmpeqq512 => {
-                self.emit_evex_binary_512(dptr, args, "vpcmpeqq", true);
-                true
-            }
-            Pcmpgtb512 => {
-                self.emit_evex_binary_512(dptr, args, "vpcmpgtb", false);
-                true
-            }
-            Pcmpgtw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpcmpgtw", false);
-                true
-            }
-            Pcmpgtd512 => {
-                self.emit_evex_binary_512(dptr, args, "vpcmpgtd", false);
-                true
-            }
-            Pcmpgtq512 => {
-                self.emit_evex_binary_512(dptr, args, "vpcmpgtq", false);
-                true
-            }
-            Psadbw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpsadbw", true);
-                true
-            }
-            Pmaddubsw512 => {
-                // Unsigned x signed byte-pair multiply-add: NON-commutative.
-                // Intel SDM VPMADDUBSW reads src1 (EVEX.vvvv) as UNSIGNED
-                // bytes and src2 (r/m) as SIGNED bytes.  In AT&T order
-                // `vpmaddubsw src2, src1, dst` the register slot is src1, so
-                // IR args[0] (the unsigned stream) must reach the REGISTER
-                // and args[1] (the signed weights) may reach r/m.
-                //
-                // `commutative = true` took the `(Some(m0), _)` arm whenever
-                // args[0] was foldable -- the common
-                // `_mm512_maddubs_epi16(_mm512_loadu_si512(p), w)` shape --
-                // which put args[1] in vvvv and the UNSIGNED stream in r/m,
-                // computing u(args[1]) * s(args[0]).  Every product with a
-                // high bit set in either byte was wrong (SA-05).
-                //
-                // The 128-bit table (`sse128_mnemonic_commutative`) excludes
-                // `pmaddubsw` and the 256-bit twin passes `false`
-                // (`VecMaddubsU8x32`); only this arm had drifted.  Keeping
-                // `false` still folds the RIGHT operand from memory through
-                // the `(None, Some(m1))` arm, so this costs no instruction
-                // in the safe direction.
-                self.emit_evex_binary_512(dptr, args, "vpmaddubsw", false);
-                true
-            }
-            Pmaddwd512 => {
-                self.emit_evex_binary_512(dptr, args, "vpmaddwd", true);
-                true
-            }
-            Pmullw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpmullw", true);
-                true
-            }
-            Pmulhw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpmulhw", true);
-                true
-            }
-            Pmulhuw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpmulhuw", true);
-                true
-            }
-            Pmulld512 => {
-                self.emit_evex_binary_512(dptr, args, "vpmulld", true);
-                true
-            }
-            Pmuludq512 => {
-                self.emit_evex_binary_512(dptr, args, "vpmuludq", true);
-                true
-            }
-            Pxor512 => {
-                self.emit_evex_binary_512(dptr, args, "vpxorq", true);
-                true
-            }
-            Por512 => {
-                self.emit_evex_binary_512(dptr, args, "vporq", true);
-                true
-            }
-            Pand512 => {
-                self.emit_evex_binary_512(dptr, args, "vpandq", true);
-                true
-            }
-            Pandn512 => {
-                self.emit_evex_binary_512(dptr, args, "vpandnq", false);
-                true
-            }
-            Pshufb512 => {
-                self.emit_evex_binary_512(dptr, args, "vpshufb", false);
-                true
-            }
-            Punpcklbw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpunpcklbw", false);
-                true
-            }
-            Punpcklwd512 => {
-                self.emit_evex_binary_512(dptr, args, "vpunpcklwd", false);
-                true
-            }
-            Punpckldq512 => {
-                self.emit_evex_binary_512(dptr, args, "vpunpckldq", false);
-                true
-            }
-            Punpcklqdq512 => {
-                self.emit_evex_binary_512(dptr, args, "vpunpcklqdq", false);
-                true
-            }
-            Punpckhbw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpunpckhbw", false);
-                true
-            }
-            Punpckhwd512 => {
-                self.emit_evex_binary_512(dptr, args, "vpunpckhwd", false);
-                true
-            }
-            Punpckhdq512 => {
-                self.emit_evex_binary_512(dptr, args, "vpunpckhdq", false);
-                true
-            }
-            Punpckhqdq512 => {
-                self.emit_evex_binary_512(dptr, args, "vpunpckhqdq", false);
-                true
-            }
-            Packsswb512 => {
-                self.emit_evex_binary_512(dptr, args, "vpacksswb", false);
-                true
-            }
-            Packuswb512 => {
-                self.emit_evex_binary_512(dptr, args, "vpackuswb", false);
-                true
-            }
-            Packssdw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpackssdw", false);
-                true
-            }
-            Packusdw512 => {
-                self.emit_evex_binary_512(dptr, args, "vpackusdw", false);
-                true
-            }
-            // ---- unary ----
-            Pabsb512 => {
-                self.emit_evex_unary_512(dptr, args, "vpabsb");
-                true
-            }
-            Pabsw512 => {
-                self.emit_evex_unary_512(dptr, args, "vpabsw");
-                true
-            }
-            Pabsd512 => {
-                self.emit_evex_unary_512(dptr, args, "vpabsd");
-                true
-            }
-            Pabsq512 => {
-                self.emit_evex_unary_512(dptr, args, "vpabsq");
-                true
-            }
-            Popcntb512 => {
-                self.emit_evex_unary_512(dptr, args, "vpopcntb");
-                true
-            }
-            Popcntw512 => {
-                self.emit_evex_unary_512(dptr, args, "vpopcntw");
-                true
-            }
-            Popcntd512 => {
-                self.emit_evex_unary_512(dptr, args, "vpopcntd");
-                true
-            }
-            Popcntq512 => {
-                self.emit_evex_unary_512(dptr, args, "vpopcntq");
-                true
-            }
-            // ---- shifts / shuffles with immediate ----
-            Psllwi512 => {
-                self.emit_evex_shift_512(dptr, args, "vpsllw");
-                true
-            }
-            Psrlwi512 => {
-                self.emit_evex_shift_512(dptr, args, "vpsrlw");
-                true
-            }
-            Psrawi512 => {
-                self.emit_evex_shift_512(dptr, args, "vpsraw");
-                true
-            }
-            Psllidi512 => {
-                self.emit_evex_shift_512(dptr, args, "vpslld");
-                true
-            }
-            Psrlidi512 => {
-                self.emit_evex_shift_512(dptr, args, "vpsrld");
-                true
-            }
-            Psradi512 => {
-                self.emit_evex_shift_512(dptr, args, "vpsrad");
-                true
-            }
-            Psllqi512 => {
-                self.emit_evex_shift_512(dptr, args, "vpsllq");
-                true
-            }
-            Psrlqi512 => {
-                self.emit_evex_shift_512(dptr, args, "vpsrlq");
-                true
-            }
-            Psraqi512 => {
-                self.emit_evex_shift_512(dptr, args, "vpsraq");
-                true
-            }
-            Pshufd512 => {
-                self.emit_evex_imm_512(dptr, args, "vpshufd");
-                true
-            }
-            Pshuflw512 => {
-                self.emit_evex_imm_512(dptr, args, "vpshuflw");
-                true
-            }
-            Pshufhw512 => {
-                self.emit_evex_imm_512(dptr, args, "vpshufhw");
-                true
-            }
-            Palignr512 => {
-                self.emit_evex_3src_imm_512(dptr, args, "vpalignr");
-                true
-            }
-            // AVX-512F, unlike vpalignr (BW): the qword/dword rotate behind
-            // `_mm512_alignr_epi64`/`_mm512_alignr_epi32`.
-            Valignq512 => {
-                self.emit_evex_3src_imm_512(dptr, args, "valignq");
-                true
-            }
-            Valignd512 => {
-                self.emit_evex_3src_imm_512(dptr, args, "valignd");
-                true
-            }
-            // ---- 3-source with immediate ----
-            TernaryLogic512 => {
-                self.emit_evex_ternary_512(dptr, args, "vpternlogd");
-                true
-            }
-            Vpclmulqdq512 => {
-                self.emit_evex_3src_imm_512(dptr, args, "vpclmulqdq");
-                true
-            }
             TernaryLogic256 => {
                 self.emit_evex_ternary_w(dptr, args, "vpternlogd", 32);
                 true
@@ -1592,6 +1233,13 @@ impl X86Codegen {
                 self.emit_mask_store(dest_ptr, args, "xmm0");
                 true
             }
+            // ---- AVX1/AVX2 masked memory (`vmaskmov*`/`vpmaskmov*`) ----
+            // The map vectorizer's guarded-store widening.  Masked loads are
+            // value results (`dest: Some(v), dest_ptr: None`) and are routed
+            // in the value-result path above; a load reaching THIS match
+            // with `dest_ptr: Some` is a contract violation and falls
+            // through to the loud "unhandled" diagnostic rather than
+            // silently treating the address as the destination.
             MaskzMaddubsEpi16_512 => {
                 self.emit_maskz_maddubs_512(dptr, args);
                 true
@@ -1880,8 +1528,436 @@ impl X86Codegen {
                 self.emit_avx_fp_256_op(dptr, op, args);
                 true
             }
-            _ => false,
+            _ => self.emit_evex_512_dispatch(dptr, op, args).unwrap_or(false),
         }
+    }
+}
+
+impl X86Codegen {
+    /// EVEX-512 arm group (split out of `emit_simd_op` to keep the
+    /// dispatch readable and under the audit-census size ratchet).
+    fn emit_evex_512_packed(
+        &mut self,
+        dptr: &Value,
+        op: &IntrinsicOp,
+        args: &[Operand],
+    ) -> Option<bool> {
+        use IntrinsicOp::*;
+        Some(match op {
+            Paddb512 => {
+                self.emit_evex_binary_512(dptr, args, "vpaddb", true);
+                true
+            }
+            Paddw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpaddw", true);
+                true
+            }
+            Paddd512 => {
+                self.emit_evex_binary_512(dptr, args, "vpaddd", true);
+                true
+            }
+            Paddq512 => {
+                self.emit_evex_binary_512(dptr, args, "vpaddq", true);
+                true
+            }
+            Psubb512 => {
+                self.emit_evex_binary_512(dptr, args, "vpsubb", false);
+                true
+            }
+            Psubw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpsubw", false);
+                true
+            }
+            Psubd512 => {
+                self.emit_evex_binary_512(dptr, args, "vpsubd", false);
+                true
+            }
+            Psubq512 => {
+                self.emit_evex_binary_512(dptr, args, "vpsubq", false);
+                true
+            }
+            Paddsb512 => {
+                self.emit_evex_binary_512(dptr, args, "vpaddsb", true);
+                true
+            }
+            Paddsw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpaddsw", true);
+                true
+            }
+            Paddusb512 => {
+                self.emit_evex_binary_512(dptr, args, "vpaddusb", true);
+                true
+            }
+            Paddusw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpaddusw", true);
+                true
+            }
+            Psubsb512 => {
+                self.emit_evex_binary_512(dptr, args, "vpsubsb", false);
+                true
+            }
+            Psubsw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpsubsw", false);
+                true
+            }
+            Psubusb512 => {
+                self.emit_evex_binary_512(dptr, args, "vpsubusb", false);
+                true
+            }
+            Psubusw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpsubusw", false);
+                true
+            }
+            Pavgb512 => {
+                self.emit_evex_binary_512(dptr, args, "vpavgb", true);
+                true
+            }
+            Pavgw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpavgw", true);
+                true
+            }
+            Pmaxub512 => {
+                self.emit_evex_binary_512(dptr, args, "vpmaxub", true);
+                true
+            }
+            Pminub512 => {
+                self.emit_evex_binary_512(dptr, args, "vpminub", true);
+                true
+            }
+            Pmaxuw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpmaxuw", true);
+                true
+            }
+            Pminuw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpminuw", true);
+                true
+            }
+            Pmaxsb512 => {
+                self.emit_evex_binary_512(dptr, args, "vpmaxsb", true);
+                true
+            }
+            Pminsb512 => {
+                self.emit_evex_binary_512(dptr, args, "vpminsb", true);
+                true
+            }
+            Pmaxsw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpmaxsw", true);
+                true
+            }
+            Pminsw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpminsw", true);
+                true
+            }
+            Pmaxsd512 => {
+                self.emit_evex_binary_512(dptr, args, "vpmaxsd", true);
+                true
+            }
+            Pminsd512 => {
+                self.emit_evex_binary_512(dptr, args, "vpminsd", true);
+                true
+            }
+            Pmaxud512 => {
+                self.emit_evex_binary_512(dptr, args, "vpmaxud", true);
+                true
+            }
+            Pminud512 => {
+                self.emit_evex_binary_512(dptr, args, "vpminud", true);
+                true
+            }
+            Pmaxsq512 => {
+                self.emit_evex_binary_512(dptr, args, "vpmaxsq", true);
+                true
+            }
+            Pminsq512 => {
+                self.emit_evex_binary_512(dptr, args, "vpminsq", true);
+                true
+            }
+            Pmaxuq512 => {
+                self.emit_evex_binary_512(dptr, args, "vpmaxuq", true);
+                true
+            }
+            Pminuq512 => {
+                self.emit_evex_binary_512(dptr, args, "vpminuq", true);
+                true
+            }
+            Pcmpeqd512 => {
+                self.emit_evex_binary_512(dptr, args, "vpcmpeqd", true);
+                true
+            }
+            Pcmpeqq512 => {
+                self.emit_evex_binary_512(dptr, args, "vpcmpeqq", true);
+                true
+            }
+            Pcmpgtb512 => {
+                self.emit_evex_binary_512(dptr, args, "vpcmpgtb", false);
+                true
+            }
+            Pcmpgtw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpcmpgtw", false);
+                true
+            }
+            Pcmpgtd512 => {
+                self.emit_evex_binary_512(dptr, args, "vpcmpgtd", false);
+                true
+            }
+            Pcmpgtq512 => {
+                self.emit_evex_binary_512(dptr, args, "vpcmpgtq", false);
+                true
+            }
+            Psadbw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpsadbw", true);
+                true
+            }
+            Pmaddubsw512 => {
+                // Unsigned x signed byte-pair multiply-add: NON-commutative.
+                // Intel SDM VPMADDUBSW reads src1 (EVEX.vvvv) as UNSIGNED
+                // bytes and src2 (r/m) as SIGNED bytes.  In AT&T order
+                // `vpmaddubsw src2, src1, dst` the register slot is src1, so
+                // IR args[0] (the unsigned stream) must reach the REGISTER
+                // and args[1] (the signed weights) may reach r/m.
+                //
+                // `commutative = true` took the `(Some(m0), _)` arm whenever
+                // args[0] was foldable -- the common
+                // `_mm512_maddubs_epi16(_mm512_loadu_si512(p), w)` shape --
+                // which put args[1] in vvvv and the UNSIGNED stream in r/m,
+                // computing u(args[1]) * s(args[0]).  Every product with a
+                // high bit set in either byte was wrong (SA-05).
+                //
+                // The 128-bit table (`sse128_mnemonic_commutative`) excludes
+                // `pmaddubsw` and the 256-bit twin passes `false`
+                // (`VecMaddubsU8x32`); only this arm had drifted.  Keeping
+                // `false` still folds the RIGHT operand from memory through
+                // the `(None, Some(m1))` arm, so this costs no instruction
+                // in the safe direction.
+                self.emit_evex_binary_512(dptr, args, "vpmaddubsw", false);
+                true
+            }
+            Pmaddwd512 => {
+                self.emit_evex_binary_512(dptr, args, "vpmaddwd", true);
+                true
+            }
+            Pmullw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpmullw", true);
+                true
+            }
+            Pmulhw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpmulhw", true);
+                true
+            }
+            Pmulhuw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpmulhuw", true);
+                true
+            }
+            Pmulld512 => {
+                self.emit_evex_binary_512(dptr, args, "vpmulld", true);
+                true
+            }
+            Pmuludq512 => {
+                self.emit_evex_binary_512(dptr, args, "vpmuludq", true);
+                true
+            }
+            Pxor512 => {
+                self.emit_evex_binary_512(dptr, args, "vpxorq", true);
+                true
+            }
+            Por512 => {
+                self.emit_evex_binary_512(dptr, args, "vporq", true);
+                true
+            }
+            Pand512 => {
+                self.emit_evex_binary_512(dptr, args, "vpandq", true);
+                true
+            }
+            Pandn512 => {
+                self.emit_evex_binary_512(dptr, args, "vpandnq", false);
+                true
+            }
+            Pshufb512 => {
+                self.emit_evex_binary_512(dptr, args, "vpshufb", false);
+                true
+            }
+            Punpcklbw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpunpcklbw", false);
+                true
+            }
+            Punpcklwd512 => {
+                self.emit_evex_binary_512(dptr, args, "vpunpcklwd", false);
+                true
+            }
+            Punpckldq512 => {
+                self.emit_evex_binary_512(dptr, args, "vpunpckldq", false);
+                true
+            }
+            Punpcklqdq512 => {
+                self.emit_evex_binary_512(dptr, args, "vpunpcklqdq", false);
+                true
+            }
+            Punpckhbw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpunpckhbw", false);
+                true
+            }
+            Punpckhwd512 => {
+                self.emit_evex_binary_512(dptr, args, "vpunpckhwd", false);
+                true
+            }
+            Punpckhdq512 => {
+                self.emit_evex_binary_512(dptr, args, "vpunpckhdq", false);
+                true
+            }
+            Punpckhqdq512 => {
+                self.emit_evex_binary_512(dptr, args, "vpunpckhqdq", false);
+                true
+            }
+            _ => return None,
+        })
+    }
+
+    /// Pack/unpack, abs/popcnt, shifts-by-imm, shuffles, align, ternary and
+    /// vpclmul 512-bit ops.
+    fn emit_evex_512_lane(
+        &mut self,
+        dptr: &Value,
+        op: &IntrinsicOp,
+        args: &[Operand],
+    ) -> Option<bool> {
+        use IntrinsicOp::*;
+        Some(match op {
+            Packsswb512 => {
+                self.emit_evex_binary_512(dptr, args, "vpacksswb", false);
+                true
+            }
+            Packuswb512 => {
+                self.emit_evex_binary_512(dptr, args, "vpackuswb", false);
+                true
+            }
+            Packssdw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpackssdw", false);
+                true
+            }
+            Packusdw512 => {
+                self.emit_evex_binary_512(dptr, args, "vpackusdw", false);
+                true
+            }
+            // ---- unary ----
+            Pabsb512 => {
+                self.emit_evex_unary_512(dptr, args, "vpabsb");
+                true
+            }
+            Pabsw512 => {
+                self.emit_evex_unary_512(dptr, args, "vpabsw");
+                true
+            }
+            Pabsd512 => {
+                self.emit_evex_unary_512(dptr, args, "vpabsd");
+                true
+            }
+            Pabsq512 => {
+                self.emit_evex_unary_512(dptr, args, "vpabsq");
+                true
+            }
+            Popcntb512 => {
+                self.emit_evex_unary_512(dptr, args, "vpopcntb");
+                true
+            }
+            Popcntw512 => {
+                self.emit_evex_unary_512(dptr, args, "vpopcntw");
+                true
+            }
+            Popcntd512 => {
+                self.emit_evex_unary_512(dptr, args, "vpopcntd");
+                true
+            }
+            Popcntq512 => {
+                self.emit_evex_unary_512(dptr, args, "vpopcntq");
+                true
+            }
+            // ---- shifts / shuffles with immediate ----
+            Psllwi512 => {
+                self.emit_evex_shift_512(dptr, args, "vpsllw");
+                true
+            }
+            Psrlwi512 => {
+                self.emit_evex_shift_512(dptr, args, "vpsrlw");
+                true
+            }
+            Psrawi512 => {
+                self.emit_evex_shift_512(dptr, args, "vpsraw");
+                true
+            }
+            Psllidi512 => {
+                self.emit_evex_shift_512(dptr, args, "vpslld");
+                true
+            }
+            Psrlidi512 => {
+                self.emit_evex_shift_512(dptr, args, "vpsrld");
+                true
+            }
+            Psradi512 => {
+                self.emit_evex_shift_512(dptr, args, "vpsrad");
+                true
+            }
+            Psllqi512 => {
+                self.emit_evex_shift_512(dptr, args, "vpsllq");
+                true
+            }
+            Psrlqi512 => {
+                self.emit_evex_shift_512(dptr, args, "vpsrlq");
+                true
+            }
+            Psraqi512 => {
+                self.emit_evex_shift_512(dptr, args, "vpsraq");
+                true
+            }
+            Pshufd512 => {
+                self.emit_evex_imm_512(dptr, args, "vpshufd");
+                true
+            }
+            Pshuflw512 => {
+                self.emit_evex_imm_512(dptr, args, "vpshuflw");
+                true
+            }
+            Pshufhw512 => {
+                self.emit_evex_imm_512(dptr, args, "vpshufhw");
+                true
+            }
+            Palignr512 => {
+                self.emit_evex_3src_imm_512(dptr, args, "vpalignr");
+                true
+            }
+            // AVX-512F, unlike vpalignr (BW): the qword/dword rotate behind
+            // `_mm512_alignr_epi64`/`_mm512_alignr_epi32`.
+            Valignq512 => {
+                self.emit_evex_3src_imm_512(dptr, args, "valignq");
+                true
+            }
+            Valignd512 => {
+                self.emit_evex_3src_imm_512(dptr, args, "valignd");
+                true
+            }
+            // ---- 3-source with immediate ----
+            TernaryLogic512 => {
+                self.emit_evex_ternary_512(dptr, args, "vpternlogd");
+                true
+            }
+            Vpclmulqdq512 => {
+                self.emit_evex_3src_imm_512(dptr, args, "vpclmulqdq");
+                true
+            }
+            _ => return None,
+        })
+    }
+
+    /// Dispatch for the generic-SIMD 512-bit IntrinsicOps: packed-integer
+    /// ops first, then lane/ternary ops. `None` means "not a 512-bit op"
+    /// and the caller falls through to the SSE/AVX emitters.
+    fn emit_evex_512_dispatch(
+        &mut self,
+        dptr: &Value,
+        op: &IntrinsicOp,
+        args: &[Operand],
+    ) -> Option<bool> {
+        self.emit_evex_512_packed(dptr, op, args)
+            .or_else(|| self.emit_evex_512_lane(dptr, op, args))
     }
 }
 
@@ -2173,6 +2249,11 @@ impl X86Codegen {
         self.state
             .emit_fmt(format_args!("    vmovdqu8 %{}, (%rax){{%k1}}", src));
     }
+
+    /// AVX1/AVX2 masked-memory mnemonic (`vmaskmovps`/`vmaskmovpd`, AVX1;
+    /// `vpmaskmovd`/`vpmaskmovq`, AVX2).  Pinned against gcc 16.2 `-mavx2`
+    /// output: the AT&T spellings are `vmaskmovps MEM, %mask, %dst` for the
+    /// load form and `vmaskmovps %src, %mask, MEM` for the store form — the
 
     /// Masked zeroing maddubs: vpmaddubsw %zmm_b, %zmm_a, %target{%k1}{z}.
     fn emit_maskz_maddubs_512(&mut self, dest_ptr: &Value, args: &[Operand]) {
@@ -5853,6 +5934,158 @@ mod f16c_emission_tests {
 
     fn imm(value: i64) -> Operand {
         Operand::Const(IrConst::I64(value))
+    }
+
+    /// Masked-memory test setup: the mask and value in vector homes
+    /// (ymm6/ymm7), the stream base in `%rdi`.
+    fn maskmov_homes() -> X86Codegen {
+        let mut cg = register_homes();
+        cg.reg_assignments.insert(3, PhysReg(14)); // rdi
+        cg
+    }
+
+    /// The AVX1 load form is `vmaskmovps MEM, %mask, %dst` (AT&T, pinned
+    /// against gcc 16.2 -mavx2): mask second, result last.  The stream
+    /// addressing convention (base + byte offset, constant disp folded)
+    /// must reach the SIB operand without materialising `base+off`.  The
+    /// mask rides its ALLOCATED home register (`register_homes` gives
+    /// Value(0) %ymm6) and is claimed there for the paired store.
+    #[test]
+    fn maskmov_load_256_keeps_stream_addressing_and_vex_spelling() {
+        let mut cg = maskmov_homes();
+        cg.emit_avx_maskmov(
+            &IntrinsicOp::MaskLoadPs256,
+            &Some(Value(2)),
+            &None,
+            &[Operand::Value(Value(0)), Operand::Value(Value(3)), imm(0)],
+        );
+        let out = &cg.state.out.buf;
+        assert!(
+            out.lines()
+                .any(|l| l.trim_start().starts_with("vmaskmovps")
+                    && l.contains("(%rdi), %ymm6, %ymm0")),
+            "{out}"
+        );
+        assert!(
+            !out.contains("%k1"),
+            "vmaskmov must not use EVEX opmasks: {out}"
+        );
+    }
+
+    /// The AVX1 store form is `vmaskmovps %src, %mask, MEM`: value first,
+    /// mask second, memory last.  An all-false mask performs no memory
+    /// operation at all, which is what the hardware guarantees and the
+    /// semantic contract requires.
+    #[test]
+    fn maskmov_store_256_puts_value_before_mask_before_memory() {
+        let mut cg = maskmov_homes();
+        cg.emit_avx_maskmov(
+            &IntrinsicOp::MaskStorePs256,
+            &None,
+            &Some(Value(3)),
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(1)),
+                Operand::Value(Value(3)),
+                imm(0),
+            ],
+        );
+        let out = &cg.state.out.buf;
+        assert!(
+            out.lines()
+                .any(|l| l.trim_start().starts_with("vmaskmovps")
+                    && l.contains("%ymm0, %ymm1, (%rdi)")),
+            "{out}"
+        );
+    }
+
+    /// 128-bit twin: xmm spelling, same operand order.  `vpmaskmovq` is the
+    /// AVX2 integer-64 form and must keep its own mnemonic.
+    #[test]
+    fn maskmov_128_forms_use_xmm_and_the_integer_mnemonics() {
+        let mut cg = maskmov_homes();
+        cg.emit_avx_maskmov(
+            &IntrinsicOp::MaskLoadPd128,
+            &Some(Value(2)),
+            &None,
+            &[Operand::Value(Value(0)), Operand::Value(Value(3)), imm(0)],
+        );
+        cg.emit_avx_maskmov(
+            &IntrinsicOp::MaskStoreQ128,
+            &None,
+            &Some(Value(3)),
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(1)),
+                Operand::Value(Value(3)),
+                imm(0),
+            ],
+        );
+        let out = &cg.state.out.buf;
+        assert!(
+            out.lines()
+                .any(|l| l.trim_start().starts_with("vmaskmovpd")
+                    && l.contains("(%rdi), %xmm1, %xmm0")),
+            "{out}"
+        );
+        assert!(
+            out.lines()
+                .any(|l| l.trim_start().starts_with("vpmaskmovq")
+                    && l.contains("%xmm0, %xmm1, (%rdi)")),
+            "{out}"
+        );
+    }
+
+    /// The compact `[ptr, mask]` / `[mask, value]` forms (the C intrinsic
+    /// order) address through `(%rax)` with no stream operands.
+    #[test]
+    fn maskmov_compact_forms_address_through_rax() {
+        let mut cg = maskmov_homes();
+        cg.emit_avx_maskmov(
+            &IntrinsicOp::MaskLoadD256,
+            &Some(Value(2)),
+            &None,
+            &[Operand::Value(Value(3)), Operand::Value(Value(0))],
+        );
+        cg.emit_avx_maskmov(
+            &IntrinsicOp::MaskStoreD256,
+            &None,
+            &Some(Value(3)),
+            &[Operand::Value(Value(0)), Operand::Value(Value(1))],
+        );
+        let out = &cg.state.out.buf;
+        assert!(out.contains("vpmaskmovd (%rax), %ymm1, %ymm0"), "{out}");
+        assert!(out.contains("vpmaskmovd %ymm0, %ymm1, (%rax)"), "{out}");
+    }
+
+    /// Routing pin: `emit_intrinsic_impl` must catch the masked-memory
+    /// family through `op.vmaskmov_form()` (the `emit_avx_maskmov` route)
+    /// BEFORE the `emit_simd_op` fallback.  A regression here reaches the
+    /// loud "unhandled" diagnostic (compile ICE) or, worse, treats the
+    /// address as the load destination.
+    #[test]
+    fn emit_intrinsic_impl_routes_the_maskmov_family() {
+        let mut cg = maskmov_homes();
+        cg.emit_intrinsic_impl(
+            &Some(Value(2)),
+            &IntrinsicOp::MaskLoadPs256,
+            &None,
+            &[Operand::Value(Value(0)), Operand::Value(Value(3)), imm(0)],
+        );
+        cg.emit_intrinsic_impl(
+            &None,
+            &IntrinsicOp::MaskStorePs256,
+            &Some(Value(3)),
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(1)),
+                Operand::Value(Value(3)),
+                imm(0),
+            ],
+        );
+        let out = &cg.state.out.buf;
+        assert!(out.contains("vmaskmovps (%rdi), %ymm6, %ymm0"), "{out}");
+        assert!(out.contains("vmaskmovps %ymm0, %ymm6, (%rdi)"), "{out}");
     }
 
     /// VCVTPH2PS reads four halves from the low 64 bits of an XMM source and

@@ -4,6 +4,24 @@ Keep unimplemented opportunities here only when a reproducible workload or
 assembly witness exists. Move completed work to its change review with measured
 results; do not turn unmeasured expectations into claims.
 
+## Claim-parking experiment — attempted, REVERTED (red-team finding)
+
+`compute_vector_park_values` + produce-side bank claims (`vec_park_result`
+in `avx_store_dest_from`) was implemented and reverted: in multi-mask
+chains (conjunction masks, 3-arm selects) the produce-side parks collided
+with the maskmov emitters' consumer-side `maskmov_free_vec_reg` parks --
+banks got double-claimed, live claims evicted mid-chain, and masked loads
+read zero-fill masks (`out=0` where the false arm should load). Root
+cause class = the documented stale-claim hazard: claim sources must be
+coordinated with the consumer-park bank allocator, not bolted on
+independently. Redesign requirements before any re-attempt: (1) one
+bank-claim authority (no double-parking producers), (2) evict-by-ownership
+only, (3) fail-closed home fallback on every miss, (4) multi-mask chain
+tests green before enable. Verified-safe wins retained instead: the
+blendv claim-preserving entry flush (`6d0764a52`) and the driver
+relatedness fix (`02aa7245d`, kills the dead home stores: k_param 8->6
+vmovdqu with all codegen contracts holding).
+
 ## Vector-returning C inline functions in the intrinsic headers: 10x on hot loops
 
 **Measured, not estimated.** A 256-bit FIR kernel (`acc = _mm256_fmsub_ps(a, k, acc)`
@@ -428,3 +446,30 @@ are Callgrind counts (modeled, not hardware).
   loop increment below the branch (as GCC does) makes the test adjacent, and
   then the existing compare-and-branch fusion removes it for free.  Worth
   revisiting together with the increment sinking, not on its own.
+
+## Condstore map (guarded masked-store loops) — residual levers
+
+After the post-audit rework (see `FOLLOWUP-2026-12-10-PR1265.md` item 3
+red-team section) the guarded map loop is `vcmpltps` + plain value load +
+one `vmaskmovps` store, 4.66 ms vs gcc-16's 1.88 ms on the 8192-float
+min-of-5 x2000 bench. Remaining levers, in order of expected win:
+
+1. **Guard-mask home round trip.**  The guard mask is multi-use (cmp feeds
+   the store; and the load in unprovable-stream kernels), so
+   `compute_vector_defer_values` rejects scratch deferral ("an
+   intervening instruction may clobber the scratch" — correctly: the
+   value load's generic lowering owns the scratch pair) and the mask pays
+   a home write + reload per iteration.  The read-back is a same-address
+   store->load forwarding chain.  Fix shape: a cache-aware-consumer /
+   negotiated-scratch extension of the defer whitelist for the
+   `MaskStore*` family (their emitters resolve operands through the
+   register cache first), or a second scratch descriptor slot in
+   `backend::state` so mask and value can both be described.
+2. **Memory-source guard compare.**  Fold the guard stream load into the
+   `vcmpltps` memory operand (gcc emits `vcmpltps fb(%rax), ...` — one
+   instruction where we emit a load + register compare).  This is the
+   SE2 load-folding family (`vfmadd` already has memory-source forms).
+3. **All-false early-out.**  gcc inserts `vptest %ymm0,%ymm0; je` and
+   skips the value load + masked store for dead vector groups.  Needs a
+   branch inside the packed body — a structural change to the
+   branchless-body design, worth it only for very sparse guards.
