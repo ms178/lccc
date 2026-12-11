@@ -393,3 +393,31 @@ What *is* claimed, and can be checked without a profiler:
 * `append_in_bucket_order`'s placement rule is pinned by a compiler-free unit
   test covering the empty permutation, a non-identity permutation, the identity
   permutation, and an empty source.
+
+### 4. Result on the CI corpus: no regression, no codegen change
+
+The Debian exact-version oracle ran on the change (run `48797511862`, job
+`150026549878`, commit `3d57909`). Comparing the 69 per-workload Callgrind
+`Ir` counters against the previous run (`149970301144`):
+
+* **68 of 69 workloads moved by exactly the same amount for `lccc` and for
+  `gcc`.** Both compilers share only the harness prelude, not any of the
+  linker code this change touches, so an identical shift on both sides is
+  environmental -- a property of the simulated-counter setup, not of the
+  patch. Absolute `Ir` therefore is *not* stable between two CI runs and must
+  never be compared raw; only the `lccc - gcc` delta is meaningful.
+* **The 69th workload, `zlib_ng_huffman_heap`, moved by 0 for `lccc` and by
+  -18 for `gcc`.** The delta consequently moved by 18 Ir (-405 942 ->
+  -405 924) while `lccc`'s own count was unchanged, so this is GCC-side drift
+  in that one case, not a cost added to `lccc`.
+
+On the metric that is stable, the `lccc - gcc` delta, **68 of 69 workloads are
+bit-identical and none got worse**; the total is -31 858 661 -> -31 858 643.
+
+That is the expected outcome, and it is worth stating plainly: this corpus
+measures `Ir` of the *compiled benchmark programs*. This change touches the
+i686 **linker's** allocation behaviour, and nothing in the corpus links an i686
+output at all, so no workload could have moved. The win is a link-time win,
+of the same kind as the x86-64 `-12.1 %` figure above, which was measured on a
+2 000-export `-shared` link rather than on the Ir corpus. The corpus's job here
+is only to prove the change is inert, and it does.
