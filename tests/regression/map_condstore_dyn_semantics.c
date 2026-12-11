@@ -141,6 +141,17 @@ static void g_or(float *out, const float *a, const float *c, const float *d, int
     }
 }
 
+/* EQ-guard kernel: exercises the compare-memfold's SYMMETRIC operand swap
+   (the args[0]-fold, EQ_OQ immediate).  NaN and +/-0.0 are the corners
+   where an asymmetric predicate swap would miscompile: EQ is symmetric
+   including unordered and signed-zero lanes. */
+__attribute__((noinline)) void k_eq(float *restrict out, const float *restrict v,
+                                    const float *restrict c, int n) {
+    for (int i = 0; i < n; i++)
+        if (c[i] == 1.0f)
+            out[i] = v[i];
+}
+
 /* ---- helpers ---- */
 
 #define NMAX 4096
@@ -434,6 +445,66 @@ int main(void) {
         }
         if (!fails)
             printf("ok O distance-zero alias\n");
+    }
+
+    /* P: EQ-guard NaN/±0.0/Inf corners (the symmetric compare-memfold
+       swap).  IEEE EQ is symmetric including unordered and signed-zero
+       lanes; the golden's volatile lock keeps it scalar. */
+    {
+        int n = 67;
+        for (int i = 0; i < n; i++) {
+            /* value stream carries every FP corner */
+            float cv;
+            switch (i % 8) {
+            case 0: {
+                uint32_t u = 0x7fc00000u;
+                memcpy(&cv, &u, 4);
+                break;
+            } /* qNaN */
+            case 1: {
+                uint32_t u = 0x7f800001u;
+                memcpy(&cv, &u, 4);
+                break;
+            } /* sNaN */
+            case 2: {
+                uint32_t u = 0x80000000u;
+                memcpy(&cv, &u, 4);
+                break;
+            } /* -0.0 */
+            case 3: cv = 0.0f; break;
+            case 4: cv = 1.0f / 0.0f; break;  /* +inf */
+            case 5: cv = -1.0f / 0.0f; break; /* -inf */
+            case 6: cv = 1.0f; break;
+            default: cv = -1.0f; break;
+            }
+            fv[i] = cv;
+            /* guard stream: a mix of 1.0 (taken), NaN (untaken), +/-0.0,
+               infinities and ordinary values */
+            float gv;
+            switch (i % 6) {
+            case 0: gv = 1.0f; break;
+            case 1: {
+                uint32_t u = 0x7fc00000u;
+                memcpy(&gv, &u, 4);
+                break;
+            } /* qNaN: never equal */
+            case 2: {
+                uint32_t u = 0x80000000u;
+                memcpy(&gv, &u, 4);
+                break;
+            } /* -0.0 == +0.0 is true but != 1.0 */
+            case 3: gv = 0.0f; break;
+            case 4: gv = 1.0f; break;
+            default: gv = 2.0f; break;
+            }
+            fc[i] = gv;
+            fo[i] = -4096.0f - (float)i;
+            want[i] = (gv == 1.0f) ? cv : -4096.0f - (float)i;
+        }
+        k_eq(fo, fv, fc, n);
+        if (check_f32("P-eq-nan", n))
+            return 1;
+        printf("ok P eq-guard NaN/zero corners\n");
     }
 
     if (fails)

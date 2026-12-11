@@ -164,6 +164,20 @@ for kt in kdyn:vmaskmovps kodd:vmaskmovps kro_dyn:vmaskmovps; do
         echo "ok $k $op x$n (quotient+tail)"
     fi
 done
+# Compare memfold (VLFOLD): the guard stream load folds into the packed
+# compare's r/m operand (gcc's `vcmpltps cc(%rax)` shape) — k32's guard
+# compare must carry a MEMORY operand, not a register-register form with a
+# separate vmovups load in front.  (objdump canonicalises the immediate
+# forms to predicate aliases — vcmpltps (mem) not vcmpps $0x1, (mem) — so
+# accept both spellings.)
+n=$(objdump -d --disassemble=k32 "$tmp/vec.o" | grep -cE "vcmp[a-z]* +(\$0x[0-9a-f]+,)? *[(]" || true)
+if [ "$n" -lt 1 ]; then
+    echo "FAIL: k32 guard compare lacks the memory-operand fold"
+    fail=1
+else
+    echo "ok k32 compare memfold ($n)"
+fi
+
 # kdyn's vector body must carry the floor-division prologue (the quotient
 # the scalar mirror resumes after), not a scalar compare loop.  (objdump
 # prints the AT&T forms without the l-suffix: sar/and/shr, not sarl/….)
