@@ -97,7 +97,7 @@ pub fn collect_inline_asm_callee_saved_with_overflow(
             {
                 let mut generic_gp_demand = 0usize;
                 let mut claimed_caller_scratch: u64 = 0;
-                let mut force_callee_saved = false;
+                let mut high_byte_demand = 0usize;
                 let num_plus = outputs.iter().filter(|(c, _, _)| c.contains('+')).count();
 
                 for (op_idx, (constraint, _, _)) in outputs.iter().enumerate() {
@@ -120,14 +120,22 @@ pub fn collect_inline_asm_callee_saved_with_overflow(
                         // Explicit non-scratch register (e.g. "a" / "{rax}")
                     } else {
                         if c.contains('Q') {
-                            // x86 "Q" draws from [rax, rbx, rcx, rdx], reaching callee-saved rbx directly.
-                            force_callee_saved = true;
+                            // `"Q"` is served from `%rax`, `%rcx`, `%rdx` and
+                            // only then `%rbx` -- the four registers with a
+                            // high-byte form. It is therefore ONE register
+                            // of demand, not a licence to save every
+                            // callee-saved register: reserving the whole set
+                            // here cost a function with a single `"Q"`
+                            // operand six pushes and six pops (measured:
+                            // 14 instructions where GCC emits 3).
+                            high_byte_demand += 1;
+                        } else {
+                            let is_pair = matches!(
+                                operand_types.get(op_idx),
+                                Some(IrType::I128) | Some(IrType::U128)
+                            );
+                            generic_gp_demand += if is_pair { 2 } else { 1 };
                         }
-                        let is_pair = matches!(
-                            operand_types.get(op_idx),
-                            Some(IrType::I128) | Some(IrType::U128)
-                        );
-                        generic_gp_demand += if is_pair { 2 } else { 1 };
                     }
                 }
                 for (idx, (constraint, _, _)) in inputs.iter().enumerate() {
@@ -151,13 +159,15 @@ pub fn collect_inline_asm_callee_saved_with_overflow(
                         // Explicit non-scratch register
                     } else if idx >= num_plus {
                         if c.contains('Q') {
-                            force_callee_saved = true;
+                            // See the output arm: one operand, one register.
+                            high_byte_demand += 1;
+                        } else {
+                            let is_pair = matches!(
+                                operand_types.get(op_idx),
+                                Some(IrType::I128) | Some(IrType::U128)
+                            );
+                            generic_gp_demand += if is_pair { 2 } else { 1 };
                         }
-                        let is_pair = matches!(
-                            operand_types.get(op_idx),
-                            Some(IrType::I128) | Some(IrType::U128)
-                        );
-                        generic_gp_demand += if is_pair { 2 } else { 1 };
                     }
                 }
                 for clobber in clobbers {
@@ -174,10 +184,31 @@ pub fn collect_inline_asm_callee_saved_with_overflow(
                 }
                 let available_scratch = caller_saved_scratch_count
                     .saturating_sub(claimed_caller_scratch.count_ones() as usize);
-                if force_callee_saved || generic_gp_demand > available_scratch {
+                // `%rbx` is the one callee-saved register with a high-byte
+                // form. It is reached only when every caller-saved member of
+                // the `"Q"` pool (`%rax`, `%rcx`, `%rdx`) is already spoken
+                // for, so it is reserved exactly then -- and on its own, not
+                // as a proxy for saving the whole callee-saved file.
+                let high_byte_pool = 3usize; // rax, rcx, rdx
+                let high_byte_caller_free =
+                    high_byte_pool.saturating_sub(claimed_caller_scratch.count_ones() as usize);
+                let high_byte_spills = high_byte_demand.saturating_sub(high_byte_caller_free);
+                if generic_gp_demand > available_scratch {
                     for &phys in all_callee_saved {
                         if already.insert(phys.0) {
                             used.push(phys);
+                        }
+                    }
+                } else if high_byte_spills > 0 {
+                    // `"Q"` operands beyond the caller-saved high-byte pool
+                    // need `%rbx` and no other callee-saved register: `%rbx`
+                    // is the only one with a high-byte form, and the
+                    // allocator reaches it strictly after `%rax`, `%rcx` and
+                    // `%rdx`. Reserving the whole file here would cost five
+                    // pushes for a statement that needs at most one.
+                    if let Some(&rbx) = all_callee_saved.first() {
+                        if already.insert(rbx.0) {
+                            used.push(rbx);
                         }
                     }
                 }
