@@ -269,3 +269,12 @@
 0.28	python3 tests/regression/check_memcpy_midsize_unroll.py --self-test
 0.12	python3 tests/regression/check_memcpy_midsize_unroll.py --lccc target/fastbuild/lccc
 1.9	python3 tests/regression/check_loop_stack_traffic.py --lccc target/fastbuild/lccc
+0.55	env CCC=target/fastbuild/lccc-x86 bash tests/regression/check_map_select_codegen.sh
+0.18	env CCC=target/fastbuild/lccc bash tests/regression/check_map_condstore_codegen.sh
+0.52	env CCC=target/fastbuild/lccc python3 tests/regression/check_map_condstore_contract.py
+0.09	env CCC=target/fastbuild/lccc bash tests/regression/check_map_fpneg_codegen.sh
+0.37	env CCC=target/fastbuild/lccc python3 tests/regression/check_map_fpneg_contract.py
+1.49	python3 scripts/test_llvm_slp_oracle_builder.py
+1.25	python3 tests/regression/check_gnu_builtin_diagnostics.py --lccc target/fastbuild/lccc --gcc gcc-16
+45.00	python3 tests/regression/check_public_simd_abi.py --lccc target/fastbuild/lccc --gcc gcc-16
+20.00	python3 scripts/restore_toolchain_cache.py --prefix "$HOME/.cache/lccc/reviewed-oracles"

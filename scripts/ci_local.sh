@@ -3366,6 +3366,20 @@ gate "i686-integer-isa-parity" fast \
 gate "map-i64-two-lane" fast \
     env CCC=target/fastbuild/lccc bash tests/regression/check_map_i64_two_lane.sh
 
+# Select-map (`out[i] = c ? x[i] : y[i]`) codegen + semantics (item #2 of
+# docs/FOLLOWUP-2026-12-10-PR1265.md) and the sibling map grammar
+# productions (guarded store, FP sign-flip), mirroring the hosted shards.
+gate "map-select-codegen" fast \
+    env CCC=target/fastbuild/lccc-x86 bash tests/regression/check_map_select_codegen.sh
+gate "map-condstore-codegen" fast \
+    env CCC=target/fastbuild/lccc bash tests/regression/check_map_condstore_codegen.sh
+gate "map-condstore-contract" fast \
+    env CCC=target/fastbuild/lccc python3 tests/regression/check_map_condstore_contract.py
+gate "map-fpneg-codegen" fast \
+    env CCC=target/fastbuild/lccc bash tests/regression/check_map_fpneg_codegen.sh
+gate "map-fpneg-contract" fast \
+    env CCC=target/fastbuild/lccc python3 tests/regression/check_map_fpneg_contract.py
+
 # The block-order search is monotone in its own model, not in the machine.  The
 # gate reads the emitted assembly for four backends and requires the search
 # arm's taken-branch count per function never to exceed the chain-only arm's,
