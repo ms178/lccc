@@ -11271,10 +11271,6 @@ fn count_loop_value_uses(func: &IrFunction, loop_blocks: &FxHashSet<usize>, need
     n
 }
 
-/// Recognizes, bounded by `depth`: stream loads, loop-invariant scalars,
-/// FP Add/Sub/Mul/Div, integer Add/Mul, and FP Sqrt intrinsics. IV-derived
-/// values and anything defined in the loop outside this grammar fail closed.
-#[expect(clippy::too_many_arguments)]
 /// Follow `Copy` chains to the value's origin (pointer copies left by
 /// lowering and peepholes around select-of-pointer shapes).
 fn map_copy_origin(func: &IrFunction, loop_blocks: &FxHashSet<usize>, mut v: Value) -> Value {
@@ -11480,6 +11476,10 @@ fn parse_select_ptr_arm(
     }
 }
 
+/// Recognizes, bounded by `depth`: stream loads, loop-invariant scalars,
+/// FP Add/Sub/Mul/Div, integer Add/Mul, and FP Sqrt intrinsics. IV-derived
+/// values and anything defined in the loop outside this grammar fail closed.
+#[expect(clippy::too_many_arguments)]
 fn parse_map_expr(
     func: &IrFunction,
     loop_blocks: &FxHashSet<usize>,
