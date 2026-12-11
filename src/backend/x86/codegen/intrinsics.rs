@@ -13716,7 +13716,16 @@ impl X86Codegen {
     /// ever written.
     pub(super) fn emit_avx_blendv_256(&mut self, dest: &Value, args: &[Operand], inst: &str) {
         assert!(args.len() == 3, "{}: expects false, true, mask", inst);
-        self.state.invalidate_vec_peephole();
+        // RESOLUTION DISCIPLINE (the condstore map's spill-defect class):
+        // only the pending deferred store is committed on entry. The previous
+        // `invalidate_vec_peephole()` here wiped the very claims
+        // (`vec_live_regs` / `vec_last_store_*`) that let a park-resident or
+        // deferred mask and arm vectors stay in registers across the blend,
+        // forcing slot reloads of never-written homes for bank-parked values
+        // (a miscompile) and stack round trips for everything else. A memory
+        // *write* is what invalidates home-slot assumptions, and this emitter
+        // performs none before the reads.
+        self.flush_pending_vec_store_impl();
         // Degenerate `mask ? x : x` — the blend is the identity on x.
         if matches!((&args[0], &args[1]), (Operand::Value(a), Operand::Value(b)) if a == b) {
             self.avx_load_arg(&args[0]);
@@ -13782,7 +13791,19 @@ impl X86Codegen {
                 // committed whatever the mask move did not.
                 self.avx_load_arg_to(&args[2], "ymm1");
                 self.avx_load_arg(&args[0]);
-                let t = self.vec_mem_source_after_flush(&args[1], inst);
+                // A bank-parked true arm has no slot at all: resolve its
+                // live-claimed register first, then fall back to the fresh
+                // slot/memory source for home-resident values.
+                let t = match &args[1] {
+                    Operand::Value(tv) => {
+                        if let Some(held) = self.state.vec_live_ymm(tv.0) {
+                            format!("%{}", held)
+                        } else {
+                            self.vec_mem_source_after_flush(&args[1], inst)
+                        }
+                    }
+                    _ => self.vec_mem_source_after_flush(&args[1], inst),
+                };
                 ("%ymm1".to_string(), t)
             }
         };
