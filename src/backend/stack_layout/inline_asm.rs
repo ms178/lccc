@@ -946,20 +946,20 @@ mod tests {
     }
 
     #[test]
-    fn i686_scratch_reaches_a_callee_saved_register_past_two_caller_saved_homes() {
-        // The shape that lost the caller's %edi: %ecx, %edx and %esi are homes,
-        // so the first register of the pool that is free is %edi.
+    fn i686_scratch_reaches_a_callee_saved_register_past_the_caller_saved_homes() {
+        // The shape that lost the caller's %edi: the caller-saved prefix is
+        // `%ecx`, `%edx`, `%eax`, so the first pool register that is free is
+        // `%esi` -- and it is callee-saved, which is what the prologue has to
+        // be told about.
         let one = asm_with_inputs("testl %0, %0", &[("r", IrType::I32)], &[]);
-        assert_eq!(scratch_saved(&one, &["ecx", "edx"], false), ["esi"]);
-        assert_eq!(scratch_saved(&one, &["ecx", "edx", "esi"], false), ["edi"]);
-        // %eax stands ahead of %ebx in the pool and is caller-saved.
-        assert!(scratch_saved(&one, &["ecx", "edx", "esi", "edi"], false).is_empty());
+        assert!(scratch_saved(&one, &["ecx", "edx"], false).is_empty());
+        assert_eq!(scratch_saved(&one, &["ecx", "edx", "eax"], false), ["esi"]);
         assert_eq!(
-            scratch_saved(&one, &["ecx", "edx", "esi", "edi", "eax"], false),
-            ["ebx"]
+            scratch_saved(&one, &["ecx", "edx", "eax", "esi"], false),
+            ["edi"]
         );
         // The GOT register is never handed out, so there is nothing to save.
-        assert!(scratch_saved(&one, &["ecx", "edx", "esi", "edi", "eax"], true).is_empty());
+        assert!(scratch_saved(&one, &["ecx", "edx", "eax", "esi", "edi"], true).is_empty());
     }
 
     #[test]
@@ -974,12 +974,15 @@ mod tests {
         // walk only reaches `%esi` once all three are homes.
         assert!(scratch_saved(&two, &[], false).is_empty());
         assert!(scratch_saved(&two, &["ecx"], false).is_empty());
-        assert!(scratch_saved(&two, &["ecx", "edx"], false).is_empty());
-        assert_eq!(scratch_saved(&two, &["ecx", "edx", "eax"], false), ["esi"]);
+        // Two operands and two homes: the walk needs two more registers and
+        // `%eax` supplies only the first, so it reaches `%esi`.
+        assert_eq!(scratch_saved(&two, &["ecx", "edx"], false), ["esi"]);
         assert_eq!(
-            scratch_saved(&two, &["ecx", "edx", "eax", "esi"], false),
+            scratch_saved(&two, &["ecx", "edx", "eax"], false),
             ["esi", "edi"]
         );
+        // One free `%eax` covers both operands only when one is a home.
+        assert!(scratch_saved(&two, &["ecx", "eax"], false).is_empty());
         // A 64-bit operand is a register pair.
         let wide = asm_with_inputs("nop", &[("r", IrType::I64)], &[]);
         assert!(scratch_saved(&wide, &[], false).is_empty());
