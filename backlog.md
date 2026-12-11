@@ -2297,21 +2297,19 @@ timeout; every past finding has a regression case. **Effort** S–M · **ROI** 4
 ### AU-03 · P1 · S — no Miri, no coverage measurement
 
 **Why.** `ci.yml` and `scripts/ci_local.sh` contain no Miri, `llvm-cov`, sanitizer or
-`cargo-fuzz` lane. The riskiest code is exactly what Miri checks: raw-pointer
-partitioning in `src/backend/x86/linker/parallel_reloc.rs` (`from_raw_parts_mut`
-over a pointer round-tripped through `usize`), the memory-mapped input in
-`src/backend/linker_common/filemap.rs`, and the string table in `symstr.rs`. The
+`cargo-fuzz` lane. The riskiest code is exactly what Miri checks: the
+memory-mapped input in `src/backend/linker_common/filemap.rs`, the string table
+in `symstr.rs`, and the `unsafe` sites catalogued by `scripts/audit_census.py`
+(27 today). The
 IR lowering layer (about 35 k lines in `src/ir/lowering/`) has no in-file tests, so
 its protection is the integration corpus, and nobody can say which lowering paths
 that corpus never reaches.
 
 **Where.** `.github/workflows/`, `scripts/ci_local.sh` (a new optional lane),
-`src/backend/linker_common/`, `src/backend/x86/linker/parallel_reloc.rs`.
+`src/backend/linker_common/`.
 
-**Plan.** (1) `cargo +nightly miri test` over the `linker_common` and
-`parallel_reloc` unit tests (add tests where there are none; replace the `usize`
-round trip with `split_at_mut`/`chunks_mut`, which Miri accepts without exposed
-provenance). (2) Add a `cargo llvm-cov` report over `tests/regression` and the
+**Plan.** (1) `cargo +nightly miri test` over the `linker_common` unit tests
+(add tests where there are none). (2) Add a `cargo llvm-cov` report over `tests/regression` and the
 corpus, published as a table per module; set a ratchet per top-level module,
 starting at today's numbers. (3) List the lowering functions with zero coverage and
 file one test each.
