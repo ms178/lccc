@@ -7410,6 +7410,17 @@ struct MapPattern {
 enum MapExpr {
     /// Load from source stream `i` (index into `MapPattern::src_geps`).
     Load(usize),
+    /// Fault-safe masked stream load from the select-of-pointer ternary
+    /// lowering: stream `i` is read exactly on the lanes where the
+    /// conjunction `path` evaluates true; masked-off lanes read no memory
+    /// and yield zero. Each `path` literal is `(mask subexpression,
+    /// positive)`, where a negative literal's packed mask is lane-wise
+    /// inverted before use. Produced only when the stream's speculative
+    /// plain load is not provably in-bounds (`MapPattern::total_streams[i]
+    /// == false`), so the zero-fill plus blendv merging of the arms stays
+    /// lane-exact and the vector body's memory touch set is a subset of the
+    /// scalar loop's (masked-off lanes never fault).
+    LoadMasked(usize, Vec<(Box<MapExpr>, bool)>),
     /// Loop-invariant scalar operand (broadcast in the preheader).
     Invariant(Operand),
     /// Binary operation; `ty` was checked to equal the element type.
@@ -7513,6 +7524,7 @@ impl MapExpr {
     fn node_count(&self) -> usize {
         match self {
             MapExpr::Load(_) | MapExpr::Invariant(_) => 1,
+            MapExpr::LoadMasked(_, path) => 1 + path.len(),
             MapExpr::BinOp(_, l, r) => 1 + l.node_count() + r.node_count(),
             MapExpr::Sqrt(x) | MapExpr::Round(_, x) | MapExpr::FpNeg(x) => 1 + x.node_count(),
             MapExpr::Cmp(_, l, r) => 1 + l.node_count() + r.node_count(),
@@ -7533,6 +7545,9 @@ impl MapExpr {
     fn unroll_cost(&self) -> usize {
         match self {
             MapExpr::Load(_) => 1,
+            MapExpr::LoadMasked(_, path) => {
+                1 + path.iter().map(|(m, _)| m.unroll_cost()).sum::<usize>()
+            }
             MapExpr::Invariant(_) => 0,
             MapExpr::BinOp(_, l, r) => 1 + l.unroll_cost() + r.unroll_cost(),
             MapExpr::Sqrt(x) | MapExpr::Round(_, x) | MapExpr::FpNeg(x) => 1 + x.unroll_cost(),
@@ -7812,6 +7827,120 @@ impl<'a> MapEmitCtx<'a> {
         }
     }
 
+    /// All-ones lane mask for mask inversion (`~mask` = lane-wise xor). The
+    /// broadcast is loop-invariant: one hoisted preheader instruction behind
+    /// the ordinary invariant-broadcast cache.
+    fn mask_all_ones(&mut self) -> Option<Operand> {
+        let ones = match self.elem_ty {
+            IrType::F32 => IrConst::F32(f32::from_bits(0xFFFF_FFFF)),
+            IrType::F64 => IrConst::F64(f64::from_bits(0xFFFF_FFFF_FFFF_FFFF)),
+            IrType::I32 | IrType::U32 => IrConst::I32(-1),
+            IrType::I64 | IrType::U64 => IrConst::I64(-1),
+            // Byte/word masked loads have no hardware pair on the modeled
+            // targets; a masked-load leaf never materialises for them.
+            _ => return None,
+        };
+        let operand = Operand::Const(ones);
+        let cache_key = format!("{:?}", operand);
+        if let Some(&(_, cached)) = self
+            .broadcast_cache
+            .iter()
+            .find(|(key, _)| *key == cache_key)
+        {
+            return Some(Operand::Value(cached));
+        }
+        let dest = self.fresh();
+        self.preheader_insts.push(Instruction::Intrinsic {
+            dest: Some(dest),
+            op: self.broadcast_op,
+            dest_ptr: None,
+            args: vec![operand],
+        });
+        self.broadcast_cache.push((cache_key, dest));
+        Some(Operand::Value(dest))
+    }
+
+    /// Emit one stream load of the current phase. `path: None` is the plain
+    /// stream load; `Some(path)` is the fault-safe select-arm form — read
+    /// the stream only on the lanes whose path mask holds (masked-off lanes
+    /// touch no memory and contribute zero, so the blendv merge of the arms
+    /// is lane-exact and cannot fault on a lane the scalar loop would never
+    /// have read). Negative literals invert the packed mask lane-wise;
+    /// multi-literal paths AND together. Provably-total streams drop the
+    /// path entirely: the speculative plain load neither faults nor widens
+    /// the memory touch set (the object-bounds proof covers the full trip
+    /// range), and the merge runs over full values.
+    fn stream_load_emit(
+        &mut self,
+        stream: usize,
+        path: Option<&[(Box<MapExpr>, bool)]>,
+    ) -> Option<Value> {
+        let total = self.total_streams.get(stream).copied().unwrap_or(false);
+        if path.is_none() || total {
+            let dest = self.fresh();
+            let (op, mut args) = self.stream_load_operands(stream);
+            if self.byte_disp != 0 {
+                args.push(Operand::Const(IrConst::I64(self.byte_disp)));
+            }
+            self.vec_insts.push(Instruction::Intrinsic {
+                dest: Some(dest),
+                op,
+                dest_ptr: None,
+                args,
+            });
+            return Some(dest);
+        }
+        let path = path?;
+        let mask_load_op = self.mask_load_op?;
+        let mut conj: Option<Value> = None;
+        for (lit, positive) in path {
+            let mut mv = self.emit(lit)?;
+            if !positive {
+                let ones = self.mask_all_ones()?;
+                let xor_op = (self.bin_op)(&IrBinOp::Xor)?;
+                let not = self.fresh();
+                self.vec_insts.push(Instruction::Intrinsic {
+                    dest: Some(not),
+                    op: xor_op,
+                    dest_ptr: None,
+                    args: vec![Operand::Value(mv), ones],
+                });
+                mv = not;
+            }
+            conj = Some(match conj {
+                None => mv,
+                Some(prev) => {
+                    let and_op = (self.bin_op)(&IrBinOp::And)?;
+                    let d = self.fresh();
+                    self.vec_insts.push(Instruction::Intrinsic {
+                        dest: Some(d),
+                        op: and_op,
+                        dest_ptr: None,
+                        args: vec![Operand::Value(prev), Operand::Value(mv)],
+                    });
+                    d
+                }
+            });
+        }
+        let mask = conj?;
+        let dest = self.fresh();
+        let mut args = vec![
+            Operand::Value(mask),
+            Operand::Value(self.src_bases[stream]),
+            Operand::Value(self.byte_iv),
+        ];
+        if self.byte_disp != 0 {
+            args.push(Operand::Const(IrConst::I64(self.byte_disp)));
+        }
+        self.vec_insts.push(Instruction::Intrinsic {
+            dest: Some(dest),
+            op: mask_load_op,
+            dest_ptr: None,
+            args,
+        });
+        Some(dest)
+    }
+
     fn emit_uncached(&mut self, expr: &MapExpr) -> Option<Value> {
         if let Some(op) = self.sat_sub_op {
             if let Some((lhs, rhs)) = unsigned_saturating_sub_operands(expr) {
@@ -7828,20 +7957,8 @@ impl<'a> MapEmitCtx<'a> {
             }
         }
         match expr {
-            MapExpr::Load(stream) => {
-                let dest = self.fresh();
-                let (op, mut args) = self.stream_load_operands(*stream);
-                if self.byte_disp != 0 {
-                    args.push(Operand::Const(IrConst::I64(self.byte_disp)));
-                }
-                self.vec_insts.push(Instruction::Intrinsic {
-                    dest: Some(dest),
-                    op,
-                    dest_ptr: None,
-                    args,
-                });
-                Some(dest)
-            }
+            MapExpr::Load(stream) => self.stream_load_emit(*stream, None),
+            MapExpr::LoadMasked(stream, path) => self.stream_load_emit(*stream, Some(path)),
             MapExpr::Invariant(operand) => {
                 // Broadcasts live in the PREHEADER so they are hoisted out
                 // of the packed loop (register-allocated once).  Unrolled
@@ -10590,7 +10707,7 @@ fn analyze_map_pattern(
     // side-effect-free arithmetic. Integer div/rem can fault and keep the
     // loop scalar; FP division is IEEE-defined elementwise (no trap) and is
     // parsed into the map expression tree.
-    const MAP_MAX_STREAMS: usize = 4;
+    const MAP_MAX_STREAMS: usize = 6;
     let i64_map = !neon && x86_64_vector_intrinsics_available() && x86_simd_available();
     let mut load_infos: Vec<(usize, Value, Value, IrType)> = Vec::new();
     let mut store_info = None; // (block, ptr value, stored val, element type)
@@ -10730,6 +10847,68 @@ fn analyze_map_pattern(
         set_reject("map element type not vectorizable");
         return None;
     };
+    // ---- Select-of-pointer ternary splitting -----------------------------
+    // `out[i] = c ? x[i] : y[i]` lowers to ONE load of a SELECTED address
+    // (`Store(Load(Select(ptr_x, ptr_y)))`), not to independent stream
+    // loads. Split each such load into per-arm streams whose pseudo-dests
+    // are the arm GEP values (the parser resolves arms through them); the
+    // original load value then parses to the Select tree with fault-safe
+    // `LoadMasked` arms. Byte/word lanes keep the byte-map parser's world
+    // untouched, and guarded (condstore) maps never mix with select arms.
+    let narrow_lane = matches!(elem_ty, IrType::I8 | IrType::U8 | IrType::I16 | IrType::U16);
+    if !narrow_lane && guarded_shape.is_none() {
+        let mut pending: Vec<usize> = Vec::new();
+        for (idx, &(_, _, ptr, _)) in load_infos.iter().enumerate() {
+            let origin = map_copy_origin(func, &loop_info.body, ptr);
+            if matches!(
+                find_inst_in_loop(func, &loop_info.body, origin),
+                Some((
+                    _,
+                    Instruction::Select {
+                        ty: IrType::Ptr,
+                        ..
+                    }
+                ))
+            ) {
+                pending.push(idx);
+            }
+        }
+        // Highest index first: appending leaves at the tail and removing the
+        // select entry keeps every still-pending index valid.
+        for &idx in pending.iter().rev() {
+            let (block_idx, _dest, ptr, ty) = load_infos[idx];
+            let mut arms: Vec<Value> = Vec::new();
+            if !resolve_select_ptr_arms(func, &loop_info.body, ptr, 0, &mut arms) {
+                // Not a plain select-of-GEP-arms shape: keep the stream
+                // unchanged and let the contiguity proof decline the map.
+                continue;
+            }
+            for &g in &arms {
+                // Pseudo-dest = the arm GEP value: the parser resolves arm
+                // leaves through `load_dests` by that value (element-typed
+                // expressions never reference pointer values, so the
+                // namespace is disjoint).
+                load_infos.push((block_idx, g, g, ty));
+            }
+            load_infos.remove(idx);
+            if debug {
+                lccc::cli::stderr_line(format_args!(
+                    "[VEC-MAP]   split select-ptr load {} -> {} arm streams (total {})",
+                    idx,
+                    arms.len(),
+                    load_infos.len()
+                ));
+            }
+        }
+        if load_infos.len() > MAP_MAX_STREAMS {
+            if debug {
+                lccc::cli::stderr_line(format_args!(
+                    "[VEC-MAP] BAIL: too many streams after split"
+                ));
+            }
+            return None;
+        }
+    }
     let offset_proof_limit = map_offset_proof_limit(iv_ty, &limit, exit_cmp_op, elem_size);
     // The destination GEP must be indexed by the IV (canonical unit stride),
     // and its complete byte-offset arithmetic must preserve that mathematical
@@ -11096,6 +11275,211 @@ fn count_loop_value_uses(func: &IrFunction, loop_blocks: &FxHashSet<usize>, need
 /// FP Add/Sub/Mul/Div, integer Add/Mul, and FP Sqrt intrinsics. IV-derived
 /// values and anything defined in the loop outside this grammar fail closed.
 #[expect(clippy::too_many_arguments)]
+/// Follow `Copy` chains to the value's origin (pointer copies left by
+/// lowering and peepholes around select-of-pointer shapes).
+fn map_copy_origin(func: &IrFunction, loop_blocks: &FxHashSet<usize>, mut v: Value) -> Value {
+    for _ in 0..8 {
+        match find_inst_in_loop(func, loop_blocks, v) {
+            Some((
+                _,
+                Instruction::Copy {
+                    src: Operand::Value(next),
+                    ..
+                },
+            )) => v = *next,
+            _ => break,
+        }
+    }
+    v
+}
+
+/// Resolve the arm GEP values of a select-of-pointer address tree into
+/// `out`, left-to-right, deduplicated. `false` for any shape that is not a
+/// tree of pointer selects over GEP leaves (the caller then declines).
+fn resolve_select_ptr_arms(
+    func: &IrFunction,
+    loop_blocks: &FxHashSet<usize>,
+    ptr: Value,
+    depth: usize,
+    out: &mut Vec<Value>,
+) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    let origin = map_copy_origin(func, loop_blocks, ptr);
+    match find_inst_in_loop(func, loop_blocks, origin) {
+        Some((
+            _,
+            Instruction::Select {
+                true_val,
+                false_val,
+                ty,
+                ..
+            },
+        )) if *ty == IrType::Ptr => {
+            let (Operand::Value(tv), Operand::Value(fv)) = (true_val, false_val) else {
+                return false;
+            };
+            resolve_select_ptr_arms(func, loop_blocks, *tv, depth + 1, out)
+                && resolve_select_ptr_arms(func, loop_blocks, *fv, depth + 1, out)
+        }
+        Some((_, Instruction::GetElementPtr { .. })) => {
+            if !out.contains(&origin) {
+                out.push(origin);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Stream index of a select-tree leaf (plain or masked); `None` for
+/// non-leaf nodes.
+fn map_leaf_stream(expr: &MapExpr) -> Option<usize> {
+    match expr {
+        MapExpr::Load(i) | MapExpr::LoadMasked(i, _) => Some(*i),
+        _ => None,
+    }
+}
+
+/// The exact min/max fold for a select-of-pointer ternary whose arms are
+/// the compared streams themselves (`a[i] < b[i] ? a[i] : b[i]`): the
+/// arms' leaves carry the compared values on the lanes that matter, so the
+/// same MINPS/MAXPS proof as the value-select fold applies (the false arm
+/// in src2 is returned on unordered and both-zero lanes). FP only (the op
+/// table has no integer minmax). The folded leaves are the COMPARE's plain
+/// operands — the scalar loop reads both compared streams every iteration,
+/// so the plain loads keep the exact memory touch set.
+fn try_map_minmax_fold(
+    cond: &MapExpr,
+    t: &MapExpr,
+    f: &MapExpr,
+    elem_ty: &IrType,
+) -> Option<MapExpr> {
+    if !elem_ty.is_float() {
+        return None;
+    }
+    let MapExpr::Cmp(op, l, r) = cond else {
+        return None;
+    };
+    let l_s = map_leaf_stream(l)?;
+    let r_s = map_leaf_stream(r)?;
+    let t_s = map_leaf_stream(t)?;
+    let f_s = map_leaf_stream(f)?;
+    match op {
+        IrCmpOp::Slt if t_s == l_s && f_s == r_s => Some(MapExpr::MinMax {
+            is_max: false,
+            l: l.clone(),
+            r: r.clone(),
+        }),
+        IrCmpOp::Slt if t_s == r_s && f_s == l_s => Some(MapExpr::MinMax {
+            is_max: true,
+            l: r.clone(),
+            r: l.clone(),
+        }),
+        _ => None,
+    }
+}
+
+/// Parse a select-of-pointer address tree (`c ? x[i] : y[i]` is the single
+/// `Load(Select(ptr_x, ptr_y))`) into the exact Select expression over the
+/// split arm streams. Arm leaves are `LoadMasked` under their path masks
+/// (the emitter promotes provably-total streams to plain speculative
+/// loads); nested pointer selects recurse with extended paths. The select
+/// condition must parse to a compare mask — any other 0/1 source has no
+/// lane-blend lowering (fail closed).
+#[expect(clippy::too_many_arguments)]
+fn parse_select_ptr_arm(
+    func: &IrFunction,
+    loop_blocks: &FxHashSet<usize>,
+    load_dests: &[Value],
+    iv_derived: &FxHashSet<Value>,
+    is_invariant: &dyn Fn(&Operand) -> bool,
+    elem_ty: &IrType,
+    ptr: Value,
+    path: &[(Box<MapExpr>, bool)],
+    depth: usize,
+    allow_ext_fp_ops: bool,
+) -> Option<MapExpr> {
+    if depth > 6 {
+        return None;
+    }
+    let origin = map_copy_origin(func, loop_blocks, ptr);
+    match find_inst_in_loop(func, loop_blocks, origin) {
+        Some((
+            _,
+            Instruction::Select {
+                cond,
+                true_val,
+                false_val,
+                ty,
+                ..
+            },
+        )) if *ty == IrType::Ptr => {
+            let Operand::Value(cond_val) = cond else {
+                return None;
+            };
+            let cond_expr = parse_map_expr(
+                func,
+                loop_blocks,
+                load_dests,
+                iv_derived,
+                is_invariant,
+                elem_ty,
+                *cond_val,
+                depth + 1,
+                allow_ext_fp_ops,
+            )?;
+            if !matches!(cond_expr, MapExpr::Cmp(..)) {
+                return None;
+            }
+            let (Operand::Value(tv), Operand::Value(fv)) = (true_val, false_val) else {
+                return None;
+            };
+            let mut t_path = path.to_vec();
+            t_path.push((Box::new(cond_expr.clone()), true));
+            let mut f_path = path.to_vec();
+            f_path.push((Box::new(cond_expr.clone()), false));
+            let t = parse_select_ptr_arm(
+                func,
+                loop_blocks,
+                load_dests,
+                iv_derived,
+                is_invariant,
+                elem_ty,
+                *tv,
+                &t_path,
+                depth + 1,
+                allow_ext_fp_ops,
+            )?;
+            let f = parse_select_ptr_arm(
+                func,
+                loop_blocks,
+                load_dests,
+                iv_derived,
+                is_invariant,
+                elem_ty,
+                *fv,
+                &f_path,
+                depth + 1,
+                allow_ext_fp_ops,
+            )?;
+            if let Some(folded) = try_map_minmax_fold(&cond_expr, &t, &f, elem_ty) {
+                return Some(folded);
+            }
+            Some(MapExpr::Select(
+                Box::new(cond_expr),
+                Box::new(t),
+                Box::new(f),
+            ))
+        }
+        _ => {
+            let idx = load_dests.iter().position(|&d| d == origin)?;
+            Some(MapExpr::LoadMasked(idx, path.to_vec()))
+        }
+    }
+}
+
 fn parse_map_expr(
     func: &IrFunction,
     loop_blocks: &FxHashSet<usize>,
@@ -11772,6 +12156,22 @@ fn parse_map_expr(
                 Box::new(f),
             ))
         }
+        // Select-of-pointer ternary (`c ? x[i] : y[i]`): one load of a
+        // selected address. The analysis split the arms into `load_dests`
+        // streams (their pseudo-dests are the arm GEP values); rebuild the
+        // exact select tree over their fault-safe masked leaves.
+        Instruction::Load { ptr, .. } if allow_ext_fp_ops => parse_select_ptr_arm(
+            func,
+            loop_blocks,
+            load_dests,
+            iv_derived,
+            is_invariant,
+            elem_ty,
+            *ptr,
+            &[],
+            depth,
+            allow_ext_fp_ops,
+        ),
         _ => None,
     }
 }
@@ -11890,6 +12290,7 @@ fn is_scalar_zero_one_tree(expr: &MapExpr) -> bool {
         | MapExpr::Round(..)
         | MapExpr::MinMax { .. }
         | MapExpr::Load(_)
+        | MapExpr::LoadMasked(..)
         | MapExpr::FpNeg(_)
         | MapExpr::Fma { .. } => false,
     }
@@ -12034,6 +12435,7 @@ fn byte_value_tree_is_lane_exact(expr: &MapExpr) -> bool {
         | MapExpr::MinMax { .. }
         | MapExpr::Sqrt(_)
         | MapExpr::Round(..)
+        | MapExpr::LoadMasked(..)
         | MapExpr::FpNeg(_)
         | MapExpr::Fma { .. } => false,
     }
@@ -13537,6 +13939,7 @@ fn transform_byte_count_reduction_inner(
         &minmax_op,
         blendv_op,
         None,
+        None,
     ) {
         if debug {
             lccc::cli::stderr_line(format_args!("[VEC-CNT] tree has no lowering; declining"));
@@ -14328,9 +14731,10 @@ fn emit_scalar_count_tree(
     next_val_id: &mut u32,
 ) -> Option<Operand> {
     match expr {
-        // Boolean count trees never contain a fused FMA or an FP sign flip;
-        // failing closed keeps a grammar extension from silently mis-mirroring.
-        MapExpr::Fma { .. } | MapExpr::FpNeg(_) => return None,
+        // Boolean count trees never contain a fused FMA, an FP sign flip or
+        // a masked load; failing closed keeps a grammar extension from
+        // silently mis-mirroring.
+        MapExpr::Fma { .. } | MapExpr::FpNeg(_) | MapExpr::LoadMasked(..) => return None,
         MapExpr::Load(stream) => {
             let gep = {
                 let v = Value(*next_val_id);
@@ -16813,9 +17217,29 @@ fn map_tree_ops_available(
     minmax_op: &dyn Fn(bool) -> Option<IntrinsicOp>,
     blendv_op: Option<IntrinsicOp>,
     builtin_fma_op: Option<IntrinsicOp>,
+    mask_load_op: Option<IntrinsicOp>,
 ) -> bool {
     match expr {
         MapExpr::Load(_) | MapExpr::Invariant(_) => true,
+        // Masked select-arm loads need the masked-memory pair (the emitter
+        // falls back to a plain load for provably-total streams, but the
+        // static pre-check must cover the general case) plus every path
+        // literal's own lowering.
+        MapExpr::LoadMasked(_, path) => {
+            mask_load_op.is_some()
+                && path.iter().all(|(m, _)| {
+                    map_tree_ops_available(
+                        m,
+                        bin_op,
+                        sqrt_op,
+                        cmp_op,
+                        minmax_op,
+                        blendv_op,
+                        builtin_fma_op,
+                        mask_load_op,
+                    )
+                })
+        }
         MapExpr::FpNeg(x) => {
             // The sign flip lowers through the same packed bitwise-xor row
             // of the bin_op table.
@@ -16828,6 +17252,7 @@ fn map_tree_ops_available(
                     minmax_op,
                     blendv_op,
                     builtin_fma_op,
+                    mask_load_op,
                 )
         }
         MapExpr::Fma { l, r, a, .. } => {
@@ -16842,6 +17267,7 @@ fn map_tree_ops_available(
                     minmax_op,
                     blendv_op,
                     builtin_fma_op,
+                    mask_load_op,
                 )
                 && map_tree_ops_available(
                     r,
@@ -16851,6 +17277,7 @@ fn map_tree_ops_available(
                     minmax_op,
                     blendv_op,
                     builtin_fma_op,
+                    mask_load_op,
                 )
                 && map_tree_ops_available(
                     a,
@@ -16860,6 +17287,7 @@ fn map_tree_ops_available(
                     minmax_op,
                     blendv_op,
                     builtin_fma_op,
+                    mask_load_op,
                 )
         }
         MapExpr::BinOp(op, l, r) => {
@@ -16872,6 +17300,7 @@ fn map_tree_ops_available(
                     minmax_op,
                     blendv_op,
                     builtin_fma_op,
+                    mask_load_op,
                 )
                 && map_tree_ops_available(
                     r,
@@ -16881,6 +17310,7 @@ fn map_tree_ops_available(
                     minmax_op,
                     blendv_op,
                     builtin_fma_op,
+                    mask_load_op,
                 )
         }
         MapExpr::Sqrt(x) => {
@@ -16893,6 +17323,7 @@ fn map_tree_ops_available(
                     minmax_op,
                     blendv_op,
                     builtin_fma_op,
+                    mask_load_op,
                 )
         }
         MapExpr::Round(_, x) => {
@@ -16905,6 +17336,7 @@ fn map_tree_ops_available(
                     minmax_op,
                     blendv_op,
                     builtin_fma_op,
+                    mask_load_op,
                 )
         }
         MapExpr::Cmp(op, l, r) => {
@@ -16917,6 +17349,7 @@ fn map_tree_ops_available(
                     minmax_op,
                     blendv_op,
                     builtin_fma_op,
+                    mask_load_op,
                 )
                 && map_tree_ops_available(
                     r,
@@ -16926,6 +17359,7 @@ fn map_tree_ops_available(
                     minmax_op,
                     blendv_op,
                     builtin_fma_op,
+                    mask_load_op,
                 )
         }
         MapExpr::Select(c, t, f) => {
@@ -16938,6 +17372,7 @@ fn map_tree_ops_available(
                     minmax_op,
                     blendv_op,
                     builtin_fma_op,
+                    mask_load_op,
                 )
                 && map_tree_ops_available(
                     t,
@@ -16947,6 +17382,7 @@ fn map_tree_ops_available(
                     minmax_op,
                     blendv_op,
                     builtin_fma_op,
+                    mask_load_op,
                 )
                 && map_tree_ops_available(
                     f,
@@ -16956,6 +17392,7 @@ fn map_tree_ops_available(
                     minmax_op,
                     blendv_op,
                     builtin_fma_op,
+                    mask_load_op,
                 )
         }
         MapExpr::MinMax { is_max, l, r } => {
@@ -16968,6 +17405,7 @@ fn map_tree_ops_available(
                     minmax_op,
                     blendv_op,
                     builtin_fma_op,
+                    mask_load_op,
                 )
                 && map_tree_ops_available(
                     r,
@@ -16977,6 +17415,7 @@ fn map_tree_ops_available(
                     minmax_op,
                     blendv_op,
                     builtin_fma_op,
+                    mask_load_op,
                 )
         }
         MapExpr::MaskConj { is_and, l, r } => {
@@ -16990,6 +17429,7 @@ fn map_tree_ops_available(
                     minmax_op,
                     blendv_op,
                     builtin_fma_op,
+                    mask_load_op,
                 )
                 && map_tree_ops_available(
                     r,
@@ -16999,6 +17439,7 @@ fn map_tree_ops_available(
                     minmax_op,
                     blendv_op,
                     builtin_fma_op,
+                    mask_load_op,
                 )
         }
     }
@@ -17591,6 +18032,9 @@ fn compose_conj_window(
 /// Everything else is returned structurally unchanged.
 fn fold_unsigned_range_masks(expr: &MapExpr, bits: u32) -> MapExpr {
     match expr {
+        // Select-path masks are outside this folder's unsigned-range domain;
+        // rebuild unchanged.
+        MapExpr::LoadMasked(i, path) => MapExpr::LoadMasked(*i, path.clone()),
         MapExpr::Fma {
             l,
             r,
@@ -18813,6 +19257,9 @@ fn parse_byte_map_operand(
 /// emitters may not have.
 fn strength_reduce_mask_select(expr: &MapExpr) -> MapExpr {
     let rebuilt = match expr {
+        // Masked-load leaves belong to select-map arms, not to the
+        // mask-select count trees this reduction serves; rebuild unchanged.
+        MapExpr::LoadMasked(i, path) => MapExpr::LoadMasked(*i, path.clone()),
         MapExpr::Fma {
             l,
             r,
@@ -18900,6 +19347,9 @@ fn strength_reduce_mask_select(expr: &MapExpr) -> MapExpr {
 fn expr_uses_stream(expr: &MapExpr, stream: usize) -> bool {
     match expr {
         MapExpr::Load(i) => *i == stream,
+        MapExpr::LoadMasked(i, path) => {
+            *i == stream || path.iter().any(|(m, _)| expr_uses_stream(m, stream))
+        }
         MapExpr::Invariant(_) => false,
         MapExpr::BinOp(_, l, r) => expr_uses_stream(l, stream) || expr_uses_stream(r, stream),
         MapExpr::Sqrt(x) | MapExpr::Round(_, x) | MapExpr::FpNeg(x) => expr_uses_stream(x, stream),
@@ -34042,7 +34492,11 @@ fn transform_map_vector(
             }
         }
     } else {
-        None
+        // Unguarded maps with select arms (`MapExpr::LoadMasked`) need the
+        // masked-memory pair for their non-provably-total streams; plain
+        // and total-stream trees never consult it. Without a pair the
+        // masked-load emission returns None and the transform declines.
+        mask_mem_ops(&pattern.elem_ty, avx2)
     };
 
     // A zero-iteration vector loop plus scalar remainder only adds overhead.
@@ -34539,6 +34993,7 @@ fn transform_map_vector(
         &minmax_op,
         blendv_op,
         builtin_fma_op,
+        mask_ops.map(|(l, _)| l),
     ) {
         if debug {
             lccc::cli::stderr_line(format_args!(
@@ -34671,6 +35126,7 @@ fn transform_map_vector(
                 &minmax_op,
                 blendv_op,
                 builtin_fma_op,
+                None,
             ) {
                 reduced
             } else {
@@ -34777,7 +35233,7 @@ fn transform_map_vector(
             next_val_id,
             changes: &mut changes,
             load_mask: None,
-            mask_load_op: None,
+            mask_load_op: mask_ops.map(|(l, _)| l),
             total_streams: &pattern.total_streams,
         };
         for copy_index in 0..vector_unroll {
@@ -36127,6 +36583,81 @@ fn build_map_remainder_loop(
     })
 }
 
+/// Selected-address value for a pure select-of-loads tree: one GEP per leaf
+/// routed through the tree's pointer selects. Loading the result ONCE is the
+/// exact single-dereference semantics of the original `c ? x[i] : y[i]` —
+/// the form the frontend emitted (`Load(Select(ptr, ptr))`). `None` for any
+/// non-select, non-load node: such a tree is not a bare address choice and
+/// falls back to the eager mirror (which in turn declines masked leaves).
+fn select_tree_scalar_address(
+    expr: &MapExpr,
+    src_bases: &[Value],
+    pattern: &MapPattern,
+    byte_offset: &Operand,
+    remainder_insts: &mut Vec<Instruction>,
+    next_val_id: &mut u32,
+) -> Option<Value> {
+    match expr {
+        MapExpr::Load(stream) | MapExpr::LoadMasked(stream, _) => {
+            let gep = {
+                let v = Value(*next_val_id);
+                *next_val_id += 1;
+                v
+            };
+            remainder_insts.push(Instruction::GetElementPtr {
+                dest: gep,
+                base: src_bases[*stream],
+                offset: byte_offset.clone(),
+                ty: pattern.elem_ty,
+            });
+            Some(gep)
+        }
+        MapExpr::Select(cond, t, f) => {
+            let cv = emit_map_scalar_tree(
+                cond,
+                src_bases,
+                pattern,
+                byte_offset.clone(),
+                remainder_insts,
+                next_val_id,
+            )?;
+            let ta = select_tree_scalar_address(
+                t,
+                src_bases,
+                pattern,
+                byte_offset,
+                remainder_insts,
+                next_val_id,
+            )?;
+            let fa = select_tree_scalar_address(
+                f,
+                src_bases,
+                pattern,
+                byte_offset,
+                remainder_insts,
+                next_val_id,
+            )?;
+            let dest = {
+                let v = Value(*next_val_id);
+                *next_val_id += 1;
+                v
+            };
+            let Operand::Value(cond_val) = cv else {
+                return None;
+            };
+            remainder_insts.push(Instruction::Select {
+                dest,
+                cond: Operand::Value(cond_val),
+                true_val: Operand::Value(ta),
+                false_val: Operand::Value(fa),
+                ty: IrType::Ptr,
+            });
+            Some(dest)
+        }
+        _ => None,
+    }
+}
+
 /// Scalar mirror of the map expression tree for the exact remainder loop
 /// (OP-05a). Emits one instruction per tree node — the identical scalar
 /// operation the original loop performed — so tail elements observe the same
@@ -36167,6 +36698,10 @@ fn emit_map_scalar_tree(
             });
             Some(Operand::Value(load))
         }
+        // A masked select-arm load outside the address-select mirror below
+        // would require an eager two-load evaluation the original loop never
+        // performs; fail closed (the transform declines before mutation).
+        MapExpr::LoadMasked(..) => None,
         MapExpr::Invariant(operand) => Some(operand.clone()),
         MapExpr::Fma {
             l,
@@ -36401,6 +36936,33 @@ fn emit_map_scalar_tree(
             Some(Operand::Value(dest))
         }
         MapExpr::Select(cond, t, f) => {
+            // Pure select-of-loads subtrees (the select-of-pointer ternary
+            // lowering) mirror as ONE load of the tree-selected address —
+            // the exact single-dereference shape of the original
+            // `c ? x[i] : y[i]`. An eager two-load mirror would read an
+            // address the scalar loop never touches on unselected lanes.
+            if let Some(addr) = select_tree_scalar_address(
+                expr,
+                src_bases,
+                pattern,
+                &byte_offset,
+                remainder_insts,
+                next_val_id,
+            ) {
+                let load = {
+                    let v = Value(*next_val_id);
+                    *next_val_id += 1;
+                    v
+                };
+                remainder_insts.push(Instruction::Load {
+                    volatile: false,
+                    dest: load,
+                    ptr: addr,
+                    ty: pattern.elem_ty,
+                    seg_override: AddressSpace::Default,
+                });
+                return Some(Operand::Value(load));
+            }
             let cv = emit_map_scalar_tree(
                 cond,
                 src_bases,
@@ -39802,6 +40364,9 @@ mod map_expr_interpreter_tests {
             MapExpr::Fma { .. } => unreachable!("integer lane model met an FP Fma node"),
             // Same FP-only class as Fma: the sign flip never enters this model.
             MapExpr::FpNeg(_) => unreachable!("integer lane model met an FP FpNeg node"),
+            // Masked select arms belong to the FP select-map lowering; the
+            // byte/word models never produce or accept them.
+            MapExpr::LoadMasked(..) => unreachable!("integer lane model met a masked select leaf"),
             MapExpr::BinOp(op, l, r) => {
                 let (a, b) = (eval_packed(l, lanes, bits), eval_packed(r, lanes, bits));
                 sx(match op {
@@ -39877,6 +40442,9 @@ mod map_expr_interpreter_tests {
             MapExpr::Fma { .. } => unreachable!("integer lane model met an FP Fma node"),
             // Same FP-only class as Fma: the sign flip never enters this model.
             MapExpr::FpNeg(_) => unreachable!("integer lane model met an FP FpNeg node"),
+            // Masked select arms belong to the FP select-map lowering; the
+            // byte/word models never produce or accept them.
+            MapExpr::LoadMasked(..) => unreachable!("integer lane model met a masked select leaf"),
             MapExpr::BinOp(op, l, r) => {
                 let (a, b) = (eval_mirror(l, lanes, bits), eval_mirror(r, lanes, bits));
                 sx(match op {
@@ -39962,6 +40530,9 @@ mod map_expr_interpreter_tests {
                 }
                 MapExpr::Cmp(..) | MapExpr::MaskConj { .. } => cond_ok(e),
                 MapExpr::Sqrt(x) | MapExpr::Round(_, x) | MapExpr::FpNeg(x) => walk(x),
+                // Masked select arms are outside the count-tree grammar this
+                // walker validates; fail closed.
+                MapExpr::LoadMasked(..) => false,
             }
         }
         walk(e)
@@ -40891,5 +41462,410 @@ mod prefer_vector_width_tests {
         // next on this thread under `--test-threads=1`.
         set_x86_simd_isa(false, false, false, false, false);
         set_x86_prefer_vector_bits(256);
+    }
+}
+
+#[cfg(test)]
+mod map_select_ptr_tests {
+    use super::*;
+    use crate::ir::reexports::{BasicBlock, BlockId, IrConst, IrParam, Terminator};
+
+    fn blk(label: u32, insts: Vec<Instruction>, term: Terminator) -> BasicBlock {
+        BasicBlock {
+            label: BlockId(label),
+            instructions: insts,
+            terminator: term,
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }
+    }
+
+    fn param(ty: IrType) -> IrParam {
+        IrParam {
+            ty,
+            noalias: false,
+            struct_size: None,
+            struct_align: None,
+            param_align: None,
+            struct_eightbyte_classes: Vec::new(),
+            is_f128_sse: false,
+            fp_agg_class: None,
+        }
+    }
+
+    /// Canonical select-of-pointer loop: `d[i] = c ? x[i] : y[i]` lowers to
+    /// one load of a SELECTED address. `arm_shared` reuses the condition's
+    /// GEP values as the select arms (the `a[i] < b[i] ? a[i] : b[i]`
+    /// min/max shape); `nest` wraps a second pointer select on the true arm
+    /// (`c1 ? (c2 ? x : y) : z`).
+    fn build_select_loop(arm_shared: bool, nest: bool) -> IrFunction {
+        let n_params = if nest { 7 } else { 6 };
+        let mut params = vec![
+            param(IrType::Ptr), // 0: d
+            param(IrType::Ptr), // 1: a
+            param(IrType::Ptr), // 2: b
+            param(IrType::Ptr), // 3: x
+            param(IrType::Ptr), // 4: y
+            param(IrType::U32), // 5: n
+        ];
+        if nest {
+            params.insert(5, param(IrType::Ptr)); // 5: z, n shifts to 6
+        }
+        let n_idx = if nest { 6 } else { 5 };
+        let mut next = 60u32;
+        let mut f = IrFunction::new("selmap".into(), IrType::Void, params, false);
+        let entry: Vec<Instruction> = (0..n_params as u32)
+            .map(|i| Instruction::ParamRef {
+                dest: Value(i),
+                param_idx: i as usize,
+                ty: if i == n_idx as u32 {
+                    IrType::U32
+                } else {
+                    IrType::Ptr
+                },
+            })
+            .collect();
+        f.blocks.push(blk(0, entry, Terminator::Branch(BlockId(1))));
+        // Header: iv phi + Ult(iv, n) + CondBranch(body, exit).
+        f.blocks.push(blk(
+            1,
+            vec![
+                Instruction::Phi {
+                    dest: Value(10),
+                    ty: IrType::U32,
+                    incoming: vec![
+                        (Operand::Const(IrConst::I32(0)), BlockId(0)),
+                        (Operand::Value(Value(11)), BlockId(2)),
+                    ],
+                },
+                Instruction::Cmp {
+                    dest: Value(12),
+                    op: IrCmpOp::Ult,
+                    lhs: Operand::Value(Value(10)),
+                    rhs: Operand::Value(Value(n_idx as u32)),
+                    ty: IrType::U32,
+                },
+            ],
+            Terminator::CondBranch {
+                cond: Operand::Value(Value(12)),
+                true_label: BlockId(2),
+                false_label: BlockId(3),
+            },
+        ));
+        // Body.
+        let mut body = Vec::new();
+        let wide = Value(next);
+        next += 1;
+        body.push(Instruction::Cast {
+            dest: wide,
+            src: Operand::Value(Value(10)),
+            from_ty: IrType::U32,
+            to_ty: IrType::I64,
+        });
+        let shl = Value(next);
+        next += 1;
+        body.push(Instruction::BinOp {
+            dest: shl,
+            op: IrBinOp::Shl,
+            lhs: Operand::Value(wide),
+            rhs: Operand::Const(IrConst::I32(2)),
+            ty: IrType::I64,
+        });
+        let gep_a = Value(next);
+        next += 1;
+        body.push(Instruction::GetElementPtr {
+            dest: gep_a,
+            base: Value(1),
+            offset: Operand::Value(shl),
+            ty: IrType::F32,
+        });
+        let load_a = Value(next);
+        next += 1;
+        body.push(Instruction::Load {
+            volatile: false,
+            dest: load_a,
+            ptr: gep_a,
+            ty: IrType::F32,
+            seg_override: AddressSpace::Default,
+        });
+        let gep_b = Value(next);
+        next += 1;
+        body.push(Instruction::GetElementPtr {
+            dest: gep_b,
+            base: Value(2),
+            offset: Operand::Value(shl),
+            ty: IrType::F32,
+        });
+        let load_b = Value(next);
+        next += 1;
+        body.push(Instruction::Load {
+            volatile: false,
+            dest: load_b,
+            ptr: gep_b,
+            ty: IrType::F32,
+            seg_override: AddressSpace::Default,
+        });
+        // Condition: a[i] < b[i].
+        let cmp = Value(next);
+        next += 1;
+        body.push(Instruction::Cmp {
+            dest: cmp,
+            op: IrCmpOp::Slt,
+            lhs: Operand::Value(load_a),
+            rhs: Operand::Value(load_b),
+            ty: IrType::F32,
+        });
+        // Arm addresses: shared (the min/max shape) or fresh GEPs.
+        let (t_addr, f_addr, z_addr) = if arm_shared {
+            (gep_a, gep_b, Value(0))
+        } else {
+            let gep_x = Value(next);
+            next += 1;
+            body.push(Instruction::GetElementPtr {
+                dest: gep_x,
+                base: Value(3),
+                offset: Operand::Value(shl),
+                ty: IrType::F32,
+            });
+            let gep_y = Value(next);
+            next += 1;
+            body.push(Instruction::GetElementPtr {
+                dest: gep_y,
+                base: Value(4),
+                offset: Operand::Value(shl),
+                ty: IrType::F32,
+            });
+            let gep_z = Value(next);
+            if nest {
+                next += 1;
+                body.push(Instruction::GetElementPtr {
+                    dest: gep_z,
+                    base: Value(5),
+                    offset: Operand::Value(shl),
+                    ty: IrType::F32,
+                });
+            }
+            (gep_x, gep_y, gep_z)
+        };
+        let selected = if nest {
+            // c1 ? (c2 ? x : y) : z with c2 = b[i] < 0 (a second compare).
+            let cmp2 = Value(next);
+            next += 1;
+            body.push(Instruction::Cmp {
+                dest: cmp2,
+                op: IrCmpOp::Slt,
+                lhs: Operand::Value(load_b),
+                rhs: Operand::Const(IrConst::F32(0.0)),
+                ty: IrType::F32,
+            });
+            let inner = Value(next);
+            next += 1;
+            body.push(Instruction::Select {
+                dest: inner,
+                cond: Operand::Value(cmp2),
+                true_val: Operand::Value(t_addr),
+                false_val: Operand::Value(f_addr),
+                ty: IrType::Ptr,
+            });
+            let outer = Value(next);
+            next += 1;
+            body.push(Instruction::Select {
+                dest: outer,
+                cond: Operand::Value(cmp),
+                true_val: Operand::Value(inner),
+                false_val: Operand::Value(z_addr),
+                ty: IrType::Ptr,
+            });
+            outer
+        } else {
+            let sel = Value(next);
+            next += 1;
+            body.push(Instruction::Select {
+                dest: sel,
+                cond: Operand::Value(cmp),
+                true_val: Operand::Value(t_addr),
+                false_val: Operand::Value(f_addr),
+                ty: IrType::Ptr,
+            });
+            sel
+        };
+        let loaded = Value(next);
+        next += 1;
+        body.push(Instruction::Load {
+            volatile: false,
+            dest: loaded,
+            ptr: selected,
+            ty: IrType::F32,
+            seg_override: AddressSpace::Default,
+        });
+        let gep_d = Value(next);
+        next += 1;
+        body.push(Instruction::GetElementPtr {
+            dest: gep_d,
+            base: Value(0),
+            offset: Operand::Value(shl),
+            ty: IrType::F32,
+        });
+        body.push(Instruction::Store {
+            volatile: false,
+            val: Operand::Value(loaded),
+            ptr: gep_d,
+            ty: IrType::F32,
+            seg_override: AddressSpace::Default,
+        });
+        body.push(Instruction::BinOp {
+            dest: Value(11),
+            op: IrBinOp::Add,
+            lhs: Operand::Value(Value(10)),
+            rhs: Operand::Const(IrConst::I32(1)),
+            ty: IrType::U32,
+        });
+        f.blocks.push(blk(2, body, Terminator::Branch(BlockId(1))));
+        f.blocks.push(blk(3, vec![], Terminator::Return(None)));
+        f.next_value_id = next;
+        f
+    }
+
+    fn analyze(func: &IrFunction) -> Option<MapExpr> {
+        let cfg = CfgAnalysis::build(func);
+        let loops =
+            loop_analysis::find_natural_loops(func.blocks.len(), &cfg.preds, &cfg.succs, &cfg.idom);
+        let loop_info = &loops[0];
+        take_reject();
+        analyze_map_pattern(func, loop_info, false, &ModuleSymbolFacts::default())
+            .map(|pattern| pattern.expr)
+    }
+
+    #[test]
+    fn select_ptr_load_parses_to_masked_select_tree() {
+        let f = build_select_loop(false, false);
+        let expr = analyze(&f).unwrap_or_else(|| {
+            panic!(
+                "select-ptr loop must parse: {}",
+                take_reject().unwrap_or("no rejection reason recorded")
+            )
+        });
+        // d[i] = c ? x[i] : y[i]: one compare, two masked arms with
+        // complementary one-literal paths.
+        let MapExpr::Select(cond, t, fexpr) = &expr else {
+            panic!("expected Select tree, got {expr:?}");
+        };
+        assert!(matches!(**cond, MapExpr::Cmp(IrCmpOp::Slt, _, _)));
+        let (MapExpr::LoadMasked(ts, tp), MapExpr::LoadMasked(fs, fp)) = (&**t, &**fexpr) else {
+            panic!("expected masked arms, got {expr:?}");
+        };
+        assert_ne!(ts, fs);
+        assert_eq!(tp.len(), 1);
+        assert_eq!(fp.len(), 1);
+        assert!(tp[0].1, "true arm under the positive literal");
+        assert!(!fp[0].1, "false arm under the negated literal");
+        assert_eq!(tp[0].0, fp[0].0, "both paths gate on the same compare");
+    }
+
+    #[test]
+    fn select_ptr_shared_gep_arms_parse_to_blend_form() {
+        // a[i] < b[i] ? a[i] : b[i] with shared GEP values: the arms get
+        // their own pseudo-dest streams (the parse resolves leaves by SSA)
+        // and merge through the compare+blend form. The single-instruction
+        // min/max fold fires on the value-select shape instead -- covered
+        // by `try_map_minmax_fold_gate_cases` and the vminps/vmaxps
+        // codegen needle in check_map_select_codegen.sh.
+        let f = build_select_loop(true, false);
+        let expr = analyze(&f).unwrap_or_else(|| {
+            panic!(
+                "shared-GEP select loop must parse: {}",
+                take_reject().unwrap_or("no rejection reason recorded")
+            )
+        });
+        let MapExpr::Select(cond, t, fexpr) = &expr else {
+            panic!("expected Select tree, got {expr:?}");
+        };
+        assert!(matches!(**cond, MapExpr::Cmp(IrCmpOp::Slt, _, _)));
+        let (MapExpr::LoadMasked(_, tp), MapExpr::LoadMasked(_, fp)) = (&**t, &**fexpr) else {
+            panic!("expected masked arms, got {expr:?}");
+        };
+        assert_eq!(tp.len(), 1);
+        assert_eq!(fp.len(), 1);
+    }
+
+    #[test]
+    fn select_ptr_nested_select_paths_conjunct() {
+        // c1 ? (c2 ? x : y) : z: three arms with path lengths 2 / 2 / 1.
+        let f = build_select_loop(false, true);
+        let expr = analyze(&f).unwrap_or_else(|| {
+            panic!(
+                "nested select loop must parse: {}",
+                take_reject().unwrap_or("no rejection reason recorded")
+            )
+        });
+        let MapExpr::Select(c1, t, fexpr) = &expr else {
+            panic!("expected outer Select, got {expr:?}");
+        };
+        assert!(matches!(**c1, MapExpr::Cmp(_, _, _)));
+        let MapExpr::Select(c2, x, y) = &**t else {
+            panic!("expected inner Select on the true arm, got {:?}", t);
+        };
+        assert!(matches!(**c2, MapExpr::Cmp(_, _, _)));
+        let (MapExpr::LoadMasked(xs, xp), MapExpr::LoadMasked(ys, yp)) = (&**x, &**y) else {
+            panic!("expected masked inner arms");
+        };
+        assert_eq!(xp.len(), 2, "x path = c1 & c2");
+        assert_eq!(yp.len(), 2, "y path = c1 & !c2");
+        assert!(xp[0].1 && xp[1].1);
+        assert!(yp[0].1 && !yp[1].1);
+        let MapExpr::LoadMasked(zs, zp) = &**fexpr else {
+            panic!("expected masked z arm, got {:?}", fexpr);
+        };
+        assert_eq!(zp.len(), 1, "z path = !c1");
+        assert!(!zp[0].1);
+        let mut all = vec![*xs, *ys, *zs];
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), 3, "three distinct arm streams");
+    }
+
+    #[test]
+    fn try_map_minmax_fold_gate_cases() {
+        let l = MapExpr::Load(0);
+        let r = MapExpr::Load(1);
+        let ml = MapExpr::LoadMasked(0, vec![]);
+        let cmp_slt = MapExpr::Cmp(IrCmpOp::Slt, Box::new(l.clone()), Box::new(r.clone()));
+        let cmp_sle = MapExpr::Cmp(IrCmpOp::Sle, Box::new(l.clone()), Box::new(r.clone()));
+        // Exact fold: l < r ? l : r (plain or masked leaves compare equal by
+        // stream index).
+        assert!(matches!(
+            try_map_minmax_fold(&cmp_slt, &ml, &r, &IrType::F32),
+            Some(MapExpr::MinMax { is_max: false, .. })
+        ));
+        // Mirror fold: l < r ? r : l == max(r, l).
+        assert!(matches!(
+            try_map_minmax_fold(&cmp_slt, &r, &l, &IrType::F32),
+            Some(MapExpr::MinMax { is_max: true, .. })
+        ));
+        // Non-strict compares never fold (the +0/-0 divergence).
+        assert!(try_map_minmax_fold(&cmp_sle, &l, &r, &IrType::F32).is_none());
+        // Integer lanes have no packed minmax lowering.
+        assert!(try_map_minmax_fold(&cmp_slt, &l, &r, &IrType::I32).is_none());
+        // Mismatched arms keep the compare+blend form.
+        let invariant = MapExpr::Invariant(Operand::Const(IrConst::F32(0.0)));
+        assert!(try_map_minmax_fold(&cmp_slt, &invariant, &r, &IrType::F32).is_none());
+    }
+
+    #[test]
+    fn resolve_select_ptr_arms_rejects_non_gep_arms() {
+        // A pointer select whose arm is not a GEP (a parameter directly)
+        // must decline so the contiguity proof keeps the loop scalar.
+        let mut f = build_select_loop(false, false);
+        // Rewrite the true arm GEP use in the Select to a bare ParamRef
+        // value (Value(3) = x itself): not a GEP leaf.
+        for inst in f.blocks[2].instructions.iter_mut() {
+            if let Instruction::Select { true_val, .. } = inst {
+                *true_val = Operand::Value(Value(3));
+            }
+        }
+        assert!(
+            analyze(&f).is_none(),
+            "non-GEP select arm must keep the loop scalar"
+        );
     }
 }
