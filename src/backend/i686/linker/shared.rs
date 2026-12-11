@@ -668,15 +668,17 @@ pub(super) fn emit_shared_library_32(
     dynsym_names.extend(imports.iter().cloned());
     let gnu_hash_symoffset = dynsym_names.len() + 1;
     let (gnu_hash_data, sorted_indices) = build_gnu_hash_32(&exported, gnu_hash_symoffset as u32);
-    if sorted_indices.is_empty() {
-        dynsym_names.extend(exported.iter().cloned());
-    } else {
-        dynsym_names.extend(sorted_indices.iter().map(|&i| exported[i].clone()));
-    }
-    let dynsym_index: FxHashMap<String, u32> = dynsym_names
+    // Move the exported names into place instead of cloning them a second
+    // time: `build_gnu_hash_32` has already returned everything it derives from
+    // `exported`, so the vector is dead from here on.
+    append_in_bucket_order(&mut dynsym_names, exported, &sorted_indices);
+    // Key by a BORROWED &str so building the index costs no name allocation at
+    // all.  `dynsym_names` is not mutated after this point; the borrow lives
+    // as long as the lookup table does.
+    let dynsym_index: FxHashMap<&str, u32> = dynsym_names
         .iter()
         .enumerate()
-        .map(|(i, n)| (n.clone(), i as u32 + 1))
+        .map(|(i, n)| (n.as_str(), i as u32 + 1))
         .collect();
 
     let mut dynstr = DynStrTab::new();
@@ -1289,7 +1291,9 @@ pub(super) fn emit_shared_library_32(
     };
     let dynsym_of = |t: &Target| -> u32 {
         match &t.key {
-            SymKey::Global(n) if !t.local => dynsym_index.get(n).copied().unwrap_or(0),
+            SymKey::Global(n) if !t.local => {
+                dynsym_index.get(n.as_str()).copied().unwrap_or(0)
+            }
             _ => 0,
         }
     };
@@ -1538,7 +1542,8 @@ pub(super) fn emit_shared_library_32(
     for (i, name) in plt_names.iter().enumerate() {
         let slot = gotplt_vaddr + (gotplt_reserved + i as u32) * 4;
         rel_plt_data.extend_from_slice(&slot.to_le_bytes());
-        rel_plt_data.extend_from_slice(&((dynsym_index[name] << 8) | R_386_JMP_SLOT).to_le_bytes());
+        let reloc = (dynsym_index[name.as_str()] << 8) | R_386_JMP_SLOT;
+        rel_plt_data.extend_from_slice(&reloc.to_le_bytes());
     }
 
     // ── .dynamic ─────────────────────────────────────────────────────────
@@ -2005,6 +2010,39 @@ pub(super) fn emit_shared_library_32(
     Ok(())
 }
 
+/// Append `names` to `out` in the order given by the bucket permutation
+/// `sorted_indices`, where `sorted_indices[pos]` is the source index of the name
+/// that belongs at output position `pos`.
+///
+/// The names are moved rather than cloned, and the source is walked exactly
+/// once in ascending order writing through the permutation's inverse.  Placing
+/// with `Iterator::nth` per position instead would be quadratic in the number of
+/// exports; an earlier revision of this path also cloned every export twice.
+/// An empty permutation means "no .gnu.hash section", which keeps the plain
+/// sorted order.
+fn append_in_bucket_order(out: &mut Vec<String>, names: Vec<String>, sorted_indices: &[usize]) {
+    if sorted_indices.is_empty() {
+        out.extend(names);
+        return;
+    }
+    let base = out.len();
+    let n = names.len();
+    debug_assert_eq!(
+        sorted_indices.len(),
+        n,
+        "bucket permutation must have one entry per exported name"
+    );
+    let mut inverse = vec![0usize; n];
+    for (pos, &orig) in sorted_indices.iter().enumerate() {
+        debug_assert!(orig < n, "bucket permutation index out of range");
+        inverse[orig] = pos;
+    }
+    out.resize_with(base + n, String::new);
+    for (orig, name) in names.into_iter().enumerate() {
+        out[base + inverse[orig]] = name;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2017,6 +2055,31 @@ mod tests {
             defined,
             abs,
         }
+    }
+
+    #[test]
+    fn bucket_permutation_places_names_without_cloning() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut out = vec!["import".to_string()];
+
+        // No permutation: plain sorted order, appended after existing entries.
+        append_in_bucket_order(&mut out, names(&["a", "b", "c"]), &[]);
+        assert_eq!(out, names(&["import", "a", "b", "c"]));
+
+        // Permutation [2, 0, 1]: output position 0 takes source 2, and so on.
+        let mut out = vec!["import".to_string()];
+        append_in_bucket_order(&mut out, names(&["a", "b", "c"]), &[2, 0, 1]);
+        assert_eq!(out, names(&["import", "c", "a", "b"]));
+
+        // Identity permutation is a no-op reordering.
+        let mut out = Vec::new();
+        append_in_bucket_order(&mut out, names(&["a", "b"]), &[0, 1]);
+        assert_eq!(out, names(&["a", "b"]));
+
+        // Empty source with an empty permutation leaves the buffer untouched.
+        let mut out = names(&["import"]);
+        append_in_bucket_order(&mut out, Vec::new(), &[]);
+        assert_eq!(out, names(&["import"]));
     }
 
     #[test]
