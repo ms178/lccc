@@ -59,6 +59,28 @@ NOINLINE static u32 q_mixed(u32 a, u32 b)
     return r & 0xffu;
 }
 
+/* Clobbering every caller-saved member of the pool forces the statement into
+ * `%rbx`: the one callee-saved register with a high-byte form, so the
+ * prologue must save it and the epilogue restore it. This is the shape that
+ * caught the accounting reading the clobber list through a table that only
+ * knows callee-saved names. */
+NOINLINE static u32 q_rbx_forced(u32 v)
+{
+    u32 q = v;
+    __asm__ volatile("xorb $0x5a, %b0\n\txorb $0x33, %h0"
+                     : "+Q"(q) : : "rax", "rcx", "rdx", "cc");
+    return q;
+}
+
+/* The same statement with nothing clobbered must still avoid `%rbx`, so the
+ * two cases together pin both sides of the decision. */
+NOINLINE static u32 q_no_clobber(u32 v)
+{
+    u32 q = v;
+    __asm__ volatile("xorb $0x5a, %b0" : "+Q"(q) : : "cc");
+    return q;
+}
+
 #include <stdio.h>
 
 static int failures;
@@ -89,6 +111,10 @@ int main(void)
     /* r starts 0, so the addend's low byte then the high byte of `a` land;
        reading only the byte keeps the contract independent of %b0's high
        bits, which the template never promises. */
+
+    /* Both bytes of the value are flipped: 0x1234 -> (0x12^0x33):(0x34^0x5a). */
+    expect("q_rbx_forced", q_rbx_forced(0x1234u), 0x216eu);
+    expect("q_no_clobber", q_no_clobber(0x1234u), 0x126eu);
 
     if (failures == 0)
         printf("asm high-byte registers: PASS\n");
