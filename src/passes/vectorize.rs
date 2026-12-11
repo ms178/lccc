@@ -10893,10 +10893,11 @@ fn analyze_map_pattern(
             load_infos.remove(idx);
             if debug {
                 lccc::cli::stderr_line(format_args!(
-                    "[VEC-MAP]   split select-ptr load {} -> {} arm streams (total {})",
+                    "[VEC-MAP]   split select-ptr load {} -> {} arm streams (total {}) arms={:?}",
                     idx,
                     arms.len(),
-                    load_infos.len()
+                    load_infos.len(),
+                    arms
                 ));
             }
         }
@@ -11289,6 +11290,77 @@ fn map_copy_origin(func: &IrFunction, loop_blocks: &FxHashSet<usize>, mut v: Val
     v
 }
 
+/// Canonical key of a pointer *address expression*: GEP and integer-arithmetic
+/// chains are serialized structurally (copy-resolved), anything else keys by
+/// its copy-resolved value. if-converted branches duplicate the address
+/// computation for the same stream (`c ? (c2 ? pc[i] : pd[i]) : pc[i]` ends
+/// up with two `&pc[i]` GEPs over two identical shift chains), and value-
+/// identity dedup then splits one stream into two -- keeping the shared arm
+/// a two-use value that the multi-use slot machinery homes and reloads.
+/// `None` only for unresolvable nodes; two `None`s never unify.
+fn addr_expr_key(
+    func: &IrFunction,
+    loop_blocks: &FxHashSet<usize>,
+    v: Value,
+    depth: usize,
+) -> Option<String> {
+    if depth > 8 {
+        return None;
+    }
+    let origin = map_copy_origin(func, loop_blocks, v);
+    match find_inst_in_loop(func, loop_blocks, origin) {
+        Some((_, Instruction::GetElementPtr { base, offset, ty, .. })) => Some(format!(
+            "gep({};{};{:?})",
+            addr_expr_key(func, loop_blocks, *base, depth + 1)?,
+            addr_expr_key_operand(func, loop_blocks, offset, depth + 1)?,
+            ty
+        )),
+        Some((_, Instruction::BinOp { op, lhs, rhs, ty, .. })) => Some(format!(
+            "bin({:?};{};{};{:?})",
+            op,
+            addr_expr_key_operand(func, loop_blocks, lhs, depth + 1)?,
+            addr_expr_key_operand(func, loop_blocks, rhs, depth + 1)?,
+            ty
+        )),
+        Some((_, Instruction::Cast { src, from_ty, .. })) => Some(format!(
+            "cast({:?};{})",
+            from_ty,
+            addr_expr_key_operand(func, loop_blocks, src, depth + 1)?
+        )),
+        _ => Some(format!("v{}", origin.0)),
+    }
+}
+
+fn addr_expr_key_operand(
+    func: &IrFunction,
+    loop_blocks: &FxHashSet<usize>,
+    op: &Operand,
+    depth: usize,
+) -> Option<String> {
+    match op {
+        Operand::Value(v) => addr_expr_key(func, loop_blocks, *v, depth),
+        Operand::Const(c) => Some(format!("{:?}", c)),
+    }
+}
+
+/// Position of an arm GEP in the split stream list, matching by value
+/// first (the common case) and by address-expression identity second
+/// (the duplicated-address case `addr_expr_key` documents).
+fn arm_stream_index(
+    func: &IrFunction,
+    loop_blocks: &FxHashSet<usize>,
+    load_dests: &[Value],
+    origin: Value,
+) -> Option<usize> {
+    if let Some(i) = load_dests.iter().position(|&d| d == origin) {
+        return Some(i);
+    }
+    let id = addr_expr_key(func, loop_blocks, origin, 0)?;
+    load_dests
+        .iter()
+        .position(|&d| matches!(addr_expr_key(func, loop_blocks, d, 0), Some(k) if k == id))
+}
+
 /// Resolve the arm GEP values of a select-of-pointer address tree into
 /// `out`, left-to-right, deduplicated. `false` for any shape that is not a
 /// tree of pointer selects over GEP leaves (the caller then declines).
@@ -11320,7 +11392,11 @@ fn resolve_select_ptr_arms(
                 && resolve_select_ptr_arms(func, loop_blocks, *fv, depth + 1, out)
         }
         Some((_, Instruction::GetElementPtr { .. })) => {
-            if !out.contains(&origin) {
+            let id = addr_expr_key(func, loop_blocks, origin, 0);
+            if !out
+                .iter()
+                .any(|&d| matches!(addr_expr_key(func, loop_blocks, d, 0), Some(k) if Some(k.clone()) == id))
+            {
                 out.push(origin);
             }
             true
@@ -11375,6 +11451,109 @@ fn try_map_minmax_fold(
         }),
         _ => None,
     }
+}
+
+/// Negated form of a normalized compare mask, rewritten back into the
+/// EQ/LT/LE/NE immediate subset the packed compare emitters accept
+/// (`a >= b` enters as `b <= a`). `None` outside the subset (fail closed).
+fn negate_map_cmp(expr: &MapExpr) -> Option<MapExpr> {
+    let MapExpr::Cmp(op, l, r) = expr else {
+        return None;
+    };
+    match op {
+        IrCmpOp::Eq => Some(MapExpr::Cmp(IrCmpOp::Ne, l.clone(), r.clone())),
+        IrCmpOp::Ne => Some(MapExpr::Cmp(IrCmpOp::Eq, l.clone(), r.clone())),
+        IrCmpOp::Slt => Some(MapExpr::Cmp(IrCmpOp::Sle, r.clone(), l.clone())),
+        IrCmpOp::Sle => Some(MapExpr::Cmp(IrCmpOp::Slt, r.clone(), l.clone())),
+        _ => None,
+    }
+}
+
+/// Shared-arm select folds, the select-split counterpart of the value
+/// tree's short-circuit recovery. if_convert (and hand-written ternaries)
+/// produce nested selects whose arms share a stream: `c ? (c2 ? x : y) : x`
+/// loads `x` twice -- once per path mask -- and the multi-use slot
+/// machinery then homes and reloads both copies. Each of the four
+/// shared-arm shapes is one blendv over two single-use masked leaves:
+///
+/// * `c ? (c2 ? x : y) : y` -> `Select(c && c2, x, y)`
+/// * `c ? (c2 ? x : y) : x` -> `Select(c && !c2, y, x)`
+/// * `c ? x : (c2 ? x : y)` -> `Select(c || c2, x, y)`
+/// * `c ? x : (c2 ? y : x)` -> `Select(c || !c2, x, y)`
+///
+/// Leaf occurrences are matched by stream index (the deduplicated arm
+/// GEP) because the two occurrences always carry different path masks --
+/// exact expression equality can never see the sharing. The merged
+/// leaves re-path to the single fused mask literal, which the load-mask
+/// machinery already lowers (`And`-conjunction plus a XOR-NOT on the
+/// negative side). Non-leaf arms keep the nested tree (fail closed).
+fn try_select_shared_arm_fold(cond: &MapExpr, t: &MapExpr, f: &MapExpr) -> Option<MapExpr> {
+    let repath = |idx: usize, m: &MapExpr, positive: bool| -> MapExpr {
+        MapExpr::LoadMasked(idx, vec![(Box::new(m.clone()), positive)])
+    };
+    if let MapExpr::Select(inner, x, y) = t {
+        if let (Some(xi), Some(yi), Some(fi)) =
+            (map_leaf_stream(x), map_leaf_stream(y), map_leaf_stream(f))
+        {
+            if yi == fi {
+                let m = MapExpr::MaskConj {
+                    is_and: true,
+                    l: Box::new(cond.clone()),
+                    r: inner.clone(),
+                };
+                return Some(MapExpr::Select(
+                    Box::new(m.clone()),
+                    Box::new(repath(xi, &m, true)),
+                    Box::new(repath(fi, &m, false)),
+                ));
+            }
+            if xi == fi {
+                let neg = negate_map_cmp(inner)?;
+                let m = MapExpr::MaskConj {
+                    is_and: true,
+                    l: Box::new(cond.clone()),
+                    r: Box::new(neg),
+                };
+                return Some(MapExpr::Select(
+                    Box::new(m.clone()),
+                    Box::new(repath(yi, &m, true)),
+                    Box::new(repath(fi, &m, false)),
+                ));
+            }
+        }
+    }
+    if let MapExpr::Select(inner, x, y) = f {
+        if let (Some(xi), Some(yi), Some(ti)) =
+            (map_leaf_stream(x), map_leaf_stream(y), map_leaf_stream(t))
+        {
+            if xi == ti {
+                let m = MapExpr::MaskConj {
+                    is_and: false,
+                    l: Box::new(cond.clone()),
+                    r: inner.clone(),
+                };
+                return Some(MapExpr::Select(
+                    Box::new(m.clone()),
+                    Box::new(repath(ti, &m, true)),
+                    Box::new(repath(yi, &m, false)),
+                ));
+            }
+            if yi == ti {
+                let neg = negate_map_cmp(inner)?;
+                let m = MapExpr::MaskConj {
+                    is_and: false,
+                    l: Box::new(cond.clone()),
+                    r: Box::new(neg),
+                };
+                return Some(MapExpr::Select(
+                    Box::new(m.clone()),
+                    Box::new(repath(ti, &m, true)),
+                    Box::new(repath(xi, &m, false)),
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// Parse a select-of-pointer address tree (`c ? x[i] : y[i]` is the single
@@ -11463,6 +11642,9 @@ fn parse_select_ptr_arm(
             if let Some(folded) = try_map_minmax_fold(&cond_expr, &t, &f, elem_ty) {
                 return Some(folded);
             }
+            if let Some(folded) = try_select_shared_arm_fold(&cond_expr, &t, &f) {
+                return Some(folded);
+            }
             Some(MapExpr::Select(
                 Box::new(cond_expr),
                 Box::new(t),
@@ -11470,7 +11652,7 @@ fn parse_select_ptr_arm(
             ))
         }
         _ => {
-            let idx = load_dests.iter().position(|&d| d == origin)?;
+            let idx = arm_stream_index(func, loop_blocks, load_dests, origin)?;
             Some(MapExpr::LoadMasked(idx, path.to_vec()))
         }
     }
@@ -12149,6 +12331,48 @@ fn parse_map_expr(
                         inner_f.clone(),
                     ));
                 }
+                // Shared TRUE arm through the false branch
+                // (`c ? t : (c2 ? x : t)`): `t` wins on `c || !c2`.
+                if is_mask(inner_cond) && is_mask(&cond_expr) && **inner_f == t {
+                    if let Some(neg) = negate_map_cmp(inner_cond) {
+                        return Some(MapExpr::Select(
+                            Box::new(MapExpr::MaskConj {
+                                is_and: false,
+                                l: Box::new(cond_expr),
+                                r: Box::new(neg),
+                            }),
+                            Box::new(t),
+                            inner_t.clone(),
+                        ));
+                    }
+                }
+            }
+            // Shared TRUE arm through the true branch
+            // (`c ? (c2 ? t : x) : t`): `t` wins on `c || !c2`-style
+            // lanes, the fused condition is `c && !c2` for `x`.
+            if let MapExpr::Select(inner_cond, inner_t, inner_f) = &t {
+                if is_mask(inner_cond) && is_mask(&cond_expr) && **inner_t == f {
+                    if let Some(neg) = negate_map_cmp(inner_cond) {
+                        return Some(MapExpr::Select(
+                            Box::new(MapExpr::MaskConj {
+                                is_and: true,
+                                l: Box::new(cond_expr),
+                                r: Box::new(neg),
+                            }),
+                            inner_f.clone(),
+                            Box::new(f),
+                        ));
+                    }
+                }
+            }
+            // Masked-load leaves can never be exactly equal across tree
+            // positions (their path masks encode the position), so the
+            // shared-arm folds above cannot see a shared stream inside the
+            // select-of-pointer lowering. The stream-identity fold merges
+            // those by arm index and re-paths the merged leaves to the
+            // fused mask literal.
+            if let Some(folded) = try_select_shared_arm_fold(&cond_expr, &t, &f) {
+                return Some(folded);
             }
             Some(MapExpr::Select(
                 Box::new(cond_expr),
