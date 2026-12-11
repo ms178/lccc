@@ -427,10 +427,16 @@ impl InlineAsmEmitter for I686Codegen {
             }
             String::new()
         } else {
-            // Prefer GP registers that are NOT live RA homes (`esi/edi/ebx`) first;
-            // only touch RA-assigned callee-saved registers on a second pass if
-            // all unallocated candidates are excluded (note that `collect_inline_asm_callee_saved_i686`
-            // already withholds `esi/edi/ebx` from RA whenever scratch demand > avail).
+            // The pool is caller-saved first (`ecx`, `edx`, `eax`) and then
+            // callee-saved (`esi`, `edi`, `ebx`), so a statement that fits in
+            // three registers obliges the prologue to save nothing.
+            //
+            // Within each half the walk prefers a register that is NOT a live
+            // RA home, and only touches an RA-assigned callee-saved register
+            // on a second pass if every unallocated candidate is excluded
+            // (note that `collect_inline_asm_callee_saved_i686` already
+            // withholds the callee-saved half from RA whenever the scratch
+            // demand exceeds the caller-saved prefix).
             // The pool is shared with the two functions that predict this
             // walk for the prologue (`stack_layout::inline_asm`): which
             // callee-saved register has to be saved depends on its order.
