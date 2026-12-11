@@ -1532,7 +1532,7 @@ impl X86Codegen {
 impl X86Codegen {
     /// EVEX-512 arm group (split out of `emit_simd_op` to keep the
     /// dispatch readable and under the audit-census size ratchet).
-    fn emit_evex_512_dispatch(
+    fn emit_evex_512_packed(
         &mut self,
         dptr: &Value,
         op: &IntrinsicOp,
@@ -1804,6 +1804,20 @@ impl X86Codegen {
                 self.emit_evex_binary_512(dptr, args, "vpunpckhqdq", false);
                 true
             }
+            _ => return None,
+        })
+    }
+
+    /// Pack/unpack, abs/popcnt, shifts-by-imm, shuffles, align, ternary and
+    /// vpclmul 512-bit ops.
+    fn emit_evex_512_lane(
+        &mut self,
+        dptr: &Value,
+        op: &IntrinsicOp,
+        args: &[Operand],
+    ) -> Option<bool> {
+        use IntrinsicOp::*;
+        Some(match op {
             Packsswb512 => {
                 self.emit_evex_binary_512(dptr, args, "vpacksswb", false);
                 true
@@ -1927,6 +1941,19 @@ impl X86Codegen {
             }
             _ => return None,
         })
+    }
+
+    /// Dispatch for the generic-SIMD 512-bit IntrinsicOps: packed-integer
+    /// ops first, then lane/ternary ops. `None` means "not a 512-bit op"
+    /// and the caller falls through to the SSE/AVX emitters.
+    fn emit_evex_512_dispatch(
+        &mut self,
+        dptr: &Value,
+        op: &IntrinsicOp,
+        args: &[Operand],
+    ) -> Option<bool> {
+        self.emit_evex_512_packed(dptr, op, args)
+            .or_else(|| self.emit_evex_512_lane(dptr, op, args))
     }
 }
 
