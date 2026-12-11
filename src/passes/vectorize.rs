@@ -40700,6 +40700,7 @@ mod map_expr_interpreter_tests {
                 let (a, b) = (eval_packed(l, lanes, bits), eval_packed(r, lanes, bits));
                 if *is_and { a & b } else { a | b }
             }
+            MapExpr::Not(x) => !eval_packed(x, lanes, bits),
             MapExpr::Select(c, t, f) => {
                 if eval_packed(c, lanes, bits) != 0 {
                     eval_packed(t, lanes, bits)
@@ -40783,6 +40784,7 @@ mod map_expr_interpreter_tests {
                 let (a, b) = (eval_mirror(l, lanes, bits), eval_mirror(r, lanes, bits));
                 if *is_and { a & b } else { a | b }
             }
+            MapExpr::Not(x) => eval_mirror(x, lanes, bits) ^ 1,
             MapExpr::Select(c, t, f) => {
                 if eval_mirror(c, lanes, bits) != 0 {
                     eval_mirror(t, lanes, bits)
@@ -40811,12 +40813,16 @@ mod map_expr_interpreter_tests {
     /// 0/1-vs-all-ones asymmetry unobservable.
     fn masks_only_in_conditions(e: &MapExpr) -> bool {
         fn is_mask(e: &MapExpr) -> bool {
-            matches!(e, MapExpr::Cmp(..) | MapExpr::MaskConj { .. })
+            matches!(
+                e,
+                MapExpr::Cmp(..) | MapExpr::MaskConj { .. } | MapExpr::Not(_)
+            )
         }
         fn cond_ok(e: &MapExpr) -> bool {
             match e {
                 MapExpr::Cmp(_, l, r) => !is_mask(l) && !is_mask(r) && walk(l) && walk(r),
                 MapExpr::MaskConj { l, r, .. } => cond_ok(l) && cond_ok(r),
+                MapExpr::Not(x) => cond_ok(x),
                 _ => false,
             }
         }
@@ -40830,7 +40836,7 @@ mod map_expr_interpreter_tests {
                 MapExpr::Select(c, t, f) => {
                     cond_ok(c) && !is_mask(t) && !is_mask(f) && walk(t) && walk(f)
                 }
-                MapExpr::Cmp(..) | MapExpr::MaskConj { .. } => cond_ok(e),
+                MapExpr::Cmp(..) | MapExpr::MaskConj { .. } | MapExpr::Not(_) => cond_ok(e),
                 MapExpr::Sqrt(x) | MapExpr::Round(_, x) | MapExpr::FpNeg(x) => walk(x),
                 // Masked select arms are outside the count-tree grammar this
                 // walker validates; fail closed.
