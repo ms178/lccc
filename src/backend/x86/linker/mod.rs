@@ -14,7 +14,6 @@
 //! - `link`: Orchestration - `link_builtin` and `link_shared` entry points
 //! - `emit_exec`: Executable emission (both static and dynamic)
 //! - `emit_shared`: Shared library (.so) emission
-
 #[allow(dead_code)]
 pub mod elf;
 mod emit_exec;
@@ -25,19 +24,16 @@ pub mod icf;
 mod input;
 mod layout_plan;
 mod link;
-mod parallel_reloc;
 mod plt_got;
 pub mod reloc_field;
 pub mod types;
 pub use icf::parse_icf_mode;
-
 // NOTE: `link_builtin`/`link_shared` must stay exported under the
 // `gcc_linker` feature: the standalone `lccc-ld` driver (src/linker_entry.rs)
 // links with the built-in ELF linker regardless of which link path the
 // *compiler* driver uses.  Gating these re-exports on
 // `not(feature = "gcc_linker")` breaks `cargo build --features gcc_linker`.
 pub use link::link_builtin;
-
 /// Self-contained input loader for the standalone `lccc-ld` driver.
 ///
 /// Loads a mix of .o files and .a archives with --start-group semantics over
@@ -67,7 +63,6 @@ pub fn load_inputs_for_ld(
     *out = objects.into_vec();
     result
 }
-
 fn load_inputs_into(
     inputs: &[(String, bool)],
     objects: &mut crate::backend::linker_common::ObjectSet,
