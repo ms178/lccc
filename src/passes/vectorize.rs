@@ -7421,6 +7421,12 @@ enum MapExpr {
     /// lane-exact and the vector body's memory touch set is a subset of the
     /// scalar loop's (masked-off lanes never fault).
     LoadMasked(usize, Vec<(Box<MapExpr>, bool)>),
+    /// Lane-mask bitwise negation (`dest[i] = !mask[i]`, the all-ones XOR).
+    /// Predicate-flip rewrites (`a < b` negated to `b <= a`) are NOT
+    /// lane-exact on unordered FP compares: `!(a > 0)` is true for NaN but
+    /// `a <= 0` is false. Fused select conditions that need `!c2` must use
+    /// this node so the mask value is negated, not the predicate.
+    Not(Box<MapExpr>),
     /// Loop-invariant scalar operand (broadcast in the preheader).
     Invariant(Operand),
     /// Binary operation; `ty` was checked to equal the element type.
@@ -7531,6 +7537,7 @@ impl MapExpr {
             MapExpr::Select(c, t, f) => 1 + c.node_count() + t.node_count() + f.node_count(),
             MapExpr::MinMax { l, r, .. } => 1 + l.node_count() + r.node_count(),
             MapExpr::MaskConj { l, r, .. } => 1 + l.node_count() + r.node_count(),
+            MapExpr::Not(x) => 1 + x.node_count(),
             MapExpr::Fma { l, r, a, .. } => 1 + l.node_count() + r.node_count() + a.node_count(),
         }
     }
@@ -7555,6 +7562,7 @@ impl MapExpr {
             MapExpr::Select(c, t, f) => 1 + c.unroll_cost() + t.unroll_cost() + f.unroll_cost(),
             MapExpr::MinMax { l, r, .. } => 1 + l.unroll_cost() + r.unroll_cost(),
             MapExpr::MaskConj { l, r, .. } => 1 + l.unroll_cost() + r.unroll_cost(),
+            MapExpr::Not(x) => 1 + x.unroll_cost(),
             MapExpr::Fma { l, r, a, .. } => 1 + l.unroll_cost() + r.unroll_cost() + a.unroll_cost(),
         }
     }
@@ -7959,6 +7967,19 @@ impl<'a> MapEmitCtx<'a> {
         match expr {
             MapExpr::Load(stream) => self.stream_load_emit(*stream, None),
             MapExpr::LoadMasked(stream, path) => self.stream_load_emit(*stream, Some(path)),
+            MapExpr::Not(x) => {
+                let mv = self.emit(x)?;
+                let ones = self.mask_all_ones()?;
+                let xor_op = (self.bin_op)(&IrBinOp::Xor)?;
+                let dest = self.fresh();
+                self.vec_insts.push(Instruction::Intrinsic {
+                    dest: Some(dest),
+                    op: xor_op,
+                    dest_ptr: None,
+                    args: vec![Operand::Value(mv), ones],
+                });
+                Some(dest)
+            }
             MapExpr::Invariant(operand) => {
                 // Broadcasts live in the PREHEADER so they are hoisted out
                 // of the packed loop (register-allocated once).  Unrolled
@@ -11453,18 +11474,15 @@ fn try_map_minmax_fold(
     }
 }
 
-/// Negated form of a normalized compare mask, rewritten back into the
-/// EQ/LT/LE/NE immediate subset the packed compare emitters accept
-/// (`a >= b` enters as `b <= a`). `None` outside the subset (fail closed).
-fn negate_map_cmp(expr: &MapExpr) -> Option<MapExpr> {
-    let MapExpr::Cmp(op, l, r) = expr else {
-        return None;
-    };
-    match op {
-        IrCmpOp::Eq => Some(MapExpr::Cmp(IrCmpOp::Ne, l.clone(), r.clone())),
-        IrCmpOp::Ne => Some(MapExpr::Cmp(IrCmpOp::Eq, l.clone(), r.clone())),
-        IrCmpOp::Slt => Some(MapExpr::Cmp(IrCmpOp::Sle, r.clone(), l.clone())),
-        IrCmpOp::Sle => Some(MapExpr::Cmp(IrCmpOp::Slt, r.clone(), l.clone())),
+/// Lane-exact negation of a mask expression: the bitwise NOT of the mask
+/// VALUE, never a predicate flip (a predicate flip rewrites `!(a > 0)` to
+/// `a <= 0`, which differs on unordered FP lanes -- NaN must negate to
+/// true). `None` for non-mask expressions (fail closed).
+fn negate_map_mask(expr: &MapExpr) -> Option<MapExpr> {
+    match expr {
+        MapExpr::Cmp(..) | MapExpr::MaskConj { .. } | MapExpr::Not(_) => {
+            Some(MapExpr::Not(Box::new(expr.clone())))
+        }
         _ => None,
     }
 }
@@ -11508,7 +11526,7 @@ fn try_select_shared_arm_fold(cond: &MapExpr, t: &MapExpr, f: &MapExpr) -> Optio
                 ));
             }
             if xi == fi {
-                let neg = negate_map_cmp(inner)?;
+                let neg = negate_map_mask(inner)?;
                 let m = MapExpr::MaskConj {
                     is_and: true,
                     l: Box::new(cond.clone()),
@@ -11539,7 +11557,7 @@ fn try_select_shared_arm_fold(cond: &MapExpr, t: &MapExpr, f: &MapExpr) -> Optio
                 ));
             }
             if yi == ti {
-                let neg = negate_map_cmp(inner)?;
+                let neg = negate_map_mask(inner)?;
                 let m = MapExpr::MaskConj {
                     is_and: false,
                     l: Box::new(cond.clone()),
@@ -12305,7 +12323,7 @@ fn parse_map_expr(
             // Hand-written selects with the same shared-arm shape are
             // semantically identical, so the fold needs no provenance check.
             let is_mask =
-                |e: &MapExpr| matches!(e, MapExpr::Cmp(_, _, _) | MapExpr::MaskConj { .. });
+                |e: &MapExpr| matches!(e, MapExpr::Cmp(_, _, _) | MapExpr::MaskConj { .. } | MapExpr::Not(_));
             if let MapExpr::Select(inner_cond, inner_t, inner_f) = &t {
                 if is_mask(inner_cond) && is_mask(&cond_expr) && **inner_f == f {
                     return Some(MapExpr::Select(
@@ -12334,7 +12352,7 @@ fn parse_map_expr(
                 // Shared TRUE arm through the false branch
                 // (`c ? t : (c2 ? x : t)`): `t` wins on `c || !c2`.
                 if is_mask(inner_cond) && is_mask(&cond_expr) && **inner_f == t {
-                    if let Some(neg) = negate_map_cmp(inner_cond) {
+                    if let Some(neg) = negate_map_mask(inner_cond) {
                         return Some(MapExpr::Select(
                             Box::new(MapExpr::MaskConj {
                                 is_and: false,
@@ -12352,7 +12370,7 @@ fn parse_map_expr(
             // lanes, the fused condition is `c && !c2` for `x`.
             if let MapExpr::Select(inner_cond, inner_t, inner_f) = &t {
                 if is_mask(inner_cond) && is_mask(&cond_expr) && **inner_t == f {
-                    if let Some(neg) = negate_map_cmp(inner_cond) {
+                    if let Some(neg) = negate_map_mask(inner_cond) {
                         return Some(MapExpr::Select(
                             Box::new(MapExpr::MaskConj {
                                 is_and: true,
@@ -12499,7 +12517,7 @@ fn parse_map_operand(
 /// non-0/1 constant, arithmetic — fails closed.
 fn is_scalar_zero_one_tree(expr: &MapExpr) -> bool {
     match expr {
-        MapExpr::Cmp(..) | MapExpr::MaskConj { .. } => true,
+        MapExpr::Cmp(..) | MapExpr::MaskConj { .. } | MapExpr::Not(_) => true,
         MapExpr::Select(_c, t, f) => is_scalar_zero_one_tree(t) && is_scalar_zero_one_tree(f),
         MapExpr::BinOp(op, l, r) => {
             matches!(op, IrBinOp::And | IrBinOp::Or)
@@ -12643,6 +12661,7 @@ fn byte_sum_width(force_sse2: bool) -> Option<ByteSumWidth> {
 /// emitter refuses it), so it declines here rather than half-way through.
 fn byte_value_tree_is_lane_exact(expr: &MapExpr) -> bool {
     match expr {
+        MapExpr::Not(_) => false,
         MapExpr::Load(_) | MapExpr::Invariant(_) => true,
         MapExpr::BinOp(op, l, r) => {
             matches!(
@@ -12671,7 +12690,7 @@ fn byte_value_tree_is_lane_exact(expr: &MapExpr) -> bool {
 /// packed lanes yields exactly 255 times the scalar count.
 fn packed_is_lane_mask(expr: &MapExpr) -> bool {
     match expr {
-        MapExpr::Cmp(..) | MapExpr::MaskConj { .. } => true,
+        MapExpr::Cmp(..) | MapExpr::MaskConj { .. } | MapExpr::Not(_) => true,
         MapExpr::BinOp(IrBinOp::And | IrBinOp::Or, l, r) => {
             packed_is_lane_mask(l) && packed_is_lane_mask(r)
         }
@@ -14955,9 +14974,10 @@ fn emit_scalar_count_tree(
     next_val_id: &mut u32,
 ) -> Option<Operand> {
     match expr {
-        // Boolean count trees never contain a fused FMA, an FP sign flip or
-        // a masked load; failing closed keeps a grammar extension from
-        // silently mis-mirroring.
+        // Boolean count trees never contain a fused FMA, an FP sign flip, a
+        // mask negation or a masked load; failing closed keeps a grammar
+        // extension from silently mis-mirroring.
+        MapExpr::Not(_) => None,
         MapExpr::Fma { .. } | MapExpr::FpNeg(_) | MapExpr::LoadMasked(..) => return None,
         MapExpr::Load(stream) => {
             let gep = {
@@ -17464,6 +17484,21 @@ fn map_tree_ops_available(
                     )
                 })
         }
+        MapExpr::Not(x) => {
+            // Mask negation lowers through the same packed bitwise-xor row
+            // of the bin_op table as the sign flip.
+            bin_op(&IrBinOp::Xor).is_some()
+                && map_tree_ops_available(
+                    x,
+                    bin_op,
+                    sqrt_op,
+                    cmp_op,
+                    minmax_op,
+                    blendv_op,
+                    builtin_fma_op,
+                    mask_load_op,
+                )
+        }
         MapExpr::FpNeg(x) => {
             // The sign flip lowers through the same packed bitwise-xor row
             // of the bin_op table.
@@ -18257,7 +18292,8 @@ fn compose_conj_window(
 fn fold_unsigned_range_masks(expr: &MapExpr, bits: u32) -> MapExpr {
     match expr {
         // Select-path masks are outside this folder's unsigned-range domain;
-        // rebuild unchanged.
+        // rebuild unchanged (a nested mask negation recurses).
+        MapExpr::Not(x) => MapExpr::Not(Box::new(fold_unsigned_range_masks(x, bits))),
         MapExpr::LoadMasked(i, path) => MapExpr::LoadMasked(*i, path.clone()),
         MapExpr::Fma {
             l,
@@ -19482,7 +19518,9 @@ fn parse_byte_map_operand(
 fn strength_reduce_mask_select(expr: &MapExpr) -> MapExpr {
     let rebuilt = match expr {
         // Masked-load leaves belong to select-map arms, not to the
-        // mask-select count trees this reduction serves; rebuild unchanged.
+        // mask-select count trees this reduction serves; rebuild unchanged
+        // (a nested mask negation recurses).
+        MapExpr::Not(x) => MapExpr::Not(Box::new(strength_reduce_mask_select(x))),
         MapExpr::LoadMasked(i, path) => MapExpr::LoadMasked(*i, path.clone()),
         MapExpr::Fma {
             l,
@@ -19570,6 +19608,7 @@ fn strength_reduce_mask_select(expr: &MapExpr) -> MapExpr {
 
 fn expr_uses_stream(expr: &MapExpr, stream: usize) -> bool {
     match expr {
+        MapExpr::Not(x) => expr_uses_stream(x, stream),
         MapExpr::Load(i) => *i == stream,
         MapExpr::LoadMasked(i, path) => {
             *i == stream || path.iter().any(|(m, _)| expr_uses_stream(m, stream))
@@ -37155,6 +37194,31 @@ fn emit_map_scalar_tree(
                 op: if *is_and { IrBinOp::And } else { IrBinOp::Or },
                 lhs: Operand::Value(lv),
                 rhs: Operand::Value(rv),
+                ty: IrType::I32,
+            });
+            Some(Operand::Value(dest))
+        }
+        MapExpr::Not(x) => {
+            // Scalar mask negation: `xor(v, 1)` on the clean setcc 0/1
+            // value (see the MaskConj mirror for the width argument).
+            let inner = emit_map_scalar_tree(
+                x,
+                src_bases,
+                pattern,
+                byte_offset,
+                remainder_insts,
+                next_val_id,
+            )?;
+            let dest = {
+                let v = Value(*next_val_id);
+                *next_val_id += 1;
+                v
+            };
+            remainder_insts.push(Instruction::BinOp {
+                dest,
+                op: IrBinOp::Xor,
+                lhs: inner,
+                rhs: Operand::Const(IrConst::I32(1)),
                 ty: IrType::I32,
             });
             Some(Operand::Value(dest))

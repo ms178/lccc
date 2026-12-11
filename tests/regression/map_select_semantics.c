@@ -51,6 +51,39 @@ void ksel_u32(const unsigned *a, const unsigned *b, const unsigned *x,
         out[i] = (a[i] < b[i]) ? x[i] : y[i];
 }
 
+/* Shared-arm folds: `c ? (c2 ? x : y) : y` and its three siblings share
+ * one stream between two tree positions. The fold merges the shared
+ * stream into ONE masked load under the fused mask literal; these four
+ * kernels pin the exact lane semantics of every shape. */
+__attribute__((noinline))
+void kshare_a(const float *a, const float *b, const float *x,
+              const float *y, float *out, int n)
+{
+    for (int i = 0; i < n; i++)
+        out[i] = (a[i] < b[i]) ? ((a[i] > 0.0f) ? x[i] : y[i]) : y[i];
+}
+__attribute__((noinline))
+void kshare_b(const float *a, const float *b, const float *x,
+              const float *y, float *out, int n)
+{
+    for (int i = 0; i < n; i++)
+        out[i] = (a[i] < b[i]) ? ((a[i] > 0.0f) ? x[i] : y[i]) : x[i];
+}
+__attribute__((noinline))
+void kshare_c(const float *a, const float *b, const float *x,
+              const float *y, float *out, int n)
+{
+    for (int i = 0; i < n; i++)
+        out[i] = (a[i] < b[i]) ? x[i] : ((a[i] > 0.0f) ? x[i] : y[i]);
+}
+__attribute__((noinline))
+void kshare_d(const float *a, const float *b, const float *x,
+              const float *y, float *out, int n)
+{
+    for (int i = 0; i < n; i++)
+        out[i] = (a[i] < b[i]) ? x[i] : ((a[i] > 0.0f) ? y[i] : x[i]);
+}
+
 /* Bit-exact reference: single-dereference scalar semantics. */
 static void ref_sel_lt(void)
 {
@@ -141,6 +174,28 @@ int main(void)
     ref_sel_u32();
     ksel_u32(ua, ub, ux, uy, uout, N);
     CHECK(memcmp(uout, uref, sizeof(uout)) == 0);
+
+    /* Shared-arm folds, one check per shape (reference recomputed
+     * immediately before each comparison). */
+    for (int i = 0; i < N; i++)
+        ref[i] = (a[i] < b[i]) ? ((a[i] > 0.0f) ? x[i] : y[i]) : y[i];
+    kshare_a(a, b, x, y, out, N);
+    CHECK(same_bits(out, ref, N));
+
+    for (int i = 0; i < N; i++)
+        ref[i] = (a[i] < b[i]) ? ((a[i] > 0.0f) ? x[i] : y[i]) : x[i];
+    kshare_b(a, b, x, y, out, N);
+    CHECK(same_bits(out, ref, N));
+
+    for (int i = 0; i < N; i++)
+        ref[i] = (a[i] < b[i]) ? x[i] : ((a[i] > 0.0f) ? x[i] : y[i]);
+    kshare_c(a, b, x, y, out, N);
+    CHECK(same_bits(out, ref, N));
+
+    for (int i = 0; i < N; i++)
+        ref[i] = (a[i] < b[i]) ? x[i] : ((a[i] > 0.0f) ? y[i] : x[i]);
+    kshare_d(a, b, x, y, out, N);
+    CHECK(same_bits(out, ref, N));
 
     /* Constant-trip in-place forms (the fast total-stream path). */
     ref_sel_lt();

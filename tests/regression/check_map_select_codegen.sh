@@ -47,6 +47,34 @@ void k_param(const float *pa, const float *pb, const float *px,
         po[i] = (pa[i] < pb[i]) ? px[i] : py[i];
 }
 __attribute__((noinline))
+void kshare_a(const float *pa, const float *pb, const float *px,
+              const float *py, float *po, int n)
+{
+    for (int i = 0; i < n; i++)
+        po[i] = (pa[i] < pb[i]) ? ((pa[i] > 0.0f) ? px[i] : py[i]) : py[i];
+}
+__attribute__((noinline))
+void kshare_b(const float *pa, const float *pb, const float *px,
+              const float *py, float *po, int n)
+{
+    for (int i = 0; i < n; i++)
+        po[i] = (pa[i] < pb[i]) ? ((pa[i] > 0.0f) ? px[i] : py[i]) : px[i];
+}
+__attribute__((noinline))
+void kshare_c(const float *pa, const float *pb, const float *px,
+              const float *py, float *po, int n)
+{
+    for (int i = 0; i < n; i++)
+        po[i] = (pa[i] < pb[i]) ? px[i] : ((pa[i] > 0.0f) ? px[i] : py[i]);
+}
+__attribute__((noinline))
+void kshare_d(const float *pa, const float *pb, const float *px,
+              const float *py, float *po, int n)
+{
+    for (int i = 0; i < n; i++)
+        po[i] = (pa[i] < pb[i]) ? px[i] : ((pa[i] > 0.0f) ? py[i] : px[i]);
+}
+__attribute__((noinline))
 void k_min(void)
 {
     for (int i = 0; i < 262144; i++)
@@ -101,6 +129,17 @@ echo "ok min/max idiom (vminps/vmaxps)"
 c_mask=$(count_op k_chain vmaskmovps)
 [ "$c_mask" -ge 3 ] || fail "k_chain: expected >=3 masked arm loads, got $c_mask"
 echo "ok chained select (vmaskmovps x$c_mask)"
+
+# ---- 5b. shared-arm folds: one masked load per arm, one blendv --------
+for k in kshare_a kshare_b kshare_c kshare_d; do
+    n_mask=$(count_op "$k" vmaskmovps)
+    n_blend=$(count_op "$k" vblendvps)
+    [ "$n_mask" -eq 2 ] \
+        || fail "$k: shared-arm fold must load two arms once each (got $n_mask masked loads)"
+    [ "$n_blend" -eq 1 ] \
+        || fail "$k: shared-arm fold must be one blendv (got $n_blend)"
+done
+echo "ok shared-arm folds (2 masked loads + 1 blendv each)"
 
 # ---- 6. kill switch keeps everything scalar -----------------------------
 CCC_NO_MAP_VEC=1 "$CCC" -O3 -march=native -mno-avx2 "$tmp/k.c" -o "$tmp/k_noavx" \
