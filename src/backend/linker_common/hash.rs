@@ -178,9 +178,11 @@ pub fn build_gnu_bloom(hashes: &[u32], params: &GnuHashParams, class_bits: u32) 
 /// Return the stable `.gnu.hash` bucket order of `hashes` as a permutation.
 ///
 /// `out[new_i]` is the old index that belongs at position `new_i`.  This is the
-/// same counting sort as [`sort_gnu_hash_buckets`] without the reorder, for
-/// callers that need to place *other* vectors (or a caller-owned name table)
-/// by the same mapping.  Stability and the bucket rule are described there.
+/// same bucket rule and the same stability as [`sort_gnu_hash_buckets`], for
+/// callers that must place vectors they own (the i686 and RISC-V hash builders
+/// reorder `.dynsym` through this mapping and then read their own name table by
+/// it).  [`sort_gnu_hash_buckets`] does *not* call this: it scatters in one
+/// pass, so it never materialises the 8-byte-per-symbol permutation below.
 ///
 /// The result is a permutation of `0..hashes.len()`, so a caller that indexes
 /// its own parallel arrays with it can never read out of bounds.
@@ -244,20 +246,48 @@ pub fn gnu_hash_bucket_order(hashes: &[u32], nbuckets: u32) -> Vec<usize> {
 /// because a cursor can never leave its own bucket's run.
 pub fn sort_gnu_hash_buckets(names: &mut [String], hashes: &mut [u32], nbuckets: u32) {
     assert_eq!(names.len(), hashes.len(), "parallel slices must agree");
-    let order = gnu_hash_bucket_order(hashes, nbuckets);
-    // `order` is a permutation, so neither buffer may be overwritten while it
-    // is still being read: a caller-visible rename at `dst` could clobber a
-    // slot that a later index has not read yet.  Both are snapshotted first.
-    // `mem::take` moves each name out and leaves `String::new()` behind -- a
-    // null pointer with no allocation -- so the snapshot is a vector of
-    // header-sized moves rather than a byte copy per name, and `hashes` is
-    // copied at 4 bytes per symbol, cheaper than recovering the source order
-    // from permutation cycles.
+    assert!(nbuckets > 0, "a bucket table needs at least one bucket");
+    let nb = nbuckets as usize;
+    let len = names.len();
+
+    // Histogram at index+1 so the prefix sum below turns it into start offsets.
+    let mut counts = vec![0u32; nb + 1];
+    for &h in hashes.iter() {
+        counts[(h % nbuckets) as usize + 1] += 1;
+    }
+    for i in 0..nb {
+        counts[i + 1] += counts[i];
+    }
+    debug_assert_eq!(len, counts[nb] as usize);
+
+    // Both inputs are snapshotted before the scatter, because a scatter into
+    // `dst` may write a slot that a later `old_i` has not read yet.  This is
+    // not hypothetical: with `nbuckets = n / 4` the runs are dense and short,
+    // so a forward in-place scatter collides routinely.
+    //
+    //   * `mem::take` per name moves the `String` out and leaves
+    //     `String::new()` (a null pointer, no allocation) behind, so the
+    //     snapshot moves header-sized values and never copies name bytes.
+    //   * `hashes` is copied at 4 bytes per symbol.  Cheaper than recovering
+    //     the source order from permutation cycles, and cheaper than the
+    //     8-byte-per-symbol `order` vector that a two-pass split would need.
+    //
+    // One pass does both, because the bucket key and the destination of
+    // symbol `old_i` do not depend on any other write: counting-sort stability
+    // comes from reading the input in order, not from a separate order array.
+    // `names_before` is read with `mem::take` at `old_i`, so it must stay
+    // mutable; `hashes_before` is only read and is returned to its caller.
     let mut names_before: Vec<String> = names.iter_mut().map(std::mem::take).collect();
     let hashes_before = hashes.to_vec();
-    for (new_i, &old_i) in order.iter().enumerate() {
-        names[new_i] = std::mem::take(&mut names_before[old_i]);
-        hashes[new_i] = hashes_before[old_i];
+    debug_assert_eq!(len, hashes_before.len());
+    for old_i in 0..len {
+        let h = hashes_before[old_i];
+        let b = (h % nbuckets) as usize;
+        let dst = counts[b] as usize;
+        counts[b] += 1;
+        debug_assert!(dst < len);
+        names[dst] = std::mem::take(&mut names_before[old_i]);
+        hashes[dst] = h;
     }
 }
 

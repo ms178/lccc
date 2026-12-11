@@ -248,3 +248,83 @@ half-done):
   notion of the other census configurations (`-shared`, `-static`,
   `-r`), and it does not record phase-level splits the way `LCCC_LD_TIME=1`
   does — so "which phase regressed" still needs a callgrind run.
+
+## Session 3: the counting sort, its bug, and what the oracle was hiding
+
+PR #1267 shipped the `.gnu.hash` bucket counting sort and PR #1269 finished it.
+Both are worth reading as a case study in *measuring the right thing*, because
+three separate instruments lied in the same direction.
+
+### 1. The counting sort dropped its own output vector
+
+`std::mem::take(&mut hashed_sym_hashes)` emptied the vector, and the scatter then
+wrote `hashed_sym_hashes[dst] = h` **into the empty vector**. Every link with at
+least one hashed export panicked (`index out of bounds: the len is 0 but the
+index is 0`, `emit_exec.rs:592`). CI caught it; the local run did not, because
+`target/fastbuild/lccc` was 25 minutes older than the source and every "local
+repro passes" result was measured against a binary that predated the change.
+
+**Rule:** after touching the linker, check `ls -l` on the binary before
+believing a local pass. A stale `target/` is invisible and it makes every
+subsequent measurement meaningless.
+
+**Rule:** `mem::take` on a slice does not compile, so the fixed signature
+(`&mut [String]`, `&mut [u32]`) makes the whole class of "took the input, then
+indexed it" unrepresentable. Prefer the signature that forbids the bug.
+
+### 2. The unit test was a copy of the bug, so it passed
+
+`gnu_hash_bucket_tests::counting_sort_reproduces_a_stable_bucket_sort_exactly`
+re-implemented the algorithm *next to* the algorithm and compared the copy to a
+reference. It exercised nothing the linker runs and it passed while the shipped
+code panicked on every non-empty input.
+
+The tests now live in `linker_common::hash` and call the shipped functions. Three
+of them (`bucket_order_matches_a_stable_sort_exactly`,
+`every_name_keeps_its_own_hash`, `produced_order_is_non_decreasing_by_bucket`)
+fail against a forward in-place scatter and pass against the shipped code --
+mutation-checked, which is the only thing that distinguishes a test from a
+comment.
+
+### 3. The oracle rejected correct tables (three ways)
+
+`tests/linker/check_dyn_hash.py` is the independent ld.so walk. It had three
+defects, each of which made it report a **correct** table as broken:
+
+* it checked every `.dynsym` entry, but glibc starts each walk at `symidx`, so
+  unhashed entries below it always "failed" -- GCC 16.2's own `-shared` output
+  failed the same way, which is how the defect was proven;
+* it hardcoded `Elf64_Sym`'s 24-byte stride, so ELF32 died with
+  `ValueError: subsection not found` before checking anything;
+* it hardcoded 64-bit bloom words and `% 64` probes; ELF32 uses 32-bit words.
+
+After the fix all four backends resolve 46 dynsyms, and zeroed buckets, a
+truncated chain and a cleared bloom word are each still rejected (proven by
+`tests/linker/test_check_dyn_hash.py`, 6 compiler-free tests, 3 of which fail
+against the old oracle).
+
+### 4. Measurements that went the *other* way
+
+* **Sharing the sort across backends is byte-identical.** Six call sites
+  (x86-64 `-pie`, x86-64 `-shared`, arm `emit_shared`/`emit_dynamic`, riscv
+  `emit_shared`/dynamic, i686) now run one counting sort. With a fixed
+  `-soname` (so the artifact does not depend on the output filename), x86-64,
+  aarch64, riscv64 and i686 all produce byte-identical images before and after.
+  The first comparison *looked* like a reorder and was really a two-byte SONAME
+  length difference from the output filename -- compare artifacts built with the
+  same `-soname`, or you will chase a phantom.
+* **Removing three clones per export in x86-64 `-shared`.** `emit_shared` cloned
+  every name into the undef/defined halves, cloned both halves back into
+  `dyn_sym_names`, and cloned again inside the sort. A 2 000-export `-shared`
+  link: **26 315 488 Ir -> 23 135 204 Ir (-3 180 284, -12.1 %)**, byte-identical.
+* **Pre-sizing `globals` from the inputs' symbol counts REGRESSED.**
+  `globals.reserve(sum(obj.symbols.len()))` looked free and cost
+  **+19 568 556 Ir (+1.8 %)** on the 102-object corpus, byte-identical output.
+  The per-object `reserve` inside `register_symbols` is already the better
+  trade; the sum over-estimates and pays for a table it never fills. Reverted,
+  and not worth retrying.
+* **`GlobalSymbol` is 136 bytes.** Measured, not guessed. That is why map
+  traffic dominates: every `insert`/`get_mut` probe moves 136 bytes, and
+  `HashMap<String, _>::insert` is 3.4 % + 1.9 % of the link on its own. Shrinking
+  the struct (`from_lib`/`version` are `Option<String>`, 24 bytes each) is the
+  single largest remaining structural win, but it touches ~54 signatures.
