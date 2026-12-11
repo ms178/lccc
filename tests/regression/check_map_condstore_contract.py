@@ -8,8 +8,10 @@ compiler and pins the lane-dilated touch-set contract end to end:
   2. all-true writes every lane; &&/|| guard chains match the scalar
      short-circuit semantics bit for bit;
   3. I32 and F64 lanes are bit-exact;
-  4. odd tails (trips the packed width does not divide) stay exact — v1
-     declines those loops to scalar and the results must not move;
+  4. odd tails (trips the packed width does not divide) and runtime trips
+     vectorize through the quotient+tail admission — map_condstore_dyn_semantics.c
+     pins the tail sweep, the short-value-object fault contract and the
+     distance-zero alias shapes end to end;
   5. an all-false guard over a READ-ONLY destination page neither faults
      nor writes (any widened store — including a merge load-back — would
      SIGSEGV there; the "ok G ro-page" marker proves the process lived);
@@ -101,6 +103,49 @@ def main() -> int:
             sys.stdout.write(r.stdout)
             return 1
         print("ok kill-switch scalar run matches")
+
+        # ---- dynamic-trip suite (the quotient+tail admission) ----
+        DYN = "tests/regression/map_condstore_dyn_semantics.c"
+        if not os.path.exists(DYN):
+            print(f"FAIL: missing {DYN}")
+            return 1
+        dy = os.path.join(tmp, "dyn")
+        r = run([CCC, "-O2", "-mavx2", "-mfma", DYN, "-o", dy])
+        if r.returncode != 0:
+            print("FAIL: compile (dyn)")
+            print(r.stderr)
+            return 1
+        dump = run(["objdump", "-d", dy])
+        required_dyn = ["k_f32", "k_i32", "k_f64", "k_and", "k_or", "k_ro"]
+        missing = [k for k in required_dyn if not symbol_has(dump.stdout, k, "maskmov")]
+        if missing:
+            print(f"FAIL: dyn kernels without vmaskmov* (vacuous pins): {missing}")
+            return 1
+        print("ok vmaskmov present in every dynamic kernel")
+        r = run([dy])
+        sys.stdout.write(r.stdout)
+        if r.returncode != 0 or "ok condstore-dyn" not in r.stdout:
+            print("FAIL: dyn semantics run")
+            return 1
+        dys = os.path.join(tmp, "dyn_scalar")
+        r = run(
+            [CCC, "-O2", "-mavx2", "-mfma", DYN, "-o", dys],
+            env={**os.environ, "CCC_DISABLE_PASSES": "vectorize"},
+        )
+        if r.returncode != 0:
+            print("FAIL: compile (dyn kill switch)")
+            print(r.stderr)
+            return 1
+        dump = run(["objdump", "-d", dys])
+        if "vmaskmov" in dump.stdout or "vpmaskmov" in dump.stdout:
+            print("FAIL: dyn kill-switch binary still carries masked stores")
+            return 1
+        r = run([dys])
+        if r.returncode != 0 or "ok condstore-dyn" not in r.stdout:
+            print("FAIL: dyn scalar run")
+            sys.stdout.write(r.stdout)
+            return 1
+        print("ok dyn kill-switch scalar run matches")
 
     print("check_map_condstore_contract: ok")
     return 0

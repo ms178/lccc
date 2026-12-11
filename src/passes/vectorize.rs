@@ -7380,10 +7380,13 @@ struct MapPattern {
     /// memory touch set is then lane-dilated IDENTICAL to the scalar loop's
     /// — the value loads and the store run under the mask, the condition
     /// loads run unconditionally exactly as the scalar loop evaluates them,
-    /// and masked-off lanes never touch memory.  v1 additionally requires a
-    /// constant trip count the packed width divides exactly and
-    /// provably-alias-free streams (enforced in `transform_map_vector`);
-    /// anything else stays scalar rather than risking a widened touch set.
+    /// and masked-off lanes never touch memory.  Requires
+    /// provably-alias-free streams and a target masked-memory pair;
+    /// arbitrary positive trip counts are admitted (constant or dynamic,
+    /// divisible or not) through the quotient+tail machinery — the scalar
+    /// mirror emits the guarded shape (condition + conditional store) for
+    /// the remaining `n % W` iterations.  Anything else stays scalar rather
+    /// than risking a widened touch set.
     guard: Option<MapExpr>,
     /// Guarded form only: body blocks that go dead when the packed body
     /// lands (the whole condition chain).
@@ -34812,30 +34815,23 @@ fn transform_map_vector(
         && pattern.guarded_streams.is_empty()
         && constant_trip.is_some_and(|n| packed_width > 0 && n % packed_width as i64 == 0);
 
-    // Guarded-store widening (v1): constant trips the packed width divides
-    // exactly (the floor-division loop count then covers the FULL domain —
-    // the vector body's memory touch set is lane-dilated identical to the
-    // scalar loop's only when every lane carries a live iteration), no
-    // runtime alias guards (the versioning clone has no masked emission
-    // yet), and a target masked-memory pair.  Anything else declines here,
-    // before any mutation: the loop stays scalar.
+    // Guarded-store widening: a target masked-memory pair.  Streams whose
+    // object roots are not provably disjoint from the destination run under
+    // the map path's exact runtime dependence-distance guard (zero distance
+    // — the in-place update — is correctly SAFE there), whose fail edge
+    // enters the guarded scalar mirror at element 0; the pair therefore
+    // never executes with a cross-iteration dependence.  Trip counts need
+    // not be constant or width-divisible: the quotient+tail machinery below
+    // divides any positive limit by the packed width and the scalar mirror
+    // resumes the remaining `n % W` iterations with the guarded shape (the
+    // mirror emits the condition + conditional store).  Every vector-body
+    // lane then carries a live scalar iteration (lanes < quotient <= n), so
+    // the body's memory touch set stays lane-dilated identical to the
+    // scalar loop's exactly as in the constant-divisible case; value reads
+    // follow `total_streams` (plain when the object proof covers the full
+    // trip range, fault-safe masked under the guard otherwise).  Anything
+    // else declines here, before any mutation: the loop stays scalar.
     let mask_ops = if pattern.guard.is_some() {
-        if !pattern.guarded_streams.is_empty() {
-            if debug {
-                lccc::cli::stderr_line(format_args!(
-                    "[VEC-MAP] BAIL: guarded map with alias-guarded streams"
-                ));
-            }
-            return 0;
-        }
-        if !constant_trip.is_some_and(|n| packed_width > 0 && n % packed_width as i64 == 0) {
-            if debug {
-                lccc::cli::stderr_line(format_args!(
-                    "[VEC-MAP] BAIL: guarded map without constant divisible trip"
-                ));
-            }
-            return 0;
-        }
         match mask_mem_ops(&pattern.elem_ty, avx2) {
             Some(pair) => Some(pair),
             None => {
@@ -36732,6 +36728,71 @@ fn add_phi_incoming(
 /// Insert an exact scalar remainder for a vectorized map.  It mirrors the
 /// source element/IV widths and optional operations rather than assuming the
 /// old fixed I32/F32 `mul + add` shape.
+/// The guarded form's scalar-mirror body (`if (guard) dst = expr`): the
+/// guard tree evaluates in the body block (the scalar loop reads the
+/// condition every iteration), and the value tree + store land in a
+/// taken-only block (the scalar loop reads the guarded value and writes the
+/// destination exactly on taken elements — the scalar twin of the packed
+/// body's masked load + masked store, so the short-value-object fault
+/// contract holds across the vector body AND the tail).  Returns the body
+/// block's terminator and the taken block; `None` when a tree cannot be
+/// mirrored (the caller then declines the whole transform).
+#[expect(clippy::too_many_arguments)]
+fn emit_guarded_remainder_body(
+    guard: &MapExpr,
+    expr: &MapExpr,
+    src_bases: &[Value],
+    pattern: &MapPattern,
+    offset_v: Value,
+    gep_dst: Value,
+    latch_label: BlockId,
+    remainder_insts: &mut Vec<Instruction>,
+    next_val_id: &mut u32,
+    next_label: &mut u32,
+) -> Option<(Terminator, Option<BasicBlock>)> {
+    let guard_scalar = emit_map_scalar_tree(
+        guard,
+        src_bases,
+        pattern,
+        Operand::Value(offset_v),
+        remainder_insts,
+        next_val_id,
+    )?;
+    let mut taken_insts = Vec::new();
+    let scalar_result = emit_map_scalar_tree(
+        expr,
+        src_bases,
+        pattern,
+        Operand::Value(offset_v),
+        &mut taken_insts,
+        next_val_id,
+    )?;
+    taken_insts.push(Instruction::Store {
+        volatile: false,
+        val: scalar_result,
+        ptr: gep_dst,
+        ty: pattern.elem_ty,
+        seg_override: AddressSpace::Default,
+    });
+    let taken_label = BlockId(*next_label);
+    *next_label += 1;
+    let block = BasicBlock {
+        label: taken_label,
+        instructions: taken_insts,
+        terminator: Terminator::Branch(latch_label),
+        source_spans: vec![],
+        source_inline_ids: Vec::new(),
+    };
+    Some((
+        Terminator::CondBranch {
+            cond: guard_scalar,
+            true_label: taken_label,
+            false_label: latch_label,
+        },
+        Some(block),
+    ))
+}
+
 fn build_map_remainder_loop(
     func: &IrFunction,
     pattern: &MapPattern,
@@ -36926,28 +36987,53 @@ fn build_map_remainder_loop(
     // Invariant leaves are already available as operands (no instruction);
     // Sqrt re-emits the scalar SqrtF32/SqrtF64 intrinsic, and BinOps re-emit
     // the identical scalar operation — lane-exact by construction.
+    //
+    // Guarded form (`if (guard) dst = expr`): the mirror evaluates the
+    // GUARD tree unconditionally (the scalar loop reads the condition every
+    // iteration), then branches to a taken-only block holding the value
+    // tree and the store — so the mirror reads the guarded value and writes
+    // the destination exactly on taken elements.  That is the scalar twin
+    // of the packed body's masked load + masked store: the fault contract
+    // (short value objects behind all-false guards stay untouched) holds
+    // across the vector body AND the tail.
     let mut next_val_local = *next_val_id;
-    let scalar_result = emit_map_scalar_tree(
-        &expr,
-        &src_bases,
-        pattern,
-        Operand::Value(offset_v),
-        &mut remainder_insts,
-        &mut next_val_local,
-    )?;
+    let (body_terminator, taken_block) = if let Some(guard) = &pattern.guard {
+        emit_guarded_remainder_body(
+            guard,
+            expr,
+            &src_bases,
+            pattern,
+            offset_v,
+            gep_dst,
+            remainder_latch_label,
+            &mut remainder_insts,
+            &mut next_val_local,
+            next_label,
+        )?
+    } else {
+        let scalar_result = emit_map_scalar_tree(
+            &expr,
+            &src_bases,
+            pattern,
+            Operand::Value(offset_v),
+            &mut remainder_insts,
+            &mut next_val_local,
+        )?;
+        remainder_insts.push(Instruction::Store {
+            volatile: false,
+            val: scalar_result,
+            ptr: gep_dst,
+            ty: pattern.elem_ty,
+            seg_override: AddressSpace::Default,
+        });
+        (Terminator::Branch(remainder_latch_label), None)
+    };
     *next_val_id = next_val_local;
-    remainder_insts.push(Instruction::Store {
-        volatile: false,
-        val: scalar_result,
-        ptr: gep_dst,
-        ty: pattern.elem_ty,
-        seg_override: AddressSpace::Default,
-    });
 
     let remainder_body_block = BasicBlock {
         label: remainder_body_label,
         instructions: remainder_insts,
-        terminator: Terminator::Branch(remainder_latch_label),
+        terminator: body_terminator,
         source_spans: vec![],
         source_inline_ids: Vec::new(),
     };
@@ -36966,13 +37052,19 @@ fn build_map_remainder_loop(
         source_inline_ids: Vec::new(),
     };
 
+    let mut remainder_blocks = vec![
+        vec_exit_block,
+        remainder_header_block,
+        remainder_body_block,
+        remainder_latch_block,
+    ];
+    // The guarded form's taken-only store block (label-addressed, so append
+    // order is cosmetic).
+    if let Some(block) = taken_block {
+        remainder_blocks.push(block);
+    }
     Some(RemainderLoop {
-        blocks: vec![
-            vec_exit_block,
-            remainder_header_block,
-            remainder_body_block,
-            remainder_latch_block,
-        ],
+        blocks: remainder_blocks,
         vec_exit_label,
         header_label: remainder_header_label,
         iv_phi: i_rem_iv,
