@@ -421,3 +421,9 @@ output at all, so no workload could have moved. The win is a link-time win,
 of the same kind as the x86-64 `-12.1 %` figure above, which was measured on a
 2 000-export `-shared` link rather than on the Ir corpus. The corpus's job here
 is only to prove the change is inert, and it does.
+
+A second oracle run on the final commit (`48802836755`, `cf53ddc`) reproduced
+this exactly: 68 of 69 deltas bit-identical, and `zlib_ng_huffman_heap` again
+moved by **+0 for `lccc`** with the whole +18 coming from `gcc`. Repeating the
+case is what turns "probably environment" into "the `lccc` binary did not
+change behaviour here".
