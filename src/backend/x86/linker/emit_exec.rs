@@ -570,27 +570,11 @@ pub(super) fn emit_executable(
         // bucket's entries are emitted in input order the result is the SAME
         // permutation the stable comparison sort produced (pinned below by a
         // test that runs both).
-        let bucket_of = |h: u32| (h % gnu_hash_nbuckets) as usize;
-        let nbuckets = gnu_hash_nbuckets as usize;
-        let mut counts = vec![0u32; nbuckets + 1];
-        for &h in &hashed_sym_hashes {
-            counts[bucket_of(h) + 1] += 1;
-        }
-        for i in 0..nbuckets {
-            counts[i + 1] += counts[i];
-        }
-        // `counts[b]` is now the first output slot of bucket `b`. Scattering
-        // in input order and bumping the cursor preserves that order within a
-        // bucket, which is exactly what a stable sort guarantees.
-        let names_before = dyn_sym_names[hashed_start..].to_vec();
-        let hashes_before = std::mem::take(&mut hashed_sym_hashes);
-        for (old_i, &h) in hashes_before.iter().enumerate() {
-            let slot = &mut counts[bucket_of(h)];
-            let dst = *slot as usize;
-            *slot += 1;
-            dyn_sym_names[hashed_start + dst] = names_before[old_i].clone();
-            hashed_sym_hashes[dst] = h;
-        }
+        linker_common::sort_gnu_hash_buckets(
+            &mut dyn_sym_names[hashed_start..],
+            &mut hashed_sym_hashes,
+            gnu_hash_nbuckets,
+        );
     }
 
     // Build .gnu.version (versym) - one u16 per dynsym entry
@@ -4596,70 +4580,5 @@ mod tests {
         let max = copy_group_max_sizes(pairs.into_iter());
         assert_eq!(max[&(lib.clone(), 0x4008)], 8);
         assert_eq!(max[&(lib.clone(), 0x4010)], 2);
-    }
-}
-
-#[cfg(test)]
-mod gnu_hash_bucket_tests {
-    /// The `.gnu.hash` bucket ordering is a stable counting sort. This test
-    /// runs it against the `sort_by_key` it replaced -- on adversarial bucket
-    /// distributions, not just random ones -- and requires the identical
-    /// permutation. A stability slip here would silently reorder `.dynsym`
-    /// and every index that refers to it (`versym`, the SysV `.hash` chains,
-    /// `DT_JMPREL` slots), so equality is the only acceptable result.
-    #[test]
-    fn counting_sort_reproduces_a_stable_bucket_sort_exactly() {
-        fn count_order(hashes: &[u32], nbuckets: u32) -> Vec<usize> {
-            let nb = nbuckets as usize;
-            let mut counts = vec![0u32; nb + 1];
-            for &h in hashes {
-                counts[(h % nbuckets) as usize + 1] += 1;
-            }
-            for i in 0..nb {
-                counts[i + 1] += counts[i];
-            }
-            let mut out = vec![0usize; hashes.len()];
-            for (old_i, &h) in hashes.iter().enumerate() {
-                let slot = &mut counts[(h % nbuckets) as usize];
-                out[*slot as usize] = old_i;
-                *slot += 1;
-            }
-            out
-        }
-        fn stable_reference(hashes: &[u32], nbuckets: u32) -> Vec<usize> {
-            let mut perm: Vec<usize> = (0..hashes.len()).collect();
-            perm.sort_by_key(|&i| hashes[i] % nbuckets);
-            perm
-        }
-
-        let cases: Vec<(Vec<u32>, u32)> = vec![
-            (vec![], 1),
-            (vec![7], 1),
-            // Every symbol in one bucket: order must be input order.
-            (vec![6, 12, 0, 24, 18], 6),
-            // Bucket count 1: a single bucket again, non-trivial length.
-            ((0..97u32).map(|i| i.wrapping_mul(2654435761)).collect(), 1),
-            // Bucket space much larger than the population (sparse).
-            (vec![100, 5, 999, 1, 500, 500, 500], 4001),
-            // Exact multiplicity: four symbols per bucket, the glibc sizing.
-            ((0..64u32).map(|i| i * 7).collect(), 16),
-            // Duplicate hashes exercise the "same key" path directly.
-            (vec![2654435761; 16], 4),
-            // A realistic-ish spread across a power-of-two bucket count.
-            (
-                (0..1000u32)
-                    .map(|i| (i.wrapping_mul(2654435761) >> 3).wrapping_add(i))
-                    .collect(),
-                256,
-            ),
-        ];
-        for (hashes, nbuckets) in cases {
-            assert_eq!(
-                count_order(&hashes, nbuckets),
-                stable_reference(&hashes, nbuckets),
-                "{} symbols into {nbuckets} buckets",
-                hashes.len()
-            );
-        }
     }
 }
