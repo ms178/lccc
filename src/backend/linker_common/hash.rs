@@ -175,6 +175,45 @@ pub fn build_gnu_bloom(hashes: &[u32], params: &GnuHashParams, class_bits: u32) 
     bloom
 }
 
+/// Return the stable `.gnu.hash` bucket order of `hashes` as a permutation.
+///
+/// `out[new_i]` is the old index that belongs at position `new_i`.  This is the
+/// same bucket rule and the same stability as [`sort_gnu_hash_buckets`], for
+/// callers that must place vectors they own (the i686 and RISC-V hash builders
+/// reorder `.dynsym` through this mapping and then read their own name table by
+/// it).  [`sort_gnu_hash_buckets`] does *not* call this: it scatters in one
+/// pass, so it never materialises the 8-byte-per-symbol permutation below.
+///
+/// The result is a permutation of `0..hashes.len()`, so a caller that indexes
+/// its own parallel arrays with it can never read out of bounds.
+pub fn gnu_hash_bucket_order(hashes: &[u32], nbuckets: u32) -> Vec<usize> {
+    assert!(nbuckets > 0, "a bucket table needs at least one bucket");
+    let nb = nbuckets as usize;
+    let len = hashes.len();
+    let bucket_of = |h: u32| (h % nbuckets) as usize;
+
+    let mut counts = vec![0u32; nb + 1];
+    for &h in hashes {
+        counts[bucket_of(h) + 1] += 1;
+    }
+    for i in 0..nb {
+        counts[i + 1] += counts[i];
+    }
+    debug_assert_eq!(len, counts[nb] as usize);
+
+    // Reading `hashes` and writing `out` are different buffers, so no
+    // read-before-write hazard exists here (unlike the in-place variant).
+    let mut out = vec![0usize; len];
+    for (old_i, &h) in hashes.iter().enumerate() {
+        let b = bucket_of(h);
+        let dst = counts[b] as usize;
+        counts[b] += 1;
+        debug_assert!(dst < len);
+        out[dst] = old_i;
+    }
+    out
+}
+
 /// Reorder `names` and `hashes` into `.gnu.hash` bucket order, stably.
 ///
 /// `names` and `hashes` are parallel slices (`hashes[i]` is the GNU hash of
@@ -210,31 +249,45 @@ pub fn sort_gnu_hash_buckets(names: &mut [String], hashes: &mut [u32], nbuckets:
     assert!(nbuckets > 0, "a bucket table needs at least one bucket");
     let nb = nbuckets as usize;
     let len = names.len();
-    if len <= 1 {
-        return;
-    }
-    let bucket_of = |h: u32| (h % nbuckets) as usize;
 
     // Histogram at index+1 so the prefix sum below turns it into start offsets.
     let mut counts = vec![0u32; nb + 1];
     for &h in hashes.iter() {
-        counts[bucket_of(h) + 1] += 1;
+        counts[(h % nbuckets) as usize + 1] += 1;
     }
     for i in 0..nb {
         counts[i + 1] += counts[i];
     }
     debug_assert_eq!(len, counts[nb] as usize);
 
-    let names_before: Vec<String> = names.iter_mut().map(std::mem::take).collect();
+    // Both inputs are snapshotted before the scatter, because a scatter into
+    // `dst` may write a slot that a later `old_i` has not read yet.  This is
+    // not hypothetical: with `nbuckets = n / 4` the runs are dense and short,
+    // so a forward in-place scatter collides routinely.
+    //
+    //   * `mem::take` per name moves the `String` out and leaves
+    //     `String::new()` (a null pointer, no allocation) behind, so the
+    //     snapshot moves header-sized values and never copies name bytes.
+    //   * `hashes` is copied at 4 bytes per symbol.  Cheaper than recovering
+    //     the source order from permutation cycles, and cheaper than the
+    //     8-byte-per-symbol `order` vector that a two-pass split would need.
+    //
+    // One pass does both, because the bucket key and the destination of
+    // symbol `old_i` do not depend on any other write: counting-sort stability
+    // comes from reading the input in order, not from a separate order array.
+    // `names_before` is read with `mem::take` at `old_i`, so it must stay
+    // mutable; `hashes_before` is only read and is returned to its caller.
+    let mut names_before: Vec<String> = names.iter_mut().map(std::mem::take).collect();
     let hashes_before = hashes.to_vec();
     debug_assert_eq!(len, hashes_before.len());
-    for (old_i, name) in names_before.into_iter().enumerate() {
-        let b = bucket_of(hashes_before[old_i]);
+    for old_i in 0..len {
+        let h = hashes_before[old_i];
+        let b = (h % nbuckets) as usize;
         let dst = counts[b] as usize;
         counts[b] += 1;
         debug_assert!(dst < len);
-        names[dst] = name;
-        hashes[dst] = hashes_before[old_i];
+        names[dst] = std::mem::take(&mut names_before[old_i]);
+        hashes[dst] = h;
     }
 }
 
@@ -450,6 +503,33 @@ mod gnu_hash_bucket_sort_tests {
             a.sort();
             b.sort();
             assert_eq!(a, b);
+        }
+    }
+
+    /// The permutation helper and the in-place reorder must agree: they are
+    /// two views of one algorithm, and five backends split between them.
+    #[test]
+    fn permutation_and_in_place_agree() {
+        for (hashes, nbuckets) in cases() {
+            let order = super::gnu_hash_bucket_order(&hashes, nbuckets);
+            let mut moved_names = names(hashes.len());
+            let mut moved_hashes = hashes.clone();
+            sort_gnu_hash_buckets(&mut moved_names, &mut moved_hashes, nbuckets);
+            let by_order: Vec<u32> = order.iter().map(|&i| hashes[i]).collect();
+            assert_eq!(by_order, moved_hashes, "{nbuckets} buckets");
+        }
+    }
+
+    /// `gnu_hash_bucket_order` must be a true permutation -- every index
+    /// exactly once -- because callers index their own parallel arrays with it.
+    #[test]
+    fn permutation_is_bijective() {
+        for (hashes, nbuckets) in cases() {
+            let order = super::gnu_hash_bucket_order(&hashes, nbuckets);
+            let mut seen = order.clone();
+            seen.sort_unstable();
+            let expected: Vec<usize> = (0..hashes.len()).collect();
+            assert_eq!(seen, expected, "{nbuckets} buckets");
         }
     }
 

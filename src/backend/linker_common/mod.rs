@@ -115,8 +115,8 @@ pub use dynstr::DynStrTab;
 
 // hash.rs
 pub use hash::{
-    GnuHashParams, SysvHash, build_gnu_bloom, build_sysv_hash, gnu_hash, gnu_hash_params,
-    sort_gnu_hash_buckets, sysv_hash, write_sysv_hash,
+    GnuHashParams, SysvHash, build_gnu_bloom, build_sysv_hash, gnu_hash, gnu_hash_bucket_order,
+    gnu_hash_params, sort_gnu_hash_buckets, sysv_hash, write_sysv_hash,
 };
 
 // symstr.rs

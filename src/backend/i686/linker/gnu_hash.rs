@@ -31,9 +31,9 @@ pub(super) fn build_gnu_hash_32(hashed_names: &[String], symoffset: u32) -> (Vec
         .map(|name| linker_common::gnu_hash(name.as_bytes()))
         .collect();
 
-    // Sort by bucket for proper chain grouping (stable: deterministic output)
-    let mut indices: Vec<usize> = (0..num_hashed).collect();
-    indices.sort_by_key(|&i| orig_hashes[i] % nbuckets);
+    // Bucket order, stable: deterministic output. Shared counting sort -- one
+    // histogram, one prefix sum, one scatter, no O(n log n) divisions.
+    let indices = linker_common::gnu_hash_bucket_order(&orig_hashes, nbuckets);
     let sym_hashes: Vec<u32> = indices.iter().map(|&i| orig_hashes[i]).collect();
 
     // Bloom filter: `bloom_size` 32-bit words (ELF32 class width).
