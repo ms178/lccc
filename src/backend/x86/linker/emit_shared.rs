@@ -923,26 +923,31 @@ pub(super) fn emit_shared_library(
     // Separate defined (hashed) from undefined (unhashed) symbols.
     // .gnu.hash only includes defined symbols; undefined symbols must come
     // first in the symbol table (before symoffset).
-    let mut undef_syms: Vec<String> = Vec::new();
-    let mut defined_syms: Vec<String> = Vec::new();
-    for name in &dyn_sym_names {
-        if let Some(g) = globals.get(name) {
-            if g.defined_in.is_some() && g.section_idx != SHN_UNDEF {
-                defined_syms.push(name.clone());
-            } else {
-                undef_syms.push(name.clone());
-            }
+    //
+    // The names are partitioned with a single set of clones: `dyn_sym_names`
+    // is drained into the two halves, then the halves are put back.  Cloning
+    // into the halves and *then* cloning again to rebuild `dyn_sym_names` cost
+    // two extra heap allocations per exported symbol on every `-shared` link.
+    let mut undef_syms: Vec<String> = Vec::with_capacity(dyn_sym_names.len());
+    let mut defined_syms: Vec<String> = Vec::with_capacity(dyn_sym_names.len());
+    for name in dyn_sym_names.drain(..) {
+        let is_defined = globals
+            .get(&name)
+            .is_some_and(|g| g.defined_in.is_some() && g.section_idx != SHN_UNDEF);
+        if is_defined {
+            defined_syms.push(name);
         } else {
-            undef_syms.push(name.clone());
+            undef_syms.push(name);
         }
     }
-    // Reorder: undefined first, then defined
-    dyn_sym_names.clear();
-    dyn_sym_names.extend(undef_syms.iter().cloned());
-    dyn_sym_names.extend(defined_syms.iter().cloned());
-
-    let gnu_hash_symoffset: usize = 1 + undef_syms.len(); // 1 for null entry + undefs
+    let undef_count = undef_syms.len();
     let num_hashed = defined_syms.len();
+    // Reorder: undefined first, then defined. Each name is moved, not copied.
+    dyn_sym_names.reserve(undef_count + num_hashed);
+    dyn_sym_names.append(&mut undef_syms);
+    dyn_sym_names.append(&mut defined_syms);
+
+    let gnu_hash_symoffset: usize = 1 + undef_count; // 1 for null entry + undefs
     // Oracle-measured sizing shared with the executable emitter: bloom
     // words = next_pow2(n/4) (lld parity, FPR ~2% at glibc scale; the
     // previous n/32 words saturated ~63% full, passing ~40% of misses)
@@ -954,25 +959,26 @@ pub(super) fn emit_shared_library(
 
     // Single hash pass over the *emitted* (version-stripped) names: the
     // vector feeds the bloom filter, the bucket sort, and the chain table,
-    // so a pre/post-sort disagreement is impossible by construction.
-    let mut hashed_sym_hashes: Vec<u32> = defined_syms
+    // so a pre/post-sort disagreement is impossible by construction.  It is
+    // read from `dyn_sym_names` rather than from `defined_syms`, which the
+    // partition above already moved; the two ranges describe the same
+    // symbols by construction (`dyn_sym_names` is exactly undefs then
+    // defined), and taking it from the final table makes that a fact the
+    // length assert below enforces rather than an assumption.
+    let mut hashed_sym_hashes: Vec<u32> = dyn_sym_names[undef_count..]
         .iter()
         .map(|name| linker_common::gnu_hash(sym_base(name).as_bytes()))
         .collect();
     let bloom_words = linker_common::build_gnu_bloom(&hashed_sym_hashes, &gnu_hp, 64);
 
-    // Sort hashed (defined) symbols by bucket, via an index permutation so
-    // the hash vector tracks the name reordering exactly.
-    if num_hashed > 0 {
-        let mut perm: Vec<usize> = (0..num_hashed).collect();
-        perm.sort_by_key(|&i| hashed_sym_hashes[i] % gnu_hash_nbuckets);
-        let names_before = defined_syms.clone();
-        let hashes_before = hashed_sym_hashes.clone();
-        for (new_i, &old_i) in perm.iter().enumerate() {
-            dyn_sym_names[undef_syms.len() + new_i] = names_before[old_i].clone();
-            hashed_sym_hashes[new_i] = hashes_before[old_i];
-        }
-    }
+    // Sort hashed (defined) symbols by bucket. Counting sort shared with
+    // every other backend: one histogram, one prefix sum, one scatter, and it
+    // moves the names instead of cloning one heap allocation per export.
+    linker_common::sort_gnu_hash_buckets(
+        &mut dyn_sym_names[undef_count..],
+        &mut hashed_sym_hashes,
+        gnu_hash_nbuckets,
+    );
 
     // O(1) name -> dynsym index (1-based), valid from this point on (after the
     // .gnu.hash bucket sort has frozen the final dynsym order).
