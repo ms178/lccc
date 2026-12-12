@@ -3954,38 +3954,78 @@ fn collect_safe_folded_index_homes(
             }
         });
     }
-    // Hidden ADDRESS indexes.
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Instruction::BinOp { dest, .. } = inst {
+                if folded_index_uses.contains_key(&dest.0)
+                    && use_counts.get(&dest.0).copied() == Some(1)
+                {
+                    result.insert(dest.0);
+                }
+            }
+        }
+    }
+    // Hidden ADDRESS indexes: the widening `Cast` an array subscript emits.
     //
-    // A folded GEP is consumed at the access by the backend's indexed memory
-    // operand, so the chain of pure producers that computes that GEP's offset
-    // (`Cast` widening the loop index for an array subscript, `Shl`/`Mul`
-    // scaling it, `Add` applying a displacement) has NO visible IR consumer.
-    // Those producers end up in `never_materialized` ("immediately consumed"),
-    // and without a re-admission arm they can never be homed: i686 then
-    // materialised `i*4` into a scratch register with a separate `leal` every
-    // iteration instead of the single SIB operand `(%esi,%ebx,4)`
-    // (measured 582 ms -> 291 ms on a 4096-element uint32 scan).
+    // `folded_index_uses` is keyed by the value the emitter folds as the
+    // indexed operand's SIB index, and `collect_safe_folded_index_homes`
+    // historically re-admitted only two shapes among those keys: narrow
+    // `And`-mask results (above) and single-use `BinOp` producers (below).
+    // A single-use `Cast` -- exactly the `(int)i` an array subscript produces
+    // when the index is narrower than the pointer, `Cast(I32->I64)` on x86-64
+    // or a same-size `Cast(U32->I32)` on i686 -- matched neither. Such a cast
+    // is consumed at the access through the machine addressing mode, so it has
+    // no visible IR consumer and sits in `never_materialized`; without a home
+    // the backend materialised `i*4` into a scratch register with a separate
+    // `leal` every iteration instead of the single SIB operand
+    // `(%esi,%ebx,4)` (measured 582 ms -> 291 ms on a 4096-element uint32
+    // scan).
     //
-    // The membership test is precise ON PURPOSE: a value is re-admitted only
-    // when it lies on the offset chain of some `GetElementPtr` — walking back
-    // from the GEP's offset through single-use `Cast`/`BinOp`/`UnaryOp` defs.
-    // Being "single-use and immediate" is NOT enough. A predicate widened for
-    // a branch (`(long)(a[i] == 3)`, `U8 -> I64`) is immediate and single-use
-    // too, but homing it steals a register the loop pointer needs
-    // (boolean_merge_threads `nest_sum_wanted`: 23 -> 26 instructions, paying
+    // This arm is ADDITIVE on purpose: the two shapes above keep their exact
+    // former semantics, so no program that already had a folded-index home can
+    // lose one. That is not a hypothetical -- deriving the chain from the
+    // GEP's `offset` operand instead of from the map's keys silently dropped
+    // the single-use `BinOp` arm, because the offset of an unrolled access is
+    // the multi-use `Shl(i, 3)` rather than the folded `i + k`; `limb_unroll`'s
+    // four-limb split then lost its index homes and `check_carry_chain_fuzz`
+    // fell from 33 of 64 split limb loops to 27.
+    //
+    // The membership test is precise ON PURPOSE: a `Cast`/`UnaryOp` is
+    // re-admitted only when it is single-use and lies on the chain that
+    // computes a folded index -- walking back from the folded value through
+    // single-use pure producers. Being "single-use and immediate" is NOT
+    // enough. A predicate widened for a branch (`(long)(a[i] == 3)`,
+    // `U8 -> I64`) is immediate and single-use too, but homing it steals a
+    // register the loop pointer needs (boolean_merge_threads
+    // `nest_sum_wanted`: 23 -> 26 instructions, paying
     // `pushq %r12 ; movq %rcx,%r10` for nothing).
     //
     // Also excluded, for the same "no home needed" reason:
-    //   * `stored_params` — the 4th+ incoming x86-64 parameters already live
+    //   * `stored_params` -- the 4th+ incoming x86-64 parameters already live
     //     in the caller's frame at `off(%rbp)`, so folding one BUYS a register
     //     rather than saving an address materialisation.
-    //   * `copy_srcs` — a `Copy` source (and therefore any coalescing web
+    //   * `copy_srcs` -- a `Copy` source (and therefore any coalescing web
     //     member, the RA-23 hazard) is never re-admitted.
     //
     // The emitter remains the final authority: it folds only when a physical
     // home was actually assigned (`can_indexed_addr_fold` re-checks
     // `get_phys_reg_for_value`), and an unhomed value keeps its
     // accumulator-flow shape.
+    let mut use_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            for_each_operand_in_instruction(inst, |op| {
+                if let Operand::Value(v) = op {
+                    *use_counts.entry(v.0).or_insert(0) += 1;
+                }
+            });
+        }
+        for_each_operand_in_terminator(&block.terminator, |op| {
+            if let Operand::Value(v) = op {
+                *use_counts.entry(v.0).or_insert(0) += 1;
+            }
+        });
+    }
     let mut defs: FxHashMap<u32, &Instruction> = FxHashMap::default();
     for block in &func.blocks {
         for inst in &block.instructions {
@@ -4015,71 +4055,60 @@ fn collect_safe_folded_index_homes(
             _ => None,
         })
         .collect();
-    // Walk each GEP's offset chain. `single_use` is the function-wide operand
-    // count, so a chain value shared by a second expression is not admitted.
     let single_use = |v: u32| use_counts.get(&v).copied() == Some(1);
+    // Walk back from every value the emitter folds as an index. The keys are
+    // sorted only so the dump below is deterministic; membership does not
+    // depend on iteration order.
     let mut chain: Vec<u32> = Vec::new();
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            let Instruction::GetElementPtr {
-                offset: Operand::Value(off),
-                ..
-            } = inst
-            else {
-                continue;
+    for &root in folded_index_uses.keys() {
+        let mut id = root;
+        // Bounded: a def chain cannot be longer than the function.
+        for _ in 0..defs.len().max(1) {
+            if !single_use(id) || copy_srcs.contains(&id) || stored_params.contains(&id) {
+                break;
+            }
+            let Some(def) = defs.get(&id) else {
+                break;
             };
-            let mut id = off.0;
-            // Bounded: a def chain cannot be longer than the function.
-            for _ in 0..defs.len().max(1) {
-                if copy_srcs.contains(&id) || stored_params.contains(&id) || !single_use(id) {
-                    break;
+            match def {
+                Instruction::Cast {
+                    src: Operand::Value(v),
+                    ..
                 }
-                let Some(def) = defs.get(&id) else {
-                    break;
-                };
-                match def {
-                    Instruction::Cast {
-                        src: Operand::Value(v),
-                        ..
-                    }
-                    | Instruction::UnaryOp {
-                        src: Operand::Value(v),
-                        ..
-                    } => {
-                        chain.push(id);
-                        id = v.0;
-                    }
-                    Instruction::BinOp { lhs, rhs, .. } => {
-                        chain.push(id);
-                        // Continue through the value side only; scalars (a
-                        // constant scale/displacement) terminate the walk.
-                        let next = match (lhs, rhs) {
-                            (Operand::Value(a), Operand::Value(b)) => {
-                                if single_use(a.0) {
-                                    Some(a.0)
-                                } else if single_use(b.0) {
-                                    Some(b.0)
-                                } else {
-                                    None
-                                }
+                | Instruction::UnaryOp {
+                    src: Operand::Value(v),
+                    ..
+                } => {
+                    chain.push(id);
+                    id = v.0;
+                }
+                Instruction::BinOp { lhs, rhs, .. } => {
+                    // Continue through the value side only; a constant
+                    // scale/displacement terminates the walk.
+                    let next = match (lhs, rhs) {
+                        (Operand::Value(a), Operand::Value(b)) => {
+                            if single_use(a.0) {
+                                Some(a.0)
+                            } else if single_use(b.0) {
+                                Some(b.0)
+                            } else {
+                                None
                             }
-                            (Operand::Value(a), _) | (_, Operand::Value(a)) => Some(a.0),
-                            _ => None,
-                        };
-                        match next {
-                            Some(n) if n != id => id = n,
-                            _ => break,
                         }
+                        (Operand::Value(a), _) | (_, Operand::Value(a)) => Some(a.0),
+                        _ => None,
+                    };
+                    match next {
+                        Some(n) if n != id => id = n,
+                        _ => break,
                     }
-                    _ => break,
                 }
+                _ => break,
             }
         }
     }
     for id in chain {
-        if folded_index_uses.contains_key(&id) {
-            result.insert(id);
-        }
+        result.insert(id);
     }
     result
 }
