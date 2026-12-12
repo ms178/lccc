@@ -1,0 +1,3088 @@
+{
+  "artifact_hashes": {
+    "assembly": {
+      "gcc-o3": {
+        "bytes": 13282,
+        "path": "engineering/evidence/VEC-MAP-SCOREBOARD-01/assembly/scoreboard_kernels.gcc-o3.s",
+        "sha256": "bcabf3a0c20a5d328621b818b3dfca9c62670f8f75c31c0a7ce2d9e7e7fe723b"
+      },
+      "lccc-o2": {
+        "bytes": 11079,
+        "path": "engineering/evidence/VEC-MAP-SCOREBOARD-01/assembly/scoreboard_kernels.lccc-o2.s",
+        "sha256": "9fdbcc6dd56228409f425a0f68a716f54e995249ed85eae6622d748fdbf7dc1b"
+      },
+      "lccc-o3": {
+        "bytes": 11079,
+        "path": "engineering/evidence/VEC-MAP-SCOREBOARD-01/assembly/scoreboard_kernels.lccc-o3.s",
+        "sha256": "9fdbcc6dd56228409f425a0f68a716f54e995249ed85eae6622d748fdbf7dc1b"
+      }
+    },
+    "baseline_json_sha256": "computed after this document is serialized"
+  },
+  "benchmarks": {
+    "abs_ternary": {
+      "calibration_128_calls": {
+        "gcc-o3": {
+          "checksum": "92db39574242e325",
+          "elapsed_ns": 130147,
+          "ns_per_call": 1016.773,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT abs_ternary seed=1369956354 trip=8192 hash=92db39574242e325\nBENCH elapsed_ns=130147 reps=128 ns_per_call=1016.773\n"
+        },
+        "lccc-o2": {
+          "checksum": "10c30d4dbbc12325",
+          "elapsed_ns": 103093,
+          "ns_per_call": 805.414,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT abs_ternary seed=1369956352 trip=8192 hash=10c30d4dbbc12325\nBENCH elapsed_ns=103093 reps=128 ns_per_call=805.414\n"
+        },
+        "lccc-o3": {
+          "checksum": "cca07ba4cfbce325",
+          "elapsed_ns": 100510,
+          "ns_per_call": 785.234,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT abs_ternary seed=1369956353 trip=8192 hash=cca07ba4cfbce325\nBENCH elapsed_ns=100510 reps=128 ns_per_call=785.234\n"
+        }
+      },
+      "historical_reported": {
+        "historical_gcc_ms": 14.2,
+        "historical_lccc_ms": 13.7,
+        "trip": 8192
+      },
+      "minimum_accepted_arm_sample_ns": 200000000,
+      "paired_comparisons": {
+        "lccc-o2_over_gcc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            0.9916634629525943,
+            1.0550089181600348
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 1.0423220658283683,
+          "median_speedup_right_over_left": 1.0423220658283683,
+          "paired_ratios": [
+            0.9916634629525943,
+            1.0332756256337776,
+            0.9717154605283858,
+            1.0423220658283683,
+            1.0454616706987632,
+            1.0615531738719723,
+            1.0550089181600348
+          ]
+        },
+        "lccc-o2_over_lccc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            0.9046912882800179,
+            1.049689600164009
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 1.0062888163339785,
+          "median_speedup_right_over_left": 1.0062888163339785,
+          "paired_ratios": [
+            0.9046912882800179,
+            0.8610494492022628,
+            1.0062888163339785,
+            1.0345486768713126,
+            1.0035523822779635,
+            1.049689600164009,
+            1.07293130673325
+          ]
+        },
+        "lccc-o3_over_gcc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            0.9832958657644325,
+            1.096134643716893
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 1.0113019827062302,
+          "median_speedup_right_over_left": 1.0113019827062302,
+          "paired_ratios": [
+            1.096134643716893,
+            1.2000189148150289,
+            0.9656427108754451,
+            1.007513797205332,
+            1.0417609376061365,
+            1.0113019827062302,
+            0.9832958657644325
+          ]
+        }
+      },
+      "samples": [
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "d7a370c8b0e76325",
+              "elapsed_ns": 370180805,
+              "ns_per_call": 775.142,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=3134983648 trip=8192 hash=d7a370c8b0e76325\nBENCH elapsed_ns=370180805 reps=477565 ns_per_call=775.142\n"
+            },
+            "lccc-o2": {
+              "checksum": "d7a370c8b0e76325",
+              "elapsed_ns": 367094775,
+              "ns_per_call": 768.68,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=3134983648 trip=8192 hash=d7a370c8b0e76325\nBENCH elapsed_ns=367094775 reps=477565 ns_per_call=768.680\n"
+            },
+            "lccc-o3": {
+              "checksum": "d7a370c8b0e76325",
+              "elapsed_ns": 405767828,
+              "ns_per_call": 849.66,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=3134983648 trip=8192 hash=d7a370c8b0e76325\nBENCH elapsed_ns=405767828 reps=477565 ns_per_call=849.660\n"
+            }
+          },
+          "block": 0,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "gcc-o3",
+            "lccc-o2",
+            "lccc-o3"
+          ],
+          "reps_per_arm": 477565,
+          "seed": 3134983648
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "a6b36a0f6467a325",
+              "elapsed_ns": 363573841,
+              "ns_per_call": 761.308,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=5789419409 trip=8192 hash=a6b36a0f6467a325\nBENCH elapsed_ns=363573841 reps=477565 ns_per_call=761.308\n"
+            },
+            "lccc-o2": {
+              "checksum": "a6b36a0f6467a325",
+              "elapsed_ns": 375672094,
+              "ns_per_call": 786.641,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=5789419409 trip=8192 hash=a6b36a0f6467a325\nBENCH elapsed_ns=375672094 reps=477565 ns_per_call=786.641\n"
+            },
+            "lccc-o3": {
+              "checksum": "a6b36a0f6467a325",
+              "elapsed_ns": 436295975,
+              "ns_per_call": 913.584,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=5789419409 trip=8192 hash=a6b36a0f6467a325\nBENCH elapsed_ns=436295975 reps=477565 ns_per_call=913.584\n"
+            }
+          },
+          "block": 1,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "lccc-o2",
+            "gcc-o3"
+          ],
+          "reps_per_arm": 477565,
+          "seed": 5789419409
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "8060a682451f6325",
+              "elapsed_ns": 379441219,
+              "ns_per_call": 794.533,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=8443855170 trip=8192 hash=8060a682451f6325\nBENCH elapsed_ns=379441219 reps=477565 ns_per_call=794.533\n"
+            },
+            "lccc-o2": {
+              "checksum": "8060a682451f6325",
+              "elapsed_ns": 368708674,
+              "ns_per_call": 772.06,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=8443855170 trip=8192 hash=8060a682451f6325\nBENCH elapsed_ns=368708674 reps=477565 ns_per_call=772.060\n"
+            },
+            "lccc-o3": {
+              "checksum": "8060a682451f6325",
+              "elapsed_ns": 366404452,
+              "ns_per_call": 767.235,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=8443855170 trip=8192 hash=8060a682451f6325\nBENCH elapsed_ns=366404452 reps=477565 ns_per_call=767.235\n"
+            }
+          },
+          "block": 2,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "gcc-o3",
+            "lccc-o3",
+            "lccc-o2"
+          ],
+          "reps_per_arm": 477565,
+          "seed": 8443855170
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "5f19a48181032325",
+              "elapsed_ns": 374168205,
+              "ns_per_call": 783.492,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=11098290931 trip=8192 hash=5f19a48181032325\nBENCH elapsed_ns=374168205 reps=477565 ns_per_call=783.492\n"
+            },
+            "lccc-o2": {
+              "checksum": "5f19a48181032325",
+              "elapsed_ns": 390003785,
+              "ns_per_call": 816.651,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=11098290931 trip=8192 hash=5f19a48181032325\nBENCH elapsed_ns=390003785 reps=477565 ns_per_call=816.651\n"
+            },
+            "lccc-o3": {
+              "checksum": "5f19a48181032325",
+              "elapsed_ns": 376979819,
+              "ns_per_call": 789.379,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=11098290931 trip=8192 hash=5f19a48181032325\nBENCH elapsed_ns=376979819 reps=477565 ns_per_call=789.379\n"
+            }
+          },
+          "block": 3,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o2",
+            "gcc-o3",
+            "lccc-o3"
+          ],
+          "reps_per_arm": 477565,
+          "seed": 11098290931
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "e52d27ca59062325",
+              "elapsed_ns": 365587301,
+              "ns_per_call": 765.524,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=13752726692 trip=8192 hash=e52d27ca59062325\nBENCH elapsed_ns=365587301 reps=477565 ns_per_call=765.524\n"
+            },
+            "lccc-o2": {
+              "checksum": "e52d27ca59062325",
+              "elapsed_ns": 382207479,
+              "ns_per_call": 800.326,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=13752726692 trip=8192 hash=e52d27ca59062325\nBENCH elapsed_ns=382207479 reps=477565 ns_per_call=800.326\n"
+            },
+            "lccc-o3": {
+              "checksum": "e52d27ca59062325",
+              "elapsed_ns": 380854858,
+              "ns_per_call": 797.493,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=13752726692 trip=8192 hash=e52d27ca59062325\nBENCH elapsed_ns=380854858 reps=477565 ns_per_call=797.493\n"
+            }
+          },
+          "block": 4,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "lccc-o2",
+            "gcc-o3"
+          ],
+          "reps_per_arm": 477565,
+          "seed": 13752726692
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "23e7ff4d9c89e325",
+              "elapsed_ns": 368547998,
+              "ns_per_call": 771.723,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=16407162453 trip=8192 hash=23e7ff4d9c89e325\nBENCH elapsed_ns=368547998 reps=477565 ns_per_call=771.723\n"
+            },
+            "lccc-o2": {
+              "checksum": "23e7ff4d9c89e325",
+              "elapsed_ns": 391233386,
+              "ns_per_call": 819.225,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=16407162453 trip=8192 hash=23e7ff4d9c89e325\nBENCH elapsed_ns=391233386 reps=477565 ns_per_call=819.225\n"
+            },
+            "lccc-o3": {
+              "checksum": "23e7ff4d9c89e325",
+              "elapsed_ns": 372712997,
+              "ns_per_call": 780.445,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=16407162453 trip=8192 hash=23e7ff4d9c89e325\nBENCH elapsed_ns=372712997 reps=477565 ns_per_call=780.445\n"
+            }
+          },
+          "block": 5,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "gcc-o3",
+            "lccc-o2",
+            "lccc-o3"
+          ],
+          "reps_per_arm": 477565,
+          "seed": 16407162453
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "ef4120384d802325",
+              "elapsed_ns": 380470890,
+              "ns_per_call": 796.689,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=19061598214 trip=8192 hash=ef4120384d802325\nBENCH elapsed_ns=380470890 reps=477565 ns_per_call=796.689\n"
+            },
+            "lccc-o2": {
+              "checksum": "ef4120384d802325",
+              "elapsed_ns": 401400054,
+              "ns_per_call": 840.514,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=19061598214 trip=8192 hash=ef4120384d802325\nBENCH elapsed_ns=401400054 reps=477565 ns_per_call=840.514\n"
+            },
+            "lccc-o3": {
+              "checksum": "ef4120384d802325",
+              "elapsed_ns": 374115304,
+              "ns_per_call": 783.381,
+              "reps": 477565,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT abs_ternary seed=19061598214 trip=8192 hash=ef4120384d802325\nBENCH elapsed_ns=374115304 reps=477565 ns_per_call=783.381\n"
+            }
+          },
+          "block": 6,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "gcc-o3",
+            "lccc-o2"
+          ],
+          "reps_per_arm": 477565,
+          "seed": 19061598214
+        }
+      ],
+      "target_sample_ns": 300000000,
+      "trip": 8192
+    },
+    "conditional_store": {
+      "calibration_128_calls": {
+        "gcc-o3": {
+          "checksum": "8c596595ed096325",
+          "elapsed_ns": 114811,
+          "ns_per_call": 896.961,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT conditional_store seed=1369956354 trip=8192 hash=8c596595ed096325\nBENCH elapsed_ns=114811 reps=128 ns_per_call=896.961\n"
+        },
+        "lccc-o2": {
+          "checksum": "4ebc00825cd4a325",
+          "elapsed_ns": 112828,
+          "ns_per_call": 881.469,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT conditional_store seed=1369956352 trip=8192 hash=4ebc00825cd4a325\nBENCH elapsed_ns=112828 reps=128 ns_per_call=881.469\n"
+        },
+        "lccc-o3": {
+          "checksum": "3301ebddd829a325",
+          "elapsed_ns": 112213,
+          "ns_per_call": 876.664,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT conditional_store seed=1369956353 trip=8192 hash=3301ebddd829a325\nBENCH elapsed_ns=112213 reps=128 ns_per_call=876.664\n"
+        }
+      },
+      "historical_reported": {
+        "historical_gcc_ms": 1.88,
+        "historical_lccc_ms": 4.66,
+        "trip": 8192
+      },
+      "minimum_accepted_arm_sample_ns": 200000000,
+      "paired_comparisons": {
+        "lccc-o2_over_gcc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            0.9431026518373907,
+            0.987086082224764
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 0.9634301587995976,
+          "median_speedup_right_over_left": 0.9634301587995976,
+          "paired_ratios": [
+            0.987086082224764,
+            0.9810949848292407,
+            0.9396721854164102,
+            0.9431026518373907,
+            0.9634301587995976,
+            1.0180664274268074,
+            0.9553873444112454
+          ]
+        },
+        "lccc-o2_over_lccc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            0.9726314162369853,
+            0.9975830907888298
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 0.9870228582255063,
+          "median_speedup_right_over_left": 0.9870228582255063,
+          "paired_ratios": [
+            0.9973794653402831,
+            0.9979701033228623,
+            0.9870228582255063,
+            0.9710149449986604,
+            0.9726314162369853,
+            0.9975830907888298,
+            0.9726746839561764
+          ]
+        },
+        "lccc-o3_over_gcc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            0.9712545174458586,
+            0.99053983113872
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 0.9830905570843917,
+          "median_speedup_right_over_left": 0.9830905570843917,
+          "paired_ratios": [
+            0.989679571844797,
+            0.9830905570843917,
+            0.9520267718072667,
+            0.9712545174458586,
+            0.99053983113872,
+            1.0205329629452526,
+            0.9822270078268945
+          ]
+        }
+      },
+      "samples": [
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "38d0a09c2ce62325",
+              "elapsed_ns": 391556346,
+              "ns_per_call": 915.369,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=3135180259 trip=8192 hash=38d0a09c2ce62325\nBENCH elapsed_ns=391556346 reps=427758 ns_per_call=915.369\n"
+            },
+            "lccc-o2": {
+              "checksum": "38d0a09c2ce62325",
+              "elapsed_ns": 386499899,
+              "ns_per_call": 903.548,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=3135180259 trip=8192 hash=38d0a09c2ce62325\nBENCH elapsed_ns=386499899 reps=427758 ns_per_call=903.548\n"
+            },
+            "lccc-o3": {
+              "checksum": "38d0a09c2ce62325",
+              "elapsed_ns": 387515591,
+              "ns_per_call": 905.922,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=3135180259 trip=8192 hash=38d0a09c2ce62325\nBENCH elapsed_ns=387515591 reps=427758 ns_per_call=905.922\n"
+            }
+          },
+          "block": 0,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "gcc-o3",
+            "lccc-o2",
+            "lccc-o3"
+          ],
+          "reps_per_arm": 427758,
+          "seed": 3135180259
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "4dbb5ef256cba325",
+              "elapsed_ns": 387979998,
+              "ns_per_call": 907.008,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=5789616020 trip=8192 hash=4dbb5ef256cba325\nBENCH elapsed_ns=387979998 reps=427758 ns_per_call=907.008\n"
+            },
+            "lccc-o2": {
+              "checksum": "4dbb5ef256cba325",
+              "elapsed_ns": 380645334,
+              "ns_per_call": 889.861,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=5789616020 trip=8192 hash=4dbb5ef256cba325\nBENCH elapsed_ns=380645334 reps=427758 ns_per_call=889.861\n"
+            },
+            "lccc-o3": {
+              "checksum": "4dbb5ef256cba325",
+              "elapsed_ns": 381419362,
+              "ns_per_call": 891.671,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=5789616020 trip=8192 hash=4dbb5ef256cba325\nBENCH elapsed_ns=381419362 reps=427758 ns_per_call=891.671\n"
+            }
+          },
+          "block": 1,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "gcc-o3",
+            "lccc-o2",
+            "lccc-o3"
+          ],
+          "reps_per_arm": 427758,
+          "seed": 5789616020
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "c8c7bdeca462a325",
+              "elapsed_ns": 403154869,
+              "ns_per_call": 942.484,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=8444051781 trip=8192 hash=c8c7bdeca462a325\nBENCH elapsed_ns=403154869 reps=427758 ns_per_call=942.484\n"
+            },
+            "lccc-o2": {
+              "checksum": "c8c7bdeca462a325",
+              "elapsed_ns": 378833725,
+              "ns_per_call": 885.626,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=8444051781 trip=8192 hash=c8c7bdeca462a325\nBENCH elapsed_ns=378833725 reps=427758 ns_per_call=885.626\n"
+            },
+            "lccc-o3": {
+              "checksum": "c8c7bdeca462a325",
+              "elapsed_ns": 383814629,
+              "ns_per_call": 897.27,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=8444051781 trip=8192 hash=c8c7bdeca462a325\nBENCH elapsed_ns=383814629 reps=427758 ns_per_call=897.270\n"
+            }
+          },
+          "block": 2,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "lccc-o2",
+            "gcc-o3"
+          ],
+          "reps_per_arm": 427758,
+          "seed": 8444051781
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "87cdfcf51860e325",
+              "elapsed_ns": 409298322,
+              "ns_per_call": 956.846,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=11098487542 trip=8192 hash=87cdfcf51860e325\nBENCH elapsed_ns=409298322 reps=427758 ns_per_call=956.846\n"
+            },
+            "lccc-o2": {
+              "checksum": "87cdfcf51860e325",
+              "elapsed_ns": 386010599,
+              "ns_per_call": 902.404,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=11098487542 trip=8192 hash=87cdfcf51860e325\nBENCH elapsed_ns=386010599 reps=427758 ns_per_call=902.404\n"
+            },
+            "lccc-o3": {
+              "checksum": "87cdfcf51860e325",
+              "elapsed_ns": 397533046,
+              "ns_per_call": 929.341,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=11098487542 trip=8192 hash=87cdfcf51860e325\nBENCH elapsed_ns=397533046 reps=427758 ns_per_call=929.341\n"
+            }
+          },
+          "block": 3,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "gcc-o3",
+            "lccc-o3",
+            "lccc-o2"
+          ],
+          "reps_per_arm": 427758,
+          "seed": 11098487542
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "3f79f3f34250e325",
+              "elapsed_ns": 391124678,
+              "ns_per_call": 914.36,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=13752923303 trip=8192 hash=3f79f3f34250e325\nBENCH elapsed_ns=391124678 reps=427758 ns_per_call=914.360\n"
+            },
+            "lccc-o2": {
+              "checksum": "3f79f3f34250e325",
+              "elapsed_ns": 376821345,
+              "ns_per_call": 880.922,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=13752923303 trip=8192 hash=3f79f3f34250e325\nBENCH elapsed_ns=376821345 reps=427758 ns_per_call=880.922\n"
+            },
+            "lccc-o3": {
+              "checksum": "3f79f3f34250e325",
+              "elapsed_ns": 387424540,
+              "ns_per_call": 905.71,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=13752923303 trip=8192 hash=3f79f3f34250e325\nBENCH elapsed_ns=387424540 reps=427758 ns_per_call=905.710\n"
+            }
+          },
+          "block": 4,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "gcc-o3",
+            "lccc-o2"
+          ],
+          "reps_per_arm": 427758,
+          "seed": 13752923303
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "7fa4f26c38102325",
+              "elapsed_ns": 384655740,
+              "ns_per_call": 899.237,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=16407359064 trip=8192 hash=7fa4f26c38102325\nBENCH elapsed_ns=384655740 reps=427758 ns_per_call=899.237\n"
+            },
+            "lccc-o2": {
+              "checksum": "7fa4f26c38102325",
+              "elapsed_ns": 391605287,
+              "ns_per_call": 915.483,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=16407359064 trip=8192 hash=7fa4f26c38102325\nBENCH elapsed_ns=391605287 reps=427758 ns_per_call=915.483\n"
+            },
+            "lccc-o3": {
+              "checksum": "7fa4f26c38102325",
+              "elapsed_ns": 392554090,
+              "ns_per_call": 917.701,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=16407359064 trip=8192 hash=7fa4f26c38102325\nBENCH elapsed_ns=392554090 reps=427758 ns_per_call=917.701\n"
+            }
+          },
+          "block": 5,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "gcc-o3",
+            "lccc-o2"
+          ],
+          "reps_per_arm": 427758,
+          "seed": 16407359064
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "aef2468deefca325",
+              "elapsed_ns": 398852619,
+              "ns_per_call": 932.426,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=19061794825 trip=8192 hash=aef2468deefca325\nBENCH elapsed_ns=398852619 reps=427758 ns_per_call=932.426\n"
+            },
+            "lccc-o2": {
+              "checksum": "aef2468deefca325",
+              "elapsed_ns": 381058779,
+              "ns_per_call": 890.828,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=19061794825 trip=8192 hash=aef2468deefca325\nBENCH elapsed_ns=381058779 reps=427758 ns_per_call=890.828\n"
+            },
+            "lccc-o3": {
+              "checksum": "aef2468deefca325",
+              "elapsed_ns": 391763802,
+              "ns_per_call": 915.854,
+              "reps": 427758,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT conditional_store seed=19061794825 trip=8192 hash=aef2468deefca325\nBENCH elapsed_ns=391763802 reps=427758 ns_per_call=915.854\n"
+            }
+          },
+          "block": 6,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "lccc-o2",
+            "gcc-o3"
+          ],
+          "reps_per_arm": 427758,
+          "seed": 19061794825
+        }
+      ],
+      "target_sample_ns": 300000000,
+      "trip": 8192
+    },
+    "kcond_constant": {
+      "calibration_128_calls": {
+        "gcc-o3": {
+          "checksum": "2046097814af2325",
+          "elapsed_ns": 1004896,
+          "ns_per_call": 7850.75,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT kcond_constant seed=1369956354 trip=65536 hash=2046097814af2325\nBENCH elapsed_ns=1004896 reps=128 ns_per_call=7850.750\n"
+        },
+        "lccc-o2": {
+          "checksum": "997f9d9bc4e22325",
+          "elapsed_ns": 891876,
+          "ns_per_call": 6967.781,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT kcond_constant seed=1369956352 trip=65536 hash=997f9d9bc4e22325\nBENCH elapsed_ns=891876 reps=128 ns_per_call=6967.781\n"
+        },
+        "lccc-o3": {
+          "checksum": "abfbd96a03e22325",
+          "elapsed_ns": 919181,
+          "ns_per_call": 7181.102,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT kcond_constant seed=1369956353 trip=65536 hash=abfbd96a03e22325\nBENCH elapsed_ns=919181 reps=128 ns_per_call=7181.102\n"
+        }
+      },
+      "historical_reported": {
+        "historical_gcc_ms": 155.0,
+        "historical_lccc_ms": 176.0,
+        "trip": 65536
+      },
+      "minimum_accepted_arm_sample_ns": 200000000,
+      "paired_comparisons": {
+        "lccc-o2_over_gcc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            0.9139133292753715,
+            0.9924363119488021
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 0.9666855496584048,
+          "median_speedup_right_over_left": 0.9666855496584048,
+          "paired_ratios": [
+            0.9777192537475001,
+            0.9666855496584048,
+            0.9924363119488021,
+            1.073955970114241,
+            0.9095860327302536,
+            0.9485253969758269,
+            0.9139133292753715
+          ]
+        },
+        "lccc-o2_over_lccc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            0.9627949787730454,
+            1.0279290361928708
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 0.9674203148621587,
+          "median_speedup_right_over_left": 0.9674203148621587,
+          "paired_ratios": [
+            1.0279290361928708,
+            0.9951083564286913,
+            0.9362126689280282,
+            1.0937578155974446,
+            0.9674203148621587,
+            0.9627949787730454,
+            0.9642543294870368
+          ]
+        },
+        "lccc-o3_over_gcc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            0.9477928191015272,
+            0.9851790026829979
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 0.9714374755405613,
+          "median_speedup_right_over_left": 0.9714374755405613,
+          "paired_ratios": [
+            0.9511544273218198,
+            0.9714374755405613,
+            1.060054349707904,
+            0.9818955849267351,
+            0.9402180404490001,
+            0.9851790026829979,
+            0.9477928191015272
+          ]
+        }
+      },
+      "samples": [
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "63e98aad750a6325",
+              "elapsed_ns": 408680115,
+              "ns_per_call": 7593.462,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=3135245796 trip=65536 hash=63e98aad750a6325\nBENCH elapsed_ns=408680115 reps=53820 ns_per_call=7593.462\n"
+            },
+            "lccc-o2": {
+              "checksum": "63e98aad750a6325",
+              "elapsed_ns": 399574443,
+              "ns_per_call": 7424.274,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=3135245796 trip=65536 hash=63e98aad750a6325\nBENCH elapsed_ns=399574443 reps=53820 ns_per_call=7424.274\n"
+            },
+            "lccc-o3": {
+              "checksum": "63e98aad750a6325",
+              "elapsed_ns": 388717905,
+              "ns_per_call": 7222.555,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=3135245796 trip=65536 hash=63e98aad750a6325\nBENCH elapsed_ns=388717905 reps=53820 ns_per_call=7222.555\n"
+            }
+          },
+          "block": 0,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "gcc-o3",
+            "lccc-o2"
+          ],
+          "reps_per_arm": 53820,
+          "seed": 3135245796
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "0b7adebd04cba325",
+              "elapsed_ns": 397030632,
+              "ns_per_call": 7377.009,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=5789681557 trip=65536 hash=0b7adebd04cba325\nBENCH elapsed_ns=397030632 reps=53820 ns_per_call=7377.009\n"
+            },
+            "lccc-o2": {
+              "checksum": "0b7adebd04cba325",
+              "elapsed_ns": 383803772,
+              "ns_per_call": 7131.248,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=5789681557 trip=65536 hash=0b7adebd04cba325\nBENCH elapsed_ns=383803772 reps=53820 ns_per_call=7131.248\n"
+            },
+            "lccc-o3": {
+              "checksum": "0b7adebd04cba325",
+              "elapsed_ns": 385690449,
+              "ns_per_call": 7166.303,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=5789681557 trip=65536 hash=0b7adebd04cba325\nBENCH elapsed_ns=385690449 reps=53820 ns_per_call=7166.303\n"
+            }
+          },
+          "block": 1,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "gcc-o3",
+            "lccc-o3",
+            "lccc-o2"
+          ],
+          "reps_per_arm": 53820,
+          "seed": 5789681557
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "d8eea603e0752325",
+              "elapsed_ns": 396358929,
+              "ns_per_call": 7364.529,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=8444117318 trip=65536 hash=d8eea603e0752325\nBENCH elapsed_ns=396358929 reps=53820 ns_per_call=7364.529\n"
+            },
+            "lccc-o2": {
+              "checksum": "d8eea603e0752325",
+              "elapsed_ns": 393361001,
+              "ns_per_call": 7308.826,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=8444117318 trip=65536 hash=d8eea603e0752325\nBENCH elapsed_ns=393361001 reps=53820 ns_per_call=7308.826\n"
+            },
+            "lccc-o3": {
+              "checksum": "d8eea603e0752325",
+              "elapsed_ns": 420162049,
+              "ns_per_call": 7806.801,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=8444117318 trip=65536 hash=d8eea603e0752325\nBENCH elapsed_ns=420162049 reps=53820 ns_per_call=7806.801\n"
+            }
+          },
+          "block": 2,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "gcc-o3",
+            "lccc-o2",
+            "lccc-o3"
+          ],
+          "reps_per_arm": 53820,
+          "seed": 8444117318
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "b9da79511253e325",
+              "elapsed_ns": 416408728,
+              "ns_per_call": 7737.063,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=11098553079 trip=65536 hash=b9da79511253e325\nBENCH elapsed_ns=416408728 reps=53820 ns_per_call=7737.063\n"
+            },
+            "lccc-o2": {
+              "checksum": "b9da79511253e325",
+              "elapsed_ns": 447204618,
+              "ns_per_call": 8309.265,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=11098553079 trip=65536 hash=b9da79511253e325\nBENCH elapsed_ns=447204618 reps=53820 ns_per_call=8309.265\n"
+            },
+            "lccc-o3": {
+              "checksum": "b9da79511253e325",
+              "elapsed_ns": 408869872,
+              "ns_per_call": 7596.988,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=11098553079 trip=65536 hash=b9da79511253e325\nBENCH elapsed_ns=408869872 reps=53820 ns_per_call=7596.988\n"
+            }
+          },
+          "block": 3,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "lccc-o2",
+            "gcc-o3"
+          ],
+          "reps_per_arm": 53820,
+          "seed": 11098553079
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "bce348c986efe325",
+              "elapsed_ns": 433920987,
+              "ns_per_call": 8062.449,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=13752988840 trip=65536 hash=bce348c986efe325\nBENCH elapsed_ns=433920987 reps=53820 ns_per_call=8062.449\n"
+            },
+            "lccc-o2": {
+              "checksum": "bce348c986efe325",
+              "elapsed_ns": 394688490,
+              "ns_per_call": 7333.491,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=13752988840 trip=65536 hash=bce348c986efe325\nBENCH elapsed_ns=394688490 reps=53820 ns_per_call=7333.491\n"
+            },
+            "lccc-o3": {
+              "checksum": "bce348c986efe325",
+              "elapsed_ns": 407980374,
+              "ns_per_call": 7580.46,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=13752988840 trip=65536 hash=bce348c986efe325\nBENCH elapsed_ns=407980374 reps=53820 ns_per_call=7580.460\n"
+            }
+          },
+          "block": 4,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "gcc-o3",
+            "lccc-o2"
+          ],
+          "reps_per_arm": 53820,
+          "seed": 13752988840
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "053bd85f32ac2325",
+              "elapsed_ns": 411724319,
+              "ns_per_call": 7650.025,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=16407424601 trip=65536 hash=053bd85f32ac2325\nBENCH elapsed_ns=411724319 reps=53820 ns_per_call=7650.025\n"
+            },
+            "lccc-o2": {
+              "checksum": "053bd85f32ac2325",
+              "elapsed_ns": 390531000,
+              "ns_per_call": 7256.243,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=16407424601 trip=65536 hash=053bd85f32ac2325\nBENCH elapsed_ns=390531000 reps=53820 ns_per_call=7256.243\n"
+            },
+            "lccc-o3": {
+              "checksum": "053bd85f32ac2325",
+              "elapsed_ns": 405622203,
+              "ns_per_call": 7536.644,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=16407424601 trip=65536 hash=053bd85f32ac2325\nBENCH elapsed_ns=405622203 reps=53820 ns_per_call=7536.644\n"
+            }
+          },
+          "block": 5,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "gcc-o3",
+            "lccc-o3",
+            "lccc-o2"
+          ],
+          "reps_per_arm": 53820,
+          "seed": 16407424601
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "cfa1c201d654a325",
+              "elapsed_ns": 419370235,
+              "ns_per_call": 7792.089,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=19061860362 trip=65536 hash=cfa1c201d654a325\nBENCH elapsed_ns=419370235 reps=53820 ns_per_call=7792.089\n"
+            },
+            "lccc-o2": {
+              "checksum": "cfa1c201d654a325",
+              "elapsed_ns": 383268027,
+              "ns_per_call": 7121.294,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=19061860362 trip=65536 hash=cfa1c201d654a325\nBENCH elapsed_ns=383268027 reps=53820 ns_per_call=7121.294\n"
+            },
+            "lccc-o3": {
+              "checksum": "cfa1c201d654a325",
+              "elapsed_ns": 397476101,
+              "ns_per_call": 7385.286,
+              "reps": 53820,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_constant seed=19061860362 trip=65536 hash=cfa1c201d654a325\nBENCH elapsed_ns=397476101 reps=53820 ns_per_call=7385.286\n"
+            }
+          },
+          "block": 6,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "gcc-o3",
+            "lccc-o3",
+            "lccc-o2"
+          ],
+          "reps_per_arm": 53820,
+          "seed": 19061860362
+        }
+      ],
+      "target_sample_ns": 300000000,
+      "trip": 65536
+    },
+    "kcond_dynamic": {
+      "calibration_128_calls": {
+        "gcc-o3": {
+          "checksum": "113041256072e325",
+          "elapsed_ns": 47012,
+          "ns_per_call": 367.281,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT kcond_dynamic seed=1369956354 trip=4096 hash=113041256072e325\nBENCH elapsed_ns=47012 reps=128 ns_per_call=367.281\n"
+        },
+        "lccc-o2": {
+          "checksum": "49297f67097f2325",
+          "elapsed_ns": 513675,
+          "ns_per_call": 4013.086,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT kcond_dynamic seed=1369956352 trip=4096 hash=49297f67097f2325\nBENCH elapsed_ns=513675 reps=128 ns_per_call=4013.086\n"
+        },
+        "lccc-o3": {
+          "checksum": "abbcc4fd38c96325",
+          "elapsed_ns": 536015,
+          "ns_per_call": 4187.617,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT kcond_dynamic seed=1369956353 trip=4096 hash=abbcc4fd38c96325\nBENCH elapsed_ns=536015 reps=128 ns_per_call=4187.617\n"
+        }
+      },
+      "historical_reported": {
+        "historical_gcc_ms": 44.0,
+        "historical_lccc_ms": 470.0,
+        "trip": 4096
+      },
+      "minimum_accepted_arm_sample_ns": 200000000,
+      "paired_comparisons": {
+        "lccc-o2_over_gcc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            10.63464615954595,
+            11.441623195861098
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 11.274157062184207,
+          "median_speedup_right_over_left": 11.274157062184207,
+          "paired_ratios": [
+            9.333863858682639,
+            10.63464615954595,
+            11.274157062184207,
+            10.756578549392051,
+            12.003363862021741,
+            11.441623195861098,
+            11.315684749513602
+          ]
+        },
+        "lccc-o2_over_lccc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            0.9837192163133516,
+            1.0497903472465147
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 0.9984514023290382,
+          "median_speedup_right_over_left": 0.9984514023290382,
+          "paired_ratios": [
+            0.9471051453414051,
+            1.0129683975263049,
+            0.9984514023290382,
+            0.9837192163133516,
+            1.0550546742379425,
+            1.0497903472465147,
+            0.9921428818812168
+          ]
+        },
+        "lccc-o3_over_gcc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            10.498497470914227,
+            11.37700647664698
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 10.934602446523396,
+          "median_speedup_right_over_left": 10.934602446523396,
+          "paired_ratios": [
+            9.855150618274848,
+            10.498497470914227,
+            11.291643274660679,
+            10.934602446523396,
+            11.37700647664698,
+            10.898960183689272,
+            11.405297519302627
+          ]
+        }
+      },
+      "samples": [
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "e3cf85559f12e325",
+              "elapsed_ns": 447775863,
+              "ns_per_call": 438.559,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=3135311333 trip=4096 hash=e3cf85559f12e325\nBENCH elapsed_ns=447775863 reps=1021017 ns_per_call=438.559\n"
+            },
+            "lccc-o2": {
+              "checksum": "e3cf85559f12e325",
+              "elapsed_ns": 4179482372,
+              "ns_per_call": 4093.45,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=3135311333 trip=4096 hash=e3cf85559f12e325\nBENCH elapsed_ns=4179482372 reps=1021017 ns_per_call=4093.450\n"
+            },
+            "lccc-o3": {
+              "checksum": "e3cf85559f12e325",
+              "elapsed_ns": 4412902067,
+              "ns_per_call": 4322.065,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=3135311333 trip=4096 hash=e3cf85559f12e325\nBENCH elapsed_ns=4412902067 reps=1021017 ns_per_call=4322.065\n"
+            }
+          },
+          "block": 0,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o2",
+            "gcc-o3",
+            "lccc-o3"
+          ],
+          "reps_per_arm": 1021017,
+          "seed": 3135311333
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "b5f1055091d6e325",
+              "elapsed_ns": 396846928,
+              "ns_per_call": 388.678,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=5789747094 trip=4096 hash=b5f1055091d6e325\nBENCH elapsed_ns=396846928 reps=1021017 ns_per_call=388.678\n"
+            },
+            "lccc-o2": {
+              "checksum": "b5f1055091d6e325",
+              "elapsed_ns": 4220325798,
+              "ns_per_call": 4133.453,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=5789747094 trip=4096 hash=b5f1055091d6e325\nBENCH elapsed_ns=4220325798 reps=1021017 ns_per_call=4133.453\n"
+            },
+            "lccc-o3": {
+              "checksum": "b5f1055091d6e325",
+              "elapsed_ns": 4166295472,
+              "ns_per_call": 4080.535,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=5789747094 trip=4096 hash=b5f1055091d6e325\nBENCH elapsed_ns=4166295472 reps=1021017 ns_per_call=4080.535\n"
+            }
+          },
+          "block": 1,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o2",
+            "lccc-o3",
+            "gcc-o3"
+          ],
+          "reps_per_arm": 1021017,
+          "seed": 5789747094
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "49fa4a68e10a2325",
+              "elapsed_ns": 371008688,
+              "ns_per_call": 363.372,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=8444182855 trip=4096 hash=49fa4a68e10a2325\nBENCH elapsed_ns=371008688 reps=1021017 ns_per_call=363.372\n"
+            },
+            "lccc-o2": {
+              "checksum": "49fa4a68e10a2325",
+              "elapsed_ns": 4182813264,
+              "ns_per_call": 4096.713,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=8444182855 trip=4096 hash=49fa4a68e10a2325\nBENCH elapsed_ns=4182813264 reps=1021017 ns_per_call=4096.713\n"
+            },
+            "lccc-o3": {
+              "checksum": "49fa4a68e10a2325",
+              "elapsed_ns": 4189301566,
+              "ns_per_call": 4103.067,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=8444182855 trip=4096 hash=49fa4a68e10a2325\nBENCH elapsed_ns=4189301566 reps=1021017 ns_per_call=4103.067\n"
+            }
+          },
+          "block": 2,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "lccc-o2",
+            "gcc-o3"
+          ],
+          "reps_per_arm": 1021017,
+          "seed": 8444182855
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "37719409c37e6325",
+              "elapsed_ns": 388204067,
+              "ns_per_call": 380.213,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=11098618616 trip=4096 hash=37719409c37e6325\nBENCH elapsed_ns=388204067 reps=1021017 ns_per_call=380.213\n"
+            },
+            "lccc-o2": {
+              "checksum": "37719409c37e6325",
+              "elapsed_ns": 4175746246,
+              "ns_per_call": 4089.791,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=11098618616 trip=4096 hash=37719409c37e6325\nBENCH elapsed_ns=4175746246 reps=1021017 ns_per_call=4089.791\n"
+            },
+            "lccc-o3": {
+              "checksum": "37719409c37e6325",
+              "elapsed_ns": 4244855942,
+              "ns_per_call": 4157.478,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=11098618616 trip=4096 hash=37719409c37e6325\nBENCH elapsed_ns=4244855942 reps=1021017 ns_per_call=4157.478\n"
+            }
+          },
+          "block": 3,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "lccc-o2",
+            "gcc-o3"
+          ],
+          "reps_per_arm": 1021017,
+          "seed": 11098618616
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "35124bad3129a325",
+              "elapsed_ns": 357856333,
+              "ns_per_call": 350.49,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=13753054377 trip=4096 hash=35124bad3129a325\nBENCH elapsed_ns=357856333 reps=1021017 ns_per_call=350.490\n"
+            },
+            "lccc-o2": {
+              "checksum": "35124bad3129a325",
+              "elapsed_ns": 4295478762,
+              "ns_per_call": 4207.059,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=13753054377 trip=4096 hash=35124bad3129a325\nBENCH elapsed_ns=4295478762 reps=1021017 ns_per_call=4207.059\n"
+            },
+            "lccc-o3": {
+              "checksum": "35124bad3129a325",
+              "elapsed_ns": 4071332951,
+              "ns_per_call": 3987.527,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=13753054377 trip=4096 hash=35124bad3129a325\nBENCH elapsed_ns=4071332951 reps=1021017 ns_per_call=3987.527\n"
+            }
+          },
+          "block": 4,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o2",
+            "gcc-o3",
+            "lccc-o3"
+          ],
+          "reps_per_arm": 1021017,
+          "seed": 13753054377
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "63146fc3e70a6325",
+              "elapsed_ns": 381083276,
+              "ns_per_call": 373.239,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=16407490138 trip=4096 hash=63146fc3e70a6325\nBENCH elapsed_ns=381083276 reps=1021017 ns_per_call=373.239\n"
+            },
+            "lccc-o2": {
+              "checksum": "63146fc3e70a6325",
+              "elapsed_ns": 4360212737,
+              "ns_per_call": 4270.46,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=16407490138 trip=4096 hash=63146fc3e70a6325\nBENCH elapsed_ns=4360212737 reps=1021017 ns_per_call=4270.460\n"
+            },
+            "lccc-o3": {
+              "checksum": "63146fc3e70a6325",
+              "elapsed_ns": 4153412517,
+              "ns_per_call": 4067.917,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=16407490138 trip=4096 hash=63146fc3e70a6325\nBENCH elapsed_ns=4153412517 reps=1021017 ns_per_call=4067.917\n"
+            }
+          },
+          "block": 5,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "gcc-o3",
+            "lccc-o2"
+          ],
+          "reps_per_arm": 1021017,
+          "seed": 16407490138
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "72cc685825cea325",
+              "elapsed_ns": 416153568,
+              "ns_per_call": 407.587,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=19061925899 trip=4096 hash=72cc685825cea325\nBENCH elapsed_ns=416153568 reps=1021017 ns_per_call=407.587\n"
+            },
+            "lccc-o2": {
+              "checksum": "72cc685825cea325",
+              "elapsed_ns": 4709059179,
+              "ns_per_call": 4612.126,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=19061925899 trip=4096 hash=72cc685825cea325\nBENCH elapsed_ns=4709059179 reps=1021017 ns_per_call=4612.126\n"
+            },
+            "lccc-o3": {
+              "checksum": "72cc685825cea325",
+              "elapsed_ns": 4746351204,
+              "ns_per_call": 4648.651,
+              "reps": 1021017,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT kcond_dynamic seed=19061925899 trip=4096 hash=72cc685825cea325\nBENCH elapsed_ns=4746351204 reps=1021017 ns_per_call=4648.651\n"
+            }
+          },
+          "block": 6,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o2",
+            "gcc-o3",
+            "lccc-o3"
+          ],
+          "reps_per_arm": 1021017,
+          "seed": 19061925899
+        }
+      ],
+      "target_sample_ns": 300000000,
+      "trip": 4096
+    },
+    "ksel_ch": {
+      "calibration_128_calls": {
+        "gcc-o3": {
+          "checksum": "b1af9faf1a646325",
+          "elapsed_ns": 125446,
+          "ns_per_call": 980.047,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT ksel_ch seed=1369956354 trip=4096 hash=b1af9faf1a646325\nBENCH elapsed_ns=125446 reps=128 ns_per_call=980.047\n"
+        },
+        "lccc-o2": {
+          "checksum": "3f4a3b2f93fda325",
+          "elapsed_ns": 298853,
+          "ns_per_call": 2334.789,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT ksel_ch seed=1369956352 trip=4096 hash=3f4a3b2f93fda325\nBENCH elapsed_ns=298853 reps=128 ns_per_call=2334.789\n"
+        },
+        "lccc-o3": {
+          "checksum": "b274e1ffd7f6e325",
+          "elapsed_ns": 346940,
+          "ns_per_call": 2710.469,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT ksel_ch seed=1369956353 trip=4096 hash=b274e1ffd7f6e325\nBENCH elapsed_ns=346940 reps=128 ns_per_call=2710.469\n"
+        }
+      },
+      "historical_reported": {
+        "historical_gcc_range_ms": [
+          77.0,
+          85.0
+        ],
+        "historical_lccc_range_ms": [
+          80.0,
+          84.0
+        ],
+        "trip": 4096
+      },
+      "minimum_accepted_arm_sample_ns": 200000000,
+      "paired_comparisons": {
+        "lccc-o2_over_gcc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            2.5954181108289425,
+            3.123184851076391
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 2.676331479054752,
+          "median_speedup_right_over_left": 2.676331479054752,
+          "paired_ratios": [
+            3.129619585494421,
+            2.5954181108289425,
+            2.6684011711059883,
+            2.676331479054752,
+            3.0881903911374775,
+            2.542200800682102,
+            3.123184851076391
+          ]
+        },
+        "lccc-o2_over_lccc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            0.9312474898521791,
+            1.1651134339852713
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 0.9841828833666165,
+          "median_speedup_right_over_left": 0.9841828833666165,
+          "paired_ratios": [
+            0.3117150483643188,
+            1.0194283783394111,
+            0.9588731321342814,
+            0.9841828833666165,
+            1.1651134339852713,
+            0.9312474898521791,
+            1.1739418475059435
+          ]
+        },
+        "lccc-o3_over_gcc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            2.6505491234225325,
+            2.7828511214685943
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 2.719343654809119,
+          "median_speedup_right_over_left": 2.719343654809119,
+          "paired_ratios": [
+            10.040001603761713,
+            2.5459543465493137,
+            2.7828511214685943,
+            2.719343654809119,
+            2.6505491234225325,
+            2.7298874127280994,
+            2.660425520831072
+          ]
+        }
+      },
+      "samples": [
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "3a62cf215e42a325",
+              "elapsed_ns": 343563638,
+              "ns_per_call": 897.889,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=3135114722 trip=4096 hash=3a62cf215e42a325\nBENCH elapsed_ns=343563638 reps=382635 ns_per_call=897.889\n"
+            },
+            "lccc-o2": {
+              "checksum": "3a62cf215e42a325",
+              "elapsed_ns": 1075223830,
+              "ns_per_call": 2810.051,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=3135114722 trip=4096 hash=3a62cf215e42a325\nBENCH elapsed_ns=1075223830 reps=382635 ns_per_call=2810.051\n"
+            },
+            "lccc-o3": {
+              "checksum": "3a62cf215e42a325",
+              "elapsed_ns": 3449380727,
+              "ns_per_call": 9014.807,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=3135114722 trip=4096 hash=3a62cf215e42a325\nBENCH elapsed_ns=3449380727 reps=382635 ns_per_call=9014.807\n"
+            }
+          },
+          "block": 0,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "gcc-o3",
+            "lccc-o2"
+          ],
+          "reps_per_arm": 382635,
+          "seed": 3135114722
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "479edc8048f1e325",
+              "elapsed_ns": 370050971,
+              "ns_per_call": 967.112,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=5789550483 trip=4096 hash=479edc8048f1e325\nBENCH elapsed_ns=370050971 reps=382635 ns_per_call=967.112\n"
+            },
+            "lccc-o2": {
+              "checksum": "479edc8048f1e325",
+              "elapsed_ns": 960436683,
+              "ns_per_call": 2510.06,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=5789550483 trip=4096 hash=479edc8048f1e325\nBENCH elapsed_ns=960436683 reps=382635 ns_per_call=2510.060\n"
+            },
+            "lccc-o3": {
+              "checksum": "479edc8048f1e325",
+              "elapsed_ns": 942132774,
+              "ns_per_call": 2462.223,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=5789550483 trip=4096 hash=479edc8048f1e325\nBENCH elapsed_ns=942132774 reps=382635 ns_per_call=2462.223\n"
+            }
+          },
+          "block": 1,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "gcc-o3",
+            "lccc-o2",
+            "lccc-o3"
+          ],
+          "reps_per_arm": 382635,
+          "seed": 5789550483
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "289d833c8556a325",
+              "elapsed_ns": 363846054,
+              "ns_per_call": 950.896,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=8443986244 trip=4096 hash=289d833c8556a325\nBENCH elapsed_ns=363846054 reps=382635 ns_per_call=950.896\n"
+            },
+            "lccc-o2": {
+              "checksum": "289d833c8556a325",
+              "elapsed_ns": 970887523,
+              "ns_per_call": 2537.372,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=8443986244 trip=4096 hash=289d833c8556a325\nBENCH elapsed_ns=970887523 reps=382635 ns_per_call=2537.372\n"
+            },
+            "lccc-o3": {
+              "checksum": "289d833c8556a325",
+              "elapsed_ns": 1012529567,
+              "ns_per_call": 2646.202,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=8443986244 trip=4096 hash=289d833c8556a325\nBENCH elapsed_ns=1012529567 reps=382635 ns_per_call=2646.202\n"
+            }
+          },
+          "block": 2,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "lccc-o2",
+            "gcc-o3"
+          ],
+          "reps_per_arm": 382635,
+          "seed": 8443986244
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "aca89b06d8b16325",
+              "elapsed_ns": 352725298,
+              "ns_per_call": 921.832,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=11098422005 trip=4096 hash=aca89b06d8b16325\nBENCH elapsed_ns=352725298 reps=382635 ns_per_call=921.832\n"
+            },
+            "lccc-o2": {
+              "checksum": "aca89b06d8b16325",
+              "elapsed_ns": 944009513,
+              "ns_per_call": 2467.128,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=11098422005 trip=4096 hash=aca89b06d8b16325\nBENCH elapsed_ns=944009513 reps=382635 ns_per_call=2467.128\n"
+            },
+            "lccc-o3": {
+              "checksum": "aca89b06d8b16325",
+              "elapsed_ns": 959180875,
+              "ns_per_call": 2506.778,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=11098422005 trip=4096 hash=aca89b06d8b16325\nBENCH elapsed_ns=959180875 reps=382635 ns_per_call=2506.778\n"
+            }
+          },
+          "block": 3,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o2",
+            "gcc-o3",
+            "lccc-o3"
+          ],
+          "reps_per_arm": 382635,
+          "seed": 11098422005
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "43269379499e2325",
+              "elapsed_ns": 359902740,
+              "ns_per_call": 940.59,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=13752857766 trip=4096 hash=43269379499e2325\nBENCH elapsed_ns=359902740 reps=382635 ns_per_call=940.590\n"
+            },
+            "lccc-o2": {
+              "checksum": "43269379499e2325",
+              "elapsed_ns": 1111447911,
+              "ns_per_call": 2904.721,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=13752857766 trip=4096 hash=43269379499e2325\nBENCH elapsed_ns=1111447911 reps=382635 ns_per_call=2904.721\n"
+            },
+            "lccc-o3": {
+              "checksum": "43269379499e2325",
+              "elapsed_ns": 953939614,
+              "ns_per_call": 2493.08,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=13752857766 trip=4096 hash=43269379499e2325\nBENCH elapsed_ns=953939614 reps=382635 ns_per_call=2493.080\n"
+            }
+          },
+          "block": 4,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o2",
+            "lccc-o3",
+            "gcc-o3"
+          ],
+          "reps_per_arm": 382635,
+          "seed": 13752857766
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "3b637af80e986325",
+              "elapsed_ns": 359466141,
+              "ns_per_call": 939.449,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=16407293527 trip=4096 hash=3b637af80e986325\nBENCH elapsed_ns=359466141 reps=382635 ns_per_call=939.449\n"
+            },
+            "lccc-o2": {
+              "checksum": "3b637af80e986325",
+              "elapsed_ns": 913835070,
+              "ns_per_call": 2388.268,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=16407293527 trip=4096 hash=3b637af80e986325\nBENCH elapsed_ns=913835070 reps=382635 ns_per_call=2388.268\n"
+            },
+            "lccc-o3": {
+              "checksum": "3b637af80e986325",
+              "elapsed_ns": 981301933,
+              "ns_per_call": 2564.59,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=16407293527 trip=4096 hash=3b637af80e986325\nBENCH elapsed_ns=981301933 reps=382635 ns_per_call=2564.590\n"
+            }
+          },
+          "block": 5,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "gcc-o3",
+            "lccc-o3",
+            "lccc-o2"
+          ],
+          "reps_per_arm": 382635,
+          "seed": 16407293527
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "2b7fd46a85dc2325",
+              "elapsed_ns": 352564315,
+              "ns_per_call": 921.412,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=19061729288 trip=4096 hash=2b7fd46a85dc2325\nBENCH elapsed_ns=352564315 reps=382635 ns_per_call=921.412\n"
+            },
+            "lccc-o2": {
+              "checksum": "2b7fd46a85dc2325",
+              "elapsed_ns": 1101124063,
+              "ns_per_call": 2877.74,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=19061729288 trip=4096 hash=2b7fd46a85dc2325\nBENCH elapsed_ns=1101124063 reps=382635 ns_per_call=2877.740\n"
+            },
+            "lccc-o3": {
+              "checksum": "2b7fd46a85dc2325",
+              "elapsed_ns": 937971476,
+              "ns_per_call": 2451.348,
+              "reps": 382635,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=19061729288 trip=4096 hash=2b7fd46a85dc2325\nBENCH elapsed_ns=937971476 reps=382635 ns_per_call=2451.348\n"
+            }
+          },
+          "block": 6,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o2",
+            "gcc-o3",
+            "lccc-o3"
+          ],
+          "reps_per_arm": 382635,
+          "seed": 19061729288
+        }
+      ],
+      "target_sample_ns": 300000000,
+      "trip": 4096
+    },
+    "select_of_load": {
+      "calibration_128_calls": {
+        "gcc-o3": {
+          "checksum": "0882d8b34ba0e325",
+          "elapsed_ns": 148833,
+          "ns_per_call": 1162.758,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT select_of_load seed=1369956354 trip=8192 hash=0882d8b34ba0e325\nBENCH elapsed_ns=148833 reps=128 ns_per_call=1162.758\n"
+        },
+        "lccc-o2": {
+          "checksum": "71423dbd7fc86325",
+          "elapsed_ns": 182423,
+          "ns_per_call": 1425.18,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT select_of_load seed=1369956352 trip=8192 hash=71423dbd7fc86325\nBENCH elapsed_ns=182423 reps=128 ns_per_call=1425.180\n"
+        },
+        "lccc-o3": {
+          "checksum": "cb2f706e98226325",
+          "elapsed_ns": 272954,
+          "ns_per_call": 2132.453,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT select_of_load seed=1369956353 trip=8192 hash=cb2f706e98226325\nBENCH elapsed_ns=272954 reps=128 ns_per_call=2132.453\n"
+        }
+      },
+      "historical_reported": {
+        "historical_gcc_ms": 23.4,
+        "historical_lccc_ms": 112.0,
+        "trip": 8192
+      },
+      "minimum_accepted_arm_sample_ns": 200000000,
+      "paired_comparisons": {
+        "lccc-o2_over_gcc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            1.0062852307194279,
+            1.0750499219467238
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 1.0341172103204757,
+          "median_speedup_right_over_left": 1.0341172103204757,
+          "paired_ratios": [
+            1.1155216958030325,
+            1.0341172103204757,
+            0.9771914238734578,
+            1.0062852307194279,
+            1.0623392072694438,
+            1.0079427064145827,
+            1.0750499219467238
+          ]
+        },
+        "lccc-o2_over_lccc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            0.943135835529158,
+            0.9882725879555903
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 0.968541556996355,
+          "median_speedup_right_over_left": 0.968541556996355,
+          "paired_ratios": [
+            1.0876764872567783,
+            0.9774720047444698,
+            0.9440628525713349,
+            0.943135835529158,
+            0.9882725879555903,
+            0.968541556996355,
+            0.9099082824001078
+          ]
+        },
+        "lccc-o3_over_gcc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            1.035091489101484,
+            1.0749455365012934
+          ],
+          "interpretation": "ratio > 1 means left takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 1.057950719100967,
+          "median_speedup_right_over_left": 1.057950719100967,
+          "paired_ratios": [
+            1.0256006348142015,
+            1.057950719100967,
+            1.035091489101484,
+            1.0669568399496125,
+            1.0749455365012934,
+            1.0406809074258194,
+            1.1814926215541353
+          ]
+        }
+      },
+      "samples": [
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "e3c388acabe6e325",
+              "elapsed_ns": 382857594,
+              "ns_per_call": 1187.119,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=3135049185 trip=8192 hash=e3c388acabe6e325\nBENCH elapsed_ns=382857594 reps=322510 ns_per_call=1187.119\n"
+            },
+            "lccc-o2": {
+              "checksum": "e3c388acabe6e325",
+              "elapsed_ns": 427086168,
+              "ns_per_call": 1324.257,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=3135049185 trip=8192 hash=e3c388acabe6e325\nBENCH elapsed_ns=427086168 reps=322510 ns_per_call=1324.257\n"
+            },
+            "lccc-o3": {
+              "checksum": "e3c388acabe6e325",
+              "elapsed_ns": 392659307,
+              "ns_per_call": 1217.51,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=3135049185 trip=8192 hash=e3c388acabe6e325\nBENCH elapsed_ns=392659307 reps=322510 ns_per_call=1217.510\n"
+            }
+          },
+          "block": 0,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o2",
+            "gcc-o3",
+            "lccc-o3"
+          ],
+          "reps_per_arm": 322510,
+          "seed": 3135049185
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "8874cd9f31d6e325",
+              "elapsed_ns": 370094292,
+              "ns_per_call": 1147.544,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=5789484946 trip=8192 hash=8874cd9f31d6e325\nBENCH elapsed_ns=370094292 reps=322510 ns_per_call=1147.544\n"
+            },
+            "lccc-o2": {
+              "checksum": "8874cd9f31d6e325",
+              "elapsed_ns": 382720888,
+              "ns_per_call": 1186.695,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=5789484946 trip=8192 hash=8874cd9f31d6e325\nBENCH elapsed_ns=382720888 reps=322510 ns_per_call=1186.695\n"
+            },
+            "lccc-o3": {
+              "checksum": "8874cd9f31d6e325",
+              "elapsed_ns": 391541707,
+              "ns_per_call": 1214.045,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=5789484946 trip=8192 hash=8874cd9f31d6e325\nBENCH elapsed_ns=391541707 reps=322510 ns_per_call=1214.045\n"
+            }
+          },
+          "block": 1,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "gcc-o3",
+            "lccc-o2"
+          ],
+          "reps_per_arm": 322510,
+          "seed": 5789484946
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "cbc7a42bebe82325",
+              "elapsed_ns": 379725866,
+              "ns_per_call": 1177.408,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=8443920707 trip=8192 hash=cbc7a42bebe82325\nBENCH elapsed_ns=379725866 reps=322510 ns_per_call=1177.408\n"
+            },
+            "lccc-o2": {
+              "checksum": "cbc7a42bebe82325",
+              "elapsed_ns": 371064769,
+              "ns_per_call": 1150.553,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=8443920707 trip=8192 hash=cbc7a42bebe82325\nBENCH elapsed_ns=371064769 reps=322510 ns_per_call=1150.553\n"
+            },
+            "lccc-o3": {
+              "checksum": "cbc7a42bebe82325",
+              "elapsed_ns": 393050998,
+              "ns_per_call": 1218.725,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=8443920707 trip=8192 hash=cbc7a42bebe82325\nBENCH elapsed_ns=393050998 reps=322510 ns_per_call=1218.725\n"
+            }
+          },
+          "block": 2,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "lccc-o2",
+            "gcc-o3"
+          ],
+          "reps_per_arm": 322510,
+          "seed": 8443920707
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "5d7f2324608ee325",
+              "elapsed_ns": 366626800,
+              "ns_per_call": 1136.792,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=11098356468 trip=8192 hash=5d7f2324608ee325\nBENCH elapsed_ns=366626800 reps=322510 ns_per_call=1136.792\n"
+            },
+            "lccc-o2": {
+              "checksum": "5d7f2324608ee325",
+              "elapsed_ns": 368931038,
+              "ns_per_call": 1143.937,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=11098356468 trip=8192 hash=5d7f2324608ee325\nBENCH elapsed_ns=368931038 reps=322510 ns_per_call=1143.937\n"
+            },
+            "lccc-o3": {
+              "checksum": "5d7f2324608ee325",
+              "elapsed_ns": 391175004,
+              "ns_per_call": 1212.908,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=11098356468 trip=8192 hash=5d7f2324608ee325\nBENCH elapsed_ns=391175004 reps=322510 ns_per_call=1212.908\n"
+            }
+          },
+          "block": 3,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "gcc-o3",
+            "lccc-o2",
+            "lccc-o3"
+          ],
+          "reps_per_arm": 322510,
+          "seed": 11098356468
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "fa31d018827ba325",
+              "elapsed_ns": 360032190,
+              "ns_per_call": 1116.344,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=13752792229 trip=8192 hash=fa31d018827ba325\nBENCH elapsed_ns=360032190 reps=322510 ns_per_call=1116.344\n"
+            },
+            "lccc-o2": {
+              "checksum": "fa31d018827ba325",
+              "elapsed_ns": 382476332,
+              "ns_per_call": 1185.936,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=13752792229 trip=8192 hash=fa31d018827ba325\nBENCH elapsed_ns=382476332 reps=322510 ns_per_call=1185.936\n"
+            },
+            "lccc-o3": {
+              "checksum": "fa31d018827ba325",
+              "elapsed_ns": 387014924,
+              "ns_per_call": 1200.009,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=13752792229 trip=8192 hash=fa31d018827ba325\nBENCH elapsed_ns=387014924 reps=322510 ns_per_call=1200.009\n"
+            }
+          },
+          "block": 4,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o2",
+            "lccc-o3",
+            "gcc-o3"
+          ],
+          "reps_per_arm": 322510,
+          "seed": 13752792229
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "a05499be26692325",
+              "elapsed_ns": 372059574,
+              "ns_per_call": 1153.637,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=16407227990 trip=8192 hash=a05499be26692325\nBENCH elapsed_ns=372059574 reps=322510 ns_per_call=1153.637\n"
+            },
+            "lccc-o2": {
+              "checksum": "a05499be26692325",
+              "elapsed_ns": 375014509,
+              "ns_per_call": 1162.8,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=16407227990 trip=8192 hash=a05499be26692325\nBENCH elapsed_ns=375014509 reps=322510 ns_per_call=1162.800\n"
+            },
+            "lccc-o3": {
+              "checksum": "a05499be26692325",
+              "elapsed_ns": 387195286,
+              "ns_per_call": 1200.568,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=16407227990 trip=8192 hash=a05499be26692325\nBENCH elapsed_ns=387195286 reps=322510 ns_per_call=1200.568\n"
+            }
+          },
+          "block": 5,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "gcc-o3",
+            "lccc-o3",
+            "lccc-o2"
+          ],
+          "reps_per_arm": 322510,
+          "seed": 16407227990
+        },
+        {
+          "arms": {
+            "gcc-o3": {
+              "checksum": "574bd0ca7a582325",
+              "elapsed_ns": 361129993,
+              "ns_per_call": 1119.748,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=19061663751 trip=8192 hash=574bd0ca7a582325\nBENCH elapsed_ns=361129993 reps=322510 ns_per_call=1119.748\n"
+            },
+            "lccc-o2": {
+              "checksum": "574bd0ca7a582325",
+              "elapsed_ns": 388232829,
+              "ns_per_call": 1203.785,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=19061663751 trip=8192 hash=574bd0ca7a582325\nBENCH elapsed_ns=388232829 reps=322510 ns_per_call=1203.785\n"
+            },
+            "lccc-o3": {
+              "checksum": "574bd0ca7a582325",
+              "elapsed_ns": 426672254,
+              "ns_per_call": 1322.974,
+              "reps": 322510,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT select_of_load seed=19061663751 trip=8192 hash=574bd0ca7a582325\nBENCH elapsed_ns=426672254 reps=322510 ns_per_call=1322.974\n"
+            }
+          },
+          "block": 6,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "gcc-o3",
+            "lccc-o3",
+            "lccc-o2"
+          ],
+          "reps_per_arm": 322510,
+          "seed": 19061663751
+        }
+      ],
+      "target_sample_ns": 300000000,
+      "trip": 8192
+    }
+  },
+  "build_binary": {
+    "build_profile": "target/fastbuild/lccc produced by scripts/build_lccc_fast.sh",
+    "path": "target/fastbuild/lccc",
+    "sha256": "96d36f48254de3f4f578c2955ea82631603ff2503b378352b1ad8a262e4c3388"
+  },
+  "compile_arms": {
+    "gcc-o3": {
+      "assembly_bytes": 13282,
+      "assembly_file": "engineering/evidence/VEC-MAP-SCOREBOARD-01/assembly/scoreboard_kernels.gcc-o3.s",
+      "assembly_sha256": "bcabf3a0c20a5d328621b818b3dfca9c62670f8f75c31c0a7ce2d9e7e7fe723b",
+      "binary": "/tmp/vec-map-scoreboard-mpac3pdk/gcc-o3/scoreboard",
+      "binary_sha256": "db0325ac983b33bf4f08c54ea98b412b7841ac78042dfd6b593244b478335bc5",
+      "commands": [
+        {
+          "command": [
+            "gcc-16",
+            "-std=c11",
+            "-O3",
+            "-mavx2",
+            "-mfma",
+            "-c",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_kernels.c",
+            "-o",
+            "/tmp/vec-map-scoreboard-mpac3pdk/gcc-o3/scoreboard_kernels.o"
+          ],
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "gcc-16",
+            "-std=c11",
+            "-O3",
+            "-mavx2",
+            "-mfma",
+            "-c",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_driver.c",
+            "-o",
+            "/tmp/vec-map-scoreboard-mpac3pdk/gcc-o3/scoreboard_driver.o"
+          ],
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "gcc-16",
+            "-std=c11",
+            "-O3",
+            "-mavx2",
+            "-mfma",
+            "-S",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_kernels.c",
+            "-o",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/assembly/scoreboard_kernels.gcc-o3.s"
+          ],
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "gcc-16",
+            "/tmp/vec-map-scoreboard-mpac3pdk/gcc-o3/scoreboard_driver.o",
+            "/tmp/vec-map-scoreboard-mpac3pdk/gcc-o3/scoreboard_kernels.o",
+            "-o",
+            "/tmp/vec-map-scoreboard-mpac3pdk/gcc-o3/scoreboard"
+          ],
+          "stderr": "",
+          "stdout": ""
+        }
+      ],
+      "compiler": "gcc-16",
+      "driver_object_sha256": "fc849480618ad4ea0e4ff021c3775f98c02ec47e32c3490ca84cfc9537b696e2",
+      "flags": [
+        "-O3",
+        "-mavx2",
+        "-mfma"
+      ],
+      "kernel_object_sha256": "2691411a17543732cc421cfda19d13112984f901469719bf31714a99adc4f86c"
+    },
+    "lccc-o2": {
+      "assembly_bytes": 11079,
+      "assembly_file": "engineering/evidence/VEC-MAP-SCOREBOARD-01/assembly/scoreboard_kernels.lccc-o2.s",
+      "assembly_sha256": "9fdbcc6dd56228409f425a0f68a716f54e995249ed85eae6622d748fdbf7dc1b",
+      "binary": "/tmp/vec-map-scoreboard-mpac3pdk/lccc-o2/scoreboard",
+      "binary_sha256": "d80dc024de7461b6a179554da4c84ea0bdcc3f6484e9ebb2e3fa54f712f0c3a4",
+      "commands": [
+        {
+          "command": [
+            "/home/user/lccc/target/fastbuild/lccc",
+            "-std=c11",
+            "-O2",
+            "-mavx2",
+            "-mfma",
+            "-c",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_kernels.c",
+            "-o",
+            "/tmp/vec-map-scoreboard-mpac3pdk/lccc-o2/scoreboard_kernels.o"
+          ],
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "/home/user/lccc/target/fastbuild/lccc",
+            "-std=c11",
+            "-O2",
+            "-mavx2",
+            "-mfma",
+            "-c",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_driver.c",
+            "-o",
+            "/tmp/vec-map-scoreboard-mpac3pdk/lccc-o2/scoreboard_driver.o"
+          ],
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "/home/user/lccc/target/fastbuild/lccc",
+            "-std=c11",
+            "-O2",
+            "-mavx2",
+            "-mfma",
+            "-S",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_kernels.c",
+            "-o",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/assembly/scoreboard_kernels.lccc-o2.s"
+          ],
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "gcc-16",
+            "/tmp/vec-map-scoreboard-mpac3pdk/lccc-o2/scoreboard_driver.o",
+            "/tmp/vec-map-scoreboard-mpac3pdk/lccc-o2/scoreboard_kernels.o",
+            "-o",
+            "/tmp/vec-map-scoreboard-mpac3pdk/lccc-o2/scoreboard"
+          ],
+          "stderr": "",
+          "stdout": ""
+        }
+      ],
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "driver_object_sha256": "5085a7eed2a8baa71fa269e7dcd302bc5c0494dbf9441d3a1e04ce9f17cf3ba7",
+      "flags": [
+        "-O2",
+        "-mavx2",
+        "-mfma"
+      ],
+      "kernel_object_sha256": "82f47eca22980f77ed3c8408f28022b2a8e0f826e9b2355198a79b3df09b1307"
+    },
+    "lccc-o3": {
+      "assembly_bytes": 11079,
+      "assembly_file": "engineering/evidence/VEC-MAP-SCOREBOARD-01/assembly/scoreboard_kernels.lccc-o3.s",
+      "assembly_sha256": "9fdbcc6dd56228409f425a0f68a716f54e995249ed85eae6622d748fdbf7dc1b",
+      "binary": "/tmp/vec-map-scoreboard-mpac3pdk/lccc-o3/scoreboard",
+      "binary_sha256": "d80dc024de7461b6a179554da4c84ea0bdcc3f6484e9ebb2e3fa54f712f0c3a4",
+      "commands": [
+        {
+          "command": [
+            "/home/user/lccc/target/fastbuild/lccc",
+            "-std=c11",
+            "-O3",
+            "-mavx2",
+            "-mfma",
+            "-c",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_kernels.c",
+            "-o",
+            "/tmp/vec-map-scoreboard-mpac3pdk/lccc-o3/scoreboard_kernels.o"
+          ],
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "/home/user/lccc/target/fastbuild/lccc",
+            "-std=c11",
+            "-O3",
+            "-mavx2",
+            "-mfma",
+            "-c",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_driver.c",
+            "-o",
+            "/tmp/vec-map-scoreboard-mpac3pdk/lccc-o3/scoreboard_driver.o"
+          ],
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "/home/user/lccc/target/fastbuild/lccc",
+            "-std=c11",
+            "-O3",
+            "-mavx2",
+            "-mfma",
+            "-S",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_kernels.c",
+            "-o",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/assembly/scoreboard_kernels.lccc-o3.s"
+          ],
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "gcc-16",
+            "/tmp/vec-map-scoreboard-mpac3pdk/lccc-o3/scoreboard_driver.o",
+            "/tmp/vec-map-scoreboard-mpac3pdk/lccc-o3/scoreboard_kernels.o",
+            "-o",
+            "/tmp/vec-map-scoreboard-mpac3pdk/lccc-o3/scoreboard"
+          ],
+          "stderr": "",
+          "stdout": ""
+        }
+      ],
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "driver_object_sha256": "5085a7eed2a8baa71fa269e7dcd302bc5c0494dbf9441d3a1e04ce9f17cf3ba7",
+      "flags": [
+        "-O3",
+        "-mavx2",
+        "-mfma"
+      ],
+      "kernel_object_sha256": "82f47eca22980f77ed3c8408f28022b2a8e0f826e9b2355198a79b3df09b1307"
+    }
+  },
+  "cpu": {
+    "allowed_cpu_set_before_pin": [
+      0,
+      1
+    ],
+    "cpu_family": "6",
+    "frequency_observations": {},
+    "hardware_class_note": "2-vCPU Xeon VM screening only; not Raptor Lake evidence",
+    "logical_cpu_count": 2,
+    "machine": "x86_64",
+    "microcode": "0x1",
+    "model": "106",
+    "model_name": "Intel(R) Xeon(R) Processor @ 2.60GHz",
+    "pinned_cpu": 0,
+    "platform": "Linux-6.1.158+-x86_64-with-glibc2.36",
+    "processor": "",
+    "stepping": "6",
+    "vendor_id": "GenuineIntel"
+  },
+  "exact_output_checks": {
+    "abs_ternary": [
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT abs_ternary seed=1592594996 trip=8192 hash=e22b83629555e325\n",
+            "stdout_sha256": "12b3178f49c29d6e0dd615eb4bf6498b6f1c9757a6c0b83fb74147248ace2d1e"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT abs_ternary seed=1592594996 trip=8192 hash=e22b83629555e325\n",
+            "stdout_sha256": "12b3178f49c29d6e0dd615eb4bf6498b6f1c9757a6c0b83fb74147248ace2d1e"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT abs_ternary seed=1592594996 trip=8192 hash=e22b83629555e325\n",
+            "stdout_sha256": "12b3178f49c29d6e0dd615eb4bf6498b6f1c9757a6c0b83fb74147248ace2d1e"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 1592594996
+      },
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT abs_ternary seed=3237998199 trip=8192 hash=2246bc46d34ba325\n",
+            "stdout_sha256": "746bbe2bf115cbb387f0907c8bfd08680eadcbb36011e2b69998310cca4cad41"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT abs_ternary seed=3237998199 trip=8192 hash=2246bc46d34ba325\n",
+            "stdout_sha256": "746bbe2bf115cbb387f0907c8bfd08680eadcbb36011e2b69998310cca4cad41"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT abs_ternary seed=3237998199 trip=8192 hash=2246bc46d34ba325\n",
+            "stdout_sha256": "746bbe2bf115cbb387f0907c8bfd08680eadcbb36011e2b69998310cca4cad41"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 3237998199
+      },
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT abs_ternary seed=168939093 trip=8192 hash=95b676a23648a325\n",
+            "stdout_sha256": "828b17025379e6e84478ca15370000b3ff06b4955f493c8a36cbe7c84bb269da"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT abs_ternary seed=168939093 trip=8192 hash=95b676a23648a325\n",
+            "stdout_sha256": "828b17025379e6e84478ca15370000b3ff06b4955f493c8a36cbe7c84bb269da"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT abs_ternary seed=168939093 trip=8192 hash=95b676a23648a325\n",
+            "stdout_sha256": "828b17025379e6e84478ca15370000b3ff06b4955f493c8a36cbe7c84bb269da"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 168939093
+      }
+    ],
+    "conditional_store": [
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT conditional_store seed=1592594996 trip=8192 hash=b1c67ea648b3e325\n",
+            "stdout_sha256": "5b249ca3d31c609f552b47afe99e87ebe0e844377ec1632d6072617b19039b83"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT conditional_store seed=1592594996 trip=8192 hash=b1c67ea648b3e325\n",
+            "stdout_sha256": "5b249ca3d31c609f552b47afe99e87ebe0e844377ec1632d6072617b19039b83"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT conditional_store seed=1592594996 trip=8192 hash=b1c67ea648b3e325\n",
+            "stdout_sha256": "5b249ca3d31c609f552b47afe99e87ebe0e844377ec1632d6072617b19039b83"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 1592594996
+      },
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT conditional_store seed=3237998199 trip=8192 hash=b187b2f1d0d7e325\n",
+            "stdout_sha256": "1ebc1d5b9c9bc231d35884fa70dbb1bb594f5ceb7dc68472f7de4e2a9ce936df"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT conditional_store seed=3237998199 trip=8192 hash=b187b2f1d0d7e325\n",
+            "stdout_sha256": "1ebc1d5b9c9bc231d35884fa70dbb1bb594f5ceb7dc68472f7de4e2a9ce936df"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT conditional_store seed=3237998199 trip=8192 hash=b187b2f1d0d7e325\n",
+            "stdout_sha256": "1ebc1d5b9c9bc231d35884fa70dbb1bb594f5ceb7dc68472f7de4e2a9ce936df"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 3237998199
+      },
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT conditional_store seed=168939093 trip=8192 hash=1079778fc497e325\n",
+            "stdout_sha256": "74932a51497485489ad94ef23918114f22d4d11d38cdcd73def437cb34433fe5"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT conditional_store seed=168939093 trip=8192 hash=1079778fc497e325\n",
+            "stdout_sha256": "74932a51497485489ad94ef23918114f22d4d11d38cdcd73def437cb34433fe5"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT conditional_store seed=168939093 trip=8192 hash=1079778fc497e325\n",
+            "stdout_sha256": "74932a51497485489ad94ef23918114f22d4d11d38cdcd73def437cb34433fe5"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 168939093
+      }
+    ],
+    "kcond_constant": [
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_constant seed=1592594996 trip=65536 hash=43405973e9f8e325\n",
+            "stdout_sha256": "b14bf8be4dc5676cd0a9f1baa6cc8e54e824af8f35d0024afa19765ea05dc8d1"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_constant seed=1592594996 trip=65536 hash=43405973e9f8e325\n",
+            "stdout_sha256": "b14bf8be4dc5676cd0a9f1baa6cc8e54e824af8f35d0024afa19765ea05dc8d1"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_constant seed=1592594996 trip=65536 hash=43405973e9f8e325\n",
+            "stdout_sha256": "b14bf8be4dc5676cd0a9f1baa6cc8e54e824af8f35d0024afa19765ea05dc8d1"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 1592594996
+      },
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_constant seed=3237998199 trip=65536 hash=32e3cad38804e325\n",
+            "stdout_sha256": "b87f2785644c50ea31c58870abdf94c9df3cd7f58966cfd1b81e6d20c37ffcf7"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_constant seed=3237998199 trip=65536 hash=32e3cad38804e325\n",
+            "stdout_sha256": "b87f2785644c50ea31c58870abdf94c9df3cd7f58966cfd1b81e6d20c37ffcf7"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_constant seed=3237998199 trip=65536 hash=32e3cad38804e325\n",
+            "stdout_sha256": "b87f2785644c50ea31c58870abdf94c9df3cd7f58966cfd1b81e6d20c37ffcf7"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 3237998199
+      },
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_constant seed=168939093 trip=65536 hash=de63f798f9226325\n",
+            "stdout_sha256": "f019dfb428d22c2aef503156bf7010c5cc0fe98300769666d605bde4158573d7"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_constant seed=168939093 trip=65536 hash=de63f798f9226325\n",
+            "stdout_sha256": "f019dfb428d22c2aef503156bf7010c5cc0fe98300769666d605bde4158573d7"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_constant seed=168939093 trip=65536 hash=de63f798f9226325\n",
+            "stdout_sha256": "f019dfb428d22c2aef503156bf7010c5cc0fe98300769666d605bde4158573d7"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 168939093
+      }
+    ],
+    "kcond_dynamic": [
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_dynamic seed=1592594996 trip=4096 hash=386fdd24a1c0a325\n",
+            "stdout_sha256": "301bad008db67db4f37437d43707c24104d2499506907fb68d2000e0ea30f2e2"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_dynamic seed=1592594996 trip=4096 hash=386fdd24a1c0a325\n",
+            "stdout_sha256": "301bad008db67db4f37437d43707c24104d2499506907fb68d2000e0ea30f2e2"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_dynamic seed=1592594996 trip=4096 hash=386fdd24a1c0a325\n",
+            "stdout_sha256": "301bad008db67db4f37437d43707c24104d2499506907fb68d2000e0ea30f2e2"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 1592594996
+      },
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_dynamic seed=3237998199 trip=4096 hash=f1b57fcb037f2325\n",
+            "stdout_sha256": "02e77e8ea9e62b8db5393af289fdcccf823acdd0fc36cdf3e21d9c82c7ffbbea"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_dynamic seed=3237998199 trip=4096 hash=f1b57fcb037f2325\n",
+            "stdout_sha256": "02e77e8ea9e62b8db5393af289fdcccf823acdd0fc36cdf3e21d9c82c7ffbbea"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_dynamic seed=3237998199 trip=4096 hash=f1b57fcb037f2325\n",
+            "stdout_sha256": "02e77e8ea9e62b8db5393af289fdcccf823acdd0fc36cdf3e21d9c82c7ffbbea"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 3237998199
+      },
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_dynamic seed=168939093 trip=4096 hash=21e39d6585e36325\n",
+            "stdout_sha256": "4543f1239d41dd17aeb2496327efd13a08ae98d3d41055e4fb218b5d197040dd"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_dynamic seed=168939093 trip=4096 hash=21e39d6585e36325\n",
+            "stdout_sha256": "4543f1239d41dd17aeb2496327efd13a08ae98d3d41055e4fb218b5d197040dd"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT kcond_dynamic seed=168939093 trip=4096 hash=21e39d6585e36325\n",
+            "stdout_sha256": "4543f1239d41dd17aeb2496327efd13a08ae98d3d41055e4fb218b5d197040dd"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 168939093
+      }
+    ],
+    "ksel_ch": [
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=1592594996 trip=4096 hash=7d72022464622325\n",
+            "stdout_sha256": "98e2f705ceedd0d594f5cf9ade676a17184996620285a9245e08c5c06bc96918"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=1592594996 trip=4096 hash=7d72022464622325\n",
+            "stdout_sha256": "98e2f705ceedd0d594f5cf9ade676a17184996620285a9245e08c5c06bc96918"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=1592594996 trip=4096 hash=7d72022464622325\n",
+            "stdout_sha256": "98e2f705ceedd0d594f5cf9ade676a17184996620285a9245e08c5c06bc96918"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 1592594996
+      },
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=3237998199 trip=4096 hash=b0fa6b8ffba32325\n",
+            "stdout_sha256": "3bf4b5da6627a28ee81baa874a5380a89f6d658c1562206ef23b3696f08e908e"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=3237998199 trip=4096 hash=b0fa6b8ffba32325\n",
+            "stdout_sha256": "3bf4b5da6627a28ee81baa874a5380a89f6d658c1562206ef23b3696f08e908e"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=3237998199 trip=4096 hash=b0fa6b8ffba32325\n",
+            "stdout_sha256": "3bf4b5da6627a28ee81baa874a5380a89f6d658c1562206ef23b3696f08e908e"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 3237998199
+      },
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=168939093 trip=4096 hash=410586e32045e325\n",
+            "stdout_sha256": "3af3facd41c76c89db0667428498542a020ea506816169933d168b365d3f7ec5"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=168939093 trip=4096 hash=410586e32045e325\n",
+            "stdout_sha256": "3af3facd41c76c89db0667428498542a020ea506816169933d168b365d3f7ec5"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=168939093 trip=4096 hash=410586e32045e325\n",
+            "stdout_sha256": "3af3facd41c76c89db0667428498542a020ea506816169933d168b365d3f7ec5"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 168939093
+      }
+    ],
+    "select_of_load": [
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT select_of_load seed=1592594996 trip=8192 hash=38137854de27e325\n",
+            "stdout_sha256": "0d00449bb70aa33fdf50b62a4b26c2e80c8555b07d3b66882ae357e32ee95cb0"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT select_of_load seed=1592594996 trip=8192 hash=38137854de27e325\n",
+            "stdout_sha256": "0d00449bb70aa33fdf50b62a4b26c2e80c8555b07d3b66882ae357e32ee95cb0"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT select_of_load seed=1592594996 trip=8192 hash=38137854de27e325\n",
+            "stdout_sha256": "0d00449bb70aa33fdf50b62a4b26c2e80c8555b07d3b66882ae357e32ee95cb0"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 1592594996
+      },
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT select_of_load seed=3237998199 trip=8192 hash=0f951cb7e46f2325\n",
+            "stdout_sha256": "47c7698052c98355b6ee66fd385985d069fb65a2ec0f71c180275aae818ec817"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT select_of_load seed=3237998199 trip=8192 hash=0f951cb7e46f2325\n",
+            "stdout_sha256": "47c7698052c98355b6ee66fd385985d069fb65a2ec0f71c180275aae818ec817"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT select_of_load seed=3237998199 trip=8192 hash=0f951cb7e46f2325\n",
+            "stdout_sha256": "47c7698052c98355b6ee66fd385985d069fb65a2ec0f71c180275aae818ec817"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 3237998199
+      },
+      {
+        "arms": {
+          "gcc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT select_of_load seed=168939093 trip=8192 hash=710c686eef356325\n",
+            "stdout_sha256": "aa71f122591b1d6d7180ba7a3997a4c8a42acaa8b7fa08962a6dc9967e353c32"
+          },
+          "lccc-o2": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT select_of_load seed=168939093 trip=8192 hash=710c686eef356325\n",
+            "stdout_sha256": "aa71f122591b1d6d7180ba7a3997a4c8a42acaa8b7fa08962a6dc9967e353c32"
+          },
+          "lccc-o3": {
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT select_of_load seed=168939093 trip=8192 hash=710c686eef356325\n",
+            "stdout_sha256": "aa71f122591b1d6d7180ba7a3997a4c8a42acaa8b7fa08962a6dc9967e353c32"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "seed": 168939093
+      }
+    ]
+  },
+  "git_head": "3ee69521f5d57b004c2b2aa365d01e19d18d3424",
+  "measured_at_utc": "2026-12-11T22:45:24.593387+00:00",
+  "measurement_protocol": {
+    "calibration_calls_per_arm_and_kernel": 128,
+    "clock": "clock_gettime(CLOCK_MONOTONIC_RAW)",
+    "compiler_flags": {
+      "gcc-o3": [
+        "-O3",
+        "-mavx2",
+        "-mfma"
+      ],
+      "lccc-o2": [
+        "-O2",
+        "-mavx2",
+        "-mfma"
+      ],
+      "lccc-o3": [
+        "-O3",
+        "-mavx2",
+        "-mfma"
+      ]
+    },
+    "default_target_sample_duration_ns": 300000000,
+    "differential_policy": "check mode compares exact stdout, stderr, and exit status across LCCC-O2, LCCC-O3, GCC16-O3; C driver also checks every output float bit against an independent scalar reference; timed checksums compared per paired block",
+    "historical_fixture_reconstruction_note": "The documented /home/user/bench/perf4.c was not present in the tracked checkout or sandbox. These checked-in fixtures reconstruct the six documented C shapes and trip sizes; historical numbers are treated as hypotheses, not reproduced measurements.",
+    "linker": "GCC 16.2 links identical compiler-generated objects; no LTO",
+    "minimum_sample_duration_ns": 200000000,
+    "paired_blocks": 7,
+    "paired_statistic": "paired per-call runtime ratio by shared seed/block; median and deterministic bootstrap percentile interval",
+    "per_block_seed_formula": "0xBADC0DE0 + block*0x9E3779B1 + kernel_index*0x10001",
+    "randomized_order_seed": "0x126520261211",
+    "samples_per_arm_per_kernel": 7,
+    "timed_region": "repeated noinline external kernel calls only; arrays initialized, output checked, and hash computed outside interval",
+    "translation_units": "driver and kernels compiled separately; no LTO",
+    "warmup_calls_per_process": 5
+  },
+  "repository": "ms178/lccc",
+  "schema": 1,
+  "source_fixtures": {
+    "engineering/evidence/VEC-MAP-SCOREBOARD-01/bench_scoreboard.py": "837505d7dd524e8e99384fbf3db56e5cd4ed67ce8101e5dff497c11284166f30",
+    "engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_driver.c": "057c6808a31d0c9a41968e271d9134dda0b0cc62515c49b8a719750477046384",
+    "engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_kernels.c": "f5fdc45a8a959f81075bfbb4c8aa3554cb3d55f67cd3a64b2b7443e4f2f82479"
+  },
+  "status": "frozen pre-candidate baseline; dynamic guarded-store slowdown reproduced on the screening VM",
+  "task_id": "VEC-MAP-SCOREBOARD-01",
+  "toolchains": {
+    "gcc16": {
+      "command": "gcc-16",
+      "dumpmachine": "x86_64-pc-linux-gnu",
+      "path": "/home/user/.cache/lccc/agent-toolchains/bin/gcc-16",
+      "resolved_path": "/home/user/.cache/lccc/agent-toolchains/bin/gcc-16",
+      "sha256": "3670f2f7cb6b8813302628072f5c81f976bb8b10658861bc07ba95d1353122aa",
+      "version_line": "gcc-16 (GCC) 16.2.0"
+    },
+    "lccc": {
+      "command": "/home/user/lccc/target/fastbuild/lccc",
+      "dumpmachine": null,
+      "path": "/home/user/lccc/target/fastbuild/lccc",
+      "resolved_path": "/home/user/lccc/target/fastbuild/lccc",
+      "sha256": "96d36f48254de3f4f578c2955ea82631603ff2503b378352b1ad8a262e4c3388",
+      "version_line": "lccc (a high performance Claude's C Compiler fork, GCC-compatible) 16.2.0"
+    }
+  }
+}

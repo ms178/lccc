@@ -16,7 +16,15 @@
  *      speculative load SIGSEGVs here;
  *   N  READ-ONLY destination page + all-false + runtime n: no write fault;
  *   O  in-place update (out == v) and out == c distance-zero shapes stay
- *      exact (the alias guard classifies zero distance SAFE).
+ *      exact (the alias guard classifies zero distance SAFE);
+ *   P  EQ guard retains NaN/±0.0/Inf compare corners;
+ *   Q  two- and three-term && / || condition loads keep C short-circuit
+ *      fault behavior, including the scalar tail;
+ *   R  shifted bases and trips longer than a global object do not inherit
+ *      its full size for speculative-load proofs (codegen pins masked loads;
+ *      a runtime guard page is used when linker layout permits);
+ *   S  explicitly volatile source and destination accesses stay scalar and
+ *      preserve their per-iteration semantics.
  *
  * The golden model writes a volatile every iteration, which forbids loop
  * widening in ANY compiler — it cannot silently share a vectorization bug.
@@ -69,6 +77,22 @@ __attribute__((noinline)) void k_or(float *restrict out, const float *restrict a
             out[i] = a[i];
 }
 
+__attribute__((noinline)) void k_and3(float *restrict out, const float *restrict a,
+                                      const float *restrict b, const float *restrict c,
+                                      const float *restrict d, int n) {
+    for (int i = 0; i < n; i++)
+        if (c[i] > 0.0f && b[i] > 0.0f && d[i] > 0.0f)
+            out[i] = a[i];
+}
+
+__attribute__((noinline)) void k_or3(float *restrict out, const float *restrict a,
+                                     const float *restrict b, const float *restrict c,
+                                     const float *restrict d, int n) {
+    for (int i = 0; i < n; i++)
+        if (c[i] > 0.0f || b[i] > 0.0f || d[i] > 0.0f)
+            out[i] = a[i];
+}
+
 /* Distance-zero shapes: out == v and out == c (no restrict — the alias
    guard must classify zero distance SAFE, not decline or miscompile). */
 __attribute__((noinline)) void k_inplace_v(float *out, const float *c, int n) {
@@ -92,6 +116,25 @@ __attribute__((noinline)) void k_ro(float *restrict dst, const float *restrict s
             dst[i] = src[i];
 }
 
+/* Volatile memory operands must not be widened or converted to masked
+   nonvolatile operations. These two kernels exercise the explicit Load and
+   Store volatility bits independently of a volatile stack-allocation root. */
+__attribute__((noinline)) void k_volatile_load_guard(
+    float *restrict dst, const float *restrict src,
+    const volatile float *restrict cond, int n) {
+    for (int i = 0; i < n; i++)
+        if (cond[i] > 0.0f)
+            dst[i] = src[i];
+}
+
+__attribute__((noinline)) void k_volatile_store_guard(
+    volatile float *restrict dst, const float *restrict src,
+    const float *restrict cond, int n) {
+    for (int i = 0; i < n; i++)
+        if (cond[i] > 0.0f)
+            dst[i] = src[i];
+}
+
 /* ---- golden models (volatile store per iteration = never vectorizable) ---- */
 
 static void g_f32(float *out, const float *v, const float *c, int n) {
@@ -100,44 +143,6 @@ static void g_f32(float *out, const float *v, const float *c, int n) {
         golden_lock = taken;
         if (taken)
             out[i] = v[i];
-    }
-}
-
-static void g_i32(int32_t *out, const int32_t *v, const int32_t *c, int n) {
-    for (int i = 0; i < n; i++) {
-        int taken = c[i] > 0;
-        golden_lock = taken;
-        if (taken)
-            out[i] = v[i];
-    }
-}
-
-static void g_f64(double *out, const double *v, const double *c, int n) {
-    for (int i = 0; i < n; i++) {
-        int taken = c[i] > 0.0;
-        golden_lock = taken;
-        if (taken)
-            out[i] = v[i];
-    }
-}
-
-static void g_and(float *out, const float *a, const float *b, const float *c, int n) {
-    for (int i = 0; i < n; i++) {
-        int taken = (c[i] > 0.0f) & (b[i] > 0.0f); /* && short-circuits: both
-            loads of the two compares happen only where needed; with total
-            arrays the bitwise form matches the observable result exactly */
-        golden_lock = taken;
-        if (taken)
-            out[i] = a[i] + b[i];
-    }
-}
-
-static void g_or(float *out, const float *a, const float *c, const float *d, int n) {
-    for (int i = 0; i < n; i++) {
-        int taken = (c[i] > 0.0f) | (d[i] > 0.0f);
-        golden_lock = taken;
-        if (taken)
-            out[i] = a[i];
     }
 }
 
@@ -155,12 +160,37 @@ __attribute__((noinline)) void k_eq(float *restrict out, const float *restrict v
 /* ---- helpers ---- */
 
 #define NMAX 4096
+#define OFFSET_N 16384
+#define OFFSET_TRIP (OFFSET_N + 8)
 static float fo[NMAX], fv[NMAX], fc[NMAX], fd[NMAX], fe[NMAX];
 static int32_t io[NMAX], iv[NMAX], ic[NMAX];
 static double do_[NMAX], dv[NMAX], dc[NMAX];
+static volatile float volatile_cond[NMAX], volatile_out[NMAX];
 static float want[NMAX];
 static int32_t want_i[NMAX];
 static double want_d[NMAX];
+
+/* `k_global_offset` uses a full-size global through a shifted base. The
+   padding page immediately follows the C object so the last widened load
+   faults if the total-stream proof forgets the base displacement. */
+static float offset_value[OFFSET_N] __attribute__((aligned(65536)));
+static unsigned char offset_guard_page[65536] __attribute__((aligned(65536)));
+static float offset_dst[OFFSET_TRIP], offset_cond[OFFSET_TRIP];
+
+__attribute__((noinline)) static void k_global_offset(void) {
+    const float *shifted = &offset_value[1];
+    for (int i = 0; i < OFFSET_N; ++i)
+        if (offset_cond[i] > 0.0f)
+            offset_dst[i] = shifted[i];
+}
+
+/* Direct global base, but its object is shorter than the constant loop trip.
+   The guarded scalar execution never reads the eight lanes in the next page. */
+__attribute__((noinline)) static void k_global_short(void) {
+    for (int i = 0; i < OFFSET_TRIP; ++i)
+        if (offset_cond[i] > 0.0f)
+            offset_dst[i] = offset_value[i];
+}
 
 static uint32_t fbits(float f) {
     uint32_t u;
@@ -505,6 +535,159 @@ int main(void) {
         if (check_f32("P-eq-nan", n))
             return 1;
         printf("ok P eq-guard NaN/zero corners\n");
+    }
+
+    /* Q: preserve short-circuit memory evaluation in a multi-compare guard.
+       An inaccessible second condition is not evaluated when the first
+       `&&` term is false or the first `||` term is true. */
+    {
+        long pg = sysconf(_SC_PAGESIZE);
+        if (pg <= 0) {
+            printf("FAIL Q page size\n");
+            return 1;
+        }
+        float *unmapped = mmap(NULL, (size_t)pg, PROT_NONE,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (unmapped == MAP_FAILED) {
+            printf("FAIL Q mmap\n");
+            return 1;
+        }
+        const int n = 67; /* three scalar-tail elements after 4/8-wide F32 vectors */
+        for (int i = 0; i < n; i++) {
+            fc[i] = -1.0f;
+            fv[i] = 10.0f + (float)i;
+            fo[i] = -4096.0f - (float)i;
+        }
+        k_and(fo, fv, unmapped, fc, n);
+        for (int i = 0; i < n; i++) {
+            if (fbits(fo[i]) != fbits(-4096.0f - (float)i)) {
+                printf("FAIL Q && wrote i=%d\n", i);
+                fails = 1;
+                break;
+            }
+        }
+        for (int i = 0; i < n; i++) {
+            fc[i] = 1.0f;
+            fo[i] = -4096.0f - (float)i;
+        }
+        k_or(fo, fv, fc, unmapped, n);
+        for (int i = 0; i < n; i++) {
+            if (fbits(fo[i]) != fbits(fv[i])) {
+                printf("FAIL Q || result i=%d\n", i);
+                fails = 1;
+                break;
+            }
+        }
+        /* Nested conjunction: evaluate c, then b=false, and never touch d. */
+        for (int i = 0; i < n; i++) {
+            fc[i] = 1.0f;
+            fd[i] = -1.0f;
+            fo[i] = -4096.0f - (float)i;
+        }
+        k_and3(fo, fv, fd, fc, unmapped, n);
+        for (int i = 0; i < n; i++) {
+            if (fbits(fo[i]) != fbits(-4096.0f - (float)i)) {
+                printf("FAIL Q nested && wrote i=%d\n", i);
+                fails = 1;
+                break;
+            }
+        }
+        /* Nested disjunction: c=false, b=true, so the final d is skipped. */
+        for (int i = 0; i < n; i++) {
+            fc[i] = -1.0f;
+            fd[i] = 1.0f;
+            fo[i] = -4096.0f - (float)i;
+        }
+        k_or3(fo, fv, fd, fc, unmapped, n);
+        for (int i = 0; i < n; i++) {
+            if (fbits(fo[i]) != fbits(fv[i])) {
+                printf("FAIL Q nested || result i=%d\n", i);
+                fails = 1;
+                break;
+            }
+        }
+        munmap(unmapped, (size_t)pg);
+        if (!fails)
+            printf("ok Q short-circuit condition loads\n");
+    }
+
+    /* R: a global object's full size cannot be used as the remaining extent
+       from a shifted base, nor can it justify a trip longer than the object.
+       The codegen contract always requires masked source loads. A runtime
+       guard-page check is added when the linker happens to place the two
+       separate globals adjacently; their relative order is not a C guarantee. */
+    {
+        long pg = sysconf(_SC_PAGESIZE);
+        int guard_page_active = pg > 0 &&
+            (size_t)pg <= sizeof offset_guard_page &&
+            (uintptr_t)offset_value % (uintptr_t)pg == 0 &&
+            sizeof offset_value % (size_t)pg == 0 &&
+            (uintptr_t)offset_guard_page == (uintptr_t)offset_value + sizeof offset_value;
+        for (int i = 0; i < OFFSET_TRIP; i++) {
+            offset_cond[i] = -1.0f;
+            offset_dst[i] = -4096.0f - (float)i;
+        }
+        if (guard_page_active && mprotect(offset_guard_page, (size_t)pg, PROT_NONE) != 0) {
+            printf("FAIL R mprotect\n");
+            return 1;
+        }
+        k_global_offset();
+        for (int i = 0; i < OFFSET_N; i++) {
+            if (fbits(offset_dst[i]) != fbits(-4096.0f - (float)i)) {
+                printf("FAIL R shifted-base write i=%d\n", i);
+                fails = 1;
+                break;
+            }
+        }
+        k_global_short();
+        for (int i = 0; i < OFFSET_TRIP; i++) {
+            if (fbits(offset_dst[i]) != fbits(-4096.0f - (float)i)) {
+                printf("FAIL R undersized-global write i=%d\n", i);
+                fails = 1;
+                break;
+            }
+        }
+        if (guard_page_active &&
+            mprotect(offset_guard_page, (size_t)pg, PROT_READ | PROT_WRITE) != 0) {
+            printf("FAIL R restore mprotect\n");
+            return 1;
+        }
+        if (!fails)
+            printf("ok R shifted/undersized-global all-false\n");
+    }
+
+    /* S: explicit Load/Store volatility is observable even when the pointer
+       does not originate from a volatile alloca. The codegen contract also
+       pins both loops to the scalar path. */
+    {
+        const int n = 67;
+        for (int i = 0; i < n; i++) {
+            volatile_cond[i] = (i % 3) ? 1.0f : -1.0f;
+            volatile_out[i] = -8192.0f - (float)i;
+            fv[i] = (float)i * 0.25f - 7.0f;
+            fo[i] = -8192.0f - (float)i;
+            fc[i] = (i % 4) ? 1.0f : -1.0f;
+        }
+        k_volatile_load_guard(fo, fv, volatile_cond, n);
+        for (int i = 0; i < n; i++) {
+            float expect = (i % 3) ? fv[i] : -8192.0f - (float)i;
+            if (fbits(fo[i]) != fbits(expect)) {
+                printf("FAIL S volatile-load i=%d\n", i);
+                fails = 1;
+                break;
+            }
+        }
+        k_volatile_store_guard(volatile_out, fv, fc, n);
+        for (int i = 0; i < n; i++) {
+            float expect = (i % 4) ? fv[i] : -8192.0f - (float)i;
+            if (fbits(volatile_out[i]) != fbits(expect)) {
+                printf("FAIL S volatile-store i=%d\n", i);
+                fails = 1;
+                break;
+            }
+        }
+        if (!fails)
+            printf("ok S explicit volatile accesses\n");
     }
 
     if (fails)

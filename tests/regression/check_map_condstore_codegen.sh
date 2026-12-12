@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
 # Lock in the guarded-store map (hardware masked stores) codegen contract:
-# `if (c[i]) dst[i] = v[i]` with a constant, width-divisible trip widens to
-# the lane-masked memory form (`vmaskmovps/pd`, `vpmaskmovd/q`) — never to a
-# widened store (merge load-back), and never for shapes outside the v1
-# admission (dynamic trips, non-divisible trips, byte/word lanes).
+# `if (c[i]) dst[i] = v[i]` widens to the lane-masked memory form
+# (`vmaskmovps/pd`, `vpmaskmovd/q`) — never to a widened store (merge
+# load-back). Runtime and non-divisible trips use quotient+tail; unsupported
+# integer widths (e.g. I64 compare, byte/word masked stores) fail closed.
 #
 # Contract under test (see src/passes/vectorize.rs, MapPattern::guard and
 # src/ir/intrinsics.rs MaskLoad*/MaskStore*):
-#   * k32/k64/ki32/ki64 each carry exactly one masked load + one masked
-#     store of the matching width (AVX1 ps/pd for FP lanes, AVX2 d/q for
-#     integer lanes; 256-bit form at -mavx2);
+#   * k32/k64/ki32/kand carry masked stores of the matching width; their
+#     sized global source streams are proven total and may load plainly;
+#   * kro/kdyn/kodd/kro_dyn pin the masked load+store pair for unknown or
+#     incompletely sized sources (AVX1 ps/pd, AVX2 d/q at 256 bits);
 #   * the scalar per-element compare+branch diamond is GONE from those
 #     kernels (the guard is a packed compare producing the mask);
-#   * kdyn (runtime trip), kodd (8193 = not width-divisible) and ki8 (no
-#     AVX2 byte-granular masked store) contain NO masked memory op — the
-#     loops stay scalar (fail closed);
+#   * kdyn (runtime trip) and kodd (8193 = not width-divisible) carry the
+#     masked pair through quotient+tail; ki8 (no AVX2 byte-granular masked
+#     store) and ki64 (no AVX2 packed compare) stay scalar (fail closed);
 #   * CCC_DISABLE_PASSES=vectorize keeps every kernel scalar (the
 #     assertions are not vacuous).
 set -euo pipefail
@@ -58,9 +59,13 @@ __attribute__((noinline)) void kro_dyn(float *dst, const float *src,
     for (int i = 0; i < n; i++)
         if (cond[i] > 0) dst[i] = src[i];
 }
-__attribute__((noinline)) void kodd(void) {
+__attribute__((noinline)) void kodd(float *restrict dst,
+                                     const float *restrict src,
+                                     const float *restrict cond) {
+    /* Parameter streams avoid the old out-of-bounds fixture: the constant
+       trip is 8193, so callers must provide at least 8193 elements. */
     for (int i = 0; i < 8193; i++)
-        if (fb[i] > 0) fa[i] = fc[i];
+        if (cond[i] > 0) dst[i] = src[i];
 }
 __attribute__((noinline)) void kro(float *restrict dst,
                                    const float *restrict src,

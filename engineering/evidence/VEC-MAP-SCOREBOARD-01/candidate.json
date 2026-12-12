@@ -1,0 +1,98 @@
+{
+  "decision": "Proceed with the narrow dynamic guarded-store candidate: the reconstructed 4096-trip slowdown reproduced at roughly 11x before the change, and the exact-output-checked candidate is at parity or faster than GCC 16 -O3 on this screening VM.",
+  "evidence": {
+    "after_candidate": {
+      "lccc_o2_over_gcc_o3_bootstrap_95_percentile_ci": [
+        0.799,
+        0.93
+      ],
+      "lccc_o2_over_gcc_o3_median": 0.874,
+      "lccc_o3_over_gcc_o3_bootstrap_95_percentile_ci": [
+        0.815,
+        0.922
+      ],
+      "lccc_o3_over_gcc_o3_median": 0.902,
+      "median_lccc_o2_ns_per_call": 346.355,
+      "median_lccc_o3_ns_per_call": 344.382
+    },
+    "baseline": "engineering/evidence/VEC-MAP-SCOREBOARD-01/baseline.json",
+    "baseline_assembly_dir": "engineering/evidence/VEC-MAP-SCOREBOARD-01/assembly/",
+    "before_candidate": {
+      "lccc_o2_over_gcc_o3_bootstrap_95_percentile_ci": [
+        10.635,
+        11.442
+      ],
+      "lccc_o2_over_gcc_o3_median": 11.274,
+      "lccc_o3_over_gcc_o3_bootstrap_95_percentile_ci": [
+        10.498,
+        11.377
+      ],
+      "lccc_o3_over_gcc_o3_median": 10.935,
+      "median_lccc_o2_ns_per_call": 4133.453,
+      "median_lccc_o3_ns_per_call": 4103.067
+    },
+    "benchmark_kernel": "kcond_dynamic",
+    "candidate_assembly_dir": "engineering/evidence/VEC-MAP-SCOREBOARD-01/candidate-assembly/",
+    "candidate_compiler_binary_sha256": "39b59a3db71610165e07823a5c2504250f72636c41dd604c948a2481159c745b",
+    "candidate_measurements": "engineering/evidence/VEC-MAP-SCOREBOARD-01/candidate-measurements.json",
+    "candidate_vectorizer_source_sha256": "6827163bf69f2592c831122401641cdfa7b98a94d9021a30767f472f8b6691ac",
+    "hardware_scope": "2-vCPU Intel Xeon VM screening only; not Raptor Lake",
+    "runtime_ratio_definition": "LCCC/GCC; values above 1 mean LCCC takes longer",
+    "samples": {
+      "dynamic_candidate_minimum_observed_arm_duration_ns": 379992330,
+      "exact_output_seed_count_per_kernel": 3,
+      "minimum_accepted_arm_duration_ns": 200000000,
+      "paired_blocks_per_kernel": 7,
+      "timed_checksums_match_between_all_arms": true
+    },
+    "source_reconstruction_caveat": "The original /home/user/bench/perf4.c was unavailable. This result applies to the checked-in reconstructed kernel shape and does not prove byte-identical historical source behavior.",
+    "trip_count": 4096
+  },
+  "measurement_scope_note": "The hashes, ratios, and validation below describe the earlier narrow single-comparison dynamic guarded-store candidate. They do not measure or validate every later extension in the current PR.",
+  "measured_implementation_scope": {
+    "primary_source": "src/passes/vectorize.rs",
+    "regression_tests": [
+      "tests/regression/map_condstore_semantics.c",
+      "tests/regression/check_map_condstore_codegen.sh",
+      "tests/regression/check_map_condstore_contract.py"
+    ],
+    "safety_gates": [
+      "Dynamic short-circuit guards remain scalar.",
+      "Short-circuit constant guards require a constant trip, alias-free streams, and proven-total condition inputs.",
+      "Constant guarded trips not divisible by packed width remain scalar.",
+      "Unsupported masked-memory element types remain scalar."
+    ],
+    "summary": "Vectorize dynamic-trip guarded stores with a single comparison guard, using the existing floor-quotient packed loop, masked value load/store, exact guard-preserving scalar tail, and runtime dependence versioning when pointer streams may alias."
+  },
+  "current_branch_extension": {
+    "implementation_status": "implemented; performance not measured by this scoreboard",
+    "features": [
+      "Dynamic &&/|| condition loads carry short-circuit path masks; scalar remainders reconstruct the evaluation CFG.",
+      "Constant non-width-divisible trips use the same quotient-plus-exact-tail path.",
+      "Plain source loads require a direct zero-offset global base and a known extent that covers the trip in the exit comparison's signed/unsigned domain.",
+      "Explicit volatile Load/Store operations and semantic_volatile allocas remain scalar; compiler-private non-promotable allocas do not by themselves disable vectorization.",
+      "Guarded remainder destination GEPs, value loads, and stores remain in the taken block."
+    ],
+    "regression_tests": [
+      "tests/regression/map_condstore_dyn_semantics.c",
+      "tests/regression/check_map_condstore_contract.py",
+      "src/passes/vectorize_cond_store_tests.rs"
+    ]
+  },
+  "remaining_scope_at_measurement_time": [
+    "The earlier measured candidate did not include dynamic short-circuit guards.",
+    "The earlier measured candidate did not include constant non-width-divisible guarded trips.",
+    "The separate ksel_ch spill/performance question remains open."
+  ],
+  "status": "selected-measured",
+  "status_note": "The selected measurements apply to the narrow implementation identified by the recorded source hash; current branch extensions above are not covered by those timings.",
+  "task_id": "VEC-MAP-SCOREBOARD-01",
+  "validation": {
+    "validation_scope": "The following validation results are recorded for the measured candidate source hash, not for all later current-branch changes.",
+    "map_codegen_contract": "passed",
+    "map_regression_filter": "89 passed, 0 failed",
+    "map_runtime_contract": "passed, including odd tails, a PROT_NONE value stream under an all-false dynamic guard, and an overlapping-pointer fallback",
+    "rustfmt_check": "passed",
+    "zero_remainder_kill_switch_contract": "passed"
+  }
+}

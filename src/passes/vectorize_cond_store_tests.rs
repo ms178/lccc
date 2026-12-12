@@ -168,6 +168,51 @@ fn refuses_volatile_segmented_and_opaque_stack_accesses() {
     assert!(!proves_private_stack_object(&asm, Value(2)));
 }
 
+#[test]
+fn volatile_loop_flags_cover_accesses_and_not_private_stack_homes() {
+    let mut volatile_load = fixture();
+    if let Instruction::Load { volatile, .. } = &mut volatile_load.blocks[0].instructions[3] {
+        *volatile = true;
+    }
+    let load_flags = super::volatile_access_block_flags(&volatile_load);
+    assert_eq!(load_flags, vec![true]);
+    let loop_info = NaturalLoop {
+        header: 0,
+        body: [0].into_iter().collect(),
+    };
+    assert!(super::loop_touches_volatile(&load_flags, &loop_info));
+
+    let mut volatile_store = fixture();
+    if let Instruction::Store { volatile, .. } = &mut volatile_store.blocks[0].instructions[4] {
+        *volatile = true;
+    }
+    assert_eq!(
+        super::volatile_access_block_flags(&volatile_store),
+        vec![true]
+    );
+
+    let mut semantic_object = fixture();
+    if let Instruction::Alloca {
+        semantic_volatile, ..
+    } = &mut semantic_object.blocks[0].instructions[0]
+    {
+        *semantic_volatile = true;
+    }
+    assert_eq!(
+        super::volatile_access_block_flags(&semantic_object),
+        vec![true]
+    );
+
+    // `Alloca::volatile` merely keeps compiler-private stack homes out of
+    // mem2reg. Only the access bit or semantic_volatile makes memory
+    // ordering observable.
+    let mut private_home = fixture();
+    if let Instruction::Alloca { volatile, .. } = &mut private_home.blocks[0].instructions[0] {
+        *volatile = true;
+    }
+    assert!(super::volatile_access_block_flags(&private_home).is_empty());
+}
+
 fn block(label: u32, instructions: Vec<Instruction>, terminator: Terminator) -> BasicBlock {
     BasicBlock {
         label: BlockId(label),

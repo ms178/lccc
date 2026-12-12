@@ -7109,6 +7109,47 @@ fn proven_object_root(func: &IrFunction, start: Value) -> Option<ProvenObjectRoo
     None
 }
 
+/// Global object root for a base pointer that has no intervening address
+/// adjustment.  `global_min_bytes` describes the complete object, not the
+/// remaining bytes after an arbitrary GEP: using it for `&global[k]` without
+/// accounting for `k` can incorrectly prove a guarded speculative load total.
+/// The total-stream optimization needs only direct global bases, so fail
+/// closed on GEPs and every other operation here; alias analysis continues to
+/// use the less restrictive `proven_object_root` above.
+fn proven_global_zero_offset_base(func: &IrFunction, start: Value) -> Option<String> {
+    use crate::ir::provenance::{RootLeaf, root_leaf};
+    let mut cur = start;
+    let mut seen = FxHashSet::default();
+    for _ in 0..128 {
+        if !seen.insert(cur) {
+            return None;
+        }
+        let defining = func.blocks.iter().find_map(|block| {
+            block
+                .instructions
+                .iter()
+                .find(|inst| inst.dest() == Some(cur))
+        })?;
+        if let RootLeaf::Global(name) = root_leaf(defining) {
+            return Some(name.clone());
+        }
+        cur = match defining {
+            Instruction::Copy {
+                src: Operand::Value(next),
+                ..
+            }
+            | Instruction::Cast {
+                src: Operand::Value(next),
+                from_ty: IrType::Ptr,
+                to_ty: IrType::Ptr,
+                ..
+            } => *next,
+            _ => return None,
+        };
+    }
+    None
+}
+
 /// C object identity and restrict rules sufficient for vectorization legality.
 /// Distinct allocas cannot overlap; global roots are disjoint when module facts
 /// prove at least one is a stable private definition and neither has an
@@ -7360,27 +7401,23 @@ struct MapPattern {
     /// `emit_alias_guards`); an empty list means the packed loop is
     /// unconditionally legal.
     guarded_streams: Vec<usize>,
-    /// Per-stream: the source object provably covers every byte the loop
-    /// touches (a locally binding global of at least `trip * elem` bytes,
-    /// via `ModuleSymbolFacts::global_min_bytes`).  A total stream's value
-    /// loads run UNMASKED even in guarded form — every lane address is one
-    /// some scalar iteration reads anyway, so the widened load can neither
-    /// fault nor touch memory the scalar loop would not (the gcc/clang
-    /// provably-non-faulting speculative-load rule).  Streams without the
-    /// proof (parameters, unknown pointers) keep `MaskLoad*`: masked-off
-    /// lanes then read no memory at all.
+    /// Per-stream: a direct, zero-offset global base is proven large enough
+    /// for the full constant trip in the exit comparison's integer domain.
+    /// A total stream may use plain loads: no vector lane reaches beyond the
+    /// scalar iteration range or the known object. Unknown, adjusted, and
+    /// parameter bases keep `MaskLoad*`, so masked-off lanes read no memory.
     total_streams: Vec<bool>,
     /// The elementwise expression stored to dst[iv].
     expr: MapExpr,
     /// All block indices in the loop body
     loop_blocks: FxHashSet<usize>,
     /// Guarded-store shape (`if (c) dst[iv] = v`): the store's condition as
-    /// a mask tree over the same streams.  `Some` selects the hardware
-    /// masked-store widening (`vmaskmov*`/`vpmaskmov*`): the vector body's
-    /// memory touch set is then lane-dilated IDENTICAL to the scalar loop's
-    /// — the value loads and the store run under the mask, the condition
-    /// loads run unconditionally exactly as the scalar loop evaluates them,
-    /// and masked-off lanes never touch memory.  Requires
+    /// a mask tree over the same streams. `Some` selects the hardware
+    /// masked-store widening (`vmaskmov*`/`vpmaskmov*`): value loads and the
+    /// store run under the final mask; condition loads reached only after a
+    /// short-circuit term run under that term's path mask; the first condition
+    /// is evaluated on every lane just as in the scalar loop. Thus masked-off
+    /// lanes do not add memory touches. Requires
     /// provably-alias-free streams and a target masked-memory pair;
     /// arbitrary positive trip counts are admitted (constant or dynamic,
     /// divisible or not) through the quotient+tail machinery — the scalar
@@ -7413,16 +7450,15 @@ struct MapPattern {
 enum MapExpr {
     /// Load from source stream `i` (index into `MapPattern::src_geps`).
     Load(usize),
-    /// Fault-safe masked stream load from the select-of-pointer ternary
-    /// lowering: stream `i` is read exactly on the lanes where the
-    /// conjunction `path` evaluates true; masked-off lanes read no memory
-    /// and yield zero. Each `path` literal is `(mask subexpression,
+    /// Fault-safe masked stream load from a select-of-pointer arm or a
+    /// short-circuit condition operand: stream `i` is read exactly on lanes
+    /// where the conjunction `path` evaluates true; masked-off lanes read no
+    /// memory and yield zero. Each `path` literal is `(mask subexpression,
     /// positive)`, where a negative literal's packed mask is lane-wise
-    /// inverted before use. Produced only when the stream's speculative
-    /// plain load is not provably in-bounds (`MapPattern::total_streams[i]
-    /// == false`), so the zero-fill plus blendv merging of the arms stays
-    /// lane-exact and the vector body's memory touch set is a subset of the
-    /// scalar loop's (masked-off lanes never fault).
+    /// inverted before use. A provably-total direct global stream may use a
+    /// plain load instead. The zero-fill plus blendv merging of select arms
+    /// stays lane-exact, and short-circuit operands do not add memory touches
+    /// on lanes where the scalar loop skips their evaluation.
     LoadMasked(usize, Vec<(Box<MapExpr>, bool)>),
     /// Lane-mask bitwise negation (`dest[i] = !mask[i]`, the all-ones XOR).
     /// Predicate-flip rewrites (`a < b` negated to `b <= a`) are NOT
@@ -7454,14 +7490,12 @@ enum MapExpr {
         r: Box<MapExpr>,
     },
     /// Lane-mask conjunction (`&&`) / disjunction (`||`) of two compare
-    /// masks — the if-converted shape of a short-circuit condition feeding a
-    /// ternary: `c1 ? (c2 ? t : f) : f` with a shared false arm folds to
-    /// `Select(MaskConj(and, c1, c2), t, f)` (shared TRUE arm → `or`).
-    /// Integer dword lanes only (the mask AND/OR reuses the packed integer
-    /// And/Or the arithmetic path already emits). Both sides are compares or
-    /// nested conjunctions — side-effect-free by construction, so the
-    /// non-short-circuit AND/OR is exact. Emitted as one blendv over the
-    /// combined mask instead of two chained blends.
+    /// masks — either the if-converted shape of a short-circuit condition or
+    /// the guard tree for a conditional store. Loads in the right subtree
+    /// carry a `LoadMasked` path for the left mask (positive for `&&`,
+    /// inverted for `||`), preserving short-circuit fault behavior while the
+    /// lane-wise AND/OR combines the results. Emitted as a single combined
+    /// mask for the final store/select.
     MaskConj {
         is_and: bool,
         l: Box<MapExpr>,
@@ -7816,13 +7850,11 @@ impl<'a> MapEmitCtx<'a> {
     /// `(op, args)` for one stream load of the current emission phase.
     ///
     /// Guarded form runs the value tree's stream loads under the guard mask
-    /// (`MaskLoad*`: masked-off lanes read no memory and load zeros) — except
-    /// PROVABLY-TOTAL streams (`MapPattern::total_streams`): every lane
-    /// address is one some scalar iteration reads, so the plain widened load
-    /// neither faults nor widens the touch set (the gcc/clang
-    /// provably-non-faulting speculative-load rule).  The guard tree itself
-    /// always emits plain loads (the scalar loop evaluates its condition
-    /// loads unconditionally).
+    /// (`MaskLoad*`: masked-off lanes read no memory and load zeros), except
+    /// for proven-total streams whose plain reads stay in-bounds. The first
+    /// guard comparison's loads are unconditional; later short-circuit
+    /// operands are `LoadMasked` leaves and retain their path masks unless the
+    /// total-object proof makes their speculative read safe.
     fn stream_load_operands(&mut self, stream: usize) -> (IntrinsicOp, Vec<Operand>) {
         let total = self.total_streams.get(stream).copied().unwrap_or(false);
         match (self.load_mask, self.mask_load_op) {
@@ -10008,12 +10040,74 @@ fn walk_guarded_store_chain(
     })
 }
 
+/// Apply an outer short-circuit path to every ordinary stream load in an
+/// expression. A nested select-of-pointer already has its own path masks; when
+/// it appears inside a short-circuited compare, composing those paths requires
+/// a more involved evaluation tree, so fail closed rather than hoisting one of
+/// its condition loads. Top-level selects (with an empty outer path) retain
+/// their existing handling.
+fn mask_map_expr_loads_under_path(expr: MapExpr, path: &[(Box<MapExpr>, bool)]) -> Option<MapExpr> {
+    if path.is_empty() {
+        return Some(expr);
+    }
+    Some(match expr {
+        MapExpr::Load(stream) => MapExpr::LoadMasked(stream, path.to_vec()),
+        MapExpr::LoadMasked(_, _) => return None,
+        MapExpr::Invariant(operand) => MapExpr::Invariant(operand),
+        MapExpr::Not(x) => MapExpr::Not(Box::new(mask_map_expr_loads_under_path(*x, path)?)),
+        MapExpr::BinOp(op, l, r) => MapExpr::BinOp(
+            op,
+            Box::new(mask_map_expr_loads_under_path(*l, path)?),
+            Box::new(mask_map_expr_loads_under_path(*r, path)?),
+        ),
+        MapExpr::Sqrt(x) => MapExpr::Sqrt(Box::new(mask_map_expr_loads_under_path(*x, path)?)),
+        MapExpr::Round(mode, x) => {
+            MapExpr::Round(mode, Box::new(mask_map_expr_loads_under_path(*x, path)?))
+        }
+        MapExpr::Cmp(op, l, r) => MapExpr::Cmp(
+            op,
+            Box::new(mask_map_expr_loads_under_path(*l, path)?),
+            Box::new(mask_map_expr_loads_under_path(*r, path)?),
+        ),
+        MapExpr::Select(cond, t, f) => MapExpr::Select(
+            Box::new(mask_map_expr_loads_under_path(*cond, path)?),
+            Box::new(mask_map_expr_loads_under_path(*t, path)?),
+            Box::new(mask_map_expr_loads_under_path(*f, path)?),
+        ),
+        MapExpr::MinMax { is_max, l, r } => MapExpr::MinMax {
+            is_max,
+            l: Box::new(mask_map_expr_loads_under_path(*l, path)?),
+            r: Box::new(mask_map_expr_loads_under_path(*r, path)?),
+        },
+        MapExpr::MaskConj { is_and, l, r } => MapExpr::MaskConj {
+            is_and,
+            l: Box::new(mask_map_expr_loads_under_path(*l, path)?),
+            r: Box::new(mask_map_expr_loads_under_path(*r, path)?),
+        },
+        MapExpr::Fma {
+            l,
+            r,
+            a,
+            negate_product,
+            negate_addend,
+        } => MapExpr::Fma {
+            l: Box::new(mask_map_expr_loads_under_path(*l, path)?),
+            r: Box::new(mask_map_expr_loads_under_path(*r, path)?),
+            a: Box::new(mask_map_expr_loads_under_path(*a, path)?),
+            negate_product,
+            negate_addend,
+        },
+        MapExpr::FpNeg(x) => MapExpr::FpNeg(Box::new(mask_map_expr_loads_under_path(*x, path)?)),
+    })
+}
+
 /// Convert the chain mask to a `MapExpr::Cmp`/`MaskConj` tree over the same
 /// stream grammar as the stored value — the guard tree the vectorizer
 /// evaluates at packed width and feeds to `MaskStore*`. Unlike the value
-/// parser this accepts FP compares: `if (fabs(v[i]) < limit)` guards are FP
-/// compares, which is exactly why the integer select-map walk never matched
-/// these loops.
+/// parser this accepts FP compares. Loads in each right-hand short-circuit
+/// subtree carry a path mask for the preceding condition (`&&` positive,
+/// `||` inverted), so vector evaluation preserves the scalar chain's fault
+/// behavior. Unsupported nested conditional-load operands fail closed.
 fn cond_mask_to_map_expr(
     node: &CondMaskNode,
     func: &IrFunction,
@@ -10022,6 +10116,7 @@ fn cond_mask_to_map_expr(
     iv_derived: &FxHashSet<Value>,
     is_invariant: &dyn Fn(&Operand) -> bool,
     elem_ty: &IrType,
+    short_circuit_path: &[(Box<MapExpr>, bool)],
     depth: usize,
     allow_ext_fp_ops: bool,
 ) -> Option<MapExpr> {
@@ -10093,11 +10188,12 @@ fn cond_mask_to_map_expr(
                 }
                 return None;
             };
+            let l = mask_map_expr_loads_under_path(l, short_circuit_path)?;
+            let r = mask_map_expr_loads_under_path(r, short_circuit_path)?;
             Some(MapExpr::Cmp(norm_op, Box::new(l), Box::new(r)))
         }
-        CondMaskNode::And(a, b) => Some(MapExpr::MaskConj {
-            is_and: true,
-            l: Box::new(cond_mask_to_map_expr(
+        CondMaskNode::And(a, b) => {
+            let left = cond_mask_to_map_expr(
                 a,
                 func,
                 loop_blocks,
@@ -10105,10 +10201,13 @@ fn cond_mask_to_map_expr(
                 iv_derived,
                 is_invariant,
                 elem_ty,
+                short_circuit_path,
                 depth - 1,
                 allow_ext_fp_ops,
-            )?),
-            r: Box::new(cond_mask_to_map_expr(
+            )?;
+            let mut right_path = short_circuit_path.to_vec();
+            right_path.push((Box::new(left.clone()), true));
+            let right = cond_mask_to_map_expr(
                 b,
                 func,
                 loop_blocks,
@@ -10116,13 +10215,18 @@ fn cond_mask_to_map_expr(
                 iv_derived,
                 is_invariant,
                 elem_ty,
+                &right_path,
                 depth - 1,
                 allow_ext_fp_ops,
-            )?),
-        }),
-        CondMaskNode::Or(a, b) => Some(MapExpr::MaskConj {
-            is_and: false,
-            l: Box::new(cond_mask_to_map_expr(
+            )?;
+            Some(MapExpr::MaskConj {
+                is_and: true,
+                l: Box::new(left),
+                r: Box::new(right),
+            })
+        }
+        CondMaskNode::Or(a, b) => {
+            let left = cond_mask_to_map_expr(
                 a,
                 func,
                 loop_blocks,
@@ -10130,10 +10234,13 @@ fn cond_mask_to_map_expr(
                 iv_derived,
                 is_invariant,
                 elem_ty,
+                short_circuit_path,
                 depth - 1,
                 allow_ext_fp_ops,
-            )?),
-            r: Box::new(cond_mask_to_map_expr(
+            )?;
+            let mut right_path = short_circuit_path.to_vec();
+            right_path.push((Box::new(left.clone()), false));
+            let right = cond_mask_to_map_expr(
                 b,
                 func,
                 loop_blocks,
@@ -10141,10 +10248,16 @@ fn cond_mask_to_map_expr(
                 iv_derived,
                 is_invariant,
                 elem_ty,
+                &right_path,
                 depth - 1,
                 allow_ext_fp_ops,
-            )?),
-        }),
+            )?;
+            Some(MapExpr::MaskConj {
+                is_and: false,
+                l: Box::new(left),
+                r: Box::new(right),
+            })
+        }
     }
 }
 
@@ -11219,6 +11332,7 @@ fn analyze_map_pattern(
             &iv_derived,
             &is_invariant,
             &elem_ty,
+            &[],
             6,
             allow_ext_fp_ops,
         )?);
@@ -11280,33 +11394,23 @@ fn analyze_map_pattern(
         }
     }
 
-    // Provably-total sources (see `MapPattern::total_streams`): the object
-    // covers every byte the packed body reads when its proven minimum size
-    // reaches `trip * elem`, where `trip` is the constant loop limit of the
-    // canonical `i = 0; i < N` form.  Anything short of that proof keeps
-    // the masked loads.
-    let trip_bytes = match &limit {
-        Operand::Const(c) => {
-            let n = match c {
-                crate::ir::constants::IrConst::I32(n) => i64::from(*n).max(0) as u64,
-                crate::ir::constants::IrConst::I64(n) => (*n).max(0) as u64,
-                _ => 0,
-            };
-            n.checked_mul(u64::from(map_elem_size(&elem_ty).unwrap_or(0)))
-        }
-        _ => None,
-    };
+    // A source load may run without a mask only when its direct global base
+    // covers the complete constant trip. Interpret the bound in the exact
+    // signed/unsigned comparison domain, and reject base pointers adjusted
+    // from the global: `global_min_bytes` is the full object size, not the
+    // remaining extent after a GEP such as `global + 1`.
+    let trip_bytes = map_constant_trip_bytes(&limit, iv_ty, exit_cmp_op, elem_size);
     let total_streams: Vec<bool> = load_infos
         .iter()
         .map(|&(_, _, src_gep, _)| {
             trip_bytes.is_some_and(|tb| {
-                matches!(
-                    proven_object_root(func, src_gep),
-                    Some(ProvenObjectRoot::Global(ref name))
-                        if symbol_facts
-                            .global_min_bytes(name)
+                find_reduction_byte_iv(func, &loop_info.body, src_gep, elem_size, iv)
+                    .and_then(|(base, _)| proven_global_zero_offset_base(func, base))
+                    .is_some_and(|name| {
+                        symbol_facts
+                            .global_min_bytes(&name)
                             .is_some_and(|obj| (obj as u64) >= tb)
-                )
+                    })
             })
         })
         .collect();
@@ -29686,6 +29790,34 @@ fn map_constant_quotient(
     }
 }
 
+/// Byte extent required to prove one constant-bounded map stream total. Read
+/// the limit in the exit comparison's actual domain: a U32 limit with its high
+/// bit set is positive and enormous even though the IR constant is carried as
+/// a negative I32. Unsupported or overflowing extents fail closed.
+fn map_constant_trip_bytes(
+    limit: &Operand,
+    iv_ty: IrType,
+    exit_cmp_op: IrCmpOp,
+    elem_size: u32,
+) -> Option<u64> {
+    let Operand::Const(c) = limit else {
+        return None;
+    };
+    if elem_size == 0 {
+        return None;
+    }
+    let signed = match (iv_ty, exit_cmp_op) {
+        (IrType::I32 | IrType::I64, IrCmpOp::Slt) => true,
+        (IrType::U32 | IrType::U64, IrCmpOp::Ult) => false,
+        _ => return None,
+    };
+    let trips = integer_const_in_cmp_domain(*c, iv_ty, signed)?;
+    if trips < 0 {
+        return Some(0);
+    }
+    u64::try_from(trips).ok()?.checked_mul(u64::from(elem_size))
+}
+
 /// Form an I64 byte-IV comparison bound from a folded map trip count. The
 /// comparison retains the source loop's signedness; unsigned bounds are
 /// encoded as the exact U64 bit pattern, not rejected merely because the
@@ -30000,6 +30132,46 @@ mod map_integer_domain_tests {
         );
         assert_eq!(
             map_constant_quotient(IrConst::I32(-1), IrType::U32, false, 0),
+            None,
+        );
+    }
+
+    #[test]
+    fn total_stream_extents_use_unsigned_domain_and_checked_size() {
+        assert_eq!(
+            map_constant_trip_bytes(
+                &Operand::Const(IrConst::I32(-1)),
+                IrType::U32,
+                IrCmpOp::Ult,
+                4,
+            ),
+            Some(u64::from(u32::MAX) * 4),
+        );
+        assert_eq!(
+            map_constant_trip_bytes(
+                &Operand::Const(IrConst::I32(-1)),
+                IrType::I32,
+                IrCmpOp::Slt,
+                4,
+            ),
+            Some(0),
+        );
+        assert_eq!(
+            map_constant_trip_bytes(
+                &Operand::Const(IrConst::I64(-1)),
+                IrType::U64,
+                IrCmpOp::Ult,
+                8,
+            ),
+            None,
+        );
+        assert_eq!(
+            map_constant_trip_bytes(
+                &Operand::Const(IrConst::I32(32)),
+                IrType::U32,
+                IrCmpOp::Slt,
+                4,
+            ),
             None,
         );
     }
@@ -35620,13 +35792,13 @@ fn transform_map_vector(
             // not let the cache return lane 0's value for lane 1; invariant
             // broadcasts use the separate cache and remain hoisted once.
             ctx.node_cache.clear();
-            // Guarded form phases: the guard tree emits with PLAIN stream
-            // loads (the scalar loop evaluates its condition loads
-            // unconditionally every iteration); the value tree then emits
-            // with every stream load lane-masked by the guard, and the store
-            // below goes to hardware masked form — so the vector body's
-            // memory touch set stays lane-dilated identical to the scalar
-            // loop's (masked-off lanes never touch memory and never fault).
+            // Guarded form phases: the first guard comparison's loads are
+            // plain, while later short-circuit operands are explicit
+            // LoadMasked leaves with their preceding condition paths. The
+            // value tree then emits with every non-total stream lane-masked by
+            // the final guard, and the store goes to hardware masked form.
+            // Thus the vector body's memory touch set does not include lanes
+            // skipped by the scalar guard chain.
             ctx.load_mask = None;
             let guard_v = match &pattern.guard {
                 None => None,
@@ -36725,40 +36897,194 @@ fn add_phi_incoming(
     }
 }
 
-/// Insert an exact scalar remainder for a vectorized map.  It mirrors the
-/// source element/IV widths and optional operations rather than assuming the
-/// old fixed I32/F32 `mul + add` shape.
-/// The guarded form's scalar-mirror body (`if (guard) dst = expr`): the
-/// guard tree evaluates in the body block (the scalar loop reads the
-/// condition every iteration), and the value tree + store land in a
-/// taken-only block (the scalar loop reads the guarded value and writes the
-/// destination exactly on taken elements — the scalar twin of the packed
-/// body's masked load + masked store, so the short-value-object fault
-/// contract holds across the vector body AND the tail).  Returns the body
-/// block's terminator and the taken block; `None` when a tree cannot be
-/// mirrored (the caller then declines the whole transform).
+/// Remove the vector-side path annotation from a scalar guard comparison only
+/// when control flow proves that the same path is active. An unmasked load in
+/// a non-empty short-circuit path, or a nested select path that this scalar CFG
+/// does not model, makes the transform fail closed.
+fn strip_guard_path_load_masks(
+    expr: &MapExpr,
+    active_path: &[(Box<MapExpr>, bool)],
+) -> Option<MapExpr> {
+    Some(match expr {
+        MapExpr::Load(stream) if active_path.is_empty() => MapExpr::Load(*stream),
+        MapExpr::Load(_) => return None,
+        MapExpr::LoadMasked(stream, path) if path.as_slice() == active_path => {
+            MapExpr::Load(*stream)
+        }
+        MapExpr::LoadMasked(_, _) => return None,
+        MapExpr::Invariant(operand) => MapExpr::Invariant(operand.clone()),
+        MapExpr::Not(x) => MapExpr::Not(Box::new(strip_guard_path_load_masks(x, active_path)?)),
+        MapExpr::BinOp(op, l, r) => MapExpr::BinOp(
+            *op,
+            Box::new(strip_guard_path_load_masks(l, active_path)?),
+            Box::new(strip_guard_path_load_masks(r, active_path)?),
+        ),
+        MapExpr::Sqrt(x) => MapExpr::Sqrt(Box::new(strip_guard_path_load_masks(x, active_path)?)),
+        MapExpr::Round(mode, x) => MapExpr::Round(
+            *mode,
+            Box::new(strip_guard_path_load_masks(x, active_path)?),
+        ),
+        MapExpr::Cmp(op, l, r) => MapExpr::Cmp(
+            *op,
+            Box::new(strip_guard_path_load_masks(l, active_path)?),
+            Box::new(strip_guard_path_load_masks(r, active_path)?),
+        ),
+        MapExpr::Select(cond, t, f) => MapExpr::Select(
+            Box::new(strip_guard_path_load_masks(cond, active_path)?),
+            Box::new(strip_guard_path_load_masks(t, active_path)?),
+            Box::new(strip_guard_path_load_masks(f, active_path)?),
+        ),
+        MapExpr::MinMax { is_max, l, r } => MapExpr::MinMax {
+            is_max: *is_max,
+            l: Box::new(strip_guard_path_load_masks(l, active_path)?),
+            r: Box::new(strip_guard_path_load_masks(r, active_path)?),
+        },
+        MapExpr::MaskConj { is_and, l, r } => MapExpr::MaskConj {
+            is_and: *is_and,
+            l: Box::new(strip_guard_path_load_masks(l, active_path)?),
+            r: Box::new(strip_guard_path_load_masks(r, active_path)?),
+        },
+        MapExpr::Fma {
+            l,
+            r,
+            a,
+            negate_product,
+            negate_addend,
+        } => MapExpr::Fma {
+            l: Box::new(strip_guard_path_load_masks(l, active_path)?),
+            r: Box::new(strip_guard_path_load_masks(r, active_path)?),
+            a: Box::new(strip_guard_path_load_masks(a, active_path)?),
+            negate_product: *negate_product,
+            negate_addend: *negate_addend,
+        },
+        MapExpr::FpNeg(x) => MapExpr::FpNeg(Box::new(strip_guard_path_load_masks(x, active_path)?)),
+    })
+}
+
+#[expect(clippy::too_many_arguments)]
+fn emit_scalar_guard_cfg(
+    expr: &MapExpr,
+    label: BlockId,
+    mut instructions: Vec<Instruction>,
+    active_path: &[(Box<MapExpr>, bool)],
+    true_label: BlockId,
+    false_label: BlockId,
+    src_bases: &[Value],
+    pattern: &MapPattern,
+    byte_offset: Operand,
+    blocks: &mut Vec<BasicBlock>,
+    next_val_id: &mut u32,
+    next_label: &mut u32,
+) -> Option<()> {
+    match expr {
+        MapExpr::Cmp(op, lhs, rhs) => {
+            let lhs = strip_guard_path_load_masks(lhs, active_path)?;
+            let rhs = strip_guard_path_load_masks(rhs, active_path)?;
+            let lhs = emit_map_scalar_tree(
+                &lhs,
+                src_bases,
+                pattern,
+                byte_offset.clone(),
+                &mut instructions,
+                next_val_id,
+            )?;
+            let rhs = emit_map_scalar_tree(
+                &rhs,
+                src_bases,
+                pattern,
+                byte_offset,
+                &mut instructions,
+                next_val_id,
+            )?;
+            let cond = Value(*next_val_id);
+            *next_val_id += 1;
+            instructions.push(Instruction::Cmp {
+                dest: cond,
+                op: *op,
+                lhs,
+                rhs,
+                ty: pattern.elem_ty,
+            });
+            blocks.push(BasicBlock {
+                label,
+                instructions,
+                terminator: Terminator::CondBranch {
+                    cond: Operand::Value(cond),
+                    true_label,
+                    false_label,
+                },
+                source_spans: vec![],
+                source_inline_ids: Vec::new(),
+            });
+        }
+        MapExpr::MaskConj { is_and, l, r } => {
+            let rhs_label = BlockId(*next_label);
+            *next_label += 1;
+            let (left_true, left_false) = if *is_and {
+                (rhs_label, false_label)
+            } else {
+                (true_label, rhs_label)
+            };
+            emit_scalar_guard_cfg(
+                l,
+                label,
+                instructions,
+                active_path,
+                left_true,
+                left_false,
+                src_bases,
+                pattern,
+                byte_offset.clone(),
+                blocks,
+                next_val_id,
+                next_label,
+            )?;
+            let mut rhs_path = active_path.to_vec();
+            rhs_path.push((Box::new((**l).clone()), *is_and));
+            emit_scalar_guard_cfg(
+                r,
+                rhs_label,
+                Vec::new(),
+                &rhs_path,
+                true_label,
+                false_label,
+                src_bases,
+                pattern,
+                byte_offset,
+                blocks,
+                next_val_id,
+                next_label,
+            )?;
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+/// Build the guarded scalar remainder's control-flow blocks. The guard's
+/// condition loads stay in the short-circuit CFG; destination address
+/// formation, value loads, and the store occur only in the taken block.
 #[expect(clippy::too_many_arguments)]
 fn emit_guarded_remainder_body(
     guard: &MapExpr,
     expr: &MapExpr,
+    body_label: BlockId,
     src_bases: &[Value],
     pattern: &MapPattern,
+    dst_base: Value,
     offset_v: Value,
     gep_dst: Value,
     latch_label: BlockId,
-    remainder_insts: &mut Vec<Instruction>,
+    remainder_insts: Vec<Instruction>,
     next_val_id: &mut u32,
     next_label: &mut u32,
-) -> Option<(Terminator, Option<BasicBlock>)> {
-    let guard_scalar = emit_map_scalar_tree(
-        guard,
-        src_bases,
-        pattern,
-        Operand::Value(offset_v),
-        remainder_insts,
-        next_val_id,
-    )?;
-    let mut taken_insts = Vec::new();
+) -> Option<Vec<BasicBlock>> {
+    let mut taken_insts = vec![Instruction::GetElementPtr {
+        dest: gep_dst,
+        base: dst_base,
+        offset: Operand::Value(offset_v),
+        ty: pattern.elem_ty,
+    }];
     let scalar_result = emit_map_scalar_tree(
         expr,
         src_bases,
@@ -36776,23 +37102,143 @@ fn emit_guarded_remainder_body(
     });
     let taken_label = BlockId(*next_label);
     *next_label += 1;
-    let block = BasicBlock {
+    let taken_block = BasicBlock {
         label: taken_label,
         instructions: taken_insts,
         terminator: Terminator::Branch(latch_label),
         source_spans: vec![],
         source_inline_ids: Vec::new(),
     };
-    Some((
-        Terminator::CondBranch {
-            cond: guard_scalar,
-            true_label: taken_label,
-            false_label: latch_label,
-        },
-        Some(block),
-    ))
+    let mut blocks = Vec::new();
+    emit_scalar_guard_cfg(
+        guard,
+        body_label,
+        remainder_insts,
+        &[],
+        taken_label,
+        latch_label,
+        src_bases,
+        pattern,
+        Operand::Value(offset_v),
+        &mut blocks,
+        next_val_id,
+        next_label,
+    )?;
+    blocks.push(taken_block);
+    Some(blocks)
 }
 
+struct MapRemainderBodyContext<'a> {
+    pattern: &'a MapPattern,
+    expr: &'a MapExpr,
+    src_bases: &'a [Value],
+    dst_base: Value,
+    body_label: BlockId,
+    latch_label: BlockId,
+    iv: Value,
+    iv_cast: Option<Value>,
+    offset: Value,
+    dst_gep: Value,
+}
+
+/// Build the scalar remainder body's instructions and control-flow blocks.
+/// For guarded stores, destination-address formation, value loads, and the
+/// store stay in the taken block; a false guard evaluates only its condition
+/// path, matching the scalar source loop's memory touch set.
+fn build_map_remainder_body(
+    context: MapRemainderBodyContext<'_>,
+    next_val_id: &mut u32,
+    next_label: &mut u32,
+) -> Option<Vec<BasicBlock>> {
+    let MapRemainderBodyContext {
+        pattern,
+        expr,
+        src_bases,
+        dst_base,
+        body_label,
+        latch_label,
+        iv,
+        iv_cast,
+        offset,
+        dst_gep,
+    } = context;
+    let mut body_insts = Vec::new();
+    let byte_index = if let Some(cast) = iv_cast {
+        body_insts.push(Instruction::Cast {
+            dest: cast,
+            src: Operand::Value(iv),
+            from_ty: pattern.iv_ty,
+            to_ty: IrType::I64,
+        });
+        cast
+    } else {
+        iv
+    };
+    // Keep this stride in sync with the analyzer and packed byte-IV path.
+    // Assuming only F32/F64 silently misaddresses I64/U64 and narrow lanes.
+    let elem_bytes = i64::from(map_elem_size(&pattern.elem_ty)?);
+    body_insts.push(Instruction::BinOp {
+        dest: offset,
+        op: IrBinOp::Mul,
+        lhs: Operand::Value(byte_index),
+        rhs: Operand::Const(IrConst::I64(elem_bytes)),
+        ty: IrType::I64,
+    });
+
+    let mut next_val_local = *next_val_id;
+    let body_blocks = if let Some(guard) = pattern.guard.as_ref() {
+        emit_guarded_remainder_body(
+            guard,
+            expr,
+            body_label,
+            src_bases,
+            pattern,
+            dst_base,
+            offset,
+            dst_gep,
+            latch_label,
+            body_insts,
+            &mut next_val_local,
+            next_label,
+        )?
+    } else {
+        let mut store_insts = body_insts;
+        store_insts.push(Instruction::GetElementPtr {
+            dest: dst_gep,
+            base: dst_base,
+            offset: Operand::Value(offset),
+            ty: pattern.elem_ty,
+        });
+        let scalar_result = emit_map_scalar_tree(
+            expr,
+            src_bases,
+            pattern,
+            Operand::Value(offset),
+            &mut store_insts,
+            &mut next_val_local,
+        )?;
+        store_insts.push(Instruction::Store {
+            volatile: false,
+            val: scalar_result,
+            ptr: dst_gep,
+            ty: pattern.elem_ty,
+            seg_override: AddressSpace::Default,
+        });
+        vec![BasicBlock {
+            label: body_label,
+            instructions: store_insts,
+            terminator: Terminator::Branch(latch_label),
+            source_spans: vec![],
+            source_inline_ids: Vec::new(),
+        }]
+    };
+    *next_val_id = next_val_local;
+    Some(body_blocks)
+}
+
+/// Build the exact scalar remainder for a vectorized map. It mirrors the
+/// source element/IV widths and optional operations instead of assuming the
+/// old fixed I32/F32 `mul + add` shape.
 fn build_map_remainder_loop(
     func: &IrFunction,
     pattern: &MapPattern,
@@ -36952,91 +37398,26 @@ fn build_map_remainder_loop(
         source_inline_ids: Vec::new(),
     };
 
-    let mut remainder_insts = Vec::new();
-    let byte_index = if let Some(cast) = i_rem_cast {
-        remainder_insts.push(Instruction::Cast {
-            dest: cast,
-            src: Operand::Value(i_rem_iv),
-            from_ty: pattern.iv_ty,
-            to_ty: IrType::I64,
-        });
-        cast
-    } else {
-        i_rem_iv
-    };
-    // MUST agree with `analyze_map_pattern`'s stride check and with the
-    // packed loop's byte induction variable.  This used to be a local
-    // `if F64 { 8 } else { 4 }`, which silently produced scale-4 addressing
-    // for I64/U64 elements and for the byte lanes of OP-05d -- the remainder
-    // then read past the end of the array.
-    let elem_bytes = i64::from(map_elem_size(&pattern.elem_ty)?);
-    remainder_insts.push(Instruction::BinOp {
-        dest: offset_v,
-        op: IrBinOp::Mul,
-        lhs: Operand::Value(byte_index),
-        rhs: Operand::Const(IrConst::I64(elem_bytes)),
-        ty: IrType::I64,
-    });
-    remainder_insts.push(Instruction::GetElementPtr {
-        dest: gep_dst,
-        base: dst_base,
-        offset: Operand::Value(offset_v),
-        ty: pattern.elem_ty,
-    });
-    // Per-stream GEP + load, then the scalar mirror of the expression tree.
-    // Invariant leaves are already available as operands (no instruction);
-    // Sqrt re-emits the scalar SqrtF32/SqrtF64 intrinsic, and BinOps re-emit
-    // the identical scalar operation — lane-exact by construction.
-    //
-    // Guarded form (`if (guard) dst = expr`): the mirror evaluates the
-    // GUARD tree unconditionally (the scalar loop reads the condition every
-    // iteration), then branches to a taken-only block holding the value
-    // tree and the store — so the mirror reads the guarded value and writes
-    // the destination exactly on taken elements.  That is the scalar twin
-    // of the packed body's masked load + masked store: the fault contract
-    // (short value objects behind all-false guards stay untouched) holds
-    // across the vector body AND the tail.
-    let mut next_val_local = *next_val_id;
-    let (body_terminator, taken_block) = if let Some(guard) = &pattern.guard {
-        emit_guarded_remainder_body(
-            guard,
+    // The body builder keeps its local SSA cursor until every expression has
+    // mirrored successfully; a failed tree leaves this transformation
+    // unapplied. Guarded tails also defer destination-address formation to the
+    // taken block, just like the original conditional store.
+    let body_blocks = build_map_remainder_body(
+        MapRemainderBodyContext {
+            pattern,
             expr,
-            &src_bases,
-            pattern,
-            offset_v,
-            gep_dst,
-            remainder_latch_label,
-            &mut remainder_insts,
-            &mut next_val_local,
-            next_label,
-        )?
-    } else {
-        let scalar_result = emit_map_scalar_tree(
-            &expr,
-            &src_bases,
-            pattern,
-            Operand::Value(offset_v),
-            &mut remainder_insts,
-            &mut next_val_local,
-        )?;
-        remainder_insts.push(Instruction::Store {
-            volatile: false,
-            val: scalar_result,
-            ptr: gep_dst,
-            ty: pattern.elem_ty,
-            seg_override: AddressSpace::Default,
-        });
-        (Terminator::Branch(remainder_latch_label), None)
-    };
-    *next_val_id = next_val_local;
-
-    let remainder_body_block = BasicBlock {
-        label: remainder_body_label,
-        instructions: remainder_insts,
-        terminator: body_terminator,
-        source_spans: vec![],
-        source_inline_ids: Vec::new(),
-    };
+            src_bases: &src_bases,
+            dst_base,
+            body_label: remainder_body_label,
+            latch_label: remainder_latch_label,
+            iv: i_rem_iv,
+            iv_cast: i_rem_cast,
+            offset: offset_v,
+            dst_gep: gep_dst,
+        },
+        next_val_id,
+        next_label,
+    )?;
 
     let remainder_latch_block = BasicBlock {
         label: remainder_latch_label,
@@ -37055,14 +37436,11 @@ fn build_map_remainder_loop(
     let mut remainder_blocks = vec![
         vec_exit_block,
         remainder_header_block,
-        remainder_body_block,
         remainder_latch_block,
     ];
-    // The guarded form's taken-only store block (label-addressed, so append
-    // order is cosmetic).
-    if let Some(block) = taken_block {
-        remainder_blocks.push(block);
-    }
+    // Guard path and taken-only blocks are label-addressed; append order is
+    // cosmetic as long as all blocks are included.
+    remainder_blocks.extend(body_blocks);
     Some(RemainderLoop {
         blocks: remainder_blocks,
         vec_exit_label,
@@ -38569,45 +38947,58 @@ fn vectorize_function_mode(
 }
 
 /// Per-block map of volatile accesses: `flags[bi]` is true when block `bi`
-/// contains a Load/Store whose pointer chains (through GEP/Cast/Copy) to an
-/// alloca declared `volatile` or `semantic_volatile`.
+/// contains an explicitly volatile Load/Store, or a memory access whose
+/// pointer chains (through GEP/Cast/Copy) to an alloca marked
+/// `semantic_volatile`.
 ///
 /// The judgment this feeds is PER LOOP, not per function: a loop whose body
 /// touches a volatile object must keep its scalar form (vector loads/stores
 /// would observe or mutate the object with different width, count and order
 /// — C11 6.7.3p7 makes the access sequence observable), but a volatile
 /// object elsewhere in the function must not cost unrelated loops their
-/// packed form.  The previous function-wide bail did exactly that: one
-/// `volatile` scratch variable anywhere — even a single access outside every
-/// loop, or an inlined volatile-using helper — left every other loop in the
-/// function scalar.  (Reproducer: a byte-classifier loop next to a volatile
-/// accumulator loop in the same function; GCC 16 and Clang 23 vectorize the
-/// classifier, the function-wide bail refused it.)
+/// packed form. The `volatile` bit on an alloca only prevents mem2reg (it is
+/// also used for compiler-private homes); it is not itself a volatile memory
+/// access. The operation-level Load/Store bit and `semantic_volatile` carry
+/// the observable semantics. The previous function-wide bail did exactly
+/// that: one volatile scratch variable anywhere — even a single access
+/// outside every loop, or an inlined volatile-using helper — left every other
+/// loop in the function scalar.
 ///
-/// Returns an EMPTY vec when the function declares no volatile allocas — the
-/// common case — so callers can skip the chain walk entirely; treat an empty
-/// result as "no block flagged".
+/// Returns an EMPTY vec when no block contains a semantic volatile access,
+/// allowing callers to skip the per-loop scan; treat an empty result as "no
+/// block flagged".
 fn volatile_access_block_flags(func: &IrFunction) -> Vec<bool> {
     use crate::ir::instruction::Instruction;
 
     let mut volatile_allocas: FxHashSet<u32> = FxHashSet::default();
-    for block in &func.blocks {
+    let mut explicit_volatile_blocks = Vec::new();
+    for (bi, block) in func.blocks.iter().enumerate() {
         for inst in &block.instructions {
-            if let Instruction::Alloca {
-                dest,
-                volatile,
-                semantic_volatile,
-                ..
-            } = inst
-            {
-                if *volatile || *semantic_volatile {
+            match inst {
+                Instruction::Alloca {
+                    dest,
+                    semantic_volatile: true,
+                    ..
+                } => {
                     volatile_allocas.insert(dest.0);
                 }
+                Instruction::Load { volatile: true, .. }
+                | Instruction::Store { volatile: true, .. } => {
+                    explicit_volatile_blocks.push(bi);
+                }
+                _ => {}
             }
         }
     }
-    if volatile_allocas.is_empty() {
+    if volatile_allocas.is_empty() && explicit_volatile_blocks.is_empty() {
         return Vec::new();
+    }
+    let mut flags = vec![false; func.blocks.len()];
+    for bi in explicit_volatile_blocks {
+        flags[bi] = true;
+    }
+    if volatile_allocas.is_empty() {
+        return flags;
     }
 
     // Union-find style root map: pointer value -> alloca root it derives from.
@@ -38661,11 +39052,11 @@ fn volatile_access_block_flags(func: &IrFunction) -> Vec<bool> {
     }
 
     // Flag every block holding a Load/Store whose pointer chains to a
-    // volatile alloca.  The access is attributed to the block of the
-    // Load/Store itself (not of the pointer derivation): that is the block
+    // semantically volatile alloca. The access is attributed to the block of
+    // the Load/Store itself (not of the pointer derivation): that is the block
     // whose membership in a loop body decides whether the loop performs the
-    // volatile access.
-    let mut flags = vec![false; func.blocks.len()];
+    // volatile access. Explicitly volatile operations were already marked in
+    // the first scan above, including accesses through globals and parameters.
     for (bi, block) in func.blocks.iter().enumerate() {
         for inst in &block.instructions {
             let ptr: Option<u32> = match inst {
@@ -38681,13 +39072,18 @@ fn volatile_access_block_flags(func: &IrFunction) -> Vec<bool> {
             }
         }
     }
-    flags
+    if flags.iter().any(|&flagged| flagged) {
+        flags
+    } else {
+        Vec::new()
+    }
 }
 
 /// True when any body block of `loop_info` carries a volatile access per
 /// `flags` (a `volatile_access_block_flags` result for the SAME block
 /// numbering — the flags must be recomputed after any pass that renumbers
-/// blocks).  An empty `flags` means the function has no volatile allocas.
+/// blocks). An empty `flags` means the function has no semantic volatile
+/// accesses.
 fn loop_touches_volatile(flags: &[bool], loop_info: &loop_analysis::NaturalLoop) -> bool {
     !flags.is_empty()
         && loop_info
@@ -38696,10 +39092,11 @@ fn loop_touches_volatile(flags: &[bool], loop_info: &loop_analysis::NaturalLoop)
             .any(|&bi| flags.get(bi).copied().unwrap_or(false))
 }
 
-/// True if any Load/Store in `func` chains to a volatile alloca.  This
-/// function-level answer is ONLY for the straight-line transforms that have
-/// no loop scope to judge (fixed-distance SLP, the generator-map rewrite);
-/// loop vectorization decisions use `loop_touches_volatile` instead.
+/// True if `func` contains an explicitly volatile Load/Store or an access
+/// rooted at a `semantic_volatile` alloca. This function-level answer is ONLY
+/// for the straight-line transforms that have no loop scope to judge
+/// (fixed-distance SLP, the generator-map rewrite); loop vectorization
+/// decisions use `loop_touches_volatile` instead.
 fn func_has_volatile_access(func: &IrFunction) -> bool {
     volatile_access_block_flags(func).iter().any(|&f| f)
 }
