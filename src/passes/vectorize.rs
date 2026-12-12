@@ -8122,6 +8122,38 @@ impl<'a> MapEmitCtx<'a> {
         Some(dest)
     }
 
+    fn emit_select_expr(&mut self, cond: &MapExpr, t: &MapExpr, f: &MapExpr) -> Option<Value> {
+        if let Some(dest) = self.try_emit_select3_masked_load_fusion(cond, t, f) {
+            return Some(dest);
+        }
+        // Fused select-of-masked-loads (the SelMaskLoad family): the
+        // canonical two-arm masked-load shape lowers to ONE scratch window
+        // instead of the standalone masked-load pair + blendv — see
+        // `try_emit_select_masked_load_fusion` for the full contract. Tree
+        // semantics are unchanged; only the instruction sequence fuses, so
+        // the scalar remainder mirror, the test interpreters and every audit
+        // catcher stay exact.
+        if let Some(dest) = self.try_emit_select_masked_load_fusion(cond, t, f) {
+            return Some(dest);
+        }
+        // False, then true, then the mask LAST: the mask is usually a
+        // just-emitted compare whose result still lives in %ymm0 — the
+        // blendv emitter resolves the mask first (cache hit) and only then
+        // loads the other operands around it.
+        let fv = self.emit(f)?;
+        let tv = self.emit(t)?;
+        let cv = self.emit(cond)?;
+        let blendv_op = self.blendv_op?;
+        let dest = self.fresh();
+        self.vec_insts.push(Instruction::Intrinsic {
+            dest: Some(dest),
+            op: blendv_op,
+            dest_ptr: None,
+            args: vec![Operand::Value(fv), Operand::Value(tv), Operand::Value(cv)],
+        });
+        Some(dest)
+    }
+
     fn emit_uncached(&mut self, expr: &MapExpr) -> Option<Value> {
         if let Some(op) = self.sat_sub_op {
             if let Some((lhs, rhs)) = unsigned_saturating_sub_operands(expr) {
@@ -8269,38 +8301,7 @@ impl<'a> MapEmitCtx<'a> {
                 });
                 Some(dest)
             }
-            MapExpr::Select(cond, t, f) => {
-                if let Some(dest) = self.try_emit_select3_masked_load_fusion(cond, t, f) {
-                    return Some(dest);
-                }
-                // Fused select-of-masked-loads (the SelMaskLoad family):
-                // the canonical two-arm masked-load shape lowers to ONE
-                // scratch window instead of the standalone masked-load pair
-                // + blendv — see `try_emit_select_masked_load_fusion` for
-                // the full contract. Tree semantics are unchanged; only the
-                // instruction sequence fuses, so the scalar remainder
-                // mirror, the test interpreters and every audit catcher
-                // stay exact.
-                if let Some(dest) = self.try_emit_select_masked_load_fusion(cond, t, f) {
-                    return Some(dest);
-                }
-                // False, then true, then the mask LAST: the mask is usually a
-                // just-emitted compare whose result still lives in %ymm0 —
-                // the blendv emitter resolves the mask first (cache hit) and
-                // only then loads the other operands around it.
-                let fv = self.emit(f)?;
-                let tv = self.emit(t)?;
-                let cv = self.emit(cond)?;
-                let blendv_op = self.blendv_op?;
-                let dest = self.fresh();
-                self.vec_insts.push(Instruction::Intrinsic {
-                    dest: Some(dest),
-                    op: blendv_op,
-                    dest_ptr: None,
-                    args: vec![Operand::Value(fv), Operand::Value(tv), Operand::Value(cv)],
-                });
-                Some(dest)
-            }
+            MapExpr::Select(cond, t, f) => self.emit_select_expr(cond, t, f),
             MapExpr::MaskConj { is_and, l, r } => {
                 // Both children emit compare masks (all-ones / all-zeros per
                 // lane); AND/OR of masks is the lane-exact && / ||.

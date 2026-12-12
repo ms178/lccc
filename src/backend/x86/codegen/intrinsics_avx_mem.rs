@@ -614,6 +614,13 @@ impl X86Codegen {
         if !can_consume_pending {
             self.flush_pending_vec_store_impl();
         }
+        if free.len() < needs_free {
+            // Do not load the first mask into a lone free bank only to
+            // discover that its peer cannot fit. The stack-backed sequence
+            // reloads both canonical homes and avoids that dead copy.
+            self.emit_avx_sel_maskload3_homed(dst, mnemonic, args, outer_value, inner_value);
+            return;
+        }
 
         let (outer_reg, inner_reg) = if outer_value == inner_value {
             let reg = self.sel_maskload3_mask_reg(&args[0], &mut free);
@@ -639,7 +646,7 @@ impl X86Codegen {
             // could not guarantee two live mask banks, so its home is valid
             // for this conservative path.
             self.flush_pending_vec_store_impl();
-            self.emit_avx_sel_maskload3_homed(dst, mnemonic, args);
+            self.emit_avx_sel_maskload3_homed(dst, mnemonic, args, outer_value, inner_value);
             return;
         };
         debug_assert!(
@@ -691,9 +698,14 @@ impl X86Codegen {
     }
 
     /// Whether resolving this mask requires a bank from the block's free
-    /// pool. Assigned homes and current live claims are usable directly.
+    /// pool. Only assigned/live banks 2+ are stable; `%ymm0/%ymm1` are scratch
+    /// and cannot hold a mask across the fused memory operations.
     fn sel_maskload3_mask_needs_free(&self, value: &Value) -> bool {
-        if self.state.vec_live_ymm(value.0).is_some() {
+        if self
+            .state
+            .vec_live_ymm(value.0)
+            .is_some_and(|reg| crate::backend::state::vector_reg_bank(reg) >= 2)
+        {
             return false;
         }
         !self.reg_assignments.get(&value.0).is_some_and(|reg| {
@@ -738,22 +750,35 @@ impl X86Codegen {
     /// YMM bank is occupied. The single destination home carries the partial
     /// OR between arms; the two input masks are reloaded from their canonical
     /// vector homes before each path-mask calculation.
-    fn emit_avx_sel_maskload3_homed(&mut self, dst: &Value, mnemonic: &str, args: &[Operand]) {
+    fn emit_avx_sel_maskload3_homed(
+        &mut self,
+        dst: &Value,
+        mnemonic: &str,
+        args: &[Operand],
+        outer_value: &Value,
+        inner_value: &Value,
+    ) {
         use super::emit::{is_xmm_reg, phys_reg_name_256};
         use crate::backend::state::{SlotAddr, vector_reg_bank};
 
-        let (Operand::Value(outer_value), Operand::Value(inner_value)) = (&args[0], &args[1])
-        else {
-            unreachable!("select-mask-load3 masks must be vector values");
-        };
         let direct_home = |value: u32, state: &CodegenState| match state.resolve_slot_addr(value) {
             Some(SlotAddr::Direct(slot)) => Some(slot),
             _ => None,
         };
-        let outer_home = direct_home(outer_value.0, &self.state)
-            .unwrap_or_else(|| unreachable!("select-mask-load3 outer mask needs a vector home"));
-        let inner_home = direct_home(inner_value.0, &self.state)
-            .unwrap_or_else(|| unreachable!("select-mask-load3 inner mask needs a vector home"));
+        let Some(outer_home) = direct_home(outer_value.0, &self.state) else {
+            self.state.report_error(
+                crate::common::source::Span::dummy(),
+                "internal error: nested select masked-load fallback requires a direct outer-mask home",
+            );
+            return;
+        };
+        let Some(inner_home) = direct_home(inner_value.0, &self.state) else {
+            self.state.report_error(
+                crate::common::source::Span::dummy(),
+                "internal error: nested select masked-load fallback requires a direct inner-mask home",
+            );
+            return;
+        };
         let out_reg = self
             .reg_assignments
             .get(&dst.0)
@@ -764,7 +789,13 @@ impl X86Codegen {
         let out_home = if out_reg.is_none() {
             match self.state.resolve_slot_addr(dst.0) {
                 Some(SlotAddr::Direct(slot)) => Some(self.slot_ref(slot.0)),
-                _ => unreachable!("select-mask-load3 result needs a vector home"),
+                _ => {
+                    self.state.report_error(
+                        crate::common::source::Span::dummy(),
+                        "internal error: nested select masked-load fallback requires a direct result home",
+                    );
+                    return;
+                }
             }
         } else {
             None

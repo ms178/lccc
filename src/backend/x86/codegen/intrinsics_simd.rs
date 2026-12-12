@@ -5963,13 +5963,11 @@ mod f16c_emission_tests {
     }
 
     /// Force the three-way emitter through its stack-backed mask fallback:
-    /// both masks are assigned to the reserved scratch banks, while every
-    /// claimable YMM bank is occupied by a live assignment.
+    /// both masks are stack-homed and every claimable YMM bank is occupied by
+    /// another live assignment, matching the allocator's actual spill shape.
     fn maskmov_no_free_ymm_homes() -> X86Codegen {
         let mut cg = X86Codegen::new();
         cg.avx2_enabled = true;
-        cg.reg_assignments.insert(0, PhysReg(18)); // ymm0, outer
-        cg.reg_assignments.insert(1, PhysReg(19)); // ymm1, inner
         cg.reg_assignments.insert(2, PhysReg(25)); // ymm7, destination
         cg.reg_assignments.insert(3, PhysReg(14)); // rdi, stream base
         for bank in 2..16u8 {
@@ -6453,6 +6451,87 @@ mod f16c_emission_tests {
         assert!(out.contains("vpandn %ymm0, %ymm1, %ymm0"), "{out}");
         assert!(out.contains("vpor %ymm1, %ymm7, %ymm7"), "{out}");
         assert!(!out.contains("vblendvps"), "{out}");
+    }
+
+    /// With one free bank and two spilled masks, skip the dead partial-mask
+    /// copy and go directly to the stack-backed lowering.
+    #[test]
+    fn nested_select_maskload_falls_back_when_only_one_mask_bank_is_free() {
+        let mut cg = maskmov_no_free_ymm_homes();
+        cg.reg_assignments.remove(&105); // leave only ymm5 free; two masks are needed
+        cg.emit_avx_sel_maskload3(
+            &IntrinsicOp::SelMaskLoad3Ps256,
+            &Some(Value(2)),
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(1)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(3)),
+                imm(0),
+            ],
+        );
+
+        let out = &cg.state.out.buf;
+        assert_eq!(out.matches("vmaskmovps").count(), 3, "{out}");
+        assert!(
+            !out.contains("%ymm5"),
+            "the insufficient bank must not receive a dead partial-mask copy:\n{out}"
+        );
+    }
+
+    #[test]
+    fn nested_select_homed_fallback_reports_missing_homes_before_emitting() {
+        for (missing, expected) in [
+            ("outer", "direct outer-mask home"),
+            ("inner", "direct inner-mask home"),
+            ("result", "direct result home"),
+        ] {
+            let mut cg = maskmov_no_free_ymm_homes();
+            let errors: crate::backend::CodegenErrors = Default::default();
+            cg.state.codegen_errors = Some(errors.clone());
+            match missing {
+                "outer" => {
+                    let _ = cg.state.value_locations.remove(&0);
+                }
+                "inner" => {
+                    let _ = cg.state.value_locations.remove(&1);
+                }
+                "result" => {
+                    cg.reg_assignments.remove(&2);
+                    cg.reg_assignments.insert(107, PhysReg(25)); // keep ymm7 occupied
+                    let _ = cg.state.value_locations.remove(&2);
+                }
+                _ => unreachable!(),
+            }
+
+            cg.emit_avx_sel_maskload3(
+                &IntrinsicOp::SelMaskLoad3Ps256,
+                &Some(Value(2)),
+                &[
+                    Operand::Value(Value(0)),
+                    Operand::Value(Value(1)),
+                    Operand::Value(Value(3)),
+                    Operand::Value(Value(3)),
+                    Operand::Value(Value(3)),
+                    imm(0),
+                ],
+            );
+
+            assert!(
+                cg.state.out.buf.is_empty(),
+                "{missing}: {}",
+                cg.state.out.buf
+            );
+            let message = errors
+                .lock()
+                .unwrap()
+                .iter()
+                .next()
+                .map(|(_, _, _, message)| message.clone())
+                .expect("invalid homes are reported to the codegen error sink");
+            assert!(message.contains(expected), "{message}");
+        }
     }
 
     /// Routing pin: the map-specific 3-way fused family must reach its
