@@ -186,7 +186,10 @@ fn volatile_loop_flags_cover_accesses_and_not_private_stack_homes() {
     if let Instruction::Store { volatile, .. } = &mut volatile_store.blocks[0].instructions[4] {
         *volatile = true;
     }
-    assert_eq!(super::volatile_access_block_flags(&volatile_store), vec![true]);
+    assert_eq!(
+        super::volatile_access_block_flags(&volatile_store),
+        vec![true]
+    );
 
     let mut semantic_object = fixture();
     if let Instruction::Alloca {
@@ -195,7 +198,10 @@ fn volatile_loop_flags_cover_accesses_and_not_private_stack_homes() {
     {
         *semantic_volatile = true;
     }
-    assert_eq!(super::volatile_access_block_flags(&semantic_object), vec![true]);
+    assert_eq!(
+        super::volatile_access_block_flags(&semantic_object),
+        vec![true]
+    );
 
     // `Alloca::volatile` merely keeps compiler-private stack homes out of
     // mem2reg. Only the access bit or semantic_volatile makes memory

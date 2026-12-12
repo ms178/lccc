@@ -652,12 +652,8 @@ int main(void) {
             printf("FAIL R restore mprotect\n");
             return 1;
         }
-        if (!fails) {
-            if (guard_page_active)
-                printf("ok R shifted/undersized-global all-false guard-page\n");
-            else
-                printf("ok R shifted/undersized-global all-false codegen-pinned\n");
-        }
+        if (!fails)
+            printf("ok R shifted/undersized-global all-false\n");
     }
 
     /* S: explicit Load/Store volatility is observable even when the pointer
