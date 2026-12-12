@@ -265,6 +265,10 @@ pub struct I686Codegen {
     /// Stack boundary in bytes for frame rounding (4, 8, or 16).
     /// From -mpreferred-stack-boundary; the kernel realmode code uses 4.
     pub(super) stack_boundary: i64,
+    /// The function being emitted contains no `Call`/`CallIndirect`, so its
+    /// `%esp` alignment is never observed (backlog §7b). Set once per function
+    /// by the prologue, before any frame size is computed.
+    pub(super) has_call: bool,
     /// Whether to omit the frame pointer (-fomit-frame-pointer).
     pub(super) omit_frame_pointer: bool,
     /// `-fomit-frame-pointer` as the invocation asked for it.
@@ -861,6 +865,7 @@ impl I686Codegen {
             current_call_arg_regs: 0,
             call_target_scratch: None,
             stack_boundary: 16,
+            has_call: false,
             omit_frame_pointer: false,
             omit_frame_pointer_requested: false,
             frame_base_offset: 0,
@@ -1842,25 +1847,48 @@ impl I686Codegen {
         self.state.reg_cache.invalidate_acc();
     }
 
-    /// Check if an operand is a constant that fits in an i32 immediate.
+    /// The immediate an i686 instruction can encode for `op`, if any.
+    ///
+    /// EVERY i686 ALU instruction takes a full 32-bit immediate, so what fits
+    /// is "a value whose low 32 bits ARE the operand", not "a value inside the
+    /// signed i32 range". The old test was the signed one, which rejected
+    /// every constant the front end writes as an unsigned 32-bit literal:
+    /// `x & 0xFFFFFFF3u` arrives as `Const(I64(4294967283))`, was called
+    /// unencodable, and fell through to the `%ecx` staging path -- emitting
+    /// `movl $-13, %ecx` immediately followed by `andl $-13, %eax`, which
+    /// never reads `%ecx`. That dead store was in every `unsigned` body with a
+    /// high-bit constant: one extra instruction and one extra decoder slot,
+    /// plus a needless live range over `%ecx`.
+    ///
+    /// The check is therefore a round-trip on the 32-bit pattern:
+    ///
+    ///   * a 64-bit value whose truncation to 32 bits is exact as an unsigned
+    ///     or signed pattern (`0..=u32::MAX`) IS that 32-bit operand;
+    ///   * anything outside that range cannot be encoded and is refused, so
+    ///     the caller falls back to a register or a slot.
+    ///
+    /// `IrConst::I64` is also what a pointer-sized or `long long` constant
+    /// arrives as, so the truncation is emitted as the SIGNED i32 spelling of
+    /// the same bit pattern, which is what GNU as prints and what makes
+    /// `andl $-13` come out instead of `andl $4294967283`.
     pub(super) fn const_as_imm32(op: &Operand) -> Option<i64> {
         match op {
-            Operand::Const(c) => {
-                match c {
-                    IrConst::I8(v) => Some(*v as i64),
-                    IrConst::I16(v) => Some(*v as i64),
-                    IrConst::I32(v) => Some(*v as i64),
-                    IrConst::I64(v) => {
-                        // On i686, check if the value fits in 32 bits
-                        if *v >= i32::MIN as i64 && *v <= i32::MAX as i64 {
-                            Some(*v)
-                        } else {
-                            None
-                        }
+            Operand::Const(c) => match c {
+                IrConst::I8(v) => Some(*v as i64),
+                IrConst::I16(v) => Some(*v as i64),
+                IrConst::I32(v) => Some(*v as i64),
+                IrConst::I64(v) => {
+                    // Exact as an unsigned 32-bit pattern, or as a signed one.
+                    if (0..=u32::MAX as i64).contains(v) {
+                        Some(*v as u32 as i32 as i64)
+                    } else if (*v >= i32::MIN as i64) && (*v < 0) {
+                        Some(*v)
+                    } else {
+                        None
                     }
-                    _ => None,
                 }
-            }
+                _ => None,
+            },
             _ => None,
         }
     }

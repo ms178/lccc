@@ -755,11 +755,61 @@ impl I686Codegen {
         // ── 3-operand LEA add: dest = reg + reg / reg + imm ──
         // `leal (%a,%b),%d` (3 bytes) beats `movl %a,%d; addl %b,%d` (4+),
         // and `leal imm(%a),%d` (3 bytes) beats `movl %a,%d; addl $imm,%d`.
-        if op == IrBinOp::Add {
-            if let (Reg(a), Reg(b)) = (&l, &r) {
-                if *a != d && *b != d {
-                    emit!(self.state, "    leal (%{}, %{}), %{}", a, b, d);
-                    return true;
+        //
+        // `Sub` is the same instruction here. `addl $-k, %d` and `subl $k, %d`
+        // write the same bits (mod 2^32) and set every flag identically, so a
+        // constant-subtract IS a constant-add: `leal -k(%a), %d` is a 3-byte
+        // non-destructive form with no borrow chain to model. Without this arm
+        // `x - 5` first moved x into the destination (`movl %edx,%eax;
+        // subl $5,%eax`) while `x + 5` did not (`leal 5(%eax),%eax`) -- the
+        // SAME arithmetic cost 3 instructions one way and 2 the other purely
+        // because of the operator spelling. RISC-V already canonicalises this
+        // way (`(Sub, k) if fits(-k) => ("addi", -k)`); this is the i686
+        // equivalent.
+        //
+        // The negation is `wrapping_neg`, not `checked_neg`: `Sub` is
+        // subtraction mod 2^32, so `x - i64::MIN` negates to `i64::MIN` again
+        // and must not be rejected. The `-128..=127` displacement test below
+        // still decides encodability, so a constant whose negation is only
+        // representable as a full 32-bit immediate misses this arm and falls
+        // through to `subl $imm`, exactly as before. Deliberately NOT extended
+        // to the reg-reg case: `leal (%d,%a),%d` is not legal LEA (the
+        // destination must differ from the base of a scaled term), and
+        // commutativity does not apply to subtraction.
+        let r_add = match (&op, &r) {
+            (IrBinOp::Sub, Imm(i)) => Some(Imm(i.wrapping_neg())),
+            _ => None,
+        };
+        if matches!(op, IrBinOp::Add | IrBinOp::Sub) {
+            let r = match (&r_add, op) {
+                (Some(neg), _) => neg,
+                _ => &r,
+            };
+            // REG+REG is `Add`-ONLY, and that is a CORRECTNESS gate, not a
+            // heuristic. `leal (%a,%b), %d` computes `a + b`; under a `Sub`
+            // this arm would consume `l` and `r` while ignoring the negation
+            // that `r_add` computed above, so it would silently drop the sign
+            // and emit `a + b` for `a - b`. That exact shape miscompiled
+            // `check_prefix_scan`'s constant-folded `reference()` from
+            // `movl %edi,%edx; subl %esi,%edx` into `leal (%edi,%esi),%edx`,
+            // turning every prefix-scan subtraction into an addition on i686.
+            //
+            // Reachability, stated exactly rather than assumed: for `Sub`,
+            // `r` is an `Imm` (a register right operand keeps `r_add` at
+            // `None`, which is the case this arm would have to handle), so
+            // the `(Reg, Reg)` pattern below cannot match a `Sub` at all.
+            // The `Add` guard therefore does not restate the match -- it
+            // makes the invariant LOCAL and self-evident, so a future change
+            // to `r_add` cannot silently re-open the hole the way it did once
+            // already. The behavioural proof that `Sub` never folds reg+reg is
+            // `check_i686_sub_immediate.sh`'s `k`-style shapes plus the whole
+            // i686 corpus, which emit `movl; subl` for every subtraction.
+            if matches!(op, IrBinOp::Add) {
+                if let (Reg(a), Reg(b)) = (&l, &r) {
+                    if *a != d && *b != d {
+                        emit!(self.state, "    leal (%{}, %{}), %{}", a, b, d);
+                        return true;
+                    }
                 }
             }
             if let (Reg(a), Imm(i)) = (&l, &r) {
@@ -768,10 +818,26 @@ impl I686Codegen {
                     return true;
                 }
             }
-            if let (Imm(i), Reg(b)) = (&l, &r) {
-                if *b != d && (-128..=127).contains(i) {
-                    emit!(self.state, "    leal {}(%{}), %{}", i, b, d);
-                    return true;
+            // `Imm - Reg` is NOT a LEA. `leal i(%b), %d` computes `i + b`,
+            // so under the `Sub` arm -- where `r` already holds the NEGATED
+            // register -- this would emit `i + (-b)` for `i - b`, i.e. it
+            // would ADD the subtrahend. That is the mirror image of the
+            // reg+reg bug this commit fixes, and it miscompiled
+            // `wrapv_byte_address.c`'s `ptr_sub` (`*(p - (3 - i*4))`):
+            //
+            //     before: movl $3,%edi ; subl %edx,%edi     (3 - i*4)
+            //     after : leal 3(%edx),%edi                 (3 + i*4)  WRONG
+            //
+            // x86 has no negate-and-add addressing mode, so this shape must
+            // fall through to `movl $i,%d; subl %b,%d`. Restricted to `Add`
+            // for the same reason the reg+reg arm is: only then is `r` the
+            // operand the LEA actually adds.
+            if matches!(op, IrBinOp::Add) {
+                if let (Imm(i), Reg(b)) = (&l, &r) {
+                    if *b != d && (-128..=127).contains(i) {
+                        emit!(self.state, "    leal {}(%{}), %{}", i, b, d);
+                        return true;
+                    }
                 }
             }
         }
@@ -889,7 +955,11 @@ impl I686Codegen {
         }
         if rhs_is_d {
             if !commutative {
-                return false; // sub with dest as rhs: needs a temp.
+                // `x - d` with the destination holding the SUBTRAHEND really
+                // needs a temp, so decline. (The constant case never reaches
+                // here: `rhs_is_d` means `r` is `Reg(d)`, and a constant `Sub`
+                // was already canonicalised to `Add` by its caller.)
+                return false;
             }
             // dest op= lhs (commutative).
             emit!(self.state, "    {} {}, %{}", mnem, rhs_str(&l), d);
@@ -1034,6 +1104,39 @@ impl I686Codegen {
         ) {
             if let Some(imm) = Self::const_as_imm32(rhs) {
                 self.operand_to_eax(lhs);
+                // ── `Sub` by a constant IS `Add` by its negation ──
+                // `addl $-k, %eax` and `subl $k, %eax` write the same bits
+                // (mod 2^32) and set every flag identically, so emitting the
+                // negated immediate is exact, not an approximation. It buys
+                // the commutative operand forms below: the memory-source `c`
+                // operand of `x - c` and the LEA fold both key off `Add`, and
+                // the same canonicalisation is what RISC-V already does at
+                // its immediate-select (`(Sub, k) if fits(-k) => ("addi",
+                // -k)`).
+                //
+                // `wrapping_neg` is required: `Sub` is subtraction mod 2^32,
+                // so `x - i64::MIN` negates back to `i64::MIN` and must not
+                // be rejected. Encodability is still `const_as_imm32`'s call
+                // on the RESULT, so a constant whose negation is not a
+                // valid 32-bit immediate simply misses the fast path and
+                // falls through unchanged.
+                // No re-check on the negated value is needed: `imm` already
+                // passed `const_as_imm32` as a 32-bit pattern, and negation
+                // is a bit operation on that same 32-bit pattern
+                // (`wrapping_neg` of a value in `i32::MIN..=u32::MAX`
+                // truncated to 32 bits stays inside it), so the result is
+                // encodable exactly when the original was.
+                //
+                // The one value that leaves the i32 print range is
+                // `i32::MIN`, whose negation is `+2147483648`. Re-normalise
+                // through `u32` so the assembly says `$-2147483648` like
+                // every other site: same 4-byte immediate field (0x80000000),
+                // just the conventional spelling instead of an unsigned
+                // literal that reads like it overflowed.
+                let (op, imm) = match op {
+                    IrBinOp::Sub => (IrBinOp::Add, (imm.wrapping_neg() as u32 as i32) as i64),
+                    o => (o, imm),
+                };
                 let mnem = alu_mnemonic(op);
                 emit!(self.state, "    {}l ${}, %eax", mnem, imm);
                 self.state.reg_cache.invalidate_acc();
@@ -1177,6 +1280,35 @@ impl I686Codegen {
                         self.operand_to_ecx(rhs);
                         "%ecx".to_string()
                     }
+                }
+            }
+        } else if !div_like
+            && !matches!(
+                op,
+                IrBinOp::Shl
+                    | IrBinOp::AShr
+                    | IrBinOp::LShr
+                    | IrBinOp::RotateLeft
+                    | IrBinOp::RotateRight
+            )
+        {
+            // An immediate is an immediate in the encoding -- but only for the
+            // instructions that HAVE an immediate form. `div`/`idiv` take a
+            // register or memory operand and nothing else, so a constant
+            // divisor must still be staged into `%ecx`; the shift and rotate
+            // counts are pinned in `%cl` above for the same reason.
+            //
+            // This arm used to fall into the `else` below, which staged EVERY
+            // non-value rhs through `%ecx`, so `return x & -13u;` opened with a
+            // dead `movl $-13, %ecx` that nothing read (the `andl` beside it
+            // takes the immediate directly). That was a pure decoder-slot and
+            // register waste in every constant-ALU body, and it kept `%ecx`
+            // occupied as a live-range obstacle for no reason.
+            match Self::const_as_imm32(rhs) {
+                Some(imm) => format!("${}", imm),
+                None => {
+                    self.operand_to_ecx(rhs);
+                    "%ecx".to_string()
                 }
             }
         } else {
@@ -1378,8 +1510,19 @@ impl I686Codegen {
         // `divl`, so the store logic below is shared. Unsigned divisors
         // >= 2^31 come through as negative imm32 and take the `divl` path
         // (imm == 0 is UB and traps there too, matching C).
+        // The magic-number sequence is only valid for the divisors it was
+        // built for: a signed division by any non-zero immedate, or an
+        // UNSIGNED division by a positive one. An unsigned divisor >= 2^31 is
+        // a negative `i32`; it must NOT be folded (the sequence would treat it
+        // as signed) and must NOT reach `divl $imm` either -- `div` has no
+        // immediate form -- so it stages through `%ecx` like any other
+        // register operand. `const_as_imm32` reports the encodable 32-bit
+        // pattern, which is a wider question than "is this divisor foldable",
+        // so the divisor test is stated here instead of leaning on the
+        // helper's range check.
+        let divisor = Self::const_as_imm32(rhs);
         let folded = if !self.optimize_for_size {
-            match Self::const_as_imm32(rhs) {
+            match divisor {
                 Some(d) if d != 0 && (signed || d > 0) => {
                     self.emit_divrem_const_in_eax_edx(signed, d)
                 }

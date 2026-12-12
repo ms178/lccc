@@ -3,7 +3,7 @@
   "fns_over_300": 232,
   "fns_over_500": 96,
   "ignored_tests": 10,
-  "knob_literals": 580,
+  "knob_literals": 579,
   "knob_names": [
     "CCC_AGGREGATE_SPLIT",
     "CCC_AGG_BYVAL_DEBUG",
@@ -531,7 +531,6 @@
     "LCCC_LD_ICF",
     "LCCC_LD_MAP",
     "LCCC_LD_PANIC_TRACE",
-    "LCCC_LD_PARALLEL",
     "LCCC_LD_TIME",
     "LCCC_NO_BYTECMP_VEC",
     "LCCC_NO_MMAP",

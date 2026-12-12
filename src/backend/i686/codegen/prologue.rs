@@ -230,6 +230,16 @@ impl I686Codegen {
 
     /// Resolve incoming parameter homes once, before conflict analysis and allocation.
     fn prepare_parameter_layout(&mut self, func: &IrFunction) {
+        // Whether `%esp` alignment is ever observed. Computed here because
+        // every frame-size decision downstream reads it.
+        self.has_call = func.blocks.iter().any(|block| {
+            block.instructions.iter().any(|inst| {
+                matches!(
+                    inst,
+                    Instruction::Call { .. } | Instruction::CallIndirect { .. }
+                )
+            })
+        });
         // Fastcall layout: the single source of truth shared by parameter
         // capture, ParamRef and the return instruction. Computed here (not
         // in emit_store_params) because the conflict analysis below needs
@@ -1078,7 +1088,26 @@ impl I686Codegen {
         let needed = raw_locals + fixed_overhead;
         let b = self.stack_boundary.max(4);
         let aligned = (needed + (b - 1)) & !(b - 1);
-        aligned - fixed_overhead
+        let frame = aligned - fixed_overhead;
+        // A CALL-FREE function never observes the alignment of `%esp`: no
+        // outgoing arguments are pushed and no callee can assume a boundary,
+        // so rounding the frame up to a 16-byte boundary buys nothing and
+        // costs a `subl`/`addl` pair around the body. `q3(v,v,v)` paid
+        // `pushl ebx; pushl esi; subl $4, %esp; ... addl $4, %esp` purely to
+        // reach a boundary nothing looked at; with the round-up skipped the
+        // pair disappears and every other displacement is already correct
+        // because `esp_baseline_offset` is derived from this same number.
+        //
+        // Only reachable with `raw_locals > 0` (a frame that holds something);
+        // a frame that holds nothing at all is already zero here.
+        // Restricted to a frame that holds NO local space (`raw_locals == 0`):
+        // there the round-up is pure padding and returning zero removes the
+        // pair outright. Where locals exist the round-up is what keeps 16-byte
+        // slots aligned, so it must stay.
+        if raw_locals <= 0 && !self.has_call {
+            return 0;
+        }
+        frame
     }
 
     // ---- emit_prologue ----
