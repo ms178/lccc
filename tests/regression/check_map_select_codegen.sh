@@ -189,7 +189,39 @@ for k in k_param kshare_a kshare_b kshare_c kshare_d; do
 done
 echo "ok fused select-mask-load (0 stack round trips per fused kernel)"
 
-# ---- 5e. fused width matrix: one op family per lane width -------------
+# ---- 5e. nested three-arm select fusion -------------------------------
+# c1 ? (c2 ? x : y) : z has three disjoint path masks. Its single fused op
+# uses three masked reads plus two bitwise ORs. No per-arm load result or
+# blend value is homed; only the current predicate/result bookkeeping remains.
+c3_mask=$(count_op k_chain vmaskmovps)
+c3_or=$(count_op k_chain vpor)
+[ "$c3_mask" -eq 3 ] || fail "k_chain: expected 3 masked loads, got $c3_mask"
+[ "$c3_or" -eq 2 ] || fail "k_chain: expected 2 OR merges, got $c3_or"
+# The outer predicate is parked in a free YMM bank across the second compare;
+# the inner predicate is consumed from its deferred register, and the fused
+# result flows directly into VecStoreF32x8. No vector value should round-trip
+# through a frame slot in this loop.
+c3_spill=$(count_spill k_chain)
+[ "$c3_spill" -eq 0 ] \
+    || fail "k_chain: expected 0 predicate/result frame moves, got $c3_spill"
+echo "ok nested three-arm select (3 masked loads + 2 ORs, 0 predicate/result frame moves)"
+
+# ---- 5f. AVX1 must take the scalar masked-map fallback ---------------
+# The three-way emitter uses 256-bit integer path-mask logic. Compile with
+# AVX1 but explicitly without AVX2, then pin that the nested pointer kernel
+# contains no masked map loads or YMM integer path-mask operations.
+"$CCC" -O3 -march=x86-64 -mavx -mno-avx2 "$tmp/k.c" -o "$tmp/k_avx1" \
+    2> "$tmp/cc.err" || { cat "$tmp/cc.err"; fail "compile AVX1 fallback"; }
+native_asm=$asm
+asm=$(objdump -d "$tmp/k_avx1")
+for op in vmaskmovps vpmaskmovd vpmaskmovq vpand vpandn vpor vpcmpeqd; do
+    [ "$(count_op k_chain "$op")" -eq 0 ] \
+        || fail "AVX1 k_chain emitted AVX2/masked-map op $op"
+done
+asm=$native_asm
+echo "ok AVX1 target keeps nested masked-map kernel on scalar fallback"
+
+# ---- 5g. fused width matrix: one op family per lane width -------------
 # F64 lanes fuse to vmaskmovpd + vblendvpd (qword sign bit), I32/U32 to
 # vpmaskmovd + vblendvps (dword sign bit); each is the exact hardware form
 # of the arms' [(M,1)] / [(M,0)] path masks with zero stack round trips.

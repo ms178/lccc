@@ -187,6 +187,22 @@ pub enum IntrinsicOp {
     SelMaskLoadPd256,
     SelMaskLoadD256,
     SelMaskLoadQ256,
+    /// Fused three-way nested select of fault-safe stream loads:
+    /// `outer ? (inner ? x[i] : y[i]) : z[i]`. The masks are derived from
+    /// both comparisons and the three masked loads are OR-combined; because
+    /// the path masks are disjoint and masked-off lanes are zero, exactly the
+    /// selected lane's bits reach the result.
+    ///
+    /// `args = [outer_mask, inner_mask, base_x, base_y, base_z, byte_iv,
+    /// (const_disp)]`. All three loads are fault-safe and preserve the scalar
+    /// path semantics. The `Ps`/`Pd`/`D`/`Q` suffix names the lane width.
+    /// This family is AVX2-only even for `Ps`/`Pd`: the implementation forms
+    /// 256-bit integer path masks (`vpand`/`vpandn`/`vpor`). Internal to map
+    /// vectorization and the x86 backend; never a public intrinsic name.
+    SelMaskLoad3Ps256,
+    SelMaskLoad3Pd256,
+    SelMaskLoad3D256,
+    SelMaskLoad3Q256,
     /// Fused guarded stream store `if (mask) base_t[i] = base_v[i]` — the
     /// vectorizer's `MaskStore(M, Load(v), t)` pair in ONE scratch window.
     /// The standalone load + masked-store sequence published the value (or
@@ -2469,6 +2485,22 @@ impl IntrinsicOp {
         })
     }
 
+    /// The fused three-way nested-select twin of [`Self::sel_mask_load_fusion`].
+    ///
+    /// Only the 256-bit AVX2 map path has fault-safe masked loads; byte/word
+    /// maps and 128-bit SSE paths therefore return `None` just like the
+    /// two-arm fusion.
+    pub(crate) fn sel_mask_load3_fusion(self) -> Option<IntrinsicOp> {
+        use IntrinsicOp as O;
+        Some(match self {
+            O::MaskLoadPs256 => O::SelMaskLoad3Ps256,
+            O::MaskLoadPd256 => O::SelMaskLoad3Pd256,
+            O::MaskLoadD256 => O::SelMaskLoad3D256,
+            O::MaskLoadQ256 => O::SelMaskLoad3Q256,
+            _ => return None,
+        })
+    }
+
     /// The fused guarded-store op that replaces this `MaskStore*` width in
     /// the vectorizer's `MaskStore(M, Load(v), t)` pair, or `None` for every
     /// other op. One-to-one with the `MaskLoad*` 256-bit family (the store
@@ -2677,6 +2709,7 @@ impl IntrinsicOp {
             Loadu256Raw | Loadu256 | Load256
             | MaskLoadPs256 | MaskLoadPd256 | MaskLoadD256 | MaskLoadQ256 | Movntdqa256
             | SelMaskLoadPs256 | SelMaskLoadPd256 | SelMaskLoadD256 | SelMaskLoadQ256
+            | SelMaskLoad3Ps256 | SelMaskLoad3Pd256 | SelMaskLoad3D256 | SelMaskLoad3Q256
             | Paddb256 | Paddw256 | Paddd256 | Psubb256 | Psubw256 | Psubusw256
             | Psadbw256 | Pmaddubsw256 | Pmaddwd256 | Pcmpeqb256 | Pcmpgtb256
             | Pshufb256 | Pabsb256 | Pabsw256 | Pmaxub256
@@ -3244,6 +3277,10 @@ impl IntrinsicOp {
                 | IntrinsicOp::SelMaskLoadPd256
                 | IntrinsicOp::SelMaskLoadD256
                 | IntrinsicOp::SelMaskLoadQ256
+                | IntrinsicOp::SelMaskLoad3Ps256
+                | IntrinsicOp::SelMaskLoad3Pd256
+                | IntrinsicOp::SelMaskLoad3D256
+                | IntrinsicOp::SelMaskLoad3Q256
                 | IntrinsicOp::Movntdqa128
                 | IntrinsicOp::Movntdqa256
                 | IntrinsicOp::VecLoadF64x4
@@ -3393,6 +3430,10 @@ impl IntrinsicOp {
                 | IntrinsicOp::SelMaskLoadPd256
                 | IntrinsicOp::SelMaskLoadD256
                 | IntrinsicOp::SelMaskLoadQ256
+                | IntrinsicOp::SelMaskLoad3Ps256
+                | IntrinsicOp::SelMaskLoad3Pd256
+                | IntrinsicOp::SelMaskLoad3D256
+                | IntrinsicOp::SelMaskLoad3Q256
                 | IntrinsicOp::Movntdqa128
                 | IntrinsicOp::Movntdqa256
                 | IntrinsicOp::VecZeroF64x2
@@ -3688,6 +3729,26 @@ mod vector_width_tests {
             assert_eq!(op.vector_result_width(), Some(width), "{op:?} result");
             assert!(op.produces_vector_value(), "{op:?} vector value");
             assert!(op.may_read_memory(), "{op:?} exact memory reads");
+        }
+    }
+
+    #[test]
+    fn nested_select_maskloads_are_256_bit_memory_readers() {
+        for op in [
+            IntrinsicOp::SelMaskLoad3Ps256,
+            IntrinsicOp::SelMaskLoad3Pd256,
+            IntrinsicOp::SelMaskLoad3D256,
+            IntrinsicOp::SelMaskLoad3Q256,
+        ] {
+            assert_eq!(op.vector_home_width(), Some(32), "{op:?} home");
+            assert_eq!(op.vector_result_width(), Some(32), "{op:?} result");
+            assert!(op.produces_vector_value(), "{op:?} result is a vector");
+            assert!(op.may_read_memory(), "{op:?} reads three masked streams");
+            assert_eq!(
+                op.is_pure(),
+                IntrinsicOp::MaskLoadPs256.is_pure(),
+                "{op:?} follows the existing masked-load DCE policy"
+            );
         }
     }
 

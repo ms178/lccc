@@ -5936,11 +5936,50 @@ mod f16c_emission_tests {
         Operand::Const(IrConst::I64(value))
     }
 
+    fn assert_three_spilled_bases_follow_masked_loads(out: &str) {
+        let x_base = out.find("-128(").expect("load x's spilled base");
+        let y_base = out.find("-136(").expect("load y's spilled base");
+        let z_base = out.find("-144(").expect("load z's spilled base");
+        let x_load = out.find("vmaskmovps").expect("x masked load");
+        let y_load = out[x_load + 1..]
+            .find("vmaskmovps")
+            .map(|offset| x_load + 1 + offset)
+            .expect("y masked load");
+        let z_load = out[y_load + 1..]
+            .find("vmaskmovps")
+            .map(|offset| y_load + 1 + offset)
+            .expect("z masked load");
+        assert!(x_base < x_load, "{out}");
+        assert!(x_load < y_base && y_base < y_load, "{out}");
+        assert!(y_load < z_base && z_base < z_load, "{out}");
+    }
+
     /// Masked-memory test setup: the mask and value in vector homes
     /// (ymm6/ymm7), the stream base in `%rdi`.
     fn maskmov_homes() -> X86Codegen {
         let mut cg = register_homes();
         cg.reg_assignments.insert(3, PhysReg(14)); // rdi
+        cg
+    }
+
+    /// Force the three-way emitter through its stack-backed mask fallback:
+    /// both masks are stack-homed and every claimable YMM bank is occupied by
+    /// another live assignment, matching the allocator's actual spill shape.
+    fn maskmov_no_free_ymm_homes() -> X86Codegen {
+        let mut cg = X86Codegen::new();
+        cg.avx2_enabled = true;
+        cg.reg_assignments.insert(2, PhysReg(25)); // ymm7, destination
+        cg.reg_assignments.insert(3, PhysReg(14)); // rdi, stream base
+        for bank in 2..16u8 {
+            if bank != 7 {
+                cg.reg_assignments
+                    .insert(100 + u32::from(bank), PhysReg(18 + bank));
+            }
+        }
+        cg.state.vector_values.extend([0, 1, 2]);
+        cg.state.value_locations.insert(0, StackSlot(-32));
+        cg.state.value_locations.insert(1, StackSlot(-64));
+        cg.state.value_locations.insert(2, StackSlot(-96));
         cg
     }
 
@@ -6086,6 +6125,440 @@ mod f16c_emission_tests {
         let out = &cg.state.out.buf;
         assert!(out.contains("vmaskmovps (%rdi), %ymm6, %ymm0"), "{out}");
         assert!(out.contains("vmaskmovps %ymm0, %ymm6, (%rdi)"), "{out}");
+    }
+
+    /// The fused three-way nested select computes disjoint path masks,
+    /// performs three fault-safe reads and ORs their zero-filled lane values.
+    /// The common F32/F64 and D/Q forms must keep their own mask-load opcode.
+    #[test]
+    fn nested_select_maskload_fusion_uses_three_masked_reads_and_two_ors() {
+        for (op, mnemonic) in [
+            (IntrinsicOp::SelMaskLoad3Ps256, "vmaskmovps"),
+            (IntrinsicOp::SelMaskLoad3Pd256, "vmaskmovpd"),
+            (IntrinsicOp::SelMaskLoad3D256, "vpmaskmovd"),
+            (IntrinsicOp::SelMaskLoad3Q256, "vpmaskmovq"),
+        ] {
+            let mut cg = maskmov_homes();
+            cg.avx2_enabled = true;
+            cg.emit_avx_sel_maskload3(
+                &op,
+                &Some(Value(2)),
+                &[
+                    Operand::Value(Value(0)),
+                    Operand::Value(Value(1)),
+                    Operand::Value(Value(3)),
+                    Operand::Value(Value(3)),
+                    Operand::Value(Value(3)),
+                    imm(0),
+                ],
+            );
+            let out = &cg.state.out.buf;
+            assert_eq!(
+                out.matches(&format!("{} (%rdi)", mnemonic)).count(),
+                3,
+                "{out}"
+            );
+            assert_eq!(out.matches("vpor ").count(), 2, "{out}");
+            let x_mask = out
+                .find("vpand %ymm8, %ymm6, %ymm0")
+                .expect("outer & inner mask");
+            let y_mask = out
+                .find("vpandn %ymm6, %ymm8, %ymm1")
+                .expect("outer & ~inner mask");
+            let first_load = out.find(mnemonic).expect("first masked load");
+            assert!(x_mask < y_mask && y_mask < first_load, "{out}");
+            assert!(out.contains("vpcmpeqd %ymm1, %ymm1, %ymm1"), "{out}");
+            assert!(!out.contains("vcmpps $0,"), "{out}");
+            assert!(out.contains("vmovdqa %ymm0, %ymm7"), "{out}");
+            assert!(
+                !out.lines().any(|line| {
+                    line.contains("vmov") && (line.contains("(%rsp)") || line.contains("(%rbp)"))
+                }),
+                "fused op must not home intermediate vector values: {out}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_select_maskload_fusion_materializes_each_spilled_base_before_its_load() {
+        let mut cg = maskmov_homes();
+        cg.avx2_enabled = true;
+        cg.reg_assignments.remove(&3);
+        cg.state.value_locations.insert(3, StackSlot(-128));
+        cg.state.value_locations.insert(4, StackSlot(-136));
+        cg.state.value_locations.insert(5, StackSlot(-144));
+        cg.emit_avx_sel_maskload3(
+            &IntrinsicOp::SelMaskLoad3Ps256,
+            &Some(Value(2)),
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(1)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(4)),
+                Operand::Value(Value(5)),
+                imm(0),
+            ],
+        );
+
+        assert_three_spilled_bases_follow_masked_loads(&cg.state.out.buf);
+    }
+
+    #[test]
+    fn nested_select_maskload_homed_fallback_materializes_each_spilled_base_before_its_load() {
+        let mut cg = maskmov_no_free_ymm_homes();
+        cg.reg_assignments.remove(&3);
+        cg.state.value_locations.insert(3, StackSlot(-128));
+        cg.state.value_locations.insert(4, StackSlot(-136));
+        cg.state.value_locations.insert(5, StackSlot(-144));
+        cg.emit_avx_sel_maskload3(
+            &IntrinsicOp::SelMaskLoad3Ps256,
+            &Some(Value(2)),
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(1)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(4)),
+                Operand::Value(Value(5)),
+                imm(0),
+            ],
+        );
+
+        assert_three_spilled_bases_follow_masked_loads(&cg.state.out.buf);
+    }
+
+    #[test]
+    #[should_panic(expected = "SelMaskLoad3* uses 256-bit integer path-mask ops and requires AVX2")]
+    fn nested_select_maskload_fusion_rejects_avx1_codegen_even_for_float() {
+        let mut cg = maskmov_homes();
+        assert!(!cg.avx2_enabled);
+        cg.emit_avx_sel_maskload3(
+            &IntrinsicOp::SelMaskLoad3Ps256,
+            &Some(Value(2)),
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(1)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(3)),
+                imm(0),
+            ],
+        );
+    }
+
+    #[test]
+    fn nested_select_outer_mask_is_parked_across_its_second_compare() {
+        let mut cg = X86Codegen::new();
+        cg.avx2_enabled = true;
+        cg.reg_assignments.insert(1, PhysReg(24)); // ymm6, lhs
+        cg.reg_assignments.insert(2, PhysReg(25)); // ymm7, rhs
+        cg.reg_assignments.insert(3, PhysReg(26)); // ymm8, compare result
+        cg.state.vector_values.extend([0, 1, 2, 3]);
+        cg.state.value_locations.insert(0, StackSlot(-32));
+        cg.state.vector_defer_values.insert(0);
+        cg.state.pending_vec_store = Some((0, "ymm0", true));
+        cg.state.vec_last_store_slot = Some(-32);
+        cg.state.vec_last_store_val = Some(0);
+        cg.state.vec_last_store_reg = true;
+        cg.state.vec_last_store_reg_name = Some("ymm0");
+
+        cg.emit_intrinsic_impl(
+            &Some(Value(3)),
+            &IntrinsicOp::VecCmpF32x8,
+            &None,
+            &[Operand::Value(Value(1)), Operand::Value(Value(2)), imm(1)],
+        );
+
+        let out = &cg.state.out.buf;
+        assert_eq!(
+            out.lines().next().map(str::trim),
+            Some("vmovdqa %ymm0, %ymm15"),
+            "the outer mask is moved to a free bank before the compare:\n{out}"
+        );
+        assert!(cg.state.pending_vec_store.is_none(), "{out}");
+        assert_eq!(cg.state.vec_live_ymm(0), Some("ymm15"), "{out}");
+        assert!(
+            !out.contains("vmovdqu %ymm0, -32(%rbp)") && !out.contains("vmovdqu %ymm0, -32(%rsp)"),
+            "the compare must not publish the mask to its stack home:\n{out}"
+        );
+        assert!(
+            out.contains("vcmpps"),
+            "the following compare is emitted:\n{out}"
+        );
+    }
+
+    #[test]
+    fn nested_select_consumes_inner_pending_mask_with_one_free_bank() {
+        let mut cg = X86Codegen::new();
+        cg.avx2_enabled = true;
+        cg.reg_assignments.insert(2, PhysReg(25)); // ymm7, result
+        cg.reg_assignments.insert(3, PhysReg(14)); // rdi, stream base
+        for bank in 2..16u8 {
+            if bank != 7 && bank != 14 && bank != 15 {
+                cg.reg_assignments
+                    .insert(100 + u32::from(bank), PhysReg(18 + bank));
+            }
+        }
+        cg.state.vector_values.extend([0, 1, 2, 3]);
+        cg.state.value_locations.insert(0, StackSlot(-32));
+        cg.state.value_locations.insert(1, StackSlot(-64));
+        cg.state.vec_claim_live_reg(0, "ymm15");
+        cg.state.pending_vec_store = Some((1, "ymm0", true));
+        cg.state.vector_defer_values.insert(1);
+        cg.state.vec_last_store_slot = Some(-64);
+        cg.state.vec_last_store_val = Some(1);
+        cg.state.vec_last_store_reg = true;
+        cg.state.vec_last_store_reg_name = Some("ymm0");
+
+        cg.emit_avx_sel_maskload3(
+            &IntrinsicOp::SelMaskLoad3Ps256,
+            &Some(Value(2)),
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(1)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(3)),
+                imm(0),
+            ],
+        );
+
+        let out = &cg.state.out.buf;
+        assert!(cg.state.pending_vec_store.is_none(), "{out}");
+        assert!(out.contains("vmovdqa %ymm0, %ymm14"), "{out}");
+        assert!(
+            !out.contains("-64(%rbp)") && !out.contains("-64(%rsp)"),
+            "the deferred inner mask should use the sole free bank, not its home:\n{out}"
+        );
+        assert_eq!(out.matches("vmaskmovps").count(), 3, "{out}");
+    }
+
+    #[test]
+    fn nested_select_fusion_consumes_a_deferred_predicate_before_homing() {
+        for pending in [0, 1] {
+            let mut cg = maskmov_homes();
+            cg.avx2_enabled = true;
+            cg.reg_assignments.remove(&pending);
+            let slot = if pending == 0 { -32 } else { -64 };
+            cg.state
+                .value_locations
+                .insert(pending, crate::backend::state::StackSlot(slot));
+            cg.state.pending_vec_store = Some((pending, "ymm0", true));
+            cg.state.vec_last_store_slot = Some(slot);
+            cg.state.vec_last_store_val = Some(pending);
+            cg.state.vec_last_store_reg = true;
+            cg.state.vec_last_store_reg_name = Some("ymm0");
+
+            cg.emit_avx_sel_maskload3(
+                &IntrinsicOp::SelMaskLoad3Ps256,
+                &Some(Value(2)),
+                &[
+                    Operand::Value(Value(0)),
+                    Operand::Value(Value(1)),
+                    Operand::Value(Value(3)),
+                    Operand::Value(Value(3)),
+                    Operand::Value(Value(3)),
+                    imm(0),
+                ],
+            );
+
+            let out = &cg.state.out.buf;
+            assert!(cg.state.pending_vec_store.is_none(), "{out}");
+            assert_eq!(out.matches("vmaskmovps").count(), 3, "{out}");
+            assert_eq!(out.matches("vpor ").count(), 2, "{out}");
+            assert!(
+                !out.contains(&format!("{}(%rsp)", slot))
+                    && !out.contains(&format!("{}(%rbp)", slot)),
+                "the consumed predicate must not be published to its home: {out}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_select_fusion_commits_pending_predicate_before_homed_fallback() {
+        let mut cg = maskmov_no_free_ymm_homes();
+        let slot = -64;
+        cg.state.pending_vec_store = Some((1, "ymm0", true));
+        cg.state.vec_last_store_slot = Some(slot);
+        cg.state.vec_last_store_val = Some(1);
+        cg.state.vec_last_store_reg = true;
+        cg.state.vec_last_store_reg_name = Some("ymm0");
+
+        cg.emit_avx_sel_maskload3(
+            &IntrinsicOp::SelMaskLoad3Ps256,
+            &Some(Value(2)),
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(1)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(3)),
+                imm(0),
+            ],
+        );
+
+        let out = &cg.state.out.buf;
+        assert!(cg.state.pending_vec_store.is_none(), "{out}");
+        let home = format!("{slot}(");
+        let publish = out
+            .find(&format!("vmovdqu %ymm0, {home}"))
+            .expect("pending predicate is committed before the fallback reads its home");
+        let consume = out
+            .find(&format!("vmovdqu {home}"))
+            .unwrap_or_else(|| panic!("fallback reloads the committed predicate:\n{out}"));
+        assert!(publish < consume, "{out}");
+        assert_eq!(out.matches("vmaskmovps").count(), 3, "{out}");
+    }
+
+    #[test]
+    fn nested_select_maskload_fusion_uses_avx2_all_ones_fast_path_when_enabled() {
+        let mut cg = maskmov_homes();
+        cg.avx2_enabled = true;
+        cg.emit_avx_sel_maskload3(
+            &IntrinsicOp::SelMaskLoad3Ps256,
+            &Some(Value(2)),
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(1)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(3)),
+                imm(0),
+            ],
+        );
+        let out = &cg.state.out.buf;
+        assert!(out.contains("vpcmpeqd %ymm"), "{out}");
+        assert!(!out.contains("vcmpps $0, %ymm1, %ymm1, %ymm1"), "{out}");
+    }
+
+    #[test]
+    fn nested_select_maskload_fusion_homed_fallback_is_three_masked_reads() {
+        let mut cg = maskmov_no_free_ymm_homes();
+        cg.emit_avx_sel_maskload3(
+            &IntrinsicOp::SelMaskLoad3Ps256,
+            &Some(Value(2)),
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(1)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(3)),
+                imm(0),
+            ],
+        );
+        let out = &cg.state.out.buf;
+        assert_eq!(out.matches("vmaskmovps").count(), 3, "{out}");
+        assert!(out.contains("vpand %ymm1, %ymm0, %ymm0"), "{out}");
+        assert!(out.contains("vpandn %ymm0, %ymm1, %ymm0"), "{out}");
+        assert!(out.contains("vpor %ymm1, %ymm7, %ymm7"), "{out}");
+        assert!(!out.contains("vblendvps"), "{out}");
+    }
+
+    /// With one free bank and two spilled masks, skip the dead partial-mask
+    /// copy and go directly to the stack-backed lowering.
+    #[test]
+    fn nested_select_maskload_falls_back_when_only_one_mask_bank_is_free() {
+        let mut cg = maskmov_no_free_ymm_homes();
+        cg.reg_assignments.remove(&105); // leave only ymm5 free; two masks are needed
+        cg.emit_avx_sel_maskload3(
+            &IntrinsicOp::SelMaskLoad3Ps256,
+            &Some(Value(2)),
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(1)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(3)),
+                imm(0),
+            ],
+        );
+
+        let out = &cg.state.out.buf;
+        assert_eq!(out.matches("vmaskmovps").count(), 3, "{out}");
+        assert!(
+            !out.contains("%ymm5"),
+            "the insufficient bank must not receive a dead partial-mask copy:\n{out}"
+        );
+    }
+
+    #[test]
+    fn nested_select_homed_fallback_reports_missing_homes_before_emitting() {
+        for (missing, expected) in [
+            ("outer", "direct outer-mask home"),
+            ("inner", "direct inner-mask home"),
+            ("result", "direct result home"),
+        ] {
+            let mut cg = maskmov_no_free_ymm_homes();
+            let errors: crate::backend::CodegenErrors = Default::default();
+            cg.state.codegen_errors = Some(errors.clone());
+            match missing {
+                "outer" => {
+                    let _ = cg.state.value_locations.remove(&0);
+                }
+                "inner" => {
+                    let _ = cg.state.value_locations.remove(&1);
+                }
+                "result" => {
+                    cg.reg_assignments.remove(&2);
+                    cg.reg_assignments.insert(107, PhysReg(25)); // keep ymm7 occupied
+                    let _ = cg.state.value_locations.remove(&2);
+                }
+                _ => unreachable!(),
+            }
+
+            cg.emit_avx_sel_maskload3(
+                &IntrinsicOp::SelMaskLoad3Ps256,
+                &Some(Value(2)),
+                &[
+                    Operand::Value(Value(0)),
+                    Operand::Value(Value(1)),
+                    Operand::Value(Value(3)),
+                    Operand::Value(Value(3)),
+                    Operand::Value(Value(3)),
+                    imm(0),
+                ],
+            );
+
+            assert!(
+                cg.state.out.buf.is_empty(),
+                "{missing}: {}",
+                cg.state.out.buf
+            );
+            let message = errors
+                .lock()
+                .unwrap()
+                .iter()
+                .next()
+                .map(|(_, _, _, message)| message.clone())
+                .expect("invalid homes are reported to the codegen error sink");
+            assert!(message.contains(expected), "{message}");
+        }
+    }
+
+    /// Routing pin: the map-specific 3-way fused family must reach its
+    /// dedicated maskmov emitter, not the generic SIMD fallback.
+    #[test]
+    fn emit_intrinsic_impl_routes_nested_select_maskload_fusion() {
+        let mut cg = maskmov_homes();
+        cg.avx2_enabled = true;
+        cg.emit_intrinsic_impl(
+            &Some(Value(2)),
+            &IntrinsicOp::SelMaskLoad3Ps256,
+            &None,
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(1)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(3)),
+                imm(0),
+            ],
+        );
+        assert_eq!(
+            cg.state.out.buf.matches("vmaskmovps (%rdi)").count(),
+            3,
+            "{}",
+            cg.state.out.buf
+        );
     }
 
     /// VCVTPH2PS reads four halves from the low 64 bits of an XMM source and
