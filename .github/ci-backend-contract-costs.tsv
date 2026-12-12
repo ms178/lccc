@@ -278,3 +278,4 @@
 1.25	python3 tests/regression/check_gnu_builtin_diagnostics.py --lccc target/fastbuild/lccc --gcc gcc-16
 45.00	python3 tests/regression/check_public_simd_abi.py --lccc target/fastbuild/lccc --gcc gcc-16
 20.00	python3 scripts/restore_toolchain_cache.py --prefix "$HOME/.cache/lccc/reviewed-oracles"
+0.45	env CCC=target/fastbuild/lccc bash tests/regression/check_folded_index_home.sh
