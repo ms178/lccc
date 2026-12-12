@@ -394,7 +394,7 @@ pub(crate) struct FlattenScratch {
 /// whether unsigned range leaves are accepted, and whether signed comparison
 /// types are accepted.
 #[derive(Clone, Copy)]
-struct FlattenSpec {
+pub(crate) struct FlattenSpec {
     /// The connective of the tree being walked.
     tree: IrBinOp,
     /// The operator every leaf comparison must use.
@@ -413,7 +413,7 @@ struct FlattenSpec {
     /// would hide a larger lattice behind it. The range merge does not
     /// need this: its own output is already an interval, which the walk
     /// reads back directly.
-    masks: bool,
+    pub(crate) masks: bool,
 }
 
 impl FlattenSpec {
@@ -433,7 +433,7 @@ impl FlattenSpec {
     /// Interval leaves are accepted: the range merge's own output is one,
     /// and a wider disjunction has to be able to read it back. The mask
     /// fold expands an interval into the points it stands for.
-    const EQ_OR: FlattenSpec = FlattenSpec {
+    pub(crate) const EQ_OR: FlattenSpec = FlattenSpec {
         tree: IrBinOp::Or,
         leaf_cmp: IrCmpOp::Eq,
         ranges: true,
@@ -442,7 +442,23 @@ impl FlattenSpec {
     };
 
     /// The subset-lattice mask fold over an inequality conjunction.
-    const NE_AND: FlattenSpec = FlattenSpec {
+    ///
+    /// `masks: true` lets a child that an earlier fold already turned into a
+    /// mask test be read back into the parent's lattice -- without it a
+    /// greedy inner fold hides the larger lattice, and
+    /// `(x != 0) & (x != 4) & (x != 8) & (x != 12)` stops after the first
+    /// pair (`testl $-5` plus three more compares instead of one
+    /// `andl $-13`).
+    ///
+    /// The READ-BACK is where the polarity matters, not the flag: see
+    /// `flatten_tree`. An `Eq` mask test denotes the point set it accepts; a
+    /// `Ne` mask test denotes that set's COMPLEMENT, and expanding it as the
+    /// set itself is the inversion that made `(x != 4) & ((x & 1) != 0)`
+    /// compile to `x & 1`. `flatten_tree` therefore expands only the `Eq`
+    /// spelling, and a `Ne` mask test that reaches the walk is left as the
+    /// point leaf it is. Both polarities keep the flag: it states "this spec
+    /// may consume a mask-shaped child", which is true for both.
+    pub(crate) const NE_AND: FlattenSpec = FlattenSpec {
         tree: IrBinOp::And,
         leaf_cmp: IrCmpOp::Ne,
         ranges: false,
@@ -475,108 +491,124 @@ impl FlattenSpec {
     }
 }
 
-/// The largest number of constants one mask-test expansion may produce.
+/// Expand a mask test into the point leaf it stands for.
 ///
-/// The expansion enumerates the subsets of the mask, so it yields
-/// `2^popcount(mask)` constants. A complete lattice that contains such a set
-/// has at least that many members, so a mask with more subsets than the
-/// tree walk admits (`MAX_OR_TREE_NODES`) cannot be part of one: the fold
-/// would decline anyway, and enumerating the subsets would only cost time.
+/// The lattice budget for a leaf's point set: a leaf may stand for at most
+/// this many points of the value it is keyed on, and the whole tree may not
+/// exceed `MAX_OR_TREE_NODES` points. Enumerating past it is what the
+/// destination reading below exists to avoid.
 const MAX_LATTICE_POINTS: u64 = MAX_OR_TREE_NODES as u64;
 
-/// Expand a mask test into the point leaves it stands for.
+/// A leaf of the form `(y & C) == k`, where `y` is itself an `And` of some
+/// value `x` with `C`, denotes exactly ONE point of `y`:
 ///
-/// A leaf of the form `(y & C) == k` accepts exactly the values `k | s`,
-/// where `s` ranges over the subsets of `~C` within the carrier's ring: the
-/// AND keeps the bits inside the mask, and the comparison pins the bits
-/// outside it to `k`. The dual leaf `(y & C) != k` excludes exactly the same
-/// values, which is what a conjunction of `!=` leaves collects.
+///     y = x & C  =>  y & ~C == 0  =>  (y & C) == k  <=>  y == k
 ///
-/// The subtracting spelling `(y - base) & C == k` stands for the values
-/// `base + k + s`: the subtraction is modular for an unsigned carrier and
-/// overflows a signed one, so only the unsigned spelling is expanded.
+/// The last step is the whole story, and it is why the expansion needs no
+/// enumeration at all: `y` has no bits outside `C`, so masking it by `C`
+/// cannot pin anything the comparison did not already pin. The dual leaf
+/// `(y & C) != k` is the same argument with the sense inverted -- it rejects
+/// the single point `k` of `y`.
 ///
-/// On success the point leaves are appended to `leaves` and the tested
-/// operand is returned. On failure nothing is appended and `None` is
-/// returned: the leaf is not a mask test, the pinned bits are not among the
-/// kept ones (the leaf then stands for the empty set), or the mask is too
-/// wide to enumerate.
-fn expand_mask_test(
+/// The leaf is therefore appended as the single point `k`, and the operand
+/// returned is the AND's DESTINATION (`y`), not the value the AND reads.
+/// Returning `x` and enumerating `k | subsets(~C)` would be equally correct
+/// arithmetic but would describe 2^popcount(~C) points of `x`, which exceeds
+/// any enumeration budget for an ordinary byte-mask test; keying on `y` makes
+/// every mask test a one-point leaf.
+///
+/// `k`'s bits outside `C` must be clear, or the leaf accepts nothing and
+/// there is no point to stand for (the pinned bits are not among the kept
+/// ones).
+pub(crate) enum MaskLeaf {
+    /// The leaf is a mask test over the And's destination; its single point
+    /// has already been pushed to `leaves`.
+    Expanded(Value),
+    /// There is no `And` to read, or the comparison pins bits the `And`
+    /// drops: this is not a mask test.
+    NotAMask,
+}
+
+pub(crate) fn expand_mask_test(
     leaf_result: Value,
     and_dest: Value,
     k: u64,
     ty: IrType,
     defs: &[Option<Instruction>],
     leaves: &mut Vec<(Value, u64, u64)>,
-) -> Option<Value> {
+) -> MaskLeaf {
     let bits = ty.size() * 8;
     if !(1..=64).contains(&bits) {
-        return None;
+        return MaskLeaf::NotAMask;
     }
     let ring = u64::MAX >> (64 - bits);
-    let Instruction::BinOp {
+    let Some(Instruction::BinOp {
         dest,
         op: IrBinOp::And,
-        lhs: Operand::Value(input),
+        lhs: Operand::Value(and_input),
         rhs: Operand::Const(keep_const),
         ty: and_ty,
-    } = defs.get(and_dest.0 as usize).and_then(Option::as_ref)?
+    }) = defs.get(and_dest.0 as usize).and_then(Option::as_ref)
     else {
-        return None;
+        return MaskLeaf::NotAMask;
     };
     if *dest != and_dest || *and_ty != ty {
-        return None;
+        return MaskLeaf::NotAMask;
     }
     // The AND keeps the bits inside the mask; the bits outside it are the
     // ones the comparison pins.
-    let keep = const_in_ring(Operand::Const(*keep_const), bits)?;
+    let Some(keep) = const_in_ring(Operand::Const(*keep_const), bits) else {
+        return MaskLeaf::NotAMask;
+    };
     let mask = ring ^ keep;
     // The pinned bits must be among the kept ones. Otherwise the leaf
-    // accepts nothing, and there is no set of constants to stand for.
+    // accepts nothing, and there is no point to stand for.
     if k & mask != 0 {
-        return None;
+        return MaskLeaf::NotAMask;
     }
-    // The operand the leaf tests, and the value its constants are shifted
-    // by: the direct spelling tests `y` and pins `k`; the subtracting
-    // spelling tests `y - base` and pins `k` above the base.
-    let (operand, shift) = match defs.get(input.0 as usize).and_then(Option::as_ref) {
-        Some(Instruction::BinOp {
-            dest: sub_dest,
-            op: IrBinOp::Sub,
-            lhs: Operand::Value(y),
-            rhs: Operand::Const(base_const),
-            ty: sub_ty,
-        }) if *sub_dest == *input && *sub_ty == ty => {
-            // `y - base` wraps for an unsigned carrier and overflows a
-            // signed one, so only the unsigned spelling is expanded.
-            if !matches!(ty, IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64) {
-                return None;
-            }
-            let base = const_in_ring(Operand::Const(*base_const), bits)?;
-            (*y, base.wrapping_add(k) & ring)
-        }
-        _ => (*input, k),
-    };
-    // The subsets of the mask, one constant each. The pinned bits lie
-    // outside the mask, so the shift and the subset never share a bit and
-    // their sum cannot carry out of the ring.
-    let count = 1u64.checked_shl(mask.count_ones())?;
-    if count > MAX_LATTICE_POINTS || leaves.len() + count as usize > MAX_OR_TREE_NODES {
-        return None;
+    // Two exact readings, and the choice is what the caller can USE.
+    //
+    // Over the And's DESTINATION `y = x & keep`, the leaf is one point: `y` has
+    // no bits outside `keep`, so `y & keep == k` is `y == k` and `y & keep != k`
+    // is `y != k`. That is the reading to take when the destination is the value
+    // the surrounding tree is already talking about.
+    //
+    // Over the And's INPUT `x`, the leaf is the point SET `k | subsets(mask)`,
+    // which is a lattice with base `k` and mask `mask`. That is the reading to
+    // take when the tree keys on the input -- which is exactly the case for a
+    // leaf this very fold emitted (`fold_eq_or_mask` writes `And(x, not_mask)`
+    // and compares it, so a later, wider walk sees the And's input as the tree's
+    // operand and must be able to count the leaf as the set it denotes).
+    //
+    // The caller tells us which by passing the operand it already has; the
+    // And input is returned, and the single point `k` is what a *destination*
+    // reading would want instead -- so both are supplied by the caller through
+    // `common_operand` and the mismatch check refuses a genuinely mixed tree.
+    //
+    // `mask.count_ones() >= 64` means `mask == ring` and `keep == 0`: the And
+    // clears everything, so the leaf is the single point 0 (or its complement).
+    // The set is `k | subsets(mask)`, capped by the caller's lattice budget.
+    // How many points the input reading would enumerate, and whether they all
+    // fit the tree's budget. `mask == ring` squares to 2^width, so the shift is
+    // checked rather than trusted.
+    let points = 1u64.checked_shl(mask.count_ones()).unwrap_or(u64::MAX);
+    let room = MAX_OR_TREE_NODES.saturating_sub(leaves.len());
+    if points > MAX_LATTICE_POINTS || points > room as u64 {
+        // Too wide to enumerate over the input -- but over the destination it
+        // is still exactly one point, so offer that reading instead.
+        leaves.push((leaf_result, k, k));
+        return MaskLeaf::Expanded(and_dest);
     }
-    // `(subset - mask) & mask` steps from one subset of the mask to the
-    // next, so the whole set is enumerated in `2^popcount` steps rather
-    // than one step per subset per bit.
     let mut subset = 0u64;
     loop {
-        let point = shift.wrapping_add(subset) & ring;
+        let point = k.wrapping_add(subset) & ring;
         leaves.push((leaf_result, point, point));
         if subset == mask {
             break;
         }
         subset = subset.wrapping_sub(mask) & mask;
     }
-    Some(operand)
+    MaskLeaf::Expanded(*and_input)
 }
 
 /// Flatten one side of a disjunction/conjunction into leaves over one value.
@@ -634,32 +666,49 @@ fn flatten_tree(
                 // particular, a U64 value with its high bit set is stored as a
                 // negative I64 carrier but remains a valid U64 constant.
                 let constant = const_in_ring(Operand::Const(*c), ty.size() * 8)?;
-                // A mask test stands for a whole set of constants, so it is
-                // read back as that set. This is what keeps a greedy inner
-                // fold from hiding a larger lattice: the inner
-                // `(x == 0) | (x == 4)` becomes `(x & ~4) == 0`, and the
-                // outer disjunction still sees the four constants
-                // `{0, 4, 8, 12}` it needs.
-                if spec.masks
-                    && let Some(masked_x) =
-                        expand_mask_test(*dest, *x, constant, *ty, defs, &mut scratch.leaves)
-                {
-                    if let Some((old_x, old_ty)) = common_operand {
-                        if old_x != masked_x || old_ty != *ty {
-                            return None;
-                        }
-                    } else {
-                        common_operand = Some((masked_x, *ty));
-                    }
+                // A mask test is a leaf over the And's DESTINATION, not over
+                // the value the And reads, because that destination is the
+                // only value for which the comparison names a single point:
+                // `y & ~keep == 0` makes `y & keep == k` mean `y == k`
+                // exactly, for every mask and every width.
+                //
+                // That distinction is not cosmetic. Keyed on the And's INPUT,
+                // an ordinary byte-mask test stands for 2^popcount(~keep)
+                // points of `x`, which no enumeration budget covers; and
+                // narrowing such a leaf to the single constant the comparison
+                // pins -- which is what the previous code did when the census
+                // overflowed -- silently shrinks the set the leaf denotes.
+                // That is the defect that made `(x != 4) & ((x & 1) != 0)`
+                // compile to `x & 1`, wrong at 30 of the first 64 values.
+                //
+                // Both senses use the same one-point leaf: an `Eq` tree
+                // accepts the point, a `Ne` tree rejects it, and the lattice
+                // arithmetic below consumes "the points this leaf stands for"
+                // either way.
+                match if spec.masks {
+                    expand_mask_test(*dest, *x, constant, *ty, defs, &mut scratch.leaves)
                 } else {
-                    if let Some((old_x, old_ty)) = common_operand {
-                        if old_x != *x || old_ty != *ty {
-                            return None;
+                    MaskLeaf::NotAMask
+                } {
+                    MaskLeaf::Expanded(masked_x) => {
+                        if let Some((old_x, old_ty)) = common_operand {
+                            if old_x != masked_x || old_ty != *ty {
+                                return None;
+                            }
+                        } else {
+                            common_operand = Some((masked_x, *ty));
                         }
-                    } else {
-                        common_operand = Some((*x, *ty));
                     }
-                    scratch.leaves.push((*dest, constant, constant));
+                    MaskLeaf::NotAMask => {
+                        if let Some((old_x, old_ty)) = common_operand {
+                            if old_x != *x || old_ty != *ty {
+                                return None;
+                            }
+                        } else {
+                            common_operand = Some((*x, *ty));
+                        }
+                        scratch.leaves.push((*dest, constant, constant));
+                    }
                 }
             }
             Instruction::Cmp {

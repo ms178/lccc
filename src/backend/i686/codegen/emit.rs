@@ -265,6 +265,10 @@ pub struct I686Codegen {
     /// Stack boundary in bytes for frame rounding (4, 8, or 16).
     /// From -mpreferred-stack-boundary; the kernel realmode code uses 4.
     pub(super) stack_boundary: i64,
+    /// The function being emitted contains no `Call`/`CallIndirect`, so its
+    /// `%esp` alignment is never observed (backlog §7b). Set once per function
+    /// by the prologue, before any frame size is computed.
+    pub(super) has_call: bool,
     /// Whether to omit the frame pointer (-fomit-frame-pointer).
     pub(super) omit_frame_pointer: bool,
     /// `-fomit-frame-pointer` as the invocation asked for it.
@@ -861,6 +865,7 @@ impl I686Codegen {
             current_call_arg_regs: 0,
             call_target_scratch: None,
             stack_boundary: 16,
+            has_call: false,
             omit_frame_pointer: false,
             omit_frame_pointer_requested: false,
             frame_base_offset: 0,

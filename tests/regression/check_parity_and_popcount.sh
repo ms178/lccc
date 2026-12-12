@@ -342,19 +342,24 @@ pinrv par16 10
 pinrv pc8 11
 pinrv pc16 16
 pini686() { local got; got=$(count_of "$1" "$tmp/i686.s"); [ "$got" = "$2" ] || fail "$1: $got instructions on i686, pinned $2"; }
-# 10: the same 6-instruction algorithm as x86-64, plus the memory-argument
-# load and the two-instruction `subl $12/addl $12` frame. The select-diamond
-# cmov fold and the load->copy relay retired the callee-saved staging copy the
-# old shape carried (`pushl %ecx`/`popl %ecx` around a `movl %eax,%ecx` home):
-# the surviving `movl %eax,%ecx` feeds a caller-saved scratch that dies in the
-# XOR, so no callee-save pair remains. 13 -> 10 is the relay's win, pinned here
-# so a future pass cannot silently re-introduce the staging pair.
-pini686 par32 10
-# The narrow shapes on i686: the same rules, the same wins (8 -> 6, 10 -> 7,
-# 19 -> 11) plus the two-instruction frame difference the memory-argument
-# calling convention adds.
-pini686 par8 6
-pini686 par16 7
+# 8: the same algorithm as x86-64 with NO frame and NO callee-save pair at
+# all. Two separate wins compound here. The select-diamond cmov fold and the
+# load->copy relay retired the callee-saved staging copy (13 -> 10): the
+# surviving `movl %eax,%ecx` feeds a caller-saved scratch that dies in the
+# XOR. Then backlog §7b's frame work removed the remaining two instructions:
+# a call-free leaf never observes `%esp` alignment, so the `subl $12/addl
+# $12` round-up (pure padding) is not emitted, and the incoming-argument load
+# now names the entry-$esp offset directly (`movl 4(%esp)`) instead of an
+# offset measured through that padding. 10 -> 8 is pinned here so a future
+# pass cannot silently re-introduce either the frame or the staging pair.
+pini686 par32 8
+# The narrow shapes on i686: the same rules, the same wins, and the same
+# backlog §7b frame removal that took `par32` to 8. `par8` is 4 (a two-
+# instruction SWAR plus the argument load and return) and `par16` is 5; both
+# used to carry a `subl`/`addl` frame pair for alignment that a call-free leaf
+# never observes. Re-pinned so a future pass cannot quietly put the frame back.
+pini686 par8 4
+pini686 par16 5
 # The byte count is pinned as a bound, not a number: it is 10 or 11 depending
 # on whether the argument load (`movzbl 16(%esp)`) and the narrow prelude's
 # `andl $0xff` are both emitted, which is a frame/argument-lowering detail and

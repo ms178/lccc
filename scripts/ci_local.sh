@@ -304,6 +304,9 @@ gate "string-literal-emission" fast \
 gate "i686-dead-move-census" fast \
     env CCC_I686=target/fastbuild/lccc-i686 \
     bash tests/regression/check_i686_dead_move_census.sh
+gate "i686-leaf-frame-elision" fast \
+    env CCC="$LCCC" \
+    bash tests/regression/check_i686_leaf_frame_elision.sh
 gate "param-home-contracts" fast \
     env CCC="$LCCC" CCC_I686=target/fastbuild/lccc-i686 \
     CCC_ARM=target/fastbuild/lccc-arm CCC_RISCV=target/fastbuild/lccc-riscv \
@@ -2603,6 +2606,10 @@ gate "mask-and-interval-folds" fast python3 tests/regression/check_mask_and_inte
 # oracles over every arm of every shape, the narrow (8-bit) shapes, and the
 # masked-leaf shapes the fold has to read back as the sets they stand for.
 gate "eq-or-mask-codegen" fast python3 tests/regression/check_eq_or_mask_codegen.py
+# The same fold swept over a generated corpus that straddles the leaf
+# enumeration budget -- the axis the historical miscompile lived on, which no
+# hand-written shape reaches.
+gate "mask-fold-exhaustive" fast python3 tests/regression/check_mask_fold_exhaustive.py
 # The terminal-boolean rewrite: the code it emits (the xor form, with the
 # temporary and the copy gone), its meaning against the GCC 16.2 and Clang
 # 23.1.7 oracles over every input of the domain, the producer families it

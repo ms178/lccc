@@ -1176,6 +1176,8 @@ jobs:
       run: env CCC=target/fastbuild/lccc CCC_I686=target/fastbuild/lccc-i686 GCC=gcc-16 bash tests/regression/check_string_literal_emission.sh
     - name: O(n) i686 dead-move census differential equivalence
       run: env CCC_I686=target/fastbuild/lccc-i686 bash tests/regression/check_i686_dead_move_census.sh
+    - name: i686 call-free leaf pays no frame and no unused callee save
+      run: env CCC=target/fastbuild/lccc bash tests/regression/check_i686_leaf_frame_elision.sh
     - name: Optimized VLA diagnostic parity
       run: python3 tests/regression/check_vla_size_warnings.py --lccc target/fastbuild/lccc --gcc gcc-16
     - name: Verify zlib-ng match kernel across optimization levels and ABIs
@@ -4660,6 +4662,15 @@ jobs:
         # shapes, and the masked-leaf shapes the fold has to read back as the
         # sets they stand for.
         python3 tests/regression/check_eq_or_mask_codegen.py
+        # ...and the same fold swept over a GENERATED corpus: every mask in a
+        # set chosen to straddle the enumeration budget, crossed with lattice
+        # constants inside, outside and across it, in all four predicate
+        # spellings, at three levels and both ABIs.  The historical miscompile
+        # was not a wrong answer for a nameable shape -- it was a wrong answer
+        # for a masked leaf too wide to enumerate -- so only a sweep reaches
+        # it.  Re-introducing that defect fails this gate in 4 of its 54
+        # configurations.
+        python3 tests/regression/check_mask_fold_exhaustive.py
         # Indexed SIB fold with a scratch-homed index: the x86-64 fold
         # decider must accept %rdx/%r11-homed SIB operands (S13
         # sqlite_varint golden-gate regression pin).

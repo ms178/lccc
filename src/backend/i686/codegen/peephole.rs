@@ -7578,6 +7578,30 @@ fn line_gpr_byte_use_def(store: &LineStore, infos: &[LineInfo], idx: usize) -> (
     fallback()
 }
 
+/// Whether line `idx` may READ register family `reg` as a value.
+///
+/// This is [`line_references_reg`] plus the two reads that exist only as
+/// classified line KINDS, never as operand text:
+///
+/// - `ret`/`retn` return in `%eax` (plus `%edx`/`%ecx` whose liveness is
+///   carried by the private return-use markers). A bare `ret` names no
+///   register at all, so a purely textual scan sees nothing -- yet the
+///   value in `%eax` at that point IS the return value.
+/// - `jmpindirect` may branch anywhere, so every family is a potential read.
+///
+/// Missing the first one is how `andl $3, %eax; ret` lost its `AND`: the
+/// dead-value AND fold scanned `[i+1, r]` for a consumer of `%eax`, the
+/// textual scan found none, `dead_after(ret, %eax)` was trivially true (no
+/// line is live *after* the return), and the definition was deleted. The
+/// kind-level answer must be the conservative one.
+fn line_may_read_family(store: &LineStore, infos: &[LineInfo], idx: usize, reg: RegId) -> bool {
+    match infos[idx].kind {
+        LineKind::Ret | LineKind::RetN => true,
+        LineKind::JmpIndirect => true,
+        _ => line_references_reg(trimmed(store, &infos[idx], idx), reg),
+    }
+}
+
 fn direct_jump_target(line: &str) -> Option<&str> {
     let target = line.split_ascii_whitespace().last()?;
     if target.starts_with('.')
@@ -12001,8 +12025,7 @@ fn narrow_dead_and_to_testb(store: &mut LineStore, infos: &mut [LineInfo]) -> bo
                     k += 1;
                     continue;
                 }
-                if Some(k) != mid && line_references_reg_explicit(trimmed(store, &infos[k], k), fam)
-                {
+                if Some(k) != mid && line_may_read_family(store, infos, k, fam) {
                     data_use_between = true;
                     break;
                 }
@@ -15254,6 +15277,149 @@ fn parse_esp_adjust(line: &str, mnemonic: &str) -> Option<u32> {
 /// `sub`/`add`: N removed pairs transform `sub $F`/`add $F` into
 /// `sub $(F+4N)`/`add $(F+4N)`.  The body therefore sees the identical ESP,
 /// while the remaining saved registers become a compact push/pop sequence.
+/// True when every `%esp` in `line` is the base of a non-negative constant
+/// displacement `D(%esp)` with `D >= frame_size`.
+///
+/// That is the set of operands a push/pop renumbering can preserve exactly:
+/// they name memory outside our frame, and subtracting the removed byte count
+/// from `D` names the same byte. A negative displacement (a frame slot, or the
+/// red zone when we have no frame) or a bare `%esp` value is not renumberable.
+fn esp_operands_within(line: &str, frame_size: i32) -> bool {
+    let bytes = line.as_bytes();
+    let mut bases = 0usize;
+    let mut from = 0usize;
+    while let Some(rel) = line[from..].find("(%esp") {
+        let at = from + rel;
+        from = at + 5;
+        bases += 1;
+        // Walk back over the displacement digits.
+        let mut k = at;
+        while k > 0 && bytes[k - 1].is_ascii_digit() {
+            k -= 1;
+        }
+        if k == at {
+            // `(%esp)` with no displacement names our own frame top.
+            return false;
+        }
+        let Ok(value) = line[k..at].parse::<i32>() else {
+            return false;
+        };
+        if value < frame_size {
+            return false;
+        }
+    }
+    bases == line.matches("%esp").count()
+}
+
+/// Subtract `delta` from every `D(%esp)` displacement in `line`. The caller has
+/// already proved (via `esp_operands_within`) that each such `D` is at least
+/// `delta`, so the result is a non-negative displacement naming the identical
+/// byte once `delta` bytes of prologue pushes are gone.
+/// `None` when no operand changes, so the overwhelmingly common
+/// no-`%esp` / no-shift case allocates nothing.
+fn shorten_esp_displacements(line: &str, delta: i32) -> Option<String> {
+    if delta == 0 || !line.contains("%esp") {
+        return None;
+    }
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut copied = 0usize;
+    let mut from = 0usize;
+    while let Some(rel) = line[from..].find("(%esp") {
+        let at = from + rel;
+        from = at + 5;
+        let mut k = at;
+        while k > 0 && bytes[k - 1].is_ascii_digit() {
+            k -= 1;
+        }
+        let Ok(value) = line[k..at].parse::<i32>() else {
+            continue;
+        };
+        out.push_str(&line[copied..k]);
+        out.push_str(&(value - delta).to_string());
+        copied = at;
+    }
+    if copied == 0 {
+        // No parseable `D(%esp)` operand: the text is unchanged.
+        return None;
+    }
+    out.push_str(&line[copied..]);
+    Some(out)
+}
+
+/// Whether a frameless function's dead callee-save pairs may be removed.
+///
+/// Frameless means no `subl`/`addl` at all, so the only stack the function has
+/// is its prologue pushes. Removing one raises `%esp` by 4, which is
+/// unobservable exactly when every `%esp` operand is a **non-negative**
+/// displacement of at least `4 * pushes`: such an operand names memory outside
+/// our frame (an incoming stack parameter, the return address, the caller's
+/// outgoing-argument area), which exists before `%esp` is lowered and stays
+/// reserved for us after. Rewriting `D` as `D - 4 * removed` then names the
+/// identical byte.
+///
+/// A negative displacement is either one of our own slots or -- with no alloc
+/// at all -- below `%esp`, the red zone an asynchronous signal may clobber. A
+/// bare `%esp` value (`movl %esp, %eax`) observes the depth directly. Either
+/// keeps the frame. A CALL is not excluded here: the truncation below already
+/// decides how many pairs may go so that `%esp` stays aligned mod 16 at every
+/// call site, and the tail-call conversion depends on reaching this shape, so
+/// that decision stays in one place.
+fn frameless_pushes_may_go(
+    store: &LineStore,
+    infos: &[LineInfo],
+    start: usize,
+    end: usize,
+    pushes: usize,
+) -> bool {
+    let frame_size = 4 * pushes as i32;
+    (start..end).all(|i| {
+        if infos[i].is_nop() {
+            return true;
+        }
+        let line = trimmed(store, &infos[i], i);
+        !line.contains("%esp") || esp_operands_within(line, frame_size)
+    })
+}
+
+/// Shrink every retained `D(%esp)` by `delta`, the number of prologue-push
+/// bytes the caller is deleting.
+///
+/// Each such displacement was computed with ALL the pushes counted in, and
+/// `frameless_pushes_may_go` proved every one is outside our frame and at least
+/// `delta` bytes, so the shifted operand names the identical byte.
+fn renumber_frameless_slots(
+    store: &mut LineStore,
+    infos: &mut [LineInfo],
+    start: usize,
+    end: usize,
+    removals: &[(usize, Vec<usize>)],
+    delta: i32,
+) {
+    let removed: Vec<usize> = removals
+        .iter()
+        .flat_map(|(p, pops)| std::iter::once(*p).chain(pops.iter().copied()))
+        .collect();
+    for i in start..end {
+        if infos[i].is_nop() || removed.contains(&i) {
+            continue;
+        }
+        // Probe the borrowed text first: `%esp` mentions are rare, and this
+        // runs over every line of every function in the fixpoint.
+        let line = trimmed(store, &infos[i], i);
+        if !line.contains("%esp") {
+            continue;
+        }
+        let Some(shortened) = shorten_esp_displacements(line, delta) else {
+            continue;
+        };
+        let indent_len = store.get(i).len() - line.len();
+        let indent = store.get(i)[..indent_len].to_string();
+        store.replace(i, format!("{indent}{shortened}"));
+        infos[i] = classify_line_ctx(store.get(i), infos[i].ebp_gpr);
+    }
+}
+
 fn eliminate_unused_callee_saves(store: &mut LineStore, infos: &mut [LineInfo]) {
     for (start, end) in function_extents(store, infos) {
         // A non-local label starts a generated function.  Local basic-block
@@ -15541,11 +15707,10 @@ fn eliminate_unused_callee_saves(store: &mut LineStore, infos: &mut [LineInfo]) 
             }
             Shape::Framed
         } else if subls.is_empty() && addls.is_empty() {
-            // Any %esp engagement (slots or pointer copies) makes depth
-            // shifting observable; frameless candidates must be pure.
-            let any_esp_text = (start..end)
-                .any(|i| !infos[i].is_nop() && trimmed(store, &infos[i], i).contains("%esp"));
-            if any_esp_text {
+            // No alloc and no dealloc, so the only stack this function has is
+            // the prologue pushes. See `frameless_pushes_may_go` for the exact
+            // condition under which removing a pair is unobservable.
+            if !frameless_pushes_may_go(store, infos, start, end, prologue_pushes.len()) {
                 continue;
             }
             Shape::Frameless
@@ -15702,6 +15867,9 @@ fn eliminate_unused_callee_saves(store: &mut LineStore, infos: &mut [LineInfo]) 
                     infos[idx] = classify_line_ctx(store.get(idx), infos[idx].ebp_gpr);
                 }
             }
+            if let Shape::Frameless = shape {
+                renumber_frameless_slots(store, infos, start, end, &removals, bytes as i32);
+            }
             for (push, pops) in removals {
                 infos[push].kind = LineKind::Nop;
                 for p in pops {
@@ -15750,6 +15918,77 @@ fn eliminate_unused_callee_saves(store: &mut LineStore, infos: &mut [LineInfo]) 
 /// open, the ret pops the return address at the entry esp, and esp-relative
 /// addressing (prologue parameter captures, which a pure regparm leaf emits
 /// none of) is unaffected.
+/// Rewrite the `D(%esp)` displacements in `line` by subtracting `delta` from
+/// each, but only when that is provably sound.
+///
+/// `frame_size` is the number of bytes the prologue subtracts from `%esp`.
+/// A displacement `D >= frame_size` addresses memory that lies **outside** our
+/// frame -- the caller's outgoing-argument area, our return address, or an
+/// incoming stack parameter. That memory exists before `%esp` is lowered, so
+/// it is still reserved for us after the frame is closed; closing `frame_size`
+/// bytes raises `%esp` by that much and rewriting `D` as `D - frame_size`
+/// names the identical byte. Sound.
+///
+/// A displacement `D < frame_size` addresses one of *our* frame slots.
+/// Renumbering it would produce a negative offset, i.e. an address below
+/// `%esp` -- the red zone. The address would still name the same byte, but
+/// that byte is no longer reserved for us and an asynchronous signal may
+/// clobber it. Those keep their frame.
+///
+/// `None` means the line mentions `%esp` somewhere other than such a
+/// renumberable base -- `%esp` as a value, `pushl %esp`, a bare `(%esp)`, or a
+/// frame-slot access. The caller must then decline the transform.
+fn renumber_outside_frame_slots(line: &str, delta: i32, frame_size: i32) -> Option<String> {
+    if !line.contains("%esp") {
+        return Some(line.to_string());
+    }
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut copied = 0usize;
+    let mut from = 0usize;
+    let mut bases = 0usize;
+    let mut changed = false;
+    while let Some(rel) = line[from..].find("(%esp") {
+        let at = from + rel; // index of '('
+        from = at + 5;
+        bases += 1;
+        let mut k = at;
+        while k > 0 {
+            let c = bytes[k - 1];
+            if c.is_ascii_digit() {
+                k -= 1;
+            } else {
+                break;
+            }
+        }
+        if k == at {
+            // `(%esp)` with no displacement: our own frame top, not movable.
+            return None;
+        }
+        let Ok(value) = line[k..at].parse::<i32>() else {
+            return None;
+        };
+        if value < frame_size {
+            // A frame slot: closing the frame would push this into the red
+            // zone. Decline the whole line.
+            return None;
+        }
+        out.push_str(&line[copied..k]);
+        out.push_str(&(value - delta).to_string());
+        copied = at;
+        changed = true;
+    }
+    if bases != line.matches("%esp").count() {
+        // Some `%esp` is not a displacement base (`movl %esp, %eax`, etc.).
+        return None;
+    }
+    if !changed {
+        return Some(line.to_string());
+    }
+    out.push_str(&line[copied..]);
+    Some(out)
+}
+
 fn eliminate_dead_frame_allocation(store: &mut LineStore, infos: &mut [LineInfo]) {
     if std::env::var_os("CCC_NO_I686_DEAD_FRAME_ELISION").is_some() {
         return;
@@ -15775,7 +16014,10 @@ fn eliminate_dead_frame_allocation(store: &mut LineStore, infos: &mut [LineInfo]
         let mut addls: Vec<(usize, u32)> = Vec::new();
         let mut has_call = false;
         let mut has_push_or_pop = false;
-        let mut other_esp = false;
+        // `%esp` operands that are neither the alloc nor a dealloc. They are
+        // vetted against the frame size after `shape_ok`, so nothing here can
+        // veto the transform on its own.
+        let mut esp_refs: Vec<usize> = Vec::new();
         for i in start..end {
             if infos[i].is_nop() {
                 continue;
@@ -15801,10 +16043,19 @@ fn eliminate_dead_frame_allocation(store: &mut LineStore, infos: &mut [LineInfo]
                         && infos[i].kind != LineKind::JmpIndirect
                         && line.contains("%esp")
                     {
-                        // Any remaining %esp reference (slot access, esp copy,
-                        // dynamic alloca, and-l alignment, …) means the frame
-                        // is observable.
-                        other_esp = true;
+                        // A `D(%esp)` operand with `D >= <frame size>` addresses
+                        // memory OUTSIDE the frame (incoming stack parameters,
+                        // the return address, the caller's outgoing-argument
+                        // area). Closing the frame raises `%esp` and shrinking
+                        // `D` by the same amount names the identical byte, so
+                        // such an operand does not make the frame observable.
+                        // Everything else -- a frame slot (`D < frame size`,
+                        // where renumbering would enter the red zone), an
+                        // `%esp` copy, a dynamic alloca, `andl $-16, %esp` --
+                        // does. The frame size is not known yet (one `subl`
+                        // must still be found), so record the candidate and
+                        // vet it after `shape_ok`.
+                        esp_refs.push(i);
                     }
                 }
             }
@@ -15817,9 +16068,31 @@ fn eliminate_dead_frame_allocation(store: &mut LineStore, infos: &mut [LineInfo]
             && addls.iter().all(|&(_, v)| v == subls[0].1)
             && addls.iter().all(|&(ai, _)| ai >= subls[0].0)
             && !has_call
-            && !has_push_or_pop
-            && !other_esp;
+            && !has_push_or_pop;
         if !shape_ok {
+            continue;
+        }
+        // Vet the recorded `%esp` operands against the frame size we just
+        // learned: every one of them must be an outside-frame slot operand.
+        // Anything else (a frame slot, an `%esp` copy, dynamic esp math) means
+        // the frame is genuinely observable and must stay.
+        let frame_size = subls[0].1 as i32;
+        let mut renumberable: Vec<(usize, String)> = Vec::new();
+        let mut slots_ok = true;
+        for &i in &esp_refs {
+            // Probe on borrowed text; only the candidates that pass pay for a
+            // `String`. A rejection clears the whole frame, so this guard is
+            // the common exit.
+            let line = trimmed(store, &infos[i], i);
+            match renumber_outside_frame_slots(line, frame_size, frame_size) {
+                Some(renumbered) => renumberable.push((i, renumbered)),
+                None => {
+                    slots_ok = false;
+                    break;
+                }
+            }
+        }
+        if !slots_ok {
             continue;
         }
         let alloc_idx = subls[0].0;
@@ -15864,7 +16137,14 @@ fn eliminate_dead_frame_allocation(store: &mut LineStore, infos: &mut [LineInfo]
             continue;
         }
 
-        // All guards passed: drop the alloc and every matching dealloc.
+        // All guards passed: renumber every outside-frame slot operand, then
+        // drop the alloc and every matching dealloc.
+        for (i, renumbered) in renumberable {
+            let indent_len = store.get(i).len() - trimmed(store, &infos[i], i).len();
+            let indent = store.get(i)[..indent_len].to_string();
+            store.replace(i, format!("{indent}{renumbered}"));
+            infos[i] = classify_line_ctx(store.get(i), infos[i].ebp_gpr);
+        }
         infos[alloc_idx].kind = LineKind::Nop;
         for &(ai, _) in &addls {
             infos[ai].kind = LineKind::Nop;
@@ -19872,8 +20152,12 @@ mod tests {
         // frame elision recover GCC's three-instruction `add`.
         let asm = "add:\n.cfi_startproc\n    pushl %ebx\n    pushl %esi\n    subl $4, %esp\n    movl 16(%esp), %ebx\n    movl 20(%esp), %esi\n    movl %ebx, %eax\n    addl %esi, %eax\n    addl $4, %esp\n    popl %esi\n    popl %ebx\n    ret\n.cfi_endproc\n.size add, .-add\n";
         let out = peephole_optimize(asm.to_string());
-        assert!(out.contains("movl 16(%esp), %eax"), "{out}");
-        assert!(out.contains("addl 20(%esp), %eax"), "{out}");
+        // With the callee-save pairs gone AND the frame closed, the incoming
+        // arguments sit at the entry-esp offsets GCC uses -- the body is
+        // exactly GCC's three instructions, with no `pushl` and no `subl` left
+        // to address them through.
+        assert!(out.contains("movl 4(%esp), %eax"), "{out}");
+        assert!(out.contains("addl 8(%esp), %eax"), "{out}");
         assert!(!out.contains("pushl %ebx"), "{out}");
         assert!(!out.contains("subl $4, %esp"), "{out}");
     }
@@ -21911,9 +22195,12 @@ mod tests {
     }
 
     #[test]
-    fn unused_callee_saves_kept_when_esp_slots_exist_in_frameless_fn() {
-        // Frameless but the body reads 0(%esp): removing a push would shift
-        // the slot. Pair must stay.
+    fn unused_callee_saves_removed_when_esp_slots_are_outside_the_frame() {
+        // Frameless, and the body reads `8(%esp)` -- with one push that is
+        // OUTSIDE our frame (8 >= 4), i.e. the caller's outgoing-argument
+        // area. Removing the push raises `%esp` by 4 and rewriting the
+        // operand as `4(%esp)` names the identical byte, so the pair is dead
+        // and must go. This is the dominant small-leaf shape (backlog §7b).
         let asm = concat!(
             "f:\n",
             ".cfi_startproc\n",
@@ -21926,8 +22213,33 @@ mod tests {
         )
         .to_string();
         let result = peephole_optimize(asm.to_string());
+        assert!(!result.contains("pushl %ebx"), "{result}");
+        assert!(!result.contains("popl %ebx"), "{result}");
+        assert!(result.contains("movl 4(%esp), %eax"), "{result}");
+    }
+
+    #[test]
+    fn unused_callee_saves_kept_for_a_frame_slot_operand() {
+        // The same shape but the operand addresses OUR frame slot (0 < 4):
+        // renumbering it would land below `%esp`, in the red zone, which an
+        // asynchronous signal may clobber. The pair must stay, and the
+        // operand must keep its displacement.
+        let asm = concat!(
+            "f:\n",
+            ".cfi_startproc\n",
+            "    subl $12, %esp\n",
+            "    pushl %ebx\n",
+            "    movl 0(%esp), %eax\n",
+            "    popl %ebx\n",
+            "    addl $12, %esp\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+            ".size f, .-f\n",
+        )
+        .to_string();
+        let result = peephole_optimize(asm.to_string());
         assert!(result.contains("pushl %ebx"), "{result}");
-        assert!(result.contains("popl %ebx"), "{result}");
+        assert!(result.contains("0(%esp)"), "{result}");
     }
 
     #[test]
@@ -24659,7 +24971,7 @@ f:
         // select's fall-through arm read a never-written %esi.
         let asm = concat!(
             "f:\n",
-            "    subl $8, %esp\n",
+            "    subl $24, %esp\n",
             "    movl 16(%esp), %ebx\n",
             "    movl 20(%esp), %esi\n",
             "    cmpl %esi, %ebx\n",
@@ -24669,7 +24981,7 @@ f:
             ".Lsel_true_0:\n",
             "    movl %ebx, %eax\n",
             ".Lsel_end_0:\n",
-            "    addl $8, %esp\n",
+            "    addl $24, %esp\n",
             "    ret\n",
         )
         .to_string();
@@ -24694,7 +25006,7 @@ f:
         // not the fall-through: the old scan stopped at the `je` and folded.
         let asm = concat!(
             "f:\n",
-            "    subl $8, %esp\n",
+            "    subl $24, %esp\n",
             "    movl $0, %ecx\n",
             ".Lloop:\n",
             "    movl 16(%esp), %esi\n",
@@ -24705,7 +25017,7 @@ f:
             "    jl .Lloop\n",
             ".Ldone:\n",
             "    addl %esi, %edi\n",
-            "    addl $8, %esp\n",
+            "    addl $24, %esp\n",
             "    ret\n",
         )
         .to_string();
@@ -24805,7 +25117,7 @@ f:
         // safety).
         let asm = concat!(
             "f:\n",
-            "    subl $8, %esp\n",
+            "    subl $24, %esp\n",
             "    movl 16(%esp), %ebx\n",
             "    movl 20(%esp), %esi\n",
             "    cmpl %esi, %ebx\n",
@@ -24815,7 +25127,7 @@ f:
             ".Lsel_true_0:\n",
             "    movl %ebx, %eax\n",
             ".Lsel_end_0:\n",
-            "    addl $8, %esp\n",
+            "    addl $24, %esp\n",
             "    ret\n",
         )
         .to_string();
@@ -24838,12 +25150,12 @@ f:
         // from live-across-label precisely.
         let asm = concat!(
             "f:\n",
-            "    subl $8, %esp\n",
+            "    subl $24, %esp\n",
             "    movl 20(%esp), %esi\n",
             "    cmpl %esi, %ebx\n",
             ".Lnext:\n",
             "    movl %ebx, %eax\n",
-            "    addl $8, %esp\n",
+            "    addl $24, %esp\n",
             "    ret\n",
         )
         .to_string();
@@ -28275,6 +28587,53 @@ f:
         let out = peephole_optimize(asm);
         assert!(out.contains("testb $255, %al"), "rule 1 wins:\n{out}");
         assert!(!out.contains("movzbl %al"), "no movzx here:\n{out}");
+    }
+
+    #[test]
+    fn dead_and_feeding_a_return_is_kept() {
+        // `unsigned f(unsigned x) { return x & 3; }` emits exactly this. The
+        // AND's value is the RETURN VALUE: `ret` reads %eax even though it
+        // names no operand, so the dead-value scan must not treat the bare
+        // `ret` as a non-consumer. Before the kind-aware read oracle the
+        // text scan saw nothing, `dead_after(ret, %eax)` was trivially true
+        // (nothing is live *after* a return), and the AND was deleted --
+        // `x & 3` compiled to a bare `movl 4(%esp), %eax; ret` on i686.
+        let asm = pair_fn("    movl 8(%esp), %eax\n    andl $3, %eax\n    ret\n");
+        let out = peephole_optimize(asm);
+        assert!(out.contains("andl $3, %eax"), "return value kept:\n{out}");
+        assert!(out.contains("ret"), "ret kept:\n{out}");
+    }
+
+    #[test]
+    fn dead_and_retn_reads_both_pair_halves() {
+        // `ret $n` is the same return, spelled with an operand: it still
+        // consumes %eax, so the AND feeding it must survive.
+        let asm = pair_fn("    movl 8(%esp), %eax\n    andl $3, %eax\n    ret $4\n");
+        let out = peephole_optimize(asm);
+        assert!(
+            out.contains("andl $3, %eax"),
+            "retn return value kept:\n{out}"
+        );
+    }
+
+    #[test]
+    fn dead_and_byte_mask_before_return_is_kept() {
+        // The rule-2 sibling (`andl $255` -> `movzbl`) is value-preserving
+        // and stays legal -- but it must not be answered by DELETING the
+        // definition either. Pin the whole shape: the return value survives
+        // in one form or the other.
+        let asm = pair_fn("    movl 8(%esp), %eax\n    andl $255, %eax\n    ret\n");
+        let out = peephole_optimize(asm);
+        // The fired form is strictly better than the AND: the memory-operand
+        // fold pulls the load into the zero-extend (`movzbl 8(%esp), %eax`),
+        // which is exactly gcc's spelling. Any surviving form is fine; what
+        // must never happen is the value disappearing.
+        assert!(
+            out.contains("movzbl 8(%esp), %eax")
+                || out.contains("movzbl %al, %eax")
+                || out.contains("andl $255, %eax"),
+            "return value survives:\n{out}"
+        );
     }
 
     #[test]

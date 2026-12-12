@@ -5170,7 +5170,33 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
     let riscv_ordered_param_copies = config.available_regs.iter().any(|r| r.0 == 11)
         && config.caller_saved_regs.iter().any(|r| r.0 == 12)
         && riscv_param_caller_homes_safe_with_config(func, &config.ra_config);
-    let ordered_param_homes = x86_ordered_param_copies || riscv_ordered_param_copies;
+    // i686: a FUNCTION WITH NO CALL has caller-saved parameter homes for the
+    // same reason the x86-64 arm records -- `emit_store_params_impl` Phase 2
+    // resolves every register-target capture as one parallel move (breaking
+    // 2-cycles with `xchg`, rotating longer cycles through a scratch slot), so
+    // a home that is also another parameter's incoming value cannot destroy an
+    // unread one. Integer arguments arrive on the STACK, so each parameter
+    // still needs its load; what this buys is choosing `%ecx`/`%edx` as the
+    // destination instead of a callee-saved register, which removes a
+    // push/pop pair AND the frame bytes it forced.
+    //
+    // Without a call there is no `caller_save_spans` carry to honour, which is
+    // precisely why this is restricted to call-free functions.
+    let i686_ordered_param_copies = is_32bit
+        && config
+            .caller_saved_regs
+            .iter()
+            .any(|r| matches!(r.0, 4 | 5))
+        && !func.blocks.iter().any(|b| {
+            b.instructions.iter().any(|i| {
+                matches!(
+                    i,
+                    Instruction::Call { .. } | Instruction::CallIndirect { .. }
+                )
+            })
+        });
+    let ordered_param_homes =
+        x86_ordered_param_copies || riscv_ordered_param_copies || i686_ordered_param_copies;
     let mut param_ref_values: FxHashSet<u32> = FxHashSet::default();
     for block in &func.blocks {
         for inst in &block.instructions {

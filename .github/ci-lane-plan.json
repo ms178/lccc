@@ -812,7 +812,7 @@
     "backend-contracts-b": {
       "group": "backend-contracts",
       "mode": "shell",
-      "predicted_gate_seconds": 586.44,
+      "predicted_gate_seconds": 608.54,
       "shards": 2,
       "step": "Verify remaining fast local contracts (shard b of 2)",
       "steps": [
@@ -999,6 +999,10 @@
         {
           "measured_s": 0.88,
           "name": "python3 tests/regression/check_eq_or_mask_codegen.py"
+        },
+        {
+          "measured_s": 22.1,
+          "name": "python3 tests/regression/check_mask_fold_exhaustive.py"
         },
         {
           "measured_s": 0.37,
@@ -2218,7 +2222,7 @@
     "frontend-b": {
       "group": "frontend",
       "mode": "steps",
-      "predicted_gate_seconds": 369.82,
+      "predicted_gate_seconds": 370.13,
       "shards": 3,
       "steps": [
         {
@@ -2320,6 +2324,10 @@
         {
           "measured_s": 4.44,
           "name": "O(n) i686 dead-move census differential equivalence"
+        },
+        {
+          "measured_s": 0.31,
+          "name": "i686 call-free leaf pays no frame and no unused callee save"
         },
         {
           "measured_s": 78.16,

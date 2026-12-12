@@ -1092,6 +1092,261 @@ sessions have now spent time re-deriving that these numbers are not gaps.
 
 ---
 
+## 7b. i686 leaf functions pay a frame and callee-saved homes for nothing (measured 2026-12-11)
+
+The i686 backend gives **every incoming register parameter a callee-saved
+home**, and sizes the frame for those pushes, so the cheapest leaf functions
+are several times longer than GCC's. Measured with `gcc 16.2` on the same
+source, counting instruction lines in the emitted assembly:
+
+```c
+__attribute__((noinline,noipa)) unsigned q1(unsigned a){ return a+1; }
+__attribute__((noinline,noipa)) unsigned q2(unsigned a,unsigned b){ return a+b; }
+__attribute__((noinline,noipa)) unsigned q3(unsigned a,unsigned b,unsigned c){ return a+b+c; }
+__attribute__((noinline,noipa)) unsigned q4(unsigned a,unsigned b,unsigned c,unsigned d){ return a+b+c+d; }
+```
+
+| | lccc `-m32` | gcc `-m32` | lccc `-m64` | gcc `-m64` |
+|---|---|---|---|---|
+| 4-function total | ~~**42**~~ ~~**38**~~ ~~**34**~~ **32** | **15** | 11 | 11 |
+
+x86-64 is at exact parity; **i686 is 2.8× worse on this shape**. `q3` alone is
+13 instructions against GCC's 9, and it is the clearest case: no call, no
+alloca, three adds.
+
+```asm
+q3:  pushl %ebx            ; gcc:  movl 8(%esp), %eax
+     pushl %esi            ;       movl 12(%esp), %edx
+     pushl %edi            ;       addl 4(%esp), %eax
+     movl 16(%esp), %ebx   ;       addl %edx, %eax
+     movl 20(%esp), %esi   ;       ret
+     movl 24(%esp), %edi
+     leal (%ebx,%esi), %edx
+     movl %edx, %eax
+     addl %edi, %eax
+     popl %edi
+     popl %esi
+     popl %ebx
+     ret
+```
+
+**Root cause, instrumented.** `calculate_stack_space_common` is entered with
+`initial_offset = used_callee_saved.len() * 4`, and it comes back non-zero for
+functions that need no frame at all:
+
+```
+q1: initial_offset=4    q2: initial_offset=8
+q3: initial_offset=12   q4: initial_offset=16
+```
+
+So the allocator homed each parameter in `%ebx`/`%esi`/`%edi`/`%ebp` and the
+frame was sized for the pushes. `q1`/`q2` additionally carry
+`subl $12, %esp … addl $12, %esp`: the 4/8 bytes of callee-save padding push
+the frame past the i686 stack-boundary alignment, which then rounds to 16 and
+subtracts the fixed overhead back out as a positive residue.
+
+**Why the caller-saved pool is not the fix by itself.** `I686_CALLER_SAVED` is
+`[PhysReg(5), PhysReg(4)]` -- `%ecx`/`%edx` only (`i686/codegen/emit.rs:384`).
+In a **leaf** they are stable parameter homes, and `emit_store_params` already
+does an ordered parallel copy, which is the same argument
+`is_leaf_caller_gpr` records for x86-64. In a function that **calls**, a
+parameter homed in `%ecx` must be carried across the call; the backend models
+that with `caller_save_spans`, which the i686 driver currently receives as
+`_caller_save_spans` and drops (`i686/codegen/prologue.rs:745`). Adding
+`%ecx`/`%edx` to the pool without wiring that carry is a miscompile, not an
+optimisation.
+
+**Two approaches were tried and are recorded here so they are not repeated.**
+
+- *Adding `%ecx`/`%edx` to `caller_saved_regs` for a leaf.* Correct-looking
+  (the prologue already resolves register captures as a parallel move with
+  cycle breaking, and `%ecx`/`%edx` are stable across a call-free body), but
+  measured to change **nothing** on `q1`-`q4`. It enlarges the pool the
+  allocator *may* use; it does not say a parameter *should* live there.
+- *An i686 arm in `parameter_home_hints`* (`regalloc_helpers.rs`), pinning
+  parameter `i` to `PhysicalReg(1)`, `(5)`, `(4)` by analogy with the riscv64
+  arm. **Wrong, and reverted.** That arm asserts a parameter arrives in a
+  given register; i686 passes integer arguments **on the stack** by default
+  (`-mregparm` changes that, and `fastcall` puts two in `%ecx`/`%edx`). The
+  mapping is only sound for the register-passed subset, and it must come from
+  the same `prepare_parameter_layout` classification the prologue uses, not
+  from a hand-written order. It also visibly perturbed `q3`.
+
+**RESOLVED, and the measured answer was neither of the two guesses.** The
+lever is `ordered_param_homes` (`regalloc.rs`), which decides whether a
+parameter's `ParamRef` may take a *caller-saved* home. It had arms for x86-64
+and riscv64 only. Adding a call-free i686 arm (gated on `%ecx`/`%edx` being in
+`caller_saved_regs`, and on the function containing no `Call`/`CallIndirect`)
+is the fix, because it gates exactly the mechanism the two failed attempts
+lacked: with `ordered_param_homes` false, `base_ok` rejects every already-homed
+value and Phase 2 can only offer what Phase 1 left behind, which is why `%edx`
+reported zero candidates while `%ecx` got spares.
+
+A/B with everything else held fixed, `gcc 16.2 -m32 -O2` as the reference:
+
+| probe | ordered homes OFF | ON | gcc |
+|---|---|---|---|
+| `q1`-`q4` (4 leaves) | 42 | **34** | 15 |
+| `r1`-`r7` (7 leaves) | 51 | **39** | 28 |
+
+`r3(a){a*3}` went from 13 instructions (three pushes, a slot load and
+`leal (%ebx,%ebx,2)`) to GCC's exact four:
+`movl 4(%esp), %edx; leal (%edx,%edx,2), %eax; ret`.
+
+The last piece was `eliminate_unused_callee_saves`. It knew two shapes:
+FRAMED (one `subl` it grows) and FRAMELESS (no `%esp` operand at all). A
+frame-closed leaf that reads its incoming stack parameters is neither, so its
+dead `pushl %ebx`/`popl %ebx` pair survived. A third shape now covers it --
+no alloc, no dealloc, and every `%esp` operand a non-negative displacement of
+at least `4 * push_count` -- with each such displacement shrunk by the removed
+byte count. `r1`/`r2`/`r4` are now instruction-for-instruction identical to
+GCC with no prologue at all; the seven-leaf probe is 39 -> 31 (GCC 28).
+
+`q3` still stages its three live values through `%ebx`/`%esi` where GCC
+spills to memory (`addl 8(%esp), %eax`). Both are legitimate for a
+three-register budget; GCC's is two bytes shorter per access, ours avoids the
+store. Not a defect, and not worth a register-pressure heuristic yet.
+
+**Frame residue, also fixed.** `aligned_frame_size_impl` rounded the frame up
+to the 16-byte stack boundary even in a **call-free** function, where nothing
+ever observes `%esp` alignment. `q3` paid
+`pushl %ebx; pushl %esi; subl $4, %esp; ... addl $4, %esp; popl ...` purely to
+reach a boundary no callee looked at. `CodegenState::has_call` now records
+whether the function calls anything, and a call-free function with
+`raw_locals == 0` returns a zero frame. Where locals exist the round-up is
+what keeps 16-byte slots aligned, so it is preserved.
+
+**What the evidence points at.** `q1`/`q2` take their parameters from the
+stack anyway (`movl 16(%esp), %eax`) -- there is no callee-saved home to
+remove there, and the `subl $12`/`addl $12` pair is pure alignment residue
+from `aligned_frame_size` over a `fixed_overhead` that should have cancelled.
+`q3`/`q4` are the shapes with real callee-saved homes, and they are also the
+shapes where i686 must place arguments in registers before an add. So the two
+halves are independent and the **second is the cheaper, safer win**:
+
+0. **The frame residue and the callee-save elision are one mechanism, not
+   two.** Both were tried in isolation and both are wrong alone. Measured:
+
+   - Zeroing the frame when `raw_locals <= 0` removes the `subl`/`addl` pair
+     (2 instructions off `q1`, 2 off `q2`) but **unmasks a `pushl %ebx`**:
+     `eliminate_unused_callee_saves` (`i686/codegen/peephole.rs:15257`) only
+     gets to fold a dead callee-save push into an *existing* `subl`, and the
+     `FRAMELESS` arm it falls back to requires no `(%esp)` reference anywhere
+     -- which `movl 8(%esp), %eax` (the incoming stack parameter) always is.
+     So the push survives and `q2` goes from 5 instructions to 7: **worse**.
+     The fix has to teach that pass the frameless-with-stack-params shape
+     (shift nothing, delete the push/pop pair, keep `N(%esp)` because the
+     retained pushes are exactly what `N` was computed from), or the frame
+     zeroing must not fire until it can. Reverted rather than shipped.
+   - Conversely the pass cannot delete the push while a frame exists, because
+     a dead pair inside a `[subl .. addl]` envelope is only removable by
+     growing both by 4, which is what the `FRAMED` arm does.
+
+   The correct change is therefore **one** edit to
+   `eliminate_unused_callee_saves` that handles the frameless-with-`(%esp)`
+   shape; the frame size then follows for free. That is the first thing to do.
+
+1. **Frame residue first (no allocator change).** `aligned_frame_size_impl`
+   computes `aligned - fixed_overhead`; when `raw_locals == 0` and the
+   alignment round-up equals `fixed_overhead`, the answer is zero and the
+   `subl`/`addl` pair disappears. For `q1`/`q2` that is 2 of the 5 wasted
+   instructions each, with no change to register allocation at all. Add a
+   targeted unit test over `aligned_frame_size_impl` for `raw_locals == 0` at
+   each stack boundary.
+2. **Then the allocator**, with the parameter-home decision driven by the
+   real class of each parameter: a stack-passed parameter needs a `movl` from
+   its incoming slot regardless, so the win is choosing a caller-saved
+   destination for it, not a callee-saved one.
+2. **`frame_size == 0` with a non-zero raw space** caused purely by
+   `callee_saved_bytes`: skip the `subl`/`addl` pair entirely rather than
+   letting the boundary arithmetic turn a round-up into a residue.
+3. **Non-leaf**: wire `caller_save_spans` into the i686 prologue/epilogue so a
+   `%ecx`/`%edx` home is saved around each call site, then widen the pool.
+4. **Fallback**: if (1) or (3) proves unsound for a shape, home parameters in
+   `%eax`-first order (GCC's own order) so at most one callee-saved push is
+   ever spent.
+
+**Gate.** A new `tests/regression/check_i686_leaf_frame_elision.sh` comparing instruction
+counts and values against GCC for the four shapes above, plus the same shapes
+with a call, a loop and an alloca, in `-O1`/`-O2`/`-Os`. The existing
+`check_x86_asm_register_operands.py` and the asm-register gate must stay green.
+
+**Measured, not assumed.** These numbers come from `-S` output on the host for
+the exact source above; the `initial_offset` values come from an instrumented
+`calculate_stack_space_common` (since removed).
+
+## 7c. An asm-goto edge whose condition is already decided still re-tests it (measured 2026-12-11)
+
+The `=@cc` asm-goto fusion is correct and removes the setcc/store/reload round
+trip, but on each edge of the template's own `jcc` the flag output's value is
+**statically known** (1 on the label edge, 0 on the fallthrough edge) whenever
+the branch condition is the same as the template's jump condition. The
+backlog's §7a `cc_branch` shape still re-tests it:
+
+```asm
+a_z:  testl %edi,%edi; jz .LBB4
+      jne .LBB3            ; always taken: the fallthrough edge means ZF=1
+.LBB2: movl $1, %eax
+      ret
+.LBB3: xorl %eax, %eax
+      ret
+.LBB4: jne .LBB6           ; never taken: the label edge means ZF=0
+.LBB5: movl $2, %eax
+      ret
+.LBB6: movl $3, %eax
+      ret
+```
+
+§7a's claims 1 and 2 are **stale**: the frame is empty and there is no dead
+`movl %edi, %eax` any more on `origin/main`. Claim 3 (the redundant branch) is
+real and is the whole of the remaining gap. Measured on 40M calls: lccc
+60.4 ms, gcc 48.4 ms.
+
+**A prototype was built and reverted, deliberately.** It carries the edge's
+constant flag value in `asm_cc_branch_values` (`(String, Option<bool>)`),
+derives the template's terminating `jcc` from the template text, and only
+folds when that condition equals the output's. It is **semantically correct**
+-- `asm_goto_outputs.c`, `asm_goto_outputs_ext.c`, `asm_goto_equivalence.c`,
+`asm_goto_branch_fact.c`, `asm_goto_joins_fallthrough.c`,
+`asm_goto_jump_table.c` and two new 4-condition probes all match GCC -- but it
+is **not a win as measured**: folding the fallthrough edge turns
+`jne .LBB3` into `jmp .LBB3`, and `.LBB3` is *not* the physically next block,
+because the dead `.LBB2` sits between. The unconditional jump costs the same
+as the conditional one it replaced, so instruction count drops by one and
+runtime does not move.
+
+Two things the prototype established, both worth keeping:
+
+- The template's terminating condition must be **canonicalised** through
+  `asm_constraints::CONDITION_CODES`: `jz` and `je` are the same condition, and
+  a text comparison silently declines every alias spelling (`jz`, `jnz`, `jb`,
+  `ja`, `jg`, `jl`). A `len() < 3` guard on the mnemonic also rejects the
+  two-character forms, which is most of them.
+- A template whose jump condition **differs** from the output's
+  (`asm_goto_outputs.c` deliberately jumps on `jz` while reading `=@ccnc`)
+  fixes nothing on either edge. Any fold must be gated on the two conditions
+  matching, or it miscompiles: the prototype's first version did exactly that
+  and `asm_goto_outputs.c` caught it with `path=11/10`.
+
+**What actually unlocks it** is physical block layout: a dead-successor
+elimination (the edge that cannot be taken is not emitted) or a block-placement
+pass. Emission currently follows IR block order, and there is no placement
+pass. With the dead successor removed, the fold emits nothing on the label edge
+and falls through on the fallthrough edge -- GCC's shape exactly, 48.4 ms.
+**Prerequisite: block layout. Then re-apply the prototype** (its correctness
+gating is now known-good and documented above).
+
+## 7d. `-m32` cannot be verified in this sandbox (environment, not a defect)
+
+`tests/regression/check_x86_asm_register_operands.py` reports 3 problems, all
+`-m32` shapes, and all of the form `GCC refuses it: … mm_malloc.h`. The cause
+is that no 32-bit libc is installed (`/usr/lib32` and
+`/usr/lib/i386-linux-gnu` are absent, `crt1.o`/`crti.o`/`Scrt1.o` cannot be
+found), so **GCC's own oracle run fails** before lccc is compared. The x86-64
+half of the same gate passes in full. Any i686 verdict in this sandbox must
+therefore come from `-S` output and from CI, never from a locally run `-m32`
+differential.
+
 ## 7a. asm-goto fusion: three codegen gaps (measured 2026-10-30, reproduced 2026-11-20)
 
 The `=@cc` fusion in this branch is correct and it removes the

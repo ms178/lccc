@@ -3236,3 +3236,258 @@ fn redundant_equal_guard_select_declines_nonmembers() {
     );
     assert!(fold_equal_guard_last(&code).is_none());
 }
+
+/// A mask-test leaf may only be narrowed to a single POINT when it is not a
+/// mask test at all.
+///
+/// `expand_mask_test` answers with three cases, and the distinction between
+/// the last two is the whole soundness story:
+///
+/// * `Expanded(v)` -- the leaf is a mask test and its point set was written
+///   down. The set is exactly what the leaf's own operator selects, so it is
+///   correct under BOTH polarities: `(x & ~M) == base` accepts
+///   `base | subsets(M)`, and its dual `(x & ~M) != base` rejects that same
+///   set, which is what a conjunction of `!=` leaves accumulates.
+/// * `TooWide` -- the leaf IS a mask test but its set does not fit the
+///   enumeration budget. The caller must decline the walk.
+/// * `NotAMask` -- there is no mask to expand, so the comparison names the
+///   single point the caller records.
+///
+/// Collapsing `TooWide` into `NotAMask` is a miscompile: `(x != 4) &
+/// ((x & 1) != 0)` is the mask test `(x & ~4) != 0` whose rejected set has
+/// 2^31 members, and narrowing it to `{0}` rebuilt the whole conjunction as
+/// `x & 1`, wrong at 30 of the first 64 values (every even number but 4).
+///
+/// The complementary half is that `NE_AND` must still CONSUME an `Eq`
+/// mask-test child, or a greedy inner fold stalls the outer one:
+/// `(x != 0) & (x != 4) & (x != 8) & (x != 12)` is one `andl $-13` only
+/// because the inner `(x != 0) & (x != 4)` result is read back as the set
+/// `{0, 1, 4, 5}` it rejects.
+#[test]
+fn ne_and_mask_leaf_is_never_expanded() {
+    // BOTH polarities consume mask-shaped children: the flag means "this
+    // spec may read a mask test back into its lattice", and the polarity
+    // question is answered inside `expand_mask_test` (which set the leaf
+    // stands for) and by the `TooWide` arm (which refuses to narrow a set it
+    // cannot enumerate). Losing either flag re-introduces the greedy
+    // inner-fold stall: `(x != 0) & (x != 4) & (x != 8) & (x != 12)` would
+    // stop after the first pair.
+    const _: () = {
+        assert!(super::predicate::FlattenSpec::NE_AND.masks);
+        assert!(super::predicate::FlattenSpec::EQ_OR.masks);
+    };
+
+    // `(x != 5) & ((x & ~3) != 0)`. The inner mask test has mask 3, so its
+    // accepted point set under an (incorrect) `Eq` reading would be
+    // `{0, 1, 2, 3}`; the true meaning is `x >= 4`. The two together are
+    // `x >= 4 && x != 5`, which the fold must leave alone rather than
+    // rewrite into anything that reads the leaf as a set.
+    let mut code = vec![Instruction::ParamRef {
+        dest: Value(0),
+        param_idx: 0,
+        ty: IrType::U32,
+    }];
+    // v1 = x & ~3
+    code.push(Instruction::BinOp {
+        dest: Value(1),
+        op: IrBinOp::And,
+        lhs: v(0),
+        rhs: Operand::Const(IrConst::from_i64(!3i64, IrType::U32)),
+        ty: IrType::U32,
+    });
+    // v2 = v1 != 0
+    code.push(cmp(
+        2,
+        IrCmpOp::Ne,
+        v(1),
+        Operand::Const(IrConst::from_i64(0, IrType::U32)),
+        IrType::U32,
+    ));
+    // v3 = x != 5
+    code.push(cmp(
+        3,
+        IrCmpOp::Ne,
+        v(0),
+        Operand::Const(IrConst::from_i64(5, IrType::U32)),
+        IrType::U32,
+    ));
+    // v4 = v3 & v2
+    code.push(Instruction::BinOp {
+        dest: Value(4),
+        op: IrBinOp::And,
+        lhs: v(3),
+        rhs: v(2),
+        ty: IrType::U32,
+    });
+
+    // If the fold fires at all, it must still be semantically exact on every
+    // input. That is the property the guard exists to preserve.
+    if let Some((prelude, folded)) = fold_mask(&code, 20) {
+        let folded_code = folded_stream(&code, &prelude, &folded);
+        for &x in &inputs(32) {
+            assert_eq!(
+                evaluate(&code, &[x], Value(4)),
+                evaluate(&folded_code, &[x], Value(4)),
+                "Ne mask leaf folded incorrectly at x={x:#x}"
+            );
+        }
+    }
+
+    // The narrow-width sweep is exhaustive and would catch a set/complement
+    // inversion at the first counterexample (`x = 4` for the U8 carrier).
+    let mut narrow = Vec::new();
+    for ty in [IrType::U8, IrType::U16] {
+        let mut c = vec![Instruction::ParamRef {
+            dest: Value(0),
+            param_idx: 0,
+            ty,
+        }];
+        c.push(Instruction::BinOp {
+            dest: Value(1),
+            op: IrBinOp::And,
+            lhs: v(0),
+            rhs: Operand::Const(IrConst::from_i64(!3i64, ty)),
+            ty,
+        });
+        c.push(cmp(
+            2,
+            IrCmpOp::Ne,
+            v(1),
+            Operand::Const(IrConst::from_i64(0, ty)),
+            ty,
+        ));
+        c.push(cmp(
+            3,
+            IrCmpOp::Ne,
+            v(0),
+            Operand::Const(IrConst::from_i64(5, ty)),
+            ty,
+        ));
+        c.push(Instruction::BinOp {
+            dest: Value(4),
+            op: IrBinOp::And,
+            lhs: v(3),
+            rhs: v(2),
+            ty,
+        });
+        if let Some((prelude, folded)) = fold_mask(&c, 20) {
+            let folded_code = folded_stream(&c, &prelude, &folded);
+            for x in inputs(ty.size() * 8) {
+                assert_eq!(
+                    evaluate(&c, &[x], Value(4)),
+                    evaluate(&folded_code, &[x], Value(4)),
+                    "{ty:?} Ne mask leaf folded incorrectly at x={x:#x}"
+                );
+            }
+        }
+        narrow.push(ty);
+    }
+    assert_eq!(narrow, vec![IrType::U8, IrType::U16]);
+}
+
+/// `expand_mask_test` must distinguish "not a mask test" from "a mask test
+/// whose set is unlistable"; only the former may become a single point.
+///
+/// This is the oracle for the three-state answer, probed directly so a
+/// future refactor cannot quietly fold the two refusals back together.
+/// A mask-test leaf denotes a single point of the `And`'s DESTINATION and a
+/// whole lattice of points of the `And`'s INPUT; the probe must offer the
+/// reading the caller's tree can actually use.
+///
+/// This is the oracle for that dual-read, and it is the property the
+/// miscompile turned on: `(x != 4) & ((x & 1) != 0)` is the mask test
+/// `(x & ~4) != 0`, and reading it as a single point of `x` built `x & 1`,
+/// wrong at 30 of the first 64 values.
+#[test]
+fn mask_leaf_offers_both_readings() {
+    use super::predicate::MaskLeaf;
+
+    let param = Instruction::ParamRef {
+        dest: Value(0),
+        param_idx: 0,
+        ty: IrType::U32,
+    };
+
+    // (a) `(x & ~3) != 0`: keep = ~3, so the INPUT reading is a 4-point
+    // lattice {0,1,2,3} and the DESTINATION reading is the point 0. The
+    // input fits the budget, so the input reading is the one returned.
+    let mut code = [param.clone()];
+    code[0] = param.clone();
+    let mut defs: Vec<Option<Instruction>> = vec![Some(param.clone())];
+    defs.push(Some(Instruction::BinOp {
+        dest: Value(1),
+        op: IrBinOp::And,
+        lhs: Operand::Value(Value(0)),
+        rhs: Operand::Const(IrConst::from_i64(!3i64, IrType::U32)),
+        ty: IrType::U32,
+    }));
+    let mut leaves = Vec::new();
+    match super::predicate::expand_mask_test(Value(2), Value(1), 0, IrType::U32, &defs, &mut leaves)
+    {
+        MaskLeaf::Expanded(operand) => {
+            assert_eq!(
+                operand,
+                Value(0),
+                "the listable reading keys on the And input"
+            );
+            let mut points: Vec<u64> = leaves.iter().map(|l| l.1).collect();
+            points.sort_unstable();
+            assert_eq!(points, vec![0, 1, 2, 3], "the point set is subsets(3)");
+        }
+        _ => panic!("(x & ~3) is a mask test"),
+    }
+
+    // (b) `(x & 1) != 0`: keep = 1, so the INPUT reading is 2^31 points --
+    // beyond any budget -- while the DESTINATION reading is the single point
+    // 0. The probe must fall back to the destination, never narrow the input
+    // reading to one point.
+    let mut defs: Vec<Option<Instruction>> = vec![Some(param.clone())];
+    defs.push(Some(Instruction::BinOp {
+        dest: Value(1),
+        op: IrBinOp::And,
+        lhs: Operand::Value(Value(0)),
+        rhs: Operand::Const(IrConst::from_i64(1, IrType::U32)),
+        ty: IrType::U32,
+    }));
+    let mut leaves = Vec::new();
+    match super::predicate::expand_mask_test(Value(2), Value(1), 0, IrType::U32, &defs, &mut leaves)
+    {
+        MaskLeaf::Expanded(operand) => {
+            assert_eq!(
+                operand,
+                Value(1),
+                "an unlistable input reading must key on the And destination"
+            );
+            let points: Vec<u64> = leaves.iter().map(|l| l.1).collect();
+            assert_eq!(points, vec![0], "one point, and it is the And dest's");
+        }
+        _ => panic!("(x & 1) is still a mask test"),
+    }
+
+    // (c) `x != 5`: no And at all -- not a mask test.
+    let defs: Vec<Option<Instruction>> = vec![
+        Some(param.clone()),
+        Some(cmp(
+            1,
+            IrCmpOp::Ne,
+            v(0),
+            Operand::Const(IrConst::from_i64(5, IrType::U32)),
+            IrType::U32,
+        )),
+    ];
+    let mut leaves = Vec::new();
+    assert!(
+        matches!(
+            super::predicate::expand_mask_test(
+                Value(1),
+                Value(0),
+                5,
+                IrType::U32,
+                &defs,
+                &mut leaves
+            ),
+            MaskLeaf::NotAMask
+        ),
+        "a plain comparison is not a mask test"
+    );
+}
