@@ -97,8 +97,14 @@ if "$CCC" -m32 -O2 -S "$tmp/t.c" -o "$tmp/t.s" 2>/dev/null; then
         text=$(body "$f")
         for r in ebx esi edi ebp; do
             if grep -c "^    pushl %$r" <<<"$text" >/dev/null; then
-                uses=$(grep -vE "^    (pushl|popl) %$r" <<<"$text" \
-                    | grep -c "%$r" || true)
+                # `grep -c` exits 1 when the count is ZERO, and under
+                # `set -o pipefail` that makes the whole pipeline fail -- so
+                # `|| true` would leave `uses` empty and `[ "" -eq 0 ]` is a
+                # shell error, not a decision. Split the stages instead: the
+                # filter's status is not the question, only the count is.
+                rest=$(grep -vE "^    (pushl|popl) %$r" <<<"$text" || true)
+                uses=$(grep -c "%$r" <<<"$rest" || true)
+                uses=${uses:-0}
                 if [ "$uses" -eq 0 ]; then
                     echo "$f: dead callee-save pushl %$r (never referenced outside its pair):" >&2
                     printf '%s\n' "$text" >&2
