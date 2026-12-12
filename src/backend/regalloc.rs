@@ -3954,14 +3954,63 @@ fn collect_safe_folded_index_homes(
             }
         });
     }
+    // Fresh-arithmetic hidden indexes, producer-agnostic. A folded GEP is
+    // consumed at the access by the backend's indexed memory operand, so the
+    // chain of pure producers that computes its offset (`Cast` widening the
+    // loop index for the array subscript, `Shl`/`Mul` scaling it, `Add`
+    // applying a displacement) has NO visible IR consumer at all. Those
+    // producers are `never_materialized` (sole-use-of-a-skipped-GEP ⇒
+    // "immediately consumed"), and without this arm they can never be homed:
+    // i686 then materialised `i*4` into a scratch register with a separate
+    // `leal` every iteration instead of the single SIB operand
+    // `(%esi,%eax,4)` (measured: 2 extra instructions and 1 extra
+    // read-modify-write address step per array access; GCC folds it).
+    //
+    // The RA-23 hazard that forced the old BinOp-only restriction is a
+    // COALESCING WEB: a value that is a Copy source or Phi web member may be
+    // coalesced into its partner's home, and a hidden read then observes the
+    // post-coalesce register at an access the IR does not order. Excluding
+    // `Phi` producers, `Copy` producers and every value that is itself a
+    // `Copy` source leaves precisely the single-definition, fresh-arithmetic
+    // values the BinOp arm admitted, without privileging one opcode. The
+    // emitter remains the final authority: it folds only when a physical home
+    // was actually assigned (`can_indexed_addr_fold` re-checks
+    // `get_phys_reg_for_value`), and an unhomed value keeps its
+    // accumulator-flow shape.
+    let mut copy_srcs: FxHashSet<u32> = FxHashSet::default();
     for block in &func.blocks {
         for inst in &block.instructions {
-            if let Instruction::BinOp { dest, .. } = inst {
-                if folded_index_uses.contains_key(&dest.0)
-                    && use_counts.get(&dest.0).copied() == Some(1)
-                {
-                    result.insert(dest.0);
-                }
+            if let Instruction::Copy {
+                src: Operand::Value(v),
+                ..
+            } = inst
+            {
+                copy_srcs.insert(v.0);
+            }
+        }
+    }
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            let Some(dest) = inst.dest() else {
+                continue;
+            };
+            if !folded_index_uses.contains_key(&dest.0)
+                || use_counts.get(&dest.0).copied() != Some(1)
+                || copy_srcs.contains(&dest.0)
+            {
+                continue;
+            }
+            // Phi: multi-def, belongs to a coalescing web — excluded.
+            let fresh_arithmetic = matches!(
+                inst,
+                Instruction::BinOp { .. }
+                    | Instruction::Cast { .. }
+                    | Instruction::UnaryOp { .. }
+                    | Instruction::GetElementPtr { .. }
+                    | Instruction::Load { .. }
+            );
+            if fresh_arithmetic {
+                result.insert(dest.0);
             }
         }
     }

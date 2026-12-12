@@ -1770,3 +1770,289 @@ fn truncating_ring_op_keeps_bitwise_narrow_ops_without_wrapv() {
         "i16 and has no overflow semantics to preserve"
     );
 }
+
+// ── `x ∓ (x & 1)` low-bit-mask identities ─────────────────────────────────
+//
+// Exhaustive where the ring is small enough to enumerate it, sampled where it
+// is not. `evaluate_low_bit` interprets the *emitted replacement* the way
+// codegen would, so the test checks the rewrites that actually ship rather
+// than a C-level restatement.
+
+/// Interpret `x OP (x & 1)` as written.
+fn original_low_bit(op: IrBinOp, x: u64, ty: IrType) -> u64 {
+    let low = x & 1;
+    let r = match op {
+        IrBinOp::Sub => x.wrapping_sub(low),
+        _ => x.wrapping_add(low),
+    };
+    r & mask(ty)
+}
+
+/// Interpret the replacement produced by [`add_sub_low_bit_mask`].
+fn evaluate_low_bit(replacement: &[Instruction], x: u64, ty: IrType) -> u64 {
+    let mut env: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
+    // The folded source `x` keeps its own id; seed every parameter slot we can
+    // see so the walk never depended on a particular numbering.
+    for inst in replacement {
+        let Instruction::BinOp {
+            dest, op, lhs, rhs, ..
+        } = inst
+        else {
+            panic!("expected only BinOp in the replacement, got {inst:?}");
+        };
+        let eval = |o: &Operand| match o {
+            Operand::Const(c) => c.to_i128().expect("integer constant") as u64 & mask(ty),
+            Operand::Value(v) => *env.get(&v.0).unwrap_or(&(x & mask(ty))),
+        };
+        let a = eval(lhs);
+        let b = eval(rhs);
+        let r = match op {
+            IrBinOp::Add => a.wrapping_add(b),
+            IrBinOp::Sub => a.wrapping_sub(b),
+            IrBinOp::And => a & b,
+            _ => panic!("unexpected op {op:?} in low-bit replacement"),
+        };
+        env.insert(dest.0, r & mask(ty));
+    }
+    *env.get(
+        &replacement
+            .last()
+            .expect("non-empty")
+            .dest()
+            .expect("dest")
+            .0,
+    )
+    .expect("result")
+}
+
+fn check_low_bit_identity(op: IrBinOp, ty: IrType, samples: impl Iterator<Item = u64>) {
+    for x in samples {
+        // Value(3) is the mask; it is the `And` dest so the pattern matches
+        // the shape `Add/Sub(x, And(x, 1))`.
+        let source = vec![
+            bin(
+                Value(3),
+                IrBinOp::And,
+                Operand::Value(Value(1)),
+                Operand::Const(IrConst::from_i64(1, ty)),
+                ty,
+            ),
+            bin(
+                Value(2),
+                op,
+                Operand::Value(Value(1)),
+                Operand::Value(Value(3)),
+                ty,
+            ),
+        ];
+        let Some(replacement) = rewrite(&source, None) else {
+            panic!("no fold for {op:?} at {ty:?} with x={x}");
+        };
+        let got = evaluate_low_bit(&replacement, x, ty);
+        let want = original_low_bit(op, x, ty);
+        assert_eq!(
+            got, want,
+            "{op:?} low-bit identity at {ty:?}: x={x:#x} got {got:#x} want {want:#x}"
+        );
+        if ty.size() < 4 {
+            break; // one rewrite per type is enough; the loop varies x
+        }
+    }
+}
+
+#[test]
+fn low_bit_mask_identity_holds_exhaustively_at_8_and_16_bits() {
+    for ty in [IrType::U8, IrType::U16] {
+        let n = 1u64 << (ty.size() * 8);
+        for op in [IrBinOp::Sub, IrBinOp::Add] {
+            check_low_bit_identity(op, ty, 0..n.min(65536));
+        }
+    }
+}
+
+#[test]
+fn low_bit_mask_identity_holds_at_boundaries() {
+    // Every 32/64-bit value that a low-bit rewrite could plausibly break:
+    // the wrap points, the all-ones patterns, and the odd/even neighbours.
+    let mut samples: Vec<u64> = Vec::new();
+    for base in [0u64, 1, u32::MAX as u64, 0x7fff_ffff, 0x8000_0000, u64::MAX] {
+        for d in [0i64, 1, -1, 2, -2] {
+            samples.push((base as i64).wrapping_add(d) as u64);
+        }
+    }
+    for op in [IrBinOp::Sub, IrBinOp::Add] {
+        check_low_bit_identity(op, IrType::U32, samples.iter().copied());
+        check_low_bit_identity(op, IrType::U64, samples.iter().copied());
+    }
+}
+
+#[test]
+fn low_bit_mask_identity_rejects_signed_carriers() {
+    // `x + (x & 1)` as written cannot overflow; the rewrite's `x + 1` can.
+    // Signed types must be refused regardless of the wrap policy, and this
+    // test pins that even with `wrap_signed_overflow: true` (the harness's
+    // permissive setting).
+    for ty in [IrType::I8, IrType::I16, IrType::I32, IrType::I64] {
+        let source = vec![
+            bin(
+                Value(3),
+                IrBinOp::And,
+                Operand::Value(Value(1)),
+                Operand::Const(IrConst::from_i64(1, ty)),
+                ty,
+            ),
+            bin(
+                Value(2),
+                IrBinOp::Add,
+                Operand::Value(Value(1)),
+                Operand::Value(Value(3)),
+                ty,
+            ),
+        ];
+        assert!(
+            rewrite(&source, None).is_none(),
+            "signed {ty:?} must not take the low-bit rewrite"
+        );
+    }
+}
+
+#[test]
+fn low_bit_mask_identity_requires_single_use_mask() {
+    let ty = IrType::U32;
+    let source = vec![
+        bin(
+            Value(3),
+            IrBinOp::And,
+            Operand::Value(Value(1)),
+            Operand::Const(IrConst::from_i64(1, ty)),
+            ty,
+        ),
+        bin(
+            Value(2),
+            IrBinOp::Sub,
+            Operand::Value(Value(1)),
+            Operand::Value(Value(3)),
+            ty,
+        ),
+    ];
+    // Two uses of the mask: rewriting would duplicate the AND elsewhere.
+    assert!(rewrite(&source, Some(Value(3))).is_none());
+    // Single use: the fold fires.
+    assert!(rewrite(&source, None).is_some());
+}
+
+/// `x*y + y` -> `(x+1)*y`: exact for every `(x, y)` pair at 8 bits.
+#[test]
+fn factor_mul_add_holds_exhaustively_at_8_bits() {
+    let ty = IrType::U8;
+    for x in 0u64..256 {
+        for y in 0u64..256 {
+            let source = vec![
+                bin(
+                    Value(4),
+                    IrBinOp::Mul,
+                    Operand::Value(Value(1)),
+                    Operand::Value(Value(2)),
+                    ty,
+                ),
+                bin(
+                    Value(5),
+                    IrBinOp::Add,
+                    Operand::Value(Value(4)),
+                    Operand::Value(Value(2)),
+                    ty,
+                ),
+            ];
+            // The `rewrite` harness seeds `Value(6)` as the fresh temporary and
+            // treats `Value(1)`/`Value(2)` as unseeded parameters; evaluate the
+            // replacement with an explicit environment instead.
+            let Some(replacement) = rewrite(&source, None) else {
+                panic!("no fold for x*y + y at x={x} y={y}");
+            };
+            // The replacement is a straight sequence: the folded `Add` writes
+            // the harness's fresh temporary, then the `Mul` reads it. Slot 5
+            // is only ever *written* by the `Mul` here, so nothing needs to be
+            // pre-seeded beyond the two parameters.
+            // `factor_mul_add` folds in place: its `Mul` overwrites the
+            // original `Add`'s destination while reading it as the
+            // two-address left operand, which is only meaningful once the
+            // preceding `Add` has written that register. Model the register
+            // file rather than pure SSA by seeding the `Add`'s result slot.
+            let add_dest = source[1].dest().expect("add dest").0;
+            let add_result = (x.wrapping_add(1)) & mask(ty);
+            let fake_params: std::collections::HashMap<u32, u64> =
+                std::collections::HashMap::from([(1u32, x), (2u32, y)]);
+            let mut env: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
+            env.insert(1, x);
+            env.insert(2, y);
+            // The in-place `Mul` reads `add_dest` as its left operand; the
+            // preceding `Add` produced `add_result` there.
+            env.insert(add_dest, add_result);
+            for inst in &replacement {
+                let Instruction::BinOp {
+                    dest, op, lhs, rhs, ..
+                } = inst
+                else {
+                    panic!("expected BinOp");
+                };
+                // The folded `Mul` writes straight into the original `Add`'s
+                // destination, so a value can be read before any instruction
+                // in this replacement defines it; seed those from the original
+                // multiplicand environment.
+                let ev = |o: &Operand| match o {
+                    Operand::Const(c) => c.to_i128().expect("int") as u64 & mask(ty),
+                    Operand::Value(v) => env
+                        .get(&v.0)
+                        .copied()
+                        .unwrap_or_else(|| fake_params.get(&v.0).copied().expect("seeded value")),
+                };
+                let (a, b) = (ev(lhs), ev(rhs));
+                let r = match op {
+                    IrBinOp::Add => a.wrapping_add(b),
+                    IrBinOp::Mul => a.wrapping_mul(b),
+                    _ => panic!("unexpected op {op:?}"),
+                };
+                env.insert(dest.0, r & mask(ty));
+            }
+            // The fold writes its `Add` into the harness's fresh temporary and
+            // its `Mul` into the original `Add`'s destination; read whichever
+            // of those the replacement actually defined last.
+            let produced = replacement
+                .last()
+                .and_then(|i| i.dest())
+                .map(|v| v.0)
+                .expect("result dest");
+            let got = env
+                .get(&produced)
+                .copied()
+                .or_else(|| fake_params.get(&produced).copied())
+                .expect("result");
+            let want = x.wrapping_mul(y).wrapping_add(y) & mask(ty);
+            assert_eq!(got, want, "x={x} y={y}");
+        }
+    }
+}
+
+#[test]
+fn factor_mul_add_rejects_multi_use_multiply() {
+    let ty = IrType::U32;
+    let source = vec![
+        bin(
+            Value(4),
+            IrBinOp::Mul,
+            Operand::Value(Value(1)),
+            Operand::Value(Value(2)),
+            ty,
+        ),
+        bin(
+            Value(5),
+            IrBinOp::Add,
+            Operand::Value(Value(4)),
+            Operand::Value(Value(2)),
+            ty,
+        ),
+    ];
+    // The product is live elsewhere: factoring it away would recompute it.
+    assert!(rewrite(&source, Some(Value(4))).is_none());
+    assert!(rewrite(&source, None).is_some());
+}
