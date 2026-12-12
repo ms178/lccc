@@ -12726,16 +12726,10 @@ impl X86Codegen {
             IntCmpLane::Word => ("w", 0x8000_8000u64, 4u8, Some(("vpminsw", "vpminuw"))),
             IntCmpLane::Qword => ("q", 0x8000_0000_0000_0000u64, 8u8, None),
         };
+        // AVX2 writes only scratch/destination; keep parked YMM predicates live.
         if avx2 {
-            // The AVX2 compare only writes its reserved scratch pair or its
-            // explicit destination home (which the commit path below tracks).
-            // Keep other allocator-managed YMM values live: a deferred select
-            // mask may be parked in one across this compare, and dropping
-            // that claim makes a later consumer reload its never-written home.
             self.state.invalidate_vec_scratch_peephole();
         } else {
-            // Preserve the established VEX.128/SSE2 cache invalidation policy;
-            // neither path feeds the AVX2 nested masked-load fusion.
             self.state.invalidate_vec_peephole();
         }
         // VEX three-operand spellings shared by the 256-bit all-homed path
