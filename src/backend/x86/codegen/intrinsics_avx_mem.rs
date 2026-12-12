@@ -142,6 +142,7 @@ impl X86Codegen {
                 // vectorizer guarantees `ptr` == `args[2]` (the base); the
                 // memory operand is built from the SIB pair either way.
                 let mut mask_reg: &'static str = "ymm1";
+                let mut value_reg: &'static str = "ymm0";
                 if width == 32 {
                     let cache_resident = |s: &Self, arg: &Operand| match arg {
                         Operand::Value(v) => {
@@ -150,11 +151,31 @@ impl X86Codegen {
                         }
                         _ => false,
                     };
-                    let mask_first =
-                        cache_resident(self, &args[0]) && !cache_resident(self, &args[1]);
+                    let mask_pending = matches!(
+                        &args[0],
+                        Operand::Value(v) if self.state.pending_vec_store.map(|(p, _, _)| p) == Some(v.0)
+                    );
+                    // The mask's deferred-store register resolves IN PLACE
+                    // (free), so take that first — and NEVER resolve the
+                    // value into %ymm0 ahead of it: that clobbered the
+                    // pending register copy while its record still claimed
+                    // %ymm0 (the pre-existing double-resident hazard).
+                    // Otherwise cache-resident-first (the historical rule).
+                    let mask_first = mask_pending
+                        || (cache_resident(self, &args[0]) && !cache_resident(self, &args[1]));
                     if mask_first {
                         mask_reg = self.maskmov_resolve_mask_256(&args[0]);
-                        self.avx_load_arg_to(&args[1], "ymm0");
+                        value_reg = if mask_reg == "ymm0" { "ymm1" } else { "ymm0" };
+                        self.avx_load_arg_to(&args[1], value_reg);
+                    } else if let Operand::Value(v) = &args[1] {
+                        if let Some(held) = self.state.vec_live_ymm(v.0) {
+                            // The value sits in a live claim: use it in
+                            // place, no move.
+                            value_reg = held;
+                        } else {
+                            self.avx_load_arg_to(&args[1], "ymm0");
+                        }
+                        mask_reg = self.maskmov_resolve_mask_256(&args[0]);
                     } else {
                         self.avx_load_arg_to(&args[1], "ymm0");
                         mask_reg = self.maskmov_resolve_mask_256(&args[0]);
@@ -168,8 +189,8 @@ impl X86Codegen {
                 let mem = self.vec_mem_operand(&args[2], &args[3], disp);
                 if width == 32 {
                     self.state.emit_fmt(format_args!(
-                        "    {} %ymm0, %{}, {}",
-                        mnemonic, mask_reg, mem
+                        "    {} %{}, %{}, {}",
+                        mnemonic, value_reg, mask_reg, mem
                     ));
                 } else {
                     self.state
@@ -278,6 +299,23 @@ impl X86Codegen {
         if let Operand::Value(mv) = mask_arg {
             if let Some(held) = self.state.vec_live_ymm(mv.0) {
                 return held;
+            }
+            // The register-cache hit (the just-emitted compare's result
+            // sitting in %ymm0 — the deferred-store record or the
+            // last-register-store cache): consume it IN PLACE. The
+            // avx_load_arg_to %ymm0 hit is a no-op when the copy is in the
+            // scratch every producer streams through, and keeping the
+            // register saves the `vmovdqa %ymm0, %ymm1` a %ymm1 resolve
+            // costs (measured as one instruction per guarded iteration).
+            // A copy cached elsewhere moves into %ymm0 — the
+            // complementary-scratch logic then routes the other operand
+            // to %ymm1, so the cost is never worse than the old fixed
+            // %ymm1 resolve.
+            if self.state.pending_vec_store.map(|(p, _, _)| p) == Some(mv.0)
+                || (self.state.vec_last_store_reg && self.state.vec_last_store_val == Some(mv.0))
+            {
+                self.avx_load_arg_to(mask_arg, "ymm0");
+                return "ymm0";
             }
         }
         self.avx_load_arg_to(mask_arg, "ymm1");
@@ -495,9 +533,20 @@ impl X86Codegen {
         if args.len() < 5 {
             return;
         }
+        // The mask resolves BEFORE the pending-store flush: its
+        // just-published compare result is still the deferred store in
+        // %ymm0, and the in-place cache hit consumes it without the
+        // `vmovdqa %ymm0, %ymm1` move (the flush-first order retired the
+        // record first and forced that move every iteration). The flush
+        // afterwards is then a no-op or a correct home write.
+        let mask_reg = self.maskmov_resolve_mask_256(&args[0]);
         self.flush_pending_vec_store_impl();
         let disp = Self::vec_disp_arg(args, 4);
-        let mask_reg = self.maskmov_resolve_mask_256(&args[0]);
+        // The value streams through the COMPLEMENTARY scratch: when the
+        // mask kept its cache register in %ymm0 (the compare's
+        // just-published result), the value takes %ymm1 and no move is
+        // needed anywhere in the window.
+        let value_reg: &'static str = if mask_reg == "ymm0" { "ymm1" } else { "ymm0" };
         let mem_v = self.vec_mem_operand(&args[1], &args[3], disp);
         let mem_t = self.vec_mem_operand(&args[2], &args[3], disp);
         // The value read: fault-safe masked under its mask (usually the
@@ -510,22 +559,22 @@ impl X86Codegen {
         );
         if load_mask_same {
             self.state.emit_fmt(format_args!(
-                "    {} {}, %{}, %ymm0",
-                mask_mov, mem_v, mask_reg
+                "    {} {}, %{}, %{}",
+                mask_mov, mem_v, mask_reg, value_reg
             ));
         } else if let Some(lm) = args.get(5) {
             let lm_reg = self.maskmov_resolve_mask_256(lm);
             self.state.emit_fmt(format_args!(
-                "    {} {}, %{}, %ymm0",
-                mask_mov, mem_v, lm_reg
+                "    {} {}, %{}, %{}",
+                mask_mov, mem_v, lm_reg, value_reg
             ));
         } else {
             self.state
-                .emit_fmt(format_args!("    {} {}, %ymm0", plain_load, mem_v));
+                .emit_fmt(format_args!("    {} {}, %{}", plain_load, mem_v, value_reg));
         }
         self.state.emit_fmt(format_args!(
-            "    {} %ymm0, %{}, {}",
-            mask_mov, mask_reg, mem_t
+            "    {} %{}, %{}, {}",
+            mask_mov, value_reg, mask_reg, mem_t
         ));
         // A memory write invalidates home-slot assumptions behind us (the
         // maskmov store rule).
