@@ -38971,7 +38971,7 @@ fn volatile_access_block_flags(func: &IrFunction) -> Vec<bool> {
     use crate::ir::instruction::Instruction;
 
     let mut volatile_allocas: FxHashSet<u32> = FxHashSet::default();
-    let mut flags = vec![false; func.blocks.len()];
+    let mut explicit_volatile_blocks = Vec::new();
     for (bi, block) in func.blocks.iter().enumerate() {
         for inst in &block.instructions {
             match inst {
@@ -38984,18 +38984,21 @@ fn volatile_access_block_flags(func: &IrFunction) -> Vec<bool> {
                 }
                 Instruction::Load { volatile: true, .. }
                 | Instruction::Store { volatile: true, .. } => {
-                    flags[bi] = true;
+                    explicit_volatile_blocks.push(bi);
                 }
                 _ => {}
             }
         }
     }
+    if volatile_allocas.is_empty() && explicit_volatile_blocks.is_empty() {
+        return Vec::new();
+    }
+    let mut flags = vec![false; func.blocks.len()];
+    for bi in explicit_volatile_blocks {
+        flags[bi] = true;
+    }
     if volatile_allocas.is_empty() {
-        return if flags.iter().any(|&flagged| flagged) {
-            flags
-        } else {
-            Vec::new()
-        };
+        return flags;
     }
 
     // Union-find style root map: pointer value -> alloca root it derives from.
