@@ -3,12 +3,11 @@
  * The map vectorizer widens `if (c[i]) dst[i] = v[i]` to a packed body whose
  * memory touch set is LANE-DILATED IDENTICAL to the scalar loop's:
  *
- *   - the condition loads run unconditionally every vector iteration
- *     (exactly as the scalar loop evaluates them);
- *   - the value loads run as `MaskLoad*` (masked-off lanes read no memory
- *     and load zeros);
- *   - the store runs as `MaskStore*` (masked-off lanes stay byte-identical
- *     and never fault; all-false performs NO memory write at all).
+ *   - a simple guard's condition loads run on every vector lane; in a
+ *     short-circuit chain, later condition loads use the preceding path mask;
+ *   - value loads and stores use the final guard mask unless a source load is
+ *     proven in-bounds for the complete trip (masked-off lanes otherwise
+ *     touch no memory; all-false performs NO destination write).
  *
  * This test pins the contract at the BIT level and the fault level:
  *
@@ -16,8 +15,8 @@
  *   B. all-true writes every lane;
  *   C. &&/|| guard chains agree with the scalar short-circuit semantics;
  *   D. integer (I32/I64) and double lanes are bit-exact too;
- *   E. dynamic odd tails produce exact results through a guarded scalar
- *      remainder; constant non-divisible trips remain scalar;
+ *   E. dynamic and constant odd trips produce exact results through guarded
+ *      scalar remainders;
  *   F. all-false guards over a READ-ONLY destination page never fault and
  *      never write (a widened store, even a merge load-back, would SIGSEGV);
  *   G. a PROT_NONE value stream is not touched by an all-false dynamic guard,
@@ -43,23 +42,17 @@ __attribute__((noinline)) static void k_condstore(int n) {
             fa[i] = fc[i];
 }
 
-__attribute__((noinline)) static void k_and(int n) {
-    for (int i = 0; i < n; i++)
-        if (fb[i] > 0 && fc[i] > 0)
-            fa[i] = fb[i] + fc[i];
-}
-
-__attribute__((noinline)) static void k_or(int n) {
-    for (int i = 0; i < n; i++)
-        if (fb[i] > 0 || fc[i] > 0)
-            fa[i] = fb[i] - fc[i];
-}
-
-/* Constant-trip twins keep the &&/|| semantic pins on the accepted constant
- * guarded form.  The (int n) single-comparison kernel above now exercises the
- * dynamic vector quotient and its exact scalar tail. */
+/* Constant-trip twins keep the &&/|| pins on their accepted guarded form;
+ * k_condstore_odd_c also exercises a constant quotient plus scalar tail. The
+ * (int n) single-comparison kernel above covers the dynamic quotient/tail. */
 __attribute__((noinline)) static void k_condstore_c(void) {
     for (int i = 0; i < 8192; i++)
+        if (fb[i] > 0)
+            fa[i] = fc[i];
+}
+
+__attribute__((noinline)) static void k_condstore_odd_c(void) {
+    for (int i = 0; i < 8193; i++)
         if (fb[i] > 0)
             fa[i] = fc[i];
 }
@@ -80,12 +73,6 @@ static int32_t ia[16384] __attribute__((aligned(64)));
 static int32_t ib[16384] __attribute__((aligned(64)));
 static int32_t ic[16384] __attribute__((aligned(64)));
 
-__attribute__((noinline)) static void k_i32(int n) {
-    for (int i = 0; i < n; i++)
-        if (ib[i] > 0)
-            ia[i] = ic[i] * 3 + 1;
-}
-
 __attribute__((noinline)) static void k_i32_c(void) {
     for (int i = 0; i < 8192; i++)
         if (ib[i] > 0)
@@ -95,12 +82,6 @@ __attribute__((noinline)) static void k_i32_c(void) {
 static double da[16384] __attribute__((aligned(64)));
 static double db[16384] __attribute__((aligned(64)));
 static double dc[16384] __attribute__((aligned(64)));
-
-__attribute__((noinline)) static void k_f64(int n) {
-    for (int i = 0; i < n; i++)
-        if (db[i] > 0)
-            da[i] = dc[i];
-}
 
 __attribute__((noinline)) static void k_f64_c(void) {
     for (int i = 0; i < 8192; i++)
@@ -255,7 +236,7 @@ int main(void) {
     if (!fails)
         printf("ok E f64-lanes\n");
 
-    /* F: odd dynamic tails use the guarded scalar remainder and stay exact. */
+    /* F: odd dynamic and constant trips use the guarded scalar remainder. */
     static const int tails[] = {1, 3, 5, 7, 9, 8183, 8191, 8193, 12345};
     for (unsigned t = 0; t < sizeof tails / sizeof tails[0]; t++) {
         int n = tails[t];
@@ -279,8 +260,28 @@ int main(void) {
         if (fails)
             break;
     }
+    if (!fails) {
+        /* Constant odd trip (8193): pin the quotient plus one-lane tail. */
+        for (int i = 0; i < 8193; i++) {
+            fb[i] = ((i * 7919) % 11) - 5;
+            fc[i] = (float)((i * 104729) % 9973) / 3.0f;
+            fa[i] = -77.25f - i;
+        }
+        k_condstore_odd_c();
+        for (int i = 0; i < 8193; i++) {
+            float want = (fb[i] > 0) ? fc[i] : -77.25f - i;
+            uint32_t a, b;
+            memcpy(&a, &fa[i], 4);
+            memcpy(&b, &want, 4);
+            if (a != b) {
+                printf("FAIL F constant-odd i=%d\n", i);
+                fails = 1;
+                break;
+            }
+        }
+    }
     if (!fails)
-        printf("ok F odd-tails\n");
+        printf("ok F dynamic+constant odd-tails\n");
 
     /* G: all-false guard over a READ-ONLY destination page — the
        lane-dilated touch-set contract.  Any widened store (including a

@@ -10,8 +10,8 @@ compiler and pins the lane-dilated touch-set contract end to end:
   3. I32 and F64 lanes are bit-exact;
   4. odd tails (trips the packed width does not divide) and runtime trips
      vectorize through the quotient+tail admission — map_condstore_dyn_semantics.c
-     pins the tail sweep, the short-value-object fault contract and the
-     distance-zero alias shapes end to end;
+     pins the tail sweep, short-circuit guard faults, shifted-global bounds,
+     explicit volatile-load/store fallbacks, and distance-zero alias shapes;
   5. an all-false guard over a READ-ONLY destination page neither faults
      nor writes (any widened store — including a merge load-back — would
      SIGSEGV there; the "ok G ro-page" marker proves the process lived);
@@ -37,12 +37,22 @@ def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
-def symbol_has(disasm: str, symbol: str, needle: str) -> bool:
-    """True when `needle` occurs inside `symbol`'s disassembly."""
+def symbol_body(disasm: str, symbol: str) -> str:
+    """Return one symbol's disassembly body, or an empty string if absent."""
     import re
 
     m = re.search(rf"^[0-9a-f]+ <{re.escape(symbol)}>:\n(.*?)(?=^[0-9a-f]+ <)", disasm, re.M | re.S)
-    return bool(m and needle in m.group(1))
+    return m.group(1) if m else ""
+
+
+def symbol_has(disasm: str, symbol: str, needle: str) -> bool:
+    """True when `needle` occurs inside `symbol`'s disassembly."""
+    return needle in symbol_body(disasm, symbol)
+
+
+def symbol_count(disasm: str, symbol: str, needle: str) -> int:
+    """Count occurrences of `needle` inside one symbol's disassembly."""
+    return symbol_body(disasm, symbol).count(needle)
 
 
 def main() -> int:
@@ -116,12 +126,52 @@ def main() -> int:
             print(r.stderr)
             return 1
         dump = run(["objdump", "-d", dy])
-        required_dyn = ["k_f32", "k_i32", "k_f64", "k_and", "k_or", "k_ro"]
+        required_dyn = ["k_f32", "k_i32", "k_f64", "k_and", "k_or", "k_and3", "k_or3", "k_ro"]
         missing = [k for k in required_dyn if not symbol_has(dump.stdout, k, "maskmov")]
         if missing:
             print(f"FAIL: dyn kernels without vmaskmov* (vacuous pins): {missing}")
             return 1
         print("ok vmaskmov present in every dynamic kernel")
+
+        # The later operands of &&/|| guards are conditionally evaluated.
+        # Their fault-safe masked loads are in addition to the value load(s)
+        # and masked store. The shifted global has a one-past final lane and
+        # must not get the total-object plain-load exemption.
+        for kernel, minimum in (
+            ("k_and", 4),
+            ("k_or", 3),
+            ("k_and3", 4),
+            ("k_or3", 4),
+            ("k_global_offset", 2),
+            ("k_global_short", 2),
+        ):
+            count = symbol_count(dump.stdout, kernel, "vmaskmovps")
+            if count < minimum:
+                print(
+                    f"FAIL: {kernel} lacks conditional value/guard masked loads "
+                    f"(need at least {minimum} vmaskmovps, found {count})"
+                )
+                return 1
+        print("ok short-circuit and shifted-global masked-load codegen")
+
+        # Explicit volatile operation metadata is independent of the source
+        # pointer's root (globals and parameters need not derive from an
+        # alloca). Both volatile load and volatile store loops must therefore
+        # stay scalar rather than becoming nonvolatile masked operations.
+        for kernel in ("k_volatile_load_guard", "k_volatile_store_guard"):
+            body = symbol_body(dump.stdout, kernel)
+            if not body:
+                print(f"FAIL: missing volatile regression kernel {kernel}")
+                return 1
+            count = body.count("maskmov")
+            if count:
+                print(
+                    f"FAIL: {kernel} widened an explicitly volatile access "
+                    f"to masked memory ({count} instructions)"
+                )
+                return 1
+        print("ok explicit volatile load/store loops stay scalar")
+
         r = run([dy])
         sys.stdout.write(r.stdout)
         if r.returncode != 0 or "ok condstore-dyn" not in r.stdout:
