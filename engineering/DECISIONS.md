@@ -4050,3 +4050,32 @@ are not obvious from the diff:
 The remaining debt is listed, measured, with its fix in
 `FOLLOWUP-2026-10-17-ext-vector-grid.md` (MEMORY-class parameter capture
 is the largest single item).
+- *A folded-index home must not be a free rename.* `collect_safe_folded_index_homes`
+  may re-admit a `Cast` on a folded index only when the cast's source is
+  MULTI-use. With a single-use source the allocator already gives the cast the
+  source's register and emits nothing, so homing it buys no instruction and
+  only reserves a register. Measured: `nest_sum_wanted`'s `(size_t)s[i]` widens
+  a single-use `U8` load; admitting that cast took `%r12` from the loop index,
+  spilled `%rcx`, forced `movq %rcx, %r10` and added a second callee-saved push
+  (23 -> 26 instructions, `check_boolean_merge_threads`). Gating on the
+  addressing width instead does NOT work -- `U8 -> I64` is an addressing-width
+  cast -- and also broke `check_folded_index_home`.
+- *Never replace a narrower admission arm with a broader one.* The arm that
+  re-admits single-use `BinOp` producers keys off `folded_index_uses`, whose
+  keys are the values the EMITTER folds, not the GEPs' `offset` operands. For
+  an unrolled access the key is the folded `i + k` and the offset is the
+  multi-use `Shl(i, 3)`, so a chain walk derived from the offsets starts at a
+  multi-use node, stops, and contributes nothing -- while deleting the `BinOp`
+  arm loses every unrolled home. Measured: 33 -> 27 of 64 split limb loops in
+  `check_carry_chain_fuzz --limbs`, which is what `limb_unroll` keys on.
+  Additive arms only; verify with the gate, not by reasoning about the walk.
+- *The two-address `alu a, a` shortcut is not a local win.* Teaching the
+  selector to emit `alu` directly when `dest` already homes one of two
+  register operands (skipping the `mov lhs,dst`) looks free -- `imull a, a` is
+  legal -- but it is not equivalent in the allocator's model: the `mov` it
+  deletes is also how the destination-side home is established. Measured: 7
+  corpus failures (`switch_dispatch`, `zlib_ng_adler32`,
+  `vectorize_prefix_scan`, `jump_table_fno_pie`,
+  `machinst_window_alloc_spill_dest`, `ra_folded_index_wave_follow`,
+  `zmm_home_objects_O1`). A tight two-address form has to come from the
+  allocator (a tied operand), never from the selector.

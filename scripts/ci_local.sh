@@ -698,6 +698,19 @@ gate "ra-holdout-differential" fast \
 gate "reg-off-sym-fold" fast \
     env CCC="$LCCC" bash tests/regression/check_reg_off_sym_fold.sh
 
+# Hidden (backend-folded) array indexes must get a register home. The backend
+# consumes a folded GEP's index at the Load/Store through the machine
+# addressing mode, so the `Cast`/`Shl` chain that computes the offset has no
+# visible IR consumer and is stripped of regalloc eligibility as an
+# accumulator-staging value; without a re-admission arm i686 materialised
+# `i*4` into a scratch register every iteration instead of the single SIB
+# operand `(%esi,%ebx,4)` (measured 582 ms -> 291 ms on a 4096-element uint32
+# scan). Rows: i686 and x86-64 emit the folded SIB, no per-iteration scale or
+# LEA survives, a load-derived index folds too, the program's output matches
+# an in-binary C reference, and CCC_NO_INDEX_HOME restores the old shape.
+gate "folded-index-home" fast \
+    env CCC="$LCCC" bash tests/regression/check_folded_index_home.sh
+
 # A linked PIE (ET_DYN) may be loaded above 4 GiB, so no address may be
 # narrowed to 32 bits. The inliner's argument bridge picked a callee's
 # "parameter alloca" positionally; after a dead home was dropped the first N
