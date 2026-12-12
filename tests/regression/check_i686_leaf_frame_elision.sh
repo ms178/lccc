@@ -67,10 +67,20 @@ if "$CCC" -m32 -O2 -S "$tmp/t.c" -o "$tmp/t.s" 2>/dev/null; then
     body() { sed -n "/^$1:/,/^\.size $1/p" "$tmp/t.s"; }
 
     # A leaf with no local space must not open a frame...
+    #
+    # Each body is captured ONCE into a variable and matched with
+    # `grep -c ... >/dev/null`, not `grep -q` on a pipe. `grep -q` exits as soon
+    # as it matches, which kills the `sed` producer with SIGPIPE; under
+    # `set -o pipefail` that makes the whole pipeline report failure, so an
+    # OVERFLOWING test would read as a pass and a real hit as a failure.
+    # scripts/check_pipefail_sigpipe.py exists to catch exactly this (a
+    # pipeline consumer that stops reading early), and it caught this script.
+    # Capturing once also turns four `sed` runs per function into one.
     for f in q1 q2 q3 q4 q5 q6 q7 q8; do
-        if body "$f" | grep -qE '^\s+subl \$[0-9]+, %esp'; then
+        text=$(body "$f")
+        if grep -cE '^\s+subl \$[0-9]+, %esp' <<<"$text" >/dev/null; then
             echo "$f: call-free leaf still opens a stack frame:" >&2
-            body "$f" >&2
+            printf '%s\n' "$text" >&2
             exit 1
         fi
     done
@@ -84,14 +94,14 @@ if "$CCC" -m32 -O2 -S "$tmp/t.c" -o "$tmp/t.s" 2>/dev/null; then
     # needs three live values and GCC spills to memory instead. That is a
     # different, legitimate choice, not a defect, so it is not pinned here.)
     for f in q1 q2 q3 q4 q5 q6 q7 q8; do
+        text=$(body "$f")
         for r in ebx esi edi ebp; do
-            if body "$f" | grep -q "^    pushl %$r"; then
-                uses=$(body "$f" \
-                    | grep -vE "^    (pushl|popl) %$r" \
+            if grep -c "^    pushl %$r" <<<"$text" >/dev/null; then
+                uses=$(grep -vE "^    (pushl|popl) %$r" <<<"$text" \
                     | grep -c "%$r" || true)
                 if [ "$uses" -eq 0 ]; then
                     echo "$f: dead callee-save pushl %$r (never referenced outside its pair):" >&2
-                    body "$f" >&2
+                    printf '%s\n' "$text" >&2
                     exit 1
                 fi
             fi
@@ -101,10 +111,11 @@ if "$CCC" -m32 -O2 -S "$tmp/t.c" -o "$tmp/t.s" 2>/dev/null; then
     # GCC's shape for the two-operand leaves: load both operands, combine,
     # return -- no prologue at all.
     for f in q1 q2; do
-        n=$(body "$f" | grep -cE '^\s+[a-z]' || true)
+        text=$(body "$f")
+        n=$(grep -cE '^\s+[a-z]' <<<"$text" || true)
         if [ "$n" -gt 3 ]; then
             echo "$f: expected at most 3 instructions, got $n:" >&2
-            body "$f" >&2
+            printf '%s\n' "$text" >&2
             exit 1
         fi
     done
