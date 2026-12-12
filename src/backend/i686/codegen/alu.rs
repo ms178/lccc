@@ -1179,6 +1179,35 @@ impl I686Codegen {
                     }
                 }
             }
+        } else if !div_like
+            && !matches!(
+                op,
+                IrBinOp::Shl
+                    | IrBinOp::AShr
+                    | IrBinOp::LShr
+                    | IrBinOp::RotateLeft
+                    | IrBinOp::RotateRight
+            )
+        {
+            // An immediate is an immediate in the encoding -- but only for the
+            // instructions that HAVE an immediate form. `div`/`idiv` take a
+            // register or memory operand and nothing else, so a constant
+            // divisor must still be staged into `%ecx`; the shift and rotate
+            // counts are pinned in `%cl` above for the same reason.
+            //
+            // This arm used to fall into the `else` below, which staged EVERY
+            // non-value rhs through `%ecx`, so `return x & -13u;` opened with a
+            // dead `movl $-13, %ecx` that nothing read (the `andl` beside it
+            // takes the immediate directly). That was a pure decoder-slot and
+            // register waste in every constant-ALU body, and it kept `%ecx`
+            // occupied as a live-range obstacle for no reason.
+            match Self::const_as_imm32(rhs) {
+                Some(imm) => format!("${}", imm),
+                None => {
+                    self.operand_to_ecx(rhs);
+                    "%ecx".to_string()
+                }
+            }
         } else {
             self.operand_to_ecx(rhs);
             "%ecx".to_string()
@@ -1378,8 +1407,19 @@ impl I686Codegen {
         // `divl`, so the store logic below is shared. Unsigned divisors
         // >= 2^31 come through as negative imm32 and take the `divl` path
         // (imm == 0 is UB and traps there too, matching C).
+        // The magic-number sequence is only valid for the divisors it was
+        // built for: a signed division by any non-zero immedate, or an
+        // UNSIGNED division by a positive one. An unsigned divisor >= 2^31 is
+        // a negative `i32`; it must NOT be folded (the sequence would treat it
+        // as signed) and must NOT reach `divl $imm` either -- `div` has no
+        // immediate form -- so it stages through `%ecx` like any other
+        // register operand. `const_as_imm32` reports the encodable 32-bit
+        // pattern, which is a wider question than "is this divisor foldable",
+        // so the divisor test is stated here instead of leaning on the
+        // helper's range check.
+        let divisor = Self::const_as_imm32(rhs);
         let folded = if !self.optimize_for_size {
-            match Self::const_as_imm32(rhs) {
+            match divisor {
                 Some(d) if d != 0 && (signed || d > 0) => {
                     self.emit_divrem_const_in_eax_edx(signed, d)
                 }
