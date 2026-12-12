@@ -4354,6 +4354,7 @@ jobs:
         # program's output must equal GCC's.  Mirrored in scripts/ci_local.sh
         # (parity-checked).
         bash tests/regression/check_reg_off_sym_fold.sh
+        env CCC=target/fastbuild/lccc bash tests/regression/check_folded_index_home.sh
         bash tests/regression/check_tls_pie_preemptible.sh
         python3 tests/regression/check_memcpy_midsize_unroll.py --lccc target/fastbuild/lccc
         python3 tests/regression/check_dwarf_inlining.py --lccc target/fastbuild/lccc --self-test
