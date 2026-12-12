@@ -1859,6 +1859,8 @@ gate "cargo-test-debug-assertions" slow cargo_test_dbgassert
 gate "isa-fixture-flags" fast python3 tests/regression/check_isa_fixture_flags.py
 gate "avx-intrinsic-isa" fast python3 tests/regression/check_avx_intrinsic_isa.py \
     --lccc target/fastbuild/lccc --reference "$(command -v gcc-16)"
+gate "avx2-hadds-codegen" fast python3 tests/regression/check_avx2_hadds_codegen.py \
+    --lccc target/fastbuild/lccc --gcc gcc-16
 gate "avx-lane-builtin-gate" fast python3 tests/regression/check_avx_lane_builtin_gate.py \
     --lccc target/fastbuild/lccc --gcc gcc-16
 # VEX encoding parity: 128-bit and scalar SIMD under -mavx (GCC 16.2 is VEX

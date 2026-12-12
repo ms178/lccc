@@ -5426,6 +5426,7 @@ impl X86Codegen {
             | IntrinsicOp::Packuswb256
             | IntrinsicOp::Phaddw256
             | IntrinsicOp::Phaddd256
+            | IntrinsicOp::Phaddsw256
             | IntrinsicOp::Pmuludq256
             | IntrinsicOp::AndPs256
             | IntrinsicOp::OrPs256
@@ -5481,6 +5482,7 @@ impl X86Codegen {
                         IntrinsicOp::Packuswb256 => ("vpackuswb", false),
                         IntrinsicOp::Phaddw256 => ("vphaddw", false),
                         IntrinsicOp::Phaddd256 => ("vphaddd", false),
+                        IntrinsicOp::Phaddsw256 => ("vphaddsw", false),
                         IntrinsicOp::Pmuludq256 => ("vpmuludq", true),
                         _ => unreachable!(),
                     };

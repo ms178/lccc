@@ -1873,6 +1873,8 @@ pub enum IntrinsicOp {
     Packuswb256,
     Phaddw256,
     Phaddd256,
+    /// Packed signed-word horizontal add with signed saturation (VPHADDSW).
+    Phaddsw256,
     Pabsd256,
     Pmuludq256,
     // === AVX-512 (512-bit) packed integer ops ===
@@ -2812,7 +2814,7 @@ impl IntrinsicOp {
             | Pmovzxbw256 | Pmovzxbd256 | Pmovzxwd256
             | Pmovsxbw256 | Pmovsxbd256 | Pmovsxwd256
             | Psrawi256 | Psradi256 | Packssdw256 | Packsswb256 | Packuswb256
-            | Phaddw256 | Phaddd256 | Pabsd256 | Pmuludq256
+            | Phaddw256 | Phaddd256 | Phaddsw256 | Pabsd256 | Pmuludq256
             // `VecMaskedAddI32x8` folds eight I32 lanes into an I32x8
             // accumulator: a 256-bit result, emitted with `vpaddd %ymm`.
             // It was grouped with its then-128-bit WIDENING sibling (an
@@ -3785,6 +3787,14 @@ mod vector_width_tests {
             assert_eq!(op.vector_home_width(), Some(16), "{op:?} home");
             assert_eq!(op.vector_result_width(), Some(16), "{op:?} result");
         }
+    }
+
+    #[test]
+    fn avx2_signed_saturating_horizontal_add_has_a_256_bit_result_home() {
+        let op = IntrinsicOp::Phaddsw256;
+        assert_eq!(op.vector_home_width(), Some(32));
+        assert_eq!(op.vector_result_width(), Some(32));
+        assert!(op.is_vector_op());
     }
 
     /// The x86 SIMD code generator and the IR enum must stay in sync across

@@ -8877,7 +8877,7 @@
       "arities": [
         2
       ],
-      "canonical_override": false,
+      "canonical_override": true,
       "definitions": 1,
       "forms": [
         "function"
@@ -8885,7 +8885,9 @@
       "generic_helpers": [],
       "header": "avx2intrin.h",
       "name": "_mm256_hadds_epi16",
-      "raw_builtins": [],
+      "raw_builtins": [
+        "__builtin_ia32_phaddsw256"
+      ],
       "wrapper_dependencies": []
     },
     {
