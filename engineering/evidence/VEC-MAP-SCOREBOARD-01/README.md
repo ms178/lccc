@@ -1,9 +1,12 @@
 # VEC-MAP-SCOREBOARD-01 — map scoreboard reconciliation
 
-Status: the reconstructed six-kernel baseline is complete, and the dynamic-trip
-conditional-store gap reproduces on the screening VM. A narrowly scoped
-single-comparison dynamic guarded-store candidate has been implemented and
-measured separately; the frozen baseline remains in `baseline.json`.
+Status: the reconstructed six-kernel baseline and a narrow single-comparison
+dynamic guarded-store implementation were measured separately; the frozen
+baseline remains in `baseline.json`. The current PR extends that implementation
+with dynamic short-circuit path masks, constant odd tails, stricter global
+extent proofs, and volatile-access fallbacks. The recorded candidate
+measurements below are from the earlier narrow implementation and do NOT
+measure these later extensions.
 
 ## Scope kept separate
 
@@ -64,24 +67,44 @@ candidate row, the shortest accepted arm sample was 380 ms. Exact-output mode
 checked all six kernels across three deterministic seeds and all three arms;
 timed checksums matched in every paired block.
 
-## Candidate scope and safeguards
+## Current implementation scope and safeguards
 
-The candidate admits dynamic guarded stores only when their guard is one
-comparison. The vector loop covers `floor(trip / packed_width)` full groups,
-uses hardware masked value loads/stores, and resumes in a scalar tail that
-branches on the original guard before evaluating the value tree. Streams whose
-pointers may overlap use the existing runtime dependence check and fall back
-to that exact scalar loop when the dependence is unsafe.
+The table above and `candidate-measurements.json` record an earlier, narrow
+candidate whose new admission was a single-comparison dynamic guard. Those
+measurements are useful evidence for that kernel shape only; they are not a
+benchmark of the current expanded PR.
 
-Dynamic short-circuit guards remain scalar. Short-circuit constant guards are
-admitted only with a constant divisible trip, alias-free streams, and
-proven-total condition inputs. Constant guarded trips that are not divisible
-by packed width and unsupported masked-memory element types remain scalar.
+The current implementation retains the floor-quotient packed loop, hardware
+masked value loads/stores, exact scalar tail, and runtime dependence check for
+uncertain aliases. It additionally:
 
-Regression pins include an odd dynamic tail, an all-false guard with a
-`PROT_NONE` value stream (including the scalar tail), a read-only destination,
-and a loop-carried overlapping-pointer case. Codegen asserts dynamic masked
-load/store pairs and preserves the short-circuit declines.
+- supports multi-term `&&`/`||` guards by masking each later condition load
+  with the preceding short-circuit path; the scalar remainder reconstructs
+  the branch CFG and only forms the destination address, loads the value tree,
+  and stores on the taken path;
+- supports constant non-width-divisible trips through the same quotient plus
+  exact scalar remainder;
+- treats a source as total only when its base is a direct zero-offset global,
+  the complete known object extent covers the trip, and the byte calculation
+  is valid in the exit comparison's signed/unsigned domain; shifted, unknown,
+  and undersized sources retain masked loads;
+- keeps explicitly volatile loads/stores and accesses to `semantic_volatile`
+  allocas out of vectorized loops, while not mistaking a compiler-private
+  non-promotable alloca for a semantic volatile object; and
+- fails closed for unsupported masked-memory widths or unavailable target
+  forms.
+
+Regression pins include exhaustive dynamic tails, constant odd tails,
+all-false guards over `PROT_NONE` sources, short-circuit guard-page cases,
+shifted/undersized global bounds, read-only destinations, overlapping-pointer
+fallback, and explicit volatile load/store kernels. Codegen checks require the
+masked load/store pairs in admitted kernels and verify that the volatile
+kernels remain scalar. The global-bound fixture uses a physical adjacent guard
+page when the linker layout permits; its codegen pins are unconditional.
+
+No performance rerun has yet measured the expanded multi-condition or constant
+odd-trip paths. The historical single-comparison ratios below must not be
+extrapolated to them.
 
 ## Measurement protocol
 

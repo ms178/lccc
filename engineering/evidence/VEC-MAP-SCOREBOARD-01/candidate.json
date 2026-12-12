@@ -48,7 +48,8 @@
     "source_reconstruction_caveat": "The original /home/user/bench/perf4.c was unavailable. This result applies to the checked-in reconstructed kernel shape and does not prove byte-identical historical source behavior.",
     "trip_count": 4096
   },
-  "implementation_scope": {
+  "measurement_scope_note": "The hashes, ratios, and validation below describe the earlier narrow single-comparison dynamic guarded-store candidate. They do not measure or validate every later extension in the current PR.",
+  "measured_implementation_scope": {
     "primary_source": "src/passes/vectorize.rs",
     "regression_tests": [
       "tests/regression/map_condstore_semantics.c",
@@ -63,14 +64,31 @@
     ],
     "summary": "Vectorize dynamic-trip guarded stores with a single comparison guard, using the existing floor-quotient packed loop, masked value load/store, exact guard-preserving scalar tail, and runtime dependence versioning when pointer streams may alias."
   },
-  "remaining_scope": [
-    "Dynamic short-circuit guarded stores are not vectorized.",
-    "Constant non-width-divisible guarded trips remain scalar.",
+  "current_branch_extension": {
+    "implementation_status": "implemented; performance not measured by this scoreboard",
+    "features": [
+      "Dynamic &&/|| condition loads carry short-circuit path masks; scalar remainders reconstruct the evaluation CFG.",
+      "Constant non-width-divisible trips use the same quotient-plus-exact-tail path.",
+      "Plain source loads require a direct zero-offset global base and a known extent that covers the trip in the exit comparison's signed/unsigned domain.",
+      "Explicit volatile Load/Store operations and semantic_volatile allocas remain scalar; compiler-private non-promotable allocas do not by themselves disable vectorization.",
+      "Guarded remainder destination GEPs, value loads, and stores remain in the taken block."
+    ],
+    "regression_tests": [
+      "tests/regression/map_condstore_dyn_semantics.c",
+      "tests/regression/check_map_condstore_contract.py",
+      "src/passes/vectorize_cond_store_tests.rs"
+    ]
+  },
+  "remaining_scope_at_measurement_time": [
+    "The earlier measured candidate did not include dynamic short-circuit guards.",
+    "The earlier measured candidate did not include constant non-width-divisible guarded trips.",
     "The separate ksel_ch spill/performance question remains open."
   ],
   "status": "selected-measured",
+  "status_note": "The selected measurements apply to the narrow implementation identified by the recorded source hash; current branch extensions above are not covered by those timings.",
   "task_id": "VEC-MAP-SCOREBOARD-01",
   "validation": {
+    "validation_scope": "The following validation results are recorded for the measured candidate source hash, not for all later current-branch changes.",
     "map_codegen_contract": "passed",
     "map_regression_filter": "89 passed, 0 failed",
     "map_runtime_contract": "passed, including odd tails, a PROT_NONE value stream under an all-false dynamic guard, and an overlapping-pointer fallback",

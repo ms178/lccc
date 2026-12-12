@@ -39092,10 +39092,11 @@ fn loop_touches_volatile(flags: &[bool], loop_info: &loop_analysis::NaturalLoop)
             .any(|&bi| flags.get(bi).copied().unwrap_or(false))
 }
 
-/// True if any Load/Store in `func` chains to a volatile alloca.  This
-/// function-level answer is ONLY for the straight-line transforms that have
-/// no loop scope to judge (fixed-distance SLP, the generator-map rewrite);
-/// loop vectorization decisions use `loop_touches_volatile` instead.
+/// True if `func` contains an explicitly volatile Load/Store or an access
+/// rooted at a `semantic_volatile` alloca. This function-level answer is ONLY
+/// for the straight-line transforms that have no loop scope to judge
+/// (fixed-distance SLP, the generator-map rewrite); loop vectorization
+/// decisions use `loop_touches_volatile` instead.
 fn func_has_volatile_access(func: &IrFunction) -> bool {
     volatile_access_block_flags(func).iter().any(|&f| f)
 }

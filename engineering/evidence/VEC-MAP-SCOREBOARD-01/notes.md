@@ -12,16 +12,20 @@
   VM: LCCC/GCC paired median ratios 11.274 (`-O2`) and 10.935 (`-O3`), with
   95% bootstrap intervals that remain far above 1. This confirms the gap on
   the reconstructed source, not the unavailable historical source.
-- Selected candidate scope: a single-comparison dynamic guarded store uses a
-  masked vector body, an exact guard-preserving scalar tail, and existing
-  runtime dependence versioning. Dynamic short-circuit guards, constant
-  non-width-divisible trips, and unsupported mask element widths still
-  decline. The candidate passes the added memory-touch/alias pins and the
-  89-test map regression filter.
-- Candidate `kcond_dynamic` median LCCC/GCC ratios are 0.874 (`-O2`) and
+- The recorded candidate scope was a single-comparison dynamic guarded store
+  with a masked vector body, exact guard-preserving scalar tail, and existing
+  runtime dependence versioning. Its measurements and the 89-test map
+  regression result apply to that recorded source hash; they do not validate
+  the later expanded current branch.
+- The current branch additionally admits dynamic `&&`/`||` guard chains with
+  path-masked condition loads and an exact scalar CFG tail, constant odd trips,
+  stricter direct-global extent proofs, and explicit volatile-access fallbacks.
+  Those paths have regression pins but no new scoreboard timing in this
+  directory.
+- The measured `kcond_dynamic` median LCCC/GCC ratios are 0.874 (`-O2`) and
   0.902 (`-O3`); see `candidate.json`, `candidate-measurements.json`, and
   `candidate-assembly/`. The remaining `ksel_ch` slowdown is a separate
-  question and was not included in this candidate scope.
+  question and was not included in those measurements.
 - `baseline.json` and its `assembly/` are the pre-candidate measurement.
   `candidate-measurements.json` and `candidate-assembly/` are deliberately
   separate so reproduction never overwrites the baseline evidence.

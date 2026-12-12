@@ -22,6 +22,7 @@ compiler and pins the lane-dilated touch-set contract end to end:
 Exit status 0 and the final "ok condstore" line mean every pin held.
 """
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -39,8 +40,6 @@ def run(cmd, **kw):
 
 def symbol_body(disasm: str, symbol: str) -> str:
     """Return one symbol's disassembly body, or an empty string if absent."""
-    import re
-
     m = re.search(rf"^[0-9a-f]+ <{re.escape(symbol)}>:\n(.*?)(?=^[0-9a-f]+ <)", disasm, re.M | re.S)
     return m.group(1) if m else ""
 
@@ -164,10 +163,12 @@ def main() -> int:
                 print(f"FAIL: missing volatile regression kernel {kernel}")
                 return 1
             count = body.count("maskmov")
-            if count:
+            packed_compare = re.search(r"\bv?cmp[a-z]*p[sd]\b", body)
+            if count or packed_compare:
                 print(
                     f"FAIL: {kernel} widened an explicitly volatile access "
-                    f"to masked memory ({count} instructions)"
+                    f"to packed code (maskmov count={count}, "
+                    f"packed compare={bool(packed_compare)})"
                 )
                 return 1
         print("ok explicit volatile load/store loops stay scalar")
