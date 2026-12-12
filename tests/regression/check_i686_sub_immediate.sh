@@ -38,6 +38,29 @@ __attribute__((noinline,noipa)) unsigned s_addmin(unsigned x){return x+0x7ffffff
 __attribute__((noinline,noipa)) unsigned s_submin(unsigned x){return x-0x80000001u;}
 __attribute__((noinline,noipa)) unsigned s_subbig(unsigned x){return x-0xfffffff0u;}
 __attribute__((noinline,noipa)) unsigned s_sub0(unsigned x){return x-0u;}
+/* REGISTER right operands. The immediate-only shapes above cannot reach the
+ * 3-operand LEA arms, and that blind spot is exactly how two wrong-bits
+ * rewrites got through review: `leal (%a,%b)` and `leal i(%b)` both ADD, so
+ * a `Sub` that had already negated its right operand must never take them.
+ * These four pin the reg+reg and imm-reg arms in both directions. */
+__attribute__((noinline,noipa)) unsigned r_sub(unsigned a, unsigned b){return a-b;}
+__attribute__((noinline,noipa)) unsigned r_add(unsigned a, unsigned b){return a+b;}
+/* Two parameters so the second arrives in a register (or is forced there),
+ * which is the only way the imm-reg LEA arm is even reachable. */
+__attribute__((noinline,noipa)) unsigned r_immsub(unsigned z, unsigned a){return 3u-a+z*0u;}
+__attribute__((noinline,noipa)) unsigned r_immsub2(unsigned a, unsigned b){return (3u-a)+b;}
+/* Three live parameters force the allocator to put BOTH operands of `a-b` in
+ * registers with a destination distinct from either -- the only shape that
+ * reaches the reg+reg 3-operand LEA arm, which is where the `Sub` sign was
+ * dropped. */
+__attribute__((noinline,noipa)) unsigned r_rr(unsigned a, unsigned b, unsigned c){return (a-b)+c;}
+/* The exact shape that miscompiled `wrapv_byte_address.c`: a loop index scaled
+ * and then subtracted FROM A CONSTANT, `3 - i*4`. Here the right operand is
+ * already in a register, so this reaches the imm-reg LEA arm. */
+__attribute__((noinline,noipa)) int r_imm_minus_reg(const char *p, int start, int end) {
+    int sum = 0; for (int i = start; i < end; i++) sum += *(p - (3 - i*4)); return sum;
+}
+__attribute__((noinline,noipa)) unsigned r_immadd(unsigned a){return 3u+a;}
 C
 
 # ---- 1. Values are exact at the boundaries --------------------------------
@@ -96,6 +119,48 @@ else
     echo "note: -m32 -S unavailable; assembly half skipped" >&2
 fi
 
+# ---- 2b. A register right operand must keep its SIGN ------------------------
+# `leal` cannot negate, so a reg-reg or imm-reg `Sub` must fall back to
+# `movl; subl`. A LEA appearing in a pure subtraction body is the bug.
+if [ -f "$tmp/t.s" ]; then
+    for f in r_sub r_immsub r_immsub2 r_rr; do
+        text=$(body "$f")
+        if grep -qE '^[[:space:]]+lea[lw]' <<<"$text"; then
+            echo "$f: a subtraction was folded into a LEA (LEA only ADDs):" >&2
+            printf '%s\n' "$text" >&2
+            exit 1
+        fi
+    done
+    # The imm-reg LEA must never appear in `3 - x`: `leal 3(%x)` is `3 + x`.
+    text=$(body r_imm_minus_reg)
+    if grep -qE '^[[:space:]]+leal[[:space:]]+[0-9-]+\(%' <<<"$text"; then
+        echo "r_imm_minus_reg: \`c - x\` was folded into \`leal c(%x)\` (adds, not subtracts):" >&2
+        printf '%s\n' "$text" >&2
+        exit 1
+    fi
+    # ...and the sign must survive: a subtraction must emit an actual `subl`
+    # (the source may be a register OR the stack slot the parameter lives in,
+    # so match any `subl <operand>, %eax`), and never `addl` of the operands.
+    for f in r_sub r_immsub; do
+        text=$(body "$f")
+        if ! grep -qE '^[[:space:]]+subl[[:space:]]+[^,]+, *%eax' <<<"$text"; then
+            echo "$f: expected a two-address subl for the subtraction:" >&2
+            printf '%s\n' "$text" >&2
+            exit 1
+        fi
+        if grep -qE '^[[:space:]]+leal[[:space:]]+\(%' <<<"$text"; then
+            echo "$f: a subtraction was folded into a reg+reg LEA (LEA only ADDs):" >&2
+            printf '%s\n' "$text" >&2
+            exit 1
+        fi
+        if grep -qE '^[[:space:]]+addl[[:space:]]+%' <<<"$text"; then
+            echo "$f: a subtraction was emitted as a register add:" >&2
+            printf '%s\n' "$text" >&2
+            exit 1
+        fi
+    done
+fi
+
 # ---- 3. The rewrite is exact at runtime -----------------------------------
 # Runs on the host: the same folding code mirrors the accumulator path for the
 # 64-bit target, so an arithmetic error in the negation shows up here too.
@@ -105,12 +170,26 @@ cat >"$tmp/r.c" <<'C'
 static unsigned sub5(unsigned x){return x-5u;}
 static unsigned add5(unsigned x){return x+5u;}
 static unsigned submin(unsigned x){return x-0x80000000u;}
+static unsigned immsub(unsigned z,unsigned x){return 3u-x+z*0u;}
+static unsigned immsub2(unsigned x,unsigned b){return (3u-x)+b;}
+static unsigned rsub3(unsigned a,unsigned b,unsigned c){return (a-b)+c;}
+static int immminus(const char *p,int s,int e){int t=0;for(int i=s;i<e;i++)t+=*(p-(3-i*4));return t;}
+static unsigned rsub(unsigned a,unsigned b){return a-b;}
+
 int main(void){
     unsigned xs[]={0u,1u,5u,0x7fffffffu,0x80000000u,0xffffffffu,0xdeadbeefu};
     for(unsigned i=0;i<sizeof xs/sizeof *xs;i++){
         if(sub5(xs[i])!=xs[i]-5u) return 1;
         if(add5(xs[i])!=xs[i]+5u) return 2;
         if(submin(xs[i])!=xs[i]-0x80000000u) return 3;
+        if(immsub(0,xs[i])!=3u-xs[i]) return 5;
+        if(immsub2(xs[i],7u)!=(3u-xs[i])+7u) return 8;
+        if(rsub3(xs[i],3u,7u)!=(xs[i]-3u)+7u) return 9;
+        if(rsub3(3u,xs[i],7u)!=(3u-xs[i])+7u) return 10;
+    { char b[64]; for(int i=0;i<64;i++)b[i]=(char)(i+1);
+      if(immminus(b+3,1073741824,1073741828)!=28) return 11; }
+        if(rsub(xs[i],3u)!=xs[i]-3u) return 6;
+        if(rsub(3u,xs[i])!=3u-xs[i]) return 7;
     }
     /* -INT64_MIN stays INT64_MIN mod 2^64: checked_neg would wrongly reject it */
     { long long m=LLONG_MIN; if((unsigned long long)(0-m)!=(unsigned long long)m) return 4; }

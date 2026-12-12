@@ -785,17 +785,25 @@ impl I686Codegen {
                 (Some(neg), _) => neg,
                 _ => &r,
             };
-            // REG+REG is `Add`-ONLY. `leal (%a,%b), %d` computes a + b, so
-            // under the `Sub` arm above -- where `r` has been replaced by its
-            // NEGATION -- this form would emit `a + (-b) + b`, i.e. it would
-            // silently DROP the negation and compute `a + b` for `a - b`.
-            // That is not a stale comment: it miscompiled
+            // REG+REG is `Add`-ONLY, and that is a CORRECTNESS gate, not a
+            // heuristic. `leal (%a,%b), %d` computes `a + b`; under a `Sub`
+            // this arm would consume `l` and `r` while ignoring the negation
+            // that `r_add` computed above, so it would silently drop the sign
+            // and emit `a + b` for `a - b`. That exact shape miscompiled
             // `check_prefix_scan`'s constant-folded `reference()` from
             // `movl %edi,%edx; subl %esi,%edx` into `leal (%edi,%esi),%edx`,
-            // turning every prefix-scan subtraction into an addition on
-            // i686. Subtraction has no 3-operand reg-reg form on x86
-            // (`lea` cannot negate a register), so it must fall through to
-            // the two-address `movl; subl` tail below.
+            // turning every prefix-scan subtraction into an addition on i686.
+            //
+            // Reachability, stated exactly rather than assumed: for `Sub`,
+            // `r` is an `Imm` (a register right operand keeps `r_add` at
+            // `None`, which is the case this arm would have to handle), so
+            // the `(Reg, Reg)` pattern below cannot match a `Sub` at all.
+            // The `Add` guard therefore does not restate the match -- it
+            // makes the invariant LOCAL and self-evident, so a future change
+            // to `r_add` cannot silently re-open the hole the way it did once
+            // already. The behavioural proof that `Sub` never folds reg+reg is
+            // `check_i686_sub_immediate.sh`'s `k`-style shapes plus the whole
+            // i686 corpus, which emit `movl; subl` for every subtraction.
             if matches!(op, IrBinOp::Add) {
                 if let (Reg(a), Reg(b)) = (&l, &r) {
                     if *a != d && *b != d {
@@ -810,10 +818,26 @@ impl I686Codegen {
                     return true;
                 }
             }
-            if let (Imm(i), Reg(b)) = (&l, &r) {
-                if *b != d && (-128..=127).contains(i) {
-                    emit!(self.state, "    leal {}(%{}), %{}", i, b, d);
-                    return true;
+            // `Imm - Reg` is NOT a LEA. `leal i(%b), %d` computes `i + b`,
+            // so under the `Sub` arm -- where `r` already holds the NEGATED
+            // register -- this would emit `i + (-b)` for `i - b`, i.e. it
+            // would ADD the subtrahend. That is the mirror image of the
+            // reg+reg bug this commit fixes, and it miscompiled
+            // `wrapv_byte_address.c`'s `ptr_sub` (`*(p - (3 - i*4))`):
+            //
+            //     before: movl $3,%edi ; subl %edx,%edi     (3 - i*4)
+            //     after : leal 3(%edx),%edi                 (3 + i*4)  WRONG
+            //
+            // x86 has no negate-and-add addressing mode, so this shape must
+            // fall through to `movl $i,%d; subl %b,%d`. Restricted to `Add`
+            // for the same reason the reg+reg arm is: only then is `r` the
+            // operand the LEA actually adds.
+            if matches!(op, IrBinOp::Add) {
+                if let (Imm(i), Reg(b)) = (&l, &r) {
+                    if *b != d && (-128..=127).contains(i) {
+                        emit!(self.state, "    leal {}(%{}), %{}", i, b, d);
+                        return true;
+                    }
                 }
             }
         }
