@@ -849,6 +849,61 @@ fn factor_mul_add(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option<
     ])
 }
 
+/// `(x >>u w-1) | 1` -> `1`, for any width `w`.
+///
+/// The shift moves the sign bit into bit 0, and the OR then forces that bit
+/// set — so the result is the constant `1` regardless of `x`. (The
+/// all-ones-broadcast spelling of the same value, `(x >>s w-1) | 1`, is `-1`
+/// and is a different identity; only `LShr` is accepted here.)
+///
+/// This is the boolean "is `x` non-negative, as a 0/1 value" idiom and shows up
+/// in overflow checks written as `(x >> 31) | 1`. Constant-folding it removes
+/// the whole shift.
+fn lshr_top_bit_or_one(inst: &Instruction, cx: &Context<'_>) -> Option<Vec<Instruction>> {
+    let Instruction::BinOp {
+        dest,
+        op: IrBinOp::Or,
+        lhs,
+        rhs,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !matches!(ty, IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64) {
+        return None;
+    }
+    let width = ty.size() as i64 * 8;
+    // `Or` commutes.
+    for (shift_v, one) in [(lhs, rhs), (rhs, lhs)] {
+        if !matches!(one, Operand::Const(c) if c.to_i128() == Some(1)) {
+            continue;
+        }
+        let Operand::Value(shift_id) = shift_v else {
+            continue;
+        };
+        let Some(Instruction::BinOp {
+            op: IrBinOp::LShr,
+            lhs: Operand::Value(_),
+            rhs: Operand::Const(c),
+            ty: shr_ty,
+            ..
+        }) = cx.def(Operand::Value(*shift_id))
+        else {
+            continue;
+        };
+        if *shr_ty != *ty {
+            continue;
+        }
+        // `w - 1`: the only shift that lands the sign bit in bit 0.
+        if c.to_i128() != Some((width - 1) as i128) {
+            continue;
+        }
+        return Some(copy(*dest, constant(1, *ty)));
+    }
+    None
+}
+
 /// Re-express one wide ring operand at the truncating width `to_ty`.
 ///
 /// An operand that is a widening `Cast` from `to_ty` collapses to its own
@@ -1081,6 +1136,7 @@ pub(super) fn fold(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option
             .or_else(|| boolean_multiply(inst, cx, &budget))
             .or_else(|| add_sub_low_bit_mask(inst, cx, fresh))
             .or_else(|| factor_mul_add(inst, cx, fresh))
+            .or_else(|| lshr_top_bit_or_one(inst, cx))
             .or_else(|| lowest_set_bit_sub(inst, cx, fresh)),
         _ => saturated_bound(inst, cx, &budget),
     }

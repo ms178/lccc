@@ -2056,3 +2056,65 @@ fn factor_mul_add_rejects_multi_use_multiply() {
     assert!(rewrite(&source, Some(Value(4))).is_none());
     assert!(rewrite(&source, None).is_some());
 }
+
+/// `(x >>u w-1) | 1` is the constant 1 at every width, in both Or operand
+/// orders; the signed-broadcast spelling (`>>s`) is `-1` and must be refused.
+#[test]
+fn lshr_top_bit_or_one_folds_to_constant_and_rejects_signed_shift() {
+    for ty in [IrType::U8, IrType::U16, IrType::U32, IrType::U64] {
+        let width = ty.size() as i64 * 8;
+        let top = Operand::Const(IrConst::from_i64(width - 1, ty));
+        // Unsigned shift: folds to the constant 1.
+        for swap in [false, true] {
+            let shr = bin(Value(3), IrBinOp::LShr, Operand::Value(Value(1)), top, ty);
+            let one = Operand::Const(IrConst::from_i64(1, ty));
+            let or = bin(
+                Value(4),
+                IrBinOp::Or,
+                if swap { one } else { Operand::Value(Value(3)) },
+                if swap { Operand::Value(Value(3)) } else { one },
+                ty,
+            );
+            let replacement = rewrite(&[shr, or], None).expect("top-bit OR identity");
+            assert!(
+                matches!(
+                    replacement.as_slice(),
+                    [Instruction::Copy {
+                        dest: Value(4),
+                        src: Operand::Const(c)
+                    }] if c.to_i128() == Some(1)
+                ),
+                "{ty:?}: expected a constant 1 copy, got {replacement:?}"
+            );
+        }
+        // Arithmetic shift keeps the sign broadcast; `-1 | 1` is `-1`, not 1.
+        let shr = bin(Value(3), IrBinOp::AShr, Operand::Value(Value(1)), top, ty);
+        let or = bin(
+            Value(4),
+            IrBinOp::Or,
+            Operand::Value(Value(3)),
+            Operand::Const(IrConst::from_i64(1, ty)),
+            ty,
+        );
+        assert!(rewrite(&[shr, or], None).is_none(), "{ty:?} AShr");
+        // Any shift other than w-1 leaves more than the low bit in play.
+        let shr = bin(
+            Value(3),
+            IrBinOp::LShr,
+            Operand::Value(Value(1)),
+            Operand::Const(IrConst::from_i64(width - 2, ty)),
+            ty,
+        );
+        let or = bin(
+            Value(4),
+            IrBinOp::Or,
+            Operand::Value(Value(3)),
+            Operand::Const(IrConst::from_i64(1, ty)),
+            ty,
+        );
+        assert!(
+            rewrite(&[shr, or], None).is_none(),
+            "{ty:?} shift {width}-2"
+        );
+    }
+}
