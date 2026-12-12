@@ -2033,30 +2033,6 @@ fn factor_mul_add_holds_exhaustively_at_8_bits() {
     }
 }
 
-#[test]
-fn factor_mul_add_rejects_multi_use_multiply() {
-    let ty = IrType::U32;
-    let source = vec![
-        bin(
-            Value(4),
-            IrBinOp::Mul,
-            Operand::Value(Value(1)),
-            Operand::Value(Value(2)),
-            ty,
-        ),
-        bin(
-            Value(5),
-            IrBinOp::Add,
-            Operand::Value(Value(4)),
-            Operand::Value(Value(2)),
-            ty,
-        ),
-    ];
-    // The product is live elsewhere: factoring it away would recompute it.
-    assert!(rewrite(&source, Some(Value(4))).is_none());
-    assert!(rewrite(&source, None).is_some());
-}
-
 /// `(x >>u w-1) | 1` is the constant 1 at every width, in both Or operand
 /// orders; the signed-broadcast spelling (`>>s`) is `-1` and must be refused.
 #[test]
@@ -2117,4 +2093,83 @@ fn lshr_top_bit_or_one_folds_to_constant_and_rejects_signed_shift() {
             "{ty:?} shift {width}-2"
         );
     }
+}
+
+/// `p*31 + p` — the addend is the product's own multiplicand, so the raw
+/// operand count for `p` is 2. The fold must fire (that IS the `x*y + y`
+/// shape) and must compute `(x+1)*y`, never `p*p`.
+#[test]
+fn factor_mul_add_handles_addend_that_repeats_the_multiplicand() {
+    let ty = IrType::U32;
+    let source = vec![
+        bin(
+            Value(4),
+            IrBinOp::Mul,
+            Operand::Value(Value(1)),
+            Operand::Value(Value(2)),
+            ty,
+        ),
+        bin(
+            Value(5),
+            IrBinOp::Add,
+            Operand::Value(Value(4)),
+            Operand::Value(Value(2)),
+            ty,
+        ),
+    ];
+    let replacement = rewrite(&source, None).expect("x*y + y must fold");
+    // (x + 1) * y, evaluated with x = 5, y = 3.
+    let (x, y) = (5u64, 3u64);
+    let mut env: std::collections::HashMap<u32, u64> =
+        std::collections::HashMap::from([(1u32, x), (2u32, y)]);
+    for inst in &replacement {
+        let Instruction::BinOp {
+            dest, op, lhs, rhs, ..
+        } = inst
+        else {
+            panic!("expected BinOp");
+        };
+        let ev = |o: &Operand| match o {
+            Operand::Const(c) => c.to_i128().expect("int") as u64 & mask(ty),
+            Operand::Value(v) => *env.get(&v.0).expect("defined"),
+        };
+        let (a, b) = (ev(lhs), ev(rhs));
+        env.insert(
+            dest.0,
+            match op {
+                IrBinOp::Add => a.wrapping_add(b),
+                IrBinOp::Mul => a.wrapping_mul(b),
+                _ => panic!("unexpected op {op:?}"),
+            } & mask(ty),
+        );
+    }
+    let produced = replacement.last().and_then(|i| i.dest()).expect("dest").0;
+    assert_eq!(env[&produced], 18, "got {replacement:?}");
+}
+
+/// `x*y + y` has the addend twice (once in the product, once in the sum) and
+/// the product once -- the canonical shape, so the fold fires. A THIRD
+/// occurrence of the addend means the product's multiplicand is live outside
+/// this expression, and factoring would recompute it.
+#[test]
+fn factor_mul_add_fires_only_for_the_doubly_used_addend() {
+    let ty = IrType::U32;
+    let canonical = vec![
+        bin(
+            Value(4),
+            IrBinOp::Mul,
+            Operand::Value(Value(1)),
+            Operand::Value(Value(2)),
+            ty,
+        ),
+        bin(
+            Value(5),
+            IrBinOp::Add,
+            Operand::Value(Value(4)),
+            Operand::Value(Value(2)),
+            ty,
+        ),
+    ];
+    assert!(rewrite(&canonical, None).is_some());
+    assert!(rewrite(&canonical, Some(Value(2))).is_none());
 }

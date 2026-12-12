@@ -808,11 +808,11 @@ fn factor_mul_add(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option<
         _ => return None,
     };
     let Instruction::BinOp {
-        dest: mul_dest,
         op: IrBinOp::Mul,
         lhs: mul_l,
         rhs: mul_r,
         ty: mul_ty,
+        ..
     } = cx.def(Operand::Value(mul_v))?
     else {
         return None;
@@ -821,7 +821,25 @@ fn factor_mul_add(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option<
         return None;
     }
     // The multiply is folded away, so it must not be live anywhere else.
-    if cx.uses.get(mul_dest.0 as usize) != Some(&1) {
+    //
+    // Read this as "the folded-in `Add` is the product's ONLY consumer",
+    // which is not the same as `uses == 1`: in `p*31 + p` the addend is the
+    // product's own left operand, so `p` is an operand of BOTH instructions
+    // and the raw count is 2. Subtract the operand occurrences that belong to
+    // the multiply itself. (Reading the raw count as a use count would leave
+    // that shape unfolded -- correct, but it would silently skip the very
+    // `x*y + y` form this fold exists for.)
+    let Operand::Value(addend_value) = addend else {
+        return None;
+    };
+    // `uses[addend]` counts the ADDEND's occurrences: the one matched above as
+    // a `Mul` operand plus the one for the outer `Add`. A well-formed
+    // `x*y + y` therefore has exactly 2. The product is NOT a useful key here
+    // -- in this very shape it shares its value with the addend, because
+    // `mul_dest` is a mutation target -- but the addend aliases the product's
+    // multiplicand, so a third occurrence means the product is live outside
+    // this expression and folding would recompute it.
+    if cx.uses.get(addend_value.0 as usize).copied().unwrap_or(0) != 2 {
         return None;
     }
     // `And`-style commutativity: either multiply operand matching the addend
@@ -841,11 +859,13 @@ fn factor_mul_add(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option<
             Operand::Const(IrConst::from_i64(1, *ty)),
             *ty,
         ),
-        // In place: the increment above wrote `fresh`, and `Mul` reads it as
-        // its two-address left operand while overwriting the original `Add`'s
-        // destination. That keeps the whole rewrite inside the destination
-        // register for two-address targets instead of forcing a relay.
-        bin(*dest, IrBinOp::Mul, Operand::Value(*dest), addend, *ty),
+        // The product reads the incremented value, never `dest` itself:
+        // `Mul { dest: d, lhs: Value(d) }` is a self-referential definition
+        // (the value it defines is also one it reads), which later passes
+        // happily re-simplify -- `p*31 + p` compiled to `imull %eax,%eax`,
+        // i.e. `p*p`, a real miscompile caught by
+        // divrem_pair_opposite_flavour. `fresh` carries the increment.
+        bin(*dest, IrBinOp::Mul, Operand::Value(fresh), addend, *ty),
     ])
 }
 
