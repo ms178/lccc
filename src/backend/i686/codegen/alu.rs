@@ -755,7 +755,36 @@ impl I686Codegen {
         // ── 3-operand LEA add: dest = reg + reg / reg + imm ──
         // `leal (%a,%b),%d` (3 bytes) beats `movl %a,%d; addl %b,%d` (4+),
         // and `leal imm(%a),%d` (3 bytes) beats `movl %a,%d; addl $imm,%d`.
-        if op == IrBinOp::Add {
+        //
+        // `Sub` is the same instruction here. `addl $-k, %d` and `subl $k, %d`
+        // write the same bits (mod 2^32) and set every flag identically, so a
+        // constant-subtract IS a constant-add: `leal -k(%a), %d` is a 3-byte
+        // non-destructive form with no borrow chain to model. Without this arm
+        // `x - 5` first moved x into the destination (`movl %edx,%eax;
+        // subl $5,%eax`) while `x + 5` did not (`leal 5(%eax),%eax`) -- the
+        // SAME arithmetic cost 3 instructions one way and 2 the other purely
+        // because of the operator spelling. RISC-V already canonicalises this
+        // way (`(Sub, k) if fits(-k) => ("addi", -k)`); this is the i686
+        // equivalent.
+        //
+        // The negation is `wrapping_neg`, not `checked_neg`: `Sub` is
+        // subtraction mod 2^32, so `x - i64::MIN` negates to `i64::MIN` again
+        // and must not be rejected. The `-128..=127` displacement test below
+        // still decides encodability, so a constant whose negation is only
+        // representable as a full 32-bit immediate misses this arm and falls
+        // through to `subl $imm`, exactly as before. Deliberately NOT extended
+        // to the reg-reg case: `leal (%d,%a),%d` is not legal LEA (the
+        // destination must differ from the base of a scaled term), and
+        // commutativity does not apply to subtraction.
+        let r_add = match (&op, &r) {
+            (IrBinOp::Sub, Imm(i)) => Some(Imm(i.wrapping_neg())),
+            _ => None,
+        };
+        if matches!(op, IrBinOp::Add | IrBinOp::Sub) {
+            let r = match (&r_add, op) {
+                (Some(neg), _) => neg,
+                _ => &r,
+            };
             if let (Reg(a), Reg(b)) = (&l, &r) {
                 if *a != d && *b != d {
                     emit!(self.state, "    leal (%{}, %{}), %{}", a, b, d);
@@ -889,7 +918,24 @@ impl I686Codegen {
         }
         if rhs_is_d {
             if !commutative {
-                return false; // sub with dest as rhs: needs a temp.
+                // `x - d` in place: only legal for a CONSTANT rhs, where
+                // `subl $k, %d` is the same instruction as `addl $-k, %d` and
+                // needs no temp. (A register rhs here really does need one.)
+                // Without this the dest-already-holds-x case fell all the way
+                // back to the accumulator path and reloaded x, so `x - 5`
+                // could cost a redundant copy even though the value was
+                // already sitting in the destination.
+                if let Imm(i) = r {
+                    emit!(
+                        self.state,
+                        "    {}l ${}, %{}",
+                        alu_mnemonic(IrBinOp::Add),
+                        i.wrapping_neg(),
+                        d
+                    );
+                    return true;
+                }
+                return false;
             }
             // dest op= lhs (commutative).
             emit!(self.state, "    {} {}, %{}", mnem, rhs_str(&l), d);
@@ -1034,6 +1080,39 @@ impl I686Codegen {
         ) {
             if let Some(imm) = Self::const_as_imm32(rhs) {
                 self.operand_to_eax(lhs);
+                // ── `Sub` by a constant IS `Add` by its negation ──
+                // `addl $-k, %eax` and `subl $k, %eax` write the same bits
+                // (mod 2^32) and set every flag identically, so emitting the
+                // negated immediate is exact, not an approximation. It buys
+                // the commutative operand forms below: the memory-source `c`
+                // operand of `x - c` and the LEA fold both key off `Add`, and
+                // the same canonicalisation is what RISC-V already does at
+                // its immediate-select (`(Sub, k) if fits(-k) => ("addi",
+                // -k)`).
+                //
+                // `wrapping_neg` is required: `Sub` is subtraction mod 2^32,
+                // so `x - i64::MIN` negates back to `i64::MIN` and must not
+                // be rejected. Encodability is still `const_as_imm32`'s call
+                // on the RESULT, so a constant whose negation is not a
+                // valid 32-bit immediate simply misses the fast path and
+                // falls through unchanged.
+                // No re-check on the negated value is needed: `imm` already
+                // passed `const_as_imm32` as a 32-bit pattern, and negation
+                // is a bit operation on that same 32-bit pattern
+                // (`wrapping_neg` of a value in `i32::MIN..=u32::MAX`
+                // truncated to 32 bits stays inside it), so the result is
+                // encodable exactly when the original was.
+                //
+                // The one value that leaves the i32 print range is
+                // `i32::MIN`, whose negation is `+2147483648`. Re-normalise
+                // through `u32` so the assembly says `$-2147483648` like
+                // every other site: same 4-byte immediate field (0x80000000),
+                // just the conventional spelling instead of an unsigned
+                // literal that reads like it overflowed.
+                let (op, imm) = match op {
+                    IrBinOp::Sub => (IrBinOp::Add, (imm.wrapping_neg() as u32 as i32) as i64),
+                    o => (o, imm),
+                };
                 let mnem = alu_mnemonic(op);
                 emit!(self.state, "    {}l ${}, %eax", mnem, imm);
                 self.state.reg_cache.invalidate_acc();
