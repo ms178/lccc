@@ -1511,6 +1511,9 @@ impl X86Codegen {
             return;
         }
         if !self.pending_vec_store_consumed_by(op, args) {
+            if self.preserve_pending_select_mask_across_compare(op, args) {
+                return;
+            }
             self.flush_pending_vec_store_impl();
         }
     }
@@ -3812,6 +3815,12 @@ impl X86Codegen {
                 // module (the maskmov emitter census rule — new emit arms
                 // delegate rather than growing this match's body).
                 self.emit_avx_sel_maskload(op, dest, args);
+            }
+            IntrinsicOp::SelMaskLoad3Ps256
+            | IntrinsicOp::SelMaskLoad3Pd256
+            | IntrinsicOp::SelMaskLoad3D256
+            | IntrinsicOp::SelMaskLoad3Q256 => {
+                self.emit_avx_sel_maskload3(op, dest, args);
             }
             IntrinsicOp::SelMaskStorePs256
             | IntrinsicOp::SelMaskStorePd256
@@ -12546,7 +12555,14 @@ impl X86Codegen {
                 self.materialize_pending_memfold();
             }
         }
-        self.state.invalidate_vec_peephole();
+        // This emitter writes only the reserved scratch pair and its own
+        // destination home. Retire those banks precisely so a live nested
+        // select mask parked in another YMM bank survives the intervening
+        // compare; a blanket invalidation would force it back to its stack
+        // slot (or make an unwritten deferred slot look usable).
+        self.state.invalidate_vec_scratch_peephole();
+        self.state.vec_evict_bank("ymm0");
+        self.state.vec_evict_bank("ymm1");
         let rhs = match self.vec_home_256(&args[1]) {
             Some(reg) => reg,
             None => {
@@ -12710,7 +12726,12 @@ impl X86Codegen {
             IntCmpLane::Word => ("w", 0x8000_8000u64, 4u8, Some(("vpminsw", "vpminuw"))),
             IntCmpLane::Qword => ("q", 0x8000_0000_0000_0000u64, 8u8, None),
         };
-        self.state.invalidate_vec_peephole();
+        // AVX2 writes only scratch/destination; keep parked YMM predicates live.
+        if avx2 {
+            self.state.invalidate_vec_scratch_peephole();
+        } else {
+            self.state.invalidate_vec_peephole();
+        }
         // VEX three-operand spellings shared by the 256-bit all-homed path
         // and the VEX.128 path.  x86 provides only `pcmpeq` and `pcmpgt`
         // (plus packed min below the qword width), so the predicate

@@ -2119,6 +2119,12 @@ fn is_vec_ssa_producer(op: &crate::ir::intrinsics::IntrinsicOp) -> bool {
             | O::VecBlendvF32x4
             | O::VecBlendvF64x4
             | O::VecBlendvF64x2
+            // The fused three-way masked-load result is a vector SSA value;
+            // its common single use is the immediately following VecStore.
+            | O::SelMaskLoad3Ps256
+            | O::SelMaskLoad3Pd256
+            | O::SelMaskLoad3D256
+            | O::SelMaskLoad3Q256
             // Integer map lane ops: their results are SSA temporaries that
             // live in the SIMD scratch pair until the adjacent VecStore —
             // without this they miss the deferred-store contract and
@@ -2507,13 +2513,12 @@ pub(crate) fn memfold_consumer_madd_256(op: &crate::ir::intrinsics::IntrinsicOp)
     )
 }
 
-/// Three-operand vector consumers (packed FP compare / lane-mask select)
-/// whose emitters resolve the rhs/mask (argument positions 1 and 2)
-/// through the register cache — a deferred value still held in the scratch
-/// register is consumed in place (moved aside when the later load needs
-/// that register), never re-read from a possibly-stale slot.  Both the AVX
-/// and the SSE2-baseline emitters share this contract, so a deferred def
-/// of any of their operands keeps its store pending safely.
+/// Cache-aware vector consumers whose emitters resolve deferred operands
+/// through the register cache rather than reading a possibly-stale slot.
+/// Packed compare/blend consumers use arguments 1/2; the fused three-way
+/// masked-load consumer uses its two predicate arguments (0/1). For these
+/// ops a deferred value is either consumed in place or moved to a live YMM
+/// bank before the emitter clobbers the scratch pair.
 pub(crate) fn is_cache_aware_3op(op: &crate::ir::intrinsics::IntrinsicOp) -> bool {
     use crate::ir::intrinsics::IntrinsicOp as O;
     matches!(
@@ -2549,6 +2554,12 @@ pub(crate) fn is_cache_aware_3op(op: &crate::ir::intrinsics::IntrinsicOp) -> boo
             | O::VecBlendvI8x16
             | O::VecBlendvI16x16
             | O::VecBlendvI16x8
+            // The fused nested-select op resolves both compare-mask inputs
+            // through `avx_load_arg_to` before using its reserved scratch pair.
+            | O::SelMaskLoad3Ps256
+            | O::SelMaskLoad3Pd256
+            | O::SelMaskLoad3D256
+            | O::SelMaskLoad3Q256
     )
 }
 
@@ -3261,6 +3272,27 @@ pub(super) fn compute_vector_dying_values(func: &IrFunction) -> FxHashSet<u32> {
     result
 }
 
+fn is_256bit_vector_compare(op: &crate::ir::intrinsics::IntrinsicOp) -> bool {
+    use crate::ir::intrinsics::IntrinsicOp as O;
+    matches!(
+        op,
+        O::VecCmpF32x8
+            | O::VecCmpF64x4
+            | O::VecCmpI32x8
+            | O::VecCmpI64x4
+            | O::VecCmpI8x32
+            | O::VecCmpI16x16
+    )
+}
+
+fn is_threeway_maskload(op: &crate::ir::intrinsics::IntrinsicOp) -> bool {
+    use crate::ir::intrinsics::IntrinsicOp as O;
+    matches!(
+        op,
+        O::SelMaskLoad3Ps256 | O::SelMaskLoad3Pd256 | O::SelMaskLoad3D256 | O::SelMaskLoad3Q256
+    )
+}
+
 pub(super) fn compute_vector_defer_values(
     func: &IrFunction,
     memfold_values: &FxHashSet<u32>,
@@ -3329,10 +3361,12 @@ pub(super) fn compute_vector_defer_values(
         });
     }
 
-    // A deferred result lives only in an x86 SIMD scratch register until its
-    // consuming intrinsic. Do not carry it across an unrelated instruction
-    // that can use the same scratch registers. This is deliberately a
-    // whitelist: Copy has no type field and can be a vector/FP copy, while
+    // A deferred result normally lives only in an x86 SIMD scratch register
+    // until its consuming intrinsic. Do not carry it across an unrelated
+    // instruction that can use the same scratch registers. The one narrow
+    // exception for a nested three-way mask crossing a compare is handled
+    // below by explicitly parking it in a free YMM bank. This is deliberately
+    // a whitelist: Copy has no type field and can be a vector/FP copy, while
     // FP operations spill through xmm0/xmm1 under register pressure. Integer
     // address/arithmetic instructions and integer loads are safe to cross.
     // FP/vector loads are not: their generic lowering can use the same scratch
@@ -3445,6 +3479,11 @@ pub(super) fn compute_vector_defer_values(
                 break;
             }
 
+            let nested_maskload_consumer = matches!(
+                insts.get(u),
+                Some(Instruction::Intrinsic { op, .. }) if is_threeway_maskload(op)
+            );
+            let mut crossed_compare = false;
             let mut ok = true;
             for ik in &insts[(i + 1)..u] {
                 // A VLFOLD-elided 256-bit load never materialises: it is
@@ -3478,6 +3517,23 @@ pub(super) fn compute_vector_defer_values(
                         ..
                     }
                 ) {
+                    continue;
+                }
+                // A nested three-way select's first mask can span exactly
+                // one independent 256-bit compare. The x86 emitter parks
+                // that deferred mask in a free YMM bank before the compare,
+                // so its scratch writes cannot destroy the only copy. Keep
+                // this exception narrow: other intrinsics still force a
+                // materialized home, and a second intervening compare is not
+                // admitted by this analysis.
+                if nested_maskload_consumer
+                    && !crossed_compare
+                    && matches!(
+                        ik,
+                        Instruction::Intrinsic { op, .. } if is_256bit_vector_compare(op)
+                    )
+                {
+                    crossed_compare = true;
                     continue;
                 }
                 if is_vec_invalidator(ik) || matches!(ik, Instruction::Intrinsic { .. }) {
@@ -3609,6 +3665,148 @@ mod cfg_copy_coalesce_tests {
                 "{op:?} must flush a deferred store first"
             );
         }
+    }
+
+    #[test]
+    fn nested_select_mask_inputs_and_result_defer_only_at_safe_consumers() {
+        use crate::ir::intrinsics::IntrinsicOp as O;
+
+        let cmp = |dest, lhs, rhs| Instruction::Intrinsic {
+            dest: Some(Value(dest)),
+            op: O::VecCmpF32x8,
+            dest_ptr: None,
+            args: vec![
+                Operand::Value(Value(lhs)),
+                Operand::Value(Value(rhs)),
+                Operand::Const(IrConst::I32(1)),
+            ],
+        };
+        let fused = Instruction::Intrinsic {
+            dest: Some(Value(12)),
+            op: O::SelMaskLoad3Ps256,
+            dest_ptr: None,
+            args: vec![
+                Operand::Value(Value(10)),
+                Operand::Value(Value(11)),
+                Operand::Value(Value(20)),
+                Operand::Value(Value(21)),
+                Operand::Value(Value(22)),
+                Operand::Value(Value(23)),
+            ],
+        };
+        let store = Instruction::Intrinsic {
+            dest: None,
+            op: O::VecStoreF32x8,
+            dest_ptr: Some(Value(24)),
+            args: vec![
+                Operand::Value(Value(12)),
+                Operand::Value(Value(24)),
+                Operand::Value(Value(23)),
+            ],
+        };
+        let mut func = IrFunction::new(
+            "nested_select_defer".to_string(),
+            IrType::Void,
+            vec![],
+            false,
+        );
+        func.blocks.push(block(
+            0,
+            vec![cmp(10, 30, 31), cmp(11, 32, 33), fused, store],
+            Terminator::Return(None),
+        ));
+
+        let deferred = compute_vector_defer_values(&func, &FxHashSet::default());
+        assert!(
+            deferred.contains(&10),
+            "the outer predicate can cross one compare when its three-way consumer parks it"
+        );
+        assert!(
+            deferred.contains(&11),
+            "the last predicate is consumed from the cache by the fused mask-load"
+        );
+        assert!(
+            deferred.contains(&12),
+            "the fused result is consumed directly by the following vector store"
+        );
+        for op in [
+            O::SelMaskLoad3Ps256,
+            O::SelMaskLoad3Pd256,
+            O::SelMaskLoad3D256,
+            O::SelMaskLoad3Q256,
+        ] {
+            assert!(is_cache_aware_3op(&op), "{op:?}");
+        }
+    }
+
+    #[test]
+    fn nested_select_mask_deferral_does_not_cross_an_unrelated_intrinsic() {
+        use crate::ir::intrinsics::IntrinsicOp as O;
+
+        let cmp = |dest, lhs, rhs| Instruction::Intrinsic {
+            dest: Some(Value(dest)),
+            op: O::VecCmpF32x8,
+            dest_ptr: None,
+            args: vec![
+                Operand::Value(Value(lhs)),
+                Operand::Value(Value(rhs)),
+                Operand::Const(IrConst::I32(1)),
+            ],
+        };
+        let unrelated = Instruction::Intrinsic {
+            dest: Some(Value(13)),
+            op: O::VecAddF32x8,
+            dest_ptr: None,
+            args: vec![Operand::Value(Value(40)), Operand::Value(Value(41))],
+        };
+        let fused = Instruction::Intrinsic {
+            dest: Some(Value(12)),
+            op: O::SelMaskLoad3Ps256,
+            dest_ptr: None,
+            args: vec![
+                Operand::Value(Value(10)),
+                Operand::Value(Value(11)),
+                Operand::Value(Value(20)),
+                Operand::Value(Value(21)),
+                Operand::Value(Value(22)),
+                Operand::Value(Value(23)),
+            ],
+        };
+        let store = Instruction::Intrinsic {
+            dest: None,
+            op: O::VecStoreF32x8,
+            dest_ptr: Some(Value(24)),
+            args: vec![
+                Operand::Value(Value(12)),
+                Operand::Value(Value(24)),
+                Operand::Value(Value(23)),
+            ],
+        };
+        let mut func = IrFunction::new(
+            "nested_select_no_cross_unrelated".to_string(),
+            IrType::Void,
+            vec![],
+            false,
+        );
+        func.blocks.push(block(
+            0,
+            vec![cmp(10, 30, 31), unrelated, cmp(11, 32, 33), fused, store],
+            Terminator::Return(None),
+        ));
+
+        let deferred = compute_vector_defer_values(&func, &FxHashSet::default());
+        assert!(
+            !deferred.contains(&10),
+            "the outer mask must not cross an unrelated vector operation"
+        );
+        assert!(
+            deferred.contains(&11),
+            "the adjacent inner mask remains deferrable"
+        );
+        assert!(
+            deferred.contains(&12),
+            "the fused result remains deferrable to its store"
+        );
     }
 
     fn block(label: u32, instructions: Vec<Instruction>, terminator: Terminator) -> BasicBlock {
