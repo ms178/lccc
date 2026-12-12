@@ -3679,10 +3679,13 @@ impl X86Codegen {
             // memfold_consumer_128), so a pending fold before one is always
             // materialised.
             let width_matches = if pf.width == 16 {
-                cc::memfold_consumer_128(op).is_some() || cc::memfold_consumer_fma_128(op)
+                cc::memfold_consumer_128(op).is_some()
+                    || cc::memfold_consumer_fma_128(op)
+                    || cc::memfold_cmp_consumer_128(op)
             } else {
                 cc::memfold_consumer_256(op).is_some()
                     || cc::memfold_consumer_madd_256(op)
+                    || cc::memfold_cmp_consumer_256(op)
                     || matches!(op, IntrinsicOp::Cast256to128)
             };
             let consumes = args
@@ -12500,6 +12503,49 @@ impl X86Codegen {
             Operand::Const(c) => c.to_i64().unwrap_or(0),
             _ => unreachable!("{}: predicate must be a constant immediate", inst),
         };
+        // VLFOLD (memfold-FIRST, the emit_sse_binary_128 discipline): an
+        // elided single-use stream load becomes the compare's r/m operand —
+        // `vcmpps $imm, MEM, %src1, %dst` computes `src1 PRED MEM` and
+        // saves one instruction + one uop per packed compare (gcc's
+        // `vcmpltps cc(%rax)` shape).  The r/m slot is exactly the AT&T
+        // src2 position (the emitter's rhs = args[1]); args[0] (the reg
+        // field) may swap into the slot only for the symmetric EQ/NEQ
+        // immediates (vcmpps has no GT/GE immediates and the complement
+        // forms NLT/NLE are NaN-incorrect).
+        if let Some(pf) = self.state.pending_vec_memfold.clone() {
+            if pf.width == 32 {
+                let at1 = matches!(&args[1], Operand::Value(v) if v.0 == pf.val);
+                let at0 = matches!(&args[0], Operand::Value(v) if v.0 == pf.val);
+                if at0 && at1 {
+                    self.materialize_pending_memfold();
+                } else if at1 || (at0 && (imm == 0 || imm == 4)) {
+                    // The NON-folded operand streams through %ymm0 (the
+                    // destructive src1/dst scratch of the register form):
+                    // for `at1` that is the lhs, for the symmetric `at0`
+                    // swap it is the rhs — `src1 PRED MEM` then computes
+                    // `args[0] PRED args[1]` either way (EQ/NEQ are
+                    // symmetric, NaNs included).
+                    let other = if at1 { &args[0] } else { &args[1] };
+                    self.avx_load_arg(other);
+                    self.state.emit_fmt(format_args!(
+                        "    {} ${}, {}, %ymm0, %ymm0",
+                        inst, imm, pf.mem
+                    ));
+                    self.state.pending_vec_memfold = None;
+                    self.state.vec_last_store_reg = false;
+                    self.avx_store_dest(dest);
+                    return;
+                } else if at0 || at1 {
+                    self.materialize_pending_memfold();
+                }
+            } else if matches!(&args[0..2], [Operand::Value(a), Operand::Value(b)] if a.0 == pf.val || b.0 == pf.val)
+            {
+                // Foreign-width fold naming one of our operands: an
+                // unanalysed producer — materialise rather than read the
+                // never-written register.
+                self.materialize_pending_memfold();
+            }
+        }
         self.state.invalidate_vec_peephole();
         let rhs = match self.vec_home_256(&args[1]) {
             Some(reg) => reg,
@@ -12536,6 +12582,44 @@ impl X86Codegen {
         // through registers only, so no slot can be observed stale.
         self.state.invalidate_vec_peephole();
         if self.vex128() {
+            // VLFOLD (memfold-FIRST, the emit_sse_binary_128 discipline):
+            // an elided single-use 128-bit load becomes the compare's r/m
+            // operand (`vcmpps $imm, MEM, %src1, %src1`).  The r/m slot is
+            // exactly the AT&T src2 position (the emitter's rhs = args[1]);
+            // args[0] (the reg field) may swap into the slot only for the
+            // symmetric EQ/NEQ immediates (vcmpps has no GT/GE immediates
+            // and the complement forms NLT/NLE are NaN-incorrect).
+            if let Some(pf) = self.state.pending_vec_memfold.clone() {
+                if pf.width == 16 {
+                    let at1 = matches!(&args[1], Operand::Value(v) if v.0 == pf.val);
+                    let at0 = matches!(&args[0], Operand::Value(v) if v.0 == pf.val);
+                    if at0 && at1 {
+                        self.materialize_pending_memfold();
+                    } else if at1 || (at0 && (imm == 0 || imm == 4)) {
+                        // The NON-folded operand stages through %xmm2 (the
+                        // destructive src1/dst scratch): `src1 PRED MEM`
+                        // computes `args[0] PRED args[1]` either way (the
+                        // symmetric swap keeps EQ/NEQ exact, NaNs
+                        // included).
+                        let other = if at1 { &args[0] } else { &args[1] };
+                        self.sse_load_arg(other, "xmm2");
+                        self.state.emit_fmt(format_args!(
+                            "    v{} ${}, {}, %xmm2, %xmm2",
+                            inst, imm, pf.mem
+                        ));
+                        self.state.pending_vec_memfold = None;
+                        self.sse_store_dest(dest, "xmm2");
+                        return;
+                    } else if at0 || at1 {
+                        self.materialize_pending_memfold();
+                    }
+                } else if matches!(
+                    &args[0..2],
+                    [Operand::Value(a), Operand::Value(b)] if a.0 == pf.val || b.0 == pf.val
+                ) {
+                    self.materialize_pending_memfold();
+                }
+            }
             // All-homed fast path: one instruction, no staging. A homed
             // destination may ALIAS a source home — the VEX form reads
             // every source before writing the destination. The homes are

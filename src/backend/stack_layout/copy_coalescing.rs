@@ -2823,6 +2823,25 @@ pub(crate) fn memfold_consumer_fma_128(op: &crate::ir::intrinsics::IntrinsicOp) 
     )
 }
 
+/// The packed FP compare consumers (vcmpps/vcmppd at both widths) for the
+/// value-load fold.  The fold slot is the r/m operand — the emitter's rhs
+/// (args[1]) — for every predicate; args[0] (the reg field) may swap into
+/// the slot only for the symmetric EQ/NEQ immediates, checked separately at
+/// the analysis and emitter sites (vcmpps has no GT/GE immediates and the
+/// complement forms NLT/NLE are NaN-incorrect).  Single source of truth for
+/// `compute_vector_memfold_values`, the `homed_ok` audit set and the
+/// `emit_intrinsic_impl` pre-gate — the "these consumers are audited"
+/// checkable-obligation discipline.
+pub(crate) fn memfold_cmp_consumer_256(op: &crate::ir::intrinsics::IntrinsicOp) -> bool {
+    use crate::ir::intrinsics::IntrinsicOp as O;
+    matches!(op, O::VecCmpF32x8 | O::VecCmpF64x4)
+}
+
+pub(crate) fn memfold_cmp_consumer_128(op: &crate::ir::intrinsics::IntrinsicOp) -> bool {
+    use crate::ir::intrinsics::IntrinsicOp as O;
+    matches!(op, O::VecCmpF32x4 | O::VecCmpF64x2)
+}
+
 pub(super) fn compute_vector_memfold_homed_ok(func: &IrFunction) -> FxHashSet<u32> {
     let mut ok = FxHashSet::default();
     if env_flag("CCC_NO_VLFOLD") {
@@ -2852,10 +2871,18 @@ pub(super) fn compute_vector_memfold_homed_ok(func: &IrFunction) -> FxHashSet<u3
             // `memfold_operand` memory source). The immediate SHIFT
             // families are NOT admitted: their VEX encodings are
             // register-only (see memfold_consumer_unary_imm_NEVER).
+            // The packed FP compare family (vcmpps/vcmppd at both widths)
+            // joined the audited set with its VLFOLD fold blocks: every
+            // resolution path in emit_avx_cmp_256 / emit_sse_cmp_128 either
+            // consumes the fold as the r/m operand or re-issues the load
+            // through the memfold-aware home resolvers and
+            // avx_load_arg_to/sse_load_arg.
             if memfold_consumer_256(op).is_none()
                 && memfold_consumer_128(op).is_none()
                 && !memfold_consumer_fma_128(op)
                 && !memfold_consumer_madd_256(op)
+                && !memfold_cmp_consumer_256(op)
+                && !memfold_cmp_consumer_128(op)
                 && !matches!(op, crate::ir::intrinsics::IntrinsicOp::Cast256to128)
             {
                 continue;
@@ -3007,71 +3034,98 @@ pub(super) fn compute_vector_memfold_values(func: &IrFunction) -> FxHashSet<u32>
             // (the `eligible(d, false)` commutativity gate keeps it
             // unfoldable). The multiplicand `a` is not offered at all.
             let fma128 = memfold_consumer_fma_128(cop);
-            // Binary consumers: the 256-bit table (emit_avx_binary_256) or
-            // the 128-bit table (emit_sse_binary_128's VEX path). A given
-            // opcode belongs to exactly one family, so the lookups cannot
-            // disagree. `wide` carries the width to the load matcher.
-            let (commutative, wide, a0, a1) = if fma128 {
-                if cargs.len() != 3 {
-                    continue;
+            // Packed FP compares (the VecCmpF* family -> vcmpps/vcmppd):
+            // the fold slot is the r/m operand — in AT&T `vcmpps $imm,
+            // src2, src1, dst` the src2 position is the ONLY encodable
+            // memory slot, and the emitter's rhs is args[1], so that side
+            // folds for every predicate.  args[0] (the reg-field operand)
+            // may swap into the slot only for the symmetric EQ_OQ/NEQ_UQ
+            // immediates (0/4): the swap needs no predicate dual, and
+            // vcmpps has no GT/GE immediates while the complement forms
+            // (NLT/NLE) are NaN-incorrect.  The parser already normalizes
+            // GT/GE by operand swap, so the common guarded-store compare
+            // (`stream > 0` -> `0 < stream`) lands its stream load exactly
+            // in the foldable args[1] slot.
+            let (commutative, wide, a0, a1) =
+                if memfold_cmp_consumer_256(cop) || memfold_cmp_consumer_128(cop) {
+                    if cargs.len() != 3 {
+                        continue;
+                    }
+                    let (Operand::Value(av), Operand::Value(b)) = (&cargs[0], &cargs[1]) else {
+                        continue;
+                    };
+                    let symmetric = match &cargs[2] {
+                        Operand::Const(c) => matches!(c.to_i64(), Some(0) | Some(4)),
+                        _ => false,
+                    };
+                    let wide = memfold_cmp_consumer_256(cop);
+                    (symmetric, wide, av, b)
                 }
-                let (Operand::Value(av), Operand::Value(b), Operand::Value(acc)) =
-                    (&cargs[0], &cargs[1], &cargs[2])
-                else {
-                    continue;
+                // Binary consumers: the 256-bit table (emit_avx_binary_256) or
+                // the 128-bit table (emit_sse_binary_128's VEX path). A given
+                // opcode belongs to exactly one family, so the lookups cannot
+                // disagree. `wide` carries the width to the load matcher.
+                else if fma128 {
+                    if cargs.len() != 3 {
+                        continue;
+                    }
+                    let (Operand::Value(av), Operand::Value(b), Operand::Value(acc)) =
+                        (&cargs[0], &cargs[1], &cargs[2])
+                    else {
+                        continue;
+                    };
+                    // ALIAS-FREE REQUIREMENT (see the madd arm): the acc
+                    // folds; a and b must stay independently resolvable —
+                    // `r = x*s + x` contracts to args [a=x, b=s, acc=x] where
+                    // the acc IS the a multiplicand as a value (the SLP pack
+                    // CSE maps both to the same load pack). Without the
+                    // distinctness gate the acc_fold emitter would resolve
+                    // the aliased `a` through the never-written home.
+                    if av.0 == b.0 || av.0 == acc.0 || b.0 == acc.0 {
+                        continue;
+                    }
+                    (false, false, b, acc)
+                } else if madd {
+                    if cargs.len() != 3 {
+                        continue;
+                    }
+                    let (Operand::Value(a0), Operand::Value(a1v), Operand::Value(a2)) =
+                        (&cargs[0], &cargs[1], &cargs[2])
+                    else {
+                        continue;
+                    };
+                    // ALIAS-FREE REQUIREMENT (the madd twin of the binary
+                    // table's a0 != a1 gate, extended to all three
+                    // positions): the fold names exactly ONE operand; the
+                    // other two references must stay independently
+                    // resolvable (register home, deferred scratch, slot, or
+                    // the fold's own memory role). With an aliased pair —
+                    // fma(x, x, c) or fma(x, s, s) — the elided value would
+                    // have to serve two roles at once (memory operand AND
+                    // register/slot source), and no consumer path can
+                    // honour both: the first resolution consumes the fold,
+                    // the second then reads either the never-written RA home
+                    // or the never-written slot. Aliased shapes keep the
+                    // (correct, merely slower) ordinary load path.
+                    if a0.0 == a2.0 || a1v.0 == a0.0 || a1v.0 == a2.0 {
+                        continue;
+                    }
+                    (true, true, a0, a2)
+                } else {
+                    let Some((commutative, wide)) = memfold_consumer_256(cop)
+                        .map(|c| (c, true))
+                        .or_else(|| memfold_consumer_128(cop).map(|c| (c, false)))
+                    else {
+                        continue;
+                    };
+                    if cargs.len() != 2 {
+                        continue;
+                    }
+                    let (Operand::Value(a0), Operand::Value(a1)) = (&cargs[0], &cargs[1]) else {
+                        continue;
+                    };
+                    (commutative, wide, a0, a1)
                 };
-                // ALIAS-FREE REQUIREMENT (see the madd arm): the acc
-                // folds; a and b must stay independently resolvable —
-                // `r = x*s + x` contracts to args [a=x, b=s, acc=x] where
-                // the acc IS the a multiplicand as a value (the SLP pack
-                // CSE maps both to the same load pack). Without the
-                // distinctness gate the acc_fold emitter would resolve
-                // the aliased `a` through the never-written home.
-                if av.0 == b.0 || av.0 == acc.0 || b.0 == acc.0 {
-                    continue;
-                }
-                (false, false, b, acc)
-            } else if madd {
-                if cargs.len() != 3 {
-                    continue;
-                }
-                let (Operand::Value(a0), Operand::Value(a1v), Operand::Value(a2)) =
-                    (&cargs[0], &cargs[1], &cargs[2])
-                else {
-                    continue;
-                };
-                // ALIAS-FREE REQUIREMENT (the madd twin of the binary
-                // table's a0 != a1 gate, extended to all three
-                // positions): the fold names exactly ONE operand; the
-                // other two references must stay independently
-                // resolvable (register home, deferred scratch, slot, or
-                // the fold's own memory role). With an aliased pair —
-                // fma(x, x, c) or fma(x, s, s) — the elided value would
-                // have to serve two roles at once (memory operand AND
-                // register/slot source), and no consumer path can
-                // honour both: the first resolution consumes the fold,
-                // the second then reads either the never-written RA home
-                // or the never-written slot. Aliased shapes keep the
-                // (correct, merely slower) ordinary load path.
-                if a0.0 == a2.0 || a1v.0 == a0.0 || a1v.0 == a2.0 {
-                    continue;
-                }
-                (true, true, a0, a2)
-            } else {
-                let Some((commutative, wide)) = memfold_consumer_256(cop)
-                    .map(|c| (c, true))
-                    .or_else(|| memfold_consumer_128(cop).map(|c| (c, false)))
-                else {
-                    continue;
-                };
-                if cargs.len() != 2 {
-                    continue;
-                }
-                let (Operand::Value(a0), Operand::Value(a1)) = (&cargs[0], &cargs[1]) else {
-                    continue;
-                };
-                (commutative, wide, a0, a1)
-            };
             if a0.0 == a1.0 {
                 continue;
             }

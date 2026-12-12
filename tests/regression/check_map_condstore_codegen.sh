@@ -53,6 +53,11 @@ __attribute__((noinline)) void kdyn(int n) {
     for (int i = 0; i < n; i++)
         if (fb[i] > 0) fa[i] = fc[i];
 }
+__attribute__((noinline)) void kro_dyn(float *dst, const float *src,
+                                       const float *cond, int n) {
+    for (int i = 0; i < n; i++)
+        if (cond[i] > 0) dst[i] = src[i];
+}
 __attribute__((noinline)) void kodd(void) {
     for (int i = 0; i < 8193; i++)
         if (fb[i] > 0) fa[i] = fc[i];
@@ -103,7 +108,7 @@ done
 # whole expression (an add of two streams), whose intermediates still flow
 # through homes on the generic path; that window is a documented follow-up,
 # not part of this fusion.
-for k in k32 k64 ki32 kro; do
+for k in k32 k64 ki32 kro kdyn kodd kro_dyn; do
     n=$(objdump -d --disassemble="$k" "$tmp/vec.o" | grep -cE "vmov[a-z]* .*[(](%rsp|%rbp)[)]" || true)
     if [ "$n" -ne 0 ]; then
         echo "FAIL: $k carries $n frame round trips (fused window must be spill-free)"
@@ -132,10 +137,14 @@ else
     echo "ok k32 no scalar compare loop"
 fi
 
-# ki64 is a DOCUMENTED v1 decline: AVX2 has no packed 64-bit lane
+# ki64 is a DOCUMENTED decline: AVX2 has no packed 64-bit lane
 # compare for the guard (`vpcmpq` is AVX-512VL), so the guarded I64 map
-# stays scalar exactly like the out-of-admission shapes below.
-for k in kdyn kodd ki8 ki64; do
+# stays scalar exactly like the out-of-admission shapes below.  ki8 has no
+# byte-granular masked store.  kdyn (runtime trip) and kodd (8193 = not
+# width-divisible) VECTORIZE through the quotient+tail admission: the
+# vector body runs floor(n/W)*W elements under the hardware masks and the
+# scalar mirror resumes the remainder with the guarded shape.
+for k in ki8 ki64; do
     n=$(objdump -d --disassemble="$k" "$tmp/vec.o" | grep -c "vmaskmov\|vpmaskmov" || true)
     if [ "$n" -ne 0 ]; then
         echo "FAIL: $k must stay scalar (no masked memory op), found $n"
@@ -144,6 +153,41 @@ for k in kdyn kodd ki8 ki64; do
         echo "ok $k stays scalar"
     fi
 done
+for kt in kdyn:vmaskmovps kodd:vmaskmovps kro_dyn:vmaskmovps; do
+    k=${kt%%:*}
+    op=${kt##*:}
+    n=$(objdump -d --disassemble="$k" "$tmp/vec.o" | grep -c "$op" || true)
+    if [ "$n" -lt 2 ]; then
+        echo "FAIL: $k must carry the masked load+store pair ($op), found $n"
+        fail=1
+    else
+        echo "ok $k $op x$n (quotient+tail)"
+    fi
+done
+# Compare memfold (VLFOLD): the guard stream load folds into the packed
+# compare's r/m operand (gcc's `vcmpltps cc(%rax)` shape) — k32's guard
+# compare must carry a MEMORY operand, not a register-register form with a
+# separate vmovups load in front.  (objdump canonicalises the immediate
+# forms to predicate aliases — vcmpltps (mem) not vcmpps $0x1, (mem) — so
+# accept both spellings.)
+n=$(objdump -d --disassemble=k32 "$tmp/vec.o" | grep -cE "vcmp[a-z]* +(\$0x[0-9a-f]+,)? *[(]" || true)
+if [ "$n" -lt 1 ]; then
+    echo "FAIL: k32 guard compare lacks the memory-operand fold"
+    fail=1
+else
+    echo "ok k32 compare memfold ($n)"
+fi
+
+# kdyn's vector body must carry the floor-division prologue (the quotient
+# the scalar mirror resumes after), not a scalar compare loop.  (objdump
+# prints the AT&T forms without the l-suffix: sar/and/shr, not sarl/….)
+n=$(objdump -d --disassemble=kdyn "$tmp/vec.o" | grep -cE "(^|[[:space:]])(sar|shr|and)[[:space:]]" || true)
+if [ "$n" -lt 1 ]; then
+    echo "FAIL: kdyn lacks the floor-division quotient prologue"
+    fail=1
+else
+    echo "ok kdyn quotient prologue"
+fi
 
 CCC_DISABLE_PASSES=vectorize "$CCC" -O2 -mavx2 -mfma -c "$tmp/k.c" -o "$tmp/scalar.o" 2>"$tmp/cc2.err" || {
     echo "FAIL: compile (kill switch)"; cat "$tmp/cc2.err"; exit 1;
