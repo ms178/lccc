@@ -7990,6 +7990,77 @@ impl<'a> MapEmitCtx<'a> {
         Some(dest)
     }
 
+    /// Fused three-way nested select of masked loads. The canonical parsed
+    /// tree is `Select(M0, Select(M1, LoadMasked(x, [(M0,1),(M1,1)]),
+    /// LoadMasked(y, [(M0,1),(M1,0)])), LoadMasked(z, [(M0,0)]))`.
+    /// The backend emits all three fault-safe reads and combines their
+    /// disjoint zero-filled results in one scratch window, avoiding the
+    /// per-arm vector stack homes produced by three standalone MaskLoad ops.
+    fn try_emit_select3_masked_load_fusion(
+        &mut self,
+        outer_cond: &MapExpr,
+        true_arm: &MapExpr,
+        false_arm: &MapExpr,
+    ) -> Option<Value> {
+        let fused_op = self.mask_load_op?.sel_mask_load3_fusion()?;
+        let MapExpr::Select(inner_cond, inner_true, inner_false) = true_arm else {
+            return None;
+        };
+        let inner_cond = inner_cond.as_ref();
+        let (
+            MapExpr::LoadMasked(stream_x, path_x),
+            MapExpr::LoadMasked(stream_y, path_y),
+            MapExpr::LoadMasked(stream_z, path_z),
+        ) = (&**inner_true, &**inner_false, false_arm)
+        else {
+            return None;
+        };
+        if stream_x == stream_y
+            || stream_x == stream_z
+            || stream_y == stream_z
+            || [*stream_x, *stream_y, *stream_z]
+                .iter()
+                .any(|stream| self.total_streams.get(*stream).copied().unwrap_or(false))
+            || path_x.len() != 2
+            || path_y.len() != 2
+            || path_z.len() != 1
+            || !path_x[0].1
+            || !path_x[1].1
+            || !path_y[0].1
+            || path_y[1].1
+            || path_z[0].1
+            || *path_x[0].0 != *outer_cond
+            || *path_y[0].0 != *outer_cond
+            || *path_z[0].0 != *outer_cond
+            || *path_x[1].0 != *inner_cond
+            || *path_y[1].0 != *inner_cond
+        {
+            return None;
+        }
+
+        let outer_mask = self.emit(outer_cond)?;
+        let inner_mask = self.emit(inner_cond)?;
+        let dest = self.fresh();
+        let mut args = vec![
+            Operand::Value(outer_mask),
+            Operand::Value(inner_mask),
+            Operand::Value(self.src_bases[*stream_x]),
+            Operand::Value(self.src_bases[*stream_y]),
+            Operand::Value(self.src_bases[*stream_z]),
+            Operand::Value(self.byte_iv),
+        ];
+        if self.byte_disp != 0 {
+            args.push(Operand::Const(IrConst::I64(self.byte_disp)));
+        }
+        self.vec_insts.push(Instruction::Intrinsic {
+            dest: Some(dest),
+            op: fused_op,
+            dest_ptr: None,
+            args,
+        });
+        Some(dest)
+    }
+
     /// Fused select-of-masked-loads (the `SelMaskLoad*` family): the
     /// canonical `Select(M, LoadMasked(t, [(M, 1)]), LoadMasked(f,
     /// [(M, 0)]))` over two distinct non-total streams lowers to ONE
@@ -8199,6 +8270,9 @@ impl<'a> MapEmitCtx<'a> {
                 Some(dest)
             }
             MapExpr::Select(cond, t, f) => {
+                if let Some(dest) = self.try_emit_select3_masked_load_fusion(cond, t, f) {
+                    return Some(dest);
+                }
                 // Fused select-of-masked-loads (the SelMaskLoad family):
                 // the canonical two-arm masked-load shape lowers to ONE
                 // scratch window instead of the standalone masked-load pair
@@ -34780,10 +34854,11 @@ fn try_straight_line_small_copy(
 }
 
 /// The `MaskLoad*`/`MaskStore*` twin pair for a map's element type and
-/// vector width.  `vmaskmovps`/`vmaskmovpd` are AVX1 (float lanes) and
-/// `vpmaskmovd`/`vpmaskmovq` AVX2 (integer lanes); v1 requires AVX2
-/// end-to-end (the 128-bit SSE-shaped path has no masked-memory form and
-/// fails closed).  Narrow byte/word lanes have no AVX2 masked store at all
+/// vector width. `vmaskmovps`/`vmaskmovpd` alone are AVX1, while
+/// `vpmaskmovd`/`vpmaskmovq` require AVX2. The current map feature is gated
+/// end-to-end on AVX2 because its 256-bit path-mask lowering uses integer YMM
+/// logic even for F32/F64; the 128-bit SSE path has no masked-memory form and
+/// fails closed. Narrow byte/word lanes have no AVX2 masked store at all
 /// (AVX-512's `vmovdqu8{%k}` family only) and fail closed too.
 fn mask_mem_ops(elem_ty: &IrType, avx2: bool) -> Option<(IntrinsicOp, IntrinsicOp)> {
     if !avx2 {
@@ -34796,6 +34871,47 @@ fn mask_mem_ops(elem_ty: &IrType, avx2: bool) -> Option<(IntrinsicOp, IntrinsicO
         IrType::I32 | IrType::U32 => Some((O::MaskLoadD256, O::MaskStoreD256)),
         IrType::I64 | IrType::U64 => Some((O::MaskLoadQ256, O::MaskStoreQ256)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod mask_mem_ops_isa_tests {
+    use super::*;
+
+    #[test]
+    fn masked_map_memory_forms_fail_closed_without_avx2() {
+        for elem_ty in [
+            IrType::F32,
+            IrType::F64,
+            IrType::I32,
+            IrType::U32,
+            IrType::I64,
+            IrType::U64,
+        ] {
+            assert!(
+                mask_mem_ops(&elem_ty, false).is_none(),
+                "{elem_ty:?} map lowering must not emit AVX2 path-mask logic on AVX1"
+            );
+        }
+        assert_eq!(
+            mask_mem_ops(&IrType::F32, true),
+            Some((IntrinsicOp::MaskLoadPs256, IntrinsicOp::MaskStorePs256))
+        );
+        assert_eq!(
+            mask_mem_ops(&IrType::F64, true),
+            Some((IntrinsicOp::MaskLoadPd256, IntrinsicOp::MaskStorePd256))
+        );
+        assert_eq!(
+            mask_mem_ops(&IrType::I32, true),
+            Some((IntrinsicOp::MaskLoadD256, IntrinsicOp::MaskStoreD256))
+        );
+        assert_eq!(
+            mask_mem_ops(&IrType::I64, true),
+            Some((IntrinsicOp::MaskLoadQ256, IntrinsicOp::MaskStoreQ256))
+        );
+        for elem_ty in [IrType::I8, IrType::U8, IrType::I16, IrType::U16] {
+            assert!(mask_mem_ops(&elem_ty, true).is_none());
+        }
     }
 }
 

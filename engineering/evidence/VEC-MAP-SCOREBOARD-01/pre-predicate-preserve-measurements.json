@@ -1,0 +1,1256 @@
+{
+  "benchmarks": {
+    "ksel_ch": {
+      "calibration": {
+        "clang-o3": {
+          "checksum": "0817819e160ba325",
+          "elapsed_ns": 458551,
+          "ns_per_call": 3582.4296875,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT ksel_ch seed=85622509 trip=4096 hash=0817819e160ba325\nBENCH elapsed_ns=458551 reps=128 ns_per_call=3582.430\n"
+        },
+        "gcc-o3": {
+          "checksum": "0817819e160ba325",
+          "elapsed_ns": 119760,
+          "ns_per_call": 935.625,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT ksel_ch seed=85622509 trip=4096 hash=0817819e160ba325\nBENCH elapsed_ns=119760 reps=128 ns_per_call=935.625\n"
+        },
+        "lccc-o2": {
+          "checksum": "0817819e160ba325",
+          "elapsed_ns": 272296,
+          "ns_per_call": 2127.3125,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT ksel_ch seed=85622509 trip=4096 hash=0817819e160ba325\nBENCH elapsed_ns=272296 reps=128 ns_per_call=2127.312\n"
+        },
+        "lccc-o3": {
+          "checksum": "0817819e160ba325",
+          "elapsed_ns": 335260,
+          "ns_per_call": 2619.21875,
+          "reps": 128,
+          "returncode": 0,
+          "stderr": "",
+          "stdout": "RESULT ksel_ch seed=85622509 trip=4096 hash=0817819e160ba325\nBENCH elapsed_ns=335260 reps=128 ns_per_call=2619.219\n"
+        }
+      },
+      "calibration_calls_per_arm": 128,
+      "calibration_seed": 85622509,
+      "minimum_accepted_arm_sample_ns": 200000000,
+      "paired_comparisons": {
+        "lccc-o2_over_clang-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            0.39823441268524684,
+            0.43497921383553734
+          ],
+          "interpretation": "ratio > 1 means LCCC takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 0.4043179973725456,
+          "median_speedup_right_over_left": 2.4733007348138965,
+          "paired_ratios": [
+            0.43497921383553734,
+            0.4043179973725456,
+            0.4503421372145841,
+            0.3982344126852469,
+            0.4015243441162213,
+            0.39753967204365076,
+            0.4056201108136213
+          ]
+        },
+        "lccc-o2_over_gcc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            1.4738998481948913,
+            1.537749014593987
+          ],
+          "interpretation": "ratio > 1 means LCCC takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 1.5058818755605892,
+          "median_speedup_right_over_left": 0.6640627105148826,
+          "paired_ratios": [
+            1.5058818755605892,
+            1.4738998481948913,
+            1.6867426653021684,
+            1.515449727240014,
+            1.4085686892371179,
+            1.537749014593987,
+            1.5033491354198603
+          ]
+        },
+        "lccc-o3_over_clang-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            0.400540884138478,
+            0.44883547313833905
+          ],
+          "interpretation": "ratio > 1 means LCCC takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 0.4079028907353953,
+          "median_speedup_right_over_left": 2.4515638959977246,
+          "paired_ratios": [
+            0.4079028907353953,
+            0.44883547313833905,
+            0.40492984241114494,
+            0.4476120768905118,
+            0.400540884138478,
+            0.39856427670231714,
+            0.4633946236784505
+          ]
+        },
+        "lccc-o3_over_gcc-o3": {
+          "bootstrap_95_percentile_ci_for_paired_median": [
+            1.4121446510762425,
+            1.7033525436918928
+          ],
+          "interpretation": "ratio > 1 means LCCC takes longer; paired by block and input seed",
+          "median_ratio_left_over_right": 1.5417123543937934,
+          "median_speedup_right_over_left": 0.6486294263323871,
+          "paired_ratios": [
+            1.4121446510762425,
+            1.6361837465116031,
+            1.5166523076731595,
+            1.7033525436918928,
+            1.4051186594890686,
+            1.5417123543937934,
+            1.717478715411405
+          ]
+        }
+      },
+      "samples": [
+        {
+          "arms": {
+            "clang-o3": {
+              "checksum": "dc6fac2091a2e325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/clang-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "3134983648",
+                "384770"
+              ],
+              "elapsed_ns": 1444853862,
+              "ns_per_call": 3755.110486784313,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=3134983648 trip=4096 hash=dc6fac2091a2e325\nBENCH elapsed_ns=1444853862 reps=384770 ns_per_call=3755.110\n"
+            },
+            "gcc-o3": {
+              "checksum": "dc6fac2091a2e325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/gcc-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "3134983648",
+                "384770"
+              ],
+              "elapsed_ns": 417351060,
+              "ns_per_call": 1084.676715960184,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=3134983648 trip=4096 hash=dc6fac2091a2e325\nBENCH elapsed_ns=417351060 reps=384770 ns_per_call=1084.677\n"
+            },
+            "lccc-o2": {
+              "checksum": "dc6fac2091a2e325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o2/scoreboard",
+                "bench",
+                "ksel_ch",
+                "3134983648",
+                "384770"
+              ],
+              "elapsed_ns": 628481397,
+              "ns_per_call": 1633.3950074070224,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=3134983648 trip=4096 hash=dc6fac2091a2e325\nBENCH elapsed_ns=628481397 reps=384770 ns_per_call=1633.395\n"
+            },
+            "lccc-o3": {
+              "checksum": "dc6fac2091a2e325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "3134983648",
+                "384770"
+              ],
+              "elapsed_ns": 589360067,
+              "ns_per_call": 1531.7204225901187,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=3134983648 trip=4096 hash=dc6fac2091a2e325\nBENCH elapsed_ns=589360067 reps=384770 ns_per_call=1531.720\n"
+            }
+          },
+          "block": 0,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "gcc-o3",
+            "lccc-o2",
+            "clang-o3"
+          ],
+          "reps_per_arm": 384770,
+          "seed": 3134983648
+        },
+        {
+          "arms": {
+            "clang-o3": {
+              "checksum": "1867ae724f366325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/clang-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "5789419409",
+                "384770"
+              ],
+              "elapsed_ns": 1418852415,
+              "ns_per_call": 3687.533890376069,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=5789419409 trip=4096 hash=1867ae724f366325\nBENCH elapsed_ns=1418852415 reps=384770 ns_per_call=3687.534\n"
+            },
+            "gcc-o3": {
+              "checksum": "1867ae724f366325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/gcc-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "5789419409",
+                "384770"
+              ],
+              "elapsed_ns": 389217468,
+              "ns_per_call": 1011.5587701743899,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=5789419409 trip=4096 hash=1867ae724f366325\nBENCH elapsed_ns=389217468 reps=384770 ns_per_call=1011.559\n"
+            },
+            "lccc-o2": {
+              "checksum": "1867ae724f366325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o2/scoreboard",
+                "bench",
+                "ksel_ch",
+                "5789419409",
+                "384770"
+              ],
+              "elapsed_ns": 573667567,
+              "ns_per_call": 1490.9363178002443,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=5789419409 trip=4096 hash=1867ae724f366325\nBENCH elapsed_ns=573667567 reps=384770 ns_per_call=1490.936\n"
+            },
+            "lccc-o3": {
+              "checksum": "1867ae724f366325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "5789419409",
+                "384770"
+              ],
+              "elapsed_ns": 636831295,
+              "ns_per_call": 1655.096018400603,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=5789419409 trip=4096 hash=1867ae724f366325\nBENCH elapsed_ns=636831295 reps=384770 ns_per_call=1655.096\n"
+            }
+          },
+          "block": 1,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o2",
+            "gcc-o3",
+            "clang-o3",
+            "lccc-o3"
+          ],
+          "reps_per_arm": 384770,
+          "seed": 5789419409
+        },
+        {
+          "arms": {
+            "clang-o3": {
+              "checksum": "882abedbaba56325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/clang-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "8443855170",
+                "384770"
+              ],
+              "elapsed_ns": 1405944982,
+              "ns_per_call": 3653.9880500038985,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=8443855170 trip=4096 hash=882abedbaba56325\nBENCH elapsed_ns=1405944982 reps=384770 ns_per_call=3653.988\n"
+            },
+            "gcc-o3": {
+              "checksum": "882abedbaba56325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/gcc-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "8443855170",
+                "384770"
+              ],
+              "elapsed_ns": 375372178,
+              "ns_per_call": 975.5754814564546,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=8443855170 trip=4096 hash=882abedbaba56325\nBENCH elapsed_ns=375372178 reps=384770 ns_per_call=975.575\n"
+            },
+            "lccc-o2": {
+              "checksum": "882abedbaba56325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o2/scoreboard",
+                "bench",
+                "ksel_ch",
+                "8443855170",
+                "384770"
+              ],
+              "elapsed_ns": 633156268,
+              "ns_per_call": 1645.5447877953063,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=8443855170 trip=4096 hash=882abedbaba56325\nBENCH elapsed_ns=633156268 reps=384770 ns_per_call=1645.545\n"
+            },
+            "lccc-o3": {
+              "checksum": "882abedbaba56325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "8443855170",
+                "384770"
+              ],
+              "elapsed_ns": 569309080,
+              "ns_per_call": 1479.6088052602854,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=8443855170 trip=4096 hash=882abedbaba56325\nBENCH elapsed_ns=569309080 reps=384770 ns_per_call=1479.609\n"
+            }
+          },
+          "block": 2,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "lccc-o2",
+            "gcc-o3",
+            "clang-o3"
+          ],
+          "reps_per_arm": 384770,
+          "seed": 8443855170
+        },
+        {
+          "arms": {
+            "clang-o3": {
+              "checksum": "7c1c25efe380e325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/clang-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "11098290931",
+                "384770"
+              ],
+              "elapsed_ns": 1409168824,
+              "ns_per_call": 3662.3666709982585,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=11098290931 trip=4096 hash=7c1c25efe380e325\nBENCH elapsed_ns=1409168824 reps=384770 ns_per_call=3662.367\n"
+            },
+            "gcc-o3": {
+              "checksum": "7c1c25efe380e325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/gcc-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "11098290931",
+                "384770"
+              ],
+              "elapsed_ns": 370305599,
+              "ns_per_call": 962.4076695168542,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=11098290931 trip=4096 hash=7c1c25efe380e325\nBENCH elapsed_ns=370305599 reps=384770 ns_per_call=962.408\n"
+            },
+            "lccc-o2": {
+              "checksum": "7c1c25efe380e325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o2/scoreboard",
+                "bench",
+                "ksel_ch",
+                "11098290931",
+                "384770"
+              ],
+              "elapsed_ns": 561179519,
+              "ns_per_call": 1458.4804402630143,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=11098290931 trip=4096 hash=7c1c25efe380e325\nBENCH elapsed_ns=561179519 reps=384770 ns_per_call=1458.480\n"
+            },
+            "lccc-o3": {
+              "checksum": "7c1c25efe380e325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "11098290931",
+                "384770"
+              ],
+              "elapsed_ns": 630760984,
+              "ns_per_call": 1639.3195519401202,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=11098290931 trip=4096 hash=7c1c25efe380e325\nBENCH elapsed_ns=630760984 reps=384770 ns_per_call=1639.320\n"
+            }
+          },
+          "block": 3,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "gcc-o3",
+            "lccc-o2",
+            "clang-o3"
+          ],
+          "reps_per_arm": 384770,
+          "seed": 11098290931
+        },
+        {
+          "arms": {
+            "clang-o3": {
+              "checksum": "18a143179b35a325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/clang-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "13752726692",
+                "384770"
+              ],
+              "elapsed_ns": 1403236564,
+              "ns_per_call": 3646.9489929048523,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=13752726692 trip=4096 hash=18a143179b35a325\nBENCH elapsed_ns=1403236564 reps=384770 ns_per_call=3646.949\n"
+            },
+            "gcc-o3": {
+              "checksum": "18a143179b35a325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/gcc-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "13752726692",
+                "384770"
+              ],
+              "elapsed_ns": 400004377,
+              "ns_per_call": 1039.5934636276218,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=13752726692 trip=4096 hash=18a143179b35a325\nBENCH elapsed_ns=400004377 reps=384770 ns_per_call=1039.593\n"
+            },
+            "lccc-o2": {
+              "checksum": "18a143179b35a325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o2/scoreboard",
+                "bench",
+                "ksel_ch",
+                "13752726692",
+                "384770"
+              ],
+              "elapsed_ns": 563433641,
+              "ns_per_call": 1464.3388024014346,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=13752726692 trip=4096 hash=18a143179b35a325\nBENCH elapsed_ns=563433641 reps=384770 ns_per_call=1464.339\n"
+            },
+            "lccc-o3": {
+              "checksum": "18a143179b35a325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "13752726692",
+                "384770"
+              ],
+              "elapsed_ns": 562053614,
+              "ns_per_call": 1460.7521740260415,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=13752726692 trip=4096 hash=18a143179b35a325\nBENCH elapsed_ns=562053614 reps=384770 ns_per_call=1460.752\n"
+            }
+          },
+          "block": 4,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "lccc-o3",
+            "clang-o3",
+            "gcc-o3",
+            "lccc-o2"
+          ],
+          "reps_per_arm": 384770,
+          "seed": 13752726692
+        },
+        {
+          "arms": {
+            "clang-o3": {
+              "checksum": "a430c6c863ffe325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/clang-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "16407162453",
+                "384770"
+              ],
+              "elapsed_ns": 1424839315,
+              "ns_per_call": 3703.093575382696,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=16407162453 trip=4096 hash=a430c6c863ffe325\nBENCH elapsed_ns=1424839315 reps=384770 ns_per_call=3703.094\n"
+            },
+            "gcc-o3": {
+              "checksum": "a430c6c863ffe325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/gcc-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "16407162453",
+                "384770"
+              ],
+              "elapsed_ns": 368350198,
+              "ns_per_call": 957.325669880708,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=16407162453 trip=4096 hash=a430c6c863ffe325\nBENCH elapsed_ns=368350198 reps=384770 ns_per_call=957.326\n"
+            },
+            "lccc-o2": {
+              "checksum": "a430c6c863ffe325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o2/scoreboard",
+                "bench",
+                "ksel_ch",
+                "16407162453",
+                "384770"
+              ],
+              "elapsed_ns": 566430154,
+              "ns_per_call": 1472.1266055045871,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=16407162453 trip=4096 hash=a430c6c863ffe325\nBENCH elapsed_ns=566430154 reps=384770 ns_per_call=1472.127\n"
+            },
+            "lccc-o3": {
+              "checksum": "a430c6c863ffe325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "16407162453",
+                "384770"
+              ],
+              "elapsed_ns": 567890051,
+              "ns_per_call": 1475.9208124334018,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=16407162453 trip=4096 hash=a430c6c863ffe325\nBENCH elapsed_ns=567890051 reps=384770 ns_per_call=1475.921\n"
+            }
+          },
+          "block": 5,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "gcc-o3",
+            "lccc-o2",
+            "clang-o3",
+            "lccc-o3"
+          ],
+          "reps_per_arm": 384770,
+          "seed": 16407162453
+        },
+        {
+          "arms": {
+            "clang-o3": {
+              "checksum": "0b953deef48e2325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/clang-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "19061598214",
+                "384770"
+              ],
+              "elapsed_ns": 1406032383,
+              "ns_per_call": 3654.215201289082,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=19061598214 trip=4096 hash=0b953deef48e2325\nBENCH elapsed_ns=1406032383 reps=384770 ns_per_call=3654.215\n"
+            },
+            "gcc-o3": {
+              "checksum": "0b953deef48e2325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/gcc-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "19061598214",
+                "384770"
+              ],
+              "elapsed_ns": 379362982,
+              "ns_per_call": 985.9474023442576,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=19061598214 trip=4096 hash=0b953deef48e2325\nBENCH elapsed_ns=379362982 reps=384770 ns_per_call=985.947\n"
+            },
+            "lccc-o2": {
+              "checksum": "0b953deef48e2325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o2/scoreboard",
+                "bench",
+                "ksel_ch",
+                "19061598214",
+                "384770"
+              ],
+              "elapsed_ns": 570315011,
+              "ns_per_call": 1482.2231748836969,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=19061598214 trip=4096 hash=0b953deef48e2325\nBENCH elapsed_ns=570315011 reps=384770 ns_per_call=1482.223\n"
+            },
+            "lccc-o3": {
+              "checksum": "0b953deef48e2325",
+              "command": [
+                "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o3/scoreboard",
+                "bench",
+                "ksel_ch",
+                "19061598214",
+                "384770"
+              ],
+              "elapsed_ns": 651547847,
+              "ns_per_call": 1693.3436780414274,
+              "reps": 384770,
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "RESULT ksel_ch seed=19061598214 trip=4096 hash=0b953deef48e2325\nBENCH elapsed_ns=651547847 reps=384770 ns_per_call=1693.344\n"
+            }
+          },
+          "block": 6,
+          "discarded_short_attempts": [],
+          "paired_exact_checksum_match": true,
+          "randomized_order": [
+            "clang-o3",
+            "lccc-o3",
+            "lccc-o2",
+            "gcc-o3"
+          ],
+          "reps_per_arm": 384770,
+          "seed": 19061598214
+        }
+      ],
+      "target_sample_ns": 300000000
+    }
+  },
+  "build_binary": {
+    "build_profile": "target/fastbuild/lccc produced by scripts/build_lccc_fast.sh",
+    "path": "target/fastbuild/lccc",
+    "sha256": "f888db7434828b1ff77e50e829da879c2780f1b9f47a2df2bbe39de86bf8cf11"
+  },
+  "compile_arms": {
+    "clang-o3": {
+      "assembly_bytes": 17896,
+      "assembly_file": "engineering/evidence/VEC-MAP-SCOREBOARD-01/pre-predicate-preserve-assembly/scoreboard_kernels.clang-o3.s",
+      "assembly_sha256": "bf3bc5e8388ec8558d1e81a3a39c713c2d218b496967d11caff51fe115cabc45",
+      "binary": "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/clang-o3/scoreboard",
+      "binary_sha256": "b215e7f4451074146b70e95734fddaf9f5e38b934486259584a8b0e7ee7146a2",
+      "commands": [
+        {
+          "command": [
+            "/home/user/.cache/lccc/agent-toolchains/bin/clang-23",
+            "-std=c11",
+            "-mavx2",
+            "-mfma",
+            "-O3",
+            "-c",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_kernels.c",
+            "-o",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/clang-o3/scoreboard_kernels.o"
+          ],
+          "returncode": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "/home/user/.cache/lccc/agent-toolchains/bin/clang-23",
+            "-std=c11",
+            "-mavx2",
+            "-mfma",
+            "-O3",
+            "-c",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_driver.c",
+            "-o",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/clang-o3/scoreboard_driver.o"
+          ],
+          "returncode": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "/home/user/.cache/lccc/agent-toolchains/bin/clang-23",
+            "-std=c11",
+            "-mavx2",
+            "-mfma",
+            "-O3",
+            "-S",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_kernels.c",
+            "-o",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/pre-predicate-preserve-assembly/scoreboard_kernels.clang-o3.s"
+          ],
+          "returncode": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "/home/user/.cache/lccc/agent-toolchains/bin/gcc-16",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/clang-o3/scoreboard_driver.o",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/clang-o3/scoreboard_kernels.o",
+            "-o",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/clang-o3/scoreboard"
+          ],
+          "returncode": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      ],
+      "compiler": "/home/user/.cache/lccc/agent-toolchains/bin/clang-23",
+      "driver_object_sha256": "cf247a63c068d18c03fe34ae2ad7b4e2fd6db72edf0ce3e254119c25037682af",
+      "flags": [
+        "-std=c11",
+        "-mavx2",
+        "-mfma",
+        "-O3"
+      ],
+      "kernel_object_sha256": "ec746eae68761456269f78520227e5f7af951c78f59bb59805e07243cc6930ef",
+      "linker": "/home/user/.cache/lccc/agent-toolchains/bin/gcc-16"
+    },
+    "gcc-o3": {
+      "assembly_bytes": 13282,
+      "assembly_file": "engineering/evidence/VEC-MAP-SCOREBOARD-01/pre-predicate-preserve-assembly/scoreboard_kernels.gcc-o3.s",
+      "assembly_sha256": "bcabf3a0c20a5d328621b818b3dfca9c62670f8f75c31c0a7ce2d9e7e7fe723b",
+      "binary": "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/gcc-o3/scoreboard",
+      "binary_sha256": "db0325ac983b33bf4f08c54ea98b412b7841ac78042dfd6b593244b478335bc5",
+      "commands": [
+        {
+          "command": [
+            "/home/user/.cache/lccc/agent-toolchains/bin/gcc-16",
+            "-std=c11",
+            "-mavx2",
+            "-mfma",
+            "-O3",
+            "-c",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_kernels.c",
+            "-o",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/gcc-o3/scoreboard_kernels.o"
+          ],
+          "returncode": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "/home/user/.cache/lccc/agent-toolchains/bin/gcc-16",
+            "-std=c11",
+            "-mavx2",
+            "-mfma",
+            "-O3",
+            "-c",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_driver.c",
+            "-o",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/gcc-o3/scoreboard_driver.o"
+          ],
+          "returncode": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "/home/user/.cache/lccc/agent-toolchains/bin/gcc-16",
+            "-std=c11",
+            "-mavx2",
+            "-mfma",
+            "-O3",
+            "-S",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_kernels.c",
+            "-o",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/pre-predicate-preserve-assembly/scoreboard_kernels.gcc-o3.s"
+          ],
+          "returncode": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "/home/user/.cache/lccc/agent-toolchains/bin/gcc-16",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/gcc-o3/scoreboard_driver.o",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/gcc-o3/scoreboard_kernels.o",
+            "-o",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/gcc-o3/scoreboard"
+          ],
+          "returncode": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      ],
+      "compiler": "/home/user/.cache/lccc/agent-toolchains/bin/gcc-16",
+      "driver_object_sha256": "fc849480618ad4ea0e4ff021c3775f98c02ec47e32c3490ca84cfc9537b696e2",
+      "flags": [
+        "-std=c11",
+        "-mavx2",
+        "-mfma",
+        "-O3"
+      ],
+      "kernel_object_sha256": "2691411a17543732cc421cfda19d13112984f901469719bf31714a99adc4f86c",
+      "linker": "/home/user/.cache/lccc/agent-toolchains/bin/gcc-16"
+    },
+    "lccc-o2": {
+      "assembly_bytes": 11502,
+      "assembly_file": "engineering/evidence/VEC-MAP-SCOREBOARD-01/pre-predicate-preserve-assembly/scoreboard_kernels.lccc-o2.s",
+      "assembly_sha256": "bfa0cfe8b3553e7d80d26d941a4c0343a0a34ef91b6df7e96660e9abf7a67312",
+      "binary": "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o2/scoreboard",
+      "binary_sha256": "08ce9781ac1c74fa5c8cf8698cd0ae75c0abbb052588eb3761783b4f817d1a33",
+      "commands": [
+        {
+          "command": [
+            "/home/user/lccc/target/fastbuild/lccc",
+            "-std=c11",
+            "-mavx2",
+            "-mfma",
+            "-O2",
+            "-c",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_kernels.c",
+            "-o",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o2/scoreboard_kernels.o"
+          ],
+          "returncode": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "/home/user/lccc/target/fastbuild/lccc",
+            "-std=c11",
+            "-mavx2",
+            "-mfma",
+            "-O2",
+            "-c",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_driver.c",
+            "-o",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o2/scoreboard_driver.o"
+          ],
+          "returncode": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "/home/user/lccc/target/fastbuild/lccc",
+            "-std=c11",
+            "-mavx2",
+            "-mfma",
+            "-O2",
+            "-S",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_kernels.c",
+            "-o",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/pre-predicate-preserve-assembly/scoreboard_kernels.lccc-o2.s"
+          ],
+          "returncode": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "/home/user/.cache/lccc/agent-toolchains/bin/gcc-16",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o2/scoreboard_driver.o",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o2/scoreboard_kernels.o",
+            "-o",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o2/scoreboard"
+          ],
+          "returncode": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      ],
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "driver_object_sha256": "1b2810fb44b6f2317b1946d31b7c55d3bd0f84a84dd25087f109ba0a69b96769",
+      "flags": [
+        "-std=c11",
+        "-mavx2",
+        "-mfma",
+        "-O2"
+      ],
+      "kernel_object_sha256": "d42497d787de9585a1ba3d4cb6e46fca80da1e3e625d7158b54272d4038cae7b",
+      "linker": "/home/user/.cache/lccc/agent-toolchains/bin/gcc-16"
+    },
+    "lccc-o3": {
+      "assembly_bytes": 11502,
+      "assembly_file": "engineering/evidence/VEC-MAP-SCOREBOARD-01/pre-predicate-preserve-assembly/scoreboard_kernels.lccc-o3.s",
+      "assembly_sha256": "bfa0cfe8b3553e7d80d26d941a4c0343a0a34ef91b6df7e96660e9abf7a67312",
+      "binary": "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o3/scoreboard",
+      "binary_sha256": "08ce9781ac1c74fa5c8cf8698cd0ae75c0abbb052588eb3761783b4f817d1a33",
+      "commands": [
+        {
+          "command": [
+            "/home/user/lccc/target/fastbuild/lccc",
+            "-std=c11",
+            "-mavx2",
+            "-mfma",
+            "-O3",
+            "-c",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_kernels.c",
+            "-o",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o3/scoreboard_kernels.o"
+          ],
+          "returncode": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "/home/user/lccc/target/fastbuild/lccc",
+            "-std=c11",
+            "-mavx2",
+            "-mfma",
+            "-O3",
+            "-c",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_driver.c",
+            "-o",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o3/scoreboard_driver.o"
+          ],
+          "returncode": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "/home/user/lccc/target/fastbuild/lccc",
+            "-std=c11",
+            "-mavx2",
+            "-mfma",
+            "-O3",
+            "-S",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_kernels.c",
+            "-o",
+            "/home/user/lccc/engineering/evidence/VEC-MAP-SCOREBOARD-01/pre-predicate-preserve-assembly/scoreboard_kernels.lccc-o3.s"
+          ],
+          "returncode": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        {
+          "command": [
+            "/home/user/.cache/lccc/agent-toolchains/bin/gcc-16",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o3/scoreboard_driver.o",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o3/scoreboard_kernels.o",
+            "-o",
+            "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o3/scoreboard"
+          ],
+          "returncode": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      ],
+      "compiler": "/home/user/lccc/target/fastbuild/lccc",
+      "driver_object_sha256": "1b2810fb44b6f2317b1946d31b7c55d3bd0f84a84dd25087f109ba0a69b96769",
+      "flags": [
+        "-std=c11",
+        "-mavx2",
+        "-mfma",
+        "-O3"
+      ],
+      "kernel_object_sha256": "d42497d787de9585a1ba3d4cb6e46fca80da1e3e625d7158b54272d4038cae7b",
+      "linker": "/home/user/.cache/lccc/agent-toolchains/bin/gcc-16"
+    }
+  },
+  "cpu": {
+    "allowed_cpu_set_before_pin": [
+      0,
+      1
+    ],
+    "cpu_family": "6",
+    "hardware_class_note": "Native VM screening only; not physical-client performance evidence",
+    "logical_cpu_count": 2,
+    "machine": "x86_64",
+    "microcode": "0x1",
+    "model": "106",
+    "model_name": "Intel(R) Xeon(R) Processor @ 2.60GHz",
+    "pinned_cpu": 0,
+    "platform": "Linux-6.1.158+-x86_64-with-glibc2.36",
+    "stepping": "6",
+    "vendor_id": "GenuineIntel"
+  },
+  "exact_output_checks": {
+    "ksel_ch": [
+      {
+        "arms": {
+          "clang-o3": {
+            "command": [
+              "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/clang-o3/scoreboard",
+              "check",
+              "ksel_ch",
+              "1592594996"
+            ],
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=1592594996 trip=4096 hash=7d72022464622325\n"
+          },
+          "gcc-o3": {
+            "command": [
+              "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/gcc-o3/scoreboard",
+              "check",
+              "ksel_ch",
+              "1592594996"
+            ],
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=1592594996 trip=4096 hash=7d72022464622325\n"
+          },
+          "lccc-o2": {
+            "command": [
+              "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o2/scoreboard",
+              "check",
+              "ksel_ch",
+              "1592594996"
+            ],
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=1592594996 trip=4096 hash=7d72022464622325\n"
+          },
+          "lccc-o3": {
+            "command": [
+              "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o3/scoreboard",
+              "check",
+              "ksel_ch",
+              "1592594996"
+            ],
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=1592594996 trip=4096 hash=7d72022464622325\n"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "scalar_reference_bitcheck_passed_in_driver": true,
+        "seed": 1592594996
+      },
+      {
+        "arms": {
+          "clang-o3": {
+            "command": [
+              "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/clang-o3/scoreboard",
+              "check",
+              "ksel_ch",
+              "3237998199"
+            ],
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=3237998199 trip=4096 hash=b0fa6b8ffba32325\n"
+          },
+          "gcc-o3": {
+            "command": [
+              "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/gcc-o3/scoreboard",
+              "check",
+              "ksel_ch",
+              "3237998199"
+            ],
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=3237998199 trip=4096 hash=b0fa6b8ffba32325\n"
+          },
+          "lccc-o2": {
+            "command": [
+              "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o2/scoreboard",
+              "check",
+              "ksel_ch",
+              "3237998199"
+            ],
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=3237998199 trip=4096 hash=b0fa6b8ffba32325\n"
+          },
+          "lccc-o3": {
+            "command": [
+              "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o3/scoreboard",
+              "check",
+              "ksel_ch",
+              "3237998199"
+            ],
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=3237998199 trip=4096 hash=b0fa6b8ffba32325\n"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "scalar_reference_bitcheck_passed_in_driver": true,
+        "seed": 3237998199
+      },
+      {
+        "arms": {
+          "clang-o3": {
+            "command": [
+              "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/clang-o3/scoreboard",
+              "check",
+              "ksel_ch",
+              "168759061"
+            ],
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=168759061 trip=4096 hash=5b1e81a47c93a325\n"
+          },
+          "gcc-o3": {
+            "command": [
+              "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/gcc-o3/scoreboard",
+              "check",
+              "ksel_ch",
+              "168759061"
+            ],
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=168759061 trip=4096 hash=5b1e81a47c93a325\n"
+          },
+          "lccc-o2": {
+            "command": [
+              "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o2/scoreboard",
+              "check",
+              "ksel_ch",
+              "168759061"
+            ],
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=168759061 trip=4096 hash=5b1e81a47c93a325\n"
+          },
+          "lccc-o3": {
+            "command": [
+              "/tmp/VEC-MAP-SCOREBOARD-01-pre-pred-preserve-work/lccc-o3/scoreboard",
+              "check",
+              "ksel_ch",
+              "168759061"
+            ],
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "RESULT ksel_ch seed=168759061 trip=4096 hash=5b1e81a47c93a325\n"
+          }
+        },
+        "exact_stdout_stderr_and_exit_match": true,
+        "scalar_reference_bitcheck_passed_in_driver": true,
+        "seed": 168759061
+      }
+    ]
+  },
+  "git_head": "2e653b160a04c85364f7e8e031fcf57d7e8ec28b",
+  "measured_at_utc": "2026-12-12T15:11:31Z",
+  "measurement_protocol": {
+    "affinity": "runtime checks and samples pinned to one allowed logical CPU",
+    "clock": "clock_gettime(CLOCK_MONOTONIC_RAW)",
+    "compiler_flags": {
+      "clang-o3": [
+        "-std=c11",
+        "-O3",
+        "-mavx2",
+        "-mfma"
+      ],
+      "gcc-o3": [
+        "-std=c11",
+        "-O3",
+        "-mavx2",
+        "-mfma"
+      ],
+      "lccc-o2": [
+        "-std=c11",
+        "-O2",
+        "-mavx2",
+        "-mfma"
+      ],
+      "lccc-o3": [
+        "-std=c11",
+        "-O3",
+        "-mavx2",
+        "-mfma"
+      ]
+    },
+    "default_target_sample_duration_ns": 300000000,
+    "differential_policy": "exact stdout, stderr and exit status across arms; driver bit-checks every output float against a scalar reference; timed checksums match per paired block",
+    "exact_check_seeds": [
+      1592594996,
+      3237998199,
+      168759061
+    ],
+    "linker": "GCC 16.2 links each driver/kernel object pair",
+    "minimum_sample_duration_ns": 200000000,
+    "paired_blocks": 7,
+    "paired_statistic": "median paired per-call runtime ratio; deterministic 95% bootstrap percentile interval",
+    "per_block_seed_formula": "0xbadc0de0 + block*0x9e3779b1 + kernel_index*0x10001",
+    "randomized_order_seed": "0x126520261211",
+    "scope_note": "Reconstructed source kernels only; no historical perf4.c identity claim; VM screening only.",
+    "timed_region": "repeated noinline external kernel calls only; initialization, output validation and checksum are outside the interval",
+    "translation_units": "driver and kernels compiled separately; no LTO",
+    "warmup_calls_per_process": 5
+  },
+  "repository": "ms178/lccc",
+  "schema": 2,
+  "source_fixtures": {
+    "engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_driver.c": "057c6808a31d0c9a41968e271d9134dda0b0cc62515c49b8a719750477046384",
+    "engineering/evidence/VEC-MAP-SCOREBOARD-01/fixtures/scoreboard_kernels.c": "f5fdc45a8a959f81075bfbb4c8aa3554cb3d55f67cd3a64b2b7443e4f2f82479",
+    "engineering/evidence/VEC-MAP-SCOREBOARD-01/scoreboard_runner.py": "6cc9635599cb8619b26330dbbc7624ded78f2f4c2abc3361c680a726abecbfcf",
+    "src/backend/x86/codegen/intrinsics_avx_mem.rs": "6e8f6e5658e0f098a9b6dd6ec6cdb84837ffe7887e0246d45d93698200307e0d",
+    "src/passes/vectorize.rs": "546a314605c258ddc5183b283b8049eb43a4c10976bd953a72141a30b09777ab"
+  },
+  "status": "fresh local comparison; not a reproduction of historical fixtures or hardware",
+  "task_id": "VEC-MAP-SCOREBOARD-01-current",
+  "toolchains": {
+    "clang2317": {
+      "launcher": "/home/user/.cache/lccc/agent-toolchains/bin/clang-23",
+      "launcher_sha256": "a17eea80afe970869bea1fa87d9cb43a56091505e40e0a472ff98117016cf918",
+      "version_line": "clang version 23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)",
+      "version_output": "clang version 23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)\nTarget: x86_64-unknown-linux-gnu\nThread model: posix\nInstalledDir: /home/user/.cache/lccc/agent-toolchains/clang-23.1.7/bin"
+    },
+    "gcc16": {
+      "dumpmachine": "x86_64-pc-linux-gnu",
+      "launcher": "/home/user/.cache/lccc/agent-toolchains/bin/gcc-16",
+      "launcher_sha256": "979fdbfeaf7377808418ed8b9e3e2476ec736c3767e34ae6143ef4efc7db1716",
+      "version_line": "gcc-16 (GCC) 16.2.0",
+      "version_output": "gcc-16 (GCC) 16.2.0\nCopyright (C) 2026 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+    },
+    "lccc": {
+      "launcher": "/home/user/lccc/target/fastbuild/lccc",
+      "launcher_sha256": "f888db7434828b1ff77e50e829da879c2780f1b9f47a2df2bbe39de86bf8cf11",
+      "version_line": "lccc (a high performance Claude's C Compiler fork, GCC-compatible) 16.2.0",
+      "version_output": "lccc (a high performance Claude's C Compiler fork, GCC-compatible) 16.2.0"
+    }
+  },
+  "worktree_dirty_at_measurement": true
+}

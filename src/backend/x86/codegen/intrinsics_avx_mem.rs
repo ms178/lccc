@@ -18,6 +18,7 @@
 //!   address must not be forwarded from a register cache.
 
 use super::emit::X86Codegen;
+use crate::backend::state::CodegenState;
 use crate::ir::reexports::{IntrinsicOp, Operand, Value};
 
 impl X86Codegen {
@@ -356,6 +357,62 @@ impl X86Codegen {
         out
     }
 
+    /// Preserve a deferred outer select mask when one independent 256-bit
+    /// compare lies between its producer and `SelMaskLoad3*` consumer. The
+    /// vector-deferral analysis admits only that specific window. Move the
+    /// pending value out of the reserved scratch pair before the compare, so
+    /// the compare can reuse `%ymm0/%ymm1` without a frame store/reload.
+    /// Require two free banks: one for this mask and one for the peer mask the
+    /// fused consumer will resolve after the compare. With less room, the
+    /// conservative stack home remains the sound fallback.
+    pub(super) fn preserve_pending_select_mask_across_compare(
+        &mut self,
+        op: &IntrinsicOp,
+        args: &[Operand],
+    ) -> bool {
+        use crate::backend::state::vector_reg_bank;
+        use IntrinsicOp::*;
+
+        if !self.avx2_enabled
+            || !matches!(
+                op,
+                VecCmpF32x8 | VecCmpF64x4 | VecCmpI32x8 | VecCmpI64x4 | VecCmpI8x32 | VecCmpI16x16
+            )
+        {
+            return false;
+        }
+        let Some((value, src, is_256)) = self.state.pending_vec_store else {
+            return false;
+        };
+        if !is_256
+            || !matches!(src, "ymm0" | "ymm1")
+            || vector_reg_bank(src) >= 2
+            || !self.state.vector_defer_values.contains(&value)
+            || args
+                .iter()
+                .any(|arg| matches!(arg, Operand::Value(v) if v.0 == value))
+        {
+            return false;
+        }
+        let free = self.maskmov_free_vec_regs(2);
+        let Some(target) = free.first().copied() else {
+            return false;
+        };
+        if free.len() < 2 {
+            return false;
+        }
+
+        self.state
+            .emit_fmt(format_args!("    vmovdqa %{}, %{}", src, target));
+        self.state.vec_claim_live_reg(value, target);
+        self.state.pending_vec_store = None;
+        self.state.vec_last_store_slot = None;
+        self.state.vec_last_store_val = Some(value);
+        self.state.vec_last_store_reg = true;
+        self.state.vec_last_store_reg_name = Some(target);
+        true
+    }
+
     /// Fused `mask ? load_t : load_f` (the `SelMaskLoad*` family): the
     /// vectorizer's `Select(M, LoadMasked(t, [(M, 1)]), LoadMasked(f,
     /// [(M, 0)]))` triple in ONE scratch window. The standalone
@@ -488,6 +545,297 @@ impl X86Codegen {
             ));
         }
         self.avx_store_dest(dst);
+    }
+
+    /// Fused `outer ? (inner ? load_x : load_y) : load_z`. The path masks
+    /// are disjoint, and `vmaskmov*` returns zero in masked-off lanes, so
+    /// their values can be combined with two bitwise ORs without changing any
+    /// selected payload bits. Keeping the three loads and both ORs in this
+    /// scratch window avoids the per-arm vector homes from three standalone
+    /// MaskLoad ops.
+    pub(super) fn emit_avx_sel_maskload3(
+        &mut self,
+        op: &IntrinsicOp,
+        dest: &Option<Value>,
+        args: &[Operand],
+    ) {
+        let Some(dst) = dest.as_ref() else {
+            return;
+        };
+        let load_form = match op {
+            IntrinsicOp::SelMaskLoad3Ps256 => IntrinsicOp::MaskLoadPs256,
+            IntrinsicOp::SelMaskLoad3Pd256 => IntrinsicOp::MaskLoadPd256,
+            IntrinsicOp::SelMaskLoad3D256 => IntrinsicOp::MaskLoadD256,
+            IntrinsicOp::SelMaskLoad3Q256 => IntrinsicOp::MaskLoadQ256,
+            _ => return,
+        };
+        let Some((mnemonic, width, is_store)) = load_form.vmaskmov_form() else {
+            return;
+        };
+        debug_assert!(!is_store && width == 32);
+        assert!(
+            self.avx2_enabled,
+            "SelMaskLoad3* uses 256-bit integer path-mask ops and requires AVX2"
+        );
+        if args.len() < 6 {
+            return;
+        }
+        let (Operand::Value(outer_value), Operand::Value(inner_value)) = (&args[0], &args[1])
+        else {
+            return;
+        };
+
+        // Keep a just-produced single-use predicate in its deferred register
+        // and move it into a free YMM bank before any stack-homed peer can
+        // force a flush. The second predicate is normally the deferred one;
+        // resolving it first avoids publishing a dead stack home. If the
+        // register pool cannot hold both masks, commit the pending value
+        // before taking the spill-backed fallback.
+        let mut free = self.maskmov_free_vec_regs(16);
+        let pending_mask = self.state.pending_vec_store.map(|(value, _, _)| value);
+        // Count only masks that have neither an existing block-local claim nor
+        // an allocator home. A deferred peer must be moved out of the scratch
+        // pair, but a mask already held in its assigned/live bank costs no
+        // free bank. This matters when the outer predicate was parked in one
+        // free YMM register across its compare.
+        let needs_free =
+            (if self.sel_maskload3_mask_needs_free(outer_value) {
+                1
+            } else {
+                0
+            }) + (if outer_value != inner_value && self.sel_maskload3_mask_needs_free(inner_value) {
+                1
+            } else {
+                0
+            });
+        let can_consume_pending = pending_mask.is_some_and(|value| {
+            (value == outer_value.0 || value == inner_value.0) && free.len() >= needs_free
+        });
+        if !can_consume_pending {
+            self.flush_pending_vec_store_impl();
+        }
+
+        let (outer_reg, inner_reg) = if outer_value == inner_value {
+            let reg = self.sel_maskload3_mask_reg(&args[0], &mut free);
+            (reg, reg)
+        } else if can_consume_pending && pending_mask == Some(outer_value.0) {
+            let outer = self.sel_maskload3_mask_reg(&args[0], &mut free);
+            let inner = self.sel_maskload3_mask_reg(&args[1], &mut free);
+            (outer, inner)
+        } else if can_consume_pending && pending_mask == Some(inner_value.0) {
+            // `avx_load_arg_to` consumes the deferred register value here.
+            // Loading the outer predicate first would commit this value to
+            // its home before the helper reached it.
+            let inner = self.sel_maskload3_mask_reg(&args[1], &mut free);
+            let outer = self.sel_maskload3_mask_reg(&args[0], &mut free);
+            (outer, inner)
+        } else {
+            let outer = self.sel_maskload3_mask_reg(&args[0], &mut free);
+            let inner = self.sel_maskload3_mask_reg(&args[1], &mut free);
+            (outer, inner)
+        };
+        let (Some(outer_reg), Some(inner_reg)) = (outer_reg, inner_reg) else {
+            // The pending value was committed above whenever the allocation
+            // could not guarantee two live mask banks, so its home is valid
+            // for this conservative path.
+            self.flush_pending_vec_store_impl();
+            self.emit_avx_sel_maskload3_homed(dst, mnemonic, args);
+            return;
+        };
+        debug_assert!(
+            outer_value == inner_value || outer_reg != inner_reg,
+            "distinct nested select masks cannot share a physical YMM bank"
+        );
+
+        let disp = Self::vec_disp_arg(args, 6);
+
+        // Form both disjoint masks before starting either memory operation.
+        // This exposes the independent mask work ahead of the first masked
+        // load, matching the scheduler-friendly compare/mask/load order used
+        // by GCC for this shape. The loads then overwrite their own masks.
+        self.state.emit_fmt(format_args!(
+            "    vpand %{}, %{}, %ymm0",
+            inner_reg, outer_reg
+        ));
+        // mask_y = outer & ~inner. In AT&T operand order, `vpandn
+        // source1, source2, dest` computes `source1 & ~source2`, so outer
+        // must be the first source and inner the second.
+        self.state.emit_fmt(format_args!(
+            "    vpandn %{}, %{}, %ymm1",
+            outer_reg, inner_reg
+        ));
+
+        // Materialize each address immediately before its memory operation.
+        // A base/index that is stack-homed may use %rax/%rcx; precomputing all
+        // three textual SIB operands first would leave the earlier operands
+        // referring to the last address's scratch-register contents.
+        let mem_x = self.vec_mem_operand(&args[2], &args[5], disp);
+        self.state
+            .emit_fmt(format_args!("    {} {}, %ymm0, %ymm0", mnemonic, mem_x));
+        let mem_y = self.vec_mem_operand(&args[3], &args[5], disp);
+        self.state
+            .emit_fmt(format_args!("    {} {}, %ymm1, %ymm1", mnemonic, mem_y));
+        self.state.emit("    vpor %ymm1, %ymm0, %ymm0");
+
+        // mask_z = ~outer. The scratch pair is saturated by x/y, so compute
+        // the third path only after their data has been merged. The AVX2
+        // integer compare yields an all-ones vector in one instruction.
+        self.state.emit("    vpcmpeqd %ymm1, %ymm1, %ymm1");
+        self.state
+            .emit_fmt(format_args!("    vxorps %{}, %ymm1, %ymm1", outer_reg));
+        let mem_z = self.vec_mem_operand(&args[4], &args[5], disp);
+        self.state
+            .emit_fmt(format_args!("    {} {}, %ymm1, %ymm1", mnemonic, mem_z));
+        self.state.emit("    vpor %ymm1, %ymm0, %ymm0");
+        self.avx_store_dest(dst);
+    }
+
+    /// Whether resolving this mask requires a bank from the block's free
+    /// pool. Assigned homes and current live claims are usable directly.
+    fn sel_maskload3_mask_needs_free(&self, value: &Value) -> bool {
+        if self.state.vec_live_ymm(value.0).is_some() {
+            return false;
+        }
+        !self.reg_assignments.get(&value.0).is_some_and(|reg| {
+            super::emit::is_xmm_reg(*reg)
+                && crate::backend::state::vector_reg_bank(super::emit::phys_reg_name_256(*reg)) >= 2
+        })
+    }
+
+    /// Resolve a three-way select mask to a non-scratch YMM bank. `free` is
+    /// the block's unassigned-bank pool, so any load into one of these banks
+    /// stays private to the fused emission and cannot evict another SSA home.
+    fn sel_maskload3_mask_reg(
+        &mut self,
+        arg: &Operand,
+        free: &mut Vec<&'static str>,
+    ) -> Option<&'static str> {
+        let Operand::Value(value) = arg else {
+            return None;
+        };
+        use super::emit::{is_xmm_reg, phys_reg_name_256};
+        use crate::backend::state::vector_reg_bank;
+        if let Some(reg) = self.state.vec_live_ymm(value.0) {
+            if vector_reg_bank(reg) >= 2 {
+                return Some(reg);
+            }
+        }
+        if let Some(&phys) = self.reg_assignments.get(&value.0) {
+            if is_xmm_reg(phys) {
+                let reg = phys_reg_name_256(phys);
+                if vector_reg_bank(reg) >= 2 {
+                    self.avx_load_arg_to(arg, reg);
+                    return Some(reg);
+                }
+            }
+        }
+        let reg = free.pop()?;
+        self.avx_load_arg_to(arg, reg);
+        Some(reg)
+    }
+
+    /// Correct spill-backed fallback for a block where every allocator-owned
+    /// YMM bank is occupied. The single destination home carries the partial
+    /// OR between arms; the two input masks are reloaded from their canonical
+    /// vector homes before each path-mask calculation.
+    fn emit_avx_sel_maskload3_homed(&mut self, dst: &Value, mnemonic: &str, args: &[Operand]) {
+        use super::emit::{is_xmm_reg, phys_reg_name_256};
+        use crate::backend::state::{SlotAddr, vector_reg_bank};
+
+        let (Operand::Value(outer_value), Operand::Value(inner_value)) = (&args[0], &args[1])
+        else {
+            unreachable!("select-mask-load3 masks must be vector values");
+        };
+        let direct_home = |value: u32, state: &CodegenState| match state.resolve_slot_addr(value) {
+            Some(SlotAddr::Direct(slot)) => Some(slot),
+            _ => None,
+        };
+        let outer_home = direct_home(outer_value.0, &self.state)
+            .unwrap_or_else(|| unreachable!("select-mask-load3 outer mask needs a vector home"));
+        let inner_home = direct_home(inner_value.0, &self.state)
+            .unwrap_or_else(|| unreachable!("select-mask-load3 inner mask needs a vector home"));
+        let out_reg = self
+            .reg_assignments
+            .get(&dst.0)
+            .copied()
+            .filter(|reg| is_xmm_reg(*reg))
+            .map(phys_reg_name_256)
+            .filter(|reg| vector_reg_bank(reg) >= 2);
+        let out_home = if out_reg.is_none() {
+            match self.state.resolve_slot_addr(dst.0) {
+                Some(SlotAddr::Direct(slot)) => Some(self.slot_ref(slot.0)),
+                _ => unreachable!("select-mask-load3 result needs a vector home"),
+            }
+        } else {
+            None
+        };
+        let outer_mem = self.slot_ref(outer_home.0);
+        let inner_mem = self.slot_ref(inner_home.0);
+        let disp = Self::vec_disp_arg(args, 6);
+
+        // x path: outer & inner.
+        self.state
+            .emit_fmt(format_args!("    vmovdqu {}, %ymm0", outer_mem));
+        self.state
+            .emit_fmt(format_args!("    vmovdqu {}, %ymm1", inner_mem));
+        self.state.emit("    vpand %ymm1, %ymm0, %ymm0");
+        let xdst = out_reg.unwrap_or("ymm0");
+        let mem_x = self.vec_mem_operand(&args[2], &args[5], disp);
+        self.state
+            .emit_fmt(format_args!("    {} {}, %ymm0, %{}", mnemonic, mem_x, xdst));
+        if let Some(home) = &out_home {
+            self.state
+                .emit_fmt(format_args!("    vmovdqu %ymm0, {}", home));
+        }
+
+        // y path: outer & ~inner.
+        self.state
+            .emit_fmt(format_args!("    vmovdqu {}, %ymm0", outer_mem));
+        self.state
+            .emit_fmt(format_args!("    vmovdqu {}, %ymm1", inner_mem));
+        // AT&T VPANDN computes src1 & ~src2: outer & ~inner.
+        self.state.emit("    vpandn %ymm0, %ymm1, %ymm0");
+        let mem_y = self.vec_mem_operand(&args[3], &args[5], disp);
+        self.state
+            .emit_fmt(format_args!("    {} {}, %ymm0, %ymm0", mnemonic, mem_y));
+        if let Some(reg) = out_reg {
+            self.state
+                .emit_fmt(format_args!("    vpor %ymm0, %{}, %{}", reg, reg));
+        } else if let Some(home) = &out_home {
+            self.state
+                .emit_fmt(format_args!("    vmovdqu {}, %ymm1", home));
+            self.state.emit("    vpor %ymm0, %ymm1, %ymm0");
+            self.state
+                .emit_fmt(format_args!("    vmovdqu %ymm0, {}", home));
+        }
+
+        // z path: ~outer.
+        self.state
+            .emit_fmt(format_args!("    vmovdqu {}, %ymm0", outer_mem));
+        self.state.emit("    vpcmpeqd %ymm1, %ymm1, %ymm1");
+        self.state.emit("    vxorps %ymm0, %ymm1, %ymm1");
+        let mem_z = self.vec_mem_operand(&args[4], &args[5], disp);
+        self.state
+            .emit_fmt(format_args!("    {} {}, %ymm1, %ymm1", mnemonic, mem_z));
+        if let Some(reg) = out_reg {
+            self.state
+                .emit_fmt(format_args!("    vpor %ymm1, %{}, %{}", reg, reg));
+        } else if let Some(home) = &out_home {
+            self.state
+                .emit_fmt(format_args!("    vmovdqu {}, %ymm0", home));
+            self.state.emit("    vpor %ymm1, %ymm0, %ymm0");
+            self.state
+                .emit_fmt(format_args!("    vmovdqu %ymm0, {}", home));
+        }
+
+        self.avx_store_dest_from(dst, out_reg.unwrap_or("ymm0"));
+        if self
+            .state
+            .pending_vec_store
+            .is_some_and(|(value, _, _)| value == dst.0)
+        {
+            self.flush_pending_vec_store_impl();
+        }
     }
 
     /// Fused guarded stream store `if (mask) base_t[i] = base_v[i]` (the
