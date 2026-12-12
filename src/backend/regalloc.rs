@@ -3965,6 +3965,151 @@ fn collect_safe_folded_index_homes(
             }
         }
     }
+    // Hidden ADDRESS indexes: the widening `Cast` an array subscript emits.
+    //
+    // `folded_index_uses` is keyed by the value the emitter folds as the
+    // indexed operand's SIB index, and `collect_safe_folded_index_homes`
+    // historically re-admitted only two shapes among those keys: narrow
+    // `And`-mask results (above) and single-use `BinOp` producers (below).
+    // A single-use `Cast` -- exactly the `(int)i` an array subscript produces
+    // when the index is narrower than the pointer, `Cast(I32->I64)` on x86-64
+    // or a same-size `Cast(U32->I32)` on i686 -- matched neither. Such a cast
+    // is consumed at the access through the machine addressing mode, so it has
+    // no visible IR consumer and sits in `never_materialized`; without a home
+    // the backend materialised `i*4` into a scratch register with a separate
+    // `leal` every iteration instead of the single SIB operand
+    // `(%esi,%ebx,4)` (measured 582 ms -> 291 ms on a 4096-element uint32
+    // scan).
+    //
+    // This arm is ADDITIVE on purpose: the two shapes above keep their exact
+    // former semantics, so no program that already had a folded-index home can
+    // lose one. That is not a hypothetical -- deriving the chain from the
+    // GEP's `offset` operand instead of from the map's keys silently dropped
+    // the single-use `BinOp` arm, because the offset of an unrolled access is
+    // the multi-use `Shl(i, 3)` rather than the folded `i + k`; `limb_unroll`'s
+    // four-limb split then lost its index homes and `check_carry_chain_fuzz`
+    // fell from 33 of 64 split limb loops to 27.
+    //
+    // The membership test is precise ON PURPOSE: a `Cast`/`UnaryOp` is
+    // re-admitted only when it is single-use and lies on the chain that
+    // computes a folded index -- walking back from the folded value through
+    // single-use pure producers. Being "single-use and immediate" is NOT
+    // enough. A predicate widened for a branch (`(long)(a[i] == 3)`,
+    // `U8 -> I64`) is immediate and single-use too, but homing it steals a
+    // register the loop pointer needs (boolean_merge_threads
+    // `nest_sum_wanted`: 23 -> 26 instructions, paying
+    // `pushq %r12 ; movq %rcx,%r10` for nothing).
+    //
+    // Also excluded, for the same "no home needed" reason:
+    //   * `stored_params` -- the 4th+ incoming x86-64 parameters already live
+    //     in the caller's frame at `off(%rbp)`, so folding one BUYS a register
+    //     rather than saving an address materialisation.
+    //   * `copy_srcs` -- a `Copy` source (and therefore any coalescing web
+    //     member, the RA-23 hazard) is never re-admitted.
+    //
+    // The emitter remains the final authority: it folds only when a physical
+    // home was actually assigned (`can_indexed_addr_fold` re-checks
+    // `get_phys_reg_for_value`), and an unhomed value keeps its
+    // accumulator-flow shape.
+    let mut use_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            for_each_operand_in_instruction(inst, |op| {
+                if let Operand::Value(v) = op {
+                    *use_counts.entry(v.0).or_insert(0) += 1;
+                }
+            });
+        }
+        for_each_operand_in_terminator(&block.terminator, |op| {
+            if let Operand::Value(v) = op {
+                *use_counts.entry(v.0).or_insert(0) += 1;
+            }
+        });
+    }
+    let mut defs: FxHashMap<u32, &Instruction> = FxHashMap::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Some(dest) = inst.dest() {
+                defs.insert(dest.0, inst);
+            }
+        }
+    }
+    let mut copy_srcs: FxHashSet<u32> = FxHashSet::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Instruction::Copy {
+                src: Operand::Value(v),
+                ..
+            } = inst
+            {
+                copy_srcs.insert(v.0);
+            }
+        }
+    }
+    let stored_params: FxHashSet<u32> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.instructions.iter())
+        .filter_map(|inst| match inst {
+            Instruction::ParamRef { dest, .. } => Some(dest.0),
+            _ => None,
+        })
+        .collect();
+    let single_use = |v: u32| use_counts.get(&v).copied() == Some(1);
+    // Walk back from every value the emitter folds as an index. The keys are
+    // sorted only so the dump below is deterministic; membership does not
+    // depend on iteration order.
+    let mut chain: Vec<u32> = Vec::new();
+    for &root in folded_index_uses.keys() {
+        let mut id = root;
+        // Bounded: a def chain cannot be longer than the function.
+        for _ in 0..defs.len().max(1) {
+            if !single_use(id) || copy_srcs.contains(&id) || stored_params.contains(&id) {
+                break;
+            }
+            let Some(def) = defs.get(&id) else {
+                break;
+            };
+            match def {
+                Instruction::Cast {
+                    src: Operand::Value(v),
+                    ..
+                }
+                | Instruction::UnaryOp {
+                    src: Operand::Value(v),
+                    ..
+                } => {
+                    chain.push(id);
+                    id = v.0;
+                }
+                Instruction::BinOp { lhs, rhs, .. } => {
+                    // Continue through the value side only; a constant
+                    // scale/displacement terminates the walk.
+                    let next = match (lhs, rhs) {
+                        (Operand::Value(a), Operand::Value(b)) => {
+                            if single_use(a.0) {
+                                Some(a.0)
+                            } else if single_use(b.0) {
+                                Some(b.0)
+                            } else {
+                                None
+                            }
+                        }
+                        (Operand::Value(a), _) | (_, Operand::Value(a)) => Some(a.0),
+                        _ => None,
+                    };
+                    match next {
+                        Some(n) if n != id => id = n,
+                        _ => break,
+                    }
+                }
+                _ => break,
+            }
+        }
+    }
+    for id in chain {
+        result.insert(id);
+    }
     result
 }
 
@@ -24370,6 +24515,81 @@ mod fold_defer_tests {
     use super::*;
     use crate::common::types::AddressSpace;
     use crate::ir::reexports::{BasicBlock, BlockId, IrParam, Value};
+
+    /// A folded index is commonly `Shl(folded, 3)` for an unrolled access, so
+    /// the map's key is the folded `i + k` and NOT the GEP's `offset` operand.
+    ///
+    /// The rewrite that added the `Cast` arm derived its set from the GEP
+    /// offsets, walked from `Shl(i, 3)` — multi-use, so the walk stopped at
+    /// once — and simultaneously replaced the single-use `BinOp` arm. The
+    /// result admitted strictly FEWER values than before: the `i + k` homes
+    /// the four-limb split depends on vanished, its four `adc` in a row with
+    /// them, and `check_carry_chain_fuzz --limbs` fell from 33 of 64 split
+    /// limb loops to 27. This pins both halves: the `BinOp` arm survives, and
+    /// the `Cast` arm fires on the value the emitter actually folds.
+    #[test]
+    fn folded_index_homes_keep_binop_keys_and_add_the_wide_cast() {
+        let gep = |dest, base, off| Instruction::GetElementPtr {
+            dest: Value(dest),
+            base: Value(base),
+            offset: Operand::Value(Value(off)),
+            ty: IrType::Ptr,
+        };
+        let mut func = IrFunction::new("unrolled".to_string(), IrType::I64, Vec::new(), false);
+        func.blocks = vec![BasicBlock {
+            label: BlockId(0),
+            instructions: vec![
+                // 0: the loop index, a bare ParamRef so the walk has a root
+                //    that is not itself a producer.
+                Instruction::ParamRef {
+                    dest: Value(0),
+                    param_idx: 0,
+                    ty: IrType::I32,
+                },
+                // 1: folded `i + 1` (single use: the widening cast).
+                Instruction::BinOp {
+                    dest: Value(1),
+                    op: IrBinOp::Add,
+                    lhs: Operand::Value(Value(0)),
+                    rhs: Operand::Const(IrConst::I32(1)),
+                    ty: IrType::I32,
+                },
+                // 2: the widening `Cast` an `a[i + 1]` subscript emits.
+                Instruction::Cast {
+                    dest: Value(2),
+                    src: Operand::Value(Value(1)),
+                    from_ty: IrType::I32,
+                    to_ty: IrType::I64,
+                },
+                // 3: offset `Shl(cast, 3)` -- read three times below, so it is
+                //    NOT what `folded_index_uses` is keyed by.
+                Instruction::BinOp {
+                    dest: Value(3),
+                    op: IrBinOp::Shl,
+                    lhs: Operand::Value(Value(2)),
+                    rhs: Operand::Const(IrConst::I64(3)),
+                    ty: IrType::I64,
+                },
+                gep(4, 0, 3),
+                gep(5, 0, 3),
+                gep(6, 0, 3),
+            ],
+            terminator: Terminator::Return(Some(Operand::Value(Value(4)))),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }];
+        func.next_value_id = 7;
+        // 1 and 2 are what the emitter folds; 3 is the multi-use offset. A
+        // key of 3 would make the walk start (and stop) at both-multi-use.
+        let folded: FxHashMap<u32, Vec<u32>> = [(1u32, vec![4, 5, 6]), (2u32, vec![4, 5, 6])]
+            .into_iter()
+            .collect();
+        let homes = collect_safe_folded_index_homes(&func, &folded);
+        assert!(homes.contains(&1), "single-use BinOp arm lost: {homes:?}");
+        assert!(homes.contains(&2), "widening Cast arm missing: {homes:?}");
+        assert!(!homes.contains(&3), "multi-use offset admitted: {homes:?}");
+        assert!(!homes.contains(&0), "shared index root admitted: {homes:?}");
+    }
 
     /// `p = param; a = p+8; b = p+16; return *a + *b` — both GEPs are
     /// constant-offset fold addresses of base `p` (value 0).

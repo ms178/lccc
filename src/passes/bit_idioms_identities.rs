@@ -654,6 +654,276 @@ fn lowest_set_bit_sub(
     ])
 }
 
+/// `x - (x & 1)` -> `x & ~1` and `x + (x & 1)` -> `(x + 1) & ~1`.
+///
+/// Both are bit-exact over the whole unsigned ring and cost strictly fewer
+/// instructions than the two-address mask/add sequence they replace:
+///
+/// * Sub: `x & 1` is 0 or 1. Clearing the low bit gives `x - (x & 1)` for
+///   both cases — even `x` is unchanged, odd `x` drops by one. `x & ~1` is a
+///   single AND; the originals cost an AND plus a MOV/SUB pair on two-address
+///   x86 (`movl %x,%ebx; andl $1,%ebx; movl %x,%eax; subl %ebx,%eax`).
+/// * Add: adding the low bit *is* rounding up to even, which is
+///   `(x + 1) & ~1`. For even `x` the increment carries into bit 1 which the
+///   mask clears back; for odd `x` the increment clears bit 0 and the mask is
+///   a no-op. The originals cost AND + MOV/ADD; this costs ADD + AND with
+///   `x`'s own register as the destination (no third value).
+///
+/// `~1` is materialised at the operation's own `ty` so the mask is exact for
+/// every width (an `andl $-2` on a 32-bit value, `andq $-2` on 64-bit). The
+/// identity only needs the mask to be a single low bit; requiring exactly
+/// `1` keeps it obviously sound rather than generalising to `2^k - 1` masks
+/// whose complement would need several bits cleared at once.
+fn add_sub_low_bit_mask(
+    inst: &Instruction,
+    cx: &Context<'_>,
+    fresh: Value,
+) -> Option<Vec<Instruction>> {
+    let Instruction::BinOp {
+        dest,
+        op,
+        lhs,
+        rhs,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !matches!(op, IrBinOp::Add | IrBinOp::Sub) {
+        return None;
+    }
+    // Unsigned carriers wrap by definition, so both rewrites hold for every
+    // input. Signed types are excluded outright rather than conditioned on
+    // `-fwrapv`: `x + (x & 1)` as written can never overflow (it only ever
+    // increases by one), while the rewrite's `x + 1` can -- it would
+    // introduce UB into a defined signed program whenever `x == INT_MAX`.
+    if !ty.is_unsigned() {
+        return None;
+    }
+    let Operand::Value(x) = lhs else {
+        return None;
+    };
+    let Operand::Value(and_v) = rhs else {
+        return None;
+    };
+    let Instruction::BinOp {
+        op: IrBinOp::And,
+        lhs: and_a,
+        rhs: and_b,
+        ty: and_ty,
+        ..
+    } = cx.def(Operand::Value(*and_v))?
+    else {
+        return None;
+    };
+    // The `And` must carry the same unsigned carrier type; a cast-staged mask
+    // is a different expression.
+    if and_ty != ty {
+        return None;
+    }
+    // `And` commutes: `x & 1` and `1 & x` are the same value.
+    let mask = if and_a == &Operand::Value(*x) {
+        and_b
+    } else if and_b == &Operand::Value(*x) {
+        and_a
+    } else {
+        return None;
+    };
+    // Exactly `1` -- the single low bit. A wider mask has a different
+    // complement and is a different identity.
+    if !matches!(mask, Operand::Const(c) if c.to_i128() == Some(1)) {
+        return None;
+    }
+    // The `And` is about to lose its only consumer. Rewriting while it is
+    // still live elsewhere would duplicate work; requiring single use lets the
+    // dead-definition pass drop the orphaned `And` entirely (`x` itself stays
+    // live, so it is never orphaned).
+    if cx.uses.get(and_v.0 as usize) != Some(&1) {
+        return None;
+    }
+    // `~1` at the operation's own width: `andl $-2` / `andq $-2`.
+    let clear_low = Operand::Const(IrConst::from_i64(-2, *ty));
+    match op {
+        // `x - (x & 1)` == `x & ~1`, one instruction.
+        IrBinOp::Sub => Some(vec![bin(
+            *dest,
+            IrBinOp::And,
+            Operand::Value(*x),
+            clear_low,
+            *ty,
+        )]),
+        // `x + (x & 1)` == `(x + 1) & ~1`: increment first (the carry out of
+        // bit 0 is exactly what the mask then clears), two instructions.
+        _ => Some(vec![
+            bin(
+                fresh,
+                IrBinOp::Add,
+                Operand::Value(*x),
+                Operand::Const(IrConst::from_i64(1, *ty)),
+                *ty,
+            ),
+            bin(*dest, IrBinOp::And, Operand::Value(fresh), clear_low, *ty),
+        ]),
+    }
+}
+
+/// `x*y + y` -> `(x + 1) * y` (and the commutative mirror `y*x + y`,
+/// `x*y + x`). Folds a mul-add pair into one add and one mul.
+///
+/// The identity is exact over every integer ring (distributivity), and it is
+/// the shape two-address x86 backends cannot express cheaply: `x*y + x`
+/// otherwise needs the product in one register, a copy, and a second add
+/// (`imull %ebx,%edx; movl %edx,%eax; addl %ebx,%eax`). The factored form
+/// keeps the recurrence in one register and lets the multiply's operand be a
+/// memory reference: `addl $1,%eax; imull 8(%esp),%eax`.
+///
+/// Guarded to unsigned carriers for the same reason as
+/// [`add_sub_low_bit_mask`]: the rewrite introduces `x + 1`, which is a new
+/// overflow point that the original `x*y + y` reaches only for different
+/// inputs. Under `-fwrapv` the ring closes and the fold is exact for signed
+/// types too.
+///
+/// The multiply must have no other consumer, otherwise the avoided copy simply
+/// reappears on the other path and the rewrite is a wash (the shared
+/// expression would be recomputed — a pessimisation on the cold path).
+fn factor_mul_add(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option<Vec<Instruction>> {
+    let Instruction::BinOp {
+        dest,
+        op: IrBinOp::Add,
+        lhs,
+        rhs,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !(ty.is_unsigned() || cx.wrap_signed_overflow) {
+        return None;
+    }
+    // `Add` commutes: try both orders to find the multiply, then the addend
+    // must be one of the multiply's operands.
+    let (mul_v, addend) = match (lhs, rhs) {
+        (Operand::Value(a), b) => (*a, *b),
+        (a, Operand::Value(b)) => (*b, *a),
+        _ => return None,
+    };
+    let Instruction::BinOp {
+        op: IrBinOp::Mul,
+        lhs: mul_l,
+        rhs: mul_r,
+        ty: mul_ty,
+        ..
+    } = cx.def(Operand::Value(mul_v))?
+    else {
+        return None;
+    };
+    if mul_ty != ty {
+        return None;
+    }
+    // The multiply is folded away, so it must not be live anywhere else.
+    //
+    // Read this as "the folded-in `Add` is the product's ONLY consumer",
+    // which is not the same as `uses == 1`: in `p*31 + p` the addend is the
+    // product's own left operand, so `p` is an operand of BOTH instructions
+    // and the raw count is 2. Subtract the operand occurrences that belong to
+    // the multiply itself. (Reading the raw count as a use count would leave
+    // that shape unfolded -- correct, but it would silently skip the very
+    // `x*y + y` form this fold exists for.)
+    let Operand::Value(addend_value) = addend else {
+        return None;
+    };
+    // `uses[addend]` counts the ADDEND's occurrences: the one matched above as
+    // a `Mul` operand plus the one for the outer `Add`. A well-formed
+    // `x*y + y` therefore has exactly 2. The product is NOT a useful key here
+    // -- in this very shape it shares its value with the addend, because
+    // `mul_dest` is a mutation target -- but the addend aliases the product's
+    // multiplicand, so a third occurrence means the product is live outside
+    // this expression and folding would recompute it.
+    if cx.uses.get(addend_value.0 as usize).copied().unwrap_or(0) != 2 {
+        return None;
+    }
+    // `And`-style commutativity: either multiply operand matching the addend
+    // selects the other as the value to increment.
+    let other = if mul_l == &addend {
+        mul_r
+    } else if mul_r == &addend {
+        mul_l
+    } else {
+        return None;
+    };
+    Some(vec![
+        bin(
+            fresh,
+            IrBinOp::Add,
+            *other,
+            Operand::Const(IrConst::from_i64(1, *ty)),
+            *ty,
+        ),
+        // The product reads the incremented value, never `dest` itself:
+        // `Mul { dest: d, lhs: Value(d) }` is a self-referential definition
+        // (the value it defines is also one it reads), which later passes
+        // happily re-simplify -- `p*31 + p` compiled to `imull %eax,%eax`,
+        // i.e. `p*p`, a real miscompile caught by
+        // divrem_pair_opposite_flavour. `fresh` carries the increment.
+        bin(*dest, IrBinOp::Mul, Operand::Value(fresh), addend, *ty),
+    ])
+}
+
+/// `(x >>u w-1) | 1` -> `1`, for any width `w`.
+///
+/// The shift moves the sign bit into bit 0, and the OR then forces that bit
+/// set — so the result is the constant `1` regardless of `x`. (The
+/// all-ones-broadcast spelling of the same value, `(x >>s w-1) | 1`, is `-1`
+/// and is a different identity; only `LShr` is accepted here.)
+///
+/// This is the boolean "is `x` non-negative, as a 0/1 value" idiom and shows up
+/// in overflow checks written as `(x >> 31) | 1`. Constant-folding it removes
+/// the whole shift.
+fn lshr_top_bit_or_one(inst: &Instruction, cx: &Context<'_>) -> Option<Vec<Instruction>> {
+    let Instruction::BinOp {
+        dest,
+        op: IrBinOp::Or,
+        lhs,
+        rhs,
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    if !matches!(ty, IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64) {
+        return None;
+    }
+    let width = ty.size() as i64 * 8;
+    // `Or` commutes.
+    for (shift_v, one) in [(lhs, rhs), (rhs, lhs)] {
+        if !matches!(one, Operand::Const(c) if c.to_i128() == Some(1)) {
+            continue;
+        }
+        let Operand::Value(shift_id) = shift_v else {
+            continue;
+        };
+        let Some(Instruction::BinOp {
+            op: IrBinOp::LShr,
+            lhs: Operand::Value(_),
+            rhs: Operand::Const(c),
+            ty: shr_ty,
+            ..
+        }) = cx.def(Operand::Value(*shift_id))
+        else {
+            continue;
+        };
+        if *shr_ty != *ty {
+            continue;
+        }
+        // `w - 1`: the only shift that lands the sign bit in bit 0.
+        if c.to_i128() != Some((width - 1) as i128) {
+            continue;
+        }
+        return Some(copy(*dest, constant(1, *ty)));
+    }
+    None
+}
+
 /// Re-express one wide ring operand at the truncating width `to_ty`.
 ///
 /// An operand that is a widening `Cast` from `to_ty` collapses to its own
@@ -884,6 +1154,9 @@ pub(super) fn fold(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option
         }
         Instruction::BinOp { .. } => signed_shift_through_mask(inst, cx)
             .or_else(|| boolean_multiply(inst, cx, &budget))
+            .or_else(|| add_sub_low_bit_mask(inst, cx, fresh))
+            .or_else(|| factor_mul_add(inst, cx, fresh))
+            .or_else(|| lshr_top_bit_or_one(inst, cx))
             .or_else(|| lowest_set_bit_sub(inst, cx, fresh)),
         _ => saturated_bound(inst, cx, &budget),
     }
