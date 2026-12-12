@@ -5962,9 +5962,9 @@ mod f16c_emission_tests {
         cg
     }
 
-    /// Force the three-way emitter through its stack-backed mask fallback:
-    /// both masks are stack-homed and every claimable YMM bank is occupied by
-    /// another live assignment, matching the allocator's actual spill shape.
+    /// Force the fused select emitters through their stack-backed mask
+    /// fallbacks: both masks are stack-homed and every claimable YMM bank is
+    /// occupied by another live assignment, matching the allocator's spill shape.
     fn maskmov_no_free_ymm_homes() -> X86Codegen {
         let mut cg = X86Codegen::new();
         cg.avx2_enabled = true;
@@ -6127,16 +6127,68 @@ mod f16c_emission_tests {
         assert!(out.contains("vmaskmovps %ymm0, %ymm6, (%rdi)"), "{out}");
     }
 
+    /// A map comparison emits a canonical all-zero/all-ones predicate. The
+    /// quiet ordered-equality self-compare sees zero as equal and all-ones as
+    /// NaN, producing the exact complement in one instruction. Keep the
+    /// predicate width paired with the masked-load element width.
+    #[test]
+    fn select_maskload_inverts_canonical_predicates_with_one_self_compare() {
+        for (op, mnemonic, compare) in [
+            (IntrinsicOp::SelMaskLoadPs256, "vmaskmovps", "vcmpps $0,"),
+            (IntrinsicOp::SelMaskLoadPd256, "vmaskmovpd", "vcmppd $0,"),
+            (IntrinsicOp::SelMaskLoadD256, "vpmaskmovd", "vcmpps $0,"),
+            (IntrinsicOp::SelMaskLoadQ256, "vpmaskmovq", "vcmppd $0,"),
+        ] {
+            let mut cg = maskmov_homes();
+            cg.avx2_enabled = true;
+            cg.emit_avx_sel_maskload(
+                &op,
+                &Some(Value(2)),
+                &[
+                    Operand::Value(Value(0)),
+                    Operand::Value(Value(3)),
+                    Operand::Value(Value(3)),
+                    imm(0),
+                ],
+            );
+            let out = &cg.state.out.buf;
+            assert_eq!(out.matches(mnemonic).count(), 2, "{out}");
+            assert!(out.contains(compare), "{out}");
+            assert!(!out.contains("vpcmpeqd"), "{out}");
+            assert!(!out.contains("vxorps"), "{out}");
+        }
+    }
+
+    #[test]
+    fn select_maskload_parked_tier_uses_the_same_one_instruction_inversion() {
+        let mut cg = maskmov_no_free_ymm_homes();
+        cg.emit_avx_sel_maskload(
+            &IntrinsicOp::SelMaskLoadPs256,
+            &Some(Value(2)),
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(3)),
+                Operand::Value(Value(3)),
+                imm(0),
+            ],
+        );
+        let out = &cg.state.out.buf;
+        assert!(out.contains("vcmpps $0,"), "{out}");
+        assert!(!out.contains("vpcmpeqd"), "{out}");
+        assert!(!out.contains("vxorps"), "{out}");
+    }
+
     /// The fused three-way nested select computes disjoint path masks,
     /// performs three fault-safe reads and ORs their zero-filled lane values.
-    /// The common F32/F64 and D/Q forms must keep their own mask-load opcode.
+    /// The common F32/F64 and D/Q forms must keep their own mask-load opcode
+    /// and self-compare width for the final `~outer` path mask.
     #[test]
     fn nested_select_maskload_fusion_uses_three_masked_reads_and_two_ors() {
-        for (op, mnemonic) in [
-            (IntrinsicOp::SelMaskLoad3Ps256, "vmaskmovps"),
-            (IntrinsicOp::SelMaskLoad3Pd256, "vmaskmovpd"),
-            (IntrinsicOp::SelMaskLoad3D256, "vpmaskmovd"),
-            (IntrinsicOp::SelMaskLoad3Q256, "vpmaskmovq"),
+        for (op, mnemonic, compare) in [
+            (IntrinsicOp::SelMaskLoad3Ps256, "vmaskmovps", "vcmpps $0,"),
+            (IntrinsicOp::SelMaskLoad3Pd256, "vmaskmovpd", "vcmppd $0,"),
+            (IntrinsicOp::SelMaskLoad3D256, "vpmaskmovd", "vcmpps $0,"),
+            (IntrinsicOp::SelMaskLoad3Q256, "vpmaskmovq", "vcmppd $0,"),
         ] {
             let mut cg = maskmov_homes();
             cg.avx2_enabled = true;
@@ -6167,8 +6219,9 @@ mod f16c_emission_tests {
                 .expect("outer & ~inner mask");
             let first_load = out.find(mnemonic).expect("first masked load");
             assert!(x_mask < y_mask && y_mask < first_load, "{out}");
-            assert!(out.contains("vpcmpeqd %ymm1, %ymm1, %ymm1"), "{out}");
-            assert!(!out.contains("vcmpps $0,"), "{out}");
+            assert!(out.contains(compare), "{out}");
+            assert!(!out.contains("vpcmpeqd"), "{out}");
+            assert!(!out.contains("vxorps"), "{out}");
             assert!(out.contains("vmovdqa %ymm0, %ymm7"), "{out}");
             assert!(
                 !out.lines().any(|line| {
@@ -6410,7 +6463,7 @@ mod f16c_emission_tests {
     }
 
     #[test]
-    fn nested_select_maskload_fusion_uses_avx2_all_ones_fast_path_when_enabled() {
+    fn nested_select_maskload_fusion_inverts_outer_mask_with_one_compare() {
         let mut cg = maskmov_homes();
         cg.avx2_enabled = true;
         cg.emit_avx_sel_maskload3(
@@ -6426,8 +6479,9 @@ mod f16c_emission_tests {
             ],
         );
         let out = &cg.state.out.buf;
-        assert!(out.contains("vpcmpeqd %ymm"), "{out}");
-        assert!(!out.contains("vcmpps $0, %ymm1, %ymm1, %ymm1"), "{out}");
+        assert!(out.contains("vcmpps $0, %ymm6, %ymm6, %ymm1"), "{out}");
+        assert!(!out.contains("vpcmpeqd"), "{out}");
+        assert!(!out.contains("vxorps"), "{out}");
     }
 
     #[test]
@@ -6449,7 +6503,10 @@ mod f16c_emission_tests {
         assert_eq!(out.matches("vmaskmovps").count(), 3, "{out}");
         assert!(out.contains("vpand %ymm1, %ymm0, %ymm0"), "{out}");
         assert!(out.contains("vpandn %ymm0, %ymm1, %ymm0"), "{out}");
+        assert!(out.contains("vcmpps $0, %ymm0, %ymm0, %ymm1"), "{out}");
         assert!(out.contains("vpor %ymm1, %ymm7, %ymm7"), "{out}");
+        assert!(!out.contains("vpcmpeqd"), "{out}");
+        assert!(!out.contains("vxorps"), "{out}");
         assert!(!out.contains("vblendvps"), "{out}");
     }
 

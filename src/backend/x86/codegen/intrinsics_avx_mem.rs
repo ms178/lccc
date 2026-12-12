@@ -465,9 +465,9 @@ impl X86Codegen {
         if args.len() < 4 {
             return;
         }
-        let blend = match op {
-            IntrinsicOp::SelMaskLoadPd256 | IntrinsicOp::SelMaskLoadQ256 => "vblendvpd",
-            _ => "vblendvps",
+        let (blend, mask_eq) = match op {
+            IntrinsicOp::SelMaskLoadPd256 | IntrinsicOp::SelMaskLoadQ256 => ("vblendvpd", "vcmppd"),
+            _ => ("vblendvps", "vcmpps"),
         };
         self.flush_pending_vec_store_impl();
         let disp = Self::vec_disp_arg(args, 4);
@@ -492,13 +492,14 @@ impl X86Codegen {
         let mem_t = self.vec_mem_operand(&args[1], &args[3], disp);
         let mem_f = self.vec_mem_operand(&args[2], &args[3], disp);
         if let Some(n) = n_bank {
-            // NOT-mask into the shared bank (the all-ones self-compare +
-            // xor: no constant pool), true arm into %ymm0, false arm
-            // overwrites the bank once the NOT dies, all-register blend.
-            self.state
-                .emit_fmt(format_args!("    vpcmpeqd %{}, %{}, %{}", n, n, n));
-            self.state
-                .emit_fmt(format_args!("    vxorps %{}, %{}, %{}", m_reg, n, n));
+            // Compare the canonical predicate mask with itself. Its lanes are
+            // exactly zero or all-ones (the latter is a quiet NaN bit pattern),
+            // so ordered equality yields the lane-wise complement in one
+            // instruction without a temporary all-ones vector.
+            self.state.emit_fmt(format_args!(
+                "    {} $0, %{}, %{}, %{}",
+                mask_eq, m_reg, m_reg, n
+            ));
             self.state.emit_fmt(format_args!(
                 "    {} {}, %{}, %ymm0",
                 mnemonic, mem_t, m_reg
@@ -521,10 +522,10 @@ impl X86Codegen {
             ));
             self.avx_store_dest(dst);
             self.flush_pending_vec_store_impl();
-            self.state
-                .emit_fmt(format_args!("    vpcmpeqd %ymm0, %ymm0, %ymm0"));
-            self.state
-                .emit_fmt(format_args!("    vxorps %{}, %ymm0, %ymm0", m_reg));
+            self.state.emit_fmt(format_args!(
+                "    {} $0, %{}, %{}, %ymm0",
+                mask_eq, m_reg, m_reg
+            ));
             self.state
                 .emit_fmt(format_args!("    {} {}, %ymm0, %ymm0", mnemonic, mem_f));
             // The park above materialised the home (the same publication the
@@ -572,6 +573,10 @@ impl X86Codegen {
         let Some((mnemonic, width, is_store)) = load_form.vmaskmov_form() else {
             return;
         };
+        let mask_eq = match op {
+            IntrinsicOp::SelMaskLoad3Pd256 | IntrinsicOp::SelMaskLoad3Q256 => "vcmppd",
+            _ => "vcmpps",
+        };
         debug_assert!(!is_store && width == 32);
         assert!(
             self.avx2_enabled,
@@ -618,7 +623,14 @@ impl X86Codegen {
             // Do not load the first mask into a lone free bank only to
             // discover that its peer cannot fit. The stack-backed sequence
             // reloads both canonical homes and avoids that dead copy.
-            self.emit_avx_sel_maskload3_homed(dst, mnemonic, args, outer_value, inner_value);
+            self.emit_avx_sel_maskload3_homed(
+                dst,
+                mnemonic,
+                mask_eq,
+                args,
+                outer_value,
+                inner_value,
+            );
             return;
         }
 
@@ -646,7 +658,14 @@ impl X86Codegen {
             // could not guarantee two live mask banks, so its home is valid
             // for this conservative path.
             self.flush_pending_vec_store_impl();
-            self.emit_avx_sel_maskload3_homed(dst, mnemonic, args, outer_value, inner_value);
+            self.emit_avx_sel_maskload3_homed(
+                dst,
+                mnemonic,
+                mask_eq,
+                args,
+                outer_value,
+                inner_value,
+            );
             return;
         };
         debug_assert!(
@@ -685,11 +704,14 @@ impl X86Codegen {
         self.state.emit("    vpor %ymm1, %ymm0, %ymm0");
 
         // mask_z = ~outer. The scratch pair is saturated by x/y, so compute
-        // the third path only after their data has been merged. The AVX2
-        // integer compare yields an all-ones vector in one instruction.
-        self.state.emit("    vpcmpeqd %ymm1, %ymm1, %ymm1");
-        self.state
-            .emit_fmt(format_args!("    vxorps %{}, %ymm1, %ymm1", outer_reg));
+        // the third path only after their data has been merged. Predicate
+        // lanes are canonical zero/all-ones values; ordered self-equality
+        // yields the complement (all-ones is a quiet NaN bit pattern) in one
+        // compare, with the lane width matching the masked-load form.
+        self.state.emit_fmt(format_args!(
+            "    {} $0, %{}, %{}, %ymm1",
+            mask_eq, outer_reg, outer_reg
+        ));
         let mem_z = self.vec_mem_operand(&args[4], &args[5], disp);
         self.state
             .emit_fmt(format_args!("    {} {}, %ymm1, %ymm1", mnemonic, mem_z));
@@ -754,6 +776,7 @@ impl X86Codegen {
         &mut self,
         dst: &Value,
         mnemonic: &str,
+        mask_eq: &str,
         args: &[Operand],
         outer_value: &Value,
         inner_value: &Value,
@@ -840,11 +863,12 @@ impl X86Codegen {
                 .emit_fmt(format_args!("    vmovdqu %ymm0, {}", home));
         }
 
-        // z path: ~outer.
+        // z path: ~outer. The canonical comparison mask is zero/all-ones;
+        // ordered self-equality returns its exact lane-wise complement.
         self.state
             .emit_fmt(format_args!("    vmovdqu {}, %ymm0", outer_mem));
-        self.state.emit("    vpcmpeqd %ymm1, %ymm1, %ymm1");
-        self.state.emit("    vxorps %ymm0, %ymm1, %ymm1");
+        self.state
+            .emit_fmt(format_args!("    {} $0, %ymm0, %ymm0, %ymm1", mask_eq));
         let mem_z = self.vec_mem_operand(&args[4], &args[5], disp);
         self.state
             .emit_fmt(format_args!("    {} {}, %ymm1, %ymm1", mnemonic, mem_z));

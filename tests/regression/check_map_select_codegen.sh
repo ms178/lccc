@@ -93,6 +93,13 @@ void k_chain(const float *pa, const float *pb, const float *px,
     for (int i = 0; i < n; i++)
         po[i] = (pa[i] < pb[i]) ? ((pa[i] > 0.0f) ? px[i] : py[i]) : pz[i];
 }
+__attribute__((noinline))
+void k_chain_u32(const unsigned *pa, const unsigned *pb, const unsigned *px,
+                 const unsigned *py, const unsigned *pz, unsigned *po, int n)
+{
+    for (int i = 0; i < n; i++)
+        po[i] = (pa[i] < pb[i]) ? ((pa[i] > 0u) ? px[i] : py[i]) : pz[i];
+}
 double da[262144], db[262144], dx[262144], dy[262144], dout[262144];
 int ia[262144], ib[262144], ix[262144], iy[262144], iout[262144];
 unsigned ua[262144], ub[262144], ux[262144], uy[262144], uout[262144];
@@ -141,6 +148,16 @@ count_spill() { printf '%s\n' "$asm" | awk -v fn="<$1>:" '
     inside && index($0, "vmov") && (index($0, "(%rsp)") || index($0, "(%rbp)")) { n++ }
     END { print n + 0 }'; }
 
+# Stack-backed vector reloads (memory source into an XMM/YMM/ZMM register).
+# A destination-home store can be intentional; this narrower counter pins
+# that a predicate parked across a compare is not reloaded from an unwritten
+# home after the compare invalidates scratch-only peepholes.
+count_frame_vector_load() { printf '%s\n' "$asm" | awk -v fn="<$1>:" '
+    /^[0-9a-f]+ / && index($0, fn) { inside = 1; next }
+    inside && /^[0-9a-f]+ </ { inside = 0 }
+    inside && index($0, "vmov") && (index($0, "(%rsp)") || index($0, "(%rbp)")) && $0 ~ /[)], *%[xyz]mm/ { n++ }
+    END { print n + 0 }'; }
+
 # ---- 2. globals fast path: blend merge only -----------------------------
 g_blend=$(count_op k_global vblendvps)
 g_mask=$(count_op k_global vmaskmovps)
@@ -187,7 +204,14 @@ for k in k_param kshare_a kshare_b kshare_c kshare_d; do
     [ "$n_spill" -eq 0 ] \
         || fail "$k: fused select-mask-load must have 0 stack round trips (got $n_spill)"
 done
-echo "ok fused select-mask-load (0 stack round trips per fused kernel)"
+# The condition is a canonical 0/all-ones compare mask. Ordered self-equality
+# returns its complement directly; do not regress to materializing all-ones
+# and XORing the mask (two vector instructions instead of one).
+[ "$(count_op k_param vcmpeqps)" -eq 1 ] \
+    || fail "k_param: expected one self-compare to invert its F32 mask"
+[ "$(count_op k_param vpcmpeqd)" -eq 0 ] \
+    || fail "k_param: redundant all-ones compare in the fused F32 mask path"
+echo "ok fused select-mask-load (0 stack round trips, one-instruction mask inversion)"
 
 # ---- 5e. nested three-arm select fusion -------------------------------
 # c1 ? (c2 ? x : y) : z has three disjoint path masks. Its single fused op
@@ -204,7 +228,26 @@ c3_or=$(count_op k_chain vpor)
 c3_spill=$(count_spill k_chain)
 [ "$c3_spill" -eq 0 ] \
     || fail "k_chain: expected 0 predicate/result frame moves, got $c3_spill"
-echo "ok nested three-arm select (3 masked loads + 2 ORs, 0 predicate/result frame moves)"
+[ "$(count_op k_chain vcmpeqps)" -eq 1 ] \
+    || fail "k_chain: expected one self-compare to invert the outer F32 mask"
+[ "$(count_op k_chain vpcmpeqd)" -eq 0 ] \
+    || fail "k_chain: redundant all-ones compare in the fused F32 mask path"
+echo "ok nested three-arm select (3 masked loads + 2 ORs, 0 frame moves, one-instruction mask inversion)"
+
+# ---- 5e2. unsigned nested select retains its parked outer predicate -----
+# The unsigned comparison is emitted through the integer-compare path. Keep
+# the first compare's YMM home live across the second compare: dropping its
+# register claim used to reload an uninitialized stack home, selecting z for
+# every lane whose outer predicate was true.
+u32_mask=$(count_op k_chain_u32 vpmaskmovd)
+u32_or=$(count_op k_chain_u32 vpor)
+[ "$u32_mask" -eq 3 ] || fail "k_chain_u32: expected 3 masked loads, got $u32_mask"
+[ "$u32_or" -eq 2 ] || fail "k_chain_u32: expected 2 OR merges, got $u32_or"
+[ "$(count_frame_vector_load k_chain_u32)" -eq 0 ] \
+    || fail "k_chain_u32: reloaded a vector value from an unwritten frame home"
+[ "$(count_op k_chain_u32 vcmpeqps)" -eq 1 ] \
+    || fail "k_chain_u32: expected one width-matched outer-mask inversion"
+echo "ok unsigned nested select (3 masked loads + 2 ORs, no frame predicate reload)"
 
 # ---- 5f. AVX1 must take the scalar masked-map fallback ---------------
 # The three-way emitter uses 256-bit integer path-mask logic. Compile with
@@ -230,14 +273,18 @@ f_blend=$(count_op ksel_f64 vblendvpd)
 [ "$f_mask" -eq 2 ] || fail "ksel_f64: expected 2 vmaskmovpd arm loads, got $f_mask"
 [ "$f_blend" -ge 1 ] || fail "ksel_f64: missing vblendvpd merge"
 [ "$(count_spill ksel_f64)" -eq 0 ] || fail "ksel_f64: fused path spilled"
+[ "$(count_op ksel_f64 vcmpeqpd)" -eq 1 ] \
+    || fail "ksel_f64: expected one qword self-compare to invert its mask"
 for k in ksel_i32 ksel_u32; do
     n_mask=$(count_op "$k" vpmaskmovd)
     n_blend=$(count_op "$k" vblendvps)
     [ "$n_mask" -eq 2 ] || fail "$k: expected 2 vpmaskmovd arm loads, got $n_mask"
     [ "$n_blend" -ge 1 ] || fail "$k: missing vblendvps merge"
     [ "$(count_spill "$k")" -eq 0 ] || fail "$k: fused path spilled"
+    [ "$(count_op "$k" vcmpeqps)" -eq 1 ] \
+        || fail "$k: expected one dword self-compare to invert its mask"
 done
-echo "ok fused width matrix (Pd256: vmaskmovpd+vblendvpd, D256: vpmaskmovd+vblendvps)"
+echo "ok fused width matrix (Pd256/D256 mask loads and one-instruction inversions)"
 
 # ---- 6. kill switch keeps everything scalar -----------------------------
 CCC_NO_MAP_VEC=1 "$CCC" -O3 -march=native -mno-avx2 "$tmp/k.c" -o "$tmp/k_noavx" \
