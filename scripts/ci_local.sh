@@ -307,6 +307,9 @@ gate "i686-dead-move-census" fast \
 gate "i686-leaf-frame-elision" fast \
     env CCC="$LCCC" \
     bash tests/regression/check_i686_leaf_frame_elision.sh
+gate "i686-sub-immediate" fast \
+    env CCC="$LCCC" \
+    bash tests/regression/check_i686_sub_immediate.sh
 gate "param-home-contracts" fast \
     env CCC="$LCCC" CCC_I686=target/fastbuild/lccc-i686 \
     CCC_ARM=target/fastbuild/lccc-arm CCC_RISCV=target/fastbuild/lccc-riscv \

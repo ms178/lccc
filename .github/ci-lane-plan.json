@@ -2222,7 +2222,7 @@
     "frontend-b": {
       "group": "frontend",
       "mode": "steps",
-      "predicted_gate_seconds": 370.13,
+      "predicted_gate_seconds": 370.55,
       "shards": 3,
       "steps": [
         {
@@ -2328,6 +2328,10 @@
         {
           "measured_s": 0.31,
           "name": "i686 call-free leaf pays no frame and no unused callee save"
+        },
+        {
+          "measured_s": 0.42,
+          "name": "i686 constant subtract costs what the matching add costs"
         },
         {
           "measured_s": 78.16,

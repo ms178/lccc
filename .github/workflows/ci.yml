@@ -1178,6 +1178,8 @@ jobs:
       run: env CCC_I686=target/fastbuild/lccc-i686 bash tests/regression/check_i686_dead_move_census.sh
     - name: i686 call-free leaf pays no frame and no unused callee save
       run: env CCC=target/fastbuild/lccc bash tests/regression/check_i686_leaf_frame_elision.sh
+    - name: i686 constant subtract costs what the matching add costs
+      run: env CCC=target/fastbuild/lccc bash tests/regression/check_i686_sub_immediate.sh
     - name: Optimized VLA diagnostic parity
       run: python3 tests/regression/check_vla_size_warnings.py --lccc target/fastbuild/lccc --gcc gcc-16
     - name: Verify zlib-ng match kernel across optimization levels and ABIs

@@ -918,23 +918,10 @@ impl I686Codegen {
         }
         if rhs_is_d {
             if !commutative {
-                // `x - d` in place: only legal for a CONSTANT rhs, where
-                // `subl $k, %d` is the same instruction as `addl $-k, %d` and
-                // needs no temp. (A register rhs here really does need one.)
-                // Without this the dest-already-holds-x case fell all the way
-                // back to the accumulator path and reloaded x, so `x - 5`
-                // could cost a redundant copy even though the value was
-                // already sitting in the destination.
-                if let Imm(i) = r {
-                    emit!(
-                        self.state,
-                        "    {}l ${}, %{}",
-                        alu_mnemonic(IrBinOp::Add),
-                        i.wrapping_neg(),
-                        d
-                    );
-                    return true;
-                }
+                // `x - d` with the destination holding the SUBTRAHEND really
+                // needs a temp, so decline. (The constant case never reaches
+                // here: `rhs_is_d` means `r` is `Reg(d)`, and a constant `Sub`
+                // was already canonicalised to `Add` by its caller.)
                 return false;
             }
             // dest op= lhs (commutative).
