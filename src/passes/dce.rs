@@ -696,6 +696,133 @@ mod tests {
         func
     }
 
+    /// A single-block function with a call whose parameter alloca is unused is
+    /// allowed to lose the alloca.
+    ///
+    /// This is the shape `int f(int a) { return g(a); }` lowers to once
+    /// mem2reg has promoted the parameter: the `ParamRef` feeds the call
+    /// directly and the alloca has no remaining use. Dropping the blanket
+    /// `Call` exclusion lets DCE delete it, which is what removes the frame
+    /// around a one-call function.
+    #[test]
+    fn unused_parameter_home_survives_nothing_in_a_function_with_a_call() {
+        let mut func = IrFunction::new("t".to_string(), IrType::I32, vec![], false);
+        func.params = vec![IrParam {
+            ty: IrType::I32,
+            noalias: false,
+            struct_size: None,
+            struct_align: None,
+            param_align: None,
+            struct_eightbyte_classes: Vec::new(),
+            is_f128_sse: false,
+            fp_agg_class: None,
+        }];
+        func.param_alloca_values = vec![Value(0)];
+        func.blocks.push(BasicBlock {
+            label: BlockId(0),
+            instructions: vec![
+                alloca(0, IrType::I32, 4, 0),
+                Instruction::ParamRef {
+                    dest: Value(1),
+                    param_idx: 0,
+                    ty: IrType::I32,
+                },
+                Instruction::Call {
+                    func: "g".to_string(),
+                    info: CallInfo {
+                        dest: Some(Value(2)),
+                        args: vec![Operand::Value(Value(1))],
+                        arg_types: vec![IrType::I32],
+                        return_type: IrType::I32,
+                        ..Default::default()
+                    },
+                },
+            ],
+            terminator: Terminator::Return(Some(Operand::Value(Value(2)))),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        });
+        let removed = eliminate_dead_code(&mut func);
+        assert!(
+            removed > 0,
+            "the unused parameter home must be removable despite the call"
+        );
+        assert!(
+            !func.blocks[0]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, Instruction::Alloca { .. })),
+            "the alloca must be gone"
+        );
+        // The call and its argument are untouched.
+        assert!(
+            func.blocks[0]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, Instruction::Call { .. }))
+        );
+    }
+
+    /// The complement, and the reason the change is safe: a live `Store` into
+    /// the parameter's alloca is an unconditional DCE root, so an alloca whose
+    /// saved ABI value is still needed keeps a use and is NEVER deleted.
+    ///
+    /// This is the invariant the whole change rests on -- `param k` can only
+    /// lose its home when mem2reg proved nothing reads the saved value, so no
+    /// ordinal lookup can ever be asked about a home that is missing.
+    #[test]
+    fn a_parameter_home_with_a_live_store_is_never_deleted() {
+        let mut func = IrFunction::new("t".to_string(), IrType::I32, vec![], false);
+        func.params = vec![IrParam {
+            ty: IrType::I32,
+            noalias: false,
+            struct_size: None,
+            struct_align: None,
+            param_align: None,
+            struct_eightbyte_classes: Vec::new(),
+            is_f128_sse: false,
+            fp_agg_class: None,
+        }];
+        func.param_alloca_values = vec![Value(0)];
+        func.blocks.push(BasicBlock {
+            label: BlockId(0),
+            instructions: vec![
+                alloca(0, IrType::I32, 4, 0),
+                Instruction::ParamRef {
+                    dest: Value(1),
+                    param_idx: 0,
+                    ty: IrType::I32,
+                },
+                // The homing store lowering always emits.
+                Instruction::Store {
+                    volatile: false,
+                    val: Operand::Value(Value(1)),
+                    ptr: Value(0),
+                    ty: IrType::I32,
+                    seg_override: AddressSpace::Default,
+                },
+                Instruction::Call {
+                    func: "g".to_string(),
+                    info: CallInfo {
+                        dest: Some(Value(2)),
+                        ..Default::default()
+                    },
+                },
+            ],
+            terminator: Terminator::Return(Some(Operand::Value(Value(2)))),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        });
+        eliminate_dead_code(&mut func);
+        assert!(
+            func.blocks[0]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, Instruction::Alloca { dest, .. } if *dest == Value(0))),
+            "a parameter home with a live store must survive"
+        );
+    }
+
     #[test]
     fn test_eliminate_dead_binop() {
         let mut func = make_simple_func();
