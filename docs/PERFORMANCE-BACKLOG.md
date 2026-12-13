@@ -668,3 +668,64 @@ execution over 64,000 input triples, and then REMOVED: an asm census over the
 same corpus found ZERO adjacent `imull S,%T; addl D,%T` pairs, so the pass
 cost more to maintain than it could ever save. Recording it here so the next
 attempt starts from the measurement.
+
+## i686: select lowered to `cmov` (landed)
+
+`dest = cond ? a : b` was always a branch: condition load, `testl`, conditional
+jump, one arm stored, unconditional jump, the other arm stored. On the
+regression corpus those 984 branchy selects produced the single most frequent
+redundant instruction pair in the whole i686 output — `movl N(%esp), %eax`
+immediately followed by `movl %eax, M(%esp)`, 15,380 occurrences — because both
+arms funnelled through `%eax` into the same place.
+
+`try_emit_select_cmov` folds the shape to
+
+```text
+    movl <false>, %d
+    testl <cond>, <cond>
+    cmovne <true>, %d
+```
+
+on the invariant that `cmov` reads flags, so nothing may sit between the flag
+producer and the `cmov`, and no operand may move under it. The false-arm store
+is deliberately BEFORE the test (`movl` writes no flags) and nothing at all is
+between the test and the `cmov`.
+
+Every refusal in the fold is a proof obligation, and two of them were found by
+corpus failures rather than by reading the code:
+
+* an **alloca** arm is the slot's ADDRESS (`leal slot`), not its contents, so
+  it can never be a `cmov` source. Accepting one emitted `movl 24(%esp),%edi`
+  where `leal 24(%esp),%edi` was required, and `join_store_forward_cross_i686`
+  failed;
+* ordering the test BEFORE the arm store is wrong whenever the destination is
+  `%eax`: it overwrites the value the `testl` just read, and an arm whose
+  memory operand is based on `%eax` then reads the wrong address. That version
+  segfaulted `vector_small_packed_wrappers_m32`;
+* a **constant** arm has no `cmov` encoding (the assembler rejects
+  `cmovne $0, %eax`), and buying it a scratch register measured WORSE than
+  keeping the branch: -347 instructions without constant arms, -194 with one.
+  The scratch register costs more than the branch it removes.
+
+Conditions are tested in place: `testl %r,%r` for a register and
+`cmpl $0,slot` for a frame slot, neither of which occupies `%eax`.
+
+Measured on the 260-source corpus at -m32 -O2: 260,000 -> 259,860
+instructions, 9 files improved, none regressed.
+
+### Dead ends measured on the way, so they are not retried
+
+* **Relaxing the `%ecx` hazard for a register-homed rhs** (`direct_reg_src_ref`
+  reads it directly, so the point is genuinely `%ecx`-clean) is not expressible
+  as a hazard change: the iterated (Phase 2h) loop evaluates the refinement
+  after the operand already has a home, so the premise is circular, and the
+  first pass has no assignments at all. Forcing it in measured +558
+  instructions corpus-wide: releasing `%ecx` lets MORE parameters get homes,
+  which adds frame pressure where it was meant to remove it.
+* **Excluding cold single-use values from Phase 2c** removes the push/pop but
+  gives the value a fresh dedicated slot instead of the incoming argument slot
+  it already occupies (`p1` became `subl $12,%esp` plus three copies).
+* **Folding `movl %eax,S ; movl S,%eax`** (218 occurrences) is blocked by
+  `# LCCC_VOLATILE_BEGIN/END`, which deliberately classifies the enclosed
+  lines as `InlineAsm` so asm-sensitive values stay opaque. That is a correct
+  conservative choice and the markers are what is in the way, not the fold.
