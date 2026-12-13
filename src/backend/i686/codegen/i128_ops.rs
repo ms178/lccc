@@ -43,6 +43,17 @@ pub(super) struct MulAccPlan {
     pub addend_lo: MulRef,
     /// How the addend's high half is produced.
     pub addend_hi: AddendHi,
+    /// The lhs (`res`) has a **provably zero high word** — it is a
+    /// zero-extending cast from a 32-bit-or-narrower unsigned type
+    /// (`zext_wide_values`). For a 64-bit product `(ahi:alo) * blo` only the
+    /// low 64 bits are wanted, so the `ahi*blo` cross term is exactly zero and
+    /// the whole three-instruction staging (`movl %edx,%ecx` /
+    /// `imull …, %ecx` / `addl %ecx,%edx`) disappears, leaving the single
+    /// `mull` — GCC's own shape for `(u64)a * b`. Sound by construction: the
+    /// shape `movl %edx,%ecx; mull …` already banks on `%ecx` being dead
+    /// after the cross-term add, so removing the block cannot add a live
+    /// range.
+    pub lhs_hi_zero: bool,
 }
 
 /// Resolved operand reference for the fused chain emission.
@@ -355,9 +366,13 @@ impl I686Codegen {
             for d in &chain.dead_nop_casts {
                 self.mulacc_virtual_casts.insert(*d);
             }
+            let lhs_hi_zero = matches!(
+                &chain.lhs,
+                Operand::Value(v) if self.zext_wide_values.contains(&v.0)
+            );
             if std::env::var_os("CCC_DEBUG_MULACC").is_some() {
                 lccc::cli::stderr_line(format_args!(
-                    "[MULACC] chain head={} tail={} FUSED (rhs_lo={:?} addend_lo={:?} addend_hi={:?} rhs_feeder={:?} addend_feeder={:?})",
+                    "[MULACC] chain head={} tail={} FUSED (rhs_lo={:?} addend_lo={:?} addend_hi={:?} rhs_feeder={:?} addend_feeder={:?} lhs_hi_zero={})",
                     chain.head_dest,
                     chain.tail_dest,
                     rhs_lo,
@@ -365,6 +380,7 @@ impl I686Codegen {
                     addend_hi,
                     chain.rhs_feeder,
                     chain.addend_feeder,
+                    lhs_hi_zero,
                 ));
             }
             let plan = MulAccPlan {
@@ -373,6 +389,7 @@ impl I686Codegen {
                 rhs_lo,
                 addend_lo,
                 addend_hi,
+                lhs_hi_zero,
             };
             self.mulacc_head_of
                 .insert(chain.head_dest, self.mulacc_plans.len());
@@ -437,7 +454,7 @@ impl I686Codegen {
     /// The product temp is never stored (single use, consumed here).
     pub(super) fn emit_mulacc_chain_head(&mut self, plan_idx: usize) {
         // Clone the plan out first: emission needs &mut self throughout.
-        let (lhs, rhs_lo_t, addend_lo_t, addend_hi, tail_dest) = {
+        let (lhs, rhs_lo_t, addend_lo_t, addend_hi, tail_dest, lhs_hi_zero) = {
             let plan = &self.mulacc_plans[plan_idx];
             (
                 plan.lhs.clone(),
@@ -445,9 +462,13 @@ impl I686Codegen {
                 plan.addend_lo.clone(),
                 plan.addend_hi.clone(),
                 plan.tail_dest,
+                plan.lhs_hi_zero,
             )
         };
-        let rhs_lo = self.mulref_str(&rhs_lo_t);
+        // `rhs_lo` is formatted per-branch below: the zero-high path uses it
+        // as a `movl` source into `%edx`, the general path as a `mull`/`imull`
+        // memory operand, and formatting it once up front would only format it
+        // on paths that never use the general form.
         let addend_lo = self.mulref_str(&addend_lo_t);
         let addend_hi_is_zero = matches!(&addend_hi, AddendHi::Imm(0));
         let addend_lo_zero = matches!(&addend_lo_t, MulRef::Imm(0));
@@ -455,18 +476,46 @@ impl I686Codegen {
 
         // res pair -> %eax:%edx
         self.emit_load_acc_pair(&lhs);
-        if let MulRef::Imm(blo) = rhs_lo_t {
+        if lhs_hi_zero {
+            // The lhs high word is provably zero (a zero-extending cast), so
+            // the `ahi*blo` cross term of `(ahi:alo) * blo` is exactly zero
+            // and only the low 64 bits are wanted. Two consequences:
+            //
+            //   * nothing needs `%edx`'s pre-`mull` value, so `%ecx` is NOT
+            //     live across the multiply and no `movl %edx, %ecx` lifeline
+            //     is needed -- `%edx` can carry the low factor straight into
+            //     the implicit-operand multiply;
+            //   * the cross term never has to be added, so `addl %ecx, %edx`
+            //     goes away too.
+            //
+            // That is the difference between lccc's
+            //     movl %edx, %ecx; movl $blo, %edx; mull %edx; addl %ecx, %edx
+            // and GCC's single `mull`. `%edx` holds the loaded high half and
+            // is dead here for this shape, which is exactly why the general
+            // path below can afford to spend it on the lifeline instead.
+            match rhs_lo_t {
+                // `mull` has no immediate form: `%edx` is the free scratch.
+                MulRef::Imm(blo) => emit!(self.state, "    movl ${}, %edx", blo),
+                ref other => {
+                    let rhs_lo = self.mulref_str(other);
+                    emit!(self.state, "    movl {}, %edx", rhs_lo);
+                }
+            }
+            self.state.emit("    mull %edx"); // eax:edx = alo*blo
+        } else if let MulRef::Imm(blo) = rhs_lo_t {
             // mull has no immediate form: stage the low factor through %edx.
             self.state.emit("    movl %edx, %ecx");
             emit!(self.state, "    imull ${}, %ecx", blo); // ahi*blo
             emit!(self.state, "    movl ${}, %edx", blo);
             self.state.emit("    mull %edx"); // eax:edx = alo*blo
+            self.state.emit("    addl %ecx, %edx");
         } else {
+            let rhs_lo = self.mulref_str(&rhs_lo_t);
             self.state.emit("    movl %edx, %ecx");
             emit!(self.state, "    imull {}, %ecx", rhs_lo); // ahi*blo
             emit!(self.state, "    mull {}", rhs_lo); // eax:edx = alo*blo
+            self.state.emit("    addl %ecx, %edx");
         }
-        self.state.emit("    addl %ecx, %edx");
         // Fused accumulate.
         if !(addend_hi_is_zero && addend_lo_zero) {
             match &addend_hi {
@@ -730,11 +779,40 @@ impl I686Codegen {
         // $0 chain).
         let rhs_zero_hi = rhi_imm && rhi == "$0"
             || matches!(rhs, Operand::Value(v) if self.zext_wide_values.contains(&v.0));
+        // The mirror image, needed by the standalone multiply: a lhs whose high
+        // word is provably zero (a zero-extending cast recorded in
+        // `zext_wide_values`) makes the `ahi*blo` cross term exactly zero. The
+        // whole `movl %edx,%ecx` / `imull …,%ecx` / `addl %ecx,%edx` staging
+        // then vanishes, leaving one `mull` -- GCC's shape for `(u64)a * b`.
+        // Sound for the same reason as the fused-chain case: nothing else
+        // reads `%ecx` here, and `%edx` (the loaded high half) is dead for
+        // this shape, so spending it on the low factor adds no live range.
+        let lhs_zero_hi = matches!(lhs, Operand::Value(v) if self.zext_wide_values.contains(&v.0));
 
         match op {
             IrBinOp::Mul => {
                 self.emit_load_acc_pair(lhs);
-                if rhs_zero_hi {
+                if lhs_zero_hi && rhs_zero_hi {
+                    // BOTH high words are zero, so the full 64-bit product is
+                    // exactly alo*blo (a 32x32 -> 64 multiply) and both cross
+                    // terms vanish identically.
+                    //
+                    // `lhs_zero_hi` ALONE is not enough and must never be used
+                    // that way: with ahi = 0 only the `ahi*blo` term dies, while
+                    // `alo*bhi` is still live and feeds the high word. The
+                    // shape that exposed this is `(u64)1 * (i64)-1`, where the
+                    // right operand is sign-extended so its high word is
+                    // 0xFFFFFFFF; dropping the term there reported a spurious
+                    // `__builtin_mul_overflow` overflow (regression corpus
+                    // overflow_mul_narrow_result, mixed_mul(1, -1)).
+                    if !rlo_imm {
+                        emit!(self.state, "    mull {}", rlo); // eax:edx = alo*blo
+                    } else {
+                        let blo = rlo.trim_start_matches('$');
+                        emit!(self.state, "    movl ${}, %edx", blo);
+                        self.state.emit("    mull %edx"); // eax:edx = alo*blo
+                    }
+                } else if rhs_zero_hi {
                     // bhi = 0: alo*bhi and its accumulation vanish.
                     if !rlo_imm {
                         self.state.emit("    movl %edx, %ecx");
