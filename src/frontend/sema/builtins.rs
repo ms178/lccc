@@ -3342,6 +3342,18 @@ static BUILTIN_MAP: LazyLock<FxHashMap<&'static str, BuiltinInfo>> = LazyLock::n
         BuiltinInfo::intrinsic(BuiltinIntrinsic::X86Phaddsw256),
     );
     m.insert(
+        "_mm256_hsub_epi16",
+        BuiltinInfo::intrinsic(BuiltinIntrinsic::X86Phsubw256),
+    );
+    m.insert(
+        "_mm256_hsub_epi32",
+        BuiltinInfo::intrinsic(BuiltinIntrinsic::X86Phsubd256),
+    );
+    m.insert(
+        "_mm256_hsubs_epi16",
+        BuiltinInfo::intrinsic(BuiltinIntrinsic::X86Phsubsw256),
+    );
+    m.insert(
         "_mm256_abs_epi32",
         BuiltinInfo::intrinsic(BuiltinIntrinsic::X86Pabsd256),
     );
@@ -3570,6 +3582,18 @@ static BUILTIN_MAP: LazyLock<FxHashMap<&'static str, BuiltinInfo>> = LazyLock::n
     m.insert(
         "__builtin_ia32_phaddsw256",
         BuiltinInfo::intrinsic(BuiltinIntrinsic::X86Phaddsw256),
+    );
+    m.insert(
+        "__builtin_ia32_phsubd256",
+        BuiltinInfo::intrinsic(BuiltinIntrinsic::X86Phsubd256),
+    );
+    m.insert(
+        "__builtin_ia32_phsubsw256",
+        BuiltinInfo::intrinsic(BuiltinIntrinsic::X86Phsubsw256),
+    );
+    m.insert(
+        "__builtin_ia32_phsubw256",
+        BuiltinInfo::intrinsic(BuiltinIntrinsic::X86Phsubw256),
     );
     m.insert(
         "__builtin_ia32_pmaxsd128",
@@ -4472,6 +4496,9 @@ pub enum BuiltinIntrinsic {
     X86Phaddw256,
     X86Phaddd256,
     X86Phaddsw256,
+    X86Phsubw256,
+    X86Phsubd256,
+    X86Phsubsw256,
     X86Pabsd256,
     X86Pmuludq256,
     /// __builtin_va_arg_pack(): used in always_inline fortification wrappers, returns 0

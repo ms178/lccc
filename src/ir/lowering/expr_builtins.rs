@@ -1855,6 +1855,9 @@ impl Lowerer {
             | BuiltinIntrinsic::X86Phaddw256
             | BuiltinIntrinsic::X86Phaddd256
             | BuiltinIntrinsic::X86Phaddsw256
+            | BuiltinIntrinsic::X86Phsubw256
+            | BuiltinIntrinsic::X86Phsubd256
+            | BuiltinIntrinsic::X86Phsubsw256
             | BuiltinIntrinsic::X86Pabsd256
             | BuiltinIntrinsic::X86Pmuludq256
             | BuiltinIntrinsic::X86XorPs
@@ -4656,6 +4659,9 @@ fn x86_intrinsic_kind(intrinsic: &BuiltinIntrinsic) -> X86IntrinsicKind {
         | BuiltinIntrinsic::X86Phaddw256
         | BuiltinIntrinsic::X86Phaddd256
         | BuiltinIntrinsic::X86Phaddsw256
+        | BuiltinIntrinsic::X86Phsubw256
+        | BuiltinIntrinsic::X86Phsubd256
+        | BuiltinIntrinsic::X86Phsubsw256
         | BuiltinIntrinsic::X86Pabsd256
         | BuiltinIntrinsic::X86Pmuludq256
         // The RH-11 AVX2 extrema.  They were added to the op table and the
@@ -5095,6 +5101,9 @@ fn x86_intrinsic_required_feature(intrinsic: &BuiltinIntrinsic) -> Option<Intrin
         | B::X86Phaddw256
         | B::X86Phaddd256
         | B::X86Phaddsw256
+        | B::X86Phsubw256
+        | B::X86Phsubd256
+        | B::X86Phsubsw256
         | B::X86Pmaddwd256
         | B::X86Pmaddubsw256
         | B::X86Psubusw256
@@ -5679,6 +5688,9 @@ fn x86_intrinsic_op(intrinsic: &BuiltinIntrinsic) -> IntrinsicOp {
         BuiltinIntrinsic::X86Phaddw256 => IntrinsicOp::Phaddw256,
         BuiltinIntrinsic::X86Phaddd256 => IntrinsicOp::Phaddd256,
         BuiltinIntrinsic::X86Phaddsw256 => IntrinsicOp::Phaddsw256,
+        BuiltinIntrinsic::X86Phsubw256 => IntrinsicOp::Phsubw256,
+        BuiltinIntrinsic::X86Phsubd256 => IntrinsicOp::Phsubd256,
+        BuiltinIntrinsic::X86Phsubsw256 => IntrinsicOp::Phsubsw256,
         BuiltinIntrinsic::X86Pabsd256 => IntrinsicOp::Pabsd256,
         BuiltinIntrinsic::X86Pmuludq256 => IntrinsicOp::Pmuludq256,
         _ => unreachable!(

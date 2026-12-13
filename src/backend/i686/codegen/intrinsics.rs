@@ -2115,6 +2115,9 @@ impl I686Codegen {
             | IntrinsicOp::Phaddw256
             | IntrinsicOp::Phaddd256
             | IntrinsicOp::Phaddsw256
+            | IntrinsicOp::Phsubw256
+            | IntrinsicOp::Phsubd256
+            | IntrinsicOp::Phsubsw256
             | IntrinsicOp::Punpcklbw256
             | IntrinsicOp::Punpckhbw256
             | IntrinsicOp::Punpcklwd256
@@ -2172,6 +2175,9 @@ impl I686Codegen {
                         IntrinsicOp::Phaddw256 => "vphaddw",
                         IntrinsicOp::Phaddd256 => "vphaddd",
                         IntrinsicOp::Phaddsw256 => "vphaddsw",
+                        IntrinsicOp::Phsubw256 => "vphsubw",
+                        IntrinsicOp::Phsubd256 => "vphsubd",
+                        IntrinsicOp::Phsubsw256 => "vphsubsw",
                         IntrinsicOp::Punpcklbw256 => "vpunpcklbw",
                         IntrinsicOp::Punpckhbw256 => "vpunpckhbw",
                         IntrinsicOp::Punpcklwd256 => "vpunpcklwd",

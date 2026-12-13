@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GP-18: `__has_builtin` differential over the GNU x86 builtin namespace.
 
-GCC 16.2 conditions 110 of the 246 registered `__builtin_ia32_*` names on
+GCC 16.2 conditions 113 of the 249 registered `__builtin_ia32_*` names on
 a target flag (measured sweep, 2026-10-28), and the SHA-NI names on `-msha`
 since. This gate re-runs that sweep against both compilers — default plus
 fourteen feature flags — and fails on
