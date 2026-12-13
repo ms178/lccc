@@ -101,6 +101,7 @@ mod ptr_delta_phi_tests;
 pub(crate) mod ptr_iv_collapse;
 pub(crate) mod quadratic_sr;
 pub(crate) mod range_check;
+pub(crate) mod affine_consolidate;
 pub(crate) mod reassoc_accum;
 pub(crate) mod reassoc_latency;
 pub(crate) mod recursion_to_iter;
@@ -3726,6 +3727,27 @@ pub(crate) fn run_passes(
                 total_changes += n;
                 total_changes_excl_dce += n;
             }
+        }
+
+        // Phase 3a2: Linear-form consolidation.
+        // `(x + 5) + (x + 3)` is `2x + 8` and `(x + 5) - (x + 3)` is the
+        // constant `2`; GCC emits `leal 8(%eax,%eax)` and `movl $2` where the
+        // chain would otherwise be a six-instruction sequence with a
+        // callee-saved push/pop. Idempotent: the rewritten shape no longer
+        // presents two scaled sides. Pass name for CCC_DISABLE_PASSES:
+        // "affine_consolidate".
+        if !pass_disabled(&disabled, "affine_consolidate") {
+            let n = timed_pass!(
+                "affine_consolidate",
+                run_on_visited(
+                    module,
+                    &dirty,
+                    &mut changed,
+                    affine_consolidate::consolidate_function
+                )
+            );
+            total_changes += n;
+            total_changes_excl_dce += n;
         }
 
         // Phase 3b: Loop-carried accumulator reassociation.
