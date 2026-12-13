@@ -5254,21 +5254,7 @@ impl Driver {
             avx512vl: self.enable_avx512f && self.enable_avx512vl,
             isa: self.x86_isa(),
             i686_avx2: self.target == Target::I686 && self.enable_avx2,
-            // SSE4.1 rides the same permission the x86-64 side reads from
-            // `x86_isa().sse41`, resolved through the same -march/-mno-sse4.1
-            // machinery (see `x86_isa`). i686 has no `isa`, so it needs the
-            // scalar flag; the vectorizer permission above deliberately keeps
-            // SSE4.1 off for i686 (its packed lowering covers SSE2 only), but
-            // the *emitters* must not emulate what the CPU has natively.
-            // `x86_isa()` is NONE for i686 by construction, so read the
-            // resolved SSE4.1 permission directly: `enable_sse4_1` is what
-            // -msse4.1 / a -march profile sets, and `sse41_explicitly_disabled`
-            // is what -mno-sse4.1 sets. SSE4.1 is strictly above SSE2, so the
-            // SSE2 permission must also hold (a -mno-sse2 row cannot emit it).
-            i686_sse41: self.target == Target::I686
-                && self.enable_sse4_1
-                && !self.sse41_explicitly_disabled
-                && self.resolved_i686_sse2(),
+            i686_sse41: self.resolved_i686_sse41(),
             // Mirrors the `i686_avx` term of `vex128` below (SSE2 + AVX).
             i686_avx: self.target == Target::I686
                 && self.enable_avx
@@ -6111,6 +6097,33 @@ impl Driver {
     /// Code-generation ISA permission for the x86-64 SIMD world.
     /// Non-x86-64 targets get [`X86Isa::NONE`]; i686 keeps its own SSE2
     /// handling through `no_sse` and never reaches the x86-64 emitters.
+    /// SSE4.1 permission for the i686 backend.
+    ///
+    /// `x86_isa()` is NONE for i686 by construction (it exists to describe
+    /// the x86-64 ceiling), so the i686 emitters cannot read `isa.sse41` the
+    /// way the x86-64 ones do. They need the fact all the same: SSE4.1 has
+    /// single instructions for several families whose SSE2 emulations cost
+    /// several times more, and without this flag an i686 build under
+    /// `-msse4.1`, `-mavx2` or `-mavx512f` keeps emulating them (measured:
+    /// four `pmuludq` chains where GCC emits two `pmulld`).
+    ///
+    /// Resolved from the same knobs `x86_isa` reads: `enable_sse4_1` is what
+    /// -msse4.1 and a -march profile set, `sse41_explicitly_disabled` is what
+    /// -mno-sse4.1 sets. SSE4.1 is strictly above SSE2, so the SSE2
+    /// permission must also hold -- a -mno-sse2 row cannot emit it.
+    ///
+    /// Note this gates the EMITTERS only. The i686 vectorizer permission
+    /// stays at its SSE2 ceiling on purpose: the packed lowering covers
+    /// 128-bit SSE2 forms, and widening what the vectorizer may generate is a
+    /// separate, correctness-audited decision from giving the emitters the
+    /// instruction the target actually has.
+    pub(crate) fn resolved_i686_sse41(&self) -> bool {
+        self.target == Target::I686
+            && self.enable_sse4_1
+            && !self.sse41_explicitly_disabled
+            && self.resolved_i686_sse2()
+    }
+
     pub(crate) fn x86_isa(&self) -> crate::backend::x86::isa::X86Isa {
         use crate::backend::x86::isa::X86Isa;
         // The generic integer/F64 vector classes require SSE2. SSE1 F32 maps
