@@ -473,3 +473,56 @@ min-of-5 x2000 bench. Remaining levers, in order of expected win:
    skips the value load + masked store for dead vector groups.  Needs a
    branch inside the packed body — a structural change to the
    branchless-body design, worth it only for very sparse guards.
+
+## i686: the accumulator is `%eax` and the allocator's pool never contains it
+
+Measured after the commutative operand-order work (PR #1277), `-m32 -O2`,
+LCCC against GCC 16.2, six two-operand functions:
+
+| function | LCCC | GCC | shape |
+|---|---|---|---|
+| `u32 m2(u32 x,u32 y) { return x*y; }` | 4 | 4 | parity |
+| `u32 bd(u32 x,u32 y) { return x&y; }` | 4 | 4 | parity |
+| `u32 cp(u32 x,u32 y) { return x<y; }` | 6 | 6 | parity |
+| `u32 m3(u32 x,u32 y) { u32 t=x+1u; return t*y; }` | 6 | 5 | `movl 8(%esp),%eax` |
+| `u32 sq(u32 x) { return x*x; }` | 5 | 4 | `movl %edx,%eax` |
+| `u32 m5(u32 x,u32 y,u32 z) { u32 t=x+y; return t*z; }` | 9 | 5 | `pushl %ebx` |
+| `u32 md(u32 x,u32 y,u32 z) { return x*y+z; }` | 9 | 5 | `pushl %ebx` |
+
+All four gaps are one defect with two faces.
+
+**Face one — the redundant accumulator copy (`m3`, `sq`).** `i686/codegen/alu.rs`
+begins the general binary path with `self.operand_to_eax(lhs)`, which always
+emits a move when `lhs`'s home is not `%eax`. It cannot be `%eax`: the i686
+allocator's pool is callee-saved only (`I686_CALLEE_SAVED` = `%ebx`,`%esi`,
+`%edi`, plus `%ebp` under `-fomit-frame-pointer`) and `%eax` is not in it. GCC
+takes `x*x` in the accumulator directly (`movl 4(%esp),%eax; imull %eax,%eax`)
+because the value it must keep for the second read and the accumulator are the
+same register. Here the value is homed in `%edx` (the leaf caller-saved home)
+and then copied into `%eax`, and `%edx` is what the multiply reads. Note that
+`CCC_NO_I686_ACCUM_NOHOME=1` makes `sq` into `movl 4(%esp),%edx; imull
+%edx,%edx; movl %edx,%eax` — still one move, just at the other end, so the
+policy is not the lever. No `RaConfig` switch changes the shape
+(`NO_LEAF_CALLER_HOME`, `NO_LEAF_PARAM_GPR`, `NO_MULACC`, `NO_COALESCE`,
+`NO_HOT_LOOP`, `NO_IPA_RA` all leave it identical).
+
+**Face two — the `%ebx` push (`m5`, `md`).** A parameter live across a call-free
+intermediate has no caller-saved home to take, so it lands in a callee-saved
+register and the body pays `pushl %ebx`/`popl %ebx` plus a materialisation of
+every parameter. GCC reads parameters straight from the incoming stack slots
+(`addl 4(%esp),%eax`, `imull 12(%esp),%eax`, zero frame).
+
+**The safe increment, whichever face is attacked first:** make the accumulator
+itself an allocatable home for a value whose only uses are the accumulator
+operations, so `%eax` is chosen at allocation time instead of copied into at
+emit time. That is not expressible as a hint today — a hint only picks among
+free registers in the existing pool — and a wrong version of it is the
+`Mul { dest: lhs }`-class miscompile this codebase has already been burned by
+(see the `phys_of` soundness entry in `engineering/DECISIONS.md`). It needs the
+`home_write_state`-style proof: residency in `%eax` must be proven at the use,
+not inferred from a map lookup. Until that exists, the shapes above are
+recorded rather than approximated.
+
+The `%ebx` push is the larger win (4 instructions on the worst case, 2×) and
+the accumulator copy is the cheaper one to prove; attacking them out of order
+is how the `movl` gets "fixed" into a `pushl`.
