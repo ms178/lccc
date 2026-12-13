@@ -8894,7 +8894,7 @@
       "arities": [
         2
       ],
-      "canonical_override": false,
+      "canonical_override": true,
       "definitions": 1,
       "forms": [
         "function"
@@ -8902,14 +8902,16 @@
       "generic_helpers": [],
       "header": "avx2intrin.h",
       "name": "_mm256_hsub_epi16",
-      "raw_builtins": [],
+      "raw_builtins": [
+        "__builtin_ia32_phsubw256"
+      ],
       "wrapper_dependencies": []
     },
     {
       "arities": [
         2
       ],
-      "canonical_override": false,
+      "canonical_override": true,
       "definitions": 1,
       "forms": [
         "function"
@@ -8917,14 +8919,16 @@
       "generic_helpers": [],
       "header": "avx2intrin.h",
       "name": "_mm256_hsub_epi32",
-      "raw_builtins": [],
+      "raw_builtins": [
+        "__builtin_ia32_phsubd256"
+      ],
       "wrapper_dependencies": []
     },
     {
       "arities": [
         2
       ],
-      "canonical_override": false,
+      "canonical_override": true,
       "definitions": 1,
       "forms": [
         "function"
@@ -8932,7 +8936,9 @@
       "generic_helpers": [],
       "header": "avx2intrin.h",
       "name": "_mm256_hsubs_epi16",
-      "raw_builtins": [],
+      "raw_builtins": [
+        "__builtin_ia32_phsubsw256"
+      ],
       "wrapper_dependencies": []
     },
     {
