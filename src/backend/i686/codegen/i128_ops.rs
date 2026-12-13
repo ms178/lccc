@@ -792,22 +792,19 @@ impl I686Codegen {
         match op {
             IrBinOp::Mul => {
                 self.emit_load_acc_pair(lhs);
-                if lhs_zero_hi && !rhs_zero_hi {
-                    // ahi = 0: the cross term is exactly zero, so only the low
-                    // 64 bits of alo*blo are wanted. `%edx` carried the loaded
-                    // high half and is dead here, so it can hold the low factor
-                    // for the implicit-operand `mull` -- no lifeline needed.
-                    if !rlo_imm {
-                        emit!(self.state, "    movl {}, %edx", rlo);
-                        self.state.emit("    mull %edx"); // eax:edx = alo*blo
-                    } else {
-                        let blo = rlo.trim_start_matches('$');
-                        emit!(self.state, "    movl ${}, %edx", blo);
-                        self.state.emit("    mull %edx"); // eax:edx = alo*blo
-                    }
-                } else if lhs_zero_hi && rhs_zero_hi {
-                    // Both high words are zero: the full 64-bit product is
-                    // exactly alo*blo (32x32 -> 64), no cross term at all.
+                if lhs_zero_hi && rhs_zero_hi {
+                    // BOTH high words are zero, so the full 64-bit product is
+                    // exactly alo*blo (a 32x32 -> 64 multiply) and both cross
+                    // terms vanish identically.
+                    //
+                    // `lhs_zero_hi` ALONE is not enough and must never be used
+                    // that way: with ahi = 0 only the `ahi*blo` term dies, while
+                    // `alo*bhi` is still live and feeds the high word. The
+                    // shape that exposed this is `(u64)1 * (i64)-1`, where the
+                    // right operand is sign-extended so its high word is
+                    // 0xFFFFFFFF; dropping the term there reported a spurious
+                    // `__builtin_mul_overflow` overflow (regression corpus
+                    // overflow_mul_narrow_result, mixed_mul(1, -1)).
                     if !rlo_imm {
                         emit!(self.state, "    mull {}", rlo); // eax:edx = alo*blo
                     } else {
