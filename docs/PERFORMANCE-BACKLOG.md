@@ -526,3 +526,145 @@ recorded rather than approximated.
 The `%ebx` push is the larger win (4 instructions on the worst case, 2×) and
 the accumulator copy is the cheaper one to prove; attacking them out of order
 is how the `movl` gets "fixed" into a `pushl`.
+
+## i686: the dominant cost is callee-saved homes for single-use parameters
+
+Measured on the regression corpus (`-m32 -O2`, 260 test sources, 3,118
+functions), LCCC against GCC 16.2 on the same files:
+
+| metric | LCCC | GCC 16.2 |
+|---|---|---|
+| instructions | 260,419 | 107,224 |
+| per function | 83.5 | 38.4 |
+| `movl` | 119,105 | 22,734 |
+| `pushl` / `popl` | 11,540 / 9,009 | 14,432 / 3,696 |
+| `%esp` frames | 11,420 | 1 |
+
+The `movl` excess is the whole story, and it decomposes by operand pair:
+
+| pair | count |
+|---|---|
+| reg → slot | 48,427 |
+| slot → reg | 34,922 |
+| reg → reg | 22,893 |
+
+83,349 of the 119,105 `movl` are spill stores and reloads. Splitting the same
+corpus into buckets by GCC's own function size shows the bias is NOT confined
+to the huge synthetic `main` bodies in the test fixtures — it is present in
+every bucket, so it is a per-function property:
+
+| GCC function size | functions | LCCC | GCC | ratio |
+|---|---|---|---|---|
+| < 40 insns | 2,570 | 71,877 | 28,277 | 2.54 |
+| 40–150 | 206 | 23,589 | 13,234 | 1.78 |
+| 150–600 | 78 | 56,714 | 24,359 | 2.33 |
+| ≥ 600 | 11 | 76,110 | 32,479 | 2.34 |
+
+Restricting to the small bucket and ranking the per-mnemonic excess gives
+`movl +14,934`, `pushl +5,439`, `popl +5,271`: roughly 2,700 unnecessary
+callee-save pairs and their spill traffic.
+
+### The mechanism, traced
+
+`u32 p1(u32 a, u32 b, u32 c) { return a * b + c; }`
+
+```
+LCCC                                  GCC 16.2
+pushl %ebx                            movl  8(%esp), %eax
+movl 8(%esp), %edx                    imull 4(%esp), %eax
+movl 12(%esp), %ebx                   addl  12(%esp), %eax
+movl 16(%esp), %eax                   ret
+imull %ebx, %edx
+addl %edx, %eax
+popl %ebx
+ret
+```
+
+`CCC_DEBUG_RA_INTERVALS=1` and `CCC_DEBUG_HAZARDS=1` give the whole chain:
+
+```
+[HZ] fn=p1 pt=3 ECX-DIRTY "BinOp"
+[HZ] fn=p1 pt=4 ECX-DIRTY "BinOp"
+[RA-P2] fn=p1 reg=PhysReg(5) candidates=[3, 4, 5, 8]     ; %edx
+[RA-P2] fn=p1 reg=PhysReg(4) candidates=[]               ; %ecx: no candidates
+```
+
+1. Both `BinOp`s are marked `%ecx`-dirty. The hazard model's `BinOp` arm is
+   `(const_imm(rhs), true)` — `%ecx` is clean only when the right operand is
+   an immediate. Every other right operand is assumed to be staged through
+   `%ecx` by `operand_to_ecx`/`operand_to_cl`.
+2. That leaves `%ecx` unusable, so the volatile pool is only `%edx`.
+3. `%edx` takes `b` first (candidates are scanned in id order, and `b` is id
+   3), then the multiply's product (id 8) reuses it. `a` is left over and
+   takes `%ebx`, which is callee-saved, so the body pays `pushl`/`popl`.
+4. GCC never gives `a` or `b` a register at all: both fold as memory
+   operands (`imull 4(%esp), %eax`, `addl 12(%esp), %eax`).
+
+### Where the fix belongs, and why it is not a hint
+
+The `%ecx` hazard is correct for the ACCUMULATOR path, which really does stage
+a non-immediate right operand through `%ecx`. It is too strong for the
+DIRECT-to-home path (`emit_int_binop_into_home`), which reads a slot operand
+as a memory operand with no register at all (`BinopLoc::Slot` →
+`imull ${}, {}, %{}` / `op {mem}, %reg`). The two shapes need different
+answers at the same IR instruction, and the hazard vector is keyed on the
+instruction, not on which emitter consumes it. That mismatch is what makes a
+single `%ecx` verdict wrong for one of them.
+
+That is why no `RaConfig` switch and no hint fixes it: a hint only reorders
+free registers inside the existing pool, and the value that needs `%ecx` is
+being denied the register entirely, not out-ranked for it. The clean fix has
+to make the hazard decision shape-aware — either
+(a) teach the hazard collector to answer `%ecx`-clean for a `BinOp` whose
+right operand has no register home and whose destination has a home different
+from `%eax` (the direct path fires, no `%ecx` touched), with the conservative
+answer retained whenever either condition fails, or
+(b) make `collect_i686_single_use_params` deny only the volatile-capable
+homes, so a single-use parameter keeps a slot; this was attempted with the
+existing `never_materialized` hook and is WRONG because that hook denies every
+home and pushes the whole body into stack slots (measured:
+`subl $12,%esp` + 4 spill stores replaced a 5-instruction body).
+
+(a) was implemented during this investigation and REVERTED: it cannot fire.
+The refinement is evaluated inside the iterated (Phase 2h) loop, and by the
+first round the right operand already HAS a `%edx` home, so the "rhs has no
+home" premise is false. Making the premise "rhs has no home" is therefore
+circular — the refinement would only ever confirm the conservative answer.
+Any correct version has to be evaluated against the assignments that exist
+BEFORE h homes the operand, i.e. in the first-pass collection
+(`collect_i686_scratch_hazard_points_refined(.., None, ..)`), where no
+assignments are available at all. That is why the shape cannot be fixed by
+widening the hazard predicate and has to be fixed by not homing the operand.
+
+(b) was also re-measured and is worse in a different way: excluding cold
+single-use values from Phase 2c does remove the `pushl`/`popl` pair, but the
+value then gets a fresh DEDICATED stack slot instead of the incoming argument
+slot it already occupies, so `p1` turns into `subl $12,%esp` + three copies
+(9 instructions) — the regression the earlier attempt recorded. The two
+defects are separable and both must be fixed:
+
+  (1) i686 has no "the incoming argument slot IS the home" concept. A
+      parameter is either homed in a register or copied into a fresh stack
+      slot; there is no way to say "leave it where the caller put it", which
+      is exactly what GCC does for every parameter it does not keep in a
+      register. This is the primary defect, and it is why a cold parameter
+      could never have been left alone in the first place.
+  (2) Only once (1) exists does excluding cold single-use values from Phase 2c
+      become a win rather than a regression.
+
+The existing analogue to copy is `aarch64_param_arrival_regs` /
+`param_arrival_regs` above: a value that is already in a register at entry can
+be declared to stay there, and the ParamRef then emits nothing. The i686
+version is the mirror image — the value is already in the caller's frame at
+`4+4*i(%esp)` (before the frame is built), and the ParamRef emits nothing while
+every reader folds that slot as a memory operand. Both halves already exist
+(`binop_loc` -> `BinopLoc::Slot` reads slots as memory operands; `slot_ref`
+already folds `%esp`-relative slots, 1832 such folds are live), so the work is
+in the stack-layout model, not in the emitter.
+
+The multiply+add LEA fusion (`imull %esi,%edi; addl %edx,%edi` ->
+`leal (%rdi,%rdx),%edi`) was implemented, verified correct by exhaustive
+execution over 64,000 input triples, and then REMOVED: an asm census over the
+same corpus found ZERO adjacent `imull S,%T; addl D,%T` pairs, so the pass
+cost more to maintain than it could ever save. Recording it here so the next
+attempt starts from the measurement.
