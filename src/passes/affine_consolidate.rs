@@ -197,6 +197,8 @@ struct BinDef {
 fn resolve(
     op: &Operand,
     defs: &[Option<BinDef>],
+    uses: &[u32],
+    borrowed: &mut Vec<u32>,
     depth: u32,
     visiting: &mut FxHashMap<u32, ()>,
 ) -> Option<Linear> {
@@ -212,24 +214,33 @@ fn resolve(
             if !is_affine_ty(def.ty) {
                 return Some(Linear::variable(v.0));
             }
+            // Bypassing this node is only free when this is its only use:
+            // otherwise the node survives AND the rewrite adds a new
+            // materialisation, which is the `bb_slp_v5.c` regression.
+            if uses.get(v.0 as usize).copied().unwrap_or(0) > 1 {
+                return Some(Linear::variable(v.0));
+            }
+            borrowed.push(v.0);
             visiting.insert(v.0, ());
             let out = (|| {
                 match def.op {
                     IrBinOp::Add | IrBinOp::Sub => {
-                        let l = resolve(&def.lhs, defs, depth - 1, visiting)?;
-                        let r = resolve(&def.rhs, defs, depth - 1, visiting)?;
+                        let l = resolve(&def.lhs, defs, uses, borrowed, depth - 1, visiting)?;
+                        let r = resolve(&def.rhs, defs, uses, borrowed, depth - 1, visiting)?;
                         l.add(r, def.op == IrBinOp::Sub)
                     }
                     IrBinOp::Mul => {
                         // One side must be a constant; a variable coefficient
                         // is not affine.
                         let (lin, k) = match (&def.lhs, &def.rhs) {
-                            (Operand::Const(c), other) => {
-                                (resolve(other, defs, depth - 1, visiting)?, const_u32(c)?)
-                            }
-                            (other, Operand::Const(c)) => {
-                                (resolve(other, defs, depth - 1, visiting)?, const_u32(c)?)
-                            }
+                            (Operand::Const(c), other) => (
+                                resolve(other, defs, uses, borrowed, depth - 1, visiting)?,
+                                const_u32(c)?,
+                            ),
+                            (other, Operand::Const(c)) => (
+                                resolve(other, defs, uses, borrowed, depth - 1, visiting)?,
+                                const_u32(c)?,
+                            ),
                             _ => return None,
                         };
                         Some(lin.scale(k))
@@ -249,6 +260,40 @@ fn resolve(
 /// Visit every function and consolidate linear `Add`/`Sub` chains.
 pub fn run(module: &mut crate::ir::module::IrModule) -> usize {
     module.for_each_function(consolidate_function)
+}
+
+/// Count every operand use of every value in the function, so the pass can
+/// tell whether bypassing an intermediate node actually deletes work.
+///
+/// This is what keeps the rewrite PROFITABLE rather than merely legal. In
+/// `bb_slp_v5.c`, `p + i` and `p + i*4` share a multi-use `i`-dependent base;
+/// rewriting the first without a use check left the second's node alive AND
+/// added a relocation materialisation, costing 29 instructions. A consolidation
+/// may bypass a node only if the rewrite is the node's last use.
+fn value_use_counts(func: &IrFunction) -> Vec<u32> {
+    let n = func.sound_next_value_id() as usize + 1;
+    let mut uses = vec![0u32; n];
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            let mut inst = inst.clone();
+            inst.for_each_operand_mut(|o| {
+                if let Operand::Value(v) = o {
+                    if let Some(slot) = uses.get_mut(v.0 as usize) {
+                        *slot = slot.saturating_add(1);
+                    }
+                }
+            });
+        }
+        let mut term = block.terminator.clone();
+        term.for_each_operand_mut(|o| {
+            if let Operand::Value(v) = o {
+                if let Some(slot) = uses.get_mut(v.0 as usize) {
+                    *slot = slot.saturating_add(1);
+                }
+            }
+        });
+    }
+    uses
 }
 
 /// Rewrite one function's linear chains in place. Returns the number of
@@ -282,7 +327,9 @@ pub fn consolidate_function(func: &mut IrFunction) -> usize {
         }
     }
 
+    let uses = value_use_counts(func);
     let mut rewritten = 0usize;
+    let mut borrowed: Vec<u32> = Vec::new();
     let mut visiting: FxHashMap<u32, ()> = FxHashMap::default();
     // New values are appended after `max_id` so they cannot collide with any
     // existing id, including ids defined later in the function.
@@ -301,18 +348,28 @@ pub fn consolidate_function(func: &mut IrFunction) -> usize {
                 continue;
             }
             visiting.clear();
+            borrowed.clear();
             let (Some(l), Some(r)) = (
-                resolve(lhs, &defs, 6, &mut visiting),
-                resolve(rhs, &defs, 6, &mut visiting),
+                resolve(lhs, &defs, &uses, &mut borrowed, 6, &mut visiting),
+                resolve(rhs, &defs, &uses, &mut borrowed, 6, &mut visiting),
             ) else {
                 continue;
             };
             let Some(sum) = l.add(r, *op == IrBinOp::Sub) else {
                 continue;
             };
-            // Nothing was actually consolidated: both sides were plain
-            // variables or the same shape.
-            if sum == l && *op == IrBinOp::Add {
+            // EVERY rewrite must absorb at least one node, or it is a pure
+            // respelling that changes the IR shape for no gain and can break a
+            // later pattern-match. `c == 11` arrives as `Sub c, 11`; rewriting
+            // it to `Add c, -11` is algebraically identical and absorbed
+            // nothing, but it stopped the bitmask builder in
+            // `boolean_merge_threads.c` from merging `c == 11` with the
+            // neighbouring equality tests, and the merged single `btl` test it
+            // lost was worth four instructions.
+            //
+            // `resolve` refuses to descend past a multi-use node, so every id
+            // in `borrowed` is a single-use node this rewrite makes dead.
+            if borrowed.is_empty() {
                 continue;
             }
             // Materialise `coefficient · value + addend`.
@@ -354,31 +411,43 @@ pub fn consolidate_function(func: &mut IrFunction) -> usize {
                 rewritten += 1;
                 continue;
             }
-            // Coefficients above 1: a multiply is needed. Only rewrite when the
-            // RESULT replaces a multiply the chain already had, i.e. when both
-            // sides contributed a nonzero coefficient (so combining them removes
-            // at least one multiply). This is the `x*3 + x*5 -> x*8` shape.
-            let both_scaled = l.coefficient != 0 && r.coefficient != 0;
-            if !both_scaled {
-                continue;
-            }
+            // Coefficients above 1 need a multiply in the result:
+            //
+            //   (x+5)+(x+3)  -> 2x+8   (GCC: leal 8(x,x))
+            //   x*3 + x*5    -> x*8    (GCC: shll $3)
+            //
+            // The absorbed nodes pay for it — see the guard above, which also
+            // refuses `x + x` (two unit coefficients of one value, nothing
+            // absorbed) whose materialised doubling cost 29 instructions
+            // across `bb_slp_v5.c`.
+            //
+            // The test is "absorbed at least one node" and NOT "instructions
+            // saved", which would need to model the backend: the constant
+            // addend of `2x + 8` looks like an extra instruction, but the
+            // backend folds it into the LEA displacement, so `(x+5)+(x+3)` is
+            // exactly two instructions.
+            // A `Mul` by a constant is the right shape even for coefficient 2:
+            // the multiply-by-constant synthesiser turns `x * 2` into the
+            // single `leal (%r, %r), %d` when the destination is a different
+            // register. Spelling it as `Add x, x` instead looks equivalent but
+            // is not — a fresh value has no register home yet, so the add
+            // lowering falls back to `movl %r, %d; addl %r, %d`, one
+            // instruction more.
             let mul_dest = Value(next_id);
             next_id += 1;
+            let scaled = Instruction::BinOp {
+                dest: mul_dest,
+                op: IrBinOp::Mul,
+                ty: *ty,
+                lhs: Operand::Value(Value(value)),
+                rhs: Operand::Const(IrConst::I32(sum.coefficient as i32)),
+            };
             // The multiply must execute immediately BEFORE the instruction
             // that consumes it. Inserting it at the block head would hoist it
             // above the definitions of `value` and of any value its operands
             // read, which a linear IR (and the backend's slot assignment)
             // cannot tolerate.
-            inserts.push((
-                idx,
-                Instruction::BinOp {
-                    dest: mul_dest,
-                    op: IrBinOp::Mul,
-                    ty: *ty,
-                    lhs: Operand::Value(Value(value)),
-                    rhs: Operand::Const(IrConst::I32(sum.coefficient as i32)),
-                },
-            ));
+            inserts.push((idx, scaled));
             if sum.addend == 0 {
                 *inst = Instruction::Copy {
                     dest: *dest,
