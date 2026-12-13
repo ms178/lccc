@@ -10,6 +10,7 @@
 #define N_KSEL 4096
 #define N_KCOND_C 65536
 #define N_KCOND_DYN 4096
+#define N_KCOND_ODD 8193
 
 extern float abs_src[N_SCORE], abs_dst[N_SCORE];
 extern float sel_cond[N_SCORE], sel_true[N_SCORE], sel_false[N_SCORE], sel_dst[N_SCORE];
@@ -17,6 +18,8 @@ extern float ch_a[N_KSEL], ch_b[N_KSEL], ch_x[N_KSEL], ch_y[N_KSEL], ch_z[N_KSEL
 extern float old_cond[N_SCORE], old_value[N_SCORE], old_dst[N_SCORE];
 extern float cond_c[N_KCOND_C], value_c[N_KCOND_C], dst_c[N_KCOND_C];
 extern float cond_dyn[N_KCOND_DYN], value_dyn[N_KCOND_DYN], dst_dyn[N_KCOND_DYN];
+extern float guard_dyn_b[N_KCOND_DYN], guard_dyn_c[N_KCOND_DYN];
+extern float cond_odd[N_KCOND_ODD], value_odd[N_KCOND_ODD], dst_odd[N_KCOND_ODD];
 
 extern void bench_abs_ternary(int);
 extern void bench_select_of_load(const float *, const float *, const float *, float *, int);
@@ -25,6 +28,10 @@ extern void bench_ksel_ch(const float *, const float *, const float *, const flo
 extern void bench_conditional_store(int);
 extern void bench_kcond_constant(int);
 extern void bench_kcond_dynamic(int);
+extern void bench_kcond_dynamic_and(int);
+extern void bench_kcond_dynamic_or(int);
+extern void bench_kcond_dynamic_mixed(int);
+extern void bench_kcond_odd(int);
 
 typedef void (*kernel_fn)(int);
 
@@ -56,6 +63,10 @@ static struct case_def cases[] = {
     {"conditional_store", bench_conditional_store, N_SCORE, N_SCORE, old_dst},
     {"kcond_constant", bench_kcond_constant, N_KCOND_C, N_KCOND_C, dst_c},
     {"kcond_dynamic", bench_kcond_dynamic, N_KCOND_DYN, N_KCOND_DYN, dst_dyn},
+    {"kcond_dynamic_and", bench_kcond_dynamic_and, N_KCOND_DYN, N_KCOND_DYN, dst_dyn},
+    {"kcond_dynamic_or", bench_kcond_dynamic_or, N_KCOND_DYN, N_KCOND_DYN, dst_dyn},
+    {"kcond_dynamic_mixed", bench_kcond_dynamic_mixed, N_KCOND_DYN, N_KCOND_DYN, dst_dyn},
+    {"kcond_odd", bench_kcond_odd, N_KCOND_ODD, N_KCOND_ODD, dst_odd},
 };
 
 static uint64_t rng_state;
@@ -120,6 +131,15 @@ static void init_arrays(uint64_t seed)
         value_dyn[i] = next_float();
         dst_dyn[i] = next_float();
     }
+    for (int i = 0; i < N_KCOND_DYN; ++i) {
+        guard_dyn_b[i] = next_float();
+        guard_dyn_c[i] = next_float();
+    }
+    for (int i = 0; i < N_KCOND_ODD; ++i) {
+        cond_odd[i] = next_float();
+        value_odd[i] = next_float();
+        dst_odd[i] = next_float();
+    }
 }
 
 static void reference(struct case_def *c, float *out)
@@ -156,6 +176,31 @@ static void reference(struct case_def *c, float *out)
         for (int i = 0; i < c->trip; ++i)
             if (cond_dyn[i] > 0.0f)
                 out[i] = value_dyn[i];
+        break;
+    case 6:
+        memcpy(out, dst_dyn, sizeof dst_dyn);
+        for (int i = 0; i < c->trip; ++i)
+            if (cond_dyn[i] > 0.0f && guard_dyn_b[i] < 0.0f)
+                out[i] = value_dyn[i];
+        break;
+    case 7:
+        memcpy(out, dst_dyn, sizeof dst_dyn);
+        for (int i = 0; i < c->trip; ++i)
+            if (cond_dyn[i] > 0.0f || guard_dyn_b[i] < 0.0f)
+                out[i] = value_dyn[i];
+        break;
+    case 8:
+        memcpy(out, dst_dyn, sizeof dst_dyn);
+        for (int i = 0; i < c->trip; ++i)
+            if (cond_dyn[i] > 0.0f &&
+                (guard_dyn_b[i] > 0.0f || guard_dyn_c[i] < 0.0f))
+                out[i] = value_dyn[i];
+        break;
+    case 9:
+        memcpy(out, dst_odd, sizeof dst_odd);
+        for (int i = 0; i < N_KCOND_ODD; ++i)
+            if (cond_odd[i] > 0.0f)
+                out[i] = value_odd[i];
         break;
     default:
         abort();
