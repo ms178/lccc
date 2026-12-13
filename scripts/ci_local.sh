@@ -1863,7 +1863,7 @@ gate "commutative-tie" fast python3 tests/regression/check_commutative_tie.py \
     --lccc target/fastbuild/lccc
 gate "avx-intrinsic-isa" fast python3 tests/regression/check_avx_intrinsic_isa.py \
     --lccc target/fastbuild/lccc --reference "$(command -v gcc-16)"
-gate "avx2-hadds-codegen" fast python3 tests/regression/check_avx2_hadds_codegen.py \
+gate "avx2-horizontal-codegen" fast python3 tests/regression/check_avx2_horizontal_codegen.py \
     --lccc target/fastbuild/lccc --gcc gcc-16
 gate "avx-lane-builtin-gate" fast python3 tests/regression/check_avx_lane_builtin_gate.py \
     --lccc target/fastbuild/lccc --gcc gcc-16

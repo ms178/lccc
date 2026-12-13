@@ -1,11 +1,11 @@
 //! `__has_builtin` availability gating for the GNU x86 builtin namespace.
 //!
-//! Provenance: a full differential sweep of all 246 `__builtin_ia32_*`
+//! Provenance: a full differential sweep of all 249 `__builtin_ia32_*`
 //! names registered in this tree against gcc 16.2.0, run at default and at
 //! each of `-msse3 -mssse3 -msse4.1 -msse4.2 -mavx -mbmi2 -mavx2 -mfma
 //! -mf16c -mavx512f` (2026-10-28). 136 names are baseline-known without
-//! any flag; the remaining 110 flip on exactly the feature macro listed
-//! here (16 SSSE3, 5 SSE4.1, 4 SSE4.2, 16 AVX, 6 BMI2, 63 AVX2).
+//! any flag; the remaining 113 flip on exactly the feature macro listed
+//! here (16 SSSE3, 5 SSE4.1, 4 SSE4.2, 16 AVX, 6 BMI2, 66 AVX2).
 //! The seven SHA-NI names (`-msha`, `__SHA__`) were added afterwards and are
 //! covered by the same differential gate.
 //! `tests/regression/check_has_builtin_features.py` re-runs the sweep
@@ -91,8 +91,11 @@ pub fn x86_builtin_feature_macro(name: &str) -> Option<&'static str> {
         "__builtin_ia32_phaddw128" => Some("__SSSE3__"),
         "__builtin_ia32_phaddw256" => Some("__AVX2__"),
         "__builtin_ia32_phsubd128" => Some("__SSSE3__"),
+        "__builtin_ia32_phsubd256" => Some("__AVX2__"),
         "__builtin_ia32_phsubsw128" => Some("__SSSE3__"),
+        "__builtin_ia32_phsubsw256" => Some("__AVX2__"),
         "__builtin_ia32_phsubw128" => Some("__SSSE3__"),
+        "__builtin_ia32_phsubw256" => Some("__AVX2__"),
         "__builtin_ia32_pmaddubsw128" => Some("__SSSE3__"),
         "__builtin_ia32_pmaddubsw256" => Some("__AVX2__"),
         "__builtin_ia32_pmaddwd256" => Some("__AVX2__"),

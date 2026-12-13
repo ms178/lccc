@@ -608,6 +608,9 @@ fn pointer_vector_arg_width_consumer(op: IntrinsicOp, index: usize) -> Option<us
         | O::Phaddw256
         | O::Phaddd256
         | O::Phaddsw256
+        | O::Phsubw256
+        | O::Phsubd256
+        | O::Phsubsw256
         | O::Pmuludq256
         | O::AddF64x4
         | O::MulF64x4
@@ -960,6 +963,9 @@ pub(crate) fn register_operand_arg_width(op: IntrinsicOp, index: usize) -> Optio
         | O::Phaddw256
         | O::Phaddd256
         | O::Phaddsw256
+        | O::Phsubw256
+        | O::Phsubd256
+        | O::Phsubsw256
         | O::AddPs256
         | O::SubPs256
         | O::MulPs256
@@ -1190,6 +1196,9 @@ pub(crate) fn register_result_form_is_self_contained(op: IntrinsicOp) -> bool {
             | Phaddw256
             | Phaddd256
             | Phaddsw256
+            | Phsubw256
+            | Phsubd256
+            | Phsubsw256
             | Psllidi256
             | Psrlidi256
             | Psllwi256
@@ -4374,22 +4383,27 @@ mod tests {
 
     #[test]
     fn intrinsic_signature_distinguishes_vector_and_scalar_arguments() {
-        for index in 0..3 {
-            let expected = (index < 2).then_some(32);
-            assert_eq!(
-                pointer_vector_arg_width(IntrinsicOp::Phaddsw256, index),
-                expected,
-                "Phaddsw256 pointer arg {index}"
-            );
-            assert_eq!(
-                register_operand_arg_width(IntrinsicOp::Phaddsw256, index),
-                expected,
-                "Phaddsw256 register arg {index}"
-            );
+        for op in [
+            IntrinsicOp::Phaddsw256,
+            IntrinsicOp::Phsubw256,
+            IntrinsicOp::Phsubd256,
+            IntrinsicOp::Phsubsw256,
+        ] {
+            for index in 0..3 {
+                let expected = (index < 2).then_some(32);
+                assert_eq!(
+                    pointer_vector_arg_width(op, index),
+                    expected,
+                    "{op:?} pointer arg {index}"
+                );
+                assert_eq!(
+                    register_operand_arg_width(op, index),
+                    expected,
+                    "{op:?} register arg {index}"
+                );
+            }
+            assert!(register_result_form_is_self_contained(op), "{op:?}");
         }
-        assert!(register_result_form_is_self_contained(
-            IntrinsicOp::Phaddsw256
-        ));
         assert_eq!(
             pointer_vector_arg_width(IntrinsicOp::Pcmpeqb256, 0),
             Some(32)

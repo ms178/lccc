@@ -1875,6 +1875,12 @@ pub enum IntrinsicOp {
     Phaddd256,
     /// Packed signed-word horizontal add with signed saturation (VPHADDSW).
     Phaddsw256,
+    /// Packed signed-word horizontal subtract with wraparound (VPHSUBW).
+    Phsubw256,
+    /// Packed signed-dword horizontal subtract with wraparound (VPHSUBD).
+    Phsubd256,
+    /// Packed signed-word horizontal subtract with signed saturation (VPHSUBSW).
+    Phsubsw256,
     Pabsd256,
     Pmuludq256,
     // === AVX-512 (512-bit) packed integer ops ===
@@ -2814,7 +2820,8 @@ impl IntrinsicOp {
             | Pmovzxbw256 | Pmovzxbd256 | Pmovzxwd256
             | Pmovsxbw256 | Pmovsxbd256 | Pmovsxwd256
             | Psrawi256 | Psradi256 | Packssdw256 | Packsswb256 | Packuswb256
-            | Phaddw256 | Phaddd256 | Phaddsw256 | Pabsd256 | Pmuludq256
+            | Phaddw256 | Phaddd256 | Phaddsw256
+            | Phsubw256 | Phsubd256 | Phsubsw256 | Pabsd256 | Pmuludq256
             // `VecMaskedAddI32x8` folds eight I32 lanes into an I32x8
             // accumulator: a 256-bit result, emitted with `vpaddd %ymm`.
             // It was grouped with its then-128-bit WIDENING sibling (an
@@ -3007,6 +3014,9 @@ impl IntrinsicOp {
             // A function of its three operands: no memory, no flags that
             // outlive it.
             IntrinsicOp::Carry(_) |
+            // AVX2 packed horizontal subtracts are functions of their vector
+            // operands and have no memory or externally visible side effects.
+            IntrinsicOp::Phsubw256 | IntrinsicOp::Phsubd256 | IntrinsicOp::Phsubsw256 |
             // `Setzero512` is one EVEX `vpxorq`: no memory operand, no
             // input dependence. Classifying it pure lets IR DCE remove a
             // dead all-off masked-load replacement instead of rooting it.
@@ -3790,11 +3800,21 @@ mod vector_width_tests {
     }
 
     #[test]
-    fn avx2_signed_saturating_horizontal_add_has_a_256_bit_result_home() {
-        let op = IntrinsicOp::Phaddsw256;
-        assert_eq!(op.vector_home_width(), Some(32));
-        assert_eq!(op.vector_result_width(), Some(32));
-        assert!(op.is_vector_op());
+    fn avx2_horizontal_subtracts_have_256_bit_result_homes() {
+        for op in [
+            IntrinsicOp::Phsubw256,
+            IntrinsicOp::Phsubd256,
+            IntrinsicOp::Phsubsw256,
+        ] {
+            assert_eq!(op.vector_home_width(), Some(32), "{op:?}");
+            assert_eq!(op.vector_result_width(), Some(32), "{op:?}");
+            assert!(op.is_vector_op(), "{op:?}");
+            assert!(op.is_pure(), "{op:?}");
+        }
+        let haddsw = IntrinsicOp::Phaddsw256;
+        assert_eq!(haddsw.vector_home_width(), Some(32));
+        assert_eq!(haddsw.vector_result_width(), Some(32));
+        assert!(haddsw.is_vector_op());
     }
 
     /// The x86 SIMD code generator and the IR enum must stay in sync across

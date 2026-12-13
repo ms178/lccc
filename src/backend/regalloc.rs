@@ -9604,6 +9604,9 @@ fn vecreg_compute_arg_count(op: &IntrinsicOp) -> Option<usize> {
     | O::Phsubd128
     | O::Phaddsw128
     | O::Phaddsw256
+    | O::Phsubw256
+    | O::Phsubd256
+    | O::Phsubsw256
     | O::Phsubsw128
     | O::Psignb128
     | O::Psignw128
@@ -25769,8 +25772,10 @@ mod avx256_home_tests {
     }
 
     #[test]
-    fn phaddsw256_has_a_two_vector_register_argument_prefix() {
-        assert_eq!(vecreg_compute_arg_count(&O::Phaddsw256), Some(2));
+    fn avx2_horizontal_ops_have_two_vector_register_argument_prefixes() {
+        for op in [O::Phaddsw256, O::Phsubw256, O::Phsubd256, O::Phsubsw256] {
+            assert_eq!(vecreg_compute_arg_count(&op), Some(2), "{op:?}");
+        }
     }
 
     #[test]
