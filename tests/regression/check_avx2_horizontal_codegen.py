@@ -5,7 +5,8 @@ This is a code-generation contract, not a runtime-performance measurement:
 under ``-O2 -mavx2`` each targeted wrapper must contain exactly one native
 256-bit VPHADD/VPHSub instruction. The x86-64 probes exercise the public
 header wrappers; the i686 probes call the typed GNU builtins directly so they
-do not depend on 32-bit libc headers being installed.
+do not depend on 32-bit libc headers being installed. On LCCC/i686, they also
+pin the memory-source fold that avoids staging the second input through YMM1.
 """
 from __future__ import annotations
 
@@ -144,6 +145,25 @@ def check(
             errors.append(
                 f"{label}-{function}: expected a 256-bit {mnemonic} form, got {native[0]}"
             )
+        if label == "lccc-i686" and len(native) == 1:
+            # The i686 pointer-form emitter should keep args[0] in the
+            # VEX.vvvv register and fold args[1] into the r/m memory operand.
+            # This is especially important for horizontal subtraction, where
+            # swapping the sources changes the result halves.
+            memory_source = re.search(
+                rf"\b{re.escape(mnemonic)}\b\s+[^,\n]*\([^,\n]*\)"
+                rf"\s*,\s*%ymm\d+\s*,\s*%ymm\d+\b",
+                native[0],
+            )
+            if not memory_source:
+                errors.append(
+                    f"{label}-{function}: expected {mnemonic} to read arg1 from "
+                    f"its memory home, got {native[0]}"
+                )
+            if re.search(r"\bvmovdqu\b[^\n]*,\s*%ymm1\b", body):
+                errors.append(
+                    f"{label}-{function}: arg1 is still staged through %ymm1"
+                )
     return errors
 
 

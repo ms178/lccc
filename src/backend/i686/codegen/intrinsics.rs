@@ -2065,11 +2065,11 @@ impl I686Codegen {
             }
 
             // ==================== AVX / AVX2 (VEX, 256-bit) ====================
-            // Simple staging convention (i686 keeps vectors in stack slots —
-            // the register allocator has no YMM class): load args through
-            // %eax into ymm0/ymm1/ymm2, emit the VEX 3-op form, store %ymm0
-            // back.  For non-commutative ops `op %ymm1, %ymm0, %ymm0`
-            // computes args[0] OP args[1] (VEX.NDS: dst = vvvv OP r/m).
+            // Pointer-form binary ops keep their vector homes in memory on
+            // i686 (there is no YMM register class).  The shared binary
+            // emitter loads args[0] into %ymm0 and uses args[1] directly as
+            // the VEX r/m memory source, preserving the source order of
+            // non-commutative operations while avoiding a second YMM load.
             IntrinsicOp::Paddb256
             | IntrinsicOp::Paddw256
             | IntrinsicOp::Paddd256
@@ -4182,15 +4182,16 @@ impl I686Codegen {
         self.state.reg_cache.invalidate_acc();
     }
 
-    /// Emit a binary AVX/AVX2 256-bit operation with the simple staging
-    /// convention: a → %ymm0, b → %ymm1, `inst %ymm1, %ymm0, %ymm0`
-    /// (VEX.NDS: dst = vvvv OP r/m, i.e. args[0] OP args[1] for both
-    /// commutative and non-commutative mnemonics), result → dest slot.
+    /// Emit a pointer-form AVX/AVX2 256-bit binary operation. Keep arg0 in
+    /// `%ymm0` as VEX's `vvvv` source and fold arg1 into the r/m memory
+    /// operand: `inst (address), %ymm0, %ymm0`. This preserves operand order
+    /// for subtraction, horizontal ops, min/max and shuffles while removing
+    /// the old `vmovdqu` through `%ymm1`. The result is written to its slot.
     fn emit_avx_binary_256(&mut self, dptr: &Value, args: &[Operand], inst: &str) {
         self.emit_avx_load(&args[0], "ymm0");
-        self.emit_avx_load(&args[1], "ymm1");
+        self.operand_to_eax(&args[1]);
         self.state
-            .emit_fmt(format_args!("    {} %ymm1, %ymm0, %ymm0", inst));
+            .emit_fmt(format_args!("    {} (%eax), %ymm0, %ymm0", inst));
         self.emit_avx_store_dest(dptr);
     }
 
