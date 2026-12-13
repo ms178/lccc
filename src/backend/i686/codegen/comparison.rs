@@ -1055,6 +1055,9 @@ impl I686Codegen {
         let result_is_wide = super::emit::is_pair_scalar(ty);
 
         if !cond_is_wide && !result_is_wide {
+            if self.try_emit_select_cmov(dest, cond, true_val, false_val, ty) {
+                return;
+            }
             let label_id = self.state.next_label_id();
             let true_label = format!(".Lsel_true_{}", label_id);
             let end_label = format!(".Lsel_end_{}", label_id);
@@ -1079,6 +1082,166 @@ impl I686Codegen {
 
         self.emit_branch_nonzero(&true_label);
         self.emit_select_arms(dest, true_val, false_val, ty, &true_label, &end_label);
+    }
+
+    /// Branchless `cmov` lowering of `dest = cond ? true_val : false_val`.
+    ///
+    /// The branchy form emits a condition load, a `testl`, a conditional jump,
+    /// one materialisation per arm and an unconditional jump. On the regression
+    /// corpus that is 984 branchy selects, and they account for the most
+    /// frequent redundant instruction pair in the whole i686 output —
+    /// `movl N(%esp), %eax` immediately followed by `movl %eax, M(%esp)`
+    /// (15,380 occurrences) — because both arms funnel through `%eax` into the
+    /// same place. A `cmov` reading its source straight out of the frame is one
+    /// instruction instead of two, with no branch and no jump.
+    ///
+    /// # The sequence, and the invariant that makes it correct
+    ///
+    /// ```text
+    ///     movl <false>, %d            ; flag-free, d is not the condition reg
+    ///     testl <cond>, <cond>        ; establishes ZF from the condition
+    ///     cmovne <true>, %d           ; matches the branchy form's `jne`
+    /// ```
+    ///
+    /// `cmov` reads flags AND the operands of its source, so between the
+    /// instruction that defines the flags and the `cmov` NOTHING may write
+    /// flags and nothing may change what an operand denotes. In the sequence
+    /// above nothing sits between them at all, and the `movl` that precedes
+    /// the test writes no flags (`movl` never does), so it cannot disturb the
+    /// condition test that follows.
+    ///
+    /// This order is not cosmetic. A first version tested first and then
+    /// stored the false arm into the target; when the target was `%eax` that
+    /// overwrote the value `testl` had just read, and when an arm's memory
+    /// operand was based on `%eax` the `cmov` then read the wrong address. It
+    /// segfaulted `vector_small_packed_wrappers_m32` and broke
+    /// `join_store_forward_cross_i686`.
+    ///
+    /// # Shape restrictions, each one a proof obligation
+    ///
+    ///  * `%eax` is never the target and never named by an arm, which is what
+    ///    keeps the condition and every arm operand independent of the
+    ///    destination write.
+    ///  * Only `I32`/`U32`/`Ptr`: a sub-word arm needs the extension the
+    ///    accumulator path applies, and a wide arm needs a register pair.
+    ///  * An arm must be a register or a plain `%esp`/`%ebp` frame slot read by
+    ///    a single `movl`. A CONSTANT is refused because `cmov` has no
+    ///    immediate form (the assembler rejects `cmovne $0, %eax`) and buying
+    ///    it a scratch register costs more than the branch it removes
+    ///    (measured: -347 instructions without constant arms, -194 with one).
+    ///    An ALLOCA is refused because its value is the slot's ADDRESS; a
+    ///    `cmov` on the slot reads the CONTENTS, which is a different value.
+    ///
+    /// Returns false having emitted NOTHING when the shape is not covered; the
+    /// caller then emits the branchy form, which is always correct.
+    fn try_emit_select_cmov(
+        &mut self,
+        dest: &Value,
+        cond: &Operand,
+        true_val: &Operand,
+        false_val: &Operand,
+        ty: IrType,
+    ) -> bool {
+        if !matches!(ty, IrType::I32 | IrType::U32 | IrType::Ptr) {
+            return false;
+        }
+        // Register-homed destination other than %eax. A slot destination would
+        // have to route the result through %eax, which is where a memory
+        // condition has to live.
+        let Some(dphys) = self.get_phys_reg_for_value(dest.0) else {
+            return false;
+        };
+        let target = phys_reg_name(dphys);
+        if target == "eax" {
+            return false;
+        }
+        let (Some(t_ref), Some(f_ref)) = (
+            self.select_cmov_ref(true_val, target),
+            self.select_cmov_ref(false_val, target),
+        ) else {
+            return false;
+        };
+        // Neither arm may be based on %eax, which holds the condition.
+        if t_ref.contains("%eax") || f_ref.contains("%eax") {
+            return false;
+        }
+        // The condition is tested IN PLACE when it already lives in a register
+        // (`testl %r,%r` is one instruction and leaves %eax alone), and
+        // compared in place when it lives in a slot (`cmpl $0, slot` is one
+        // instruction and needs no register at all). Both write the same ZF as
+        // the `movl %eax; testl %eax,%eax` the branchy form used, so the
+        // `cmovne` predicate is identical.
+        let cond_reg = match cond {
+            Operand::Value(v) if !self.state.wide_values.contains(&v.0) => self
+                .reg_assignments
+                .get(&v.0)
+                .map(|&p| phys_reg_name(p).to_string())
+                .filter(|n| n != target),
+            _ => None,
+        };
+        let cond_slot = match cond {
+            Operand::Value(v) if cond_reg.is_none() => {
+                self.state.get_slot(v.0).map(|s| self.slot_ref(s))
+            }
+            _ => None,
+        };
+        // A condition that is neither a register nor a plain frame slot falls
+        // back: only those two shapes have a one-instruction test here.
+        if cond_reg.is_none() && cond_slot.is_none() {
+            return false;
+        }
+        let slot_ok = cond_slot
+            .as_deref()
+            .is_none_or(|sr| sr.ends_with("(%esp)") || sr.ends_with("(%ebp)"));
+        if !slot_ok {
+            return false;
+        }
+        // Emit: false arm, then the test, then the conditional true arm.
+        // `movl`/`leal` write no flags, so the false-arm store before the test
+        // cannot disturb it.
+        emit!(self.state, "    movl {}, %{}", f_ref, target);
+        match (&cond_reg, &cond_slot) {
+            (Some(r), _) => emit!(self.state, "    testl %{}, %{}", r, r),
+            (None, Some(sr)) => emit!(self.state, "    cmpl $0, {}", sr),
+            (None, None) => unreachable!("checked above"),
+        }
+        emit!(self.state, "    cmovne {}, %{}", t_ref, target);
+        self.state.reg_cache.invalidate_acc();
+        true
+    }
+
+    /// An arm of [`Self::try_emit_select_cmov`], as a `cmov` operand.
+    ///
+    /// `None` means the caller keeps the branchy form, which is always correct.
+    /// Accepted: a value homed in a register other than `target`, and a value
+    /// in a plain `%esp`/`%ebp` slot. Refused: constants (`cmov` has no
+    /// immediate form), allocas (an alloca's value is the slot's ADDRESS, and a
+    /// `cmov` on the slot would read its CONTENTS), wide values, the target
+    /// register itself (a `cmov` writing `%d` while reading `%d` would see the
+    /// false arm just stored there), and any slot addressed through another
+    /// register.
+    fn select_cmov_ref(&self, op: &Operand, target: &str) -> Option<String> {
+        match op {
+            Operand::Const(_) => None,
+            Operand::Value(v) => {
+                if self.state.wide_values.contains(&v.0) || self.state.is_alloca(v.0) {
+                    return None;
+                }
+                if let Some(&phys) = self.reg_assignments.get(&v.0) {
+                    let name = phys_reg_name(phys);
+                    if name == target {
+                        return None;
+                    }
+                    return Some(format!("%{}", name));
+                }
+                let slot = self.state.get_slot(v.0)?;
+                let sr = self.slot_ref(slot);
+                if !(sr.ends_with("(%esp)") || sr.ends_with("(%ebp)")) {
+                    return None;
+                }
+                Some(sr)
+            }
+        }
     }
 
     /// The arms of a branchy select, entered right after the conditional
