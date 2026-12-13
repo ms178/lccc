@@ -15277,6 +15277,50 @@ fn parse_esp_adjust(line: &str, mnemonic: &str) -> Option<u32> {
 /// `sub`/`add`: N removed pairs transform `sub $F`/`add $F` into
 /// `sub $(F+4N)`/`add $(F+4N)`.  The body therefore sees the identical ESP,
 /// while the remaining saved registers become a compact push/pop sequence.
+///
+/// Parse a plain signed decimal displacement immediately before `(%esp)`.
+/// Rewrites here are only valid for an absolute numeric displacement; symbol
+/// expressions (`symbol+4(%esp)`), hexadecimal spellings, and bare `(%esp)`
+/// operands fail closed. The optional sign is included in the returned span so
+/// callers apply arithmetic to the signed value rather than treating
+/// `-N(%esp)` as `+N(%esp)`.
+fn parse_esp_displacement(line: &str, open: usize) -> Option<(usize, i32)> {
+    let bytes = line.as_bytes();
+    let mut digits = open;
+    while digits > 0 && bytes[digits - 1].is_ascii_digit() {
+        digits -= 1;
+    }
+    if digits == open {
+        return None;
+    }
+
+    let mut start = digits;
+    if start > 0 && matches!(bytes[start - 1], b'+' | b'-') {
+        start -= 1;
+    }
+    // Validate the whole operand prefix, not just the character before the
+    // number. Otherwise `symbol +4(%esp)` looks like a standalone `+4` after
+    // whitespace and can be rewritten as if it were an absolute displacement.
+    // For the first operand, skip the instruction mnemonic; for later ones,
+    // start after the last operand comma. A segment override is the only
+    // non-empty prefix accepted before a plain displacement.
+    let operand_start = if let Some(comma) = line[..start].rfind(',') {
+        comma + 1
+    } else {
+        let leading = line.len() - line.trim_start().len();
+        let instruction = &line[leading..];
+        let mnemonic_end = instruction.find(char::is_whitespace)?;
+        leading + mnemonic_end
+    };
+    let prefix = line.get(operand_start..start)?.trim();
+    if !prefix.is_empty() && !matches!(prefix, "%cs:" | "%ds:" | "%es:" | "%fs:" | "%gs:" | "%ss:")
+    {
+        return None;
+    }
+
+    Some((start, line.get(start..open)?.parse::<i32>().ok()?))
+}
+
 /// True when every `%esp` in `line` is the base of a non-negative constant
 /// displacement `D(%esp)` with `D >= frame_size`.
 ///
@@ -15285,23 +15329,13 @@ fn parse_esp_adjust(line: &str, mnemonic: &str) -> Option<u32> {
 /// from `D` names the same byte. A negative displacement (a frame slot, or the
 /// red zone when we have no frame) or a bare `%esp` value is not renumberable.
 fn esp_operands_within(line: &str, frame_size: i32) -> bool {
-    let bytes = line.as_bytes();
     let mut bases = 0usize;
     let mut from = 0usize;
     while let Some(rel) = line[from..].find("(%esp") {
         let at = from + rel;
         from = at + 5;
         bases += 1;
-        // Walk back over the displacement digits.
-        let mut k = at;
-        while k > 0 && bytes[k - 1].is_ascii_digit() {
-            k -= 1;
-        }
-        if k == at {
-            // `(%esp)` with no displacement names our own frame top.
-            return false;
-        }
-        let Ok(value) = line[k..at].parse::<i32>() else {
+        let Some((_, value)) = parse_esp_displacement(line, at) else {
             return false;
         };
         if value < frame_size {
@@ -15321,22 +15355,15 @@ fn shorten_esp_displacements(line: &str, delta: i32) -> Option<String> {
     if delta == 0 || !line.contains("%esp") {
         return None;
     }
-    let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut copied = 0usize;
     let mut from = 0usize;
     while let Some(rel) = line[from..].find("(%esp") {
         let at = from + rel;
         from = at + 5;
-        let mut k = at;
-        while k > 0 && bytes[k - 1].is_ascii_digit() {
-            k -= 1;
-        }
-        let Ok(value) = line[k..at].parse::<i32>() else {
-            continue;
-        };
-        out.push_str(&line[copied..k]);
-        out.push_str(&(value - delta).to_string());
+        let (start, value) = parse_esp_displacement(line, at)?;
+        out.push_str(&line[copied..start]);
+        out.push_str(&value.checked_sub(delta)?.to_string());
         copied = at;
     }
     if copied == 0 {
@@ -15942,7 +15969,6 @@ fn renumber_outside_frame_slots(line: &str, delta: i32, frame_size: i32) -> Opti
     if !line.contains("%esp") {
         return Some(line.to_string());
     }
-    let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut copied = 0usize;
     let mut from = 0usize;
@@ -15952,29 +15978,14 @@ fn renumber_outside_frame_slots(line: &str, delta: i32, frame_size: i32) -> Opti
         let at = from + rel; // index of '('
         from = at + 5;
         bases += 1;
-        let mut k = at;
-        while k > 0 {
-            let c = bytes[k - 1];
-            if c.is_ascii_digit() {
-                k -= 1;
-            } else {
-                break;
-            }
-        }
-        if k == at {
-            // `(%esp)` with no displacement: our own frame top, not movable.
-            return None;
-        }
-        let Ok(value) = line[k..at].parse::<i32>() else {
-            return None;
-        };
+        let (start, value) = parse_esp_displacement(line, at)?;
         if value < frame_size {
-            // A frame slot: closing the frame would push this into the red
-            // zone. Decline the whole line.
+            // A frame slot (including any negative displacement): closing the
+            // frame would move it below the caller-owned stack region.
             return None;
         }
-        out.push_str(&line[copied..k]);
-        out.push_str(&(value - delta).to_string());
+        out.push_str(&line[copied..start]);
+        out.push_str(&value.checked_sub(delta)?.to_string());
         copied = at;
         changed = true;
     }
@@ -22243,6 +22254,70 @@ mod tests {
     }
 
     #[test]
+    fn unused_callee_saves_kept_for_negative_esp_displacement() {
+        // A negative displacement is below the body ESP, not a positive
+        // incoming-argument offset. Removing the push changes the target by
+        // four bytes; the signed displacement must therefore fail closed.
+        let asm = concat!(
+            "f:\n",
+            ".cfi_startproc\n",
+            "    pushl %ebx\n",
+            "    movl -100(%esp), %eax\n",
+            "    popl %ebx\n",
+            "    ret\n",
+            ".cfi_endproc\n",
+            ".size f, .-f\n",
+        )
+        .to_string();
+        let result = peephole_optimize(asm.to_string());
+        assert!(result.contains("pushl %ebx"), "{result}");
+        assert!(result.contains("popl %ebx"), "{result}");
+        assert!(result.contains("-100(%esp)"), "{result}");
+    }
+
+    #[test]
+    fn esp_displacement_parser_preserves_sign_and_rejects_expressions() {
+        let value = |line: &str| {
+            let open = line.find("(%esp").unwrap();
+            parse_esp_displacement(line, open).map(|(_, value)| value)
+        };
+        assert_eq!(value("    movl -100(%esp), %eax"), Some(-100));
+        assert_eq!(value("    movl +16(%esp), %eax"), Some(16));
+        assert_eq!(value("    movl 16(%esp), %eax"), Some(16));
+        assert_eq!(value("    movl %fs:16(%esp), %eax"), Some(16));
+        for expression in [
+            "    movl symbol-4(%esp), %eax",
+            "    movl symbol -4(%esp), %eax",
+            "    movl symbol- 4(%esp), %eax",
+            "    movl symbol - 4(%esp), %eax",
+            "    movl symbol+4(%esp), %eax",
+            "    movl symbol +4(%esp), %eax",
+            "    movl symbol+ 4(%esp), %eax",
+            "    movl symbol + 4(%esp), %eax",
+            "    movl 0x10(%esp), %eax",
+            "    movl label:16(%esp), %eax",
+        ] {
+            assert_eq!(value(expression), None, "{expression}");
+            assert!(
+                shorten_esp_displacements(expression, 4).is_none(),
+                "{expression}"
+            );
+        }
+        assert!(!esp_operands_within("    movl -100(%esp), %eax", 4));
+        // The arithmetic helper sees the signed value too; its caller still
+        // rejects this frame/red-zone operand before applying any rewrite.
+        assert_eq!(
+            shorten_esp_displacements("    movl -100(%esp), %eax", 4),
+            Some("    movl -104(%esp), %eax".to_string())
+        );
+        assert_eq!(
+            shorten_esp_displacements("    movl +16(%esp), %eax", 4),
+            Some("    movl 12(%esp), %eax".to_string())
+        );
+        assert!(renumber_outside_frame_slots("    movl -20(%esp), %eax", 16, 16).is_none());
+    }
+
+    #[test]
     fn unused_callee_saves_removed_across_multiple_epilogues() {
         // Framed shape with TWO epilogues (early return + fallthrough).
         //
@@ -23946,6 +24021,19 @@ mod tests {
             result.contains("subl $12, %esp") && result.contains("addl $12, %esp"),
             "frame in use via (%esp) slot must be kept:\n{result}"
         );
+    }
+
+    #[test]
+    fn test_dead_frame_kept_for_negative_esp_displacement() {
+        // -20 is not the positive offset +20. With a 16-byte frame it is
+        // below the current stack pointer, so removing the alloc while
+        // rewriting it to -4 would change the accessed address.
+        let asm = "f:\n    subl $16, %esp\n    movl -20(%esp), %eax\n    addl $16, %esp\n    ret\n"
+            .to_string();
+        let result = peephole_optimize(asm);
+        assert!(result.contains("subl $16, %esp"), "{result}");
+        assert!(result.contains("movl -20(%esp), %eax"), "{result}");
+        assert!(result.contains("addl $16, %esp"), "{result}");
     }
 
     #[test]
