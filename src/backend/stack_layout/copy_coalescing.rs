@@ -2119,6 +2119,16 @@ fn is_vec_ssa_producer(op: &crate::ir::intrinsics::IntrinsicOp) -> bool {
             | O::VecBlendvF32x4
             | O::VecBlendvF64x4
             | O::VecBlendvF64x2
+            // Masked loads define ordinary 256-bit vector SSA values too.
+            // When a single adjacent packed comparison or arithmetic op
+            // consumes the result, VDEFER can keep it in the scratch register
+            // and skip the otherwise mandatory slot store. This does not
+            // move or suppress the masked memory access itself; the existing
+            // one-use, same-block, cache-aware-consumer checks still gate it.
+            | O::MaskLoadPs256
+            | O::MaskLoadPd256
+            | O::MaskLoadD256
+            | O::MaskLoadQ256
             // The fused three-way masked-load result is a vector SSA value;
             // its common single use is the immediately following VecStore.
             | O::SelMaskLoad3Ps256
@@ -3737,6 +3747,123 @@ mod cfg_copy_coalesce_tests {
         ] {
             assert!(is_cache_aware_3op(&op), "{op:?}");
         }
+    }
+
+    #[test]
+    fn masked_map_loads_defer_to_adjacent_single_use_comparisons() {
+        use crate::ir::intrinsics::IntrinsicOp as O;
+
+        let load = |dest, op| Instruction::Intrinsic {
+            dest: Some(Value(dest)),
+            op,
+            dest_ptr: None,
+            args: vec![
+                Operand::Value(Value(30)),
+                Operand::Value(Value(31)),
+                Operand::Value(Value(32)),
+            ],
+        };
+        let cmp = |dest, op, source| Instruction::Intrinsic {
+            dest: Some(Value(dest)),
+            op,
+            dest_ptr: None,
+            args: vec![
+                Operand::Value(Value(40)),
+                Operand::Value(Value(source)),
+                Operand::Const(IrConst::I32(1)),
+            ],
+        };
+        let mut func =
+            IrFunction::new("masked_load_defer".to_string(), IrType::Void, vec![], false);
+        func.blocks.push(block(
+            0,
+            vec![
+                load(10, O::MaskLoadPs256),
+                cmp(11, O::VecCmpF32x8, 10),
+                load(12, O::MaskLoadPd256),
+                cmp(13, O::VecCmpF64x4, 12),
+                load(14, O::MaskLoadD256),
+                cmp(15, O::VecCmpI32x8, 14),
+                load(16, O::MaskLoadQ256),
+                cmp(17, O::VecCmpI64x4, 16),
+            ],
+            Terminator::Return(None),
+        ));
+
+        let deferred = compute_vector_defer_values(&func, &FxHashSet::default());
+        for value in [10, 12, 14, 16] {
+            assert!(
+                deferred.contains(&value),
+                "single-use masked-load v{value} must stay in the scratch register until its packed compare: {deferred:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn masked_load_deferral_rejects_multiple_uses_and_scratch_clobbers() {
+        use crate::ir::intrinsics::IntrinsicOp as O;
+
+        let load = |dest| Instruction::Intrinsic {
+            dest: Some(Value(dest)),
+            op: O::MaskLoadPs256,
+            dest_ptr: None,
+            args: vec![
+                Operand::Value(Value(30)),
+                Operand::Value(Value(31)),
+                Operand::Value(Value(32)),
+            ],
+        };
+        let cmp = |dest, source| Instruction::Intrinsic {
+            dest: Some(Value(dest)),
+            op: O::VecCmpF32x8,
+            dest_ptr: None,
+            args: vec![
+                Operand::Value(Value(40)),
+                Operand::Value(Value(source)),
+                Operand::Const(IrConst::I32(1)),
+            ],
+        };
+
+        let mut multi_use = IrFunction::new(
+            "masked_load_multi_use".to_string(),
+            IrType::Void,
+            vec![],
+            false,
+        );
+        multi_use.blocks.push(block(
+            0,
+            vec![load(10), cmp(11, 10), cmp(12, 10)],
+            Terminator::Return(None),
+        ));
+        assert!(
+            !compute_vector_defer_values(&multi_use, &FxHashSet::default()).contains(&10),
+            "a masked-load result with multiple consumers needs a materialized home"
+        );
+
+        let mut clobbered = IrFunction::new(
+            "masked_load_scratch_clobber".to_string(),
+            IrType::Void,
+            vec![],
+            false,
+        );
+        clobbered.blocks.push(block(
+            0,
+            vec![
+                load(20),
+                Instruction::Intrinsic {
+                    dest: Some(Value(21)),
+                    op: O::VecAddF32x8,
+                    dest_ptr: None,
+                    args: vec![Operand::Value(Value(41)), Operand::Value(Value(42))],
+                },
+                cmp(22, 20),
+            ],
+            Terminator::Return(None),
+        ));
+        assert!(
+            !compute_vector_defer_values(&clobbered, &FxHashSet::default()).contains(&20),
+            "a masked-load result must not stay deferred across an instruction that clobbers the scratch pair"
+        );
     }
 
     #[test]

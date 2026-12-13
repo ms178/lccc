@@ -12563,6 +12563,21 @@ impl X86Codegen {
                 self.materialize_pending_memfold();
             }
         }
+        // Resolve the RHS before invalidating scratch-register forwarding.
+        // A one-use MaskLoad result may still be pending in %ymm0/%ymm1; its
+        // compare is the cache-aware consumer, and `avx_load_arg_to` moves it
+        // into the RHS scratch register without committing its otherwise
+        // unobserved slot. Invalidating first erased that last-store record,
+        // forcing a store/reload chain (and a memory-source compare) in mixed
+        // short-circuit guards. The later scratch retirement still happens
+        // before loading the LHS and emitting this compare.
+        let rhs = match self.vec_home_256(&args[1]) {
+            Some(reg) => reg,
+            None => {
+                self.avx_load_arg_to(&args[1], "ymm1");
+                "%ymm1".to_string()
+            }
+        };
         // This emitter writes only the reserved scratch pair and its own
         // destination home. Retire those banks precisely so a live nested
         // select mask parked in another YMM bank survives the intervening
@@ -12571,13 +12586,6 @@ impl X86Codegen {
         self.state.invalidate_vec_scratch_peephole();
         self.state.vec_evict_bank("ymm0");
         self.state.vec_evict_bank("ymm1");
-        let rhs = match self.vec_home_256(&args[1]) {
-            Some(reg) => reg,
-            None => {
-                self.avx_load_arg_to(&args[1], "ymm1");
-                "%ymm1".to_string()
-            }
-        };
         self.avx_load_arg(&args[0]);
         self.state
             .emit_fmt(format_args!("    {} ${}, {}, %ymm0, %ymm0", inst, imm, rhs));
