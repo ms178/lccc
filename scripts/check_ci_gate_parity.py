@@ -557,6 +557,31 @@ INVOCATION_CONTRACTS: tuple[InvocationContract, ...] = (
         local_gate=("i686-param-homing", "fast"),
     ),
     InvocationContract(
+        program="tests/regression/check_affine_consolidate.py",
+        name="affine-consolidate-absorbed",
+        sides=_BOTH,
+        option_spec={
+            "--lccc": ("target/fastbuild/lccc",),
+        },
+        rest_spec=("absorbed",),
+        local_gate=("affine-consolidate-absorbed", "fast"),
+    ),
+    InvocationContract(
+        # The control side proves the absorbed witnesses are non-vacuous: it
+        # builds the same shapes with the pass disabled and requires them to
+        # come back. Pinned as its own contract because CI runs it as its own
+        # step, so a step that silently stopped running would otherwise leave
+        # the absorbed gate unproven.
+        program="tests/regression/check_affine_consolidate.py",
+        name="affine-consolidate-control",
+        sides=_BOTH,
+        option_spec={
+            "--lccc": ("target/fastbuild/lccc",),
+        },
+        rest_spec=("control",),
+        local_gate=("affine-consolidate-control", "fast"),
+    ),
+    InvocationContract(
         program="scripts/asmdiff.py",
         name="x86-asm-diff",
         sides=_BOTH,
