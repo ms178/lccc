@@ -729,3 +729,51 @@ instructions, 9 files improved, none regressed.
   `# LCCC_VOLATILE_BEGIN/END`, which deliberately classifies the enclosed
   lines as `InlineAsm` so asm-sensitive values stay opaque. That is a correct
   conservative choice and the markers are what is in the way, not the fold.
+
+### affine_consolidate: linear chains folded to one form (landed)
+
+`(x + 5u) + (x + 3u)` is `2x + 8`; `(x + 5u) - (x + 3u)` is the constant 2.
+Nothing recognised that, because the chain is spread over several SSA values and
+every reassociation pass before this one either refused the shape (it is not a
+reduction, so `reassoc_accum` ignores it) or only looked at one operator. On
+i686 all three shapes cost **eight** instructions including a callee-saved
+push/pop pair in a call-free function:
+
+| shape | before | after | GCC 16.2 |
+|---|---|---|---|
+| `(x+5)+(x+3)` | 8 | 3 | 3, byte-identical |
+| `(x+5)-(x+3)` | 8 | 2 | 2, exact match |
+| `x*3 + x*5`   | 8 | 3 | 3, exact match (`shll` vs `sall`) |
+
+The pass itself is `src/passes/affine_consolidate.rs`; the last instruction of
+each shape is bought by folding the constant addend into a LEA displacement in
+the i686 peephole, which is where `leal (%a,%b),%d` + `addl $k,%d` becomes
+`leal k(%a,%b),%d`.
+
+**The interesting part is profitability, not algebra.** The first cut rewrote
+every chain it recognised and cost 8 files and +68 instructions. Three rules,
+each of which was measured by removing it:
+
+* `resolve` must not descend past a value with **more than one use**. Every node
+  it absorbs is then single-use and the rewrite makes it dead. Descending past a
+  shared node leaves it alive AND adds the rewrite's own work: +29 instructions
+  in `bb_slp_v5.c`.
+* a rewrite that absorbs **nothing** is refused. `c == 11` arrives as
+  `Sub c, 11`; rewriting it to `Add c, -11` is identical arithmetic, absorbed no
+  node, and broke the bitmask builder's merge of `c == 11` with its neighbouring
+  equalities in `boolean_merge_threads.c`, losing the one `btl` that replaced
+  four instructions.
+* the admission test is "at least one node absorbed", **not** "instructions
+  saved". The constant addend of `2x + 8` looks like an extra instruction, but
+  the backend folds it into the LEA displacement, so `(x+5)+(x+3)` is exactly
+  two instructions and a stricter account rejects it wrongly.
+
+Corpus, 260 i686 files at -O2: **-229 instructions, 14 files improved, 0
+regressed**. The three micro shapes are pinned by
+`tests/regression/check_affine_consolidate.py` in both directions (absorbed and
+`CCC_DISABLE_PASSES` control).
+
+Open follow-ups on the same shape, not yet done: the pass is i686-measured but
+arch-agnostic, and the cross-architecture audit (item (v) of the brief) has not
+been run — `verify` on aarch64/riscv/x86-64 should show the same three shapes
+whether the backend's own reassociation gets there first.
