@@ -1857,6 +1857,10 @@ gate "cargo-test-debug-assertions" slow cargo_test_dbgassert
 # Static lint over the regression fixtures: an ISA-gated intrinsic must have
 # its ISA in the fixture flags (mirrors the hosted debug-job step).
 gate "isa-fixture-flags" fast python3 tests/regression/check_isa_fixture_flags.py
+# i686 two-address operand order: a computed value on the left of a commutative
+# op must not cost a callee-saved register (mirrors the hosted debug-job step).
+gate "commutative-tie" fast python3 tests/regression/check_commutative_tie.py \
+    --lccc target/fastbuild/lccc
 gate "avx-intrinsic-isa" fast python3 tests/regression/check_avx_intrinsic_isa.py \
     --lccc target/fastbuild/lccc --reference "$(command -v gcc-16)"
 gate "avx-lane-builtin-gate" fast python3 tests/regression/check_avx_lane_builtin_gate.py \
