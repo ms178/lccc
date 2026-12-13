@@ -77,6 +77,7 @@
 //! the original, the pass leaves the code alone.
 
 use crate::common::fx_hash::FxHashMap;
+use crate::common::source::Span;
 use crate::common::types::IrType;
 use crate::ir::reexports::{Instruction, IrBinOp, IrConst, IrFunction, Operand, Value};
 
@@ -474,7 +475,31 @@ pub fn consolidate_function(func: &mut IrFunction) -> usize {
         }
         // Splice each materialisation in front of its consumer, back to front
         // so the recorded indices stay valid.
+        //
+        // The two span tables are indexed positionally by instruction, so an
+        // insert that does not touch them desynchronises the block: the IR
+        // verifier counts `source_spans` against `instructions` and rejected
+        // this pass by exactly one row per inserted multiply before the fix.
+        // They are spliced the same way and with the consumer's own span, so a
+        // debugger stepping the multiply lands on the C expression that
+        // produced it rather than nowhere.
         for (idx, ins) in inserts.into_iter().rev() {
+            if !block.source_spans.is_empty() {
+                let span = block
+                    .source_spans
+                    .get(idx)
+                    .copied()
+                    .unwrap_or_else(Span::dummy);
+                block.source_spans.insert(idx, span);
+            }
+            if !block.source_inline_ids.is_empty() {
+                let id = block
+                    .source_inline_ids
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(crate::ir::instruction::NO_INLINE_INSTANCE);
+                block.source_inline_ids.insert(idx, id);
+            }
             block.instructions.insert(idx, ins);
         }
     }
@@ -482,4 +507,153 @@ pub fn consolidate_function(func: &mut IrFunction) -> usize {
         func.next_value_id = next_id;
     }
     rewritten
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::source::Span;
+    use crate::ir::reexports::{BasicBlock, BlockId, Terminator};
+
+    /// `x*3 + x*5` in one block, with a full span table.
+    ///
+    /// The rewrite needs a multiply, so it INSERTS an instruction. That is the
+    /// shape that broke the IR verifier: `source_spans` is indexed positionally
+    /// by instruction, and the first version inserted without splicing the
+    /// table, so the block went from N rows to N+1 instructions and the
+    /// verifier rejected the pass with "has 3 source spans for 4
+    /// instructions". This fixture carries a span table precisely so the test
+    /// would fail the same way.
+    fn scaled_sum() -> IrFunction {
+        let mut func = IrFunction::new("t".to_string(), IrType::U32, vec![], false);
+        let blocks = [Instruction::BinOp {
+            dest: Value(0),
+            op: IrBinOp::Mul,
+            ty: IrType::U32,
+            lhs: Operand::Value(Value(10)),
+            rhs: Operand::Const(IrConst::I32(3)),
+        }]
+        .into_iter()
+        .chain([Instruction::BinOp {
+            dest: Value(1),
+            op: IrBinOp::Mul,
+            ty: IrType::U32,
+            lhs: Operand::Value(Value(10)),
+            rhs: Operand::Const(IrConst::I32(5)),
+        }])
+        .chain([Instruction::BinOp {
+            dest: Value(2),
+            op: IrBinOp::Add,
+            ty: IrType::U32,
+            lhs: Operand::Value(Value(0)),
+            rhs: Operand::Value(Value(1)),
+        }])
+        .collect::<Vec<_>>();
+        func.blocks.push(BasicBlock {
+            label: BlockId(0),
+            source_spans: vec![Span::dummy(); blocks.len()],
+            source_inline_ids: vec![Default::default(); blocks.len()],
+            instructions: blocks,
+            terminator: Terminator::Return(None),
+        });
+        func
+    }
+
+    #[test]
+    fn inserting_a_multiply_keeps_the_span_tables_in_step() {
+        let mut func = scaled_sum();
+        let before = func.blocks[0].instructions.len();
+        let rewritten = consolidate_function(&mut func);
+        assert!(rewritten > 0, "the shape must be consolidated");
+        assert!(
+            func.blocks[0].instructions.len() > before,
+            "this fixture is only meaningful when the rewrite inserts"
+        );
+        assert_eq!(
+            func.blocks[0].source_spans.len(),
+            func.blocks[0].instructions.len(),
+            "source_spans must be spliced alongside the insert"
+        );
+        assert_eq!(
+            func.blocks[0].source_inline_ids.len(),
+            func.blocks[0].instructions.len(),
+            "source_inline_ids must be spliced alongside the insert"
+        );
+    }
+
+    /// A block with no span table must stay without one — splicing into an
+    /// empty table would invent rows the rest of the pipeline does not expect.
+    #[test]
+    fn an_empty_span_table_stays_empty() {
+        let mut func = scaled_sum();
+        func.blocks[0].source_spans.clear();
+        func.blocks[0].source_inline_ids.clear();
+        consolidate_function(&mut func);
+        assert!(func.blocks[0].source_spans.is_empty());
+        assert!(func.blocks[0].source_inline_ids.is_empty());
+    }
+
+    /// `x + x` absorbs nothing, so it must NOT become a multiply.
+    #[test]
+    fn doubling_a_single_value_is_refused() {
+        let mut func = IrFunction::new("t".to_string(), IrType::U32, vec![], false);
+        func.blocks.push(BasicBlock {
+            label: BlockId(0),
+            instructions: vec![Instruction::BinOp {
+                dest: Value(1),
+                op: IrBinOp::Add,
+                ty: IrType::U32,
+                lhs: Operand::Value(Value(10)),
+                rhs: Operand::Value(Value(10)),
+            }],
+            terminator: Terminator::Return(None),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        });
+        assert_eq!(consolidate_function(&mut func), 0);
+    }
+
+    /// A pure constant fold (`c - c`) is still worth doing.
+    #[test]
+    fn a_constant_chain_folds_to_the_constant() {
+        let mut func = IrFunction::new("t".to_string(), IrType::U32, vec![], false);
+        func.blocks.push(BasicBlock {
+            label: BlockId(0),
+            instructions: vec![
+                Instruction::BinOp {
+                    dest: Value(0),
+                    op: IrBinOp::Add,
+                    ty: IrType::U32,
+                    lhs: Operand::Value(Value(10)),
+                    rhs: Operand::Const(IrConst::I32(5)),
+                },
+                Instruction::BinOp {
+                    dest: Value(1),
+                    op: IrBinOp::Add,
+                    ty: IrType::U32,
+                    lhs: Operand::Value(Value(10)),
+                    rhs: Operand::Const(IrConst::I32(3)),
+                },
+                Instruction::BinOp {
+                    dest: Value(2),
+                    op: IrBinOp::Sub,
+                    ty: IrType::U32,
+                    lhs: Operand::Value(Value(0)),
+                    rhs: Operand::Value(Value(1)),
+                },
+            ],
+            terminator: Terminator::Return(None),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        });
+        assert!(consolidate_function(&mut func) > 0);
+        let folded = &func.blocks[0].instructions[2];
+        match folded {
+            Instruction::BinOp { lhs, rhs, .. } => {
+                assert_eq!(lhs, &Operand::Const(IrConst::I32(2)));
+                assert_eq!(rhs, &Operand::Const(IrConst::I32(0)));
+            }
+            other => panic!("expected the folded constant, got {other:?}"),
+        }
+    }
 }
