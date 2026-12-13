@@ -869,6 +869,98 @@ fn factor_mul_add(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option<
     ])
 }
 
+/// `d = a OP b` -> `d = b OP a`, for any commutative `OP`, when the swap lets
+/// the machine form tie.
+///
+/// Every operator this accepts (`IrBinOp::is_commutative`: `Add`, `Mul`,
+/// `And`, `Or`, `Xor`) commutes under the SAME wrapping the IR already gives
+/// it -- the result is taken modulo `2^w` in `ty`, and each of these is
+/// commutative in that ring for every `a`, `b`. The operand types are
+/// unchanged, the value count and the def/use shape are unchanged (the
+/// instruction is rewritten in place, not duplicated), so this is a pure
+/// commutation with no effect on the program's meaning. `Sub`, the shifts and
+/// the divisions are excluded by construction.
+///
+/// It exists because the two-address backend must pick ONE operand to be the
+/// destination. Measured on i686, GCC 16.2 is 4 instructions for both orders
+/// and the order is the entire difference:
+///
+///     u32 a1(u32 x, u32 y) { u32 t = x + 1u; return t * y; }
+///         t * y : 8 insns, pushl %ebx, both params materialised
+///         y * t : 5 insns, no frame
+///     u32 b1(u32 x, u32 y) { u32 t = x * 3u; return t + y; }
+///         t + y : 8 insns, the same shape on `Add`
+///
+/// The allocator's accumulator model makes the destination the accumulator,
+/// so with the computed value as the lhs the result's home is a THIRD
+/// register (`%ebx`) and the whole callee-saved dance follows. With a
+/// PARAMETER first the destination can take that parameter's home and the
+/// other parameter stays a folded memory operand.
+///
+/// 32-bit targets only: see the guard in the body for the measured x86-64
+/// regression that makes the fold inapplicable there. On those targets only
+/// the case with a PROVEN tie is taken: exactly one operand is a
+/// parameter, and it belongs on the left (its home is the incoming register or
+/// a slot address the addressing mode can read directly). Two non-parameter
+/// operands are left alone -- swapping them would be a guess about which live
+/// range the allocator can shorten, and this family does not guess.
+fn canonicalize_commutative_operand_order(
+    inst: &Instruction,
+    cx: &Context<'_>,
+) -> Option<Vec<Instruction>> {
+    let Instruction::BinOp {
+        dest,
+        op,
+        lhs: Operand::Value(lhs),
+        rhs: Operand::Value(rhs),
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    // A constant operand is handled by the strength-reduced emitter
+    // (`leal`/`imul $c`/the immediate form); only register/register is ordered.
+    if lhs == rhs || !op.is_commutative() || !scalar(*ty) {
+        return None;
+    }
+    // 32-bit targets only. The benefit is a fact about the i686 accumulator
+    // model (`%eax` is pinned and the allocator's pool is callee-saved, so a
+    // destination that cannot tie to its lhs home buys a `%ebx` push). On
+    // x86-64 `%rax` is an ordinary allocatable register, the two-address form
+    // is already free to pick either operand, and commuting actively COSTS an
+    // instruction: `u32 keep_shl(u32 x, u32 n) { return (x << n) | x; }` is
+    // 5 instructions unswapped and 6 swapped, which is the regression
+    // `tests/regression/check_bit_select_fold.sh` pinned. The same split the
+    // bit-select recognizer makes for its own native widths.
+    if !crate::common::types::target_is_32bit() {
+        return None;
+    }
+    let is_param = |v: &Value| {
+        matches!(
+            cx.def(Operand::Value(*v)),
+            Some(Instruction::ParamRef { .. })
+        )
+    };
+    // Exactly one side a parameter: that is the case with a PROVEN home to
+    // tie. Anything else is left alone. Rewriting two non-parameter operands
+    // would be a guess about which live range the allocator can shorten, and
+    // the identity family this lives in is judged on what it proves, not on
+    // what it hopes: a speculative swap makes every negative test in this
+    // module (`assert!(rewrite(..).is_none())` on a shape that must NOT fold)
+    // fire, which is the same over-reach that hides real miscompiles.
+    match (is_param(lhs), is_param(rhs)) {
+        (false, true) => {}
+        _ => return None,
+    }
+    Some(vec![bin(
+        *dest,
+        *op,
+        Operand::Value(*rhs),
+        Operand::Value(*lhs),
+        *ty,
+    )])
+}
+
 /// `(x >>u w-1) | 1` -> `1`, for any width `w`.
 ///
 /// The shift moves the sign bit into bit 0, and the OR then forces that bit
@@ -1156,6 +1248,7 @@ pub(super) fn fold(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option
             .or_else(|| boolean_multiply(inst, cx, &budget))
             .or_else(|| add_sub_low_bit_mask(inst, cx, fresh))
             .or_else(|| factor_mul_add(inst, cx, fresh))
+            .or_else(|| canonicalize_commutative_operand_order(inst, cx))
             .or_else(|| lshr_top_bit_or_one(inst, cx))
             .or_else(|| lowest_set_bit_sub(inst, cx, fresh)),
         _ => saturated_bound(inst, cx, &budget),

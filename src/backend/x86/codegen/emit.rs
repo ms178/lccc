@@ -865,6 +865,42 @@ impl super::isel::HomeMap for FreshHomes<'_> {
         self.0.rorx_masked_shifts.contains(&id)
     }
 
+    /// The value provably still sits in its home iff `get` answers: that is
+    /// the freshness filter this view exists for (`home_clobbered` plus the
+    /// phi-chain alias refinement). `phys_of` then names that same register,
+    /// so for every `id` this is true of,
+    /// `value_to_reg(id) == value_to_reg(dest)` really does mean the operand
+    /// is already in `dest` and the staging `mov` is a rename.
+    fn already_in_home(&self, id: u32) -> bool {
+        self.get(&id).is_some()
+    }
+
+    /// The physical register that provably holds value `id` AT THIS POINT.
+    ///
+    /// `get` answers a different question -- "is this value's home fresh for
+    /// it" -- and the two differ exactly where it matters here. Two values
+    /// can share a home while only one of them has written it yet, and the
+    /// allocator is free to put the DESTINATION of an instruction in the same
+    /// register as one of its sources without that source having been written
+    /// there (an accumulator-staged operand). Measured: `main`'s
+    /// `((x<<3) ^ (x*2))` has dest and the `x*2` load sharing `%esi` while
+    /// `%esi` still holds the loop index, so treating the shared name as
+    /// "already in dest" dropped the staging `mov` and stored
+    /// `(x<<3) ^ i` instead of `(x<<3) ^ (2x)`.
+    ///
+    /// `home_write_state` is the emitter's point-precise record of the last
+    /// write into each physical register (`note_home_written` records
+    /// `Def(id)`, `note_reg_clobbered` records `Clobber`, and both merge and
+    /// poison conservatively at control-flow joins). A value is in its home
+    /// only when that record names it.
+    fn phys_of(&self, id: u32) -> Option<PhysReg> {
+        let reg = self.get(&id).copied()?;
+        match self.0.home_write_state.get(&reg.0) {
+            Some(&HomeWrite::Def(w)) if w == id => Some(reg),
+            _ => None,
+        }
+    }
+
     fn i128_pair_relay(&self, id: u32) -> bool {
         self.0.i128_pair_relay && !self.0.i128_block_copies.contains(&id)
     }

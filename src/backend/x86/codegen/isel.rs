@@ -65,6 +65,25 @@ pub trait HomeMap {
     fn i128_pair_relay(&self, _id: u32) -> bool {
         false
     }
+
+    /// True when value `id` provably ALREADY resides in its assigned register
+    /// at this point, so a `mov id,dst` would be a pure rename.
+    ///
+    /// Deliberately NOT `get(id).is_some()`: a home can name a register the
+    /// value has not written yet (two values may share a home, and the
+    /// allocator may put a destination in the same register as an
+    /// accumulator-staged source). Fail closed -- the default keeps the
+    /// always-correct staging mov.
+    fn already_in_home(&self, _id: u32) -> bool {
+        false
+    }
+
+    /// The physical register that provably holds value `id` AT THIS POINT.
+    /// `None` whenever that is not proven, which keeps every caller on the
+    /// always-correct staging path.
+    fn phys_of(&self, _id: u32) -> Option<PhysReg> {
+        None
+    }
 }
 
 impl HomeMap for FxHashMap<u32, PhysReg> {
@@ -728,6 +747,40 @@ pub fn lower_binop(
         } else {
             size
         };
+        // A register operand that provably ALREADY lives in dest needs no
+        // staging mov: `alu a,a` is the machine form of `a OP dst` with the
+        // result in that operand's home, and only the `mov lhs,dst` path was
+        // unsafe (it writes dst before rhs is read). Paying the mov anyway is
+        // a register copy on the critical path -- the same class of loss as
+        // the SSE2 lane emitter's staging `movdqa`.
+        //
+        // `phys_of` is the soundness-critical half, and it is NOT
+        // `get(id).is_some()`: a home names a register the value has not
+        // necessarily written. Measured: `main`'s `((x<<3) ^ (x*2))` gives
+        // dest and the `x*2` load the same `%esi` while `%esi` still holds the
+        // LOOP INDEX, so trusting the shared name dropped the staging mov and
+        // stored `(x<<3) ^ i` instead of `(x<<3) ^ (2x)` (zmm_home_objects_O1).
+        let dest_phys = ra.phys_of(dest.0);
+        let in_dest = |o: &Operand| match o {
+            Operand::Value(v) => v.0 != dest.0 && ra.phys_of(v.0) == dest_phys,
+            Operand::Const(_) => false,
+        };
+        let lhs_in_dest = dest_phys.is_some() && in_dest(lhs);
+        let rhs_in_dest = dest_phys.is_some() && in_dest(rhs);
+        if lhs_in_dest && !rhs_in_dest {
+            emit_alu_operand_r(alu_op, rhs, dst, alu_size, ra, out);
+            return true;
+        }
+        if rhs_in_dest && !lhs_in_dest {
+            emit_alu_operand_r(alu_op, lhs, dst, alu_size, ra, out);
+            return true;
+        }
+        if lhs_in_dest && rhs_in_dest {
+            // Both operands already in dest: they are the same register, so
+            // the machine form must be the self-op.
+            emit_alu_operand_r(alu_op, rhs, dst, alu_size, ra, out);
+            return true;
+        }
         if rhs_home_is_dst {
             let lhs_survives = match lhs {
                 Operand::Const(_) => true,
