@@ -3833,6 +3833,25 @@ impl I686Codegen {
         if args.len() < 2 {
             self.reject_value_form(op);
         }
+        // SSE4.1 has the exact instruction. `pmulld` keeps the low 32 bits of
+        // each lane's product, which is the only part a C int32 multiply
+        // keeps, so it is bit-identical to the SSE2 reconstruction below --
+        // that reconstruction exists solely because SSE2 lacks the opcode.
+        // Selecting on the target instead of always reconstructing is the
+        // same split the x86-64 backend makes (emit_int_mul_i32x4); i686
+        // reaches here with SSE4.1 whenever -march/-msse4.1 asks for it, and
+        // the `-mno-sse4.1` spelling resolves the flag back to false.
+        //
+        // $xmm2 falls out of the picture on this path: the SSE2 sequence is
+        // the only reason `clobbers_xmm2` withholds that register from the
+        // vector pool, so a pmulld-only target keeps it allocatable.
+        if self.sse41_enabled {
+            self.vec_load_image(&args[1], "xmm1");
+            self.vec_load_image(&args[0], "xmm0");
+            self.state.emit("    pmulld %xmm1, %xmm0");
+            self.vec_store_result(&d, "xmm0");
+            return;
+        }
         self.vec_load_image(&args[1], "xmm1");
         self.vec_load_image(&args[0], "xmm0");
         self.state.emit("    pshufd $0xf5, %xmm0, %xmm2");

@@ -5254,6 +5254,21 @@ impl Driver {
             avx512vl: self.enable_avx512f && self.enable_avx512vl,
             isa: self.x86_isa(),
             i686_avx2: self.target == Target::I686 && self.enable_avx2,
+            // SSE4.1 rides the same permission the x86-64 side reads from
+            // `x86_isa().sse41`, resolved through the same -march/-mno-sse4.1
+            // machinery (see `x86_isa`). i686 has no `isa`, so it needs the
+            // scalar flag; the vectorizer permission above deliberately keeps
+            // SSE4.1 off for i686 (its packed lowering covers SSE2 only), but
+            // the *emitters* must not emulate what the CPU has natively.
+            // `x86_isa()` is NONE for i686 by construction, so read the
+            // resolved SSE4.1 permission directly: `enable_sse4_1` is what
+            // -msse4.1 / a -march profile sets, and `sse41_explicitly_disabled`
+            // is what -mno-sse4.1 sets. SSE4.1 is strictly above SSE2, so the
+            // SSE2 permission must also hold (a -mno-sse2 row cannot emit it).
+            i686_sse41: self.target == Target::I686
+                && self.enable_sse4_1
+                && !self.sse41_explicitly_disabled
+                && self.resolved_i686_sse2(),
             // Mirrors the `i686_avx` term of `vex128` below (SSE2 + AVX).
             i686_avx: self.target == Target::I686
                 && self.enable_avx
