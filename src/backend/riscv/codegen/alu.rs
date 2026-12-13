@@ -83,7 +83,19 @@ fn mul_plan(c: u64, width: u32) -> Option<MulPlan> {
         u64::MAX
     };
     let c = c & mask;
-    if c == 0 || c.is_power_of_two() {
+    if c == 0 {
+        return None;
+    }
+    // A power of two has no shift-and-add form EXCEPT c = 2, which is the
+    // single `add<w> d, x, x`. Without this, `x * 2` took the general path and
+    // cost `li t2, 2; mulw t0, a0, t2`, where Clang 23.1.7 and GCC both spend
+    // the one add. Represented as `AddShifted(0)`: the `slli` by zero is
+    // dropped by the emitter, which is the same convention `x * 3` uses for
+    // its `slli t1, t0, 1`.
+    if c == 2 {
+        return Some(MulPlan::AddShifted(0));
+    }
+    if c.is_power_of_two() {
         return None;
     }
     let shift = |n: u64| {
@@ -258,6 +270,15 @@ impl RiscvCodegen {
                     MulPlan::MinusShifted(k) => (k, "sub", "t0, t1"),
                 };
                 self.operand_to_t0(x);
+                if k == 0 {
+                    // `add<w> t0, t0, t0` — the c = 2 doubling, one
+                    // instruction; `slli ... , 0` would be a no-op.
+                    self.state
+                        .emit_fmt(format_args!("    add{w} t0, t0, t0"));
+                    self.state.reg_cache.invalidate_acc();
+                    self.store_t0_to(dest);
+                    return;
+                }
                 self.state.emit_fmt(format_args!("    slli t1, t0, {k}"));
                 self.state
                     .emit_fmt(format_args!("    {op}{w} t0, {operands}"));
@@ -945,7 +966,14 @@ mod mul_plan_tests {
                     if has_plan {
                         planned += 1;
                         assert!(!uses_mul && !uses_li, "x * {c} ({ty:?}): {lines:?}");
-                        assert_eq!(lines.len(), 4, "mv, slli, add/sub, mv: {lines:?}");
+                        // c = 2 is the doubling, one `add` and no `slli`:
+                        // three lines instead of four.
+                        let expected = if c == 2 { 3 } else { 4 };
+                        assert_eq!(
+                            lines.len(),
+                            expected,
+                            "mv, slli, add/sub, mv: {lines:?}"
+                        );
                     } else {
                         assert!(uses_mul, "x * {c} ({ty:?}): {lines:?}");
                     }
@@ -991,8 +1019,13 @@ mod mul_plan_tests {
             mul_plan(0x8000_0000_0000_0001, 64),
             Some(MulPlan::AddShifted(63))
         );
-        // Not one shift and one add/sub away, a power of two, 0 or 1.
-        for c in [0u64, 1, 2, 8, 6, 10, 12, 1000, (-5i64) as u64] {
+        // c = 2 is the doubling: `add d, x, x`, one instruction, and it is the
+        // ONLY power of two with a shift-and-add form.
+        assert_eq!(mul_plan(2, 64), Some(MulPlan::AddShifted(0)));
+        assert_eq!(mul_plan(2, 32), Some(MulPlan::AddShifted(0)));
+        // Not one shift and one add/sub away, a power of two other than 2, 0
+        // or 1.
+        for c in [0u64, 1, 8, 4, 6, 10, 12, 1000, (-5i64) as u64] {
             assert_eq!(mul_plan(c, 64), None, "{c}");
         }
         // 0xffff_fffd is -3 in the 32-bit view only.
