@@ -572,6 +572,74 @@ fn parse_reg_to_reg_move(s: &str) -> Option<(RegId, RegId)> {
 }
 
 /// Parse integer offset from string.
+/// Patterns 1a and 1a2: fold a constant `addl` into a LEA's displacement.
+///
+/// `leal (%a, %b), %d` then `addl $k, %d` is `leal k(%a, %b), %d`. This is the
+/// shape `affine_consolidate` produces for `(x + 5) + (x + 3)` -> `2x + 8`, and
+/// the shape GCC emits for it directly, so the fold is what makes the two
+/// compilers agree:
+///
+///     LCCC before: leal (%edx,%edx),%eax ; addl $8,%eax   (2 instructions)
+///     GCC:         leal 8(%edx,%edx),%eax                (1 instruction)
+///
+/// Pattern 1a2 handles the same fold when the doubling arrives as the 2-byte
+/// `addl %r, %r` the multiply-by-constant synthesiser prefers for `r * 2`
+/// (same instruction count as the LEA, fewer bytes) — `x + x + 8` comes out
+/// that way, and together with the constant it is again one LEA.
+///
+/// FLAGS: `addl` writes flags and `leal` does not, so the fold deletes a flag
+/// definition. It is allowed only when nothing reads the flags `addl` set,
+/// which [`flags_read_immediately`] establishes by looking at the very next
+/// instruction — the only place a consumer can be, because LCCC's emitter never
+/// leaves arithmetic flags live across an unrelated branch.
+///
+/// Returns true when a fold fired and the caller should resume scanning.
+fn fold_lea_addend(store: &mut LineStore, infos: &mut [LineInfo], i: usize) -> bool {
+    // Pattern 1a: `leal (%a, %b), %d` + `addl $k, %d`.
+    if let Some((a, b, d)) = lea_two_reg(store, infos, i) {
+        let len = infos.len();
+        let mut j = i + 1;
+        while j < len && infos[j].is_nop() {
+            j += 1;
+        }
+        if j < len {
+            let text = trimmed(store, &infos[j], j).to_string();
+            if let Some((imm, reg)) = parse_add_imm_reg(&text)
+                && reg == d
+                && (-128..=127).contains(&imm)
+                && !flags_read_immediately(store, infos, j + 1)
+            {
+                let new = if imm == 0 {
+                    format!("    leal ({}, {}), {}", a, b, d)
+                } else {
+                    format!("    leal {}({}, {}), {}", imm, a, b, d)
+                };
+                store.replace(i, new);
+                infos[i].kind = LineKind::Other { dest_reg: REG_NONE };
+                infos[j].kind = LineKind::Nop;
+                return true;
+            }
+        }
+    }
+
+    // Pattern 1a2: `addl %r, %r` + `addl $k, %r`.
+    if let Some((r, k, imm)) = double_then_add_imm(store, infos, i)
+        && !flags_read_immediately(store, infos, k + 1)
+    {
+        let new = if imm == 0 {
+            format!("    leal ({}, {}), {}", r, r, r)
+        } else {
+            format!("    leal {}({}, {}), {}", imm, r, r, r)
+        };
+        store.replace(i, new);
+        infos[i].kind = LineKind::Other { dest_reg: REG_NONE };
+        infos[k].kind = LineKind::Nop;
+        return true;
+    }
+
+    false
+}
+
 /// `leal (%a, %b), %d` with two plain 32-bit register operands, as
 /// `(a, b, d)` bare register names without the `%` sigil.
 ///
@@ -1932,70 +2000,9 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
             continue;
         }
 
-        // Pattern 1a: fold a constant addend into the displacement of a
-        // two-register LEA. `leal (%a,%b), %d` followed immediately by
-        // `addl $k, %d` is `leal k(%a,%b), %d` — one instruction instead of
-        // two, same flags? No: `addl` writes flags and `leal` does not, so the
-        // fold is only allowed when nothing reads the flags `addl` produced.
-        //
-        // The affine-consolidation pass produces exactly this shape for
-        // `x + x + 8` (GCC emits `leal 8(%eax,%eax), %eax` where LCCC emitted
-        // two instructions), so it is worth folding here rather than leaving
-        // the constant in a second instruction.
-        if let Some((a, b, d)) = lea_two_reg(store, infos, i) {
-            // Next non-nop row must be `addl $imm, %d`.
-            let mut j = i + 1;
-            while j < len && infos[j].is_nop() {
-                j += 1;
-            }
-            if j < len {
-                let text = trimmed(store, &infos[j], j).to_string();
-                if let Some((imm, reg)) = parse_add_imm_reg(&text) {
-                    if reg == d
-                        && (-128..=127).contains(&imm)
-                        // The flags `addl` sets must be dead: nothing may read
-                        // them. A conservative look-ahead is enough — the very
-                        // next instruction must not be a conditional jump or a
-                        // flag-consuming set/cmov.
-                        && !flags_read_immediately(store, infos, j + 1)
-                    {
-                        // `a`/`b`/`d` are spelled WITH the `%` sigil.
-                        let new = if imm == 0 {
-                            format!("    leal ({}, {}), {}", a, b, d)
-                        } else {
-                            format!("    leal {}({}, {}), {}", imm, a, b, d)
-                        };
-                        store.replace(i, new);
-                        infos[i].kind = LineKind::Other { dest_reg: REG_NONE };
-                        infos[j].kind = LineKind::Nop;
-                        changed = true;
-                        i = j + 1;
-                        continue;
-                    }
-                }
-            }
-        }
-
-        // Pattern 1a2: the doubling form of the same fold. The multiply-by-
-        // constant synthesiser prefers the 2-byte `addl %r, %r` over the
-        // 3-byte `leal (%r, %r), %r` for `r * 2` (same instruction count,
-        // fewer bytes), so `x + x + 8` arrives as `addl %eax,%eax` followed by
-        // `addl $8, %eax` rather than as a LEA. Together they are one 3-byte
-        // `leal 8(%eax, %eax), %eax`, which is what GCC emits for the same
-        // shape. The flags argument is identical to pattern 1a.
-        if let Some((r, k, imm)) = double_then_add_imm(store, infos, i)
-            && !flags_read_immediately(store, infos, k + 1)
-        {
-            let new = if imm == 0 {
-                format!("    leal ({}, {}), {}", r, r, r)
-            } else {
-                format!("    leal {}({}, {}), {}", imm, r, r, r)
-            };
-            store.replace(i, new);
-            infos[i].kind = LineKind::Other { dest_reg: REG_NONE };
-            infos[k].kind = LineKind::Nop;
+        // Patterns 1a/1a2: fold a constant addend into a LEA displacement.
+        if fold_lea_addend(store, infos, i) {
             changed = true;
-            i = k + 1;
             continue;
         }
 
