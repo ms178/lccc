@@ -2242,7 +2242,7 @@ fn commutative_operand_order_swaps_a_parameter_to_the_left() {
             let mut uses = vec![0u32; 8];
             uses[4] = 2; // the ParamRef's own consumer and the multiply
             uses[5] = 1;
-            let source = vec![bin(
+            let source = [bin(
                 Value(7),
                 op,
                 Operand::Value(Value(5)),
