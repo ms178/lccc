@@ -6011,6 +6011,58 @@ mod f16c_emission_tests {
         );
     }
 
+    /// A MaskLoad result with exactly one adjacent packed-compare consumer
+    /// stays in the scratch pair: resolve it into the RHS register BEFORE
+    /// the compare emitter retires scratch forwarding, so its unused slot is
+    /// never written or read back. This is the mixed-short-circuit guard's
+    /// inner compare shape.
+    #[test]
+    fn deferred_maskload_rhs_is_consumed_without_a_stack_round_trip() {
+        let mut cg = maskmov_homes();
+        cg.state.vector_values.extend([4, 5]);
+        cg.state.value_locations.insert(4, StackSlot(-32));
+        cg.state.value_locations.insert(5, StackSlot(-64));
+        cg.state.vector_defer_values.insert(4);
+
+        cg.emit_intrinsic_impl(
+            &Some(Value(4)),
+            &IntrinsicOp::MaskLoadPs256,
+            &None,
+            &[Operand::Value(Value(0)), Operand::Value(Value(3)), imm(0)],
+        );
+        assert_eq!(
+            cg.state.pending_vec_store,
+            Some((4, "ymm0", true)),
+            "the masked load's single-use result should be deferred"
+        );
+
+        cg.emit_intrinsic_impl(
+            &Some(Value(5)),
+            &IntrinsicOp::VecCmpF32x8,
+            &None,
+            &[
+                Operand::Value(Value(0)),
+                Operand::Value(Value(4)),
+                Operand::Const(IrConst::I32(1)),
+            ],
+        );
+
+        let out = &cg.state.out.buf;
+        assert!(cg.state.pending_vec_store.is_none(), "{out}");
+        assert!(
+            out.contains("vmovdqa %ymm0, %ymm1"),
+            "the pending RHS must be moved directly from scratch into the compare's RHS register: {out}"
+        );
+        assert!(
+            !out.contains("vmovdqu %ymm0, -32(%rsp)"),
+            "the dead masked-load home must not be written: {out}"
+        );
+        assert!(
+            !out.contains("-32(%rsp), %ymm1"),
+            "the masked-load home must not be read back: {out}"
+        );
+    }
+
     /// The AVX1 store form is `vmaskmovps %src, %mask, MEM`: value first,
     /// mask second, memory last.  An all-false mask performs no memory
     /// operation at all, which is what the hardware guarantees and the

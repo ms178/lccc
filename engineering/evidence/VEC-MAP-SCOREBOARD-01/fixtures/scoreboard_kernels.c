@@ -10,6 +10,7 @@
 #define N_KSEL 4096
 #define N_KCOND_C 65536
 #define N_KCOND_DYN 4096
+#define N_KCOND_ODD 8193
 
 float abs_src[N_SCORE], abs_dst[N_SCORE];
 float sel_cond[N_SCORE], sel_true[N_SCORE], sel_false[N_SCORE], sel_dst[N_SCORE];
@@ -17,6 +18,8 @@ float ch_a[N_KSEL], ch_b[N_KSEL], ch_x[N_KSEL], ch_y[N_KSEL], ch_z[N_KSEL], ch_d
 float old_cond[N_SCORE], old_value[N_SCORE], old_dst[N_SCORE];
 float cond_c[N_KCOND_C], value_c[N_KCOND_C], dst_c[N_KCOND_C];
 float cond_dyn[N_KCOND_DYN], value_dyn[N_KCOND_DYN], dst_dyn[N_KCOND_DYN];
+float guard_dyn_b[N_KCOND_DYN], guard_dyn_c[N_KCOND_DYN];
+float cond_odd[N_KCOND_ODD], value_odd[N_KCOND_ODD], dst_odd[N_KCOND_ODD];
 
 __attribute__((noinline)) void bench_abs_ternary(int unused_trip)
 {
@@ -73,4 +76,38 @@ __attribute__((noinline)) void bench_kcond_dynamic(int trip)
     for (int i = 0; i < trip; ++i)
         if (cond_dyn[i] > 0.0f)
             dst_dyn[i] = value_dyn[i];
+}
+
+/* Expanded guarded-map paths: the second and third condition loads are
+ * evaluated only on their short-circuit paths in scalar C. The vectorizer
+ * must path-mask those loads, then preserve the exact same result and tail. */
+__attribute__((noinline)) void bench_kcond_dynamic_and(int trip)
+{
+    for (int i = 0; i < trip; ++i)
+        if (cond_dyn[i] > 0.0f && guard_dyn_b[i] < 0.0f)
+            dst_dyn[i] = value_dyn[i];
+}
+
+__attribute__((noinline)) void bench_kcond_dynamic_or(int trip)
+{
+    for (int i = 0; i < trip; ++i)
+        if (cond_dyn[i] > 0.0f || guard_dyn_b[i] < 0.0f)
+            dst_dyn[i] = value_dyn[i];
+}
+
+__attribute__((noinline)) void bench_kcond_dynamic_mixed(int trip)
+{
+    for (int i = 0; i < trip; ++i)
+        if (cond_dyn[i] > 0.0f &&
+            (guard_dyn_b[i] > 0.0f || guard_dyn_c[i] < 0.0f))
+            dst_dyn[i] = value_dyn[i];
+}
+
+/* 8193 is deliberately not divisible by the AVX2 F32 width. */
+__attribute__((noinline)) void bench_kcond_odd(int unused_trip)
+{
+    (void)unused_trip;
+    for (int i = 0; i < N_KCOND_ODD; ++i)
+        if (cond_odd[i] > 0.0f)
+            dst_odd[i] = value_odd[i];
 }

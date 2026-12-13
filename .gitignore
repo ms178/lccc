@@ -67,6 +67,8 @@ bench_*
 # the PR's runtime claims are measured with, and leaving it ignored makes the
 # published numbers unreproducible (and any gate that invokes it vacuous).
 !engineering/bench_host_cpu.py
+# Reproducible VEC-MAP-SCOREBOARD-01 source harness; keep measurements separate.
+!engineering/evidence/VEC-MAP-SCOREBOARD-01/bench_scoreboard.py
 # Benchmark / test output
 /test-results/
 /tmp-results/
