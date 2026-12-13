@@ -2259,8 +2259,21 @@ fn commutative_operand_order_swaps_a_parameter_to_the_left() {
                     wrap_signed_overflow: true,
                 },
                 Value(9),
-            )
-            .expect("a parameter right operand should be swapped left");
+            );
+            // The fold is 32-bit-only on purpose: on x86-64 `%rax` is an
+            // ordinary allocatable register and commuting costs an
+            // instruction (see the guard in `canonicalize_commutative_operand_order`
+            // and the `keep_shl` regression in check_bit_select_fold.sh). The
+            // unit-test binary targets the host, so assert the contract that
+            // holds for THIS target rather than assuming the i686 one.
+            if !crate::common::types::target_is_32bit() {
+                assert!(
+                    out.is_none(),
+                    "the swap must stay off on a 64-bit target, got {out:?}"
+                );
+                continue;
+            }
+            let out = out.expect("a parameter right operand should be swapped left");
             assert_eq!(out.len(), 1, "must rewrite in place, not duplicate");
             let Instruction::BinOp {
                 dest,

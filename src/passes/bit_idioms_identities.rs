@@ -897,7 +897,9 @@ fn factor_mul_add(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option<
 /// PARAMETER first the destination can take that parameter's home and the
 /// other parameter stays a folded memory operand.
 ///
-/// Only the case with a PROVEN tie is taken: exactly one operand is a
+/// 32-bit targets only: see the guard in the body for the measured x86-64
+/// regression that makes the fold inapplicable there. On those targets only
+/// the case with a PROVEN tie is taken: exactly one operand is a
 /// parameter, and it belongs on the left (its home is the incoming register or
 /// a slot address the addressing mode can read directly). Two non-parameter
 /// operands are left alone -- swapping them would be a guess about which live
@@ -919,6 +921,18 @@ fn canonicalize_commutative_operand_order(
     // A constant operand is handled by the strength-reduced emitter
     // (`leal`/`imul $c`/the immediate form); only register/register is ordered.
     if lhs == rhs || !op.is_commutative() || !scalar(*ty) {
+        return None;
+    }
+    // 32-bit targets only. The benefit is a fact about the i686 accumulator
+    // model (`%eax` is pinned and the allocator's pool is callee-saved, so a
+    // destination that cannot tie to its lhs home buys a `%ebx` push). On
+    // x86-64 `%rax` is an ordinary allocatable register, the two-address form
+    // is already free to pick either operand, and commuting actively COSTS an
+    // instruction: `u32 keep_shl(u32 x, u32 n) { return (x << n) | x; }` is
+    // 5 instructions unswapped and 6 swapped, which is the regression
+    // `tests/regression/check_bit_select_fold.sh` pinned. The same split the
+    // bit-select recognizer makes for its own native widths.
+    if !crate::common::types::target_is_32bit() {
         return None;
     }
     let is_param = |v: &Value| {
