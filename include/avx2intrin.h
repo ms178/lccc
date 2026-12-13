@@ -1534,14 +1534,7 @@ _mm256_cmpgt_epi8(__m256i __a, __m256i __b)
 static __inline__ __m256i __attribute__((__always_inline__))
 _mm256_hadds_epi16(__m256i __a, __m256i __b)
 {
-    __v16hi __x = (__v16hi)__a, __y = (__v16hi)__b, __r;
-    for (int __l = 0; __l < 2; __l++) {
-        for (int __i = 0; __i < 4; __i++) {
-            __r[8 * __l + __i]     = (((int)__x[8 * __l + 2 * __i] + (int)__x[8 * __l + 2 * __i + 1]) > 32767 ? 32767 : (((int)__x[8 * __l + 2 * __i] + (int)__x[8 * __l + 2 * __i + 1]) < -32768 ? -32768 : (short)((int)__x[8 * __l + 2 * __i] + (int)__x[8 * __l + 2 * __i + 1])));
-            __r[8 * __l + 4 + __i] = (((int)__y[8 * __l + 2 * __i] + (int)__y[8 * __l + 2 * __i + 1]) > 32767 ? 32767 : (((int)__y[8 * __l + 2 * __i] + (int)__y[8 * __l + 2 * __i + 1]) < -32768 ? -32768 : (short)((int)__y[8 * __l + 2 * __i] + (int)__y[8 * __l + 2 * __i + 1])));
-        }
-    }
-    return (__m256i)__r;
+    return (__m256i)__builtin_ia32_phaddsw256((__v16hi)__a, (__v16hi)__b);
 }
 
 

@@ -87,6 +87,7 @@ pub fn x86_builtin_feature_macro(name: &str) -> Option<&'static str> {
         "__builtin_ia32_phaddd128" => Some("__SSSE3__"),
         "__builtin_ia32_phaddd256" => Some("__AVX2__"),
         "__builtin_ia32_phaddsw128" => Some("__SSSE3__"),
+        "__builtin_ia32_phaddsw256" => Some("__AVX2__"),
         "__builtin_ia32_phaddw128" => Some("__SSSE3__"),
         "__builtin_ia32_phaddw256" => Some("__AVX2__"),
         "__builtin_ia32_phsubd128" => Some("__SSSE3__"),
