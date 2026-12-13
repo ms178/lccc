@@ -176,19 +176,39 @@ pub(crate) fn eliminate_dead_code(func: &mut IrFunction) -> usize {
     // so this capacity guarantees the worklist never reallocates.
     let mut worklist: Vec<u32> = Vec::with_capacity(n_insts);
 
-    // Dead parameter homes are safe only in a single-block leaf whose every
-    // ParamRef executes in the leading declaration/parameter prefix. Then no
-    // call or earlier generated instruction can clobber an incoming ABI
-    // register before ParamRef consumes it.
+    // Dead parameter homes are safe only in a single-block function whose
+    // every ParamRef executes in the leading declaration/parameter prefix. Then
+    // no earlier generated instruction can clobber an incoming ABI register
+    // before ParamRef consumes it.
+    //
+    // A CALL is deliberately NOT excluded, and the earlier version's blanket
+    // exclusion of `Call`/`CallIndirect`/`InlineAsm` was a stale restriction
+    // that cost real code. Why it is safe:
+    //
+    //   * Deletion needs zero uses, and `Store` is an unconditional DCE root
+    //     (`has_side_effects`). Lowering emits, for every scalar parameter, a
+    //     `ParamRef` followed by a `Store` of it into the parameter's alloca.
+    //     So a parameter whose saved ABI value is still needed on any path
+    //     keeps that Store, the Store keeps the alloca used, and the alloca is
+    //     never deleted. Only a parameter that mem2reg FULLY promoted -- the
+    //     Store emitted and then proved dead -- reaches zero uses, and such a
+    //     parameter has no ABI value to preserve by construction.
+    //   * The positional-order invariant that used to be the argument is
+    //     enforced separately and locally, just below: the `param_allocas`
+    //     prefix re-rooting keeps every earlier parameter home alive so an
+    //     ordinal cannot shift, whether a call is present or not.
+    //
+    // The payoff is not subtle. `int f(int a) { return g(a); }` used to keep a
+    // dead 4-byte home and the frame it forced: 15 instructions on i686 for a
+    // single call, down to 11 once the home goes. What remains is the
+    // callee-saved register the parameter is homed in, which is the allocator's
+    // business, not this pass's.
     let allow_dead_allocas = func.blocks.len() == 1 && {
         let mut seen_code = false;
         func.blocks[0].instructions.iter().all(|inst| match inst {
             Instruction::Alloca { .. } if !seen_code => true,
             Instruction::ParamRef { .. } if !seen_code => true,
             Instruction::ParamRef { .. } => false,
-            Instruction::Call { .. }
-            | Instruction::CallIndirect { .. }
-            | Instruction::InlineAsm { .. } => false,
             _ => {
                 seen_code = true;
                 true
