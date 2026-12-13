@@ -777,3 +777,44 @@ Open follow-ups on the same shape, not yet done: the pass is i686-measured but
 arch-agnostic, and the cross-architecture audit (item (v) of the brief) has not
 been run — `verify` on aarch64/riscv/x86-64 should show the same three shapes
 whether the backend's own reassociation gets there first.
+
+### Cross-architecture audit of the affine shape (item (v) of the brief)
+
+The brief asked for every supported architecture, not just i686. The audit
+found that **the pass itself was already arch-agnostic and working** — all four
+backends fold the three shapes — but that three of them then spent one extra
+instruction reaching the final value. Every one of those is now fixed, and each
+is measured against the vendor compilers (Clang 23.1.7 cross-compiling all four,
+since this sandbox has no cross GCC for ARM/RISC-V):
+
+| arch | shape | before | after | Clang 23.1.7 |
+|---|---|---|---|---|
+| i686 | `(x+5)+(x+3)` | 8 | 3 | 3, byte-identical |
+| i686 | `(x+5)-(x+3)` | 8 | 2 | 2, exact |
+| i686 | `x*3+x*5` | 8 | 3 | 3, exact |
+| x86-64 | `(x+5)+(x+3)` | 3 | **2** | 2, exact `leal 8(%rdi,%rdi)` |
+| ARM | `(x+5)+(x+3)` | 4 | **3** | 3 |
+| RISC-V | `(x+5)+(x+3)` | 4 | **3** | 3 |
+
+The three fixes are the same defect in three spellings: a table that bailed out
+on "a power of two has no strength-reduced form" before noticing that **2 is the
+exception**, because `2x` is `x + x` in one instruction.
+
+* **ARM** — `mov x2,#2; madd` → `add w0,w0,w0; add …, #8`. Two call sites emit
+  the same first instruction (the plain multiply and the fused multiply-add);
+  they now share one helper so the `c = 2` spelling cannot drift between them.
+  My first cut fixed only one of the two and left `add … , lsl #0`, which is not
+  an encoding.
+* **RISC-V** — `li t2,2; mulw` → `addw t0,t0,t0`.
+* **x86-64** — `addl %edi,%edi; addl $8,%edi` → `leal 8(%rdi,%rdi),%edi`. This one
+  is subtler: instruction selection writes `x*2` as the 2-byte `addl %r,%r`
+  rather than the 3-byte LEA on purpose (same count, one byte shorter), so the
+  shape falls BETWEEN `lea_add_fuse` (LEA + add) and `addend_lea_fuse`
+  (adjustment + add) — neither pass sees a shape it recognises. It belongs in
+  the latter, which already owns "a constant adjustment and an add become one
+  LEA"; the new matcher requires the same register on both sides, which is what
+  distinguishes a doubling from that pass's two-register shapes.
+
+Corpus deltas: x86-64 **-21** over 240 files (5 improved, 0 regressed),
+ARM **-11** and RISC-V **-14** over 119 (3 improved each, 0 regressed).
+i686 was already covered at **-229** over 260 (14 improved, 0 regressed).
