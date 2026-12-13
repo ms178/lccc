@@ -897,11 +897,11 @@ fn factor_mul_add(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option<
 /// PARAMETER first the destination can take that parameter's home and the
 /// other parameter stays a folded memory operand.
 ///
-/// Preference order, most tie-headroom first:
-///   1. a parameter on the left (its home is the incoming register or a slot
-///      address the addressing mode can read directly),
-///   2. then the value with fewer uses,
-///   3. then the lower value id, purely so the rewrite is deterministic.
+/// Only the case with a PROVEN tie is taken: exactly one operand is a
+/// parameter, and it belongs on the left (its home is the incoming register or
+/// a slot address the addressing mode can read directly). Two non-parameter
+/// operands are left alone -- swapping them would be a guess about which live
+/// range the allocator can shorten, and this family does not guess.
 fn canonicalize_commutative_operand_order(
     inst: &Instruction,
     cx: &Context<'_>,
@@ -927,17 +927,16 @@ fn canonicalize_commutative_operand_order(
             Some(Instruction::ParamRef { .. })
         )
     };
-    let uses = |v: &Value| cx.uses.get(v.0 as usize).copied().unwrap_or(0);
-    let want_swap = match (is_param(lhs), is_param(rhs)) {
-        (false, true) => true,
-        (true, false) => false,
-        // Both are parameters (or neither): prefer the less-used value on the
-        // left, then the lower id. This keeps the destination's live range
-        // short, which is what gives the allocator room to tie it.
-        _ => (uses(rhs), rhs.0) < (uses(lhs), lhs.0),
-    };
-    if !want_swap {
-        return None;
+    // Exactly one side a parameter: that is the case with a PROVEN home to
+    // tie. Anything else is left alone. Rewriting two non-parameter operands
+    // would be a guess about which live range the allocator can shorten, and
+    // the identity family this lives in is judged on what it proves, not on
+    // what it hopes: a speculative swap makes every negative test in this
+    // module (`assert!(rewrite(..).is_none())` on a shape that must NOT fold)
+    // fire, which is the same over-reach that hides real miscompiles.
+    match (is_param(lhs), is_param(rhs)) {
+        (false, true) => {}
+        _ => return None,
     }
     Some(vec![bin(
         *dest,

@@ -2205,8 +2205,10 @@ fn check_commutation(op: IrBinOp, ty: IrType, lhs: Value, rhs: Value) {
 }
 
 #[test]
-fn commutative_operand_order_swaps_when_head_is_not_a_parameter() {
-    // `lhs` is a computed value (id 5 is not a `ParamRef` in `defs`), `rhs` is.
+fn commutative_operand_order_swaps_a_parameter_to_the_left() {
+    // The only case the fold takes: the right operand is a `ParamRef`, so it
+    // has a PROVEN home (the incoming register or its slot address) for the
+    // destination to tie to. Every commutative operator is covered.
     for op in [
         IrBinOp::Add,
         IrBinOp::Mul,
@@ -2215,8 +2217,96 @@ fn commutative_operand_order_swaps_when_head_is_not_a_parameter() {
         IrBinOp::Xor,
     ] {
         for ty in [IrType::I32, IrType::U32, IrType::I64] {
-            check_commutation(op, ty, Value(5), Value(4));
+            // Value 4 is defined by a ParamRef below; value 5 is a plain
+            // computed value with no parameter home of its own.
+            let defs = vec![
+                None,
+                None,
+                None,
+                None,
+                Some(Instruction::ParamRef {
+                    dest: Value(4),
+                    param_idx: 0,
+                    ty: IrType::U32,
+                }),
+                Some(bin(
+                    Value(5),
+                    IrBinOp::Add,
+                    Operand::Value(Value(4)),
+                    Operand::Const(IrConst::I32(1)),
+                    IrType::U32,
+                )),
+                None,
+                None,
+            ];
+            let mut uses = vec![0u32; 8];
+            uses[4] = 2; // the ParamRef's own consumer and the multiply
+            uses[5] = 1;
+            let source = vec![bin(
+                Value(7),
+                op,
+                Operand::Value(Value(5)),
+                Operand::Value(Value(4)),
+                ty,
+            )];
+            let out = fold(
+                &source[0],
+                &Context {
+                    defs: &defs,
+                    uses: &uses,
+                    visits: std::cell::Cell::new(512),
+                    disable_logic: false,
+                    wrap_signed_overflow: true,
+                },
+                Value(9),
+            )
+            .expect("a parameter right operand should be swapped left");
+            assert_eq!(out.len(), 1, "must rewrite in place, not duplicate");
+            let Instruction::BinOp {
+                dest,
+                op: out_op,
+                lhs: Operand::Value(out_lhs),
+                rhs: Operand::Value(out_rhs),
+                ty: out_ty,
+            } = &out[0]
+            else {
+                panic!("expected a BinOp, got {:?}", out[0]);
+            };
+            assert_eq!(*dest, Value(7), "the destination must be preserved");
+            assert_eq!(*out_op, op, "the operator must not change");
+            assert_eq!(*out_ty, ty, "the operand type must not change");
+            assert_eq!(
+                (*out_lhs, *out_rhs),
+                (Value(4), Value(5)),
+                "the parameter must move to the left and the other operand to the right"
+            );
         }
+    }
+}
+
+#[test]
+fn commutative_operand_order_refuses_two_non_parameters() {
+    // Two computed operands have no proven home to tie to. Swapping them would
+    // be a guess, and a speculative swap here breaks every negative test in
+    // this module -- the fold only takes the case it can prove.
+    for op in [
+        IrBinOp::Add,
+        IrBinOp::Mul,
+        IrBinOp::And,
+        IrBinOp::Or,
+        IrBinOp::Xor,
+    ] {
+        let source = vec![bin(
+            Value(7),
+            op,
+            Operand::Value(Value(5)),
+            Operand::Value(Value(4)),
+            IrType::U32,
+        )];
+        assert!(
+            rewrite(&source, None).is_none(),
+            "two non-parameter operands must not be reordered for {op:?}"
+        );
     }
 }
 
