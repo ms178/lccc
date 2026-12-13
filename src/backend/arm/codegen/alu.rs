@@ -23,6 +23,27 @@ enum MulPlan {
 /// modulo 2^`width` exactly, so it replaces `mul` bit for bit in the same
 /// register view.  Powers of two (one `lsl`, already a shift by the time
 /// they reach the backend), 0 and 1 are left to the generic path.
+/// The shifted-register add/sub that forms `x * (2^k + 1)` (or the
+/// `1 - 2^k` mirror) from the plan's shift amount.
+///
+/// `k == 0` is the `c = 2` case — a doubling — and has no `lsl #0` encoding;
+/// the unshifted `add d, x, x` says exactly the same thing. Every caller must
+/// go through this so the spelling cannot drift between the plain multiply and
+/// the fused multiply-add, which each emit the same first instruction.
+fn emit_plan_first(
+    state: &mut crate::backend::state::CodegenState,
+    mnemonic: &str,
+    d: &str,
+    src: &str,
+    k: u32,
+) {
+    if k == 0 {
+        state.emit_fmt(format_args!("    {mnemonic} {d}, {src}, {src}"));
+    } else {
+        state.emit_fmt(format_args!("    {mnemonic} {d}, {src}, {src}, lsl #{k}"));
+    }
+}
+
 fn mul_shift_add_plan(c: u64, width: u32) -> Option<MulPlan> {
     let mask = if width == 32 {
         u64::from(u32::MAX)
@@ -30,7 +51,20 @@ fn mul_shift_add_plan(c: u64, width: u32) -> Option<MulPlan> {
         u64::MAX
     };
     let c = c & mask;
-    if c == 0 || c.is_power_of_two() {
+    if c == 0 {
+        return None;
+    }
+    // A power of two has no shifted-register form EXCEPT c = 2, which is
+    // `add d, x, x` — one instruction, no register for the constant. That case
+    // used to fall through to `mov x2, #2; madd w0, w0, w2, w3` for `x * 2`,
+    // where Clang 23.1.7 and GCC both spend the single add. It reaches the
+    // `AddShifted { k: 0 }` arm below via `odd - 1 = 0`, which is
+    // `2^0`, so only the early return was in the way; the caller spells
+    // `k == 0` as `add d, x, x` rather than `add d, x, x, lsl #0`.
+    if c == 2 {
+        return Some(MulPlan::AddShifted { k: 0, m: 0 });
+    }
+    if c.is_power_of_two() {
         return None;
     }
     let m = c.trailing_zeros();
@@ -373,8 +407,7 @@ impl ArmCodegen {
             MulPlan::AddShifted { k, .. } => ("add", k),
             MulPlan::SubShifted { k, .. } | MulPlan::ShiftedMinus { k } => ("sub", k),
         };
-        self.state
-            .emit_fmt(format_args!("    {first} {t}, {src}, {src}, lsl #{k}"));
+        emit_plan_first(&mut self.state, first, &t, &src, k);
         match addend {
             Addend::Imm { value: 0, .. } => {}
             Addend::Imm { value, negative } => {
@@ -829,8 +862,7 @@ impl ArmCodegen {
                 } else {
                     "sub"
                 };
-                self.state
-                    .emit_fmt(format_args!("    {mnemonic} {d}, {src}, {src}, lsl #{k}"));
+                emit_plan_first(&mut self.state, mnemonic, &d, &src, k);
                 if m > 0 {
                     self.state.emit_fmt(format_args!("    lsl {d}, {d}, #{m}"));
                 }
@@ -1790,6 +1822,33 @@ mod mul_strength_tests {
             MulPlan::ShiftedMinus { k } => x.wrapping_sub(x << k).wrapping_neg(),
         };
         v & mask
+    }
+
+    /// `x * 2` is the ONLY power of two with a plan: `add d, x, x`, one
+    /// instruction and no register for the constant. Before this it took the
+    /// general `mov x2, #2; madd d, x, x2, xzr` path, where Clang 23.1.7 and
+    /// GCC spend the single add.
+    #[test]
+    fn doubling_is_the_unshifted_add() {
+        assert_eq!(
+            mul_shift_add_plan(2, 32),
+            Some(MulPlan::AddShifted { k: 0, m: 0 })
+        );
+        assert_eq!(
+            mul_shift_add_plan(2, 64),
+            Some(MulPlan::AddShifted { k: 0, m: 0 })
+        );
+        // Every other power of two still has no shifted-register form.
+        for c in [1u64, 4, 8, 16, 1 << 31] {
+            assert_eq!(mul_shift_add_plan(c, 32), None, "{c}");
+        }
+        // And the plan is the exact product in both widths.
+        for x in [0u64, 1, 2, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff] {
+            assert_eq!(
+                run(MulPlan::AddShifted { k: 0, m: 0 }, x, 32),
+                x.wrapping_mul(2) & 0xffff_ffff
+            );
+        }
     }
 
     #[test]

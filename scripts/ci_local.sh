@@ -1861,6 +1861,20 @@ gate "isa-fixture-flags" fast python3 tests/regression/check_isa_fixture_flags.p
 # op must not cost a callee-saved register (mirrors the hosted debug-job step).
 gate "commutative-tie" fast python3 tests/regression/check_commutative_tie.py \
     --lccc target/fastbuild/lccc
+# i686 parameter homing: a single-use parameter must not cost a callee-save
+# push/pop pair. Baseline-gated against the measured counts, with the GCC 16.2
+# gap reported (see docs/PERFORMANCE-BACKLOG.md).
+gate "i686-param-homing" fast python3 tests/regression/check_i686_param_homing.py \
+    --lccc target/fastbuild/lccc
+# Affine consolidation: linear Add/Sub chains must fold to (k1+-k2)x + (c1+-c2),
+# and the two PROFITABILITY rules (no pure respellings, no descending past a
+# multi-use node) must hold. Both sides run: `absorbed` asserts the shapes are
+# consolidated, `control` re-builds them with the pass disabled and asserts they
+# come back, so the absorbed witnesses cannot pass vacuously.
+gate "affine-consolidate-absorbed" fast python3 tests/regression/check_affine_consolidate.py \
+    absorbed --lccc target/fastbuild/lccc
+gate "affine-consolidate-control" fast python3 tests/regression/check_affine_consolidate.py \
+    control --lccc target/fastbuild/lccc
 gate "avx-intrinsic-isa" fast python3 tests/regression/check_avx_intrinsic_isa.py \
     --lccc target/fastbuild/lccc --reference "$(command -v gcc-16)"
 gate "avx2-horizontal-codegen" fast python3 tests/regression/check_avx2_horizontal_codegen.py \

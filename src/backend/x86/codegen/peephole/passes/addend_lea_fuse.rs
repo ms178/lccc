@@ -142,6 +142,40 @@ fn parse_add(line: &str) -> Option<(Width, &str, &str)> {
     Some((width, src, dst))
 }
 
+/// `add{l,q} %reg, %reg` with the SAME register on both sides — a doubling —
+/// as `(width, reg)`.
+///
+/// This is how instruction selection writes `x * 2`: the multiply-by-constant
+/// synthesiser prefers the 2-byte `addl %r,%r` over the 3-byte
+/// `leal (%r,%r),%r`, so the peephole never sees the LEA it could widen. With
+/// a following constant add the pair is one `leal K(%r,%r), %r`, which is what
+/// GCC emits for `x + x + 8` and one instruction less than the two.
+///
+/// Requiring the SAME register is what makes this safe to fold: a doubling
+/// has no second source, so the LEA's base and index are both `%r` and the
+/// constant goes in the displacement. Two DIFFERENT registers belong to
+/// `addend_lea_fuse`'s other shapes and are not accepted here.
+fn parse_doubling(line: &str) -> Option<(Width, RegId)> {
+    let (mnem, rest) = line.split_once(char::is_whitespace)?;
+    let width = match mnem {
+        "addl" => Width::L,
+        "addq" => Width::Q,
+        _ => return None,
+    };
+    let (src, dst) = split_two_operands(rest)?;
+    if src != dst {
+        return None;
+    }
+    if src.starts_with('$') || src.contains('(') {
+        return None;
+    }
+    let fam = plain_gp_operand(src)?;
+    if !is_relayable_family(fam) || src != width.name(fam) {
+        return None;
+    }
+    Some((width, fam))
+}
+
 /// A plain GP register spelled exactly at `width`, relayable as a LEA
 /// operand.  Returns its family.
 fn width_reg(text: &str, width: Width) -> Option<RegId> {
@@ -150,6 +184,64 @@ fn width_reg(text: &str, width: Width) -> Option<RegId> {
         return None;
     }
     Some(fam)
+}
+
+/// `addl %r, %r` then `addl $K, %r` becomes one `leal K(%r,%r), %r`.
+///
+/// Register liveness needs no proof here: the pair's first instruction leaves
+/// `%r` as `2r`, the second makes it `2r + K`, and the single LEA computes
+/// `2r + K` in `%r` directly. Same register written, same width, same value,
+/// and `%r` is read before it is written in both spellings.
+///
+/// FLAGS: both `addl`s write flags and the `leal` does not, so the fold
+/// removes a flag definition and is gated on `flags_dead_after` proving them
+/// dead on every path -- the same oracle the S1/S2 shapes above consult, and
+/// conservative in the right direction: an unprovable function declines.
+fn fuse_doubling(
+    store: &LineStore,
+    infos: &[LineInfo],
+    adj_i: usize,
+    width: Width,
+    fam: RegId,
+) -> Option<(usize, String)> {
+    let mut add_i = adj_i + 1;
+    while add_i < infos.len() && infos[add_i].is_steppable() {
+        add_i += 1;
+    }
+    if add_i >= infos.len() || infos[add_i].pinned || infos[add_i].volatile_access {
+        return None;
+    }
+    let raw = store.get(add_i);
+    if raw.contains('#') {
+        return None;
+    }
+    let (add_width, src, dst) = parse_add(infos[add_i].trimmed(raw))?;
+    if add_width != width {
+        return None;
+    }
+    let k: i64 = src.strip_prefix('$')?.parse().ok()?;
+    i32::try_from(k).ok()?; // the LEA displacement is disp32
+    if width_reg(dst, width)? != fam {
+        return None;
+    }
+    // The add's flags die on every path; the doubling's die with them. This
+    // is the same oracle the S1/S2 shapes above consult.
+    if !flags_dead_after(store, infos, add_i + 1) {
+        return None;
+    }
+    if !all_editable(infos, &[adj_i, add_i]) {
+        return None;
+    }
+    let r = width.name(fam);
+    // SIB fields are 64-bit spelled: an address operand may not name a 32-bit
+    // register, so `leal` still takes `(%rdi,%rdi)`.
+    let r64 = REG_NAMES[0][fam as usize];
+    let addr = if k == 0 {
+        format!("({r64},{r64})")
+    } else {
+        format!("{k}({r64},{r64})")
+    };
+    Some((add_i, format!("    lea{} {addr}, {r}", width.suffix())))
 }
 
 /// Detect the pair anchored at the adjustment on line `adj_i`.  Returns the
@@ -168,6 +260,11 @@ fn fuse_pair(
         return None;
     }
     let adj = infos[adj_i].trimmed(raw);
+    // Doubling first: `addl %r,%r` is not an adjust, and the shape it starts
+    // is the `2x + K` fold described on `parse_doubling`.
+    if let Some((width, fam)) = parse_doubling(adj) {
+        return fuse_doubling(store, infos, adj_i, width, fam);
+    }
     let (width, delta, adj_reg) = parse_adjust(adj)?;
     let t_fam = width_reg(adj_reg, width)?;
 
@@ -280,6 +377,66 @@ mod tests {
             "    ret\n",
         )));
         assert!(out.contains("leaq 24(%r9, %rax), %rax"), "{out}");
+    }
+
+    /// `addl %edi, %edi` then `addl $8, %edi` is one `leal 8(%rdi,%rdi), %edi`.
+    ///
+    /// This is the shape the multiply-by-constant synthesiser produces for
+    /// `x * 2` (the 2-byte `addl %r,%r`, not the 3-byte LEA), so `x + x + 8`
+    /// arrives here as a pair rather than as a LEA the other peepholes could
+    /// widen. GCC and Clang both spend one instruction on it.
+    #[test]
+    fn a_doubling_and_an_add_immediate_fuse_into_one_lea() {
+        let out = run_fuse(
+            "    movl %edi, %eax
+    addl %edi, %edi
+    addl $8, %edi
+    ret
+",
+        );
+        assert!(out.contains("leal 8(%rdi,%rdi), %edi"), "{out}");
+        assert!(!out.contains("addl %edi, %edi"), "{out}");
+        assert!(!out.contains("addl $8, %edi"), "{out}");
+    }
+
+    /// The same fold at 64-bit width, and with a zero displacement.
+    #[test]
+    fn a_64_bit_doubling_fuses_at_its_own_width() {
+        let out = run_fuse(
+            "    addq %rsi, %rsi
+    addq $0, %rsi
+    ret
+",
+        );
+        assert!(out.contains("leaq (%rsi,%rsi), %rsi"), "{out}");
+    }
+
+    /// Two DIFFERENT registers are not a doubling: the pair must be left
+    /// alone, or the LEA would silently become a sum of two values.
+    #[test]
+    fn adding_two_different_registers_is_not_a_doubling() {
+        let out = run_fuse(
+            "    addl %edi, %esi
+    addl $8, %esi
+    ret
+",
+        );
+        assert!(!out.contains("leal"), "{out}");
+    }
+
+    /// A live flag consumer must refuse the fold: the `addl`s write flags the
+    /// LEA would not.
+    #[test]
+    fn a_live_flag_consumer_declines_the_doubling_fold() {
+        let out = run_fuse(
+            "    addl %edi, %edi
+    addl $8, %edi
+    je .L1
+.L1:
+    ret
+",
+        );
+        assert!(!out.contains("leal"), "{out}");
     }
 
     #[test]

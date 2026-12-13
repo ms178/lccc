@@ -572,6 +572,256 @@ fn parse_reg_to_reg_move(s: &str) -> Option<(RegId, RegId)> {
 }
 
 /// Parse integer offset from string.
+/// Patterns 1a and 1a2: fold a constant `addl` into a LEA's displacement.
+///
+/// `leal (%a, %b), %d` then `addl $k, %d` is `leal k(%a, %b), %d`. This is the
+/// shape `affine_consolidate` produces for `(x + 5) + (x + 3)` -> `2x + 8`, and
+/// the shape GCC emits for it directly, so the fold is what makes the two
+/// compilers agree:
+///
+///     LCCC before: leal (%edx,%edx),%eax ; addl $8,%eax   (2 instructions)
+///     GCC:         leal 8(%edx,%edx),%eax                (1 instruction)
+///
+/// Pattern 1a2 handles the same fold when the doubling arrives as the 2-byte
+/// `addl %r, %r` the multiply-by-constant synthesiser prefers for `r * 2`
+/// (same instruction count as the LEA, fewer bytes) — `x + x + 8` comes out
+/// that way, and together with the constant it is again one LEA.
+///
+/// FLAGS: `addl` writes flags and `leal` does not, so the fold deletes a flag
+/// definition. It is allowed only when nothing reads the flags `addl` set,
+/// which [`flags_read_immediately`] establishes by looking at the very next
+/// instruction — the only place a consumer can be, because LCCC's emitter never
+/// leaves arithmetic flags live across an unrelated branch.
+///
+/// Returns true when a fold fired and the caller should resume scanning.
+fn fold_lea_addend(store: &mut LineStore, infos: &mut [LineInfo], i: usize) -> bool {
+    // Pattern 1a: `leal (%a, %b), %d` + `addl $k, %d`.
+    if let Some((a, b, d)) = lea_two_reg(store, infos, i) {
+        let len = infos.len();
+        let mut j = i + 1;
+        while j < len && infos[j].is_nop() {
+            j += 1;
+        }
+        if j < len {
+            // Borrowed, not copied: `parse_add_imm_reg` rejects almost every
+            // line here, and the borrow ends before `store.replace` below.
+            if let Some((imm, reg)) = parse_add_imm_reg(trimmed(store, &infos[j], j))
+                && reg == d
+                && (-128..=127).contains(&imm)
+                && !flags_read_immediately(store, infos, j + 1)
+            {
+                let new = if imm == 0 {
+                    format!("    leal ({}, {}), {}", a, b, d)
+                } else {
+                    format!("    leal {}({}, {}), {}", imm, a, b, d)
+                };
+                store.replace(i, new);
+                infos[i].kind = LineKind::Other { dest_reg: REG_NONE };
+                infos[j].kind = LineKind::Nop;
+                return true;
+            }
+        }
+    }
+
+    // Pattern 1a2: `addl %r, %r` + `addl $k, %r`.
+    if let Some((r, k, imm)) = double_then_add_imm(store, infos, i)
+        && !flags_read_immediately(store, infos, k + 1)
+    {
+        let new = if imm == 0 {
+            format!("    leal ({}, {}), {}", r, r, r)
+        } else {
+            format!("    leal {}({}, {}), {}", imm, r, r, r)
+        };
+        store.replace(i, new);
+        infos[i].kind = LineKind::Other { dest_reg: REG_NONE };
+        infos[k].kind = LineKind::Nop;
+        return true;
+    }
+
+    false
+}
+
+/// `leal (%a, %b), %d` with two plain 32-bit register operands, as
+/// `(a, b, d)` bare register names without the `%` sigil.
+///
+/// Deliberately narrow: a scaled index (`(%a,%b,4)`), a displacement, or a
+/// `%esp`/`%ebp` base is refused. `%esp` is excluded because a following
+/// push/pop would renumber nothing here but the pattern is not worth the
+/// argument; `%ebp` because a frame-pointer base means the displacement is a
+/// slot address, not an arithmetic constant, and folding a constant into it
+/// would change which slot is read.
+fn lea_two_reg(
+    store: &LineStore,
+    infos: &[LineInfo],
+    idx: usize,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    let text = trimmed(store, &infos[idx], idx);
+    let rest = text.strip_prefix("leal")?.trim_start();
+    let (mem, dst) = rest.rsplit_once(',')?;
+    let mem = mem.trim();
+    let dst = dst.trim();
+    // `(%a, %b)` exactly: no displacement, no scale.
+    let inner = mem.strip_prefix('(')?.strip_suffix(')')?;
+    let mut parts = inner.split(',');
+    let a = parts.next()?.trim().strip_prefix('%')?;
+    let b = parts.next()?.trim().strip_prefix('%')?;
+    if parts.next().is_some() {
+        // A third field is a scale; only `,1` (which the emitter never writes)
+        // would be equivalent, so refuse.
+        return None;
+    }
+    let d = dst.strip_prefix('%')?;
+    let lookup = |n: &str| -> Option<&'static str> {
+        match n {
+            "eax" => Some("%eax"),
+            "ebx" => Some("%ebx"),
+            "ecx" => Some("%ecx"),
+            "edx" => Some("%edx"),
+            "esi" => Some("%esi"),
+            "edi" => Some("%edi"),
+            _ => None,
+        }
+    };
+    Some((lookup(a)?, lookup(b)?, lookup(d)?))
+}
+
+/// `addl %r, %r` followed (after nops) by `addl $imm, %r`
+/// -> `(r, idx_of_add, imm)`.
+///
+/// This is the doubling idiom the multiply-by-constant synthesiser emits for
+/// `r * 2`; see pattern 1a2 in `combined_local_pass`.
+fn double_then_add_imm(
+    store: &LineStore,
+    infos: &[LineInfo],
+    idx: usize,
+) -> Option<(&'static str, usize, i32)> {
+    let text = trimmed(store, &infos[idx], idx);
+    let rest = text.strip_prefix("addl")?.trim_start();
+    let (a, b) = rest.rsplit_once(',')?;
+    let a = a.trim();
+    let b = b.trim();
+    if a != b {
+        return None;
+    }
+    // Same register on both sides: a doubling. Refuse a memory operand
+    // (`addl (%r), %r` cannot have identical operands anyway, but be explicit).
+    if !a.starts_with('%') {
+        return None;
+    }
+    let r: &'static str = match a {
+        "%eax" => "%eax",
+        "%ebx" => "%ebx",
+        "%ecx" => "%ecx",
+        "%edx" => "%edx",
+        "%esi" => "%esi",
+        "%edi" => "%edi",
+        _ => return None,
+    };
+    let len = infos.len();
+    let mut k = idx + 1;
+    while k < len && infos[k].is_nop() {
+        k += 1;
+    }
+    if k >= len {
+        return None;
+    }
+    let (imm, reg) = parse_add_imm_reg(trimmed(store, &infos[k], k))?;
+    if reg != r || !(-128..=127).contains(&imm) {
+        return None;
+    }
+    Some((r, k, imm))
+}
+
+/// `addl $imm, %reg` -> `(imm, "%reg")`.
+fn parse_add_imm_reg(text: &str) -> Option<(i32, &'static str)> {
+    let rest = text.strip_prefix("addl")?.trim_start();
+    let (imm, reg) = rest.rsplit_once(',')?;
+    let imm_str = imm.trim().strip_prefix('$')?;
+    let imm: i32 = imm_str.parse().ok()?;
+    let reg = reg.trim();
+    let reg = match reg {
+        "%eax" => "%eax",
+        "%ebx" => "%ebx",
+        "%ecx" => "%ecx",
+        "%edx" => "%edx",
+        "%esi" => "%esi",
+        "%edi" => "%edi",
+        _ => return None,
+    };
+    Some((imm, reg))
+}
+
+/// Whether the instruction at `idx` (skipping nops) READS the flags the
+/// previous instruction produced.
+///
+/// The fold deletes an `addl $k`, so the flags it wrote disappear. That is only
+/// sound when nothing consumes them. This is a LOCAL check, which is all the
+/// fold needs: the `addl` is immediately followed by the consumer if there is
+/// one, and LCCC's own emitter never leaves the flags live across a branch it
+/// did not just produce.
+///
+/// Anything that could read flags counts as a reader: the conditional jumps,
+/// `setcc`, `cmovcc`, `adc`/`sbb`, and `lahf`. An instruction the classifier
+/// already treats as opaque stops the walk and is treated as a reader only if
+/// it is one of those.
+fn flags_read_immediately(store: &LineStore, infos: &[LineInfo], mut idx: usize) -> bool {
+    let len = infos.len();
+    while idx < len && infos[idx].is_nop() {
+        idx += 1;
+    }
+    if idx >= len {
+        return false;
+    }
+    let text = trimmed(store, &infos[idx], idx);
+    let Some(mnem) = text.split_whitespace().next() else {
+        return false;
+    };
+    let flag_reader = matches!(
+        mnem,
+        "sete"
+            | "setne"
+            | "setl"
+            | "setle"
+            | "setg"
+            | "setge"
+            | "setb"
+            | "setbe"
+            | "seta"
+            | "setae"
+            | "sets"
+            | "setns"
+            | "seto"
+            | "setno"
+            | "setp"
+            | "setnp"
+            | "cmove"
+            | "cmovne"
+            | "cmovl"
+            | "cmovle"
+            | "cmovg"
+            | "cmovge"
+            | "cmovb"
+            | "cmovbe"
+            | "cmova"
+            | "cmovae"
+            | "cmovs"
+            | "cmovns"
+            | "cmovo"
+            | "cmovno"
+            | "adcl"
+            | "adcw"
+            | "adcb"
+            | "sbbl"
+            | "sbbw"
+            | "sbbb"
+            | "lahf"
+    );
+    // Every `j*` except the unconditional forms reads flags. `jecxz`/`jcxz`
+    // test `%ecx` directly and read no flags either.
+    let conditional_jump = mnem.starts_with('j') && !matches!(mnem, "jmp" | "jecxz" | "jcxz");
+    flag_reader || conditional_jump
+}
+
 fn parse_offset(s: &str) -> i32 {
     if s.is_empty() {
         return 0;
@@ -1779,6 +2029,12 @@ fn combined_local_pass(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
             infos[i].kind = LineKind::Nop;
             changed = true;
             i += 1;
+            continue;
+        }
+
+        // Patterns 1a/1a2: fold a constant addend into a LEA displacement.
+        if fold_lea_addend(store, infos, i) {
+            changed = true;
             continue;
         }
 

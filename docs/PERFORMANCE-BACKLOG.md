@@ -526,3 +526,295 @@ recorded rather than approximated.
 The `%ebx` push is the larger win (4 instructions on the worst case, 2×) and
 the accumulator copy is the cheaper one to prove; attacking them out of order
 is how the `movl` gets "fixed" into a `pushl`.
+
+## i686: the dominant cost is callee-saved homes for single-use parameters
+
+Measured on the regression corpus (`-m32 -O2`, 260 test sources, 3,118
+functions), LCCC against GCC 16.2 on the same files:
+
+| metric | LCCC | GCC 16.2 |
+|---|---|---|
+| instructions | 260,419 | 107,224 |
+| per function | 83.5 | 38.4 |
+| `movl` | 119,105 | 22,734 |
+| `pushl` / `popl` | 11,540 / 9,009 | 14,432 / 3,696 |
+| `%esp` frames | 11,420 | 1 |
+
+The `movl` excess is the whole story, and it decomposes by operand pair:
+
+| pair | count |
+|---|---|
+| reg → slot | 48,427 |
+| slot → reg | 34,922 |
+| reg → reg | 22,893 |
+
+83,349 of the 119,105 `movl` are spill stores and reloads. Splitting the same
+corpus into buckets by GCC's own function size shows the bias is NOT confined
+to the huge synthetic `main` bodies in the test fixtures — it is present in
+every bucket, so it is a per-function property:
+
+| GCC function size | functions | LCCC | GCC | ratio |
+|---|---|---|---|---|
+| < 40 insns | 2,570 | 71,877 | 28,277 | 2.54 |
+| 40–150 | 206 | 23,589 | 13,234 | 1.78 |
+| 150–600 | 78 | 56,714 | 24,359 | 2.33 |
+| ≥ 600 | 11 | 76,110 | 32,479 | 2.34 |
+
+Restricting to the small bucket and ranking the per-mnemonic excess gives
+`movl +14,934`, `pushl +5,439`, `popl +5,271`: roughly 2,700 unnecessary
+callee-save pairs and their spill traffic.
+
+### The mechanism, traced
+
+`u32 p1(u32 a, u32 b, u32 c) { return a * b + c; }`
+
+```
+LCCC                                  GCC 16.2
+pushl %ebx                            movl  8(%esp), %eax
+movl 8(%esp), %edx                    imull 4(%esp), %eax
+movl 12(%esp), %ebx                   addl  12(%esp), %eax
+movl 16(%esp), %eax                   ret
+imull %ebx, %edx
+addl %edx, %eax
+popl %ebx
+ret
+```
+
+`CCC_DEBUG_RA_INTERVALS=1` and `CCC_DEBUG_HAZARDS=1` give the whole chain:
+
+```
+[HZ] fn=p1 pt=3 ECX-DIRTY "BinOp"
+[HZ] fn=p1 pt=4 ECX-DIRTY "BinOp"
+[RA-P2] fn=p1 reg=PhysReg(5) candidates=[3, 4, 5, 8]     ; %edx
+[RA-P2] fn=p1 reg=PhysReg(4) candidates=[]               ; %ecx: no candidates
+```
+
+1. Both `BinOp`s are marked `%ecx`-dirty. The hazard model's `BinOp` arm is
+   `(const_imm(rhs), true)` — `%ecx` is clean only when the right operand is
+   an immediate. Every other right operand is assumed to be staged through
+   `%ecx` by `operand_to_ecx`/`operand_to_cl`.
+2. That leaves `%ecx` unusable, so the volatile pool is only `%edx`.
+3. `%edx` takes `b` first (candidates are scanned in id order, and `b` is id
+   3), then the multiply's product (id 8) reuses it. `a` is left over and
+   takes `%ebx`, which is callee-saved, so the body pays `pushl`/`popl`.
+4. GCC never gives `a` or `b` a register at all: both fold as memory
+   operands (`imull 4(%esp), %eax`, `addl 12(%esp), %eax`).
+
+### Where the fix belongs, and why it is not a hint
+
+The `%ecx` hazard is correct for the ACCUMULATOR path, which really does stage
+a non-immediate right operand through `%ecx`. It is too strong for the
+DIRECT-to-home path (`emit_int_binop_into_home`), which reads a slot operand
+as a memory operand with no register at all (`BinopLoc::Slot` →
+`imull ${}, {}, %{}` / `op {mem}, %reg`). The two shapes need different
+answers at the same IR instruction, and the hazard vector is keyed on the
+instruction, not on which emitter consumes it. That mismatch is what makes a
+single `%ecx` verdict wrong for one of them.
+
+That is why no `RaConfig` switch and no hint fixes it: a hint only reorders
+free registers inside the existing pool, and the value that needs `%ecx` is
+being denied the register entirely, not out-ranked for it. The clean fix has
+to make the hazard decision shape-aware — either
+(a) teach the hazard collector to answer `%ecx`-clean for a `BinOp` whose
+right operand has no register home and whose destination has a home different
+from `%eax` (the direct path fires, no `%ecx` touched), with the conservative
+answer retained whenever either condition fails, or
+(b) make `collect_i686_single_use_params` deny only the volatile-capable
+homes, so a single-use parameter keeps a slot; this was attempted with the
+existing `never_materialized` hook and is WRONG because that hook denies every
+home and pushes the whole body into stack slots (measured:
+`subl $12,%esp` + 4 spill stores replaced a 5-instruction body).
+
+(a) was implemented during this investigation and REVERTED: it cannot fire.
+The refinement is evaluated inside the iterated (Phase 2h) loop, and by the
+first round the right operand already HAS a `%edx` home, so the "rhs has no
+home" premise is false. Making the premise "rhs has no home" is therefore
+circular — the refinement would only ever confirm the conservative answer.
+Any correct version has to be evaluated against the assignments that exist
+BEFORE h homes the operand, i.e. in the first-pass collection
+(`collect_i686_scratch_hazard_points_refined(.., None, ..)`), where no
+assignments are available at all. That is why the shape cannot be fixed by
+widening the hazard predicate and has to be fixed by not homing the operand.
+
+(b) was also re-measured and is worse in a different way: excluding cold
+single-use values from Phase 2c does remove the `pushl`/`popl` pair, but the
+value then gets a fresh DEDICATED stack slot instead of the incoming argument
+slot it already occupies, so `p1` turns into `subl $12,%esp` + three copies
+(9 instructions) — the regression the earlier attempt recorded. The two
+defects are separable and both must be fixed:
+
+  (1) i686 has no "the incoming argument slot IS the home" concept. A
+      parameter is either homed in a register or copied into a fresh stack
+      slot; there is no way to say "leave it where the caller put it", which
+      is exactly what GCC does for every parameter it does not keep in a
+      register. This is the primary defect, and it is why a cold parameter
+      could never have been left alone in the first place.
+  (2) Only once (1) exists does excluding cold single-use values from Phase 2c
+      become a win rather than a regression.
+
+The existing analogue to copy is `aarch64_param_arrival_regs` /
+`param_arrival_regs` above: a value that is already in a register at entry can
+be declared to stay there, and the ParamRef then emits nothing. The i686
+version is the mirror image — the value is already in the caller's frame at
+`4+4*i(%esp)` (before the frame is built), and the ParamRef emits nothing while
+every reader folds that slot as a memory operand. Both halves already exist
+(`binop_loc` -> `BinopLoc::Slot` reads slots as memory operands; `slot_ref`
+already folds `%esp`-relative slots, 1832 such folds are live), so the work is
+in the stack-layout model, not in the emitter.
+
+The multiply+add LEA fusion (`imull %esi,%edi; addl %edx,%edi` ->
+`leal (%rdi,%rdx),%edi`) was implemented, verified correct by exhaustive
+execution over 64,000 input triples, and then REMOVED: an asm census over the
+same corpus found ZERO adjacent `imull S,%T; addl D,%T` pairs, so the pass
+cost more to maintain than it could ever save. Recording it here so the next
+attempt starts from the measurement.
+
+## i686: select lowered to `cmov` (landed)
+
+`dest = cond ? a : b` was always a branch: condition load, `testl`, conditional
+jump, one arm stored, unconditional jump, the other arm stored. On the
+regression corpus those 984 branchy selects produced the single most frequent
+redundant instruction pair in the whole i686 output — `movl N(%esp), %eax`
+immediately followed by `movl %eax, M(%esp)`, 15,380 occurrences — because both
+arms funnelled through `%eax` into the same place.
+
+`try_emit_select_cmov` folds the shape to
+
+```text
+    movl <false>, %d
+    testl <cond>, <cond>
+    cmovne <true>, %d
+```
+
+on the invariant that `cmov` reads flags, so nothing may sit between the flag
+producer and the `cmov`, and no operand may move under it. The false-arm store
+is deliberately BEFORE the test (`movl` writes no flags) and nothing at all is
+between the test and the `cmov`.
+
+Every refusal in the fold is a proof obligation, and two of them were found by
+corpus failures rather than by reading the code:
+
+* an **alloca** arm is the slot's ADDRESS (`leal slot`), not its contents, so
+  it can never be a `cmov` source. Accepting one emitted `movl 24(%esp),%edi`
+  where `leal 24(%esp),%edi` was required, and `join_store_forward_cross_i686`
+  failed;
+* ordering the test BEFORE the arm store is wrong whenever the destination is
+  `%eax`: it overwrites the value the `testl` just read, and an arm whose
+  memory operand is based on `%eax` then reads the wrong address. That version
+  segfaulted `vector_small_packed_wrappers_m32`;
+* a **constant** arm has no `cmov` encoding (the assembler rejects
+  `cmovne $0, %eax`), and buying it a scratch register measured WORSE than
+  keeping the branch: -347 instructions without constant arms, -194 with one.
+  The scratch register costs more than the branch it removes.
+
+Conditions are tested in place: `testl %r,%r` for a register and
+`cmpl $0,slot` for a frame slot, neither of which occupies `%eax`.
+
+Measured on the 260-source corpus at -m32 -O2: 260,000 -> 259,860
+instructions, 9 files improved, none regressed.
+
+### Dead ends measured on the way, so they are not retried
+
+* **Relaxing the `%ecx` hazard for a register-homed rhs** (`direct_reg_src_ref`
+  reads it directly, so the point is genuinely `%ecx`-clean) is not expressible
+  as a hazard change: the iterated (Phase 2h) loop evaluates the refinement
+  after the operand already has a home, so the premise is circular, and the
+  first pass has no assignments at all. Forcing it in measured +558
+  instructions corpus-wide: releasing `%ecx` lets MORE parameters get homes,
+  which adds frame pressure where it was meant to remove it.
+* **Excluding cold single-use values from Phase 2c** removes the push/pop but
+  gives the value a fresh dedicated slot instead of the incoming argument slot
+  it already occupies (`p1` became `subl $12,%esp` plus three copies).
+* **Folding `movl %eax,S ; movl S,%eax`** (218 occurrences) is blocked by
+  `# LCCC_VOLATILE_BEGIN/END`, which deliberately classifies the enclosed
+  lines as `InlineAsm` so asm-sensitive values stay opaque. That is a correct
+  conservative choice and the markers are what is in the way, not the fold.
+
+### affine_consolidate: linear chains folded to one form (landed)
+
+`(x + 5u) + (x + 3u)` is `2x + 8`; `(x + 5u) - (x + 3u)` is the constant 2.
+Nothing recognised that, because the chain is spread over several SSA values and
+every reassociation pass before this one either refused the shape (it is not a
+reduction, so `reassoc_accum` ignores it) or only looked at one operator. On
+i686 all three shapes cost **eight** instructions including a callee-saved
+push/pop pair in a call-free function:
+
+| shape | before | after | GCC 16.2 |
+|---|---|---|---|
+| `(x+5)+(x+3)` | 8 | 3 | 3, byte-identical |
+| `(x+5)-(x+3)` | 8 | 2 | 2, exact match |
+| `x*3 + x*5`   | 8 | 3 | 3, exact match (`shll` vs `sall`) |
+
+The pass itself is `src/passes/affine_consolidate.rs`; the last instruction of
+each shape is bought by folding the constant addend into a LEA displacement in
+the i686 peephole, which is where `leal (%a,%b),%d` + `addl $k,%d` becomes
+`leal k(%a,%b),%d`.
+
+**The interesting part is profitability, not algebra.** The first cut rewrote
+every chain it recognised and cost 8 files and +68 instructions. Three rules,
+each of which was measured by removing it:
+
+* `resolve` must not descend past a value with **more than one use**. Every node
+  it absorbs is then single-use and the rewrite makes it dead. Descending past a
+  shared node leaves it alive AND adds the rewrite's own work: +29 instructions
+  in `bb_slp_v5.c`.
+* a rewrite that absorbs **nothing** is refused. `c == 11` arrives as
+  `Sub c, 11`; rewriting it to `Add c, -11` is identical arithmetic, absorbed no
+  node, and broke the bitmask builder's merge of `c == 11` with its neighbouring
+  equalities in `boolean_merge_threads.c`, losing the one `btl` that replaced
+  four instructions.
+* the admission test is "at least one node absorbed", **not** "instructions
+  saved". The constant addend of `2x + 8` looks like an extra instruction, but
+  the backend folds it into the LEA displacement, so `(x+5)+(x+3)` is exactly
+  two instructions and a stricter account rejects it wrongly.
+
+Corpus, 260 i686 files at -O2: **-229 instructions, 14 files improved, 0
+regressed**. The three micro shapes are pinned by
+`tests/regression/check_affine_consolidate.py` in both directions (absorbed and
+`CCC_DISABLE_PASSES` control).
+
+Open follow-ups on the same shape, not yet done: the pass is i686-measured but
+arch-agnostic, and the cross-architecture audit (item (v) of the brief) has not
+been run — `verify` on aarch64/riscv/x86-64 should show the same three shapes
+whether the backend's own reassociation gets there first.
+
+### Cross-architecture audit of the affine shape (item (v) of the brief)
+
+The brief asked for every supported architecture, not just i686. The audit
+found that **the pass itself was already arch-agnostic and working** — all four
+backends fold the three shapes — but that three of them then spent one extra
+instruction reaching the final value. Every one of those is now fixed, and each
+is measured against the vendor compilers (Clang 23.1.7 cross-compiling all four,
+since this sandbox has no cross GCC for ARM/RISC-V):
+
+| arch | shape | before | after | Clang 23.1.7 |
+|---|---|---|---|---|
+| i686 | `(x+5)+(x+3)` | 8 | 3 | 3, byte-identical |
+| i686 | `(x+5)-(x+3)` | 8 | 2 | 2, exact |
+| i686 | `x*3+x*5` | 8 | 3 | 3, exact |
+| x86-64 | `(x+5)+(x+3)` | 3 | **2** | 2, exact `leal 8(%rdi,%rdi)` |
+| ARM | `(x+5)+(x+3)` | 4 | **3** | 3 |
+| RISC-V | `(x+5)+(x+3)` | 4 | **3** | 3 |
+
+The three fixes are the same defect in three spellings: a table that bailed out
+on "a power of two has no strength-reduced form" before noticing that **2 is the
+exception**, because `2x` is `x + x` in one instruction.
+
+* **ARM** — `mov x2,#2; madd` → `add w0,w0,w0; add …, #8`. Two call sites emit
+  the same first instruction (the plain multiply and the fused multiply-add);
+  they now share one helper so the `c = 2` spelling cannot drift between them.
+  My first cut fixed only one of the two and left `add … , lsl #0`, which is not
+  an encoding.
+* **RISC-V** — `li t2,2; mulw` → `addw t0,t0,t0`.
+* **x86-64** — `addl %edi,%edi; addl $8,%edi` → `leal 8(%rdi,%rdi),%edi`. This one
+  is subtler: instruction selection writes `x*2` as the 2-byte `addl %r,%r`
+  rather than the 3-byte LEA on purpose (same count, one byte shorter), so the
+  shape falls BETWEEN `lea_add_fuse` (LEA + add) and `addend_lea_fuse`
+  (adjustment + add) — neither pass sees a shape it recognises. It belongs in
+  the latter, which already owns "a constant adjustment and an add become one
+  LEA"; the new matcher requires the same register on both sides, which is what
+  distinguishes a doubling from that pass's two-register shapes.
+
+Corpus deltas: x86-64 **-21** over 240 files (5 improved, 0 regressed),
+ARM **-11** and RISC-V **-14** over 119 (3 improved each, 0 regressed).
+i686 was already covered at **-229** over 260 (14 improved, 0 regressed).
