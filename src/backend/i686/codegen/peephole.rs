@@ -603,8 +603,9 @@ fn fold_lea_addend(store: &mut LineStore, infos: &mut [LineInfo], i: usize) -> b
             j += 1;
         }
         if j < len {
-            let text = trimmed(store, &infos[j], j).to_string();
-            if let Some((imm, reg)) = parse_add_imm_reg(&text)
+            // Borrowed, not copied: `parse_add_imm_reg` rejects almost every
+            // line here, and the borrow ends before `store.replace` below.
+            if let Some((imm, reg)) = parse_add_imm_reg(trimmed(store, &infos[j], j))
                 && reg == d
                 && (-128..=127).contains(&imm)
                 && !flags_read_immediately(store, infos, j + 1)
@@ -694,7 +695,7 @@ fn double_then_add_imm(
     infos: &[LineInfo],
     idx: usize,
 ) -> Option<(&'static str, usize, i32)> {
-    let text = trimmed(store, &infos[idx], idx).to_string();
+    let text = trimmed(store, &infos[idx], idx);
     let rest = text.strip_prefix("addl")?.trim_start();
     let (a, b) = rest.rsplit_once(',')?;
     let a = a.trim();
@@ -724,7 +725,7 @@ fn double_then_add_imm(
     if k >= len {
         return None;
     }
-    let (imm, reg) = parse_add_imm_reg(&trimmed(store, &infos[k], k).to_string())?;
+    let (imm, reg) = parse_add_imm_reg(trimmed(store, &infos[k], k))?;
     if reg != r || !(-128..=127).contains(&imm) {
         return None;
     }
