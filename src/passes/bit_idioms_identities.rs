@@ -869,6 +869,80 @@ fn factor_mul_add(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option<
     ])
 }
 
+/// `d = a * b` -> `d = b * a` when the swap lets the machine form tie.
+///
+/// `Mul` commutes only under the SAME wrapping the IR already gives it: the
+/// product is taken modulo `2^w` in `ty`, and `a*b == b*a` holds in that ring
+/// for every `a`, `b`. The operand types are unchanged, the value count and
+/// the def/use shape are unchanged (the instruction is rewritten in place, not
+/// duplicated), so this is a pure commutation with no effect on the program's
+/// meaning.
+///
+/// It exists because the two-address backend must pick ONE operand to be the
+/// destination. Measured on i686, both are 4 instructions for GCC and the
+/// operand order is the whole difference:
+///
+///     u32 a1(u32 x, u32 y) { u32 t = x + 1u; return t * y; }
+///         t * y : 8 insns, pushl %ebx, both params materialised
+///         y * t : 5 insns, no frame
+///
+/// The allocator's accumulator model makes the `Mul` destination the
+/// accumulator, so with `t` as the lhs the product's home is a third register
+/// (`%ebx`), and the whole callee-saved dance follows. With a PARAMETER first
+/// the destination can take that parameter's home and the other parameter
+/// stays a folded memory operand.
+///
+/// Preference order, most tie-headroom first:
+///   1. a parameter on the left (its home is the incoming register or a slot
+///      address the addressing mode can read directly),
+///   2. then the value with fewer uses,
+///   3. then the lower value id, purely so the rewrite is deterministic.
+fn canonicalize_mul_operand_order(
+    inst: &Instruction,
+    cx: &Context<'_>,
+) -> Option<Vec<Instruction>> {
+    let Instruction::BinOp {
+        dest,
+        op: IrBinOp::Mul,
+        lhs: Operand::Value(lhs),
+        rhs: Operand::Value(rhs),
+        ty,
+    } = inst
+    else {
+        return None;
+    };
+    // Two constants or a constant operand are handled by the strength-reduced
+    // emitter (`leal`/`imul $c`); only the register/register form is ordered.
+    if lhs == rhs || !scalar(*ty) {
+        return None;
+    }
+    let is_param = |v: &Value| {
+        matches!(
+            cx.def(Operand::Value(*v)),
+            Some(Instruction::ParamRef { .. })
+        )
+    };
+    let uses = |v: &Value| cx.uses.get(v.0 as usize).copied().unwrap_or(0);
+    let want_swap = match (is_param(lhs), is_param(rhs)) {
+        (false, true) => true,
+        (true, false) => false,
+        // Both are parameters (or neither): prefer the less-used value on the
+        // left, then the lower id. This keeps the destination's live range
+        // short, which is what gives the allocator room to tie it.
+        _ => (uses(rhs), rhs.0) < (uses(lhs), lhs.0),
+    };
+    if !want_swap {
+        return None;
+    }
+    Some(vec![bin(
+        *dest,
+        IrBinOp::Mul,
+        Operand::Value(*rhs),
+        Operand::Value(*lhs),
+        *ty,
+    )])
+}
+
 /// `(x >>u w-1) | 1` -> `1`, for any width `w`.
 ///
 /// The shift moves the sign bit into bit 0, and the OR then forces that bit
@@ -1156,6 +1230,7 @@ pub(super) fn fold(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option
             .or_else(|| boolean_multiply(inst, cx, &budget))
             .or_else(|| add_sub_low_bit_mask(inst, cx, fresh))
             .or_else(|| factor_mul_add(inst, cx, fresh))
+            .or_else(|| canonicalize_mul_operand_order(inst, cx))
             .or_else(|| lshr_top_bit_or_one(inst, cx))
             .or_else(|| lowest_set_bit_sub(inst, cx, fresh)),
         _ => saturated_bound(inst, cx, &budget),
