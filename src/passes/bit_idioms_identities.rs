@@ -869,41 +869,46 @@ fn factor_mul_add(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option<
     ])
 }
 
-/// `d = a * b` -> `d = b * a` when the swap lets the machine form tie.
+/// `d = a OP b` -> `d = b OP a`, for any commutative `OP`, when the swap lets
+/// the machine form tie.
 ///
-/// `Mul` commutes only under the SAME wrapping the IR already gives it: the
-/// product is taken modulo `2^w` in `ty`, and `a*b == b*a` holds in that ring
-/// for every `a`, `b`. The operand types are unchanged, the value count and
-/// the def/use shape are unchanged (the instruction is rewritten in place, not
-/// duplicated), so this is a pure commutation with no effect on the program's
-/// meaning.
+/// Every operator this accepts (`IrBinOp::is_commutative`: `Add`, `Mul`,
+/// `And`, `Or`, `Xor`) commutes under the SAME wrapping the IR already gives
+/// it -- the result is taken modulo `2^w` in `ty`, and each of these is
+/// commutative in that ring for every `a`, `b`. The operand types are
+/// unchanged, the value count and the def/use shape are unchanged (the
+/// instruction is rewritten in place, not duplicated), so this is a pure
+/// commutation with no effect on the program's meaning. `Sub`, the shifts and
+/// the divisions are excluded by construction.
 ///
 /// It exists because the two-address backend must pick ONE operand to be the
-/// destination. Measured on i686, both are 4 instructions for GCC and the
-/// operand order is the whole difference:
+/// destination. Measured on i686, GCC 16.2 is 4 instructions for both orders
+/// and the order is the entire difference:
 ///
 ///     u32 a1(u32 x, u32 y) { u32 t = x + 1u; return t * y; }
 ///         t * y : 8 insns, pushl %ebx, both params materialised
 ///         y * t : 5 insns, no frame
+///     u32 b1(u32 x, u32 y) { u32 t = x * 3u; return t + y; }
+///         t + y : 8 insns, the same shape on `Add`
 ///
-/// The allocator's accumulator model makes the `Mul` destination the
-/// accumulator, so with `t` as the lhs the product's home is a third register
-/// (`%ebx`), and the whole callee-saved dance follows. With a PARAMETER first
-/// the destination can take that parameter's home and the other parameter
-/// stays a folded memory operand.
+/// The allocator's accumulator model makes the destination the accumulator,
+/// so with the computed value as the lhs the result's home is a THIRD
+/// register (`%ebx`) and the whole callee-saved dance follows. With a
+/// PARAMETER first the destination can take that parameter's home and the
+/// other parameter stays a folded memory operand.
 ///
 /// Preference order, most tie-headroom first:
 ///   1. a parameter on the left (its home is the incoming register or a slot
 ///      address the addressing mode can read directly),
 ///   2. then the value with fewer uses,
 ///   3. then the lower value id, purely so the rewrite is deterministic.
-fn canonicalize_mul_operand_order(
+fn canonicalize_commutative_operand_order(
     inst: &Instruction,
     cx: &Context<'_>,
 ) -> Option<Vec<Instruction>> {
     let Instruction::BinOp {
         dest,
-        op: IrBinOp::Mul,
+        op,
         lhs: Operand::Value(lhs),
         rhs: Operand::Value(rhs),
         ty,
@@ -911,9 +916,9 @@ fn canonicalize_mul_operand_order(
     else {
         return None;
     };
-    // Two constants or a constant operand are handled by the strength-reduced
-    // emitter (`leal`/`imul $c`); only the register/register form is ordered.
-    if lhs == rhs || !scalar(*ty) {
+    // A constant operand is handled by the strength-reduced emitter
+    // (`leal`/`imul $c`/the immediate form); only register/register is ordered.
+    if lhs == rhs || !op.is_commutative() || !scalar(*ty) {
         return None;
     }
     let is_param = |v: &Value| {
@@ -936,7 +941,7 @@ fn canonicalize_mul_operand_order(
     }
     Some(vec![bin(
         *dest,
-        IrBinOp::Mul,
+        *op,
         Operand::Value(*rhs),
         Operand::Value(*lhs),
         *ty,
@@ -1230,7 +1235,7 @@ pub(super) fn fold(inst: &Instruction, cx: &Context<'_>, fresh: Value) -> Option
             .or_else(|| boolean_multiply(inst, cx, &budget))
             .or_else(|| add_sub_low_bit_mask(inst, cx, fresh))
             .or_else(|| factor_mul_add(inst, cx, fresh))
-            .or_else(|| canonicalize_mul_operand_order(inst, cx))
+            .or_else(|| canonicalize_commutative_operand_order(inst, cx))
             .or_else(|| lshr_top_bit_or_one(inst, cx))
             .or_else(|| lowest_set_bit_sub(inst, cx, fresh)),
         _ => saturated_bound(inst, cx, &budget),

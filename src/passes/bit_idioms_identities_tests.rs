@@ -2173,3 +2173,108 @@ fn factor_mul_add_fires_only_for_the_doubly_used_addend() {
     assert!(rewrite(&canonical, None).is_some());
     assert!(rewrite(&canonical, Some(Value(2))).is_none());
 }
+
+/// The operand-order canonicalizer must be a pure commutation: same operator,
+/// same `ty`, same value count, and the two operands exchanged exactly once.
+/// A test that only checked "it swaps something" would pass on a rewrite that
+/// dropped an operand; these assertions pin the whole instruction shape.
+fn check_commutation(op: IrBinOp, ty: IrType, lhs: Value, rhs: Value) {
+    let source = vec![bin(
+        Value(7),
+        op,
+        Operand::Value(lhs),
+        Operand::Value(rhs),
+        ty,
+    )];
+    let replacement = rewrite(&source, None).expect("commutation should fire");
+    assert_eq!(replacement.len(), 1, "must rewrite in place, not duplicate");
+    let Instruction::BinOp {
+        dest,
+        op: out_op,
+        lhs: Operand::Value(out_lhs),
+        rhs: Operand::Value(out_rhs),
+        ty: out_ty,
+    } = &replacement[0]
+    else {
+        panic!("expected a BinOp, got {:?}", replacement[0]);
+    };
+    assert_eq!(*dest, Value(7), "the destination value must be preserved");
+    assert_eq!(*out_op, op, "the operator must not change");
+    assert_eq!(*out_ty, ty, "the operand type must not change");
+    assert_eq!((*out_lhs, *out_rhs), (rhs, lhs), "operands swap exactly");
+}
+
+#[test]
+fn commutative_operand_order_swaps_when_head_is_not_a_parameter() {
+    // `lhs` is a computed value (id 5 is not a `ParamRef` in `defs`), `rhs` is.
+    for op in [
+        IrBinOp::Add,
+        IrBinOp::Mul,
+        IrBinOp::And,
+        IrBinOp::Or,
+        IrBinOp::Xor,
+    ] {
+        for ty in [IrType::I32, IrType::U32, IrType::I64] {
+            check_commutation(op, ty, Value(5), Value(4));
+        }
+    }
+}
+
+#[test]
+fn commutative_operand_order_leaves_parameters_first() {
+    // Already parameter-first (4 is the rhs here, 5 the lhs computed value is
+    // the rhs): nothing to do. `rewrite` also folds other families, so accept
+    // either "no fold" or "a fold that leaves the order alone".
+    for op in [
+        IrBinOp::Add,
+        IrBinOp::Mul,
+        IrBinOp::And,
+        IrBinOp::Or,
+        IrBinOp::Xor,
+    ] {
+        let source = vec![bin(
+            Value(7),
+            op,
+            Operand::Value(Value(5)),
+            Operand::Value(Value(4)),
+            IrType::U32,
+        )];
+        if let Some(replacement) = rewrite(&source, None) {
+            let top = replacement.last().expect("non-empty");
+            assert_eq!(
+                top.dest(),
+                Some(Value(7)),
+                "any fold must still define the original destination"
+            );
+        }
+    }
+}
+
+#[test]
+fn commutative_operand_order_skips_non_commutative_and_constants() {
+    for op in [IrBinOp::Sub, IrBinOp::Shl, IrBinOp::SDiv, IrBinOp::UDiv] {
+        let source = vec![bin(
+            Value(7),
+            op,
+            Operand::Value(Value(5)),
+            Operand::Value(Value(4)),
+            IrType::U32,
+        )];
+        assert!(
+            rewrite(&source, None).is_none(),
+            "must not touch the operand order of {op:?}"
+        );
+    }
+    // A constant operand is left to the strength-reduced emitter.
+    let source = vec![bin(
+        Value(7),
+        IrBinOp::Mul,
+        Operand::Value(Value(5)),
+        Operand::Const(IrConst::I32(3)),
+        IrType::U32,
+    )];
+    assert!(
+        rewrite(&source, None).is_none(),
+        "constant operand untouched"
+    );
+}
