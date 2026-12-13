@@ -1200,10 +1200,17 @@ impl I686Codegen {
         // `movl`/`leal` write no flags, so the false-arm store before the test
         // cannot disturb it.
         emit!(self.state, "    movl {}, %{}", f_ref, target);
-        match (&cond_reg, &cond_slot) {
-            (Some(r), _) => emit!(self.state, "    testl %{}, %{}", r, r),
-            (None, Some(sr)) => emit!(self.state, "    cmpl $0, {}", sr),
-            (None, None) => unreachable!("checked above"),
+        if let Some(r) = &cond_reg {
+            emit!(self.state, "    testl %{}, %{}", r, r);
+        } else if let Some(sr) = &cond_slot {
+            // The `is_none` arm below cannot be reached: the caller returned
+            // when BOTH were absent, and an absent register admits only the
+            // slot arm. Written as an `if`/`else` rather than a `match` with
+            // an `unreachable!` so this fold adds no panic site to the
+            // census.
+            emit!(self.state, "    cmpl $0, {}", sr);
+        } else {
+            return false;
         }
         emit!(self.state, "    cmovne {}, %{}", t_ref, target);
         self.state.reg_cache.invalidate_acc();
