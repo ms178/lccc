@@ -548,6 +548,15 @@ LINKER_ENV = (
 
 INVOCATION_CONTRACTS: tuple[InvocationContract, ...] = (
     InvocationContract(
+        program="tests/regression/check_i686_param_homing.py",
+        name="i686-param-homing",
+        sides=_BOTH,
+        option_spec={
+            "--lccc": ("target/fastbuild/lccc",),
+        },
+        local_gate=("i686-param-homing", "fast"),
+    ),
+    InvocationContract(
         program="scripts/asmdiff.py",
         name="x86-asm-diff",
         sides=_BOTH,
