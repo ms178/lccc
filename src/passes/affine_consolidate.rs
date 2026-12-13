@@ -312,7 +312,11 @@ pub fn consolidate_function(func: &mut IrFunction) -> usize {
     for block in &func.blocks {
         for inst in &block.instructions {
             if let Instruction::BinOp {
-                dest, op, ty, lhs, rhs,
+                dest,
+                op,
+                ty,
+                lhs,
+                rhs,
             } = inst
             {
                 if (dest.0 as usize) < defs.len() {
@@ -339,7 +343,11 @@ pub fn consolidate_function(func: &mut IrFunction) -> usize {
         let mut inserts: Vec<(usize, Instruction)> = Vec::new();
         for (idx, inst) in block.instructions.iter_mut().enumerate() {
             let Instruction::BinOp {
-                dest, op, ty, lhs, rhs,
+                dest,
+                op,
+                ty,
+                lhs,
+                rhs,
             } = inst
             else {
                 continue;

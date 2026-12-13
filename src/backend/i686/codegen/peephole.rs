@@ -777,16 +777,47 @@ fn flags_read_immediately(store: &LineStore, infos: &[LineInfo], mut idx: usize)
     };
     let flag_reader = matches!(
         mnem,
-        "sete" | "setne" | "setl" | "setle" | "setg" | "setge" | "setb" | "setbe" | "seta"
-            | "setae" | "sets" | "setns" | "seto" | "setno" | "setp" | "setnp"
-            | "cmove" | "cmovne" | "cmovl" | "cmovle" | "cmovg" | "cmovge" | "cmovb"
-            | "cmovbe" | "cmova" | "cmovae" | "cmovs" | "cmovns" | "cmovo" | "cmovno"
-            | "adcl" | "adcw" | "adcb" | "sbbl" | "sbbw" | "sbbb" | "lahf"
+        "sete"
+            | "setne"
+            | "setl"
+            | "setle"
+            | "setg"
+            | "setge"
+            | "setb"
+            | "setbe"
+            | "seta"
+            | "setae"
+            | "sets"
+            | "setns"
+            | "seto"
+            | "setno"
+            | "setp"
+            | "setnp"
+            | "cmove"
+            | "cmovne"
+            | "cmovl"
+            | "cmovle"
+            | "cmovg"
+            | "cmovge"
+            | "cmovb"
+            | "cmovbe"
+            | "cmova"
+            | "cmovae"
+            | "cmovs"
+            | "cmovns"
+            | "cmovo"
+            | "cmovno"
+            | "adcl"
+            | "adcw"
+            | "adcb"
+            | "sbbl"
+            | "sbbw"
+            | "sbbb"
+            | "lahf"
     );
     // Every `j*` except the unconditional forms reads flags. `jecxz`/`jcxz`
     // test `%ecx` directly and read no flags either.
-    let conditional_jump =
-        mnem.starts_with('j') && !matches!(mnem, "jmp" | "jecxz" | "jcxz");
+    let conditional_jump = mnem.starts_with('j') && !matches!(mnem, "jmp" | "jecxz" | "jcxz");
     flag_reader || conditional_jump
 }
 

@@ -40,9 +40,7 @@ fn emit_plan_first(
     if k == 0 {
         state.emit_fmt(format_args!("    {mnemonic} {d}, {src}, {src}"));
     } else {
-        state.emit_fmt(format_args!(
-            "    {mnemonic} {d}, {src}, {src}, lsl #{k}"
-        ));
+        state.emit_fmt(format_args!("    {mnemonic} {d}, {src}, {src}, lsl #{k}"));
     }
 }
 
@@ -1832,15 +1830,24 @@ mod mul_strength_tests {
     /// GCC spend the single add.
     #[test]
     fn doubling_is_the_unshifted_add() {
-        assert_eq!(mul_shift_add_plan(2, 32), Some(MulPlan::AddShifted { k: 0, m: 0 }));
-        assert_eq!(mul_shift_add_plan(2, 64), Some(MulPlan::AddShifted { k: 0, m: 0 }));
+        assert_eq!(
+            mul_shift_add_plan(2, 32),
+            Some(MulPlan::AddShifted { k: 0, m: 0 })
+        );
+        assert_eq!(
+            mul_shift_add_plan(2, 64),
+            Some(MulPlan::AddShifted { k: 0, m: 0 })
+        );
         // Every other power of two still has no shifted-register form.
         for c in [1u64, 4, 8, 16, 1 << 31] {
             assert_eq!(mul_shift_add_plan(c, 32), None, "{c}");
         }
         // And the plan is the exact product in both widths.
         for x in [0u64, 1, 2, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff] {
-            assert_eq!(run(MulPlan::AddShifted { k: 0, m: 0 }, x, 32), x.wrapping_mul(2) & 0xffff_ffff);
+            assert_eq!(
+                run(MulPlan::AddShifted { k: 0, m: 0 }, x, 32),
+                x.wrapping_mul(2) & 0xffff_ffff
+            );
         }
     }
 

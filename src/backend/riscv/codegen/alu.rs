@@ -273,8 +273,7 @@ impl RiscvCodegen {
                 if k == 0 {
                     // `add<w> t0, t0, t0` — the c = 2 doubling, one
                     // instruction; `slli ... , 0` would be a no-op.
-                    self.state
-                        .emit_fmt(format_args!("    add{w} t0, t0, t0"));
+                    self.state.emit_fmt(format_args!("    add{w} t0, t0, t0"));
                     self.state.reg_cache.invalidate_acc();
                     self.store_t0_to(dest);
                     return;
@@ -969,11 +968,7 @@ mod mul_plan_tests {
                         // c = 2 is the doubling, one `add` and no `slli`:
                         // three lines instead of four.
                         let expected = if c == 2 { 3 } else { 4 };
-                        assert_eq!(
-                            lines.len(),
-                            expected,
-                            "mv, slli, add/sub, mv: {lines:?}"
-                        );
+                        assert_eq!(lines.len(), expected, "mv, slli, add/sub, mv: {lines:?}");
                     } else {
                         assert!(uses_mul, "x * {c} ({ty:?}): {lines:?}");
                     }

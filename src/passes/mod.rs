@@ -53,6 +53,7 @@ fn cast_rename_enabled() -> bool {
     std::env::var_os("CCC_CAST_RENAME").is_some_and(|v| v == "1")
 }
 
+pub(crate) mod affine_consolidate;
 pub(crate) mod i128_split;
 pub(crate) mod if_convert;
 mod index_hoist;
@@ -101,7 +102,6 @@ mod ptr_delta_phi_tests;
 pub(crate) mod ptr_iv_collapse;
 pub(crate) mod quadratic_sr;
 pub(crate) mod range_check;
-pub(crate) mod affine_consolidate;
 pub(crate) mod reassoc_accum;
 pub(crate) mod reassoc_latency;
 pub(crate) mod recursion_to_iter;
