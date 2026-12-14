@@ -76,6 +76,23 @@ use crate::passes::loop_align::AlignControl;
 /// its list of valid arguments), a valid value other than
 /// the dialect LCCC emits is refused like every other unimplemented
 /// target-affecting `-m` option rather than silently producing the other one.
+fn selective_export_option(option: &str) -> bool {
+    option == "--export-dynamic-symbol"
+        || option.starts_with("--export-dynamic-symbol=")
+        || option == "--export-dynamic-symbol-list"
+        || option.starts_with("--export-dynamic-symbol-list=")
+}
+
+fn require_selective_export_target(target: &Target, option: &str) -> Result<(), String> {
+    if matches!(target, Target::X86_64 | Target::I686) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{option} is currently supported only for x86-64 and i386"
+        ))
+    }
+}
+
 fn check_tls_dialect(target: &Target, dialect: &str) -> Result<(), String> {
     let (valid, native): (&[&str], &str) = match target {
         Target::X86_64 | Target::I686 => (&["gnu", "gnu2"], "gnu2"),
@@ -2885,6 +2902,14 @@ impl Driver {
                 // like -Wl,-soname,libfoo.so and -Wl,-rpath,/path stay intact.
                 // The linker code splits on commas internally.
                 arg if arg.starts_with("-Wl,") => {
+                    if !matches!(self.target, Target::X86_64 | Target::I686) {
+                        if let Some(option) = arg[4..]
+                            .split(',')
+                            .find(|part| selective_export_option(part))
+                        {
+                            require_selective_export_target(&self.target, option)?;
+                        }
+                    }
                     self.linker_ordered_items.push(arg.to_string());
                 }
 
@@ -2894,6 +2919,9 @@ impl Driver {
                 "-Xlinker" => {
                     i += 1;
                     if i < args.len() {
+                        if selective_export_option(&args[i]) {
+                            require_selective_export_target(&self.target, &args[i])?;
+                        }
                         self.linker_ordered_items.push(format!("-Wl,{}", args[i]));
                     }
                 }
@@ -2907,6 +2935,45 @@ impl Driver {
                         self.linker_ordered_items
                             .push(format!("-Wl,-e,{}", args[i]));
                     }
+                }
+                // Selective dynamic exports are linker options. Keep them
+                // out of the compiler-option namespace and normalize the
+                // two-argument form before the linker sees it.
+                arg if arg == "--export-dynamic-symbol"
+                    || arg.starts_with("--export-dynamic-symbol=") =>
+                {
+                    require_selective_export_target(&self.target, "--export-dynamic-symbol")?;
+                    let pattern = if let Some((_, value)) = arg.split_once('=') {
+                        value.to_string()
+                    } else {
+                        i += 1;
+                        args.get(i)
+                            .cloned()
+                            .ok_or("--export-dynamic-symbol needs a pattern")?
+                    };
+                    if pattern.is_empty() {
+                        return Err("--export-dynamic-symbol needs a pattern".into());
+                    }
+                    self.linker_ordered_items
+                        .push(format!("-Wl,--export-dynamic-symbol={pattern}"));
+                }
+                arg if arg == "--export-dynamic-symbol-list"
+                    || arg.starts_with("--export-dynamic-symbol-list=") =>
+                {
+                    require_selective_export_target(&self.target, "--export-dynamic-symbol-list")?;
+                    let path = if let Some((_, value)) = arg.split_once('=') {
+                        value.to_string()
+                    } else {
+                        i += 1;
+                        args.get(i)
+                            .cloned()
+                            .ok_or("--export-dynamic-symbol-list needs a file path")?
+                    };
+                    if path.is_empty() {
+                        return Err("--export-dynamic-symbol-list needs a file path".into());
+                    }
+                    self.linker_ordered_items
+                        .push(format!("-Wl,--export-dynamic-symbol-list={path}"));
                 }
                 // Export-dynamic family. MUST be matched before the greedy
                 // `-e*` entry-point matcher below: `-export-dynamic` would
@@ -7467,6 +7534,62 @@ mod cli_tests {
                 .iter()
                 .any(|i| i == "-Wl,--export-dynamic")
         );
+    }
+
+    #[test]
+    fn selective_export_options_are_forwarded_to_the_linker() {
+        let mut d = Driver::new();
+        let args: Vec<String> = [
+            "lccc",
+            "--export-dynamic-symbol",
+            "api_*",
+            "--export-dynamic-symbol=helper",
+            "--export-dynamic-symbol-list=exports.map",
+            "x.c",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        d.parse_cli_args(&args).unwrap();
+        assert!(
+            d.linker_ordered_items
+                .iter()
+                .any(|arg| arg == "-Wl,--export-dynamic-symbol=api_*")
+        );
+        assert!(
+            d.linker_ordered_items
+                .iter()
+                .any(|arg| arg == "-Wl,--export-dynamic-symbol=helper")
+        );
+        assert!(
+            d.linker_ordered_items
+                .iter()
+                .any(|arg| arg == "-Wl,--export-dynamic-symbol-list=exports.map")
+        );
+        assert!(
+            !d.linker_ordered_items
+                .iter()
+                .any(|arg| arg.starts_with("-Wl,-e,")),
+            "selective export flags must not be parsed as entry flags"
+        );
+
+        for argv in [
+            vec!["lccc-arm", "--export-dynamic-symbol=api_*", "x.c"],
+            vec!["lccc-riscv", "-Wl,--export-dynamic-symbol=api_*", "x.c"],
+            vec![
+                "lccc-arm",
+                "-Xlinker",
+                "--export-dynamic-symbol",
+                "-Xlinker",
+                "api_*",
+                "x.c",
+            ],
+        ] {
+            let mut other_target = Driver::new();
+            let args: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+            let error = other_target.parse_cli_args(&args).unwrap_err();
+            assert!(error.contains("only for x86-64 and i386"), "{error}");
+        }
     }
 
     #[test]

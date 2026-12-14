@@ -939,6 +939,10 @@ The linker handles several GNU `ld`-compatible options parsed from `-Wl,...` arg
   referenced only from dead code are pruned from `globals`.
 - **`--export-dynamic`**: Passed through to the emitter so all defined
   globals appear in `.dynsym` (needed for `dlsym()` lookups).
+- **`--export-dynamic-symbol=GLOB` / `--export-dynamic-symbol-list=FILE`**:
+  add only matching defined globals to the executable's `.dynsym` (unless
+  `--export-dynamic` also requests all globals); list files use GNU dynamic-list
+  syntax. Definitions referenced by linked DSOs remain exported independently.
 - **`--defsym=ALIAS=TARGET`**: Creates symbol aliases by cloning the
   target's `GlobalSymbol` entry under the alias name.
 - **`--whole-archive` / `--no-whole-archive`**: Positional flags that

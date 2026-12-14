@@ -446,6 +446,13 @@ and RISC-V linkers. Uses 32-bit bloom filter words (ELF32 word size). Copy-reloc
 and textrel symbols (defined in this executable) are placed in the hashed
 portion so the dynamic linker can find them for symbol interposition.
 
+**Selective executable exports:** `--export-dynamic-symbol=GLOB` and
+`--export-dynamic-symbol-list=FILE` add matching defined globals to the
+executable's `.dynsym` without exporting every global. List files use GNU
+`--dynamic-list` syntax (`{ symbol; prefix_*; };`). DSO-referenced callbacks
+remain exported independently, and `--export-dynamic` still exports all
+eligible globals.
+
 **Symbol versioning:**
 
 The linker emits `.gnu.version` (versym) and `.gnu.version_r` (verneed)

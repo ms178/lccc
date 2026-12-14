@@ -228,6 +228,7 @@ pub(super) fn emit_executable(
                 !dynsym_seen.contains(n.as_str())
                     && is_exportable(n, s)
                     && (opts.export_dynamic
+                        || opts.export_dynamic_symbols.matches_gnu_glob(n)
                         || opts.dynamic_list.matches(n)
                         || dso_refs.contains(n.as_str()))
             })

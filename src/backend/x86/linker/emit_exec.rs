@@ -59,25 +59,32 @@ pub(super) fn preemptible_tls_names(
     dso_names: &crate::common::fx_hash::FxHashSet<String>,
     version_script_path: Option<&str>,
     dynamic_list: Option<&linker_common::DynamicList>,
+    export_dynamic_symbols: &linker_common::DynamicList,
 ) -> crate::common::fx_hash::FxHashSet<String> {
     if !is_pie || is_static {
         return crate::common::fx_hash::FxHashSet::default();
     }
-    ExecExports::new(export_dynamic, dso_names, version_script_path, dynamic_list)
-        .map(|exports| {
-            globals
-                .iter()
-                .filter(|(name, g)| {
-                    g.defined_in.is_some()
-                        && !g.is_dynamic
-                        && (g.info & 0xf) == STT_TLS
-                        && g.visibility == STV_DEFAULT
-                        && exports.exports(name, g)
-                })
-                .map(|(name, _)| name.clone())
-                .collect()
-        })
-        .unwrap_or_default()
+    ExecExports::new(
+        export_dynamic,
+        dso_names,
+        version_script_path,
+        dynamic_list,
+        export_dynamic_symbols,
+    )
+    .map(|exports| {
+        globals
+            .iter()
+            .filter(|(name, g)| {
+                g.defined_in.is_some()
+                    && !g.is_dynamic
+                    && (g.info & 0xf) == STT_TLS
+                    && g.visibility == STV_DEFAULT
+                    && exports.exports(name, g)
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// The one predicate for the emitter and for `--gc-sections`, whose roots
@@ -89,6 +96,7 @@ pub(super) struct ExecExports<'a> {
     dso_names: &'a crate::common::fx_hash::FxHashSet<String>,
     version_script: Option<linker_common::VersionScript>,
     dynamic_list: Option<&'a linker_common::DynamicList>,
+    export_dynamic_symbols: &'a linker_common::DynamicList,
 }
 
 impl<'a> ExecExports<'a> {
@@ -98,12 +106,18 @@ impl<'a> ExecExports<'a> {
         dso_names: &'a crate::common::fx_hash::FxHashSet<String>,
         version_script_path: Option<&str>,
         dynamic_list: Option<&'a linker_common::DynamicList>,
+        export_dynamic_symbols: &'a linker_common::DynamicList,
     ) -> Option<Self> {
-        (export_dynamic || !dso_names.is_empty() || dynamic_list.is_some()).then(|| Self {
+        (export_dynamic
+            || !dso_names.is_empty()
+            || dynamic_list.is_some()
+            || !export_dynamic_symbols.patterns.is_empty())
+        .then(|| Self {
             export_dynamic,
             dso_names,
             version_script: version_script_path.and_then(linker_common::VersionScript::parse),
             dynamic_list,
+            export_dynamic_symbols,
         })
     }
 
@@ -111,7 +125,8 @@ impl<'a> ExecExports<'a> {
         linker_common::is_exported_dynamic_symbol(g)
             && (self.export_dynamic
                 || self.dso_names.contains(dynsym_emit_name(name))
-                || self.dynamic_list.is_some_and(|dl| dl.matches(name)))
+                || self.dynamic_list.is_some_and(|dl| dl.matches(name))
+                || self.export_dynamic_symbols.matches_gnu_glob(name))
             && !self
                 .version_script
                 .as_ref()
@@ -186,6 +201,8 @@ pub(super) fn emit_executable(
     // into .dynsym. Previously honoured only for shared objects, so a
     // `local: *;` script silently exported everything from an executable.
     version_script_path: Option<&str>,
+    // Selective globals added by --export-dynamic-symbol[(-list)].
+    export_dynamic_symbols: &linker_common::DynamicList,
     // `-pie`: emit `ET_DYN` based at 0 so the kernel may map the image
     // anywhere, and describe every internal absolute address to `ld.so` with
     // `R_X86_64_RELATIVE`.
@@ -311,6 +328,7 @@ pub(super) fn emit_executable(
         dso_names,
         version_script_path,
         layout_opts.dynamic_list.as_ref(),
+        export_dynamic_symbols,
     ) {
         let mut exported: Vec<String> = globals
             .iter()

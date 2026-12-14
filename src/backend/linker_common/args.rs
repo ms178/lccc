@@ -1233,6 +1233,8 @@ pub(crate) const VALUE_TAKING: &[&str] = &[
     "-Map",
     "--version-script",
     "--dynamic-list",
+    "--export-dynamic-symbol",
+    "--export-dynamic-symbol-list",
     "--exclude-libs",
     "--image-base",
     "--pack-dyn-relocs",
@@ -1376,6 +1378,16 @@ pub fn parse_linker_args(user_args: &[String]) -> LinkerArgs {
         let arg = args[i];
         if arg == "-rdynamic" {
             result.export_dynamic = true;
+        } else if arg.starts_with("--export-dynamic-symbol=")
+            || arg.starts_with("--export-dynamic-symbol-list=")
+        {
+            // Parsed into the architecture-specific export filter by the
+            // x86/i686 link paths; consume the option here so the common
+            // input parser never mistakes a following operand for an object.
+        } else if arg == "--export-dynamic-symbol" || arg == "--export-dynamic-symbol-list" {
+            if i + 1 < args.len() {
+                i += 1;
+            }
         } else if let Some(v) = arg.strip_prefix("--version-script=") {
             result.version_script = Some(v.to_string());
         } else if arg == "--version-script" && i + 1 < args.len() {
@@ -1545,6 +1557,16 @@ pub fn parse_linker_args(user_args: &[String]) -> LinkerArgs {
                             defsym_arg[eq_pos + 1..].to_string(),
                         ));
                     }
+                } else if part.starts_with("--export-dynamic-symbol=")
+                    || part.starts_with("--export-dynamic-symbol-list=")
+                {
+                    // The x86 and i686 linkers parse these globs from the raw
+                    // argument stream; they are not positional input files.
+                } else if (part == "--export-dynamic-symbol"
+                    || part == "--export-dynamic-symbol-list")
+                    && j + 1 < parts.len()
+                {
+                    j += 1;
                 } else if let Some(v) = part.strip_prefix("--version-script=") {
                     result.version_script = Some(v.to_string());
                 } else if part == "--version-script" && j + 1 < parts.len() {
@@ -1832,6 +1854,28 @@ mod map_arg_tests {
         }
         for flags in [&[][..], &["-z"], &["-zmuldefs=1"], &["-Wl,-z,nomuldefs"]] {
             assert!(!parse_linker_args(&args(flags)).allow_multiple_definition());
+        }
+    }
+
+    #[test]
+    fn selective_export_operands_are_not_mistaken_for_inputs() {
+        for argv in [
+            vec!["--export-dynamic-symbol=api_*"],
+            vec!["--export-dynamic-symbol", "api_*"],
+            vec!["-Wl,--export-dynamic-symbol=api_*,--export-dynamic-symbol-list=exports.map"],
+            vec![
+                "-Wl,--export-dynamic-symbol",
+                "-Wl,api_*,--export-dynamic-symbol-list",
+                "-Wl,exports.map",
+            ],
+        ] {
+            let parsed = parse_linker_args(&args(&argv));
+            assert!(parsed.inputs.is_empty(), "unexpected inputs for {argv:?}");
+            assert!(
+                parsed.missing_inputs.is_empty(),
+                "selective-export operand treated as a file: {argv:?} -> {:?}",
+                parsed.missing_inputs
+            );
         }
     }
 

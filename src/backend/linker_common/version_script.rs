@@ -324,6 +324,68 @@ impl DynamicList {
     pub fn matches(&self, sym: &str) -> bool {
         self.patterns.iter().any(|p| wildcard_match_pattern(p, sym))
     }
+
+    /// Match using GNU ld's fnmatch-style glob syntax. Kept separate from
+    /// `matches` because the older dynamic-list and version-script callers
+    /// currently share its narrower `*` matcher.
+    pub fn matches_gnu_glob(&self, sym: &str) -> bool {
+        self.patterns.iter().any(|p| gnu_glob_match_pattern(p, sym))
+    }
+}
+
+/// Parse GNU ld's selective executable-export options into their combined
+/// glob set. `--export-dynamic-symbol` takes one pattern, while
+/// `--export-dynamic-symbol-list` takes a dynamic-list file (`{ name; };`).
+/// The linkers call this from their architecture-specific entry points so
+/// unsupported backends do not accidentally start acting on the option.
+pub fn parse_export_dynamic_symbols(user_args: &[String]) -> Result<DynamicList, String> {
+    let joined = super::join_split_wl_values(user_args);
+    let mut tokens = Vec::new();
+    for arg in &joined {
+        if let Some(wl) = arg.strip_prefix("-Wl,") {
+            tokens.extend(wl.split(','));
+        } else {
+            tokens.push(arg.as_str());
+        }
+    }
+
+    let mut symbols = DynamicList::default();
+    let mut list_paths = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let token = tokens[i];
+        let (value, is_list, used_next) =
+            if let Some(value) = token.strip_prefix("--export-dynamic-symbol=") {
+                (Some(value), false, false)
+            } else if token == "--export-dynamic-symbol" {
+                (tokens.get(i + 1).copied(), false, true)
+            } else if let Some(value) = token.strip_prefix("--export-dynamic-symbol-list=") {
+                (Some(value), true, false)
+            } else if token == "--export-dynamic-symbol-list" {
+                (tokens.get(i + 1).copied(), true, true)
+            } else {
+                i += 1;
+                continue;
+            };
+
+        let value = value.ok_or_else(|| format!("{token} needs an argument"))?;
+        if value.is_empty() {
+            return Err(format!("{token} needs an argument"));
+        }
+        if is_list {
+            list_paths.push(value.to_string());
+        } else {
+            symbols.patterns.push(value.to_string());
+        }
+        i += 1 + usize::from(used_next);
+    }
+
+    for path in list_paths {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read --export-dynamic-symbol-list '{}': {e}", path))?;
+        symbols.extend_from_text(&text);
+    }
+    Ok(symbols)
 }
 
 pub(crate) fn strip_version_script_comments(input: &str) -> String {
@@ -352,6 +414,170 @@ pub(crate) fn strip_version_script_comments(input: &str) -> String {
 /// Public alias so emitters can match a pattern without owning a `VersionScript`.
 pub fn wildcard_match_pattern(pattern: &str, text: &str) -> bool {
     wildcard_match(pattern, text)
+}
+
+/// Match GNU linker glob patterns: `*`, `?`, bracket lists/ranges and
+/// backslash-escaped metacharacters. ELF linker symbols are normally ASCII,
+/// so byte-wise matching also follows GNU ld's C-locale `fnmatch` behavior.
+pub fn gnu_glob_match_pattern(pattern: &str, text: &str) -> bool {
+    let pattern = pattern.as_bytes();
+    let text = text.as_bytes();
+    let (mut pi, mut ti) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+
+    while ti < text.len() {
+        if pi < pattern.len() {
+            match pattern[pi] {
+                b'*' => {
+                    while pattern.get(pi) == Some(&b'*') {
+                        pi += 1;
+                    }
+                    if pi == pattern.len() {
+                        return true;
+                    }
+                    star = Some((pi, ti));
+                    continue;
+                }
+                b'?' => {
+                    pi += 1;
+                    ti += 1;
+                    continue;
+                }
+                b'[' => {
+                    if let Some((next, matched)) = bracket_match(pattern, pi, text[ti]) {
+                        if matched {
+                            pi = next;
+                            ti += 1;
+                            continue;
+                        }
+                    } else if pattern[pi] == text[ti] {
+                        // An unmatched `[` is a literal in fnmatch.
+                        pi += 1;
+                        ti += 1;
+                        continue;
+                    }
+                }
+                b'\\' => {
+                    let (literal, next) = if pi + 1 < pattern.len() {
+                        (pattern[pi + 1], pi + 2)
+                    } else {
+                        (b'\\', pi + 1)
+                    };
+                    if literal == text[ti] {
+                        pi = next;
+                        ti += 1;
+                        continue;
+                    }
+                }
+                literal if literal == text[ti] => {
+                    pi += 1;
+                    ti += 1;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+
+        if let Some((after_star, star_text)) = star {
+            if star_text < text.len() {
+                ti = star_text + 1;
+                pi = after_star;
+                star = Some((after_star, ti));
+                continue;
+            }
+        }
+        return false;
+    }
+
+    while pattern.get(pi) == Some(&b'*') {
+        pi += 1;
+    }
+    pi == pattern.len()
+}
+
+fn bracket_match(pattern: &[u8], start: usize, byte: u8) -> Option<(usize, bool)> {
+    let mut i = start + 1;
+    let negate = matches!(pattern.get(i), Some(b'!') | Some(b'^'));
+    if negate {
+        i += 1;
+    }
+    if i == pattern.len() {
+        return None;
+    }
+
+    let mut any = false;
+    let mut matched = false;
+    if pattern[i] == b']' {
+        any = true;
+        matched = byte == b']';
+        i += 1;
+    }
+
+    while i < pattern.len() {
+        if pattern[i] == b']' && any {
+            return Some((i + 1, if negate { !matched } else { matched }));
+        }
+        if let Some((next, class_match)) = posix_class_match(pattern, i, byte) {
+            any = true;
+            matched |= class_match;
+            i = next;
+            continue;
+        }
+
+        let (first, after_first) = class_char(pattern, i);
+        if after_first + 1 < pattern.len()
+            && pattern[after_first] == b'-'
+            && pattern[after_first + 1] != b']'
+        {
+            let (last, after_last) = class_char(pattern, after_first + 1);
+            matched |= first <= byte && byte <= last;
+            i = after_last;
+        } else {
+            matched |= byte == first;
+            i = after_first;
+        }
+        any = true;
+    }
+    None
+}
+
+fn class_char(pattern: &[u8], i: usize) -> (u8, usize) {
+    if pattern[i] == b'\\' && i + 1 < pattern.len() {
+        (pattern[i + 1], i + 2)
+    } else {
+        (pattern[i], i + 1)
+    }
+}
+
+fn posix_class_match(pattern: &[u8], i: usize, byte: u8) -> Option<(usize, bool)> {
+    if pattern.get(i..i + 2) != Some(b"[:") {
+        return None;
+    }
+    let mut end = i + 2;
+    while end + 1 < pattern.len() && pattern.get(end..end + 2) != Some(b":]") {
+        end += 1;
+    }
+    if end + 1 >= pattern.len() {
+        return None;
+    }
+    let class = &pattern[i + 2..end];
+    let matched = match class {
+        b"alnum" => byte.is_ascii_alphanumeric(),
+        b"alpha" => byte.is_ascii_alphabetic(),
+        b"blank" => matches!(byte, b' ' | b'\t'),
+        b"cntrl" => byte < 0x20 || byte == 0x7f,
+        b"digit" => byte.is_ascii_digit(),
+        b"graph" => (0x21..=0x7e).contains(&byte),
+        b"lower" => byte.is_ascii_lowercase(),
+        b"print" => (0x20..=0x7e).contains(&byte),
+        b"punct" => (0x21..=0x7e).contains(&byte) && !byte.is_ascii_alphanumeric(),
+        b"space" => byte.is_ascii_whitespace(),
+        b"upper" => byte.is_ascii_uppercase(),
+        b"xdigit" => byte.is_ascii_hexdigit(),
+        b"word" => byte.is_ascii_alphanumeric() || byte == b'_',
+        _ => return None,
+    };
+    Some((end + 2, matched))
 }
 
 pub(crate) fn wildcard_match(pattern: &str, text: &str) -> bool {
@@ -469,6 +695,19 @@ mod tests {
     }
 
     #[test]
+    fn gnu_export_globs_support_fnmatch_patterns() {
+        assert!(gnu_glob_match_pattern("selected_?ne", "selected_one"));
+        assert!(!gnu_glob_match_pattern("selected_?ne", "selected_two"));
+        assert!(gnu_glob_match_pattern("selected_[ot]wo", "selected_two"));
+        assert!(gnu_glob_match_pattern("selected_[a-z]ne", "selected_one"));
+        assert!(gnu_glob_match_pattern("selected_[!x]ne", "selected_one"));
+        assert!(!gnu_glob_match_pattern("selected_[!o]ne", "selected_one"));
+        assert!(gnu_glob_match_pattern("api[[:digit:]]", "api4"));
+        assert!(gnu_glob_match_pattern(r"literal\*", "literal*"));
+        assert!(!gnu_glob_match_pattern(r"literal\*", "literalX"));
+    }
+
+    #[test]
     fn missing_file_is_none_not_panic() {
         assert!(VersionScript::parse("/nonexistent/version/script").is_none());
     }
@@ -524,6 +763,44 @@ mod tests {
         assert!(vs.matches_local("internal_x"));
         assert!(!vs.matches_local("pub_a"));
         assert!(!vs.any_local_star(), "local: internal_* is not local: *");
+    }
+
+    #[test]
+    fn selective_export_patterns_and_lists_are_combined() {
+        let path = write_script("{ from_list; listed_*; };\n");
+        let args: Vec<String> = [
+            "-Wl,--export-dynamic-symbol",
+            "-Wl,selected_*",
+            "--export-dynamic-symbol=exact",
+            "--export-dynamic-symbol-list",
+            &path,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let exports = parse_export_dynamic_symbols(&args).unwrap();
+        for name in ["selected_one", "exact", "from_list", "listed_two"] {
+            assert!(
+                exports.matches_gnu_glob(name),
+                "missing export pattern for {name}"
+            );
+        }
+        for name in ["selected", "other", "not_listed"] {
+            assert!(!exports.matches(name), "unexpected export match for {name}");
+        }
+    }
+
+    #[test]
+    fn selective_export_options_reject_missing_operands() {
+        for args in [
+            vec!["--export-dynamic-symbol"],
+            vec!["--export-dynamic-symbol="],
+            vec!["--export-dynamic-symbol-list"],
+            vec!["--export-dynamic-symbol-list="],
+        ] {
+            let args: Vec<String> = args.into_iter().map(str::to_string).collect();
+            assert!(parse_export_dynamic_symbols(&args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

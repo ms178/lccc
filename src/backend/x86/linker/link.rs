@@ -312,6 +312,7 @@ pub fn link_builtin(
     // is read; parsing later left early inputs (CRT objects, user objects and
     // scripts) searching only the driver's default directories.
     let parsed_args = linker_common::parse_linker_args(user_args);
+    let export_dynamic_symbols = linker_common::parse_export_dynamic_symbols(user_args)?;
     objects.set_allow_multiple_definition(parsed_args.allow_multiple_definition());
     // Reject malformed options and parse-only target settings before opening
     // any CRT or user input, so a missing file cannot hide an option error.
@@ -740,6 +741,7 @@ pub fn link_builtin(
             objects.dso_names(),
             parsed_args.version_script.as_deref(),
             layout_opts.dynamic_list.as_ref(),
+            &export_dynamic_symbols,
         ) {
             gc_roots.extend(
                 globals
@@ -969,6 +971,7 @@ pub fn link_builtin(
         objects.dso_names(),
         parsed_args.version_script.as_deref(),
         layout_opts.dynamic_list.as_ref(),
+        &export_dynamic_symbols,
     );
     let (plt_names, got_entries, abs_dyn_relocs, pie_relative, local_got) =
         create_plt_got(&objects, &mut globals, is_pie, &preemptible_tls);
@@ -1022,6 +1025,7 @@ pub fn link_builtin(
         requested_dyn_flags,
         parsed_args.map_path.as_deref(),
         parsed_args.version_script.as_deref(),
+        &export_dynamic_symbols,
         is_pie,
         parsed_args.strip_all,
         parsed_args.discard_all,
@@ -1080,6 +1084,10 @@ pub fn link_shared(
     // lccc did not). `LinkerArgs::inputs` now models the ordered, positional
     // input list -- the one thing that previously blocked the merge.
     let parsed = linker_common::parse_linker_args(user_args);
+    // The selective export flags are executable-only; still parse their
+    // operands and list files on shared links so malformed arguments cannot
+    // be silently accepted here.
+    let _export_dynamic_symbols = linker_common::parse_export_dynamic_symbols(user_args)?;
     parsed.require_gc_report_support(false, "x86-64 shared")?;
     objects.set_allow_multiple_definition(parsed.allow_multiple_definition());
     parsed.validate_common_page_size()?;

@@ -3273,6 +3273,172 @@ def _i686_dynsym_index_map_test(args, oracles):
     return Result(name, "PASS", "192 exported definitions, repeated PLT calls, indices verified")
 
 
+def _export_dynamic_symbols_test(args, _oracles):
+    """Selective GNU-style dynamic exports work for both x86 ELF classes."""
+    clang = shutil.which("clang")
+    readelf = shutil.which("readelf")
+    lccc_ld = os.path.abspath(os.path.join(os.path.dirname(args.lccc), "lccc-ld"))
+    if not clang or not readelf or not os.path.exists(lccc_ld):
+        detail = "needs Clang, readelf and the built lccc-ld"
+        return [
+            Result("export_dynamic_symbols_x86_64", "SKIP", detail),
+            Result("export_dynamic_symbols_i386", "SKIP", detail),
+        ]
+
+    bfd = _bfd_ld_oracle()
+    results = []
+    targets = (
+        ("export_dynamic_symbols_x86_64", "x86_64-linux-gnu", "elf_x86_64"),
+        ("export_dynamic_symbols_i386", "i386-linux-gnu", "elf_i386"),
+    )
+    for test_name, clang_target, emulation in targets:
+        with tempfile.TemporaryDirectory(prefix=f"lnk.{test_name}.") as td:
+            exports_src = os.path.join(td, "exports.s")
+            consumer_src = os.path.join(td, "consumer.s")
+            provider_src = os.path.join(td, "provider.s")
+            exports_obj = os.path.join(td, "exports.o")
+            consumer_obj = os.path.join(td, "consumer.o")
+            provider_obj = os.path.join(td, "provider.o")
+            with open(exports_src, "w", encoding="utf-8") as stream:
+                for symbol in ("selected_one", "selected_two", "unselected"):
+                    stream.write(f'.section .text.{symbol},"ax",@progbits\n')
+                    stream.write(f".globl {symbol}\n.type {symbol},@function\n")
+                    stream.write(f"{symbol}:\n  ret\n")
+            with open(consumer_src, "w", encoding="utf-8") as stream:
+                stream.write(".text\n.globl main\n.type main,@function\n")
+                stream.write("main:\n  call dep\n  ret\n")
+            with open(provider_src, "w", encoding="utf-8") as stream:
+                stream.write(".text\n.globl dep\n.type dep,@function\n")
+                stream.write("dep:\n  ret\n")
+            with open(os.path.join(td, "exports.map"), "w", encoding="utf-8") as stream:
+                stream.write("{ selected_one; unselected; };\n")
+
+            assembly = [
+                (exports_src, exports_obj),
+                (consumer_src, consumer_obj),
+                (provider_src, provider_obj),
+            ]
+            failed = None
+            for source, obj in assembly:
+                assembled = sh([clang, f"--target={clang_target}", "-c", "-fPIC",
+                                "-o", obj, source], cwd=td)
+                if assembled.returncode:
+                    failed = assembled.stderr.decode(errors="replace")[-350:]
+                    break
+            if failed:
+                status = "SKIP" if emulation == "elf_i386" else "FAIL"
+                results.append(Result(test_name, status, f"fixture assembly failed: {failed}"))
+                continue
+
+            inputs = [exports_obj, consumer_obj]
+            test_cases = [
+                ("pattern", ["--export-dynamic-symbol=selected_*"],
+                 {"selected_one", "selected_two"}, {"unselected", "main"}),
+                ("question", ["--export-dynamic-symbol=selected_?ne"],
+                 {"selected_one"}, {"selected_two", "unselected", "main"}),
+                ("bracket", ["--export-dynamic-symbol=selected_[ot]wo"],
+                 {"selected_two"}, {"selected_one", "unselected", "main"}),
+                ("repeated", ["--export-dynamic-symbol", "selected_two",
+                              "--export-dynamic-symbol=unselected"],
+                 {"selected_two", "unselected"}, {"selected_one", "main"}),
+                ("list", ["--export-dynamic-symbol-list", "exports.map"],
+                 {"selected_one", "unselected"}, {"selected_two", "main"}),
+                ("all-plus-pattern", ["--export-dynamic",
+                                      "--export-dynamic-symbol=selected_*"],
+                 {"selected_one", "selected_two", "unselected", "main"}, set()),
+            ]
+            if emulation == "elf_x86_64":
+                test_cases.append(("gc-roots",
+                                   ["--gc-sections", "--export-dynamic-symbol=selected_*"],
+                                   {"selected_one", "selected_two"}, {"unselected", "main"}))
+            problems = []
+            bfd_status = "GNU ld comparison unavailable"
+            if bfd:
+                bfd_provider = os.path.join(td, "libprovider-bfd.so")
+                ref_provider = sh([bfd, "-m", emulation, "-shared", "-o",
+                                   bfd_provider, provider_obj], cwd=td)
+                if ref_provider.returncode:
+                    bfd_status = "GNU ld provider link failed: " + ref_provider.stderr.decode(
+                        errors="replace")[-200:]
+                    bfd_provider = None
+                else:
+                    bfd_status = "matched GNU ld 2.47 export decisions"
+            else:
+                bfd_provider = None
+
+            provider = os.path.join(td, "libprovider-lccc.so")
+            built_provider = sh([lccc_ld, "-m", emulation, "-shared", "-o",
+                                 provider, provider_obj], cwd=td, timeout=120)
+            if built_provider.returncode:
+                results.append(Result(test_name, "FAIL", "lccc provider link failed: "
+                                      + built_provider.stderr.decode(errors="replace")[-350:]))
+                continue
+
+            def dynsym_names(path):
+                inspected = sh([readelf, "--dyn-syms", "-W", path], cwd=td)
+                if inspected.returncode:
+                    return None, inspected.stderr.decode(errors="replace")[-200:]
+                names = set()
+                for line in inspected.stdout.decode(errors="replace").splitlines():
+                    fields = line.split()
+                    if fields and fields[0].endswith(":") \
+                            and fields[0][:-1].isdigit() and int(fields[0][:-1]) != 0:
+                        names.add(fields[-1].split("@")[0])
+                return names, None
+
+            for label, flags, included, excluded in test_cases:
+                ours = os.path.join(td, f"lccc-{label}")
+                link_args = ["-m", emulation, "-e", "main",
+                             "--dynamic-linker=/fixture/ld.so", *flags, "-o", ours,
+                             *inputs, provider]
+                linked = sh([lccc_ld, *link_args], cwd=td, timeout=120)
+                if linked.returncode:
+                    problems.append(f"{label}: lccc link failed: "
+                                    f"{linked.stderr.decode(errors='replace')[-250:]}")
+                    continue
+                ours_names, error = dynsym_names(ours)
+                if ours_names is None:
+                    problems.append(f"{label}: readelf failed on lccc output: {error}")
+                    continue
+                missing = included - ours_names
+                leaked = excluded & ours_names
+                if missing or leaked:
+                    problems.append(f"{label}: missing {sorted(missing)}, leaked {sorted(leaked)}")
+
+                if bfd_provider:
+                    reference = os.path.join(td, f"bfd-{label}")
+                    ref_args = ["-m", emulation, "-e", "main",
+                                "--dynamic-linker=/fixture/ld.so", *flags, "-o", reference,
+                                *inputs, bfd_provider]
+                    ref_linked = sh([bfd, *ref_args], cwd=td, timeout=120)
+                    if ref_linked.returncode:
+                        problems.append(f"{label}: GNU ld reference link failed: "
+                                        f"{ref_linked.stderr.decode(errors='replace')[-250:]}")
+                        continue
+                    ref_names, error = dynsym_names(reference)
+                    user_symbols = {"selected_one", "selected_two", "unselected", "main"}
+                    if ref_names is None:
+                        problems.append(f"{label}: readelf failed on GNU ld output: {error}")
+                    elif (ours_names & user_symbols) != (ref_names & user_symbols):
+                        problems.append(f"{label}: lccc exports "
+                                        f"{sorted(ours_names & user_symbols)}, GNU ld exports "
+                                        f"{sorted(ref_names & user_symbols)}")
+
+            script_path = os.path.join(td, "exports.lds")
+            with open(script_path, "w", encoding="utf-8") as stream:
+                stream.write("SECTIONS { .text : { *(.text*) } }\n")
+            scripted = sh([lccc_ld, "-m", emulation, "-T", script_path,
+                           "--export-dynamic-symbol=selected_*", "-o",
+                           os.path.join(td, "scripted"), *inputs], cwd=td, timeout=120)
+            if scripted.returncode == 0 or "not supported with linker-script" \
+                    not in scripted.stderr.decode(errors="replace"):
+                problems.append("linker-script form did not get a clear selective-export diagnostic")
+
+            results.append(Result(test_name, "FAIL" if problems else "PASS",
+                                  "; ".join(problems)[:900] or bfd_status))
+    return results
+
+
 def _missing_ld_option_values_test(args, oracles):
     """Required lccc-ld option operands fail before a valid input can mask them.
 
@@ -3297,6 +3463,7 @@ def _missing_ld_option_values_test(args, oracles):
         ["--wrap"], ["--defsym"], ["-u"], ["-rpath-link"],
         ["--rpath-link"], ["-rpath"], ["-soname"], ["--soname"],
         ["--dynamic-list"], ["--image-base"], ["--pack-dyn-relocs"],
+        ["--export-dynamic-symbol"], ["--export-dynamic-symbol-list"],
         ["--oformat"], ["--exclude-libs"], ["--version-script"],
         ["--hash-style"], ["-hash-style"], ["--orphan-handling"],
         ["-b"], ["--format"], ["--sort-section"],
@@ -14580,6 +14747,8 @@ def _registry(args, oracles):
         one("no_dynamic_linker", _no_dynamic_linker_test, "driver", "dynamic", "options"),
         one("i686_dynsym_index_map", _i686_dynsym_index_map_test,
             "i386", "dynamic", "symbols"),
+        group(("export_dynamic_symbols_x86_64", "export_dynamic_symbols_i386"),
+              _export_dynamic_symbols_test, "exports", "dynamic", "symbols"),
         one("missing_ld_option_values", _missing_ld_option_values_test,
             "driver", "options", "diagnostics"),
         one("generated_plt_unwind_info", _generated_plt_unwind_info_test,
