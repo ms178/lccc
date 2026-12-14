@@ -4777,11 +4777,20 @@ impl ArchCodegen for I686Codegen {
                 }
                 return;
             }
-            // A homed SOURCE with a slotless destination: the path below would
-            // stage the source through `emit_int_scalar_load`-style 32-bit
-            // reads and name an XMM register as a GPR. Leave it to the
-            // consuming SSE emitter, which reads the home directly.
-            if src_home.is_some() {
+            // A homed SOURCE: the generic paths below stage it through
+            // 32-bit scalar moves, which would name an XMM register as a GPR.
+            // The copy is a plain 16-byte image move from the home into the
+            // destination's slot -- and it must happen: the reducer's
+            // loop-carried `Copy slot <- home(acc)` is exactly this, and
+            // skipping it left the accumulator's slot holding a previous
+            // iteration's garbage (h1/h2/h3 of vectorized_counter_escapes).
+            if let Some(sh) = src_home {
+                let sname = super::emit::phys_reg_name(sh);
+                if let Some(dslot) = self.state.get_slot(dest.0) {
+                    let dr = self.slot_ref(dslot);
+                    self.state
+                        .emit_fmt(format_args!("    movups %{}, {}", sname, dr));
+                }
                 return;
             }
             if let Some(dslot) = self.state.get_slot(dest.0) {
