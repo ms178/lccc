@@ -1829,6 +1829,18 @@ pub struct RegAllocConfig {
     pub indirect_target_regs: Vec<PhysReg>,
     pub allow_inline_asm_regalloc: bool,
     pub xmm_regs: Vec<PhysReg>,
+    /// True when `xmm_regs` is the i686 VECTOR-ONLY pool.
+    ///
+    /// i686 admits XMM homes for 128-bit vector values and nothing else: its
+    /// scalar-FP and F64 emitters still take every operand through fixed
+    /// registers, which is the area the recorded fptest.c miscompile came
+    /// from. The x86-64 code below decides by sniffing `xmm_regs[0]`, and an
+    /// i686 vector pool looks exactly like an x86-64 one to that sniff (both
+    /// start in 20..=33), so the distinction has to be explicit -- inferring
+    /// it turned the F64 scan on for i686 and immediately produced F64 values
+    /// homed in XMM registers that i686 emitters then asked for as GPRs
+    /// (require_gp_home fired in emit_copy_direct_to_home).
+    pub xmm_vector_only: bool,
     pub never_materialized: FxHashSet<u32>,
     /// Backend-folded operand reads: map of `operand value id` → consumer
     /// value ids whose emission re-reads the operand's register with no IR
@@ -5137,10 +5149,23 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
     // XMM2 is deliberately removed when an intrinsic uses it as implicit
     // scratch, so the safe x86 pool may start at PhysReg(21) (XMM3). Do not
     // mistake that quarantine for a non-x86 pool and disable SIMD allocation.
-    let x86_fp_pool = config
-        .xmm_regs
-        .first()
-        .is_some_and(|r| (20..=33).contains(&r.0));
+    // "This is a full x86-64 SIMD pool": XMM homes for FP scalars and F64
+    // values as well as vector chains. An i686 vector-only pool must NOT look
+    // like one (see `xmm_vector_only`).
+    let x86_fp_pool = !config.xmm_vector_only
+        && config
+            .xmm_regs
+            .first()
+            .is_some_and(|r| (20..=33).contains(&r.0));
+    // The SSE-128 CHAIN scan (destructive-form pre-allocation for vector
+    // chains) is wanted on every target that has an XMM pool -- it is the pass
+    // that keeps `paddd %xmm1, %xmm0` from round-tripping both operands through
+    // the stack, and it is the only thing that homes an intrinsic RESULT.
+    // `x86_fp_pool` is the wider question ("XMM homes for FP scalars and F64
+    // values too"), which stays x86-64-only: i686's scalar-FP and F64 emitters
+    // still take fixed registers, and that is the area the recorded fptest.c
+    // miscompile came from.
+    let sse_chain_pool = x86_fp_pool || config.xmm_vector_only;
     let non_gpr_values = collect_non_gpr_values(func, is_32bit, x86_fp_pool);
     // Dest values of indexed-fold GEPs: single-use address temporaries whose
     // register home is worthless when the SIB fold fires (they emit nothing)
@@ -7998,6 +8023,8 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
     } else {
         FxHashSet::default()
     };
+    // Deliberately `x86_fp_pool`, not `sse_chain_pool`: F64 values keep their
+    // slot on i686 (see the flag's declaration).
     let f64_value_set = if arm_fp_pool || (x86_fp_pool && !config.ra_config.no_fp_copy_web) {
         collect_f64_values(func, !config.ra_config.no_fp_extract_homes, x86_fp_pool)
     } else {
@@ -8018,7 +8045,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
         // copy webs).
         let mut sse_chain_regs: FxHashSet<u8> = FxHashSet::default();
         let mut sse_chain_alloc: FxHashSet<u32> = FxHashSet::default();
-        if x86_fp_pool {
+        if sse_chain_pool {
             let avx256_admitted: Vec<u32> = collect_avx256_home_values(func).into_iter().collect();
             let mut sse_chain_values = collect_sse128_chain_values(func);
             sse_chain_values.extend(avx256_admitted.iter().copied());
@@ -9356,6 +9383,22 @@ fn collect_vecreg_candidates(func: &IrFunction) -> FxHashSet<u32> {
                     }
                 }
                 other => {
+                    // A value homed in the XMM pool is only ever read and
+                    // written by the SSE emitters, which take it through
+                    // `vec_load_image_any` / `vec_store_result`. Every other
+                    // instruction reaches for it through the SCALAR paths --
+                    // `operand_to_eax` stages a 32-bit move out of the "home",
+                    // which would name an XMM register as a GPR source. A
+                    // `Load` is the case that made this concrete: its
+                    // destination is written with `movl slot, %reg`, and
+                    // admitting it as a vector candidate produced exactly that.
+                    // So every operand of every other instruction is
+                    // disqualified, `Load` destinations included -- which is
+                    // already what `for_each_operand_in_instruction` does for
+                    // the sources it walks.
+                    if let Instruction::Load { dest, .. } = other {
+                        bad_use.insert(dest.0);
+                    }
                     for_each_operand_in_instruction(other, |op| {
                         if let Operand::Value(v) = op {
                             bad_use.insert(v.0);
@@ -9413,6 +9456,12 @@ fn vecreg_compute_arg_count(op: &IntrinsicOp) -> Option<usize> {
 
         // Unary vector input followed, for some ops, by scalar/immediate
         // operands. Inserts preserve the other lanes of args[0].
+        // Lane inserts take ONE vector operand and a SCALAR lane value:
+        // `pinsrb/w/d/q %eax, %xmm, imm` reads the lane from a general-purpose
+        // register. Only args[0] -- the vector being inserted into -- is a
+        // candidate; args[1] is a GPR and homing it in the XMM pool made
+        // `operand_to_eax` try to stage an XMM id as a 32-bit source.
+        O::Pinsrw128 | O::Pinsrd128 | O::Pinsrb128 | O::Pinsrq128 => Some(1),
         O::Pabsb128
         | O::Pabsw128
         | O::Pabsd128
@@ -9433,10 +9482,6 @@ fn vecreg_compute_arg_count(op: &IntrinsicOp) -> Option<usize> {
         | O::Pshufd128
         | O::Pshuflw128
         | O::Pshufhw128
-        | O::Pinsrw128
-        | O::Pinsrd128
-        | O::Pinsrb128
-        | O::Pinsrq128
         | O::VecRotlI32x4
         | O::VecShufdI32x4
         | O::VecShlBytesI32x4

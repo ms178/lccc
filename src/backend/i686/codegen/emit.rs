@@ -529,6 +529,17 @@ pub(super) fn phys_reg_name(reg: PhysReg) -> &'static str {
     }
 }
 
+/// Whether `reg` is an XMM home: ids 20..=35, the same numbering the x86-64
+/// backend uses (`backend::x86::isa`).
+///
+/// A 128-bit value may be homed in one of these only when the function's
+/// register pool actually contained XMM registers, which
+/// `stack_layout::regalloc_helpers` decides. `phys_reg_name` can name them
+/// either way, so the test is about the VALUE's type, not about the id.
+pub(super) fn is_xmm_home(reg: PhysReg) -> bool {
+    (20..=35).contains(&reg.0)
+}
+
 /// Whether `reg` is one of the eight general-purpose registers this backend
 /// allocates (`%ebx %esi %edi %ebp %ecx %edx %eax`, ids 0..=6).
 ///
@@ -1244,6 +1255,15 @@ impl I686Codegen {
     /// no memory access), home-less accumulator temporaries, wide and x87
     /// values, and over-aligned allocas.
     fn emit_copy_direct_to_home(&mut self, src: &Operand, dest: PhysReg) -> bool {
+        // A fast path for `Copy` into a GENERAL-PURPOSE home, phrased entirely
+        // in 32-bit scalar moves. A vector home is not a narrower case of that
+        // -- it is a different copy -- so decline and let `emit_copy_value`'s
+        // general path handle it, which routes 128-bit values to the SSE
+        // emitters. Declining is the correct behaviour and costs nothing: this
+        // function is an optimisation, not a required lowering.
+        if !is_gp_home(dest) {
+            return false;
+        }
         let d = require_gp_home(dest);
         match src {
             Operand::Const(c) => {
@@ -4704,6 +4724,66 @@ impl ArchCodegen for I686Codegen {
         let is_vec256 = !is_vec128 && self.state.vector_values.contains(&dest.0);
         if is_vec128 || is_vec256 {
             let chunks16: i64 = if is_vec256 { 2 } else { 1 };
+            // A homed vector destination is committed in its register and its
+            // slot is deliberately NOT kept in sync (`vec_store_result` writes
+            // the home only), so the scalar paths below must never see it.
+            //
+            // But "homed" does not mean "already there". A Copy into a home is
+            // frequently the one instruction that CREATES the value: the
+            // reducer's loop-carried `Copy acc <- zero`, a Phi edge, a
+            // select. Emitting nothing there leaves the home holding whatever
+            // the pool's register last did -- `doti` summed into an
+            // uninitialized `%xmm7` and printed 166400 where the answer is
+            // 115968. So: when the source has a home too, this is a register
+            // move; when it does not, the value is materialized from its slot
+            // (or is a constant) by the SSE staging this block owns.
+            let dest_home = self
+                .dest_reg(dest)
+                .filter(|r| super::emit::is_xmm_home(*r));
+            let src_home = match src {
+                Operand::Value(sv) => self
+                    .dest_reg(sv)
+                    .filter(|r| super::emit::is_xmm_home(*r)),
+                Operand::Const(_) => None,
+            };
+            if let Some(dh) = dest_home {
+                let dname = super::emit::phys_reg_name(dh);
+                match (src_home, src) {
+                    (Some(sh), _) => {
+                        let sname = super::emit::phys_reg_name(sh);
+                        if sname != dname {
+                            self.state
+                                .emit_fmt(format_args!("    movaps %{}, %{}", sname, dname));
+                        }
+                    }
+                    (None, Operand::Value(sv)) => {
+                        // Homing must never leave the source's slot stale, but
+                        // a non-homed vector source IS its slot (the image
+                        // loaders write it), so reading it here is exact.
+                        if let Some(sslot) = self.state.get_slot(sv.0) {
+                            let sr = self.slot_ref(sslot);
+                            self.state.emit_fmt(format_args!(
+                                "    movups {}, %{}",
+                                sr, dname
+                            ));
+                        } else if let Some(dslot) = self.state.get_slot(dest.0) {
+                            // No slot either: the source can only be a
+                            // re-materialized constant image, which the
+                            // consumers splat on demand. Nothing to move.
+                            let _ = dslot;
+                        }
+                    }
+                    (None, Operand::Const(_)) => {}
+                }
+                return;
+            }
+            // A homed SOURCE with a slotless destination: the path below would
+            // stage the source through `emit_int_scalar_load`-style 32-bit
+            // reads and name an XMM register as a GPR. Leave it to the
+            // consuming SSE emitter, which reads the home directly.
+            if src_home.is_some() {
+                return;
+            }
             if let Some(dslot) = self.state.get_slot(dest.0) {
                 match src {
                     Operand::Value(sv) => {

@@ -189,8 +189,12 @@ impl I686Codegen {
                 }
             }
             IntrinsicOp::Pmovmskb128 => {
-                self.operand_to_eax(&args[0]);
-                self.state.emit("    movdqu (%eax), %xmm0");
+                // Read the image where it lives. It must NOT be staged as a
+                // pointer: a homed value has no address, which is why it may
+                // never be a vector-register candidate in the first place
+                // (see collect_vecreg_candidates); this read is what would
+                // have failed had it been admitted.
+                self.vec_load_image(&args[0], "xmm0");
                 self.state.emit("    pmovmskb %xmm0, %eax");
                 self.state.reg_cache.invalidate_acc();
                 if let Some(d) = dest {
@@ -3481,6 +3485,23 @@ impl I686Codegen {
         let Operand::Value(v) = arg else {
             panic!("i686 Vec op: image operand must be a value, got {:?}", arg);
         };
+        // A homed 128-bit value is already in a register: the whole point of
+        // the home is that neither end of the operation touches memory. The
+        // copy is still emitted when the requested staging register differs,
+        // because every i686 Vec emitter takes its operands in fixed registers
+        // (`%xmm0`/`%xmm1`) and SSE2 forms are destructive; a wide class of
+        // them can take the home directly instead, and callers that can do
+        // that use `vec_load_image_any` below.
+        if let Some(&phys) = self.reg_assignments.get(&v.0) {
+            if super::emit::is_xmm_home(phys) {
+                let home = super::emit::phys_reg_name(phys);
+                if home != reg {
+                    self.state
+                        .emit_fmt(format_args!("    movaps %{}, %{}", home, reg));
+                }
+                return;
+            }
+        }
         let slot = self
             .state
             .get_slot(v.0)
@@ -3490,8 +3511,63 @@ impl I686Codegen {
             .emit_fmt(format_args!("    movups {}, %{}", sr, reg));
     }
 
-    /// Write `%reg` back as the image of the destination VALUE's slot.
+    /// Load `arg`'s image into `slot`, honouring a register home, and report
+    /// the register the image ended up in.
+    ///
+    /// Unlike `vec_load_image` this makes no demand about WHERE the image is:
+    /// a homed value is returned as-is with no instruction emitted, and an
+    /// unhomed one is loaded from its slot into the requested staging register.
+    /// Callers that can print an arbitrary register in their operand position
+    /// (the whole `emit_vec_binop_i686` family) use this to turn a
+    /// store/load round trip into nothing at all.
+    ///
+    /// The home is the value's ONLY copy while it is homed -- the slot is not
+    /// kept in sync (`vec_store_result` writes the home and no longer writes
+    /// memory), so this must never be used for a value whose slot is read
+    /// behind the allocator's back.
+    fn vec_load_image_any(&mut self, arg: &Operand, staging: &'static str) -> &'static str {
+        let Operand::Value(v) = arg else {
+            panic!("i686 Vec op: image operand must be a value, got {:?}", arg);
+        };
+        if let Some(&phys) = self.reg_assignments.get(&v.0) {
+            if super::emit::is_xmm_home(phys) {
+                return super::emit::phys_reg_name(phys);
+            }
+        }
+        let slot = self
+            .state
+            .get_slot(v.0)
+            .unwrap_or_else(|| panic!("i686 Vec op: value %{} has no stack slot", v.0));
+        let sr = self.slot_ref(slot);
+        self.state
+            .emit_fmt(format_args!("    movups {}, %{}", sr, staging));
+        staging
+    }
+
+    /// Commit `%reg` as the destination value's image.
+    ///
+    /// A homed destination commits to its register -- the slot is deliberately
+    /// NOT written. Keeping both in sync would reintroduce exactly the store
+    /// this exists to remove, and the allocator only homes a value whose every
+    /// read goes through the register-aware paths.
     fn vec_store_result(&mut self, dest: &Value, reg: &'static str) {
+        if std::env::var_os("LCCC_TRACE_VSR").is_some() {
+            let e = self.reg_assignments.get(&dest.0).copied();
+            lccc::cli::stderr_line(format_args!(
+                "[VSR] dest=v{} home={:?} reg={}",
+                dest.0, e.map(|r| r.0), reg
+            ));
+        }
+        if let Some(&phys) = self.reg_assignments.get(&dest.0) {
+            if super::emit::is_xmm_home(phys) {
+                let home = super::emit::phys_reg_name(phys);
+                if home != reg {
+                    self.state
+                        .emit_fmt(format_args!("    movaps %{}, %{}", reg, home));
+                }
+                return;
+            }
+        }
         let slot = self
             .state
             .get_slot(dest.0)
@@ -3635,14 +3711,80 @@ impl I686Codegen {
     ) {
         let d = dest.expect("i686 Vec binop: value form expected");
         assert!(args.len() >= 2, "i686 Vec binop {}: malformed args", inst);
-        self.vec_load_image(&args[0], "xmm0");
-        match &args[1] {
-            Operand::Value(_) => self.vec_load_image(&args[1], "xmm1"),
-            Operand::Const(_) => self.vec_splat_operand(&args[1], lane, "xmm1"),
-        }
+        // Every packed form here is TWO-operand and destructive: it overwrites
+        // its left register with the result. So the one question that decides
+        // correctness is "which register may be destroyed?" --
+        //
+        //   the destination's home, when it has one: nothing is live there
+        //     that outlives this instruction, and writing it means the result
+        //     needs no further copy (the common chain case, and what removes
+        //     the round trip);
+        //
+        //   %xmm0 otherwise: the fixed staging register.
+        //
+        // NEVER the left operand's own home unless the allocator made it the
+        // destination's home too. Doing so looks like the perfect in-place
+        // form and silently clobbers a value that is still live: an earlier
+        // cut of this function did exactly that, and `k_fold_lower`
+        // (`if (c>='A'&&c<='Z') c+=32;`) computed `c + 0x20 + 0xa0` on the
+        // vector path because the `paddb` that produced `c + 0x20` had landed
+        // in the register the loop's `c` still occupied.
+        let dest_home = self
+            .reg_assignments
+            .get(&d.0)
+            .copied()
+            .filter(|r| super::emit::is_xmm_home(*r))
+            .map(super::emit::phys_reg_name);
+        let work = dest_home.unwrap_or("xmm0");
+        // `%xmm2` is implicit scratch for the SSE2 i32-multiply reconstruction
+        // and friends, and is withheld from the pool when reachable; as a
+        // staging register it is only ever written here, so it is usable when
+        // nothing else is -- but never as the working register of a chain.
+        let spare = if work != "xmm1" { "xmm1" } else { "xmm0" };
+        // ORDERING. `work` is the destination's home, and the destination may
+        // BE one of the operands' homes. If it is the SECOND operand's, loading
+        // the first into `work` overwrites the right operand before the form
+        // reads it -- `mask1 | mask2` degraded to `mask1 | mask1` when the
+        // allocator handed the union and one of its windows the same register.
+        // So when the right operand lives in `work`, move it out to the spare
+        // first, then load the left operand.
+        let rhs_home = match &args[1] {
+            Operand::Value(v) => self
+                .reg_assignments
+                .get(&v.0)
+                .copied()
+                .filter(|r| super::emit::is_xmm_home(*r))
+                .map(super::emit::phys_reg_name),
+            Operand::Const(_) => None,
+        };
+        let rhs = if rhs_home == Some(work) {
+            self.state
+                .emit_fmt(format_args!("    movaps %{}, %{}", work, spare));
+            self.vec_load_image(&args[0], work);
+            spare
+        } else {
+            self.vec_load_image(&args[0], work);
+            match &args[1] {
+                Operand::Value(_) => self.vec_load_image_any(&args[1], spare),
+                Operand::Const(_) => {
+                    self.vec_splat_operand(&args[1], lane, spare);
+                    spare
+                }
+            }
+        };
+        // Both operands can still coincide (`v + v` where the allocator gave
+        // one home to both, or a lhs that IS the destination); the form reads
+        // both sources before writing, so a distinct-register copy is exact.
+        let rhs = if rhs == work {
+            self.state
+                .emit_fmt(format_args!("    movaps %{}, %{}", rhs, spare));
+            spare
+        } else {
+            rhs
+        };
         self.state
-            .emit_fmt(format_args!("    {} %xmm1, %xmm0", inst));
-        self.vec_store_result(&d, "xmm0");
+            .emit_fmt(format_args!("    {} %{}, %{}", inst, rhs, work));
+        self.vec_store_result(&d, work);
     }
 
     /// Immediate-shift packed op: constant amount in `args[1]`; amount 0 is
